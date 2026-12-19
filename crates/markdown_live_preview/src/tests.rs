@@ -10136,3 +10136,31 @@ async fn test_embed_leaves_out_the_properties_of_its_note(cx: &mut TestAppContex
     let text = body.update(cx, |body, cx| body.display_text(cx));
     assert_eq!(text.trim(), "The method.");
 }
+
+#[gpui::test]
+async fn test_collapsed_math_waits_for_its_body(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    let key = MathKey {
+        source: "x_7".into(),
+        style: MathStyle::Inline,
+    };
+    cx.set_state("ˇtitle\n\n> [!note]- Hidden\n> $x_7$");
+    cx.executor().run_until_parked();
+    assert_eq!(applied_block_count(&mut cx), 1);
+    cx.update(|_, cx| {
+        assert!(
+            !cx.try_global::<MathCache>()
+                .is_some_and(|cache| cache.entries.contains_key(&key))
+        );
+    });
+
+    cx.set_state("ˇtitle\n\n> [!note]+ Visible\n> $x_7$");
+    let _body = only_callout_body(&mut cx);
+    cx.executor().run_until_parked();
+    cx.update(|_, cx| {
+        assert!(matches!(
+            cx.global::<MathCache>().entries.get(&key),
+            Some(MathEntry::Ready { .. })
+        ));
+    });
+}

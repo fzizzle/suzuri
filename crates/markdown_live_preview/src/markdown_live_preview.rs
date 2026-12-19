@@ -2088,15 +2088,11 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         if revealed {
             continue;
         }
-        // Start the render here rather than in the placeholder closure, which
-        // runs every frame; by the time it draws, the cache holds at least a
-        // pending entry.
         if let InlineKind::Math { source, style } = &marker.kind {
             let key = MathKey {
                 source: source.clone(),
                 style: *style,
             };
-            request_math_render(key.clone(), cx);
             concealed_math.push((marker.range.clone(), key));
         }
         concealments.push(Concealment {
@@ -2941,6 +2937,12 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             .and_then(|index| replaced.get(index))
             .is_none_or(|block| start >= block.end)
     });
+
+    // A table or body editor requests its own math. Requesting it from
+    // the host too would typeset even the contents of collapsed callouts.
+    for (_, key) in &concealed_math {
+        request_math_render(key.clone(), cx);
+    }
 
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
         addon.concealed_math = concealed_math;
