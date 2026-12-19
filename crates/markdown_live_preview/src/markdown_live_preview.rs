@@ -16,7 +16,7 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{Arc, LazyLock, OnceLock},
+    sync::{Arc, LazyLock},
 };
 
 use collections::{HashMap, HashSet};
@@ -762,6 +762,7 @@ fn attach_live_preview(
         applied_blocks: Vec::new(),
         markdown_blocks: HashMap::default(),
         callout_bodies: Vec::new(),
+        body_cache: Default::default(),
         selected_image: None,
         active_cell: None,
         active_property: None,
@@ -804,7 +805,8 @@ struct LivePreviewAddon {
     markers: Option<Arc<MarkerSet>>,
     applied_blocks: Vec<AppliedBlock>,
     markdown_blocks: HashMap<(usize, usize), (String, Entity<Markdown>, Subscription)>,
-    callout_bodies: Vec<CalloutBody>,
+    callout_bodies: Vec<Arc<CalloutBody>>,
+    body_cache: Arc<parking_lot::Mutex<CalloutBodyCache>>,
     /// The image widget currently selected (Obsidian-style click state),
     /// identified by its marker range.
     selected_image: Option<Range<Anchor>>,
@@ -1509,18 +1511,64 @@ struct AppliedBlock {
     block_id: CustomBlockId,
 }
 
-/// The editor drawing a callout's body, empty until it is first on screen.
-type CalloutBodySlot = Arc<OnceLock<Entity<Editor>>>;
-
-/// Kept while the cursor is in the callout and its source is shown, so that
-/// leaving it unchanged brings the same body back, with whatever was opened
-/// or closed inside it.
 struct CalloutBody {
-    range: Range<Anchor>,
-    source: String,
-    mapping: BodyMapping,
-    source_note: Option<PathBuf>,
-    slot: CalloutBodySlot,
+    source: SharedString,
+    // Render closures outlive edits around the block. Remounts need the
+    // current anchors and link definitions even if no editor was resident.
+    state: parking_lot::Mutex<CalloutBodyState>,
+}
+
+struct CalloutBodyState {
+    parent: CalloutParent,
+    editor: Option<Entity<Editor>>,
+}
+
+// Keep recent bodies for small reversals while scrolling. The block itself
+// stays mounted with its measured height, even after its editor is released.
+const WARM_CALLOUT_BODIES: usize = 16;
+
+#[derive(Default)]
+struct CalloutBodyCache {
+    drawn: HashMap<gpui::EntityId, std::sync::Weak<CalloutBody>>,
+    recent: std::collections::VecDeque<(gpui::EntityId, std::sync::Weak<CalloutBody>)>,
+}
+
+impl CalloutBodyCache {
+    fn finish_frame(&mut self, window: &Window, cx: &App) {
+        self.recent
+            .retain(|(id, body)| body.strong_count() > 0 && !self.drawn.contains_key(id));
+        while self.recent.len() > WARM_CALLOUT_BODIES {
+            let Some((_, body)) = self.recent.pop_front() else {
+                break;
+            };
+            if let Some(body) = body.upgrade() {
+                let mut state = body.state.lock();
+                if let Some(editor) = &state.editor
+                    && !Self::has_reader_state(editor, window, cx)
+                {
+                    state.editor = None;
+                }
+            }
+        }
+        self.recent.extend(self.drawn.drain());
+    }
+
+    // A nested toggle is anchored in a particular read-only buffer. Keep
+    // that branch intact until the enclosing source changes.
+    fn has_reader_state(editor: &Entity<Editor>, window: &Window, cx: &App) -> bool {
+        let editor = editor.read(cx);
+        editor.is_focused(window)
+            || editor.addon::<LivePreviewAddon>().is_some_and(|addon| {
+                !addon.callout_collapse.is_empty()
+                    || addon.callout_bodies.iter().any(|body| {
+                        body.state
+                            .lock()
+                            .editor
+                            .as_ref()
+                            .is_some_and(|child| Self::has_reader_state(child, window, cx))
+                    })
+            })
+    }
 }
 
 /// Whether live preview is currently rendering in this editor, considering
@@ -1994,6 +2042,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     let applied_blocks = std::mem::take(&mut addon.applied_blocks);
     let mut markdown_blocks = std::mem::take(&mut addon.markdown_blocks);
     let callout_bodies = std::mem::take(&mut addon.callout_bodies);
+    let body_cache = addon.body_cache.clone();
 
     let snapshot = editor.buffer().read(cx).snapshot(cx);
     let Some(markers) = markers else {
@@ -2030,7 +2079,10 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         .collect::<HashSet<_>>();
     let mut callout_bodies = callout_bodies
         .into_iter()
-        .map(|body| (body.range.start.to_offset(&snapshot), body))
+        .map(|body| {
+            let start = body.state.lock().parent.range.start.to_offset(&snapshot);
+            (start, body)
+        })
         .filter(|(start, _)| callout_starts.contains(start))
         .collect::<HashMap<_, _>>();
 
@@ -2472,6 +2524,36 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             _ => marker.height_estimate,
         };
         let mut block_math = Vec::new();
+        let mut body_editor = |source: SharedString, parent: CalloutParent| {
+            let start = parent.range.start.to_offset(&snapshot);
+            let body = callout_bodies
+                .get(&start)
+                .filter(|body| {
+                    let state = body.state.lock();
+                    body.source == source
+                        && state.parent.mapping == parent.mapping
+                        && state.parent.source_note == parent.source_note
+                })
+                .cloned()
+                .unwrap_or_else(|| {
+                    Arc::new(CalloutBody {
+                        source,
+                        state: parking_lot::Mutex::new(CalloutBodyState {
+                            parent,
+                            editor: None,
+                        }),
+                    })
+                });
+            callout_bodies.insert(start, body.clone());
+            CalloutBodyEditor {
+                body,
+                cache: body_cache.clone(),
+                language: language.clone(),
+                language_registry: language_registry.clone(),
+                project: project.clone(),
+                image_cache: image_cache.clone(),
+            }
+        };
         let render = match &marker.kind {
             BlockRenderKind::Heading { .. } => {
                 debug_assert!(false, "headings use native line typography");
@@ -2532,34 +2614,9 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     indent_columns: marker.indent_columns,
                 };
                 let body = (!body_source.trim().is_empty()).then(|| {
-                    let start = marker.range.start.to_offset(&snapshot);
-                    let slot = callout_bodies
-                        .get(&start)
-                        .filter(|body| {
-                            body.source == body_source
-                                && body.mapping == mapping
-                                && body.source_note == parent_source_note
-                        })
-                        .map(|body| body.slot.clone())
-                        .unwrap_or_default();
-                    callout_bodies.insert(
-                        start,
-                        CalloutBody {
-                            range: marker.range.clone(),
-                            source: body_source.clone(),
-                            mapping,
-                            source_note: parent_source_note.clone(),
-                            slot: slot.clone(),
-                        },
-                    );
-                    CalloutBodyEditor {
-                        slot,
-                        source: body_source,
-                        language: language.clone(),
-                        language_registry: language_registry.clone(),
-                        project: project.clone(),
-                        image_cache: image_cache.clone(),
-                        parent: CalloutParent {
+                    body_editor(
+                        body_source.into(),
+                        CalloutParent {
                             editor: weak_editor.clone(),
                             range: marker.range.clone(),
                             base_directory: base_directory.clone(),
@@ -2569,7 +2626,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                             embed_ancestors: ancestors.clone(),
                             quarto,
                         },
-                    }
+                    )
                 });
                 render_quote_block(
                     body,
@@ -2696,48 +2753,22 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 let start = marker.range.start.to_offset(&snapshot);
                 let body = match &state {
                     EmbedState::Ready { body, absolute, .. } if !body.trim().is_empty() => {
-                        let body_source = body.to_string();
-                        let source_note = Some(absolute.clone());
-                        let slot = callout_bodies
-                            .get(&start)
-                            .filter(|existing| {
-                                existing.source == body_source
-                                    && existing.source_note == source_note
-                            })
-                            .map(|existing| existing.slot.clone())
-                            .unwrap_or_default();
-                        callout_bodies.insert(
-                            start,
-                            CalloutBody {
-                                range: marker.range.clone(),
-                                source: body_source.clone(),
-                                mapping: BodyMapping::Embed,
-                                source_note: source_note.clone(),
-                                slot: slot.clone(),
-                            },
-                        );
                         let mut child_ancestors = ancestors.clone();
                         child_ancestors.push(absolute.clone());
-                        let embed_quarto = is_quarto_path(absolute);
-                        Some(CalloutBodyEditor {
-                            slot,
-                            source: body_source,
-                            language: language.clone(),
-                            language_registry: language_registry.clone(),
-                            project: project.clone(),
-                            image_cache: image_cache.clone(),
-                            parent: CalloutParent {
+                        Some(body_editor(
+                            body.clone(),
+                            CalloutParent {
                                 editor: weak_editor.clone(),
                                 range: marker.range.clone(),
                                 base_directory: state
                                     .image_base_directory(base_directory.as_deref()),
                                 definitions: SharedString::default(),
                                 mapping: BodyMapping::Embed,
-                                source_note,
+                                source_note: Some(absolute.clone()),
                                 embed_ancestors: child_ancestors,
-                                quarto: embed_quarto,
+                                quarto: is_quarto_path(absolute),
                             },
-                        })
+                        ))
                     }
                     _ => {
                         callout_bodies.remove(&start);
@@ -2776,34 +2807,9 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                             }
                         };
                         (!body_source.trim().is_empty()).then(|| {
-                            let start = marker.range.start.to_offset(&snapshot);
-                            let slot = callout_bodies
-                                .get(&start)
-                                .filter(|body| {
-                                    body.source == body_source
-                                        && body.mapping == mapping
-                                        && body.source_note == parent_source_note
-                                })
-                                .map(|body| body.slot.clone())
-                                .unwrap_or_default();
-                            callout_bodies.insert(
-                                start,
-                                CalloutBody {
-                                    range: marker.range.clone(),
-                                    source: body_source.clone(),
-                                    mapping,
-                                    source_note: parent_source_note.clone(),
-                                    slot: slot.clone(),
-                                },
-                            );
-                            CalloutBodyEditor {
-                                slot,
-                                source: body_source,
-                                language: language.clone(),
-                                language_registry: language_registry.clone(),
-                                project: project.clone(),
-                                image_cache: image_cache.clone(),
-                                parent: CalloutParent {
+                            body_editor(
+                                body_source.into(),
+                                CalloutParent {
                                     editor: weak_editor.clone(),
                                     range: marker.range.clone(),
                                     base_directory: base_directory.clone(),
@@ -2813,7 +2819,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                                     embed_ancestors: ancestors.clone(),
                                     quarto,
                                 },
-                            }
+                            )
                         })
                     })
                     .flatten();
@@ -2911,32 +2917,20 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         let Some(cached) = callout_bodies.get(&start) else {
             continue;
         };
-        let Some(body) = cached.slot.get().cloned() else {
-            continue;
-        };
-        if matches!(marker.kind, BlockRenderKind::Embed { .. }) {
-            // The rest describes the embedded note, which edits here leave alone.
-            body.update(cx, |body, _| {
-                if let Some(parent) = body
-                    .addon_mut::<LivePreviewAddon>()
-                    .and_then(|addon| addon.callout.as_mut())
-                {
-                    parent.range = marker.range.clone();
-                }
-            });
-            continue;
+        let mut state = cached.state.lock();
+        state.parent.range = marker.range.clone();
+        if !matches!(state.parent.mapping, BodyMapping::Embed) {
+            state.parent.base_directory.clone_from(&base_directory);
+            state.parent.definitions = definitions.clone();
+            state.parent.source_note.clone_from(&parent_source_note);
+            state.parent.embed_ancestors.clone_from(&ancestors);
+            state.parent.quarto = quarto;
         }
-        let parent = CalloutParent {
-            editor: weak_editor.clone(),
-            range: marker.range.clone(),
-            base_directory: base_directory.clone(),
-            definitions: definitions.clone(),
-            mapping: cached.mapping,
-            source_note: parent_source_note.clone(),
-            embed_ancestors: ancestors.clone(),
-            quarto,
-        };
-        body.update(cx, |body, cx| set_callout_parent(body, parent, cx));
+        if let Some(body) = state.editor.clone() {
+            let parent = state.parent.clone();
+            drop(state);
+            body.update(cx, |body, cx| set_callout_parent(body, parent, cx));
+        }
     }
 
     // Every source row a widget replaces maps to the widget's first row, so a
@@ -8430,13 +8424,12 @@ enum BodyMapping {
 /// It is built when the callout is first drawn rather than when decorations
 /// are applied: a note can hold hundreds of callouts, few of them on screen.
 struct CalloutBodyEditor {
-    slot: CalloutBodySlot,
-    source: String,
+    body: Arc<CalloutBody>,
+    cache: Arc<parking_lot::Mutex<CalloutBodyCache>>,
     language: Option<Arc<Language>>,
     language_registry: Option<Arc<LanguageRegistry>>,
     project: Option<Entity<Project>>,
     image_cache: Entity<RetainAllImageCache>,
-    parent: CalloutParent,
 }
 
 /// Where the text of an embedded body editor lives in `editor`.
@@ -8505,16 +8498,31 @@ const CALLOUT_SYNC_PARSE_TIMEOUT: std::time::Duration = std::time::Duration::fro
 
 impl CalloutBodyEditor {
     fn render(&self, window: &mut Window, cx: &mut App) -> CalloutBodyElement {
-        let editor = self
-            .slot
-            .get_or_init(|| self.create_editor(window, cx))
-            .clone();
+        let (editor, muted) = {
+            let state = self.body.state.lock();
+            (state.editor.clone(), state.parent.muted_text())
+        };
+        let editor = editor.unwrap_or_else(|| {
+            let parent = self.body.state.lock().parent.clone();
+            let editor = self.create_editor(parent, window, cx);
+            self.body.state.lock().editor = Some(editor.clone());
+            editor
+        });
+        {
+            let mut cache = self.cache.lock();
+            if cache.drawn.is_empty() {
+                // A frame may measure the same block repeatedly. Evict only
+                // after the full set of visible bodies is known.
+                let cache = self.cache.clone();
+                window.defer(cx, move |window, cx| cache.lock().finish_frame(window, cx));
+            }
+            cache
+                .drawn
+                .insert(editor.entity_id(), Arc::downgrade(&self.body));
+        }
         let settings = theme_settings::ThemeSettings::get_global(cx);
         let text_style = TextStyleRefinement {
-            color: self
-                .parent
-                .muted_text()
-                .then(|| cx.theme().colors().text_muted),
+            color: muted.then(|| cx.theme().colors().text_muted),
             font_family: Some(note_font(cx).family),
             font_features: Some(settings.buffer_font.features.clone()),
             font_fallbacks: settings.buffer_font.fallbacks.clone(),
@@ -8530,9 +8538,14 @@ impl CalloutBodyEditor {
         }
     }
 
-    fn create_editor(&self, window: &mut Window, cx: &mut App) -> Entity<Editor> {
+    fn create_editor(
+        &self,
+        parent: CalloutParent,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<Editor> {
         let buffer = cx.new(|cx| {
-            let mut buffer = Buffer::local(self.source.clone(), cx);
+            let mut buffer = Buffer::local(self.body.source.to_string(), cx);
             if let Some(language_registry) = self.language_registry.clone() {
                 buffer.set_language_registry(language_registry);
             }
@@ -8559,7 +8572,7 @@ impl CalloutBodyEditor {
             editor.set_soft_wrap_mode(SoftWrap::EditorWidth, cx);
             editor.disable_mouse_wheel_zoom();
             editor.disable_scrollbars_and_minimap(window, cx);
-            attach_live_preview(&mut editor, Some(self.parent.clone()), window, cx);
+            attach_live_preview(&mut editor, Some(parent), window, cx);
             if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
                 addon.image_cache = self.image_cache.clone();
             }

@@ -4514,7 +4514,7 @@ fn callout_body_editors(
             .expect("live preview is attached")
             .callout_bodies
             .iter()
-            .filter_map(|body| body.slot.get().cloned())
+            .filter_map(|body| body.state.lock().editor.clone())
             .collect()
     })
 }
@@ -4524,6 +4524,64 @@ fn only_callout_body(cx: &mut EditorTestContext) -> Entity<Editor> {
     let mut bodies = callout_body_editors(&editor, &mut cx.cx);
     assert_eq!(bodies.len(), 1, "one callout body is on screen");
     bodies.remove(0)
+}
+
+#[gpui::test]
+async fn test_scrolling_releases_cold_callout_editors_but_keeps_reader_state(
+    cx: &mut TestAppContext,
+) {
+    let mut cx = markdown_test_context(cx).await;
+    let tail = "> [!note] Other\n> extra\n\n".repeat(80);
+    cx.set_state(&format!(
+        "ˇintro\n\n> [!note] Outer\n> > [!tip]- Inner\n> > folded\n\n> [!note] Task\n> - [ ] unique task\n\n{tail}"
+    ));
+    cx.executor().run_until_parked();
+    let editor = cx.editor.clone();
+    let find_body = |text: &str, cx: &mut EditorTestContext| {
+        callout_body_editors(&editor, &mut cx.cx)
+            .into_iter()
+            .find(|body| body.read_with(&cx.cx, |body, cx| body.text(cx).contains(text)))
+            .expect("the body is mounted")
+    };
+    let original = find_body("unique task", &mut cx).entity_id();
+    click_debug_element(&mut cx, "mdlp-callout-title-Inner");
+    let scroll = |row: f64, cx: &mut EditorTestContext| {
+        cx.update_editor(|editor, window, cx| {
+            editor.set_scroll_position(gpui::point(0., row), window, cx);
+        });
+        cx.cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.executor().run_until_parked();
+    };
+    for row in (10..=180).step_by(10) {
+        scroll(f64::from(row), &mut cx);
+    }
+    assert!(
+        callout_body_editors(&editor, &mut cx.cx)
+            .iter()
+            .all(|body| body.entity_id() != original)
+    );
+
+    cx.update_editor(|editor, _, cx| {
+        editor.edit([(Point::new(1, 0)..Point::new(1, 0), "added above\n")], cx);
+    });
+    scroll(0., &mut cx);
+    let outer = find_body("folded", &mut cx);
+    assert_eq!(callout_body_editors(&outer, &mut cx.cx).len(), 1);
+    let task = find_body("unique task", &mut cx);
+    assert_ne!(task.entity_id(), original);
+    let marker = task.update(&mut cx.cx, |body, cx| {
+        let snapshot = body.buffer().read(cx).snapshot(cx);
+        snapshot.anchor_before(Point::new(0, 2))..snapshot.anchor_after(Point::new(0, 5))
+    });
+    cx.cx
+        .update(|_, cx| toggle_task_marker(&task.downgrade(), &marker, false, cx));
+    cx.executor().run_until_parked();
+    cx.assert_editor_state(&format!(
+        "ˇintro\nadded above\n\n> [!note] Outer\n> > [!tip]- Inner\n> > folded\n\n> [!note] Task\n> - [x] unique task\n\n{tail}"
+    ));
 }
 
 #[gpui::test]
