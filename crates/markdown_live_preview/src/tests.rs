@@ -5313,9 +5313,6 @@ async fn markdown_vault_test_context<'a>(
     (editor, fs, cx)
 }
 
-/// The markdown a transclusion widget is currently drawing, or the state it is
-/// reporting instead. Read from the applied block's source, which is where
-/// `EmbedState::reuse_key` records what reached the screen.
 fn embed_block_sources(editor: &Entity<Editor>, cx: &mut gpui::VisualTestContext) -> Vec<String> {
     editor.update(cx, |editor, _| {
         editor
@@ -5323,8 +5320,13 @@ fn embed_block_sources(editor: &Entity<Editor>, cx: &mut gpui::VisualTestContext
             .unwrap()
             .applied_blocks
             .iter()
-            .filter(|block| block.source.starts_with('\u{0}'))
-            .map(|block| block.source.clone())
+            .filter_map(|block| block.embed.as_deref())
+            .map(|state| match state {
+                EmbedState::Loading => "loading".into(),
+                EmbedState::Missing => "missing".into(),
+                EmbedState::Recursive { .. } => "recursive".into(),
+                EmbedState::Ready { body, .. } => body.to_string(),
+            })
             .collect()
     })
 }
@@ -10398,4 +10400,69 @@ fn test_math_eviction_respects_reuse_and_bounds_small_entries() {
     assert!(!cache.entries.contains_key(&key(1)));
     assert_eq!(cache.entries.len(), INACTIVE_MATH_COUNT);
     assert_eq!(cache.by_age.len(), cache.entries.len());
+}
+
+#[gpui::test]
+async fn test_embeds_release_when_preview_is_disabled(cx: &mut TestAppContext) {
+    let (editor, _fs, cx) = markdown_vault_test_context(
+        cx,
+        &[
+            (
+                "Note.md",
+                "Intro\n\n![[Child]]\n\n![[Child]]\n\n![[Absent]]\n",
+            ),
+            ("Child.md", "Hello"),
+        ],
+        "Note.md",
+    )
+    .await;
+    editor.update(cx, |editor, cx| {
+        let cache = cx.global::<EmbedCache>();
+        assert_eq!(cache.entries.len(), 2);
+        assert!(cache.readers.values().all(|count| *count == 1));
+        editor
+            .addon_mut::<LivePreviewAddon>()
+            .expect("preview")
+            .enabled_override = Some(false);
+        recompute(editor, cx);
+        let cache = cx.global::<EmbedCache>();
+        assert!(cache.entries.is_empty() && cache.readers.is_empty());
+    });
+}
+
+#[gpui::test]
+async fn test_embed_cache_follows_the_last_body_reader(cx: &mut TestAppContext) {
+    let (editor, _fs, cx) = markdown_vault_test_context(
+        cx,
+        &[
+            (
+                "Note.md",
+                "Intro\n\n> [!note] First\n> ![[Child]]\n\n> [!tip] Second\n> ![[Child]]\n",
+            ),
+            ("Child.md", "Shared text"),
+        ],
+        "Note.md",
+    )
+    .await;
+    let mut readers = callout_body_editors(&editor, cx);
+    assert_eq!(readers.len(), 2);
+    for reader in &readers {
+        assert_eq!(embed_block_sources(reader, cx), ["Shared text"]);
+    }
+    let first = readers.pop().expect("second reader");
+    first.update(cx, |body, cx| {
+        body.addon_mut::<LivePreviewAddon>()
+            .expect("preview")
+            .enabled_override = Some(false);
+        recompute(body, cx);
+        assert_eq!(cx.global::<EmbedCache>().entries.len(), 1);
+    });
+    let second = readers.pop().expect("first reader");
+    second.update(cx, |body, cx| {
+        body.addon_mut::<LivePreviewAddon>()
+            .expect("preview")
+            .enabled_override = Some(false);
+        recompute(body, cx);
+        assert!(cx.global::<EmbedCache>().entries.is_empty());
+    });
 }

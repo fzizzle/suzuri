@@ -749,7 +749,19 @@ fn attach_live_preview(
         }));
     }
 
+    subscriptions.push(cx.on_release(|editor, cx| {
+        if let Some(addon) = editor.addon::<LivePreviewAddon>()
+            && !addon.embed_keys.is_empty()
+            && cx.has_global::<EmbedCache>()
+        {
+            let cache = cx.global_mut::<EmbedCache>();
+            for key in &addon.embed_keys {
+                cache.release(key);
+            }
+        }
+    }));
     editor.register_addon(LivePreviewAddon {
+        embed_keys: HashSet::default(),
         enabled_override: if callout.is_some() {
             // Drawn only where its note is in live preview.
             Some(true)
@@ -797,6 +809,7 @@ fn attach_live_preview(
 }
 
 struct LivePreviewAddon {
+    embed_keys: HashSet<EmbedKey>,
     /// Per-editor override set by the toggle action; falls back to the setting.
     enabled_override: Option<bool>,
     /// Cache backing every local image this editor renders, so a file changed
@@ -1494,6 +1507,9 @@ enum FrontmatterValue {
 }
 
 struct AppliedBlock {
+    // Compare the resolved path and shared content directly. Formatting the
+    // full target into the source key would copy it on every selection move.
+    embed: Option<Box<EmbedState>>,
     /// Reused blocks skip construction, but still need their render results.
     math_keys: Vec<MathKey>,
     range: Range<Anchor>,
@@ -1657,6 +1673,40 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
         return;
     };
     addon.markers = markers.clone();
+    if !addon.embed_keys.is_empty()
+        || markers.as_ref().is_some_and(|markers| {
+            markers
+                .blocks
+                .iter()
+                .any(|block| matches!(block.kind, BlockRenderKind::Embed { .. }))
+        })
+    {
+        // Keep a note cached while its source is revealed, but do not retain
+        // its text for the rest of the session after the last reader closes.
+        let directory = buffer_base_directory(editor, cx);
+        let keys = markers
+            .iter()
+            .flat_map(|markers| &markers.blocks)
+            .filter_map(|block| match &block.kind {
+                BlockRenderKind::Embed { target, section } => Some(EmbedKey {
+                    source_directory: directory.clone(),
+                    target: target.clone(),
+                    section: section.clone(),
+                }),
+                _ => None,
+            })
+            .collect::<HashSet<_>>();
+        if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+            let cache = cx.default_global::<EmbedCache>();
+            for key in addon.embed_keys.difference(&keys) {
+                cache.release(key);
+            }
+            for key in keys.difference(&addon.embed_keys) {
+                *cache.readers.entry(key.clone()).or_default() += 1;
+            }
+            addon.embed_keys = keys;
+        }
+    }
     apply_note_font(editor, markers.is_some(), cx);
     apply_emphasis_highlights(editor, markers.as_deref(), cx);
     apply_heading_line_styles(editor, markers.as_deref(), cx);
@@ -2429,7 +2479,6 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     }
                     other => other,
                 };
-                source = state.reuse_key();
                 Some(state)
             }
             _ => None,
@@ -2474,6 +2523,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         let keep = mounted_block_ids.contains(&applied.block_id)
             && desired_blocks.get(&key).is_some_and(|desired| {
                 desired.source == applied.source
+                    && desired.embed.as_ref() == applied.embed.as_deref()
                     && desired.below == applied.below
                     && desired.collapsed == applied.collapsed
                     && desired.marker.kind == applied.kind
@@ -2749,7 +2799,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 render_frontmatter_block(weak_editor.clone(), marker.range.clone(), source.clone())
             }
             BlockRenderKind::Embed { target, section } => {
-                let state = embed.unwrap_or(EmbedState::Missing);
+                let state = embed.clone().unwrap_or(EmbedState::Missing);
                 let start = marker.range.start.to_offset(&snapshot);
                 let body = match &state {
                     EmbedState::Ready { body, absolute, .. } if !body.trim().is_empty() => {
@@ -2862,6 +2912,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             priority: 0,
         });
         pending_applied.push((
+            embed.map(Box::new),
             block_math,
             marker.range.clone(),
             source,
@@ -2884,11 +2935,22 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     if !blocks_to_insert.is_empty() {
         let block_ids = editor.insert_blocks(blocks_to_insert, block_autoscroll.take(), cx);
         for (
-            (math_keys, range, source, below, collapsed, kind, height_estimate, indent_columns),
+            (
+                embed,
+                math_keys,
+                range,
+                source,
+                below,
+                collapsed,
+                kind,
+                height_estimate,
+                indent_columns,
+            ),
             block_id,
         ) in pending_applied.into_iter().zip(block_ids)
         {
             new_applied_blocks.push(AppliedBlock {
+                embed,
                 math_keys,
                 range,
                 source,
@@ -3202,6 +3264,22 @@ enum EmbedEntry {
 #[derive(Default)]
 struct EmbedCache {
     entries: HashMap<EmbedKey, EmbedEntry>,
+    readers: HashMap<EmbedKey, usize>,
+}
+
+impl EmbedCache {
+    fn release(&mut self, key: &EmbedKey) {
+        if let Some(count) = self.readers.get_mut(key) {
+            *count -= 1;
+            if *count == 0 {
+                self.readers.remove(key);
+                // Keep one in-flight request if the note is reopened immediately.
+                if !matches!(self.entries.get(key), Some(EmbedEntry::Pending(_))) {
+                    self.entries.remove(key);
+                }
+            }
+        }
+    }
 }
 
 impl gpui::Global for EmbedCache {}
@@ -3228,19 +3306,6 @@ enum EmbedState {
 }
 
 impl EmbedState {
-    /// A string standing in for the block's source in the reuse check. An
-    /// embed draws the note it points at, not the `![[..]]` that points
-    /// there, so a load finishing after the block was inserted has to change
-    /// this or the new content never reaches the screen.
-    fn reuse_key(&self) -> String {
-        match self {
-            Self::Loading => "\u{0}loading".to_string(),
-            Self::Missing => "\u{0}missing".to_string(),
-            Self::Recursive { .. } => "\u{0}recursive".to_string(),
-            Self::Ready { body, .. } => format!("\u{0}ready\n{body}"),
-        }
-    }
-
     /// The folder an embedded note's relative image paths resolve against:
     /// the embedded note's own, since that is where its author wrote them,
     /// not the folder of the note embedding it.
@@ -3308,6 +3373,11 @@ fn embed_state(
             })
             .await;
         cx.update(|cx| {
+            let cache = cx.global_mut::<EmbedCache>();
+            if !cache.readers.contains_key(&key) {
+                cache.entries.remove(&key);
+                return;
+            }
             let entry = match loaded {
                 Ok(text) => {
                     let body = match &key.section {
@@ -3326,7 +3396,7 @@ fn embed_state(
                 }
                 Err(_) => EmbedEntry::Missing,
             };
-            let previous = cx.global_mut::<EmbedCache>().entries.insert(key, entry);
+            let previous = cache.entries.insert(key, entry);
             if let Some(EmbedEntry::Pending(waiting)) = previous {
                 for editor in waiting.iter().filter_map(WeakEntity::upgrade) {
                     editor.update(cx, recompute);
