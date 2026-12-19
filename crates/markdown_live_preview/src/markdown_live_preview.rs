@@ -3555,6 +3555,10 @@ struct MathCache {
     readers: HashMap<MathKey, Vec<WeakEntity<Editor>>>,
     queue: std::collections::VecDeque<MathKey>,
     running: bool,
+    inactive: HashMap<MathKey, (u64, usize)>,
+    by_age: BTreeMap<u64, MathKey>,
+    last_used: u64,
+    inactive_bytes: usize,
 }
 
 impl gpui::Global for MathCache {}
@@ -3573,17 +3577,51 @@ const MATH_LAYOUT_EM: f32 = 64.0;
 /// applies (`.katex { font-size: 1.21em }`).
 const MATH_FONT_SCALE: f32 = 1.21;
 
+// This only bounds the reusable payload after the last editor lets go.
+// Visible formulas must stay available to the render closures.
+const INACTIVE_MATH_BYTES: usize = 8 * 1024 * 1024;
+const INACTIVE_MATH_COUNT: usize = 1024;
+
 impl MathCache {
+    fn retire(&mut self, key: &MathKey) {
+        let bytes = key.source.len()
+            + match self.entries.get(key) {
+                Some(MathEntry::Ready { svg, .. }) => svg.len(),
+                Some(MathEntry::Failed { message }) => message.len(),
+                // The queue and the completion path discard abandoned jobs.
+                Some(MathEntry::Pending) | None => return,
+            };
+        self.last_used += 1;
+        self.inactive.insert(key.clone(), (self.last_used, bytes));
+        self.by_age.insert(self.last_used, key.clone());
+        self.inactive_bytes += bytes;
+        while self.inactive_bytes > INACTIVE_MATH_BYTES || self.inactive.len() > INACTIVE_MATH_COUNT
+        {
+            let Some((_, oldest)) = self.by_age.pop_first() else {
+                break;
+            };
+            if let Some((_, bytes)) = self.inactive.remove(&oldest) {
+                self.inactive_bytes -= bytes;
+                self.entries.remove(&oldest);
+            }
+        }
+    }
+
     fn unsubscribe(&mut self, key: &MathKey, editor: &WeakEntity<Editor>) {
         if let Some(readers) = self.readers.get_mut(key) {
             readers.retain(|reader| reader != editor);
             if readers.is_empty() {
                 self.readers.remove(key);
+                self.retire(key);
             }
         }
     }
 
     fn subscribe(&mut self, key: &MathKey, editor: &WeakEntity<Editor>) {
+        if let Some((age, bytes)) = self.inactive.remove(key) {
+            self.by_age.remove(&age);
+            self.inactive_bytes -= bytes;
+        }
         self.readers
             .entry(key.clone())
             .or_default()

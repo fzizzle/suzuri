@@ -10210,3 +10210,64 @@ fn test_math_queue_skips_retired_requests_and_bounds_work() {
     assert_eq!(cache.take_batch().len(), 7);
     assert_eq!(cache.entries.len(), 39);
 }
+
+#[test]
+fn test_math_eviction_preserves_shared_results_until_the_last_reader_leaves() {
+    let mut cache = MathCache::default();
+    let first = WeakEntity::<Editor>::new_invalid();
+    let second = WeakEntity::<Editor>::new_invalid();
+    let key = MathKey {
+        source: "x".into(),
+        style: MathStyle::Inline,
+    };
+    cache.subscribe(&key, &first);
+    cache.subscribe(&key, &second);
+    assert_eq!(cache.take_batch().len(), 1);
+    cache.entries.insert(
+        key.clone(),
+        MathEntry::Ready {
+            svg: Arc::from(vec![0u8; INACTIVE_MATH_BYTES]),
+            width_em: 1.,
+            height_em: 1.,
+            baseline_fraction: 0.,
+        },
+    );
+    cache.unsubscribe(&key, &first);
+    assert!(cache.entries.contains_key(&key));
+    assert_eq!(cache.inactive_bytes, 0);
+    cache.unsubscribe(&key, &second);
+    assert!(!cache.entries.contains_key(&key));
+    assert_eq!(cache.inactive_bytes, 0);
+    cache.subscribe(&key, &first);
+    assert_eq!(cache.take_batch().len(), 1);
+}
+
+#[test]
+fn test_math_eviction_respects_reuse_and_bounds_small_entries() {
+    let mut cache = MathCache::default();
+    let owner = WeakEntity::<Editor>::new_invalid();
+    let key = |n: usize| MathKey {
+        source: format!("x_{n}").into(),
+        style: MathStyle::Inline,
+    };
+    for n in 0..=INACTIVE_MATH_COUNT {
+        if n == INACTIVE_MATH_COUNT {
+            cache.subscribe(&key(0), &owner);
+            assert!(cache.queue.is_empty());
+            cache.unsubscribe(&key(0), &owner);
+        }
+        let current = key(n);
+        cache.entries.insert(
+            current.clone(),
+            MathEntry::Failed {
+                message: "invalid".into(),
+            },
+        );
+        cache.subscribe(&current, &owner);
+        cache.unsubscribe(&current, &owner);
+    }
+    assert!(cache.entries.contains_key(&key(0)));
+    assert!(!cache.entries.contains_key(&key(1)));
+    assert_eq!(cache.entries.len(), INACTIVE_MATH_COUNT);
+    assert_eq!(cache.by_age.len(), cache.entries.len());
+}
