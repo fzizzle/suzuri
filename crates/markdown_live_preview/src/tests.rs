@@ -4956,9 +4956,13 @@ async fn test_callout_grows_for_a_tall_inline_formula(cx: &mut TestAppContext) {
     };
     let set_formula = |entry: MathEntry, cx: &mut EditorTestContext| {
         cx.cx.update(|window, cx| {
-            cx.default_global::<MathCache>()
-                .entries
-                .insert(key.clone(), entry);
+            if matches!(entry, MathEntry::Pending) {
+                cx.default_global::<MathCache>()
+                    .entries
+                    .insert(key.clone(), entry);
+            } else {
+                finish_math_batch([(key.clone(), entry)], cx);
+            }
             window.refresh();
         });
         for _ in 0..5 {
@@ -10163,4 +10167,46 @@ async fn test_collapsed_math_waits_for_its_body(cx: &mut TestAppContext) {
             Some(MathEntry::Ready { .. })
         ));
     });
+}
+
+#[gpui::test]
+async fn test_math_requests_follow_the_editor_and_reused_widgets(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state("ˇtitle $x$ and $x$\n\n$$ y $$\n\n| $z$ | B |\n| --- | --- |\n| a | b |");
+    cx.executor().run_until_parked();
+    cx.update_editor(|editor, _, cx| {
+        apply_decorations(editor, cx);
+        let cache = cx.global::<MathCache>();
+        assert_eq!(cache.readers.len(), 3);
+        assert!(cache.readers.values().all(|editors| editors.len() == 1));
+        assert!(
+            cache
+                .entries
+                .values()
+                .all(|entry| matches!(entry, MathEntry::Ready { .. }))
+        );
+        assert!(cache.queue.is_empty() && !cache.running);
+    });
+    cx.set_state("ˇno math");
+    cx.executor().run_until_parked();
+    cx.update(|_, cx| assert!(cx.global::<MathCache>().readers.is_empty()));
+}
+
+#[test]
+fn test_math_queue_skips_retired_requests_and_bounds_work() {
+    let mut cache = MathCache::default();
+    let reader = WeakEntity::<Editor>::new_invalid();
+    for n in 0..40 {
+        let key = MathKey {
+            source: format!("x_{n}").into(),
+            style: MathStyle::Inline,
+        };
+        cache.subscribe(&key, &reader);
+        if n == 0 {
+            cache.unsubscribe(&key, &reader);
+        }
+    }
+    assert_eq!(cache.take_batch().len(), 32);
+    assert_eq!(cache.take_batch().len(), 7);
+    assert_eq!(cache.entries.len(), 39);
 }

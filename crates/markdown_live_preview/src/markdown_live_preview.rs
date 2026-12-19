@@ -413,9 +413,18 @@ fn attach_live_preview(
         recompute(editor, cx);
     }));
 
-    // A formula's height is known only once its render finishes, after the
-    // decorations pass that concealed it.
-    subscriptions.push(cx.observe_global::<MathCache>(apply_math_line_styles));
+    let owner = cx.weak_entity();
+    subscriptions.push(cx.on_release(move |editor, cx| {
+        if let Some(addon) = editor.addon::<LivePreviewAddon>()
+            && !addon.math_keys.is_empty()
+            && cx.has_global::<MathCache>()
+        {
+            let cache = cx.global_mut::<MathCache>();
+            for key in &addon.math_keys {
+                cache.unsubscribe(key, &owner);
+            }
+        }
+    }));
 
     let weak_editor = cx.weak_entity();
     subscriptions.push(
@@ -767,6 +776,7 @@ fn attach_live_preview(
         image_move: None,
         callout_collapse: Vec::new(),
         concealed_math: Vec::new(),
+        math_keys: HashSet::default(),
         math_line_styles: BTreeMap::new(),
         reveal_requires_focus: callout.is_some(),
         focused: false,
@@ -839,6 +849,9 @@ struct LivePreviewAddon {
     /// not replaced by a block widget,
     /// whose rows `apply_math_line_styles` grows to fit.
     concealed_math: Vec<(Range<Anchor>, MathKey)>,
+    /// Includes table and display formulas, which need a repaint even when
+    /// they cannot change an inline row height.
+    math_keys: HashSet<MathKey>,
     /// Line styles `apply_math_line_styles` last applied, by key.
     math_line_styles: BTreeMap<usize, Vec<Range<Anchor>>>,
     /// Set by [`reveal_source_only_while_focused`]: the selection reveals
@@ -1479,6 +1492,8 @@ enum FrontmatterValue {
 }
 
 struct AppliedBlock {
+    /// Reused blocks skip construction, but still need their render results.
+    math_keys: Vec<MathKey>,
     range: Range<Anchor>,
     source: String,
     kind: BlockRenderKind,
@@ -2456,6 +2471,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             },
             _ => marker.height_estimate,
         };
+        let mut block_math = Vec::new();
         let render = match &marker.kind {
             BlockRenderKind::Heading { .. } => {
                 debug_assert!(false, "headings use native line typography");
@@ -2580,7 +2596,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                         )
                     })
                 };
-                let cell_pieces = |range: &Range<Anchor>, cx: &mut Context<Editor>| {
+                let mut cell_pieces = |range: &Range<Anchor>, cx: &mut Context<Editor>| {
                     let start = range.start.to_offset(&snapshot);
                     let end = range.end.to_offset(&snapshot);
                     let text: String = snapshot.text_for_range(start..end).collect();
@@ -2602,7 +2618,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                                     source: SharedString::from(source.to_string()),
                                     style: MathStyle::Inline,
                                 };
-                                request_math_render(key.clone(), cx);
+                                block_math.push(key.clone());
                                 CellPiece::Math(key)
                             }
                         })
@@ -2813,17 +2829,15 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 )
             }
             BlockRenderKind::Math { source } => {
-                request_math_render(
-                    MathKey {
-                        source: SharedString::from(source.clone()),
-                        style: MathStyle::Display,
-                    },
-                    cx,
-                );
+                let source = SharedString::from(source.clone());
+                block_math.push(MathKey {
+                    source: source.clone(),
+                    style: MathStyle::Display,
+                });
                 render_math_block(
                     weak_editor.clone(),
                     marker.range.clone(),
-                    SharedString::from(source.clone()),
+                    source,
                     below,
                     marker.indent_columns,
                 )
@@ -2842,6 +2856,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             priority: 0,
         });
         pending_applied.push((
+            block_math,
             marker.range.clone(),
             source,
             below,
@@ -2862,10 +2877,13 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     }
     if !blocks_to_insert.is_empty() {
         let block_ids = editor.insert_blocks(blocks_to_insert, block_autoscroll.take(), cx);
-        for ((range, source, below, collapsed, kind, height_estimate, indent_columns), block_id) in
-            pending_applied.into_iter().zip(block_ids)
+        for (
+            (math_keys, range, source, below, collapsed, kind, height_estimate, indent_columns),
+            block_id,
+        ) in pending_applied.into_iter().zip(block_ids)
         {
             new_applied_blocks.push(AppliedBlock {
+                math_keys,
                 range,
                 source,
                 kind,
@@ -2940,9 +2958,13 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
 
     // A table or body editor requests its own math. Requesting it from
     // the host too would typeset even the contents of collapsed callouts.
-    for (_, key) in &concealed_math {
-        request_math_render(key.clone(), cx);
-    }
+    let math_keys = concealed_math
+        .iter()
+        .map(|(_, key)| key)
+        .chain(new_applied_blocks.iter().flat_map(|block| &block.math_keys))
+        .cloned()
+        .collect();
+    update_math_requests(editor, math_keys, cx);
 
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
         addon.concealed_math = concealed_math;
@@ -3090,6 +3112,7 @@ fn clear_decorations(
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
         addon.concealed_math.clear();
     }
+    update_math_requests(editor, HashSet::default(), cx);
     apply_math_line_styles(editor, cx);
     if !applied_blocks.is_empty() {
         let block_ids = applied_blocks
@@ -3521,7 +3544,7 @@ enum MathEntry {
     Failed { message: SharedString },
 }
 
-/// Rasterized formulas, keyed by content.
+/// Typeset formulas, keyed by content.
 ///
 /// This is a global rather than per-editor state because rendering depends
 /// only on [`MathKey`], and because the placeholder closure that reads it
@@ -3529,6 +3552,9 @@ enum MathEntry {
 #[derive(Default)]
 struct MathCache {
     entries: HashMap<MathKey, MathEntry>,
+    readers: HashMap<MathKey, Vec<WeakEntity<Editor>>>,
+    queue: std::collections::VecDeque<MathKey>,
+    running: bool,
 }
 
 impl gpui::Global for MathCache {}
@@ -3547,60 +3573,137 @@ const MATH_LAYOUT_EM: f32 = 64.0;
 /// applies (`.katex { font-size: 1.21em }`).
 const MATH_FONT_SCALE: f32 = 1.21;
 
-/// Ensures a render for `key` is in flight or complete, and returns whether
-/// the cache already holds a finished image.
-///
-/// Called from `apply_decorations` rather than from the placeholder closure:
-/// kicking off work during render would spawn a task on every frame.
-fn request_math_render(key: MathKey, cx: &mut App) {
-    // Read without `default_global`, which notifies `MathCache` observers on
-    // every call: a cache hit must not wake every editor's math line styles.
-    if cx
-        .try_global::<MathCache>()
-        .is_some_and(|cache| cache.entries.contains_key(&key))
-    {
+impl MathCache {
+    fn unsubscribe(&mut self, key: &MathKey, editor: &WeakEntity<Editor>) {
+        if let Some(readers) = self.readers.get_mut(key) {
+            readers.retain(|reader| reader != editor);
+            if readers.is_empty() {
+                self.readers.remove(key);
+            }
+        }
+    }
+
+    fn subscribe(&mut self, key: &MathKey, editor: &WeakEntity<Editor>) {
+        self.readers
+            .entry(key.clone())
+            .or_default()
+            .push(editor.clone());
+        self.entries.entry(key.clone()).or_insert_with(|| {
+            self.queue.push_back(key.clone());
+            MathEntry::Pending
+        });
+    }
+
+    fn take_batch(&mut self) -> Vec<MathKey> {
+        let mut batch = Vec::new();
+        while batch.len() < 32 {
+            let Some(key) = self.queue.pop_front() else {
+                break;
+            };
+            // A fast edit or close can retire a formula before it runs.
+            if self.readers.contains_key(&key) {
+                batch.push(key);
+            } else {
+                self.entries.remove(&key);
+            }
+        }
+        batch
+    }
+}
+
+fn update_math_requests(editor: &mut Editor, keys: HashSet<MathKey>, cx: &mut Context<Editor>) {
+    let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
+        return;
+    };
+    if keys == addon.math_keys {
         return;
     }
-    cx.default_global::<MathCache>()
-        .entries
-        .insert(key.clone(), MathEntry::Pending);
+    let owner = cx.weak_entity();
+    let cache = cx.default_global::<MathCache>();
+    for key in addon.math_keys.difference(&keys) {
+        cache.unsubscribe(key, &owner);
+    }
+    for key in keys.difference(&addon.math_keys) {
+        cache.subscribe(key, &owner);
+    }
+    addon.math_keys = keys;
+    if cache.running || cache.queue.is_empty() {
+        return;
+    }
+    cache.running = true;
+    start_math_worker(cx);
+}
 
-    // `svg()` paints through an alpha mask and takes its color from the
-    // element's style, so the fill baked into the document never shows. That
-    // is why `MathKey` carries no color: one render serves every theme.
+// Bound both the number of tasks and the work per foreground update.
+// Finishing a batch wakes each interested editor once, even when it
+// contains many formulas. No window needs to be active to drain the queue.
+fn start_math_worker(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        loop {
+            let batch = cx.update(|cx| {
+                let cache = cx.global_mut::<MathCache>();
+                let batch = cache.take_batch();
+                cache.running = !batch.is_empty();
+                batch
+            });
+            if batch.is_empty() {
+                break;
+            }
+            let tasks = batch.chunks(batch.len().div_ceil(4)).map(|chunk| {
+                let keys = chunk.to_vec();
+                cx.background_spawn(async move {
+                    keys.into_iter()
+                        .map(|key| {
+                            let entry = render_math_entry(&key);
+                            (key, entry)
+                        })
+                        .collect::<Vec<_>>()
+                })
+            });
+            let results = futures::future::join_all(tasks).await;
+            cx.update(|cx| finish_math_batch(results.into_iter().flatten(), cx));
+        }
+    })
+    .detach();
+}
+
+fn render_math_entry(key: &MathKey) -> MathEntry {
+    // The alpha mask takes its color from the element, so one render serves
+    // every theme.
     let theme = MathTheme {
         text_color: gpui::black(),
         font_size: MATH_LAYOUT_EM,
     };
-    cx.spawn(async move |cx| {
-        let rendered = cx
-            .background_spawn({
-                let key = key.clone();
-                async move { math_render::render_to_svg(&key.source, key.style, &theme) }
-            })
-            .await;
+    match math_render::render_to_svg(&key.source, key.style, &theme) {
+        Ok(rendered) => MathEntry::Ready {
+            baseline_fraction: rendered.baseline_fraction(),
+            width_em: rendered.width_em,
+            height_em: rendered.height_em + rendered.depth_em,
+            svg: Arc::from(rendered.svg.into_bytes()),
+        },
+        Err(error) => MathEntry::Failed {
+            message: error.root_cause().to_string().into(),
+        },
+    }
+}
 
-        cx.update(|cx| {
-            let entry = match rendered {
-                Ok(rendered) => MathEntry::Ready {
-                    baseline_fraction: rendered.baseline_fraction(),
-                    width_em: rendered.width_em,
-                    height_em: rendered.height_em + rendered.depth_em,
-                    svg: Arc::from(rendered.svg.into_bytes()),
-                },
-                // The context layer only says which stage failed; the parser's
-                // own message is the part that tells the user what to fix.
-                Err(error) => MathEntry::Failed {
-                    message: error.root_cause().to_string().into(),
-                },
-            };
-            cx.global_mut::<MathCache>().entries.insert(key, entry);
-            // The placeholder closures read the cache during render, so every
-            // open editor needs a repaint to pick the new image up.
-            cx.refresh_windows();
+fn finish_math_batch(results: impl IntoIterator<Item = (MathKey, MathEntry)>, cx: &mut App) {
+    let cache = cx.global_mut::<MathCache>();
+    let mut affected = HashSet::default();
+    for (key, entry) in results {
+        if let Some(readers) = cache.readers.get(&key) {
+            affected.extend(readers.iter().cloned());
+            cache.entries.insert(key, entry);
+        } else {
+            cache.entries.remove(&key);
+        }
+    }
+    for reader in affected.iter().filter_map(WeakEntity::upgrade) {
+        reader.update(cx, |editor, cx| {
+            apply_math_line_styles(editor, cx);
+            cx.notify();
         });
-    })
-    .detach();
+    }
 }
 
 /// Builds an inline placeholder at the font size of the editor painting it.
