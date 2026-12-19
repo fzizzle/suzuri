@@ -16,12 +16,13 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{Arc, LazyLock},
+    sync::{Arc, LazyLock, OnceLock},
 };
 
 use collections::{HashMap, HashSet};
 use editor::{
-    Addon, Editor, EditorEvent, FoldPlaceholder, HighlightKey, RowHighlightOptions, RowMotion,
+    Addon, Editor, EditorEvent, EditorMode, FoldPlaceholder, HighlightKey, RowHighlightOptions,
+    RowMotion,
     display_map::{
         BlockId, BlockPlacement, BlockProperties, BlockStyle, Concealment, CustomBlockId,
         RenderBlock, ToDisplayPoint as _,
@@ -33,11 +34,14 @@ use gpui::{
     Resource, RetainAllImageCache, SharedString, SharedUri, StrikethroughStyle, Subscription,
     TextStyleRefinement, UnderlineStyle, WeakEntity, Window, actions, rems, svg,
 };
-use language::LanguageName;
+use language::{
+    Buffer, Capability, Language, LanguageName, LanguageRegistry, language_settings::SoftWrap,
+};
 use markdown::{HeadingLevelStyles, Markdown, MarkdownElement, MarkdownFont, MarkdownStyle};
 use math_render::{MathStyle, MathTheme};
 use multi_buffer::{
-    Anchor, MultiBufferOffset, MultiBufferRow, MultiBufferSnapshot, ToOffset as _, ToPoint as _,
+    Anchor, MultiBuffer, MultiBufferOffset, MultiBufferRow, MultiBufferSnapshot, ToOffset as _,
+    ToPoint as _,
 };
 use project::{PathChange, Project, ProjectPath};
 use settings::{IntoGpui as _, RegisterSetting, Settings, SettingsStore};
@@ -288,6 +292,10 @@ fn apply_note_font(editor: &mut Editor, rendering: bool, cx: &mut Context<Editor
     let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
         return;
     };
+    // A callout's body has its whole text style set where it is drawn.
+    if addon.callout.is_some() {
+        return;
+    }
     // Every full editor gets this addon, so leave alone the refinement of
     // one this font never touched.
     if addon.note_font_family == family {
@@ -308,7 +316,15 @@ fn register_editor(editor: &mut Editor, window: Option<&mut Window>, cx: &mut Co
     if !editor.mode().is_full() {
         return;
     }
+    attach_live_preview(editor, None, window, cx);
+}
 
+fn attach_live_preview(
+    editor: &mut Editor,
+    callout: Option<CalloutParent>,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
     // A file blamed for the previous launch's panic opens with live preview
     // off, since this crate's rendering is the likeliest home of a
     // file-specific panic; `ToggleLivePreview` turns it back on for a retry.
@@ -355,6 +371,7 @@ fn register_editor(editor: &mut Editor, window: Option<&mut Window>, cx: &mut Co
                 let mouse_down = editor.selections.pending_anchor().is_some();
                 if let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
                     && addon.reveal_requires_focus
+                    && addon.callout.is_none()
                 {
                     if focused && mouse_down {
                         addon.focus_awaits_mouse_up = true;
@@ -702,20 +719,40 @@ fn register_editor(editor: &mut Editor, window: Option<&mut Window>, cx: &mut Co
                 // A transclusion's content is baked into its block when the
                 // block is inserted, so unlike an image it needs a recompute
                 // rather than a repaint to pick a changed note up.
-                if !changed_notes.is_empty() && evict_embeds(&changed_notes, note_created, cx) {
-                    recompute(editor, cx);
+                // The cache is shared, so another editor may have evicted the
+                // entry first. Any editor showing a transclusion recomputes.
+                if !changed_notes.is_empty() {
+                    evict_embeds(&changed_notes, note_created, cx);
+                    let shows_embeds = editor
+                        .addon::<LivePreviewAddon>()
+                        .and_then(|addon| addon.markers.as_ref())
+                        .is_some_and(|markers| {
+                            markers
+                                .blocks
+                                .iter()
+                                .any(|block| matches!(block.kind, BlockRenderKind::Embed { .. }))
+                        });
+                    if shows_embeds {
+                        recompute(editor, cx);
+                    }
                 }
             }
         }));
     }
 
     editor.register_addon(LivePreviewAddon {
-        enabled_override: quarantined.then_some(false),
+        enabled_override: if callout.is_some() {
+            // Drawn only where its note is in live preview.
+            Some(true)
+        } else {
+            quarantined.then_some(false)
+        },
         note_font_family: None,
         image_cache,
         markers: None,
         applied_blocks: Vec::new(),
         markdown_blocks: HashMap::default(),
+        callout_bodies: Vec::new(),
         selected_image: None,
         active_cell: None,
         active_property: None,
@@ -731,9 +768,10 @@ fn register_editor(editor: &mut Editor, window: Option<&mut Window>, cx: &mut Co
         callout_collapse: Vec::new(),
         concealed_math: Vec::new(),
         math_line_styles: BTreeMap::new(),
-        reveal_requires_focus: false,
+        reveal_requires_focus: callout.is_some(),
         focused: false,
         focus_awaits_mouse_up: false,
+        callout,
         _subscriptions: subscriptions,
     });
 
@@ -756,6 +794,7 @@ struct LivePreviewAddon {
     markers: Option<Arc<MarkerSet>>,
     applied_blocks: Vec<AppliedBlock>,
     markdown_blocks: HashMap<(usize, usize), (String, Entity<Markdown>, Subscription)>,
+    callout_bodies: Vec<CalloutBody>,
     /// The image widget currently selected (Obsidian-style click state),
     /// identified by its marker range.
     selected_image: Option<Range<Anchor>>,
@@ -796,7 +835,8 @@ struct LivePreviewAddon {
     /// overriding the `+`/`-` their syntax asks for. Anchored, so the state
     /// follows the callout as text above it changes.
     callout_collapse: Vec<(Range<Anchor>, bool)>,
-    /// Inline formulas concealed behind their rendered image this pass,
+    /// Inline formulas concealed behind their rendered image this pass and
+    /// not replaced by a block widget,
     /// whose rows `apply_math_line_styles` grows to fit.
     concealed_math: Vec<(Range<Anchor>, MathKey)>,
     /// Line styles `apply_math_line_styles` last applied, by key.
@@ -811,6 +851,9 @@ struct LivePreviewAddon {
     /// The editor took focus from a mouse press that has not been released,
     /// so `focused` is still to be set.
     focus_awaits_mouse_up: bool,
+    /// Set on an editor that draws a callout's body: where its text really
+    /// lives. See [`callout_body_editor`].
+    callout: Option<CalloutParent>,
     /// The family `apply_note_font` last put on the editor, if any.
     note_font_family: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
@@ -822,7 +865,12 @@ impl LivePreviewAddon {
     fn editable_replacement_blocks(&self) -> Vec<(Range<Anchor>, CustomBlockId)> {
         self.applied_blocks
             .iter()
-            .filter(|block| matches!(block.kind, BlockRenderKind::Markdown) && !block.below)
+            .filter(|block| {
+                matches!(
+                    block.kind,
+                    BlockRenderKind::Markdown | BlockRenderKind::Quote
+                ) && !block.below
+            })
             .map(|block| (block.range.clone(), block.block_id))
             .collect()
     }
@@ -1118,6 +1166,9 @@ struct ReferencesNote {
 enum BlockRenderKind {
     /// Rendered through `MarkdownElement`.
     Markdown,
+    /// A plain block quote (`> text`), rendered with a body editor so formulas,
+    /// tables, and nested callouts work inside it.
+    Quote,
     /// An ATX heading. It stays rendered when selected, showing its raw
     /// source inside the styled block so keyboard navigation does not collapse
     /// the heading back to an ordinary editor line.
@@ -1443,6 +1494,20 @@ struct AppliedBlock {
     block_id: CustomBlockId,
 }
 
+/// The editor drawing a callout's body, empty until it is first on screen.
+type CalloutBodySlot = Arc<OnceLock<Entity<Editor>>>;
+
+/// Kept while the cursor is in the callout and its source is shown, so that
+/// leaving it unchanged brings the same body back, with whatever was opened
+/// or closed inside it.
+struct CalloutBody {
+    range: Range<Anchor>,
+    source: String,
+    mapping: BodyMapping,
+    source_note: Option<PathBuf>,
+    slot: CalloutBodySlot,
+}
+
 /// Whether live preview is currently rendering in this editor, considering
 /// both the setting and the per-editor `ToggleLivePreview` override. The
 /// quick action bar's source-mode button reflects and flips this.
@@ -1494,9 +1559,30 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
         return;
     };
     let enabled = is_enabled(addon, cx);
+    // A callout's body is a read-only copy of part of the note, and drawing
+    // it rendered is all it is for.
+    let renders = addon.callout.is_some() || !editor.read_only(cx);
+    let is_callout_body = addon.callout.is_some();
+    let outer_definitions = addon
+        .callout
+        .as_ref()
+        .map(|callout| callout.definitions.clone())
+        .unwrap_or_default();
 
-    let markers = if enabled && !editor.read_only(cx) {
+    let markers = if enabled && renders {
         extract_markers(editor, cx).map(|mut markers| {
+            // Only a note has properties, though a body is parsed like one.
+            if is_callout_body {
+                markers
+                    .blocks
+                    .retain(|block| !matches!(block.kind, BlockRenderKind::Frontmatter));
+            }
+            if !outer_definitions.is_empty() {
+                if !markers.definitions.is_empty() {
+                    markers.definitions.push('\n');
+                }
+                markers.definitions.push_str(&outer_definitions);
+            }
             attach_citation_rendering(&mut markers, editor, cx);
             Arc::new(markers)
         })
@@ -1530,6 +1616,7 @@ const TAG: usize = 9;
 const CITATION_UNKNOWN: usize = 10;
 const CODE: usize = 11;
 const HEADING_STYLE_BASE: usize = 100;
+const QUOTE_PARAGRAPH_GAP: usize = 199;
 
 /// Emphasis spans get preview-like typography: the plain text color with true
 /// bold/italic styling, overriding the theme's source-mode markup colors
@@ -1540,9 +1627,17 @@ fn apply_emphasis_highlights(
     markers: Option<&MarkerSet>,
     cx: &mut Context<Editor>,
 ) {
-    let text_color = cx.theme().colors().text;
-    let accent_color = cx.theme().colors().text_accent;
+    let muted_text = editor
+        .addon::<LivePreviewAddon>()
+        .and_then(|addon| addon.callout.as_ref())
+        .is_some_and(|parent| parent.muted_text());
     let muted_color = cx.theme().colors().text_muted;
+    let text_color = if muted_text {
+        muted_color
+    } else {
+        cx.theme().colors().text
+    };
+    let accent_color = cx.theme().colors().text_accent;
     let citation_background = cx
         .theme()
         .colors()
@@ -1883,6 +1978,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     let callout_collapse = addon.callout_collapse.clone();
     let applied_blocks = std::mem::take(&mut addon.applied_blocks);
     let mut markdown_blocks = std::mem::take(&mut addon.markdown_blocks);
+    let callout_bodies = std::mem::take(&mut addon.callout_bodies);
 
     let snapshot = editor.buffer().read(cx).snapshot(cx);
     let Some(markers) = markers else {
@@ -1903,6 +1999,25 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         })
         .collect::<HashSet<_>>();
     markdown_blocks.retain(|range, _| markdown_ranges.contains(range));
+
+    let callout_starts = markers
+        .blocks
+        .iter()
+        .filter(|marker| {
+            matches!(
+                marker.kind,
+                BlockRenderKind::Callout { .. }
+                    | BlockRenderKind::Quote
+                    | BlockRenderKind::Embed { .. }
+            )
+        })
+        .map(|marker| marker.range.start.to_offset(&snapshot))
+        .collect::<HashSet<_>>();
+    let mut callout_bodies = callout_bodies
+        .into_iter()
+        .map(|body| (body.range.start.to_offset(&snapshot), body))
+        .filter(|(start, _)| callout_starts.contains(start))
+        .collect::<HashMap<_, _>>();
 
     // Session restore can resurrect concealments saved as folds by older
     // builds as plain `⋯` folds this addon does not own; heal them whenever
@@ -1935,6 +2050,11 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     };
     let base_directory = buffer_base_directory(editor, cx);
     let project = editor.project().cloned();
+    let ancestors = embed_ancestors(editor, cx);
+    let parent_source_note = editor
+        .addon::<LivePreviewAddon>()
+        .and_then(|addon| addon.callout.as_ref())
+        .and_then(|parent| parent.source_note.clone());
 
     // --- Inline concealments ---
 
@@ -2061,12 +2181,99 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             });
         }
     }
-    editor.set_concealments(TypeId::of::<LivePreviewFoldTag>(), concealments, cx);
-    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-        addon.concealed_math = concealed_math;
+    let is_plain_quote = editor
+        .addon::<LivePreviewAddon>()
+        .and_then(|addon| addon.callout.as_ref())
+        .is_some_and(|parent| matches!(parent.mapping, BodyMapping::PlainQuote { .. }));
+    let mut quote_gap_ranges = Vec::new();
+    let mut quote_gap_spacing = 0.0f32;
+    if is_plain_quote && !reveals_source {
+        quote_gap_spacing = MarkdownLivePreviewSettings::get_global(cx)
+            .block_quote_paragraph_spacing
+            .unwrap_or(8.0);
+        let max_row = snapshot.max_point().row;
+        let block_rows: Vec<Range<u32>> = markers
+            .blocks
+            .iter()
+            .map(|block| {
+                block.range.start.to_point(&snapshot).row..block.range.end.to_point(&snapshot).row
+            })
+            .collect();
+        let mut row = 0u32;
+        while row <= max_row {
+            let line_len = snapshot.line_len(MultiBufferRow(row));
+            let line: String = snapshot
+                .text_for_range(Point::new(row, 0)..Point::new(row, line_len))
+                .collect();
+            if !line.trim().is_empty() {
+                row += 1;
+                continue;
+            }
+            let run_start = row;
+            while row <= max_row {
+                let len = snapshot.line_len(MultiBufferRow(row));
+                let text: String = snapshot
+                    .text_for_range(Point::new(row, 0)..Point::new(row, len))
+                    .collect();
+                if !text.trim().is_empty() {
+                    break;
+                }
+                row += 1;
+            }
+            let run_end = row;
+            if run_start == 0 || run_end > max_row {
+                continue;
+            }
+            if rows_intersect(&block_rows, run_start, run_end - 1) {
+                continue;
+            }
+            // Never fold a blank line into the first row of a block widget.
+            let next_is_block = rows_intersect(&block_rows, run_end, run_end);
+            let hide_start = if quote_gap_spacing <= 0.0 && !next_is_block {
+                run_start
+            } else {
+                if quote_gap_spacing > 0.0 {
+                    quote_gap_ranges.push(
+                        snapshot.anchor_before(Point::new(run_start, 0))
+                            ..snapshot.anchor_after(Point::new(run_start, 0)),
+                    );
+                }
+                run_start + 1
+            };
+            let hide_end = if next_is_block {
+                run_end.saturating_sub(1)
+            } else {
+                run_end
+            };
+            if hide_start < hide_end {
+                concealments.push(Concealment {
+                    range: snapshot.anchor_before(Point::new(hide_start, 0))
+                        ..snapshot.anchor_after(Point::new(hide_end, 0)),
+                    placeholder: hidden_placeholder(),
+                    content_key: 0,
+                });
+            }
+        }
     }
-    apply_math_line_styles(editor, cx);
-
+    editor.set_concealments(TypeId::of::<LivePreviewFoldTag>(), concealments, cx);
+    if !quote_gap_ranges.is_empty() {
+        let theme_settings = theme_settings::ThemeSettings::get_global(cx);
+        let base_line_height = (theme_settings.buffer_font_size(cx)
+            * theme_settings.buffer_line_height.value())
+        .round()
+        .max(gpui::px(1.));
+        editor.style_lines(
+            HighlightKey::MarkdownLivePreview(QUOTE_PARAGRAPH_GAP),
+            quote_gap_ranges,
+            editor::display_map::LineStyle {
+                font_scale: 1.0,
+                line_height: quote_gap_spacing / f32::from(base_line_height),
+            },
+            cx,
+        );
+    } else if is_plain_quote {
+        editor.clear_highlights(HighlightKey::MarkdownLivePreview(QUOTE_PARAGRAPH_GAP), cx);
+    }
     // --- Block widgets ---
 
     let mut desired_blocks: HashMap<(usize, usize), DesiredBlock<'_>> = HashMap::default();
@@ -2119,9 +2326,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         // document's definitions, which live outside the widget's slice.
         if matches!(
             marker.kind,
-            BlockRenderKind::Markdown
-                | BlockRenderKind::Image { .. }
-                | BlockRenderKind::Callout { .. }
+            BlockRenderKind::Markdown | BlockRenderKind::Image { .. }
         ) && !markers.definitions.is_empty()
         {
             source.push_str("\n\n");
@@ -2153,6 +2358,14 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     weak_editor.clone(),
                     cx,
                 );
+                let state = match state {
+                    EmbedState::Ready { path, absolute, .. }
+                        if ancestors.contains(&absolute) || ancestors.len() >= MAX_EMBED_DEPTH =>
+                    {
+                        EmbedState::Recursive { path }
+                    }
+                    other => other,
+                };
                 source = state.reuse_key();
                 Some(state)
             }
@@ -2213,15 +2426,17 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         block_ids_to_remove.insert(applied.block_id);
     }
 
+    let definitions = SharedString::from(markers.definitions.clone());
+    let quarto = is_quarto_editor(editor, cx);
     let mut blocks_to_insert = Vec::new();
     let mut pending_applied = Vec::new();
     // The language registry lets rendered code blocks (and code spans in
     // tables/quotes) get syntax highlighting.
-    let language_registry = editor
-        .buffer()
-        .read(cx)
-        .as_singleton()
+    let singleton = editor.buffer().read(cx).as_singleton();
+    let language_registry = singleton
+        .as_ref()
         .and_then(|buffer| buffer.read(cx).language_registry());
+    let language = singleton.and_then(|buffer| buffer.read(cx).language().cloned());
     for DesiredBlock {
         marker,
         source,
@@ -2230,6 +2445,21 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         embed,
     } in desired_blocks.into_values()
     {
+        let height = match &marker.kind {
+            BlockRenderKind::Callout { syntax, .. } => {
+                callout_height_estimate(&source, *syntax, collapsed).min(marker.height_estimate)
+            }
+            BlockRenderKind::Quote => {
+                quote_height_estimate(&source, marker.indent_columns).min(marker.height_estimate)
+            }
+            BlockRenderKind::Embed { .. } => match &embed {
+                Some(EmbedState::Ready { body, absolute, .. }) => {
+                    COLLAPSED_CALLOUT_ROWS + body_height_estimate(body, is_quarto_path(absolute))
+                }
+                _ => COLLAPSED_CALLOUT_ROWS,
+            },
+            _ => marker.height_estimate,
+        };
         let render = match &marker.kind {
             BlockRenderKind::Heading { .. } => {
                 debug_assert!(false, "headings use native line typography");
@@ -2280,6 +2510,60 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     marker.indent_columns,
                     image_cache.clone(),
                     diagram_tab::mermaid_diagram_source(&source),
+                )
+            }
+            BlockRenderKind::Quote => {
+                let (first_row_offset, body_source) =
+                    plain_quote_body(&source, marker.indent_columns);
+                let mapping = BodyMapping::PlainQuote {
+                    first_row_offset,
+                    indent_columns: marker.indent_columns,
+                };
+                let body = (!body_source.trim().is_empty()).then(|| {
+                    let start = marker.range.start.to_offset(&snapshot);
+                    let slot = callout_bodies
+                        .get(&start)
+                        .filter(|body| {
+                            body.source == body_source
+                                && body.mapping == mapping
+                                && body.source_note == parent_source_note
+                        })
+                        .map(|body| body.slot.clone())
+                        .unwrap_or_default();
+                    callout_bodies.insert(
+                        start,
+                        CalloutBody {
+                            range: marker.range.clone(),
+                            source: body_source.clone(),
+                            mapping,
+                            source_note: parent_source_note.clone(),
+                            slot: slot.clone(),
+                        },
+                    );
+                    CalloutBodyEditor {
+                        slot,
+                        source: body_source,
+                        language: language.clone(),
+                        language_registry: language_registry.clone(),
+                        project: project.clone(),
+                        image_cache: image_cache.clone(),
+                        parent: CalloutParent {
+                            editor: weak_editor.clone(),
+                            range: marker.range.clone(),
+                            base_directory: base_directory.clone(),
+                            definitions: definitions.clone(),
+                            mapping,
+                            source_note: parent_source_note.clone(),
+                            embed_ancestors: ancestors.clone(),
+                            quarto,
+                        },
+                    }
+                });
+                render_quote_block(
+                    body,
+                    weak_editor.clone(),
+                    marker.range.clone(),
+                    marker.indent_columns,
                 )
             }
             BlockRenderKind::Table(structure) => {
@@ -2397,36 +2681,68 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             }
             BlockRenderKind::Embed { target, section } => {
                 let state = embed.unwrap_or(EmbedState::Missing);
+                let start = marker.range.start.to_offset(&snapshot);
                 let body = match &state {
-                    EmbedState::Ready { body, .. } => Some(cx.new(|cx| {
-                        Markdown::new_with_options(
-                            SharedString::from(wikilink_link_text(body).into_owned()),
-                            language_registry.clone(),
-                            None,
-                            markdown::MarkdownOptions {
-                                parse_html: true,
-                                render_mermaid_diagrams: true,
-                                ..Default::default()
+                    EmbedState::Ready { body, absolute, .. } if !body.trim().is_empty() => {
+                        let body_source = body.to_string();
+                        let source_note = Some(absolute.clone());
+                        let slot = callout_bodies
+                            .get(&start)
+                            .filter(|existing| {
+                                existing.source == body_source
+                                    && existing.source_note == source_note
+                            })
+                            .map(|existing| existing.slot.clone())
+                            .unwrap_or_default();
+                        callout_bodies.insert(
+                            start,
+                            CalloutBody {
+                                range: marker.range.clone(),
+                                source: body_source.clone(),
+                                mapping: BodyMapping::Embed,
+                                source_note: source_note.clone(),
+                                slot: slot.clone(),
                             },
-                            cx,
-                        )
-                    })),
-                    EmbedState::Loading | EmbedState::Missing => None,
+                        );
+                        let mut child_ancestors = ancestors.clone();
+                        child_ancestors.push(absolute.clone());
+                        let embed_quarto = is_quarto_path(absolute);
+                        Some(CalloutBodyEditor {
+                            slot,
+                            source: body_source,
+                            language: language.clone(),
+                            language_registry: language_registry.clone(),
+                            project: project.clone(),
+                            image_cache: image_cache.clone(),
+                            parent: CalloutParent {
+                                editor: weak_editor.clone(),
+                                range: marker.range.clone(),
+                                base_directory: state
+                                    .image_base_directory(base_directory.as_deref()),
+                                definitions: SharedString::default(),
+                                mapping: BodyMapping::Embed,
+                                source_note,
+                                embed_ancestors: child_ancestors,
+                                quarto: embed_quarto,
+                            },
+                        })
+                    }
+                    _ => {
+                        callout_bodies.remove(&start);
+                        None
+                    }
                 };
                 let label = match section {
                     Some(section) => format!("{target} › {section}"),
                     None => target.clone(),
                 };
-                let image_base_directory = state.image_base_directory(base_directory.as_deref());
                 render_embed_block(
                     state,
                     SharedString::from(label),
                     body,
                     weak_editor.clone(),
                     marker.range.clone(),
-                    image_base_directory,
                     marker.indent_columns,
-                    image_cache.clone(),
                 )
             }
             BlockRenderKind::Callout {
@@ -2435,40 +2751,67 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 collapse,
                 syntax,
             } => {
-                // Like a table cell, the body renders through the markdown
-                // crate, which has no wikilink syntax — so `[[Note]]` would
-                // otherwise reach the screen with its brackets on.
-                let body_source = match syntax {
-                    CalloutSyntax::Quote => callout_body(&source),
-                    CalloutSyntax::QuartoDiv { title_from_heading } => {
-                        quarto_callout_body(&source, *title_from_heading)
-                    }
-                };
-                let body_source = wikilink_link_text(&body_source).into_owned();
-                let body = (!collapsed && !body_source.trim().is_empty()).then(|| {
-                    cx.new(|cx| {
-                        Markdown::new_with_options(
-                            SharedString::from(body_source),
-                            language_registry.clone(),
-                            None,
-                            markdown::MarkdownOptions {
-                                parse_html: true,
-                                render_mermaid_diagrams: true,
-                                ..Default::default()
-                            },
-                            cx,
-                        )
+                let body = (!collapsed)
+                    .then(|| {
+                        let (body_source, mapping) = match syntax {
+                            CalloutSyntax::Quote => {
+                                (callout_body(&source), BodyMapping::CalloutQuote)
+                            }
+                            CalloutSyntax::QuartoDiv { title_from_heading } => {
+                                let (first_row_offset, body_source) =
+                                    quarto_callout_body(&source, *title_from_heading);
+                                (body_source, BodyMapping::Quarto { first_row_offset })
+                            }
+                        };
+                        (!body_source.trim().is_empty()).then(|| {
+                            let start = marker.range.start.to_offset(&snapshot);
+                            let slot = callout_bodies
+                                .get(&start)
+                                .filter(|body| {
+                                    body.source == body_source
+                                        && body.mapping == mapping
+                                        && body.source_note == parent_source_note
+                                })
+                                .map(|body| body.slot.clone())
+                                .unwrap_or_default();
+                            callout_bodies.insert(
+                                start,
+                                CalloutBody {
+                                    range: marker.range.clone(),
+                                    source: body_source.clone(),
+                                    mapping,
+                                    source_note: parent_source_note.clone(),
+                                    slot: slot.clone(),
+                                },
+                            );
+                            CalloutBodyEditor {
+                                slot,
+                                source: body_source,
+                                language: language.clone(),
+                                language_registry: language_registry.clone(),
+                                project: project.clone(),
+                                image_cache: image_cache.clone(),
+                                parent: CalloutParent {
+                                    editor: weak_editor.clone(),
+                                    range: marker.range.clone(),
+                                    base_directory: base_directory.clone(),
+                                    definitions: definitions.clone(),
+                                    mapping,
+                                    source_note: parent_source_note.clone(),
+                                    embed_ancestors: ancestors.clone(),
+                                    quarto,
+                                },
+                            }
+                        })
                     })
-                });
+                    .flatten();
                 render_callout_block(
                     *kind,
                     SharedString::from(title.clone()),
                     body,
                     weak_editor.clone(),
                     marker.range.clone(),
-                    base_directory.clone(),
                     marker.indent_columns,
-                    image_cache.clone(),
                     collapse.is_some(),
                     collapsed,
                 )
@@ -2497,7 +2840,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         };
         blocks_to_insert.push(BlockProperties {
             placement,
-            height: Some(marker.height_estimate),
+            height: Some(height),
             style: BlockStyle::Flex,
             render: clip_block_to_text_area(render, weak_editor.clone()),
             priority: 0,
@@ -2539,10 +2882,73 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         }
     }
 
+    // A body outlives edits around its callout, which can move the callout,
+    // change the definitions it uses, or give the note a folder.
+    for marker in &markers.blocks {
+        if !matches!(
+            marker.kind,
+            BlockRenderKind::Callout { .. }
+                | BlockRenderKind::Quote
+                | BlockRenderKind::Embed { .. }
+        ) {
+            continue;
+        }
+        let start = marker.range.start.to_offset(&snapshot);
+        let Some(cached) = callout_bodies.get(&start) else {
+            continue;
+        };
+        let Some(body) = cached.slot.get().cloned() else {
+            continue;
+        };
+        if matches!(marker.kind, BlockRenderKind::Embed { .. }) {
+            // The rest describes the embedded note, which edits here leave alone.
+            body.update(cx, |body, _| {
+                if let Some(parent) = body
+                    .addon_mut::<LivePreviewAddon>()
+                    .and_then(|addon| addon.callout.as_mut())
+                {
+                    parent.range = marker.range.clone();
+                }
+            });
+            continue;
+        }
+        let parent = CalloutParent {
+            editor: weak_editor.clone(),
+            range: marker.range.clone(),
+            base_directory: base_directory.clone(),
+            definitions: definitions.clone(),
+            mapping: cached.mapping,
+            source_note: parent_source_note.clone(),
+            embed_ancestors: ancestors.clone(),
+            quarto,
+        };
+        body.update(cx, |body, cx| set_callout_parent(body, parent, cx));
+    }
+
+    // Every source row a widget replaces maps to the widget's first row, so a
+    // formula behind one would grow that row and leave a gap below the widget.
+    let mut replaced = new_applied_blocks
+        .iter()
+        .filter(|block| !block.below)
+        .map(|block| block.range.start.to_offset(&snapshot)..block.range.end.to_offset(&snapshot))
+        .collect::<Vec<_>>();
+    replaced.sort_by_key(|range| range.start);
+    concealed_math.retain(|(range, _)| {
+        let start = range.start.to_offset(&snapshot);
+        replaced
+            .partition_point(|block| block.start <= start)
+            .checked_sub(1)
+            .and_then(|index| replaced.get(index))
+            .is_none_or(|block| start >= block.end)
+    });
+
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.concealed_math = concealed_math;
         addon.applied_blocks = new_applied_blocks;
         addon.markdown_blocks = markdown_blocks;
+        addon.callout_bodies = callout_bodies.into_values().collect();
     }
+    apply_math_line_styles(editor, cx);
 }
 
 /// `Flex` blocks span the gutter and scroll horizontally with the text, and
@@ -2678,6 +3084,7 @@ fn clear_decorations(
     cx: &mut Context<Editor>,
 ) {
     editor.set_concealments(TypeId::of::<LivePreviewFoldTag>(), Vec::new(), cx);
+    editor.clear_highlights(HighlightKey::MarkdownLivePreview(QUOTE_PARAGRAPH_GAP), cx);
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
         addon.concealed_math.clear();
     }
@@ -2738,7 +3145,7 @@ fn evict_embeds(changed: &[PathBuf], note_created: bool, cx: &mut App) -> bool {
     cache.entries.retain(|_, entry| match entry {
         EmbedEntry::Ready { absolute, .. } => !changed.contains(absolute),
         EmbedEntry::Missing => !note_created,
-        EmbedEntry::Pending => true,
+        EmbedEntry::Pending(_) => true,
     });
     cache.entries.len() != before
 }
@@ -2754,7 +3161,9 @@ struct EmbedKey {
 }
 
 enum EmbedEntry {
-    Pending,
+    /// Holds every editor showing the embed, since all of them have to redraw
+    /// when the load lands, not just the one that started it.
+    Pending(Vec<WeakEntity<Editor>>),
     /// The target resolved and loaded. `absolute` is kept so a change on disk
     /// can evict exactly this entry, and `path` so the card's header can open
     /// the note it is showing.
@@ -2778,6 +3187,10 @@ struct EmbedCache {
 
 impl gpui::Global for EmbedCache {}
 
+/// Cap on nested transclusions so non-cyclic chains cannot nest editors
+/// arbitrarily deep.
+const MAX_EMBED_DEPTH: usize = 6;
+
 /// What `apply_decorations` found in the cache for one embed, carried to the
 /// render closure. Distinct from [`EmbedEntry`] because the widget needs an
 /// owned snapshot, not a borrow of the global.
@@ -2785,6 +3198,9 @@ impl gpui::Global for EmbedCache {}
 enum EmbedState {
     Loading,
     Missing,
+    Recursive {
+        path: ProjectPath,
+    },
     Ready {
         body: SharedString,
         path: ProjectPath,
@@ -2801,6 +3217,7 @@ impl EmbedState {
         match self {
             Self::Loading => "\u{0}loading".to_string(),
             Self::Missing => "\u{0}missing".to_string(),
+            Self::Recursive { .. } => "\u{0}recursive".to_string(),
             Self::Ready { body, .. } => format!("\u{0}ready\n{body}"),
         }
     }
@@ -2811,7 +3228,9 @@ impl EmbedState {
     fn image_base_directory(&self, embedding_directory: Option<&Path>) -> Option<PathBuf> {
         match self {
             Self::Ready { absolute, .. } => absolute.parent().map(Path::to_path_buf),
-            Self::Loading | Self::Missing => embedding_directory.map(Path::to_path_buf),
+            Self::Loading | Self::Missing | Self::Recursive { .. } => {
+                embedding_directory.map(Path::to_path_buf)
+            }
         }
     }
 }
@@ -2825,9 +3244,14 @@ fn embed_state(
     editor: WeakEntity<Editor>,
     cx: &mut App,
 ) -> EmbedState {
-    if let Some(entry) = cx.default_global::<EmbedCache>().entries.get(&key) {
+    if let Some(entry) = cx.default_global::<EmbedCache>().entries.get_mut(&key) {
         return match entry {
-            EmbedEntry::Pending => EmbedState::Loading,
+            EmbedEntry::Pending(waiting) => {
+                if !waiting.contains(&editor) {
+                    waiting.push(editor);
+                }
+                EmbedState::Loading
+            }
             EmbedEntry::Missing => EmbedState::Missing,
             EmbedEntry::Ready {
                 body,
@@ -2855,7 +3279,7 @@ fn embed_state(
 
     cx.global_mut::<EmbedCache>()
         .entries
-        .insert(key.clone(), EmbedEntry::Pending);
+        .insert(key.clone(), EmbedEntry::Pending(vec![editor]));
     let fs = project.read(cx).fs().clone();
     cx.spawn(async move |cx| {
         let loaded = cx
@@ -2869,7 +3293,7 @@ fn embed_state(
                 Ok(text) => {
                     let body = match &key.section {
                         Some(section) => embed_section(&text, section),
-                        None => Some(text),
+                        None => Some(without_properties(&text).to_string()),
                     };
                     match body {
                         Some(body) => EmbedEntry::Ready {
@@ -2883,11 +3307,13 @@ fn embed_state(
                 }
                 Err(_) => EmbedEntry::Missing,
             };
-            cx.global_mut::<EmbedCache>().entries.insert(key, entry);
+            let previous = cx.global_mut::<EmbedCache>().entries.insert(key, entry);
+            if let Some(EmbedEntry::Pending(waiting)) = previous {
+                for editor in waiting.iter().filter_map(WeakEntity::upgrade) {
+                    editor.update(cx, recompute);
+                }
+            }
         });
-        editor
-            .update(cx, |editor, cx| recompute(editor, cx))
-            .log_err();
     })
     .detach();
 
@@ -3020,6 +3446,24 @@ fn heading_title(line: &str) -> Option<(usize, &str)> {
     line.get(hashes..)
         .map(str::trim)
         .map(|title| (hashes, title))
+}
+
+/// An embed shows a note's text, without the properties at its top.
+fn without_properties(text: &str) -> &str {
+    for fence in ["---", "+++"] {
+        let mut lines = text.split_inclusive('\n');
+        if lines.next().is_none_or(|line| line.trim_end() != fence) {
+            continue;
+        }
+        let mut end = text.len() - lines.clone().map(str::len).sum::<usize>();
+        for line in lines {
+            end += line.len();
+            if line.trim_end() == fence {
+                return text.get(end..).unwrap_or_default();
+            }
+        }
+    }
+    text
 }
 
 /// The slice of a note under one heading: from that heading to the next one at
@@ -3552,6 +3996,16 @@ fn soft_break_placeholder() -> FoldPlaceholder {
     }
 }
 
+fn hidden_placeholder() -> FoldPlaceholder {
+    FoldPlaceholder {
+        render: Arc::new(|_, _, _| Empty.into_any_element()),
+        constrain_width: false,
+        merge_adjacent: false,
+        type_tag: Some(TypeId::of::<LivePreviewFoldTag>()),
+        collapsed_text: Some(SharedString::new_static("")),
+    }
+}
+
 fn marker_content_key(kind: &InlineKind) -> u64 {
     match kind {
         InlineKind::Hide { .. } => 0,
@@ -3603,6 +4057,17 @@ fn toggle_task_marker(
     currently_checked: bool,
     cx: &mut App,
 ) {
+    if let Some(parent) = callout_parent(editor, cx) {
+        // An embed's text lives in another file, so toggling a checkbox inside
+        // it (or inside a callout within it) must never edit the host note.
+        if !parent.edits_parent() {
+            return;
+        }
+        if let Some((parent_editor, range)) = range_in_callout_parent(editor, marker_range, cx) {
+            toggle_task_marker(&parent_editor, &range, currently_checked, cx);
+        }
+        return;
+    }
     editor
         .update(cx, |editor, cx| {
             let snapshot = editor.buffer().read(cx).snapshot(cx);
@@ -3619,6 +4084,12 @@ fn toggle_task_marker(
 }
 
 fn buffer_base_directory(editor: &Editor, cx: &App) -> Option<PathBuf> {
+    if let Some(callout) = editor
+        .addon::<LivePreviewAddon>()
+        .and_then(|addon| addon.callout.as_ref())
+    {
+        return callout.base_directory.clone();
+    }
     let buffer = editor.buffer().read(cx).as_singleton()?;
     let file = buffer.read(cx).file()?;
     let local = file.as_local()?;
@@ -3666,7 +4137,7 @@ fn render_markdown_block(
     diagram: Option<SharedString>,
 ) -> RenderBlock {
     Arc::new(move |block_cx| {
-        let mut style = block_markdown_style(block_cx.window, block_cx.app);
+        let style = block_markdown_style(block_cx.window, block_cx.app);
         let diagram_button = diagram.clone().map(|diagram| {
             let editor = editor.clone();
             let start = range.start;
@@ -3689,17 +4160,18 @@ fn render_markdown_block(
                         .tooltip(ui::Tooltip::text("Open Diagram in New Tab"))
                         .on_click(move |_, window, cx| {
                             cx.stop_propagation();
-                            let Some(line) = editor
-                                .read_with(cx, |editor, cx| {
-                                    let snapshot = editor.buffer().read(cx).snapshot(cx);
-                                    start.to_point(&snapshot).row + 1
+                            let (note, range) = range_in_note(&editor, start..start, cx);
+                            let Some(line) = note
+                                .read_with(cx, |note, cx| {
+                                    let snapshot = note.buffer().read(cx).snapshot(cx);
+                                    range.start.to_point(&snapshot).row + 1
                                 })
                                 .log_err()
                             else {
                                 return;
                             };
                             diagram_tab::open_diagram_in_tab(
-                                &editor,
+                                &note,
                                 diagram.clone(),
                                 line,
                                 window,
@@ -3730,30 +4202,8 @@ fn render_markdown_block(
             .max_width
             .min((visible_width - block_cx.margins.right).max(gpui::px(1.)));
         let source_click_editor = editor.clone();
-        let is_quote = markdown
-            .read(block_cx.app)
-            .source()
-            .trim_start()
-            .starts_with('>');
-        if is_quote {
-            // Match the editor's rounded line height without forcing paragraph
-            // gaps onto whole rows.
-            style.base_text_style.line_height = block_cx.line_height.into();
-            style.container_style.text.line_height = Some(block_cx.line_height.into());
-            style.paragraph_line_height = block_cx.line_height.into();
-            if let Some(spacing) =
-                MarkdownLivePreviewSettings::get_global(block_cx.app).block_quote_paragraph_spacing
-            {
-                style.paragraph_spacing = gpui::px(spacing);
-            }
-        }
         div()
             .debug_selector(|| "mdlp-prose-block".into())
-            // The editor rounds block heights up to whole rows. Share that
-            // unused space above and below a quote instead of leaving it below.
-            .when(is_quote, |block| {
-                block.flex().flex_col().justify_center().h_full()
-            })
             .pl(gutter_width)
             .w(max_width)
             .cursor_pointer()
@@ -4163,6 +4613,17 @@ fn start_cell_edit(
     let Some(main_editor) = weak_editor.upgrade() else {
         return;
     };
+    // A callout's body is a copy, so its table is edited as source in the
+    // note: moving the cursor there is handed on by `callout_body_editor`.
+    if callout_parent(&weak_editor, cx).is_some() {
+        main_editor.update(cx, |editor, cx| {
+            let cell_start = cell_range.start;
+            editor.change_selections(Default::default(), window, cx, |selections| {
+                selections.select_anchor_ranges([cell_start..cell_start]);
+            });
+        });
+        return;
+    }
     // Commit any cell already being edited.
     main_editor.update(cx, |editor, cx| commit_active_cell(editor, cx));
 
@@ -5389,6 +5850,9 @@ fn render_table_block(
         // grid at the editor's visible width instead and scroll the overflow
         // inside the block: replace blocks never extend the editor's own
         // scroll range, so content past the viewport would be unreachable.
+        let editable = editor
+            .upgrade()
+            .is_some_and(|entity| !entity.read(block_cx.app).read_only(block_cx.app));
         let visible_width = editor
             .upgrade()
             .and_then(|entity| {
@@ -5398,8 +5862,13 @@ fn render_table_block(
                     .map(|bounds| bounds.size.width)
             })
             .unwrap_or(max_width);
+        let trailing_controls_width = if editable {
+            gpui::px(38.)
+        } else {
+            gpui::px(0.)
+        };
         let grid_max_width =
-            (visible_width - gutter_width - block_cx.margins.right - gpui::px(38.))
+            (visible_width - gutter_width - block_cx.margins.right - trailing_controls_width)
                 .max(gpui::px(200.));
         let colors = block_cx.app.theme().colors().clone();
         let text_pressed = Rc::new(std::cell::Cell::new(false));
@@ -5515,7 +5984,11 @@ fn render_table_block(
         let cell_padding = block_cx.window.rem_size() + gpui::px(6.);
         let column_width =
             move |characters: f32| (character_width * characters + cell_padding).max(gpui::px(48.));
-        let handle_width = gpui::px(14.);
+        let handle_width = if editable {
+            gpui::px(14.)
+        } else {
+            gpui::px(0.)
+        };
         // The grid needs its explicit content width: fixed-width cells only
         // overflow their rows visually, so without it the scroll container
         // measures no overflow and refuses to scroll.
@@ -5641,31 +6114,6 @@ fn render_table_block(
                         .when(left, |outline| outline.border_l_2());
                     this.relative().bg(colors.element_selected).child(outline)
                 })
-                .capture_any_mouse_down({
-                    let weak = editor.clone();
-                    let cell_table_range = table_range.clone();
-                    move |event, _, cx| {
-                        if event.button != MouseButton::Left {
-                            return;
-                        }
-                        weak.update(cx, |editor, _| {
-                            if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-                                addon.cell_press = Some((cell_table_range.clone(), position));
-                            }
-                        })
-                        .log_err();
-                    }
-                })
-                .on_mouse_move({
-                    let weak = editor.clone();
-                    let cell_table_range = table_range.clone();
-                    move |event, window, cx| {
-                        if event.pressed_button != Some(MouseButton::Left) {
-                            return;
-                        }
-                        extend_cell_selection(&weak, &cell_table_range, position, window, cx);
-                    }
-                })
                 .when_some(column_insertion, |this, after| {
                     // Overlay, not a border: borders recolor the cell's own
                     // grid lines and shift layout; an absolute bar draws one
@@ -5682,22 +6130,49 @@ fn render_table_block(
                         bar.left(gpui::px(-2.))
                     })
                 })
-                .on_drag_move::<TableColumnDrag>({
-                    let weak = editor.clone();
-                    let cell_table_range = table_range.clone();
-                    move |event, _, cx| {
-                        if !event.bounds.contains(&event.event.position) {
-                            return;
+                .when(editable, |this| {
+                    this.capture_any_mouse_down({
+                        let weak = editor.clone();
+                        let cell_table_range = table_range.clone();
+                        move |event, _, cx| {
+                            if event.button != MouseButton::Left {
+                                return;
+                            }
+                            weak.update(cx, |editor, _| {
+                                if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+                                    addon.cell_press = Some((cell_table_range.clone(), position));
+                                }
+                            })
+                            .log_err();
                         }
-                        if event.drag(cx).table_start != cell_table_range.start {
-                            return;
+                    })
+                    .on_mouse_move({
+                        let weak = editor.clone();
+                        let cell_table_range = table_range.clone();
+                        move |event, window, cx| {
+                            if event.pressed_button != Some(MouseButton::Left) {
+                                return;
+                            }
+                            extend_cell_selection(&weak, &cell_table_range, position, window, cx);
                         }
-                        // Pointer-side precision: the near half of a column
-                        // targets the boundary before it, the far half after.
-                        let after = event.event.position.x > event.bounds.center().x;
-                        let boundary = TableBoundary::Column(column + usize::from(after));
-                        set_drop_boundary(&weak, &cell_table_range, boundary, cx);
-                    }
+                    })
+                    .on_drag_move::<TableColumnDrag>({
+                        let weak = editor.clone();
+                        let cell_table_range = table_range.clone();
+                        move |event, _, cx| {
+                            if !event.bounds.contains(&event.event.position) {
+                                return;
+                            }
+                            if event.drag(cx).table_start != cell_table_range.start {
+                                return;
+                            }
+                            // Pointer-side precision: the near half of a column
+                            // targets the boundary before it, the far half after.
+                            let after = event.event.position.x > event.bounds.center().x;
+                            let boundary = TableBoundary::Column(column + usize::from(after));
+                            set_drop_boundary(&weak, &cell_table_range, boundary, cx);
+                        }
+                    })
                 });
 
             if is_active && let Some(active_editor) = active_editor.clone() {
@@ -5707,20 +6182,24 @@ fn render_table_block(
                 // in normalized form so the cell exists to edit.
                 let weak = editor.clone();
                 let normalize_range = table_range.clone();
-                cell =
-                    cell.cursor_text()
-                        .on_mouse_down(MouseButton::Left, move |_, _window, cx| {
-                            cx.stop_propagation();
-                            weak.update(cx, |editor, cx| {
-                                apply_table_structural_change(
-                                    editor,
-                                    &normalize_range,
-                                    TableStructuralChange::Normalize,
-                                    cx,
-                                );
-                            })
-                            .log_err();
-                        });
+                cell = cell
+                    .cursor_text()
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        cx.stop_propagation();
+                        if !editable {
+                            start_cell_edit(weak.clone(), normalize_range.clone(), window, cx);
+                            return;
+                        }
+                        weak.update(cx, |editor, cx| {
+                            apply_table_structural_change(
+                                editor,
+                                &normalize_range,
+                                TableStructuralChange::Normalize,
+                                cx,
+                            );
+                        })
+                        .log_err();
+                    });
             } else {
                 let weak = editor.clone();
                 let cell_range = cell_range.clone();
@@ -5827,66 +6306,68 @@ fn render_table_block(
         };
 
         let mut grid = v_flex().flex_none().w(grid_width);
-        // Column handles.
-        grid = grid.child(h_flex().child(div().w(handle_width)).children(
-            structure.header.iter().enumerate().map(|(column, _)| {
-                let width = column_widths
-                    .get(column)
-                    .copied()
-                    .unwrap_or(fallback_column_width);
-                let selected = selected_unit == Some(TableUnit::Column(column));
-                div()
-                    .id(("mdlp-column-handle", column))
-                    .debug_selector(|| format!("mdlp-column-handle-{column}"))
-                    .flex_none()
-                    .w(width)
-                    .h(gpui::px(10.))
-                    .px_2()
-                    .cursor_pointer()
-                    .child(
-                        handle_pill(selected)
-                            .w_full()
-                            .h(gpui::px(4.))
-                            .mt(gpui::px(3.)),
-                    )
-                    .on_mouse_down(MouseButton::Left, record_press.clone())
-                    .on_mouse_up(MouseButton::Left, select_unit(TableUnit::Column(column)))
-                    .on_drag_move::<TableColumnDrag>({
-                        let weak = editor.clone();
-                        let strip_table_range = table_range.clone();
-                        move |event, _, cx| {
-                            if !event.bounds.contains(&event.event.position) {
-                                return;
-                            }
-                            if event.drag(cx).table_start != strip_table_range.start {
-                                return;
-                            }
-                            let after = event.event.position.x > event.bounds.center().x;
-                            let boundary = TableBoundary::Column(column + usize::from(after));
-                            set_drop_boundary(&weak, &strip_table_range, boundary, cx);
-                        }
-                    })
-                    .on_drag(
-                        TableColumnDrag {
-                            table_start: table_range.start,
-                            column,
-                        },
-                        {
+        if editable {
+            // Column handles.
+            grid = grid.child(h_flex().child(div().w(handle_width)).children(
+                structure.header.iter().enumerate().map(|(column, _)| {
+                    let width = column_widths
+                        .get(column)
+                        .copied()
+                        .unwrap_or(fallback_column_width);
+                    let selected = selected_unit == Some(TableUnit::Column(column));
+                    div()
+                        .id(("mdlp-column-handle", column))
+                        .debug_selector(|| format!("mdlp-column-handle-{column}"))
+                        .flex_none()
+                        .w(width)
+                        .h(gpui::px(10.))
+                        .px_2()
+                        .cursor_pointer()
+                        .child(
+                            handle_pill(selected)
+                                .w_full()
+                                .h(gpui::px(4.))
+                                .mt(gpui::px(3.)),
+                        )
+                        .on_mouse_down(MouseButton::Left, record_press.clone())
+                        .on_mouse_up(MouseButton::Left, select_unit(TableUnit::Column(column)))
+                        .on_drag_move::<TableColumnDrag>({
                             let weak = editor.clone();
-                            let drag_table_range = table_range.clone();
-                            move |_, _, _, cx| {
-                                record_drag_source(
-                                    &weak,
-                                    &drag_table_range,
-                                    TableUnit::Column(column),
-                                    cx,
-                                );
-                                cx.new(|_| EmptyDragPreview)
+                            let strip_table_range = table_range.clone();
+                            move |event, _, cx| {
+                                if !event.bounds.contains(&event.event.position) {
+                                    return;
+                                }
+                                if event.drag(cx).table_start != strip_table_range.start {
+                                    return;
+                                }
+                                let after = event.event.position.x > event.bounds.center().x;
+                                let boundary = TableBoundary::Column(column + usize::from(after));
+                                set_drop_boundary(&weak, &strip_table_range, boundary, cx);
                             }
-                        },
-                    )
-            }),
-        ));
+                        })
+                        .on_drag(
+                            TableColumnDrag {
+                                table_start: table_range.start,
+                                column,
+                            },
+                            {
+                                let weak = editor.clone();
+                                let drag_table_range = table_range.clone();
+                                move |_, _, _, cx| {
+                                    record_drag_source(
+                                        &weak,
+                                        &drag_table_range,
+                                        TableUnit::Column(column),
+                                        cx,
+                                    );
+                                    cx.new(|_| EmptyDragPreview)
+                                }
+                            },
+                        )
+                }),
+            ));
+        }
         let row_handle = |data_row: Option<usize>| {
             let container = div().w(handle_width).py_1().pr(gpui::px(4.)).flex();
             match data_row {
@@ -5985,8 +6466,10 @@ fn render_table_block(
                             bar.top(gpui::px(-2.))
                         })
                     })
-                    .on_drag_move::<TableRowDrag>(row_track_drag(None))
-                    .child(row_handle(None))
+                    .when(editable, |this| {
+                        this.on_drag_move::<TableRowDrag>(row_track_drag(None))
+                            .child(row_handle(None))
+                    })
                     .child(h_flex().items_stretch().children(
                         header_markdown.iter().enumerate().map(|(column, pieces)| {
                             let empty = Range {
@@ -6016,8 +6499,10 @@ fn render_table_block(
                                 bar.top(gpui::px(-2.))
                             })
                         })
-                        .on_drag_move::<TableRowDrag>(row_track_drag(Some(row_index)))
-                        .child(row_handle(Some(row_index)))
+                        .when(editable, |this| {
+                            this.on_drag_move::<TableRowDrag>(row_track_drag(Some(row_index)))
+                                .child(row_handle(Some(row_index)))
+                        })
                         .child(h_flex().items_stretch().children(
                             row_markdown.iter().enumerate().map(|(column, pieces)| {
                                 let empty = Range {
@@ -6084,7 +6569,7 @@ fn render_table_block(
                             })
                     })
             };
-        let controls = selected_unit.map(|unit| {
+        let controls = selected_unit.filter(|_| editable).map(|unit| {
             let rows_len = structure.rows.len();
             let columns_len = structure.header.len();
             let delete = match unit {
@@ -6197,19 +6682,21 @@ fn render_table_block(
             // width so the add-row strip and controls hug the grid.
             .flex()
             .group("mdlp-table")
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
+            .when(editable, |this| {
+                this.on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .capture_any_mouse_up({
+                    let weak = editor.clone();
+                    move |_, _, cx| clear_cell_press(&weak, cx)
+                })
+                .on_mouse_up_out(MouseButton::Left, {
+                    let weak = editor.clone();
+                    move |_, _, cx| clear_cell_press(&weak, cx)
+                })
+                .on_drop::<TableRowDrag>(container_row_drop)
+                .on_drop::<TableColumnDrag>(container_column_drop)
             })
-            .capture_any_mouse_up({
-                let weak = editor.clone();
-                move |_, _, cx| clear_cell_press(&weak, cx)
-            })
-            .on_mouse_up_out(MouseButton::Left, {
-                let weak = editor.clone();
-                move |_, _, cx| clear_cell_press(&weak, cx)
-            })
-            .on_drop::<TableRowDrag>(container_row_drop)
-            .on_drop::<TableColumnDrag>(container_column_drop)
             .child(
                 v_flex()
                     .children(controls)
@@ -6230,123 +6717,133 @@ fn render_table_block(
                                     .restrict_scroll_to_axis()
                                     .child(grid),
                             )
-                            .child(
-                                v_flex()
-                                    .w(gpui::px(22.))
-                                    .child(
-                                        // Reveal the table's markdown source.
-                                        div()
-                                            .id("mdlp-table-source")
-                                            .h(gpui::px(22.))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .cursor_pointer()
-                                            .text_color(colors.text_muted)
-                                            .opacity(0.)
-                                            .group_hover("mdlp-table", |this| this.opacity(0.7))
-                                            .hover(|this| this.opacity(1.))
-                                            .child(
-                                                Icon::new(IconName::Code)
-                                                    .size(IconSize::XSmall)
-                                                    .color(Color::Muted),
-                                            )
-                                            .tooltip(ui::Tooltip::text("Edit table source"))
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                move |_, window, cx| {
-                                                    cx.stop_propagation();
-                                                    reveal_source_editor
-                                                        .update(cx, |editor, cx| {
-                                                            if let Some(addon) = editor
-                                                                .addon_mut::<LivePreviewAddon>(
-                                                            ) {
-                                                                addon.source_revealed = Some(
-                                                                    reveal_source_range.clone(),
+                            .when(editable, |this| {
+                                this.child(
+                                    v_flex()
+                                        .w(gpui::px(22.))
+                                        .child(
+                                            // Reveal the table's markdown source.
+                                            div()
+                                                .id("mdlp-table-source")
+                                                .h(gpui::px(22.))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .cursor_pointer()
+                                                .text_color(colors.text_muted)
+                                                .opacity(0.)
+                                                .group_hover("mdlp-table", |this| this.opacity(0.7))
+                                                .hover(|this| this.opacity(1.))
+                                                .child(
+                                                    Icon::new(IconName::Code)
+                                                        .size(IconSize::XSmall)
+                                                        .color(Color::Muted),
+                                                )
+                                                .tooltip(ui::Tooltip::text("Edit table source"))
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    move |_, window, cx| {
+                                                        cx.stop_propagation();
+                                                        reveal_source_editor
+                                                            .update(cx, |editor, cx| {
+                                                                if let Some(addon) = editor
+                                                                    .addon_mut::<LivePreviewAddon>(
+                                                                    )
+                                                                {
+                                                                    addon.source_revealed = Some(
+                                                                        reveal_source_range.clone(),
+                                                                    );
+                                                                }
+                                                                let snapshot = editor
+                                                                    .buffer()
+                                                                    .read(cx)
+                                                                    .snapshot(cx);
+                                                                let offset = reveal_source_range
+                                                                    .start
+                                                                    .to_offset(&snapshot);
+                                                                editor.change_selections(
+                                                                    Default::default(),
+                                                                    window,
+                                                                    cx,
+                                                                    |selections| {
+                                                                        selections.select_ranges([
+                                                                            offset..offset,
+                                                                        ]);
+                                                                    },
                                                                 );
-                                                            }
-                                                            let snapshot = editor
-                                                                .buffer()
-                                                                .read(cx)
-                                                                .snapshot(cx);
-                                                            let offset = reveal_source_range
-                                                                .start
-                                                                .to_offset(&snapshot);
-                                                            editor.change_selections(
-                                                                Default::default(),
-                                                                window,
-                                                                cx,
-                                                                |selections| {
-                                                                    selections.select_ranges([
-                                                                        offset..offset,
-                                                                    ]);
-                                                                },
-                                                            );
-                                                        })
-                                                        .log_err();
-                                                },
-                                            ),
-                                    )
-                                    .child(
-                                        // Add column to the right.
-                                        div()
-                                            .id("mdlp-add-column")
-                                            .flex_grow(1.)
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .cursor_pointer()
-                                            .text_color(colors.text_muted)
-                                            .opacity(0.)
-                                            .group_hover("mdlp-table", |this| this.opacity(0.7))
-                                            .hover(|this| this.opacity(1.))
-                                            .child("+")
-                                            .tooltip(ui::Tooltip::text("Add column to the right"))
-                                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                                cx.stop_propagation();
-                                                add_column_editor
-                                                    .update(cx, |editor, cx| {
-                                                        apply_table_structural_change(
-                                                            editor,
-                                                            &add_column_range,
-                                                            TableStructuralChange::AddColumn,
-                                                            cx,
-                                                        );
-                                                    })
-                                                    .log_err();
-                                            }),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        // Add row below.
-                        div()
-                            .id("mdlp-add-row")
-                            .h(gpui::px(18.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .text_color(colors.text_muted)
-                            .opacity(0.)
-                            .group_hover("mdlp-table", |this| this.opacity(0.7))
-                            .hover(|this| this.opacity(1.))
-                            .child("+")
-                            .tooltip(ui::Tooltip::text("Add row below"))
-                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                cx.stop_propagation();
-                                add_row_editor
-                                    .update(cx, |editor, cx| {
-                                        apply_table_structural_change(
-                                            editor,
-                                            &add_row_range,
-                                            TableStructuralChange::AddRow,
-                                            cx,
-                                        );
-                                    })
-                                    .log_err();
+                                                            })
+                                                            .log_err();
+                                                    },
+                                                ),
+                                        )
+                                        .child(
+                                            // Add column to the right.
+                                            div()
+                                                .id("mdlp-add-column")
+                                                .flex_grow(1.)
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .cursor_pointer()
+                                                .text_color(colors.text_muted)
+                                                .opacity(0.)
+                                                .group_hover("mdlp-table", |this| this.opacity(0.7))
+                                                .hover(|this| this.opacity(1.))
+                                                .child("+")
+                                                .tooltip(ui::Tooltip::text(
+                                                    "Add column to the right",
+                                                ))
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    move |_, _, cx| {
+                                                        cx.stop_propagation();
+                                                        add_column_editor
+                                                            .update(cx, |editor, cx| {
+                                                                apply_table_structural_change(
+                                                                    editor,
+                                                                    &add_column_range,
+                                                                    TableStructuralChange::AddColumn,
+                                                                    cx,
+                                                                );
+                                                            })
+                                                            .log_err();
+                                                    },
+                                                ),
+                                        ),
+                                )
                             }),
-                    ),
+                    )
+                    .when(editable, |this| {
+                        this.child(
+                            // Add row below.
+                            div()
+                                .id("mdlp-add-row")
+                                .h(gpui::px(18.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .text_color(colors.text_muted)
+                                .opacity(0.)
+                                .group_hover("mdlp-table", |this| this.opacity(0.7))
+                                .hover(|this| this.opacity(1.))
+                                .child("+")
+                                .tooltip(ui::Tooltip::text("Add row below"))
+                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    add_row_editor
+                                        .update(cx, |editor, cx| {
+                                            apply_table_structural_change(
+                                                editor,
+                                                &add_row_range,
+                                                TableStructuralChange::AddRow,
+                                                cx,
+                                            );
+                                        })
+                                        .log_err();
+                                }),
+                        )
+                    }),
             )
             .into_any_element()
     })
@@ -6477,6 +6974,10 @@ fn render_image_block(
             .map(|width| gpui::px(width).min(max_width))
             .map(gpui::Length::from);
 
+        // In a callout's body, moving or resizing would edit a copy.
+        let editable = editor
+            .upgrade()
+            .is_some_and(|editor| !editor.read(block_cx.app).read_only(block_cx.app));
         let selected = editor
             .upgrade()
             .map(|editor_entity| {
@@ -6594,15 +7095,17 @@ fn render_image_block(
             })
             .when(content_width.is_none(), |this| this.max_w(max_width * 0.66))
             .child(image_content)
-            .on_drag(
-                ImageMoveDrag { range: move_range },
-                move |_, grab_offset, _, cx| {
-                    cx.new(|_| ImageDragPreview {
-                        name: preview_name.clone(),
-                        grab_offset,
-                    })
-                },
-            );
+            .when(editable, |this| {
+                this.on_drag(
+                    ImageMoveDrag { range: move_range },
+                    move |_, grab_offset, _, cx| {
+                        cx.new(|_| ImageDragPreview {
+                            name: preview_name.clone(),
+                            grab_offset,
+                        })
+                    },
+                )
+            });
 
         if selected {
             content = content
@@ -6634,30 +7137,32 @@ fn render_image_block(
                             }),
                     ),
                 )
-                .child(
-                    // Resize handle, bottom right.
-                    div()
-                        .id("mdlp-resize-handle")
-                        .absolute()
-                        .bottom_neg_1()
-                        .right_neg_1()
-                        .size_3()
-                        .rounded_full()
-                        .border_2()
-                        .border_color(accent)
-                        .bg(surface)
-                        .cursor_col_resize()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                            cx.stop_propagation();
-                        })
-                        .on_drag(
-                            ImageResizeDrag {
-                                range: drag_range,
-                                content_left_offset: gutter_width,
-                            },
-                            |_, _, _, cx| cx.new(|_| EmptyDragPreview),
-                        ),
-                );
+                .when(editable, |this| {
+                    this.child(
+                        // Resize handle, bottom right.
+                        div()
+                            .id("mdlp-resize-handle")
+                            .absolute()
+                            .bottom_neg_1()
+                            .right_neg_1()
+                            .size_3()
+                            .rounded_full()
+                            .border_2()
+                            .border_color(accent)
+                            .bg(surface)
+                            .cursor_col_resize()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .on_drag(
+                                ImageResizeDrag {
+                                    range: drag_range,
+                                    content_left_offset: gutter_width,
+                                },
+                                |_, _, _, cx| cx.new(|_| EmptyDragPreview),
+                            ),
+                    )
+                });
         }
 
         div()
@@ -7183,6 +7688,10 @@ fn open_markdown_link_from(
     window: &mut Window,
     cx: &mut App,
 ) {
+    let source_note = editor_source_note(editor, cx);
+    let base_directory = base_directory
+        .or_else(|| callout_parent(editor, cx).and_then(|parent| parent.base_directory));
+    let editor = &note_editor(editor, cx);
     let destination = destination.trim();
     if destination.is_empty() {
         return;
@@ -7241,27 +7750,31 @@ fn open_markdown_link_from(
         return;
     };
 
-    if decoded.is_empty() {
-        // `[text](#heading)` stays in the current note.
-        if let Some(fragment) = fragment {
-            editor
-                .update(cx, |editor, cx| {
-                    jump_to_heading(editor, &fragment, window, cx)
-                })
-                .log_err();
-        }
-        return;
-    }
-
     let path_style = project.read(cx).path_style(cx);
-    let path = Path::new(&decoded);
-    let path = if path_style.is_absolute(path) {
-        path.to_path_buf()
-    } else {
-        let Some(source_directory) = source_directory else {
+    let path = if decoded.is_empty() {
+        // `[text](#heading)` stays in the current note, or opens the embedded
+        // note at that heading when clicked inside a transclusion.
+        let Some(source_note) = source_note else {
+            if let Some(fragment) = fragment {
+                editor
+                    .update(cx, |editor, cx| {
+                        jump_to_heading(editor, &fragment, window, cx)
+                    })
+                    .log_err();
+            }
             return;
         };
-        path_style.join(source_directory, path)
+        source_note
+    } else {
+        let path = Path::new(&decoded);
+        if path_style.is_absolute(path) {
+            path.to_path_buf()
+        } else {
+            let Some(source_directory) = source_directory else {
+                return;
+            };
+            path_style.join(source_directory, path)
+        }
     };
     let fs = project.read(cx).fs().clone();
     let resolve_remote = project.read(cx).is_via_remote_server().then(|| {
@@ -7341,6 +7854,9 @@ fn open_markdown_link_from(
 /// and only moves the cursor. A name no note answers to is reported in a
 /// toast rather than silently doing nothing.
 fn open_wikilink(editor: &WeakEntity<Editor>, target: &str, window: &mut Window, cx: &mut App) {
+    let source_note = editor_source_note(editor, cx);
+    let body_directory = callout_parent(editor, cx).and_then(|parent| parent.base_directory);
+    let editor = &note_editor(editor, cx);
     let (note, section) = match target.split_once('#') {
         Some((note, section)) => (note.trim(), Some(section.trim().to_string())),
         None => (target.trim(), None),
@@ -7350,7 +7866,7 @@ fn open_wikilink(editor: &WeakEntity<Editor>, target: &str, window: &mut Window,
             Some((
                 editor.workspace()?,
                 editor.project()?.clone(),
-                buffer_base_directory(editor, cx),
+                body_directory.or_else(|| buffer_base_directory(editor, cx)),
             ))
         })
         .ok()
@@ -7359,32 +7875,39 @@ fn open_wikilink(editor: &WeakEntity<Editor>, target: &str, window: &mut Window,
         return;
     };
 
-    if note.is_empty() {
-        if let Some(section) = section {
-            editor
-                .update(cx, |editor, cx| {
-                    jump_to_heading(editor, &section, window, cx)
-                })
-                .log_err();
-        }
-        return;
-    }
-
-    let Some((path, _)) = resolve_embed_target(&project, source_directory.as_deref(), note, cx)
-    else {
-        workspace.update(cx, |workspace, cx| {
-            workspace.show_toast(
-                workspace::Toast::new(
-                    workspace::notifications::NotificationId::Named(
-                        "markdown-live-preview-wikilink".into(),
-                    ),
-                    format!("No note named \u{201c}{note}\u{201d} in this project."),
-                )
-                .autohide(),
-                cx,
-            );
-        });
-        return;
+    let path = if note.is_empty() {
+        let Some(source_note) = source_note else {
+            if let Some(section) = section {
+                editor
+                    .update(cx, |editor, cx| {
+                        jump_to_heading(editor, &section, window, cx)
+                    })
+                    .log_err();
+            }
+            return;
+        };
+        let Some(path) = project.read(cx).find_project_path(&source_note, cx) else {
+            return;
+        };
+        path
+    } else {
+        let Some((path, _)) = resolve_embed_target(&project, source_directory.as_deref(), note, cx)
+        else {
+            workspace.update(cx, |workspace, cx| {
+                workspace.show_toast(
+                    workspace::Toast::new(
+                        workspace::notifications::NotificationId::Named(
+                            "markdown-live-preview-wikilink".into(),
+                        ),
+                        format!("No note named \u{201c}{note}\u{201d} in this project."),
+                    )
+                    .autohide(),
+                    cx,
+                );
+            });
+            return;
+        };
+        path
     };
 
     let open = workspace.update(cx, |workspace, cx| {
@@ -7447,6 +7970,7 @@ fn open_embedded_note(
     window: &mut Window,
     cx: &mut App,
 ) {
+    let editor = &note_editor(editor, cx);
     let Some(workspace) = editor
         .read_with(cx, |editor, _| editor.workspace())
         .ok()
@@ -7468,33 +7992,29 @@ fn open_embedded_note(
 /// states that are not content — still loading, and no such note — rather
 /// than collapsing to nothing and leaving the reader with a blank line where
 /// they wrote an embed.
-#[allow(clippy::too_many_arguments)]
 fn render_embed_block(
     state: EmbedState,
     label: SharedString,
-    body: Option<Entity<Markdown>>,
+    body: Option<CalloutBodyEditor>,
     editor: WeakEntity<Editor>,
     range: Range<Anchor>,
-    base_directory: Option<PathBuf>,
     indent_columns: u32,
-    image_cache: Entity<RetainAllImageCache>,
 ) -> RenderBlock {
     Arc::new(move |block_cx| {
         let colors = block_cx.app.theme().colors();
         let border_color = colors.border;
         let muted_color = colors.text_muted;
         let accent_color = colors.text_accent;
-        let style = block_markdown_style(block_cx.window, block_cx.app);
         let gutter_width =
             block_cx.margins.gutter.full_width() + block_cx.em_width * indent_columns as f32;
         let header_id = block_cx.block_id;
         let start = range.start;
-        let base_directory = base_directory.clone();
-        let image_cache = image_cache.clone();
-        let body = body.clone();
+        let body_element = body
+            .as_ref()
+            .map(|body| body.render(block_cx.window, block_cx.app));
         let open_editor = editor.clone();
         let open_path = match &state {
-            EmbedState::Ready { path, .. } => Some(path.clone()),
+            EmbedState::Ready { path, .. } | EmbedState::Recursive { path } => Some(path.clone()),
             EmbedState::Loading | EmbedState::Missing => None,
         };
         // Accent color promises a click. A target that has not resolved has
@@ -7503,13 +8023,6 @@ fn render_embed_block(
             accent_color
         } else {
             muted_color
-        };
-        let source_click_editor = editor.clone();
-        let source_range = range.clone();
-        let link_editor = editor.clone();
-        let source_note = match &state {
-            EmbedState::Ready { absolute, .. } => Some(absolute.clone()),
-            EmbedState::Loading | EmbedState::Missing => None,
         };
 
         div()
@@ -7567,43 +8080,12 @@ fn render_embed_block(
                                     .child(label.clone()),
                             ),
                     )
-                    .map(|this| match (&state, body) {
-                        (EmbedState::Ready { .. }, Some(body)) => this.child(
-                            MarkdownElement::new(body, style)
-                                .on_url_click(move |url, window, cx| {
-                                    open_rendered_link(
-                                        &link_editor,
-                                        &url,
-                                        source_note.as_deref(),
-                                        window,
-                                        cx,
-                                    )
-                                })
-                                .image_resolver(move |destination, _cx| {
-                                    resolve_image_source(
-                                        destination,
-                                        base_directory.as_deref(),
-                                        &image_cache,
-                                    )
-                                })
-                                .on_source_click(move |_source_index, _click_count, window, cx| {
-                                    if window.default_prevented() {
-                                        return false;
-                                    }
-                                    // The indices point into the embedded
-                                    // note, not this buffer, so they cannot
-                                    // be mapped to a character here; reveal
-                                    // at the embed's own start instead.
-                                    reveal_at_source_index(
-                                        &source_click_editor,
-                                        &source_range,
-                                        0,
-                                        0,
-                                        window,
-                                        cx,
-                                    )
-                                }),
-                        ),
+                    .map(|this| match (&state, body_element) {
+                        (EmbedState::Ready { .. }, Some(element)) => this.child(element),
+                        (EmbedState::Ready { .. }, None) => this,
+                        (EmbedState::Recursive { .. }, _) => {
+                            this.child(div().text_color(muted_color).child("Recursive embed."))
+                        }
                         (EmbedState::Missing, _) => this.child(
                             div()
                                 .text_color(muted_color)
@@ -7627,18 +8109,15 @@ fn render_embed_block(
 fn render_callout_block(
     kind: CalloutKind,
     title: SharedString,
-    body: Option<Entity<Markdown>>,
+    body: Option<CalloutBodyEditor>,
     editor: WeakEntity<Editor>,
     range: Range<Anchor>,
-    base_directory: Option<PathBuf>,
     indent_columns: u32,
-    image_cache: Entity<RetainAllImageCache>,
     collapsible: bool,
     collapsed: bool,
 ) -> RenderBlock {
     Arc::new(move |block_cx| {
         let accent = kind.accent(block_cx.app);
-        let style = block_markdown_style(block_cx.window, block_cx.app);
         let gutter_width =
             block_cx.margins.gutter.full_width() + block_cx.em_width * indent_columns as f32;
         // The title row is the only stateful element in the card, so the
@@ -7646,14 +8125,11 @@ fn render_callout_block(
         // callout on screen.
         let title_id = block_cx.block_id;
         let start = range.start;
-        let base_directory = base_directory.clone();
-        let image_cache = image_cache.clone();
-        let body = body.clone();
+        let editor_body = body
+            .as_ref()
+            .map(|body| body.render(block_cx.window, block_cx.app));
         let toggle_editor = editor.clone();
         let toggle_range = range.clone();
-        let source_click_editor = editor.clone();
-        let source_range = range.clone();
-        let link_editor = editor.clone();
 
         div()
             .pl(gutter_width)
@@ -7665,6 +8141,10 @@ fn render_callout_block(
             )
             .child(
                 v_flex()
+                    .debug_selector({
+                        let title = title.clone();
+                        move || format!("mdlp-callout-{title}")
+                    })
                     .gap_1()
                     .px_3()
                     .py_2()
@@ -7712,43 +8192,451 @@ fn render_callout_block(
                                 )
                             }),
                     )
-                    .when_some(body, |this, body| {
-                        this.child(
-                            MarkdownElement::new(body, style)
-                                .on_url_click(move |url, window, cx| {
-                                    open_rendered_link(&link_editor, &url, None, window, cx)
-                                })
-                                .image_resolver(move |destination, _cx| {
-                                    resolve_image_source(
-                                        destination,
-                                        base_directory.as_deref(),
-                                        &image_cache,
-                                    )
-                                })
-                                .on_source_click(move |_source_index, _click_count, window, cx| {
-                                    if window.default_prevented() {
-                                        return false;
-                                    }
-                                    // The body's indices point into the
-                                    // stripped markdown, which has had a
-                                    // header line and a `>` per line removed,
-                                    // so they do not map back onto buffer
-                                    // characters; reveal at the callout's
-                                    // start instead of at the wrong one.
-                                    reveal_at_source_index(
-                                        &source_click_editor,
-                                        &source_range,
-                                        0,
-                                        0,
-                                        window,
-                                        cx,
-                                    )
-                                }),
-                        )
+                    .children(editor_body),
+            )
+            .into_any_element()
+    })
+}
+
+fn render_quote_block(
+    body: Option<CalloutBodyEditor>,
+    editor: WeakEntity<Editor>,
+    range: Range<Anchor>,
+    indent_columns: u32,
+) -> RenderBlock {
+    Arc::new(move |block_cx| {
+        let quote_settings = MarkdownLivePreviewSettings::get_global(block_cx.app);
+        let border_width = quote_settings.block_quote_border_width.map(gpui::px);
+        let gap = quote_settings.block_quote_gap.map(gpui::px);
+        let border_color = block_quote_border_color(block_cx.app);
+        let start = range.start;
+        let gutter_width =
+            block_cx.margins.gutter.full_width() + block_cx.em_width * indent_columns as f32;
+        // The scroll range can exceed the pane width because of other source
+        // lines. Rendered prose must wrap inside the visible editor instead.
+        let visible_width = editor
+            .upgrade()
+            .and_then(|entity| {
+                entity
+                    .read(block_cx.app)
+                    .last_bounds()
+                    .map(|bounds| bounds.size.width)
+            })
+            .unwrap_or(block_cx.max_width);
+        let max_width = block_cx
+            .max_width
+            .min((visible_width - block_cx.margins.right).max(gpui::px(1.)));
+        let body_element = body
+            .as_ref()
+            .map(|body| body.render(block_cx.window, block_cx.app));
+
+        div()
+            .debug_selector(|| "mdlp-prose-block".into())
+            // The editor rounds block heights up to whole rows. Share that
+            // unused space above and below a quote instead of leaving it below.
+            .flex()
+            .flex_col()
+            .justify_center()
+            .h_full()
+            .pl(gutter_width)
+            .w(max_width)
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                reveal_source_on_mouse_down(editor.clone(), start),
+            )
+            .child(
+                v_flex()
+                    .debug_selector(|| "markdown-quote".into())
+                    .pl_4()
+                    .border_l_4()
+                    .when_some(border_width, |block, width| block.border_l(width))
+                    .when_some(gap, |block, gap| block.pl(gap))
+                    .border_color(border_color)
+                    .map(|quote| match body_element {
+                        Some(element) => quote.child(element),
+                        None => quote.h(block_cx.line_height),
                     }),
             )
             .into_any_element()
     })
+}
+
+/// How positions inside a body editor map back into the enclosing editor.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BodyMapping {
+    /// The text belongs to another file, so every position maps to the embed.
+    Embed,
+    CalloutQuote,
+    /// Body begins `first_row_offset` rows after the opening fence with no line
+    /// prefix and ends before the closing `:::` fence.
+    Quarto {
+        first_row_offset: u32,
+    },
+    /// Like a callout, with its text starting on the first line that has any.
+    PlainQuote {
+        first_row_offset: u32,
+        indent_columns: u32,
+    },
+}
+
+/// Everything needed to draw a callout's body with an editor of its own.
+///
+/// The `markdown` crate knows neither math nor nested callouts, and live
+/// preview knows both, so the body is a small note rendered by live preview.
+/// It is built when the callout is first drawn rather than when decorations
+/// are applied: a note can hold hundreds of callouts, few of them on screen.
+struct CalloutBodyEditor {
+    slot: CalloutBodySlot,
+    source: String,
+    language: Option<Arc<Language>>,
+    language_registry: Option<Arc<LanguageRegistry>>,
+    project: Option<Entity<Project>>,
+    image_cache: Entity<RetainAllImageCache>,
+    parent: CalloutParent,
+}
+
+/// Where the text of an embedded body editor lives in `editor`.
+#[derive(Clone)]
+struct CalloutParent {
+    editor: WeakEntity<Editor>,
+    range: Range<Anchor>,
+    base_directory: Option<PathBuf>,
+    /// The note's link definitions, which lie outside the callout.
+    definitions: SharedString,
+    mapping: BodyMapping,
+    /// The embedded note this body is part of, if any, so that a `#heading`
+    /// link in it opens that note.
+    source_note: Option<PathBuf>,
+    /// The notes being drawn, from the outermost in, so that two notes
+    /// embedding each other do not nest forever.
+    embed_ancestors: Vec<PathBuf>,
+    quarto: bool,
+}
+
+impl CalloutParent {
+    fn edits_parent(&self) -> bool {
+        !matches!(self.mapping, BodyMapping::Embed)
+    }
+
+    fn muted_text(&self) -> bool {
+        matches!(self.mapping, BodyMapping::PlainQuote { .. })
+    }
+
+    /// The position in the parent of a position in the body.
+    fn position(&self, body_position: Point, snapshot: &MultiBufferSnapshot) -> Point {
+        let start_row = self.range.start.to_point(snapshot).row;
+        let end_row = self.range.end.to_point(snapshot).row;
+        let quoted_position = |first_row_offset: u32, indent_columns: u32| {
+            let row = (start_row + first_row_offset + body_position.row).min(end_row);
+            let line_len = snapshot.line_len(MultiBufferRow(row));
+            let line: String = snapshot
+                .text_for_range(Point::new(row, 0)..Point::new(row, line_len))
+                .collect();
+            let prefix = quote_line_prefix_len(&line, indent_columns) as u32;
+            (row, prefix + body_position.column)
+        };
+        let (row, column) = match self.mapping {
+            BodyMapping::Embed => (start_row, 0),
+            BodyMapping::CalloutQuote => quoted_position(1, 0),
+            BodyMapping::PlainQuote {
+                first_row_offset,
+                indent_columns,
+            } => quoted_position(first_row_offset, indent_columns),
+            BodyMapping::Quarto { first_row_offset } => {
+                let first_row = (start_row + first_row_offset).min(end_row);
+                let last_row = end_row.saturating_sub(1).max(first_row).min(end_row);
+                let row = (first_row + body_position.row).min(last_row);
+                (row, body_position.column)
+            }
+        };
+        // The note may have been edited since the body was made from it.
+        snapshot.clip_point(Point::new(row, column), language::Bias::Left)
+    }
+}
+
+/// How long parsing a callout's body may hold up the frame that first shows
+/// it. Past this the body appears as source and is rendered when the parse
+/// finishes.
+const CALLOUT_SYNC_PARSE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(10);
+
+impl CalloutBodyEditor {
+    fn render(&self, window: &mut Window, cx: &mut App) -> CalloutBodyElement {
+        let editor = self
+            .slot
+            .get_or_init(|| self.create_editor(window, cx))
+            .clone();
+        let settings = theme_settings::ThemeSettings::get_global(cx);
+        let text_style = TextStyleRefinement {
+            color: self
+                .parent
+                .muted_text()
+                .then(|| cx.theme().colors().text_muted),
+            font_family: Some(note_font(cx).family),
+            font_features: Some(settings.buffer_font.features.clone()),
+            font_fallbacks: settings.buffer_font.fallbacks.clone(),
+            font_size: Some(settings.buffer_font_size(cx).into()),
+            font_weight: Some(settings.buffer_font.weight),
+            line_height: Some(gpui::relative(settings.buffer_line_height.value())),
+            ..Default::default()
+        };
+        editor.update(cx, |editor, _| editor.set_text_style_refinement(text_style));
+        CalloutBodyElement {
+            child: editor.clone().into_any_element(),
+            editor,
+        }
+    }
+
+    fn create_editor(&self, window: &mut Window, cx: &mut App) -> Entity<Editor> {
+        let buffer = cx.new(|cx| {
+            let mut buffer = Buffer::local(self.source.clone(), cx);
+            if let Some(language_registry) = self.language_registry.clone() {
+                buffer.set_language_registry(language_registry);
+            }
+            buffer.set_sync_parse_timeout(Some(CALLOUT_SYNC_PARSE_TIMEOUT));
+            buffer.set_language(self.language.clone(), cx);
+            buffer.set_capability(Capability::ReadOnly, cx);
+            buffer
+        });
+        let multibuffer = cx.new(|cx| MultiBuffer::singleton(buffer, cx));
+        let editor = cx.new(|cx| {
+            let mut editor = Editor::new(
+                EditorMode::AutoHeight {
+                    min_lines: 1,
+                    max_lines: None,
+                },
+                multibuffer,
+                self.project.clone(),
+                window,
+                cx,
+            );
+            editor.set_read_only(true);
+            editor.set_show_gutter(false, cx);
+            editor.set_use_modal_editing(false);
+            editor.set_soft_wrap_mode(SoftWrap::EditorWidth, cx);
+            editor.disable_mouse_wheel_zoom();
+            editor.disable_scrollbars_and_minimap(window, cx);
+            attach_live_preview(&mut editor, Some(self.parent.clone()), window, cx);
+            if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+                addon.image_cache = self.image_cache.clone();
+            }
+            editor
+        });
+        // A click, or a widget's button, that would reveal source here moves
+        // this editor's cursor. The source is the parent's to reveal, so the
+        // cursor goes to the same spot there, and from there on outwards when
+        // the parent is a callout's body too.
+        window
+            .subscribe(&editor, cx, |body, event, window, cx| {
+                if !matches!(event, EditorEvent::SelectionsChanged { .. }) {
+                    return;
+                }
+                let body = body.read(cx);
+                let Some(parent) = body
+                    .addon::<LivePreviewAddon>()
+                    .and_then(|addon| addon.callout.clone())
+                else {
+                    return;
+                };
+                let snapshot = body.buffer().read(cx).snapshot(cx);
+                let head = body.selections.newest_anchor().head().to_point(&snapshot);
+                parent
+                    .editor
+                    .update(cx, |editor, cx| {
+                        let snapshot = editor.buffer().read(cx).snapshot(cx);
+                        let position = parent.position(head, &snapshot);
+                        editor.change_selections(Default::default(), window, cx, |selections| {
+                            selections.select_ranges([position..position]);
+                        });
+                        let focus_handle = editor.focus_handle(cx);
+                        window.focus(&focus_handle, cx);
+                    })
+                    .log_err();
+            })
+            .detach();
+        editor.update(cx, |editor, cx| recompute(editor, cx));
+        editor
+    }
+}
+
+/// Draws a callout's body, and asks for another frame when drawing it changed
+/// its height. The body's own widgets are measured while it is prepainted, by
+/// which time the block around it has been given the height they were
+/// estimated to need.
+struct CalloutBodyElement {
+    editor: Entity<Editor>,
+    child: AnyElement,
+}
+
+impl CalloutBodyElement {
+    fn last_row(&self, cx: &mut App) -> editor::display_map::DisplayRow {
+        self.editor.update(cx, |editor, cx| {
+            editor.display_snapshot(cx).max_point().row()
+        })
+    }
+}
+
+impl gpui::Element for CalloutBodyElement {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&gpui::GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui::LayoutId, Self::RequestLayoutState) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&gpui::GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        _bounds: gpui::Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let measured = self.last_row(cx);
+        self.child.prepaint(window, cx);
+        if self.last_row(cx) != measured {
+            window.request_animation_frame();
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&gpui::GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        _bounds: gpui::Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+    }
+}
+
+fn editor_source_note(editor: &WeakEntity<Editor>, cx: &App) -> Option<PathBuf> {
+    callout_parent(editor, cx)?.source_note
+}
+
+fn embed_ancestors(editor: &Editor, cx: &App) -> Vec<PathBuf> {
+    if let Some(parent) = editor
+        .addon::<LivePreviewAddon>()
+        .and_then(|addon| addon.callout.as_ref())
+    {
+        return parent.embed_ancestors.clone();
+    }
+    editor
+        .buffer()
+        .read(cx)
+        .as_singleton()
+        .and_then(|buffer| buffer.read(cx).file().cloned())
+        .and_then(|file| Some(file.as_local()?.abs_path(cx)))
+        .into_iter()
+        .collect()
+}
+
+fn is_quarto_path(path: &Path) -> bool {
+    path.extension().and_then(|extension| extension.to_str()) == Some(QUARTO_EXTENSION)
+}
+
+fn set_callout_parent(body: &mut Editor, parent: CalloutParent, cx: &mut Context<Editor>) {
+    let Some(addon) = body.addon_mut::<LivePreviewAddon>() else {
+        return;
+    };
+    let draws_differently = addon.callout.as_ref().is_none_or(|current| {
+        current.base_directory != parent.base_directory
+            || current.definitions != parent.definitions
+            || current.quarto != parent.quarto
+            || current.muted_text() != parent.muted_text()
+    });
+    addon.callout = Some(parent);
+    if draws_differently {
+        recompute(body, cx);
+    }
+}
+
+fn is_quarto_editor(editor: &Editor, cx: &App) -> bool {
+    if let Some(parent) = editor
+        .addon::<LivePreviewAddon>()
+        .and_then(|addon| addon.callout.as_ref())
+    {
+        return parent.quarto;
+    }
+    editor
+        .buffer()
+        .read(cx)
+        .as_singleton()
+        .and_then(|buffer| buffer.read(cx).file().cloned())
+        .is_some_and(|file| file.path().extension() == Some(QUARTO_EXTENSION))
+}
+
+fn callout_parent(editor: &WeakEntity<Editor>, cx: &App) -> Option<CalloutParent> {
+    editor
+        .upgrade()?
+        .read(cx)
+        .addon::<LivePreviewAddon>()?
+        .callout
+        .clone()
+}
+
+/// The editor of the note itself, for an editor that may draw one of its
+/// callouts. Only the note's editor belongs to a workspace.
+fn note_editor(editor: &WeakEntity<Editor>, cx: &App) -> WeakEntity<Editor> {
+    let mut editor = editor.clone();
+    while let Some(parent) = callout_parent(&editor, cx) {
+        editor = parent.editor;
+    }
+    editor
+}
+
+/// The note's editor and the range in it, for a range in an editor that may
+/// draw one of its callouts.
+fn range_in_note(
+    editor: &WeakEntity<Editor>,
+    range: Range<Anchor>,
+    cx: &App,
+) -> (WeakEntity<Editor>, Range<Anchor>) {
+    let mut location = (editor.clone(), range);
+    while let Some(outer) = range_in_callout_parent(&location.0, &location.1, cx) {
+        location = outer;
+    }
+    location
+}
+
+/// Where `range` of a callout's body is in the editor the callout is in, or
+/// `None` when `editor` does not draw a callout's body.
+fn range_in_callout_parent(
+    editor: &WeakEntity<Editor>,
+    range: &Range<Anchor>,
+    cx: &App,
+) -> Option<(WeakEntity<Editor>, Range<Anchor>)> {
+    let parent = callout_parent(editor, cx)?;
+    let body_snapshot = editor.upgrade()?.read(cx).buffer().read(cx).snapshot(cx);
+    let parent_snapshot = parent
+        .editor
+        .upgrade()?
+        .read(cx)
+        .buffer()
+        .read(cx)
+        .snapshot(cx);
+    let start = parent.position(range.start.to_point(&body_snapshot), &parent_snapshot);
+    let end = parent.position(range.end.to_point(&body_snapshot), &parent_snapshot);
+    let range = parent_snapshot.anchor_before(start)..parent_snapshot.anchor_after(end);
+    Some((parent.editor, range))
 }
 
 /// Renders display math as a centered formula.
@@ -8685,20 +9573,23 @@ fn image_context_menu(
     })
 }
 
+fn block_quote_border_color(cx: &App) -> Hsla {
+    let colors = cx.theme().colors();
+    match MarkdownLivePreviewSettings::get_global(cx).block_quote_border_color {
+        settings::MarkdownQuoteBorderColor::Accent => colors.text_accent,
+        settings::MarkdownQuoteBorderColor::Text => colors.editor_foreground,
+        settings::MarkdownQuoteBorderColor::MutedText => colors.text_muted,
+        settings::MarkdownQuoteBorderColor::LineNumber => colors.editor_line_number,
+    }
+}
+
 fn block_markdown_style(window: &Window, cx: &App) -> MarkdownStyle {
     let mut style = MarkdownStyle::themed(MarkdownFont::Editor, window, cx);
     // A quote marker needs foreground contrast; theme borders can blend into the editor background.
     let quote_settings = MarkdownLivePreviewSettings::get_global(cx);
     style.block_quote_border_width = quote_settings.block_quote_border_width.map(gpui::px);
     style.block_quote_gap = quote_settings.block_quote_gap.map(gpui::px);
-    let colors = cx.theme().colors();
-    style.block_quote_border_color =
-        match MarkdownLivePreviewSettings::get_global(cx).block_quote_border_color {
-            settings::MarkdownQuoteBorderColor::Accent => colors.text_accent,
-            settings::MarkdownQuoteBorderColor::Text => colors.editor_foreground,
-            settings::MarkdownQuoteBorderColor::MutedText => colors.text_muted,
-            settings::MarkdownQuoteBorderColor::LineNumber => colors.editor_line_number,
-        };
+    style.block_quote_border_color = block_quote_border_color(cx);
     let settings = theme_settings::ThemeSettings::get_global(cx);
     let font_family = note_font(cx).family;
     // Rendered prose must retain the source editor's metrics rather than the
@@ -8794,9 +9685,7 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
         tags: Vec::new(),
         code: Vec::new(),
         bracket_math: Vec::new(),
-        quarto: buffer
-            .file()
-            .is_some_and(|file| file.path().extension() == Some(QUARTO_EXTENSION)),
+        quarto: is_quarto_editor(editor, cx),
     };
 
     let mut block_roots = Vec::new();
@@ -9507,7 +10396,7 @@ impl Extraction<'_> {
                             // once exhausted the editor's prepaint depth.
                             end_row - start_row + 1,
                         ),
-                        None => (BlockRenderKind::Markdown, end_row - start_row + 1),
+                        None => (BlockRenderKind::Quote, end_row - start_row + 1),
                     };
                     self.push_block_rows(start_row, end_row, height, kind);
                     push_children(node, &mut stack);
@@ -10521,15 +11410,172 @@ fn callout_body(source: &str) -> String {
     source
         .lines()
         .skip(1)
-        .map(|line| {
-            let trimmed = line.trim_start();
-            match trimmed.strip_prefix('>') {
-                Some(rest) => rest.strip_prefix(' ').unwrap_or(rest),
-                None => line,
-            }
-        })
+        .map(|line| &line[callout_line_prefix_len(line)..])
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// Rows a callout showing only its title takes up.
+const COLLAPSED_CALLOUT_ROWS: u32 = 2;
+
+/// The rows a callout is drawn in, leaving out what is collapsed inside it
+/// and counting each paragraph once, since a body joins its hard-wrapped lines.
+///
+/// This errs on the low side. A block that shrinks when drawn can reveal
+/// another, and the editor only allows a few such passes per frame, while one
+/// that grows pushes the blocks below it away.
+fn callout_height_estimate(source: &str, syntax: CalloutSyntax, collapsed: bool) -> u32 {
+    if collapsed {
+        return COLLAPSED_CALLOUT_ROWS;
+    }
+    let (body, quarto) = match syntax {
+        CalloutSyntax::Quote => {
+            // Every line of a quote has text, so a blank one ends it. What follows is
+            // the note's link definitions, which draw nothing.
+            let quote = source.split("\n\n").next().unwrap_or(source);
+            (callout_body(quote), false)
+        }
+        CalloutSyntax::QuartoDiv { title_from_heading } => {
+            (quarto_callout_body(source, title_from_heading).1, true)
+        }
+    };
+    COLLAPSED_CALLOUT_ROWS + body_height_estimate(&body, quarto)
+}
+
+fn body_height_estimate(body: &str, quarto: bool) -> u32 {
+    let mut rows = 0u32;
+    let mut in_paragraph = false;
+    let mut lines = body.lines().peekable();
+    while let Some(line) = lines.next() {
+        if let Some((_, _, collapse)) = parse_callout_header(line) {
+            let mut nested = line.to_string();
+            while let Some(line) = lines.next_if(|line| !line.trim().is_empty()) {
+                nested.push('\n');
+                nested.push_str(line);
+            }
+            rows +=
+                callout_height_estimate(&nested, CalloutSyntax::Quote, collapse.unwrap_or(false));
+            in_paragraph = false;
+            continue;
+        }
+        if quarto && let Some(Some(callout)) = parse_quarto_div_opener(line) {
+            let mut depth = 1usize;
+            let mut nested = vec![line];
+            for inner in lines.by_ref() {
+                nested.push(inner);
+                if is_quarto_div_closer(inner) {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                } else if parse_quarto_div_opener(inner).is_some() {
+                    depth += 1;
+                }
+            }
+            let title_from_heading = callout.title.is_none()
+                && nested
+                    .get(1..nested.len().saturating_sub(1))
+                    .is_some_and(|inner| quarto_heading_title(inner.iter().copied()).is_some());
+            rows += callout_height_estimate(
+                &nested.join("\n"),
+                CalloutSyntax::QuartoDiv { title_from_heading },
+                callout.collapse.unwrap_or(false),
+            );
+            in_paragraph = false;
+            continue;
+        }
+        let line = line.trim_start();
+        let starts_row = line.is_empty()
+            || line.starts_with(['-', '*', '+', '#', '|', '>'])
+            || line.starts_with(|character: char| character.is_ascii_digit());
+        if starts_row || !in_paragraph {
+            rows += 1;
+        }
+        in_paragraph = !line.is_empty();
+    }
+    rows
+}
+
+/// The length of the quote marker that puts `line` in a callout: its
+/// indentation, the `>`, and one space. Zero for a lazy continuation line.
+fn callout_line_prefix_len(line: &str) -> usize {
+    quote_line_prefix_len(line, 0)
+}
+
+/// Like [`callout_line_prefix_len`], also stripping up to `indent_columns` of
+/// leading whitespace on a lazy continuation line inside a nested block quote.
+fn quote_line_prefix_len(line: &str, indent_columns: u32) -> usize {
+    match line.trim_start().strip_prefix('>') {
+        Some(rest) => line.len() - rest.strip_prefix(' ').unwrap_or(rest).len(),
+        None => indent_bytes(line, indent_columns),
+    }
+}
+
+/// A plain block quote's body and the row offset of its first non-blank line.
+fn plain_quote_body(source: &str, indent_columns: u32) -> (u32, String) {
+    let lines: Vec<&str> = source
+        .lines()
+        .map(|line| {
+            let prefix = quote_line_prefix_len(line, indent_columns);
+            line.get(prefix..).unwrap_or_default()
+        })
+        .collect();
+    let Some(start) = lines.iter().position(|line| !line.trim().is_empty()) else {
+        return (0, String::new());
+    };
+    let end = lines
+        .iter()
+        .rposition(|line| !line.trim().is_empty())
+        .map_or(start, |index| index + 1);
+    (
+        start as u32,
+        lines.get(start..end).unwrap_or_default().join("\n"),
+    )
+}
+
+/// Low-side row estimate for a plain block quote, collapsing blank runs and
+/// nested collapsed callouts so a sequence of quotes settles within the
+/// editor's prepaint budget.
+fn quote_height_estimate(source: &str, indent_columns: u32) -> u32 {
+    let (_, body) = plain_quote_body(source, indent_columns);
+    if body.trim().is_empty() {
+        return 1;
+    }
+    let mut rows = 0u32;
+    let mut in_paragraph = false;
+    let mut in_blank_run = false;
+    let mut lines = body.lines().peekable();
+    while let Some(line) = lines.next() {
+        if let Some((_, _, collapse)) = parse_callout_header(line) {
+            let mut nested = line.to_string();
+            while let Some(line) = lines.next_if(|line| !line.trim().is_empty()) {
+                nested.push('\n');
+                nested.push_str(line);
+            }
+            rows +=
+                callout_height_estimate(&nested, CalloutSyntax::Quote, collapse.unwrap_or(false));
+            in_paragraph = false;
+            in_blank_run = false;
+            continue;
+        }
+        let line = line.trim_start();
+        if line.is_empty() {
+            if !in_blank_run {
+                rows += 1;
+                in_blank_run = true;
+            }
+            in_paragraph = false;
+            continue;
+        }
+        in_blank_run = false;
+        let starts_row = line.starts_with(['-', '*', '+', '#', '|', '>'])
+            || line.starts_with(|character: char| character.is_ascii_digit());
+        if starts_row || !in_paragraph {
+            rows += 1;
+        }
+        in_paragraph = true;
+    }
+    rows.max(1)
 }
 
 /// A Quarto callout's opening fence, read from its attributes.
@@ -10640,21 +11686,41 @@ fn quarto_heading_title<'a>(body_lines: impl IntoIterator<Item = &'a str>) -> Op
         .filter(|title| !title.is_empty())
 }
 
-/// A Quarto callout's body: the lines between its fences, without the
-/// heading Quarto lifted into the title. Lines after the closing fence pass
-/// through, which carries the reference definitions `apply_decorations`
-/// appends.
-fn quarto_callout_body(source: &str, title_from_heading: bool) -> String {
-    let mut lines: Vec<&str> = source.lines().skip(1).collect();
-    if let Some(closer) = lines.iter().rposition(|line| is_quarto_div_closer(line)) {
-        lines.remove(closer);
-    }
-    if title_from_heading
-        && let Some(heading) = lines.iter().position(|line| !line.trim().is_empty())
-    {
-        lines.remove(heading);
-    }
-    lines.join("\n")
+/// A Quarto callout's body and the row offset of its first line from the
+/// opening fence: the lines between its fences, without the heading Quarto
+/// lifted into the title or leading and trailing blank lines (which an editor
+/// would draw as blank rows around the body).
+fn quarto_callout_body(source: &str, title_from_heading: bool) -> (u32, String) {
+    let lines: Vec<&str> = source.lines().skip(1).collect();
+    let end = lines
+        .iter()
+        .rposition(|line| is_quarto_div_closer(line))
+        .unwrap_or(lines.len());
+    let inner = lines.get(..end).unwrap_or_default();
+    let after_heading = if title_from_heading {
+        inner
+            .iter()
+            .position(|line| !line.trim().is_empty())
+            .map_or(inner.len(), |heading| heading + 1)
+    } else {
+        0
+    };
+    let start = inner
+        .get(after_heading..)
+        .unwrap_or_default()
+        .iter()
+        .position(|line| !line.trim().is_empty())
+        .map_or(inner.len(), |offset| after_heading + offset);
+    let body_end = inner
+        .get(start..)
+        .unwrap_or_default()
+        .iter()
+        .rposition(|line| !line.trim().is_empty())
+        .map_or(start, |offset| start + offset + 1);
+    (
+        1 + start as u32,
+        inner.get(start..body_end).unwrap_or_default().join("\n"),
+    )
 }
 
 /// Pandoc attribute blocks a Quarto document attaches to what precedes them
