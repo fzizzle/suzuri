@@ -10130,11 +10130,10 @@ impl Extraction<'_> {
 
         if display && self.node_is_alone_on_its_lines(node) {
             let (start_row, end_row) = self.node_rows(node);
-            let height_estimate = (end_row - start_row + 1).max(2);
             self.push_block_rows(
                 start_row,
                 end_row,
-                height_estimate,
+                DISPLAY_MATH_ROWS,
                 BlockRenderKind::Math {
                     source: source.to_string(),
                 },
@@ -10255,7 +10254,7 @@ impl Extraction<'_> {
             self.push_block_rows(
                 start_row,
                 end_row,
-                (end_row - start_row + 1).max(2),
+                DISPLAY_MATH_ROWS,
                 BlockRenderKind::Math {
                     source: source.to_string(),
                 },
@@ -11571,6 +11570,11 @@ fn callout_body(source: &str) -> String {
         .join("\n")
 }
 
+/// A long LaTeX source can draw as a single short equation. Reserving all
+/// its lines in a body editor can make each shrinking callout expose another
+/// one and exhaust the editor's prepaint passes. Tall formulas grow on measure.
+const DISPLAY_MATH_ROWS: u32 = 2;
+
 /// Rows a callout showing only its title takes up.
 const COLLAPSED_CALLOUT_ROWS: u32 = 2;
 
@@ -11598,10 +11602,36 @@ fn callout_height_estimate(source: &str, syntax: CalloutSyntax, collapsed: bool)
     COLLAPSED_CALLOUT_ROWS + body_height_estimate(&body, quarto)
 }
 
+/// Count display math as one paragraph even when its terms start with
+/// digits or operators that would otherwise each look like a list item.
+/// This is only an estimate. A blank line ends an unmatched opener.
+fn body_lines_for_height(body: &str) -> impl Iterator<Item = &str> {
+    let mut closing = None;
+    body.lines().filter(move |line| {
+        let line = line.trim();
+        if line.is_empty() {
+            closing = None;
+        } else if let Some(end) = closing {
+            if line.ends_with(end) {
+                closing = None;
+            }
+            return false;
+        } else if line
+            .strip_prefix("$$")
+            .is_some_and(|rest| !rest.ends_with("$$"))
+        {
+            closing = Some("$$");
+        } else if line.starts_with(r"\[") && !line.ends_with(r"\]") {
+            closing = Some(r"\]");
+        }
+        true
+    })
+}
+
 fn body_height_estimate(body: &str, quarto: bool) -> u32 {
     let mut rows = 0u32;
     let mut in_paragraph = false;
-    let mut lines = body.lines().peekable();
+    let mut lines = body_lines_for_height(body).peekable();
     while let Some(line) = lines.next() {
         if let Some((_, _, collapse)) = parse_callout_header(line) {
             let mut nested = line.to_string();
@@ -11700,7 +11730,7 @@ fn quote_height_estimate(source: &str, indent_columns: u32) -> u32 {
     let mut rows = 0u32;
     let mut in_paragraph = false;
     let mut in_blank_run = false;
-    let mut lines = body.lines().peekable();
+    let mut lines = body_lines_for_height(&body).peekable();
     while let Some(line) = lines.next() {
         if let Some((_, _, collapse)) = parse_callout_header(line) {
             let mut nested = line.to_string();

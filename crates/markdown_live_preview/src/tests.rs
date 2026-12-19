@@ -4983,6 +4983,76 @@ async fn test_hard_wrapped_callouts_settle_in_one_frame(cx: &mut TestAppContext)
     assert!(block_height < line_height * 60.);
 }
 
+#[test]
+fn test_display_math_terms_do_not_inflate_body_height() {
+    for (open, close) in [("$$", "$$"), (r"\[", r"\]")] {
+        let formula = format!("{open}\n{}1\n{close}", "1 +\n".repeat(60));
+        let quote = format!("> {}", formula.replace('\n', "\n> "));
+        assert_eq!(quote_height_estimate(&quote, 0), 1);
+        assert_eq!(body_height_estimate(&formula, true), 1);
+        assert_eq!(
+            callout_height_estimate(
+                &format!("> [!note] Open\n{quote}"),
+                CalloutSyntax::Quote,
+                false,
+            ),
+            COLLAPSED_CALLOUT_ROWS + 1
+        );
+    }
+    assert_eq!(body_height_estimate("$$x$$\n- first\n- second", false), 3);
+    assert_eq!(body_height_estimate("$$\n\n- first\n- second", false), 4);
+}
+
+#[gpui::test]
+async fn test_repeated_callouts_with_long_display_math_settle_in_one_frame(
+    cx: &mut TestAppContext,
+) {
+    let mut cx = markdown_test_context(cx).await;
+    // A cached formula draws at its final height from the first frame.
+    let source = format!("\n{}1\n", "1 +\n".repeat(60));
+    cx.cx.update(|_, cx| {
+        cx.default_global::<MathCache>().entries.insert(
+            MathKey {
+                source: source.clone().into(),
+                style: MathStyle::Display,
+            },
+            MathEntry::Ready {
+                baseline_fraction: 0.5,
+                width_em: 2.,
+                height_em: 1.,
+                svg: Arc::from(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec()),
+            },
+        );
+    });
+    let formula = source.replace('\n', "\n> ");
+    let callout = format!("> [!note] Open\n> $${formula}$$\n\n");
+    cx.set_state(&format!("ˇplain line\n\n{}", callout.repeat(15)));
+    assert!(!callout_body_editors(&cx.editor, &mut cx.cx).is_empty());
+    let (block_height, line_height) = first_block_height(&mut cx);
+    assert!(block_height <= line_height * 6.);
+}
+
+#[gpui::test]
+async fn test_display_math_inside_a_callout_reserves_only_a_few_rows(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    for (open, close) in [("$$", "$$"), (r"\[", r"\]")] {
+        cx.set_state(&format!(
+            "ˇplain line\n\n> [!note] Open\n> {open}\n{}> 1\n> {close}\n",
+            "> 1 +\n".repeat(60)
+        ));
+        let body = only_callout_body(&mut cx);
+        body.update(&mut cx.cx, |body, _| {
+            let addon = body.addon::<LivePreviewAddon>().expect("live preview");
+            let formula = addon
+                .applied_blocks
+                .iter()
+                .find(|block| matches!(block.kind, BlockRenderKind::Math { .. }))
+                .expect("display math in the callout");
+            assert!(formula.height_estimate <= 2);
+        });
+    }
+}
+
 #[gpui::test]
 async fn test_link_definitions_do_not_stretch_callouts(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;
