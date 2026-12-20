@@ -1,0 +1,73 @@
+name: Suzuri performance for Apple Silicon
+on:
+  push:
+    branches: [mac-performance-0.9.0]
+permissions:
+  contents: read
+jobs:
+  mac:
+    if: github.repository == 'fzizzle/suzuri'
+    runs-on: macos-15
+    timeout-minutes: 180
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG: "false"
+      ZED_UPDATE_EXPLANATION: "Custom Suzuri performance build"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 20
+      - name: Select Xcode 26
+        run: |
+          xcode="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)"
+          [ -n "$xcode" ] || { echo "no Xcode 26 on this runner image"; exit 1; }
+          sudo xcode-select -s "$xcode"
+          echo "using $xcode, macOS SDK $(xcrun --sdk macosx --show-sdk-version)"
+
+      # Hosted macOS images leave roughly 40G free, and the 0.4.6 build ran
+      # out at the final link. The unused Xcode versions and simulator
+      # runtimes are the cheapest space to reclaim.
+      - name: Free disk space
+        run: |
+          df -h /
+          selected="$(cd "$(xcode-select -p)/../.." && pwd -P)"
+          [ -n "$selected" ] || { echo "could not resolve the selected Xcode"; exit 1; }
+          echo "keeping $selected"
+          for xcode in /Applications/Xcode*.app; do
+            if [ "$(cd "$xcode" && pwd -P)" != "$selected" ]; then
+              sudo rm -rf "$xcode"
+            fi
+          done
+          sudo xcrun simctl runtime delete all || true
+          sudo rm -rf ~/Library/Developer/CoreSimulator/Caches \
+            ~/Library/Android /usr/local/share/dotnet || true
+          df -h /
+
+      - name: Build native ad-hoc signed release
+        run: |
+          test "$(uname -m)" = arm64
+          ./script/bundle-mac aarch64-apple-darwin
+      - name: Verify architecture, signatures and disk image
+        run: |
+          cd target/aarch64-apple-darwin/release
+          app=dmg/Suzuri.app
+          for bin in zed cli git; do
+            lipo "$app/Contents/MacOS/$bin" -verify_arch arm64
+          done
+          codesign --verify --deep --strict --verbose=2 "$app"
+          hdiutil verify Zed-aarch64.dmg
+          mv Zed-aarch64.dmg Suzuri-Performance.dmg
+          shasum -a 256 Suzuri-Performance.dmg > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Suzuri-Performance-arm64
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            target/aarch64-apple-darwin/release/Suzuri-Performance.dmg
+            target/aarch64-apple-darwin/release/SHA256SUMS
+      - if: always()
+        run: df -h /
