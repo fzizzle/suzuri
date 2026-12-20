@@ -4152,7 +4152,7 @@ async fn test_callouts_render_as_callout_blocks(cx: &mut TestAppContext) {
         "expected a warning callout"
     );
     assert!(
-        matches!(kinds[1], BlockRenderKind::Markdown),
+        matches!(kinds[1], BlockRenderKind::Quote),
         "a plain block quote must keep rendering as one"
     );
 }
@@ -4494,6 +4494,779 @@ async fn test_clicking_a_plain_callout_title_reveals_its_source(cx: &mut TestApp
     );
 }
 
+/// The editors drawing callout bodies, in document order. Two draws: the
+/// first creates them, and the second settles what they measured.
+fn callout_body_editors(
+    editor: &Entity<Editor>,
+    cx: &mut gpui::VisualTestContext,
+) -> Vec<Entity<Editor>> {
+    for _ in 0..4 {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+    cx.run_until_parked();
+    editor.update(cx, |editor, _| {
+        editor
+            .addon::<LivePreviewAddon>()
+            .expect("live preview is attached")
+            .callout_bodies
+            .iter()
+            .filter_map(|body| body.state.lock().editor.clone())
+            .collect()
+    })
+}
+
+fn only_callout_body(cx: &mut EditorTestContext) -> Entity<Editor> {
+    let editor = cx.editor.clone();
+    let mut bodies = callout_body_editors(&editor, &mut cx.cx);
+    assert_eq!(bodies.len(), 1, "one callout body is on screen");
+    bodies.remove(0)
+}
+
+#[gpui::test]
+async fn test_scrolling_releases_cold_callout_editors_but_keeps_reader_state(
+    cx: &mut TestAppContext,
+) {
+    let mut cx = markdown_test_context(cx).await;
+    let tail = "> [!note] Other\n> extra\n\n".repeat(80);
+    cx.set_state(&format!(
+        "ˇintro\n\n> [!note] Outer\n> > [!tip]- Inner\n> > folded\n\n> [!note] Task\n> - [ ] unique task\n\n{tail}"
+    ));
+    cx.executor().run_until_parked();
+    let editor = cx.editor.clone();
+    let find_body = |text: &str, cx: &mut EditorTestContext| {
+        callout_body_editors(&editor, &mut cx.cx)
+            .into_iter()
+            .find(|body| body.read_with(&cx.cx, |body, cx| body.text(cx).contains(text)))
+            .expect("the body is mounted")
+    };
+    let original = find_body("unique task", &mut cx).entity_id();
+    click_debug_element(&mut cx, "mdlp-callout-title-Inner");
+    let scroll = |row: f64, cx: &mut EditorTestContext| {
+        cx.update_editor(|editor, window, cx| {
+            editor.set_scroll_position(gpui::point(0., row), window, cx);
+        });
+        cx.cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.executor().run_until_parked();
+    };
+    for row in (10..=180).step_by(10) {
+        scroll(f64::from(row), &mut cx);
+    }
+    assert!(
+        callout_body_editors(&editor, &mut cx.cx)
+            .iter()
+            .all(|body| body.entity_id() != original)
+    );
+
+    cx.update_editor(|editor, _, cx| {
+        editor.edit([(Point::new(1, 0)..Point::new(1, 0), "added above\n")], cx);
+    });
+    scroll(0., &mut cx);
+    let outer = find_body("folded", &mut cx);
+    assert_eq!(callout_body_editors(&outer, &mut cx.cx).len(), 1);
+    let task = find_body("unique task", &mut cx);
+    assert_ne!(task.entity_id(), original);
+    let marker = task.update(&mut cx.cx, |body, cx| {
+        let snapshot = body.buffer().read(cx).snapshot(cx);
+        snapshot.anchor_before(Point::new(0, 2))..snapshot.anchor_after(Point::new(0, 5))
+    });
+    cx.cx
+        .update(|_, cx| toggle_task_marker(&task.downgrade(), &marker, false, cx));
+    cx.executor().run_until_parked();
+    cx.assert_editor_state(&format!(
+        "ˇintro\nadded above\n\n> [!note] Outer\n> > [!tip]- Inner\n> > folded\n\n> [!note] Task\n> - [x] unique task\n\n{tail}"
+    ));
+}
+
+#[gpui::test]
+async fn test_callout_body_renders_math(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state(indoc::indoc! {r"
+        ˇplain line
+
+        > [!note] Formulas
+        > The area is $x^2$ here.
+        >
+        > $$
+        > \frac{a}{b}
+        > $$
+    "});
+    cx.executor().run_until_parked();
+
+    let body = only_callout_body(&mut cx);
+    let text = body.update(&mut cx.cx, |body, cx| body.display_text(cx));
+    assert!(text.contains("The area is"), "{text:?}");
+    assert!(
+        !text.contains('$') && !text.contains("frac"),
+        "formulas are drawn, not shown as source: {text:?}"
+    );
+}
+
+#[gpui::test]
+async fn test_callout_body_renders_nested_callouts(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state(indoc::indoc! {"
+        ˇplain line
+
+        > [!note] Outer
+        > Intro.
+        >
+        > > [!tip]- Inner
+        > > Hidden until opened.
+    "});
+    cx.executor().run_until_parked();
+
+    let body = only_callout_body(&mut cx);
+    assert!(callout_body_editors(&body, &mut cx.cx).is_empty());
+    click_debug_element(&mut cx, "mdlp-callout-title-Inner");
+    let inner = callout_body_editors(&body, &mut cx.cx);
+    assert_eq!(inner.len(), 1, "opening the nested callout draws its body");
+    assert!(
+        !cx.display_text().contains("[!note]"),
+        "toggling a nested callout leaves the outer one rendered"
+    );
+}
+
+#[gpui::test]
+async fn test_clicking_a_callout_body_puts_the_cursor_there(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state(indoc::indoc! {"
+        ˇplain line
+
+        > [!note] Outer
+        > Intro.
+        >
+        > > [!tip] Inner
+        > > abcdef
+    "});
+    cx.executor().run_until_parked();
+
+    let body = only_callout_body(&mut cx);
+    let inner = callout_body_editors(&body, &mut cx.cx).remove(0);
+    inner.update_in(&mut cx.cx, |inner, window, cx| {
+        inner.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([Point::new(0, 3)..Point::new(0, 3)]);
+        });
+    });
+    cx.executor().run_until_parked();
+    cx.assert_editor_state(indoc::indoc! {"
+        plain line
+
+        > [!note] Outer
+        > Intro.
+        >
+        > > [!tip] Inner
+        > > abcˇdef
+    "});
+    assert!(
+        cx.display_text().contains("> > abcdef"),
+        "source is revealed"
+    );
+}
+
+#[gpui::test]
+async fn test_toggling_a_task_in_a_callout_edits_the_note(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state(indoc::indoc! {"
+        ˇplain line
+
+        > [!note] Outer
+        > > [!todo] Inner
+        > > - [ ] first
+        > > - [ ] second
+    "});
+    cx.executor().run_until_parked();
+
+    let body = only_callout_body(&mut cx);
+    let inner = callout_body_editors(&body, &mut cx.cx).remove(0);
+    let marker = inner.update(&mut cx.cx, |inner, cx| {
+        let snapshot = inner.buffer().read(cx).snapshot(cx);
+        snapshot.anchor_before(Point::new(1, 2))..snapshot.anchor_after(Point::new(1, 5))
+    });
+    cx.cx
+        .update(|_, cx| toggle_task_marker(&inner.downgrade(), &marker, false, cx));
+    cx.executor().run_until_parked();
+    cx.assert_editor_state(indoc::indoc! {"
+        ˇplain line
+
+        > [!note] Outer
+        > > [!todo] Inner
+        > > - [ ] first
+        > > - [x] second
+    "});
+}
+
+/// Deleting the first of two callouts with the same body leaves the second at
+/// its offset, where the first one's body is reused.
+#[gpui::test]
+async fn test_a_reused_callout_body_follows_its_callout(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state(indoc::indoc! {"
+        ˇplain line
+
+        > [!note] First
+        > - [ ] task
+
+        > [!note] Second
+        > - [ ] task
+    "});
+    cx.executor().run_until_parked();
+    let editor = cx.editor.clone();
+    assert_eq!(callout_body_editors(&editor, &mut cx.cx).len(), 2);
+
+    cx.update_editor(|editor, _, cx| {
+        editor.edit([(Point::new(2, 0)..Point::new(5, 0), "")], cx);
+    });
+    cx.executor().run_until_parked();
+    let body = only_callout_body(&mut cx);
+    let marker = body.update(&mut cx.cx, |body, cx| {
+        let snapshot = body.buffer().read(cx).snapshot(cx);
+        snapshot.anchor_before(Point::new(0, 2))..snapshot.anchor_after(Point::new(0, 5))
+    });
+    cx.cx
+        .update(|_, cx| toggle_task_marker(&body.downgrade(), &marker, false, cx));
+    cx.executor().run_until_parked();
+    cx.assert_editor_state(indoc::indoc! {"
+        ˇplain line
+
+        > [!note] Second
+        > - [x] task
+    "});
+}
+
+#[gpui::test]
+async fn test_callout_body_renders_when_only_its_note_is_in_live_preview(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.update_editor(|editor, _, _| {
+        editor
+            .addon_mut::<LivePreviewAddon>()
+            .expect("live preview is attached")
+            .enabled_override = Some(true);
+    });
+    cx.cx.update(|_, cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |content| {
+                content
+                    .markdown_live_preview
+                    .get_or_insert_default()
+                    .enabled = Some(false);
+            });
+        });
+    });
+    cx.set_state(indoc::indoc! {"
+        ˇplain line
+
+        > [!note] Formula
+        > The area is $x^2$ here.
+    "});
+    cx.executor().run_until_parked();
+
+    let body = only_callout_body(&mut cx);
+    body.update(&mut cx.cx, |body, _| {
+        assert!(
+            body.addon::<LivePreviewAddon>()
+                .expect("live preview is attached")
+                .markers
+                .is_some()
+        );
+    });
+}
+
+#[gpui::test]
+async fn test_callout_body_knows_the_link_definitions_of_its_note(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state(indoc::indoc! {"
+        ˇplain line
+
+        > [!note] Picture
+        > ![logo][logo]
+
+        [logo]: ./logo.png
+    "});
+    cx.executor().run_until_parked();
+
+    let definitions = |body: &Entity<Editor>, cx: &mut EditorTestContext| {
+        body.update(&mut cx.cx, |body, _| {
+            body.addon::<LivePreviewAddon>()
+                .and_then(|addon| addon.markers.as_ref())
+                .expect("the body is rendered")
+                .definitions
+                .clone()
+        })
+    };
+    let body = only_callout_body(&mut cx);
+    assert_eq!(definitions(&body, &mut cx), "[logo]: ./logo.png");
+
+    cx.update_editor(|editor, _, cx| {
+        editor.edit([(Point::new(5, 10)..Point::new(5, 14), "icon")], cx);
+    });
+    cx.executor().run_until_parked();
+    let body = only_callout_body(&mut cx);
+    assert_eq!(definitions(&body, &mut cx), "[logo]: ./icon.png");
+}
+
+#[gpui::test]
+async fn test_dashes_opening_a_callout_are_not_note_properties(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state(indoc::indoc! {"
+        ˇplain line
+
+        > [!note] Dashes
+        > ---
+        > draft: true
+        > ---
+        > text
+    "});
+    cx.executor().run_until_parked();
+
+    let body = only_callout_body(&mut cx);
+    body.update(&mut cx.cx, |body, _| {
+        let markers = body
+            .addon::<LivePreviewAddon>()
+            .and_then(|addon| addon.markers.clone())
+            .expect("the body is rendered");
+        assert!(
+            !markers
+                .blocks
+                .iter()
+                .any(|block| matches!(block.kind, BlockRenderKind::Frontmatter))
+        );
+    });
+}
+
+#[gpui::test]
+async fn test_clicking_a_table_cell_in_a_callout_reveals_its_source(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state(indoc::indoc! {"
+        ˇplain line
+
+        > [!note] Table
+        > | a | b |
+        > | - | - |
+        > | one | $x$ |
+    "});
+    cx.executor().run_until_parked();
+
+    let body = only_callout_body(&mut cx);
+    click_debug_element(&mut cx, "mdlp-cell-0-0");
+    assert!(
+        body.read_with(&cx.cx, |body, _| body
+            .addon::<LivePreviewAddon>()
+            .expect("live preview is attached")
+            .active_cell
+            .is_none()),
+        "a cell editor here would edit a copy of the note"
+    );
+    assert!(
+        cx.display_text().contains("> | one | "),
+        "{}",
+        cx.display_text()
+    );
+}
+
+/// Only redraws that the app asks for happen here, as on a real display.
+/// Forcing extra ones would hide a callout left at the wrong height.
+#[gpui::test]
+async fn test_callout_settles_at_the_height_of_its_widgets(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state(indoc::indoc! {r"
+        ˇplain line
+
+        > [!note] Outer
+        > Tall $\frac{\frac{a}{b}}{\frac{c}{d}}$ inline.
+        >
+        > $$
+        > \begin{pmatrix} a \\ b \\ c \\ d \\ e \\ f \end{pmatrix}
+        > $$
+        >
+        > > [!tip] Inner
+        > > | a | b |
+        > > | - | - |
+        > > | one | $\frac{x}{y}$ |
+        > > | two | $x$ |
+        > >
+        > > Tall $\frac{\frac{a}{b}}{\frac{c}{d}}$ inline.
+
+        after
+    "});
+    for _ in 0..20 {
+        cx.executor().run_until_parked();
+        cx.cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+        });
+    }
+    cx.executor().run_until_parked();
+
+    let card = cx
+        .cx
+        .debug_bounds("mdlp-callout-Outer")
+        .expect("the callout is rendered");
+    let (block_height, line_height) = first_block_height(&mut cx);
+    let slack = block_height - card.size.height;
+    assert!(
+        slack >= gpui::px(0.) && slack <= line_height,
+        "the block leaves {slack:?} around its card, with {line_height:?} rows"
+    );
+}
+
+fn editor_first_block_height(
+    editor: &Entity<Editor>,
+    cx: &mut gpui::VisualTestContext,
+) -> (gpui::Pixels, gpui::Pixels) {
+    editor.update_in(cx, |editor, window, cx| {
+        let line_height = editor
+            .style(cx)
+            .text
+            .line_height_in_pixels(window.rem_size());
+        let snapshot = editor.display_snapshot(cx);
+        let (row, block) = snapshot
+            .blocks_in_range(editor::display_map::DisplayRow(0)..snapshot.max_point().row())
+            .next()
+            .expect("the note has a block");
+        let start = f64::from(row.0);
+        let end = start + f64::from(block.height());
+        (
+            snapshot.visual_viewport_y(end, start, line_height),
+            line_height,
+        )
+    })
+}
+
+/// The height the first block is drawn at, and that of a plain row.
+fn first_block_height(cx: &mut EditorTestContext) -> (gpui::Pixels, gpui::Pixels) {
+    let editor = cx.editor.clone();
+    editor_first_block_height(&editor, &mut cx.cx)
+}
+
+/// The editor allows a few layout passes for blocks to settle. A callout
+/// drawn much shorter than its block was estimated reveals the next one, so a
+/// run of them used to need a pass each.
+#[gpui::test]
+async fn test_long_collapsed_callouts_settle_in_one_frame(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    let callout = format!("> [!note]- Closed\n{}\n", "> line\n".repeat(60));
+    cx.set_state(&format!("ˇplain line\n\n{}", callout.repeat(15)));
+    cx.executor().run_until_parked();
+
+    let (block_height, line_height) = first_block_height(&mut cx);
+    assert!(block_height <= line_height * 2.);
+}
+
+#[gpui::test]
+async fn test_callouts_with_long_collapsed_parts_settle_in_one_frame(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    let callout = format!(
+        "> [!note] Open\n> > [!tip]- Closed\n{}\n",
+        "> > line\n".repeat(60)
+    );
+    cx.set_state(&format!("ˇplain line\n\n{}", callout.repeat(15)));
+    cx.executor().run_until_parked();
+
+    let (block_height, line_height) = first_block_height(&mut cx);
+    assert!(block_height <= line_height * 6.);
+}
+
+#[gpui::test]
+async fn test_hard_wrapped_callouts_settle_in_one_frame(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    let callout = format!("> [!note] Wrapped\n{}\n", "> word\n".repeat(60));
+    cx.set_state(&format!("ˇplain line\n\n{}", callout.repeat(15)));
+    cx.executor().run_until_parked();
+
+    let (block_height, line_height) = first_block_height(&mut cx);
+    assert!(block_height < line_height * 60.);
+}
+
+#[test]
+fn test_display_math_terms_do_not_inflate_body_height() {
+    for (open, close) in [("$$", "$$"), (r"\[", r"\]")] {
+        let formula = format!("{open}\n{}1\n{close}", "1 +\n".repeat(60));
+        let quote = format!("> {}", formula.replace('\n', "\n> "));
+        assert_eq!(quote_height_estimate(&quote, 0), 1);
+        assert_eq!(body_height_estimate(&formula, true), 1);
+        assert_eq!(
+            callout_height_estimate(
+                &format!("> [!note] Open\n{quote}"),
+                CalloutSyntax::Quote,
+                false,
+            ),
+            COLLAPSED_CALLOUT_ROWS + 1
+        );
+    }
+    assert_eq!(body_height_estimate("$$x$$\n- first\n- second", false), 3);
+    assert_eq!(body_height_estimate("$$\n\n- first\n- second", false), 4);
+}
+
+#[gpui::test]
+async fn test_repeated_callouts_with_long_display_math_settle_in_one_frame(
+    cx: &mut TestAppContext,
+) {
+    let mut cx = markdown_test_context(cx).await;
+    // A cached formula draws at its final height from the first frame.
+    let source = format!("\n{}1\n", "1 +\n".repeat(60));
+    cx.cx.update(|_, cx| {
+        cx.default_global::<MathCache>().entries.insert(
+            MathKey {
+                source: source.clone().into(),
+                style: MathStyle::Display,
+            },
+            MathEntry::Ready {
+                baseline_fraction: 0.5,
+                width_em: 2.,
+                height_em: 1.,
+                svg: Arc::from(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec()),
+            },
+        );
+    });
+    let formula = source.replace('\n', "\n> ");
+    let callout = format!("> [!note] Open\n> $${formula}$$\n\n");
+    cx.set_state(&format!("ˇplain line\n\n{}", callout.repeat(15)));
+    assert!(!callout_body_editors(&cx.editor, &mut cx.cx).is_empty());
+    let (block_height, line_height) = first_block_height(&mut cx);
+    assert!(block_height <= line_height * 6.);
+}
+
+#[gpui::test]
+async fn test_display_math_inside_a_callout_reserves_only_a_few_rows(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    for (open, close) in [("$$", "$$"), (r"\[", r"\]")] {
+        cx.set_state(&format!(
+            "ˇplain line\n\n> [!note] Open\n> {open}\n{}> 1\n> {close}\n",
+            "> 1 +\n".repeat(60)
+        ));
+        let body = only_callout_body(&mut cx);
+        body.update(&mut cx.cx, |body, _| {
+            let addon = body.addon::<LivePreviewAddon>().expect("live preview");
+            let formula = addon
+                .applied_blocks
+                .iter()
+                .find(|block| matches!(block.kind, BlockRenderKind::Math { .. }))
+                .expect("display math in the callout");
+            assert!(formula.height_estimate <= 2);
+        });
+    }
+}
+
+#[gpui::test]
+async fn test_link_definitions_do_not_stretch_callouts(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    let callout = format!(
+        "> [!note] Short\n> > [!tip]- Closed\n{}\n",
+        "> > line\n".repeat(60)
+    );
+    let definitions = (0..60)
+        .map(|index| format!("[ref{index}]: https://example.com/{index}\n"))
+        .collect::<String>();
+    cx.set_state(&format!(
+        "ˇplain line\n\n{}{definitions}",
+        callout.repeat(15)
+    ));
+    cx.executor().run_until_parked();
+
+    let (block_height, line_height) = first_block_height(&mut cx);
+    assert!(block_height <= line_height * 6.);
+}
+
+/// The formula is typeset after the callout is first measured, and makes a
+/// row taller without adding one.
+#[gpui::test]
+async fn test_callout_grows_for_a_tall_inline_formula(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    let key = MathKey {
+        source: "x".into(),
+        style: math_render::MathStyle::Inline,
+    };
+    let set_formula = |entry: MathEntry, cx: &mut EditorTestContext| {
+        cx.cx.update(|window, cx| {
+            if matches!(entry, MathEntry::Pending) {
+                cx.default_global::<MathCache>()
+                    .entries
+                    .insert(key.clone(), entry);
+            } else {
+                finish_math_batch([(key.clone(), entry)], cx);
+            }
+            window.refresh();
+        });
+        for _ in 0..5 {
+            cx.executor().run_until_parked();
+            cx.cx.update(|window, cx| {
+                window.simulate_next_frame(cx);
+            });
+        }
+    };
+    set_formula(MathEntry::Pending, &mut cx);
+    cx.set_state(indoc::indoc! {r"
+        ˇplain line
+
+        > [!note] Formula
+        > Tall $x$ inline.
+        > - last
+    "});
+    set_formula(MathEntry::Pending, &mut cx);
+    set_formula(
+        MathEntry::Ready {
+            baseline_fraction: 0.5,
+            width_em: 1.,
+            height_em: 4.,
+            svg: Arc::from(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec()),
+        },
+        &mut cx,
+    );
+
+    let body = only_callout_body(&mut cx);
+    let content_height = body.update_in(&mut cx.cx, |editor, window, cx| {
+        let line_height = editor
+            .style(cx)
+            .text
+            .line_height_in_pixels(window.rem_size());
+        let snapshot = editor.display_snapshot(cx);
+        let rows = f64::from(snapshot.max_point().row().0 + 1);
+        let height = snapshot.visual_viewport_y(rows, 0., line_height);
+        assert!(height > line_height * rows as f32, "the formula is tall");
+        height
+    });
+    let drawn_height = body.read_with(&cx.cx, |editor, _| {
+        editor.last_bounds().expect("the body is drawn").size.height
+    });
+    assert!(
+        (drawn_height - content_height).abs() < gpui::px(1.),
+        "the body is drawn {drawn_height:?} tall and needs {content_height:?}"
+    );
+}
+
+#[gpui::test]
+async fn test_tall_math_in_a_table_does_not_grow_its_block(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state(indoc::indoc! {r"
+        ˇplain line
+
+        | a | b |
+        | - | - |
+        | one | $\frac{\frac{a}{b}}{\frac{c}{d}}$ |
+
+        after
+    "});
+    cx.executor().run_until_parked();
+
+    let rows = cx.update_editor(|editor, _, cx| {
+        let snapshot = editor.display_snapshot(cx);
+        snapshot
+            .blocks_in_range(editor::display_map::DisplayRow(0)..snapshot.max_point().row())
+            .map(|(_, block)| block.height())
+            .next()
+            .expect("the table is a block")
+    });
+    let (block_height, line_height) = first_block_height(&mut cx);
+    assert_eq!(block_height, line_height * rows as f32);
+}
+
+#[gpui::test]
+async fn test_opened_nested_callout_stays_open_when_the_cursor_passes(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state(indoc::indoc! {"
+        ˇplain line
+
+        > [!note] Outer
+        > > [!tip]- Inner
+        > > Hidden until opened.
+    "});
+    cx.executor().run_until_parked();
+    only_callout_body(&mut cx);
+    click_debug_element(&mut cx, "mdlp-callout-title-Inner");
+
+    let move_to_row = |row: u32, cx: &mut EditorTestContext| {
+        cx.update_editor(|editor, window, cx| {
+            editor.change_selections(Default::default(), window, cx, |selections| {
+                selections.select_ranges([Point::new(row, 0)..Point::new(row, 0)]);
+            });
+        });
+        cx.executor().run_until_parked();
+    };
+    move_to_row(3, &mut cx);
+    assert!(cx.display_text().contains("[!tip]"), "source is revealed");
+    move_to_row(0, &mut cx);
+
+    let body = only_callout_body(&mut cx);
+    assert_eq!(callout_body_editors(&body, &mut cx.cx).len(), 1);
+}
+
+#[gpui::test]
+async fn test_callout_is_as_tall_as_its_wrapped_body(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    let long = "word ".repeat(400);
+    cx.set_state(&format!(
+        "ˇplain line\n\n> [!note] Tall\n> {long}\n\nafter\n"
+    ));
+    cx.executor().run_until_parked();
+
+    let body = only_callout_body(&mut cx);
+    let rows = body.update(&mut cx.cx, |body, cx| {
+        body.display_text(cx).lines().count() as u32
+    });
+    assert!(rows > 3, "the body wraps, got {rows} rows");
+    let height = cx.update_editor(|editor, _, cx| {
+        let snapshot = editor.display_snapshot(cx);
+        let blocks = snapshot
+            .blocks_in_range(editor::display_map::DisplayRow(0)..snapshot.max_point().row())
+            .map(|(_, block)| block.height())
+            .collect::<Vec<_>>();
+        blocks[0]
+    });
+    assert!(
+        height > rows && height <= rows + 3,
+        "a {rows}-row body got a {height}-row block"
+    );
+}
+
+#[gpui::test]
+async fn test_table_in_callout_drops_editing_controls_and_extra_height(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state(indoc::indoc! {"
+        ˇplain line
+
+        > [!note] Table
+        > | a | b |
+        > | - | - |
+        > | one | 1 |
+        > | two | 2 |
+        >
+        > - after
+    "});
+    cx.executor().run_until_parked();
+
+    let body = only_callout_body(&mut cx);
+    let (block_height, line_height) = editor_first_block_height(&body, &mut cx.cx);
+    let header_cell = cx
+        .cx
+        .debug_bounds("mdlp-cell-h-0")
+        .expect("header cell rendered");
+    let last_cell = cx
+        .cx
+        .debug_bounds("mdlp-cell-1-0")
+        .expect("last body cell rendered");
+    let grid_height = last_cell.bottom() - header_cell.top();
+    let slack = block_height - grid_height;
+
+    assert!(
+        cx.cx.debug_bounds("mdlp-column-handle-0").is_none(),
+        "read-only callout tables omit column drag handles"
+    );
+    assert!(
+        cx.cx.debug_bounds("mdlp-row-handle-0").is_none(),
+        "read-only callout tables omit row drag handles"
+    );
+    assert!(
+        slack >= gpui::px(0.) && slack < line_height,
+        "table block reserved {slack:?} beyond its {grid_height:?} grid (line height {line_height:?})"
+    );
+}
+
 /// An editor over a real project, which transclusion needs: a target is a
 /// note name resolved against the project's worktrees, not a path resolved
 /// against the buffer's directory, so an editor with no project can only ever
@@ -4540,9 +5313,6 @@ async fn markdown_vault_test_context<'a>(
     (editor, fs, cx)
 }
 
-/// The markdown a transclusion widget is currently drawing, or the state it is
-/// reporting instead. Read from the applied block's source, which is where
-/// `EmbedState::reuse_key` records what reached the screen.
 fn embed_block_sources(editor: &Entity<Editor>, cx: &mut gpui::VisualTestContext) -> Vec<String> {
     editor.update(cx, |editor, _| {
         editor
@@ -4550,8 +5320,13 @@ fn embed_block_sources(editor: &Entity<Editor>, cx: &mut gpui::VisualTestContext
             .unwrap()
             .applied_blocks
             .iter()
-            .filter(|block| block.source.starts_with('\u{0}'))
-            .map(|block| block.source.clone())
+            .filter_map(|block| block.embed.as_deref())
+            .map(|state| match state {
+                EmbedState::Loading => "loading".into(),
+                EmbedState::Missing => "missing".into(),
+                EmbedState::Recursive { .. } => "recursive".into(),
+                EmbedState::Ready { body, .. } => body.to_string(),
+            })
             .collect()
     })
 }
@@ -5236,16 +6011,165 @@ fn test_quarto_div_openers() {
     assert_eq!(parse_quarto_div_opener("text ::: {.callout-note}"), None);
 }
 
+#[gpui::test]
+async fn test_quarto_callout_body_renders_math(cx: &mut TestAppContext) {
+    let (editor, _fs, cx) = markdown_vault_test_context(
+        cx,
+        &[(
+            "Paper.qmd",
+            indoc::indoc! {r#"
+                plain line
+
+                ::: {.callout-note title="Formulas"}
+                The area is $x^2$ here.
+
+                $$
+                \frac{a}{b}
+                $$
+                :::
+            "#},
+        )],
+        "Paper.qmd",
+    )
+    .await;
+
+    let mut bodies = callout_body_editors(&editor, cx);
+    assert_eq!(bodies.len(), 1, "one Quarto callout body is on screen");
+    let body = bodies.remove(0);
+    let text = body.update(cx, |body, cx| body.display_text(cx));
+    assert!(text.contains("The area is"), "{text:?}");
+    assert!(
+        !text.contains('$') && !text.contains("frac"),
+        "formulas are drawn, not shown as source: {text:?}"
+    );
+}
+
+#[gpui::test]
+async fn test_clicking_a_quarto_callout_body_puts_the_cursor_there(cx: &mut TestAppContext) {
+    let (editor, _fs, cx) = markdown_vault_test_context(
+        cx,
+        &[(
+            "Paper.qmd",
+            indoc::indoc! {"
+                plain line
+
+                ::: {.callout-tip}
+                ## Lifted title
+
+                abcdef
+                :::
+            "},
+        )],
+        "Paper.qmd",
+    )
+    .await;
+
+    let body = callout_body_editors(&editor, cx).remove(0);
+    body.update_in(cx, |body, window, cx| {
+        body.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([Point::new(0, 3)..Point::new(0, 3)]);
+        });
+    });
+    cx.run_until_parked();
+
+    let head = editor.read_with(cx, |editor, cx| {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        editor.selections.newest_anchor().head().to_point(&snapshot)
+    });
+    assert_eq!(head, Point::new(5, 3));
+    let display = editor.update(cx, |editor, cx| editor.display_text(cx));
+    assert!(display.contains("::: {.callout-tip}"), "source is revealed");
+}
+
+#[gpui::test]
+async fn test_toggling_a_task_in_a_quarto_callout_edits_the_note(cx: &mut TestAppContext) {
+    let (editor, _fs, cx) = markdown_vault_test_context(
+        cx,
+        &[(
+            "Paper.qmd",
+            indoc::indoc! {"
+                plain line
+
+                ::: {.callout-tip}
+                ## Tasks
+
+                - [ ] first
+                - [ ] second
+                :::
+            "},
+        )],
+        "Paper.qmd",
+    )
+    .await;
+
+    let body = callout_body_editors(&editor, cx).remove(0);
+    let marker = body.update(cx, |body, cx| {
+        let snapshot = body.buffer().read(cx).snapshot(cx);
+        snapshot.anchor_before(Point::new(1, 2))..snapshot.anchor_after(Point::new(1, 5))
+    });
+    cx.update(|_, cx| toggle_task_marker(&body.downgrade(), &marker, false, cx));
+    cx.run_until_parked();
+
+    let text = editor.read_with(cx, |editor, cx| editor.text(cx));
+    assert!(text.contains("- [ ] first\n- [x] second\n"), "{text:?}");
+}
+
+#[gpui::test]
+async fn test_quarto_callout_renders_nested_quarto_callout_and_reuses_editor(
+    cx: &mut TestAppContext,
+) {
+    let (editor, _fs, cx) = markdown_vault_test_context(
+        cx,
+        &[(
+            "Paper.qmd",
+            indoc::indoc! {r#"
+                plain line
+
+                :::: {.callout-note title="Outer"}
+                Intro.
+
+                ::: {.callout-tip collapse="true"}
+                Hidden $y^2$.
+                :::
+                ::::
+            "#},
+        )],
+        "Paper.qmd",
+    )
+    .await;
+
+    let outer = callout_body_editors(&editor, cx).remove(0);
+    let outer_id = outer.entity_id();
+    assert!(callout_body_editors(&outer, cx).is_empty());
+
+    // Leave and re-enter source without editing: the same body editor returns.
+    editor.update_in(cx, |editor, window, cx| {
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([Point::new(3, 0)..Point::new(3, 0)]);
+        });
+    });
+    cx.run_until_parked();
+    editor.update_in(cx, |editor, window, cx| {
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([Point::new(0, 0)..Point::new(0, 0)]);
+        });
+    });
+    cx.run_until_parked();
+
+    let reused = callout_body_editors(&editor, cx).remove(0);
+    assert_eq!(reused.entity_id(), outer_id);
+}
+
 #[test]
 fn test_quarto_callout_body() {
-    let source = "::: {.callout-tip}\n## Lifted\n\nBody line.\n:::\n\n[ref]: https://example.com";
+    let source = "::: {.callout-tip}\n## Lifted\n\nBody line.\n:::";
     assert_eq!(
         quarto_callout_body(source, true),
-        "\nBody line.\n\n[ref]: https://example.com"
+        (3, "Body line.".to_string())
     );
     assert_eq!(
         quarto_callout_body(source, false),
-        "## Lifted\n\nBody line.\n\n[ref]: https://example.com"
+        (1, "## Lifted\n\nBody line.".to_string())
     );
 }
 
@@ -6435,7 +7359,9 @@ async fn test_click_on_widget_text_reveals_at_that_character(cx: &mut TestAppCon
     let mut cx = markdown_test_context(cx).await;
 
     cx.set_state(indoc::indoc! {"
-        > Suzuri
+        ```
+        Suzuri
+        ```
 
         bodyˇ
     "});
@@ -6457,8 +7383,8 @@ async fn test_click_on_widget_text_reveals_at_that_character(cx: &mut TestAppCon
             .expect("markdown block")
     });
     let weak = cx.editor.downgrade();
-    let handled =
-        cx.update(|window, cx| reveal_at_source_index(&weak, &range, "> Su".len(), 0, window, cx));
+    let handled = cx
+        .update(|window, cx| reveal_at_source_index(&weak, &range, "```\nSu".len(), 0, window, cx));
     assert!(handled);
     cx.executor().run_until_parked();
 
@@ -6472,7 +7398,11 @@ async fn test_click_on_widget_text_reveals_at_that_character(cx: &mut TestAppCon
             .to_offset(&snapshot)
             .0
     });
-    assert_eq!(head, "> Su".len(), "cursor lands on the clicked character");
+    assert_eq!(
+        head,
+        "```\nSu".len(),
+        "cursor lands on the clicked character"
+    );
 
     // An index past the block (the widget's mini-document carries appended
     // reference definitions) clamps to the block's end.
@@ -6489,7 +7419,7 @@ async fn test_click_on_widget_text_reveals_at_that_character(cx: &mut TestAppCon
             .to_offset(&snapshot)
             .0
     });
-    assert_eq!(head, "> Suzuri".len());
+    assert_eq!(head, "```\nSuzuri\n```".len());
 }
 
 /// `register_editor` attaches to every full editor, and the git panel and
@@ -7251,20 +8181,15 @@ async fn test_fenced_code_block_nested_in_list_keeps_its_language(cx: &mut TestA
         });
     }
 
-    // Every generic widget gets the same treatment: a quote nested in a list
-    // item was likewise swallowed as an indented code block.
+    // A quote nested in a list item strips its indentation too rather than
+    // being swallowed as an indented code block.
     cx.set_state("ˇ- item\n\n    > quoted\n\nAfter");
     cx.executor().run_until_parked();
-    cx.update_editor(|editor, _, cx| {
-        let addon = editor.addon::<LivePreviewAddon>().unwrap();
-        let quotes = addon
-            .markdown_blocks
-            .values()
-            .flat_map(|(_, markdown, _)| markdown.read(cx).parsed_markdown().events.iter())
-            .filter(|(_, event)| matches!(event, MarkdownEvent::Start(MarkdownTag::BlockQuote(_))))
-            .count();
-        assert_eq!(quotes, 1);
-    });
+    let body = only_callout_body(&mut cx);
+    assert_eq!(
+        body.update(&mut cx.cx, |body, cx| body.display_text(cx)),
+        "quoted"
+    );
 
     // A click on the widget's text still lands on the clicked character,
     // past the indentation the widget no longer sees.
@@ -7314,11 +8239,13 @@ fn test_dedent_block_source_round_trips_indices() {
 #[gpui::test]
 async fn test_quote_waits_for_parse_and_reuses_renderer(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;
-    cx.set_state("Before\n> ˇfirst\n>\n> last\n\nAfter");
+    // Markdown-rendered blocks (such as fenced code blocks) wait for their
+    // background parse and reuse the same Markdown entity across reveal/leave.
+    cx.set_state("Before\n```rust\nˇfn main() {}\n```\n\nAfter");
     cx.executor().run_until_parked();
     cx.update_editor(|editor, window, cx| {
         editor.change_selections(Default::default(), window, cx, |selections| {
-            selections.select_ranges([Point::new(4, 0)..Point::new(4, 0)]);
+            selections.select_ranges([Point::new(5, 0)..Point::new(5, 0)]);
         });
         apply_decorations(editor, cx);
         let addon = editor.addon::<LivePreviewAddon>().unwrap();
@@ -7340,7 +8267,7 @@ async fn test_quote_waits_for_parse_and_reuses_renderer(cx: &mut TestAppContext)
             .unwrap()
             .1
             .entity_id();
-        for row in [3, 4] {
+        for row in [2, 5] {
             editor.change_selections(Default::default(), window, cx, |selections| {
                 selections.select_ranges([Point::new(row, 0)..Point::new(row, 0)]);
             });
@@ -7349,7 +8276,7 @@ async fn test_quote_waits_for_parse_and_reuses_renderer(cx: &mut TestAppContext)
             let markdown = &addon.markdown_blocks.values().next().unwrap().1;
             assert_eq!(markdown.entity_id(), renderer);
             assert!(!markdown.read(cx).is_parsing());
-            assert_eq!(addon.applied_blocks.len(), usize::from(row == 4));
+            assert_eq!(addon.applied_blocks.len(), usize::from(row == 5));
         }
     });
 }
@@ -7395,44 +8322,42 @@ async fn test_quote_arrow_navigation_uses_source_rows(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn test_commonmark_quote_structure_and_reveal(cx: &mut TestAppContext) {
-    use markdown::parser::{MarkdownEvent, MarkdownTag};
-
     let mut cx = markdown_test_context(cx).await;
     // CommonMark 0.31.2, examples 239–244 and 250: blank quoted lines
     // separate paragraphs, while unquoted blank lines separate quote blocks.
-    for (source, widgets, paragraphs, quotes) in [
-        (">", 1, 0, 1),
-        (">\n>\n>", 1, 0, 1),
-        ("> text\n>", 1, 1, 1),
-        ("> text\n> line", 1, 1, 1),
-        ("> text\n>\n> line", 1, 2, 1),
-        ("> text\n> \n> line", 1, 2, 1),
-        ("> text\n>\n>\n>\n> line", 1, 2, 1),
-        ("> text\n\n> line", 2, 2, 2),
-        ("> text\n>> nested", 1, 2, 2),
-        ("> text\n>>", 1, 1, 2),
-        ("> text\n\n>", 2, 1, 2),
-        (">\n>text", 1, 1, 1),
+    for (source, widgets, nested_quotes) in [
+        (">", 1, 0),
+        (">\n>\n>", 1, 0),
+        ("> text\n>", 1, 0),
+        ("> text\n> line", 1, 0),
+        ("> text\n>\n> line", 1, 0),
+        ("> text\n> \n> line", 1, 0),
+        ("> text\n>\n>\n>\n> line", 1, 0),
+        ("> text\n\n> line", 2, 0),
+        ("> text\n>> nested", 1, 1),
+        ("> text\n>>", 1, 1),
+        ("> text\n\n>", 2, 0),
+        (">\n>text", 1, 0),
     ] {
         cx.set_state(&format!("ˇBefore\n\n{source}\n\nAfter"));
         cx.executor().run_until_parked();
         assert_eq!(applied_block_count(&mut cx), widgets, "{source:?}");
-        cx.update_editor(|editor, _, cx| {
-            let addon = editor.addon::<LivePreviewAddon>().unwrap();
-            let mut paragraph_count = 0;
-            let mut quote_count = 0;
-            for (_, markdown, _) in addon.markdown_blocks.values() {
-                for (_, event) in markdown.read(cx).parsed_markdown().events.iter() {
-                    match event {
-                        MarkdownEvent::Start(MarkdownTag::Paragraph) => paragraph_count += 1,
-                        MarkdownEvent::Start(MarkdownTag::BlockQuote(_)) => quote_count += 1,
-                        _ => {}
-                    }
-                }
-            }
-            assert_eq!(paragraph_count, paragraphs, "{source:?}");
-            assert_eq!(quote_count, quotes, "{source:?}");
-        });
+        let editor = cx.editor.clone();
+        let bodies = callout_body_editors(&editor, &mut cx.cx);
+        let nested: usize = bodies
+            .iter()
+            .map(|body| {
+                body.read_with(&cx.cx, |body, _| {
+                    body.addon::<LivePreviewAddon>()
+                        .unwrap()
+                        .applied_blocks
+                        .iter()
+                        .filter(|block| matches!(block.kind, BlockRenderKind::Quote))
+                        .count()
+                })
+            })
+            .sum();
+        assert_eq!(nested, nested_quotes, "{source:?}");
         cx.set_state(&format!("Before\n\nˇ{source}\n\nAfter"));
         cx.executor().run_until_parked();
         assert_eq!(
@@ -9026,4 +9951,519 @@ fn test_inline_code_is_drawn_and_wrapped_in_the_code_font() {
         });
     });
     cx.quit();
+}
+
+#[gpui::test]
+async fn test_plain_quote_renders_math(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state(indoc::indoc! {r"
+        ˇplain line
+
+        > The area is $x^2$ here.
+        >
+        > $$
+        > \frac{a}{b}
+        > $$
+    "});
+    cx.executor().run_until_parked();
+
+    let body = only_callout_body(&mut cx);
+    let text = body.update(&mut cx.cx, |body, cx| body.display_text(cx));
+    assert!(text.contains("The area is"), "{text:?}");
+    assert!(
+        !text.contains('$') && !text.contains("frac"),
+        "formulas are drawn, not shown as source: {text:?}"
+    );
+}
+
+#[gpui::test]
+async fn test_clicking_a_plain_quote_puts_the_cursor_there(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state(indoc::indoc! {"
+        ˇplain line
+
+        >
+        > first
+        >
+        > abcdef
+    "});
+    cx.executor().run_until_parked();
+
+    let body = only_callout_body(&mut cx);
+    body.update_in(&mut cx.cx, |body, window, cx| {
+        body.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([Point::new(2, 3)..Point::new(2, 3)]);
+        });
+    });
+    cx.executor().run_until_parked();
+    cx.assert_editor_state(indoc::indoc! {"
+        plain line
+
+        >
+        > first
+        >
+        > abcˇdef
+    "});
+    assert!(cx.display_text().contains("> abcdef"), "source is revealed");
+}
+
+#[gpui::test]
+async fn test_toggling_a_task_in_a_plain_quote_edits_the_note(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state(indoc::indoc! {"
+        ˇplain line
+
+        > - [ ] first
+        > - [ ] second
+    "});
+    cx.executor().run_until_parked();
+
+    let body = only_callout_body(&mut cx);
+    let marker = body.update(&mut cx.cx, |body, cx| {
+        let snapshot = body.buffer().read(cx).snapshot(cx);
+        snapshot.anchor_before(Point::new(1, 2))..snapshot.anchor_after(Point::new(1, 5))
+    });
+    cx.cx
+        .update(|_, cx| toggle_task_marker(&body.downgrade(), &marker, false, cx));
+    cx.executor().run_until_parked();
+    cx.assert_editor_state(indoc::indoc! {"
+        ˇplain line
+
+        > - [ ] first
+        > - [x] second
+    "});
+}
+
+#[gpui::test]
+async fn test_plain_quote_reuses_body_editor_and_uses_muted_text(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state("ˇplain line\n\n> quoted text\n");
+    cx.executor().run_until_parked();
+
+    let body = only_callout_body(&mut cx);
+    let body_id = body.entity_id();
+    let (body_color, muted_color) = body.update(&mut cx.cx, |body, cx| {
+        (body.style(cx).text.color, cx.theme().colors().text_muted)
+    });
+    assert_eq!(body_color, muted_color);
+
+    cx.update_editor(|editor, window, cx| {
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([Point::new(2, 0)..Point::new(2, 0)]);
+        });
+    });
+    cx.executor().run_until_parked();
+    cx.update_editor(|editor, window, cx| {
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([Point::new(0, 0)..Point::new(0, 0)]);
+        });
+    });
+    cx.executor().run_until_parked();
+
+    assert_eq!(only_callout_body(&mut cx).entity_id(), body_id);
+}
+
+#[gpui::test]
+async fn test_embed_renders_math_and_section(cx: &mut TestAppContext) {
+    let (editor, _fs, cx) = markdown_vault_test_context(
+        cx,
+        &[
+            ("Note.md", "Opening line.\n\n![[Method#Formula]]\n"),
+            (
+                "Method.md",
+                indoc::indoc! {r"
+                    # Other
+
+                    Skip this.
+
+                    # Formula
+
+                    The area is $x^2$ here.
+
+                    $$
+                    \frac{a}{b}
+                    $$
+                "},
+            ),
+        ],
+        "Note.md",
+    )
+    .await;
+
+    let mut bodies = callout_body_editors(&editor, cx);
+    assert_eq!(bodies.len(), 1, "one embed body is on screen");
+    let body = bodies.remove(0);
+    let text = body.update(cx, |body, cx| body.display_text(cx));
+    assert!(text.contains("The area is"), "{text:?}");
+    assert!(!text.contains("Skip this"), "{text:?}");
+    assert!(
+        !text.contains('$') && !text.contains("frac"),
+        "formulas are drawn, not shown as source: {text:?}"
+    );
+}
+
+#[gpui::test]
+async fn test_clicking_an_embed_body_reveals_embed_marker(cx: &mut TestAppContext) {
+    let (editor, _fs, cx) = markdown_vault_test_context(
+        cx,
+        &[
+            ("Note.md", "Intro.\n\n![[Long]]\n\na\nb\nc\nd\ne\nf\ng\nh\n"),
+            ("Long.md", "0\n1\n2\n3\n4\n5\n6\n7\n8\n9\n"),
+        ],
+        "Note.md",
+    )
+    .await;
+
+    let body = callout_body_editors(&editor, cx).remove(0);
+    body.update_in(cx, |body, window, cx| {
+        body.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([Point::new(8, 1)..Point::new(8, 1)]);
+        });
+    });
+    cx.run_until_parked();
+
+    let head = editor.read_with(cx, |editor, cx| {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        editor.selections.newest_anchor().head().to_point(&snapshot)
+    });
+    assert_eq!(
+        head,
+        Point::new(2, 0),
+        "click must reveal the embed marker, not jump to row 8 of the host"
+    );
+    let display = editor.update(cx, |editor, cx| editor.display_text(cx));
+    assert!(display.contains("![[Long]]"), "embed source is revealed");
+}
+
+#[gpui::test]
+async fn test_toggling_a_task_in_an_embed_does_not_edit_the_host_note(cx: &mut TestAppContext) {
+    let host_source = "Intro.\n\n- [ ] host task\n\n![[Tasks]]\n";
+    let (editor, _fs, cx) = markdown_vault_test_context(
+        cx,
+        &[
+            ("Note.md", host_source),
+            (
+                "Tasks.md",
+                "- [ ] first\n- [ ] second\n\n> [!todo] Nested\n> - [ ] nested\n",
+            ),
+        ],
+        "Note.md",
+    )
+    .await;
+
+    let embed_body = callout_body_editors(&editor, cx).remove(0);
+    let marker = embed_body.update(cx, |body, cx| {
+        let snapshot = body.buffer().read(cx).snapshot(cx);
+        snapshot.anchor_before(Point::new(0, 2))..snapshot.anchor_after(Point::new(0, 5))
+    });
+    cx.update(|_, cx| toggle_task_marker(&embed_body.downgrade(), &marker, false, cx));
+
+    let nested = callout_body_editors(&embed_body, cx).remove(0);
+    let nested_marker = nested.update(cx, |body, cx| {
+        let snapshot = body.buffer().read(cx).snapshot(cx);
+        snapshot.anchor_before(Point::new(0, 2))..snapshot.anchor_after(Point::new(0, 5))
+    });
+    cx.update(|_, cx| toggle_task_marker(&nested.downgrade(), &nested_marker, false, cx));
+    cx.run_until_parked();
+
+    assert_eq!(
+        editor.read_with(cx, |editor, cx| editor.text(cx)),
+        host_source
+    );
+}
+
+#[gpui::test]
+async fn test_recursive_embeds_are_guarded(cx: &mut TestAppContext) {
+    let (editor, _fs, cx) = markdown_vault_test_context(
+        cx,
+        &[
+            ("A.md", "Host.\n\n![[A]]\n\n![[B]]\n"),
+            ("B.md", "From B.\n\n![[A]]\n"),
+        ],
+        "A.md",
+    )
+    .await;
+
+    let host_sources = embed_block_sources(&editor, cx);
+    assert!(
+        host_sources
+            .iter()
+            .any(|source| source.contains("recursive")),
+        "self-embed should be guarded: {host_sources:?}"
+    );
+    let mut bodies = callout_body_editors(&editor, cx);
+    assert_eq!(bodies.len(), 1, "only B renders a body editor");
+    let b_body = bodies.remove(0);
+    let b_sources = embed_block_sources(&b_body, cx);
+    assert!(
+        b_sources.iter().any(|source| source.contains("recursive")),
+        "mutual cycle back to A should be guarded: {b_sources:?}"
+    );
+    assert!(callout_body_editors(&b_body, cx).is_empty());
+}
+
+#[gpui::test]
+async fn test_embed_reuses_body_editor_until_target_changes(cx: &mut TestAppContext) {
+    use project::Fs as _;
+
+    let (editor, fs, cx) = markdown_vault_test_context(
+        cx,
+        &[
+            ("Note.md", "Opening line.\n\n![[Method]]\n"),
+            ("Method.md", "First version $x^2$.\n"),
+        ],
+        "Note.md",
+    )
+    .await;
+
+    let first_id = callout_body_editors(&editor, cx).remove(0).entity_id();
+
+    // Moving onto the embed line and back off without editing reuses the body.
+    editor.update_in(cx, |editor, window, cx| {
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([Point::new(2, 0)..Point::new(2, 0)]);
+        });
+    });
+    cx.run_until_parked();
+    editor.update_in(cx, |editor, window, cx| {
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([Point::new(0, 0)..Point::new(0, 0)]);
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        callout_body_editors(&editor, cx).remove(0).entity_id(),
+        first_id
+    );
+
+    // Editing the embedded file on disk builds a fresh body with the new text.
+    fs.save(
+        "/vault/Method.md".as_ref(),
+        &"Second version $y^2$.\n".into(),
+        Default::default(),
+    )
+    .await
+    .expect("failed to rewrite target");
+    cx.run_until_parked();
+
+    let updated = callout_body_editors(&editor, cx).remove(0);
+    assert_ne!(updated.entity_id(), first_id);
+    assert!(
+        updated
+            .update(cx, |body, cx| body.display_text(cx))
+            .contains("Second version")
+    );
+}
+
+#[gpui::test]
+async fn test_embed_leaves_out_the_properties_of_its_note(cx: &mut TestAppContext) {
+    let (editor, _fs, cx) = markdown_vault_test_context(
+        cx,
+        &[
+            ("Note.md", "Opening line.\n\n![[Method]]\n"),
+            ("Method.md", "---\ntype: reference\n---\n\nThe method.\n"),
+        ],
+        "Note.md",
+    )
+    .await;
+
+    let body = callout_body_editors(&editor, cx).remove(0);
+    let text = body.update(cx, |body, cx| body.display_text(cx));
+    assert_eq!(text.trim(), "The method.");
+}
+
+#[gpui::test]
+async fn test_collapsed_math_waits_for_its_body(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    let key = MathKey {
+        source: "x_7".into(),
+        style: MathStyle::Inline,
+    };
+    cx.set_state("ˇtitle\n\n> [!note]- Hidden\n> $x_7$");
+    cx.executor().run_until_parked();
+    assert_eq!(applied_block_count(&mut cx), 1);
+    cx.update(|_, cx| {
+        assert!(
+            !cx.try_global::<MathCache>()
+                .is_some_and(|cache| cache.entries.contains_key(&key))
+        );
+    });
+
+    cx.set_state("ˇtitle\n\n> [!note]+ Visible\n> $x_7$");
+    let _body = only_callout_body(&mut cx);
+    cx.executor().run_until_parked();
+    cx.update(|_, cx| {
+        assert!(matches!(
+            cx.global::<MathCache>().entries.get(&key),
+            Some(MathEntry::Ready { .. })
+        ));
+    });
+}
+
+#[gpui::test]
+async fn test_math_requests_follow_the_editor_and_reused_widgets(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state("ˇtitle $x$ and $x$\n\n$$ y $$\n\n| $z$ | B |\n| --- | --- |\n| a | b |");
+    cx.executor().run_until_parked();
+    cx.update_editor(|editor, _, cx| {
+        apply_decorations(editor, cx);
+        let cache = cx.global::<MathCache>();
+        assert_eq!(cache.readers.len(), 3);
+        assert!(cache.readers.values().all(|editors| editors.len() == 1));
+        assert!(
+            cache
+                .entries
+                .values()
+                .all(|entry| matches!(entry, MathEntry::Ready { .. }))
+        );
+        assert!(cache.queue.is_empty() && !cache.running);
+    });
+    cx.set_state("ˇno math");
+    cx.executor().run_until_parked();
+    cx.update(|_, cx| assert!(cx.global::<MathCache>().readers.is_empty()));
+}
+
+#[test]
+fn test_math_queue_skips_retired_requests_and_bounds_work() {
+    let mut cache = MathCache::default();
+    let reader = WeakEntity::<Editor>::new_invalid();
+    for n in 0..40 {
+        let key = MathKey {
+            source: format!("x_{n}").into(),
+            style: MathStyle::Inline,
+        };
+        cache.subscribe(&key, &reader);
+        if n == 0 {
+            cache.unsubscribe(&key, &reader);
+        }
+    }
+    assert_eq!(cache.take_batch().len(), 32);
+    assert_eq!(cache.take_batch().len(), 7);
+    assert_eq!(cache.entries.len(), 39);
+}
+
+#[test]
+fn test_math_eviction_preserves_shared_results_until_the_last_reader_leaves() {
+    let mut cache = MathCache::default();
+    let first = WeakEntity::<Editor>::new_invalid();
+    let second = WeakEntity::<Editor>::new_invalid();
+    let key = MathKey {
+        source: "x".into(),
+        style: MathStyle::Inline,
+    };
+    cache.subscribe(&key, &first);
+    cache.subscribe(&key, &second);
+    assert_eq!(cache.take_batch().len(), 1);
+    cache.entries.insert(
+        key.clone(),
+        MathEntry::Ready {
+            svg: Arc::from(vec![0u8; INACTIVE_MATH_BYTES]),
+            width_em: 1.,
+            height_em: 1.,
+            baseline_fraction: 0.,
+        },
+    );
+    cache.unsubscribe(&key, &first);
+    assert!(cache.entries.contains_key(&key));
+    assert_eq!(cache.inactive_bytes, 0);
+    cache.unsubscribe(&key, &second);
+    assert!(!cache.entries.contains_key(&key));
+    assert_eq!(cache.inactive_bytes, 0);
+    cache.subscribe(&key, &first);
+    assert_eq!(cache.take_batch().len(), 1);
+}
+
+#[test]
+fn test_math_eviction_respects_reuse_and_bounds_small_entries() {
+    let mut cache = MathCache::default();
+    let owner = WeakEntity::<Editor>::new_invalid();
+    let key = |n: usize| MathKey {
+        source: format!("x_{n}").into(),
+        style: MathStyle::Inline,
+    };
+    for n in 0..=INACTIVE_MATH_COUNT {
+        if n == INACTIVE_MATH_COUNT {
+            cache.subscribe(&key(0), &owner);
+            assert!(cache.queue.is_empty());
+            cache.unsubscribe(&key(0), &owner);
+        }
+        let current = key(n);
+        cache.entries.insert(
+            current.clone(),
+            MathEntry::Failed {
+                message: "invalid".into(),
+            },
+        );
+        cache.subscribe(&current, &owner);
+        cache.unsubscribe(&current, &owner);
+    }
+    assert!(cache.entries.contains_key(&key(0)));
+    assert!(!cache.entries.contains_key(&key(1)));
+    assert_eq!(cache.entries.len(), INACTIVE_MATH_COUNT);
+    assert_eq!(cache.by_age.len(), cache.entries.len());
+}
+
+#[gpui::test]
+async fn test_embeds_release_when_preview_is_disabled(cx: &mut TestAppContext) {
+    let (editor, _fs, cx) = markdown_vault_test_context(
+        cx,
+        &[
+            (
+                "Note.md",
+                "Intro\n\n![[Child]]\n\n![[Child]]\n\n![[Absent]]\n",
+            ),
+            ("Child.md", "Hello"),
+        ],
+        "Note.md",
+    )
+    .await;
+    editor.update(cx, |editor, cx| {
+        let cache = cx.global::<EmbedCache>();
+        assert_eq!(cache.entries.len(), 2);
+        assert!(cache.readers.values().all(|count| *count == 1));
+        editor
+            .addon_mut::<LivePreviewAddon>()
+            .expect("preview")
+            .enabled_override = Some(false);
+        recompute(editor, cx);
+        let cache = cx.global::<EmbedCache>();
+        assert!(cache.entries.is_empty() && cache.readers.is_empty());
+    });
+}
+
+#[gpui::test]
+async fn test_embed_cache_follows_the_last_body_reader(cx: &mut TestAppContext) {
+    let (editor, _fs, cx) = markdown_vault_test_context(
+        cx,
+        &[
+            (
+                "Note.md",
+                "Intro\n\n> [!note] First\n> ![[Child]]\n\n> [!tip] Second\n> ![[Child]]\n",
+            ),
+            ("Child.md", "Shared text"),
+        ],
+        "Note.md",
+    )
+    .await;
+    let mut readers = callout_body_editors(&editor, cx);
+    assert_eq!(readers.len(), 2);
+    for reader in &readers {
+        assert_eq!(embed_block_sources(reader, cx), ["Shared text"]);
+    }
+    let first = readers.pop().expect("second reader");
+    first.update(cx, |body, cx| {
+        body.addon_mut::<LivePreviewAddon>()
+            .expect("preview")
+            .enabled_override = Some(false);
+        recompute(body, cx);
+        assert_eq!(cx.global::<EmbedCache>().entries.len(), 1);
+    });
+    let second = readers.pop().expect("first reader");
+    second.update(cx, |body, cx| {
+        body.addon_mut::<LivePreviewAddon>()
+            .expect("preview")
+            .enabled_override = Some(false);
+        recompute(body, cx);
+        assert!(cx.global::<EmbedCache>().entries.is_empty());
+    });
 }
