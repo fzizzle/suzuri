@@ -1,4 +1,5 @@
 use super::*;
+use crate::sheet::uncover_next;
 use gpui::{Bounds, px};
 use pretty_assertions::assert_eq;
 
@@ -105,4 +106,51 @@ async fn test_the_number_check_is_off_by_default(cx: &mut TestAppContext) {
     assert!(cx.cx.debug_bounds("mdlp-number-mismatch").is_some());
     set_number_check(false, &mut cx);
     assert_eq!(cx.cx.debug_bounds("mdlp-number-mismatch"), None);
+}
+
+/// What the check says of the only display formula, as it is drawn.
+fn drawn_mismatch(cx: &mut EditorTestContext) -> Option<SharedString> {
+    cx.update_editor(|editor, _, cx| {
+        let addon = editor.addon::<LivePreviewAddon>().expect("live preview");
+        let [block] = addon.applied_blocks.as_slice() else {
+            panic!("one formula is drawn");
+        };
+        match cx.global::<MathCache>().entries.get(&block.math_keys[0]) {
+            Some(MathEntry::Ready {
+                number_mismatch, ..
+            }) => number_mismatch.clone(),
+            _ => panic!("the formula is typeset"),
+        }
+    })
+}
+
+#[gpui::test]
+async fn test_covered_rows_are_not_checked(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    set_number_check(true, &mut cx);
+    // What is said once one row shows, then two, then three.
+    for (rows, said) in [
+        (
+            r"F &= 2 \times 250 \\ &= 500 \\ &= 480",
+            [None, None, Some("Left 500, right 480")],
+        ),
+        (
+            r"F &= 2 \times 250 = 540 \\ &= 540 \\ &= 480",
+            [Some("Left 500, right 540"); 3],
+        ),
+        // Right, but the first row alone would not be.
+        (r"9 &= 2 + 3 \\ &\quad + 4 \\ &= 9", [None; 3]),
+    ] {
+        let note = format!("textˇ\n\n$$\n\\begin{{aligned}} {rows} \\end{{aligned}}\n$$\n\nend\n");
+        cx.set_state(&note);
+        cx.dispatch_action(ToggleSheet);
+        cx.executor().run_until_parked();
+        for said in said {
+            cx.update_editor(|editor, window, cx| assert!(uncover_next(editor, window, cx)));
+            cx.executor().run_until_parked();
+            assert_eq!(drawn_mismatch(&mut cx).as_deref(), said, "{rows}");
+            let line = cx.cx.debug_bounds("mdlp-number-mismatch");
+            assert_eq!(line.is_some(), said.is_some(), "{rows}");
+        }
+    }
 }

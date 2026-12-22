@@ -473,6 +473,39 @@ mod tests {
     }
 
     #[test]
+    fn only_the_rows_showing_are_checked() {
+        // For each number of rows showing, the row that is found wrong.
+        for (rows, wrong) in [
+            (
+                r"F &= 2 \times 250 \\ &= 500 \\ &= 480",
+                [None, None, Some(2)],
+            ),
+            (r"F &= 2 \times 250 = 540 \\ &= 540 \\ &= 480", [Some(0); 3]),
+            (
+                r"2 + 3 &= 5 \\ 4 + 4 &= 9 \\ 1 + 1 &= 3",
+                [None, Some(1), Some(1)],
+            ),
+            // These are right, but part of a side is still covered.
+            (r"9 &= 2 + 3 \\ &\quad + 4 \\ &= 9", [None; 3]),
+            (r"9 &= 2 + 3 + \\ &\quad 4 \\ &= 9", [None; 3]),
+            (r"12 &= 2 + 3 \\ \quad & \times 2 + 4 \\ &= 12", [None; 3]),
+        ] {
+            for environment in ["aligned", "align", "align*", "split"] {
+                let source = format!(r"\begin{{{environment}}} {rows} \end{{{environment}}}");
+                for (shown, wrong) in (1..).zip(wrong) {
+                    let covered = cover_rows(&source, shown).expect("three rows");
+                    let found = crate::check_numbers(&covered);
+                    assert_eq!(found.map(|found| found.row), wrong, "{covered}");
+                }
+            }
+        }
+        // Space held open beside a number is still only space.
+        for source in [r"2 + 3 = \phantom{+}6", r"2 + \phantom{0}3 = 6"] {
+            assert!(crate::check_numbers(source).is_some(), "{source}");
+        }
+    }
+
+    #[test]
     fn covering_rows_keeps_the_size() {
         for source in [
             r"\begin{aligned} a &= b \\ &= c + d \end{aligned}",

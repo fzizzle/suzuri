@@ -190,6 +190,8 @@ enum Piece {
     Space,
     /// A gap of the width people put between two statements.
     WideSpace,
+    /// The gap that something takes which is not drawn.
+    Phantom(Vec<Piece>),
     Plus,
     Minus,
     /// `\times`, which also stands between the two numbers of a size.
@@ -228,7 +230,7 @@ enum Piece {
 
 impl Piece {
     fn is_space(&self) -> bool {
-        matches!(self, Self::Space | Self::WideSpace)
+        matches!(self, Self::Space | Self::WideSpace | Self::Phantom(_))
     }
 
     fn is_operator(&self) -> bool {
@@ -236,6 +238,11 @@ impl Piece {
             self,
             Self::Plus | Self::Minus | Self::Times | Self::Dot | Self::Slash
         )
+    }
+
+    /// Whether a row that starts with this goes on with a side of the row above.
+    fn goes_on_with_a_side(&self) -> bool {
+        self.is_operator() || matches!(self, Self::Units(_))
     }
 }
 
@@ -430,7 +437,7 @@ impl Lowering {
             }
             ParseNode::XArrow { .. } => self.push(Piece::Relation(Relation::Unclear)),
             ParseNode::Cr { .. } => self.push(Piece::RowBreak),
-            ParseNode::Phantom { .. } => self.push(Piece::Space),
+            ParseNode::Phantom { body, .. } => self.push(Piece::Phantom(flat_pieces(body))),
             ParseNode::VPhantom { .. }
             | ParseNode::Tag { .. }
             | ParseNode::NoNumber { .. }
@@ -480,7 +487,11 @@ impl Lowering {
                 let is_number = base.iter().all(|piece| {
                     matches!(
                         piece,
-                        Piece::Digit(_) | Piece::Point | Piece::DecimalComma | Piece::Space
+                        Piece::Digit(_)
+                            | Piece::Point
+                            | Piece::DecimalComma
+                            | Piece::Space
+                            | Piece::Phantom(_)
                     )
                 });
                 if !is_number && base.len() != 1 {
@@ -848,6 +859,10 @@ struct Row {
     index: usize,
     sides: Vec<Side>,
     relations: Vec<Relation>,
+    /// Set in a row that is not drawn, as when [`crate::cover_rows`] covers it,
+    /// if it goes on with the last side of the row above. That side is then
+    /// not all there is to it.
+    covers_mid_side: bool,
 }
 
 struct Break {
@@ -859,6 +874,14 @@ struct Break {
 impl Row {
     fn new(index: usize, flat: Vec<Piece>) -> Self {
         let mut pieces = nest(flat);
+        let covers_mid_side = pieces.iter().all(Piece::is_space)
+            && pieces
+                .iter()
+                .find_map(|piece| match piece {
+                    Piece::Phantom(covered) => covered.iter().find(|piece| !piece.is_space()),
+                    _ => None,
+                })
+                .is_some_and(Piece::goes_on_with_a_side);
         // The full stop that ends a sentence. More than one are the dots of a
         // number that goes on, as in `0.6...`.
         let mut has_full_stop = false;
@@ -878,6 +901,7 @@ impl Row {
             index,
             sides: Vec::new(),
             relations: Vec::new(),
+            covers_mid_side,
         };
         let mut side = Side {
             pieces: Vec::new(),
@@ -904,10 +928,12 @@ impl Row {
 
     /// Whether the first side carries on the last side of the row above.
     fn starts_mid_side(&self) -> bool {
-        self.sides
-            .first()
-            .and_then(|side| side.pieces.iter().find(|piece| !piece.is_space()))
-            .is_some_and(|piece| piece.is_operator() || matches!(piece, Piece::Units(_)))
+        self.covers_mid_side
+            || self
+                .sides
+                .first()
+                .and_then(|side| side.pieces.iter().find(|piece| !piece.is_space()))
+                .is_some_and(Piece::goes_on_with_a_side)
     }
 
     fn ends_mid_side(&self) -> bool {
@@ -1628,7 +1654,7 @@ impl<'a> Evaluator<'a> {
     }
 
     fn skip_spaces(&mut self) {
-        while matches!(self.peek(), Some(Piece::Space)) {
+        while matches!(self.peek(), Some(Piece::Space | Piece::Phantom(_))) {
             self.position += 1;
         }
     }
@@ -2119,7 +2145,7 @@ fn inverse(angle: f64) -> Option<Quantity> {
 fn is_integer(pieces: &[Piece]) -> bool {
     pieces
         .iter()
-        .all(|piece| matches!(piece, Piece::Digit(_) | Piece::Space))
+        .all(|piece| piece.is_space() || matches!(piece, Piece::Digit(_)))
 }
 
 #[cfg(test)]
