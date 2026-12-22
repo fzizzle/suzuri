@@ -710,13 +710,16 @@ async fn test_a_question_asked_again_takes_the_strip(cx: &mut TestAppContext) {
     set_pinned_question(true, &mut cx);
     cx.set_state(&exercise().replace('ˇ', "").replacen("## E", "ˇ## E", 1));
     cx.update_editor(|editor, _, cx| {
-        let line = editor
-            .buffer()
-            .read(cx)
-            .snapshot(cx)
-            .anchor_before(Point::new(30, 0));
-        let question = "why $x$?".into();
-        show_asked_again(editor, Some(Strip::AskedAgain { question, line }), cx);
+        let strip = Strip::AskedAgain {
+            question: "why $x$?".into(),
+            line: editor
+                .buffer()
+                .read(cx)
+                .snapshot(cx)
+                .anchor_before(Point::new(30, 0)),
+            line_text: "working".into(),
+        };
+        show_asked_again(editor, Some(strip), cx);
     });
     assert!(
         strip_after_scrolling_to(0., &mut cx).is_some(),

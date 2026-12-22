@@ -1838,7 +1838,7 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
     apply_heading_line_styles(editor, markers.as_deref(), cx);
     question_strip::refresh(editor, cx);
     apply_decorations(editor, cx);
-    ask_again::look_up(editor, cx);
+    ask_again::refresh(editor, cx);
 }
 
 /// Namespaces within `HighlightKey::MarkdownLivePreview`, one per decoration

@@ -155,9 +155,9 @@ pub(crate) fn register(
     subscriptions.push(editor.register_action::<MoveDown>(move |_, window, cx| {
         let uncovered = weak_editor
             .update(cx, |editor, cx| {
-                sheet(editor).is_some()
-                    && is_on_last_row(editor, cx)
-                    && uncover_next(editor, window, cx)
+                sheet(editor).is_some_and(|sheet| {
+                    is_on_last_row(editor, cx) || ask_again::is_above_answer(editor, &sheet, cx)
+                }) && uncover_next(editor, window, cx)
             })
             .unwrap_or(false);
         if !uncovered {

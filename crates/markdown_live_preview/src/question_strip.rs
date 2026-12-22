@@ -5,8 +5,8 @@
 use std::{borrow::Cow, ops::RangeInclusive};
 
 use editor::{
-    Bias, DisplayPoint, SelectionEffects, SoftWrap, TextOverlayContext, display_map::DisplayRow,
-    scroll::Autoscroll,
+    Bias, DisplayPoint, RowExt as _, SelectionEffects, SoftWrap, TextOverlayContext,
+    display_map::DisplayRow, scroll::Autoscroll,
 };
 use gpui::{ClickEvent, px};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
@@ -50,6 +50,8 @@ pub(crate) enum Strip {
     AskedAgain {
         question: SharedString,
         line: Anchor,
+        /// What the line said, without the space around it.
+        line_text: SharedString,
     },
 }
 
@@ -180,7 +182,12 @@ fn render(
                 .log_err();
         }
     };
-    let mut element = draw(words, soft_wrap, on_click, context, window, cx);
+    let strip_element = draw(words, soft_wrap, on_click, context, window, cx);
+    let top = match &strip {
+        Strip::AskedAgain { line, .. } => clear_of_line(editor, *line, context, cx),
+        Strip::PinnedQuestion(_) => px(0.),
+    };
+    let mut element = div().pt(top).child(strip_element).into_any_element();
 
     let height = element
         .layout_as_root(context.text_bounds.size.into(), window, cx)
@@ -193,6 +200,43 @@ fn render(
         return None;
     }
     Some(element)
+}
+
+/// How far down the strip is drawn. A line near the top of a note cannot be
+/// scrolled out from under it, so while the reader is thinking about that line,
+/// the strip goes below the last text showing instead.
+fn clear_of_line(
+    editor: &Entity<Editor>,
+    line: Anchor,
+    context: &TextOverlayContext,
+    cx: &mut App,
+) -> Pixels {
+    let is_answering = editor
+        .read(cx)
+        .addon::<LivePreviewAddon>()
+        .is_some_and(|addon| addon.ask_again.is_answering);
+    if !is_answering {
+        return px(0.);
+    }
+    let snapshot = editor.update(cx, |editor, cx| editor.display_snapshot(cx));
+    let y_of = |row: DisplayRow| {
+        snapshot.visual_viewport_y(f64::from(row.0), context.top_row, context.line_height)
+    };
+    let line_start = line
+        .to_point(snapshot.buffer_snapshot())
+        .to_display_point(&snapshot);
+    let height = strip_height(context);
+    if y_of(line_start.row()) >= height - STRIP_BORDER - px(0.5) {
+        return px(0.);
+    }
+    y_of(snapshot.max_point().row().next_row())
+        .min(context.text_bounds.size.height - height)
+        .max(px(0.))
+}
+
+/// The most the strip can take up.
+fn strip_height(context: &TextOverlayContext) -> Pixels {
+    context.line_height * STRIP_ROWS + STRIP_BORDER
 }
 
 /// What the strip shows while `top_row` is the first visible row.
@@ -279,7 +323,7 @@ fn draw(
         .id("mdlp-question-strip")
         .debug_selector(|| "mdlp-question-strip".into())
         .w(context.text_bounds.size.width)
-        .max_h(context.line_height * STRIP_ROWS + STRIP_BORDER)
+        .max_h(strip_height(context))
         .overflow_hidden()
         .pl(context.margin)
         // A see-through theme must not let the page show through the strip.

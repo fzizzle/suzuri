@@ -340,6 +340,134 @@ async fn test_escape_puts_the_question_away(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_the_strip_leaves_the_line_in_view(cx: &mut TestAppContext) {
+    let long = "why does it go to 0 and not to 1? ".repeat(20);
+    let mut vault = open(NOTE, "", cx).await;
+    for (time, note, row, question) in [
+        (1, NOTE, 0, "why?"),
+        (2, NOTE, 2, long.as_str()),
+        (3, NOTE, 2, "why?"),
+        // Nothing follows it, so there is no sheet either.
+        (4, "One line.", 0, "why?"),
+    ] {
+        close(&mut vault).await;
+        vault.write("Note.md", note).await;
+        open_at(START + time * 2 * WAIT_SECONDS, &mut vault).await;
+        ask(row, question, &mut vault);
+        reopen_at(START + (time * 2 + 1) * WAIT_SECONDS, &mut vault).await;
+        let before = vault.cx.debug_bounds(STRIP).expect("the question is asked");
+        press(ToggleSheet, &mut vault);
+
+        let strip = vault.cx.debug_bounds(STRIP).expect("it can still be read");
+        let (cursor, page, half_a_line) = vault.editor.update_in(vault.cx, |editor, window, cx| {
+            let style = editor.style(cx).text.clone();
+            (
+                workspace::Item::pixel_position_of_cursor(editor, cx).expect("the line is in view"),
+                *editor.last_bounds().expect("drawn"),
+                style.line_height_in_pixels(window.rem_size()) / 2.,
+            )
+        });
+        assert!(
+            strip.top() >= cursor.y + half_a_line - gpui::px(1.),
+            "row {row}: the strip is at {strip:?}, the cursor at {cursor:?}"
+        );
+        assert_eq!(strip.size, before.size);
+        assert!(strip.bottom() <= page.bottom());
+
+        // Out of the way of the next one.
+        press(Cancel, &mut vault);
+        assert_eq!(self::question(&mut vault), None);
+        open_box(row, &mut vault);
+        press(editor::actions::Backspace, &mut vault);
+        press(menu::Confirm, &mut vault);
+    }
+}
+
+#[gpui::test]
+async fn test_one_press_uncovers_what_follows_a_wrapped_line(cx: &mut TestAppContext) {
+    let long = "The plate cools in air. ".repeat(30);
+    let note = format!("# Cooling\n\n{long}\n\nThen it is still.\n\nEnd.\n");
+    let mut vault = open(&note, "", cx).await;
+    ask(2, "why?", &mut vault);
+    reopen_at(START + WAIT_SECONDS, &mut vault).await;
+    vault
+        .cx
+        .simulate_resize(gpui::size(gpui::px(800.), gpui::px(600.)));
+    vault.editor.update(vault.cx, |editor, cx| {
+        editor.set_soft_wrap_mode(language::language_settings::SoftWrap::EditorWidth, cx)
+    });
+    draw(vault.cx);
+    press(ToggleSheet, &mut vault);
+    let rows = vault.editor.update(vault.cx, |editor, cx| {
+        editor.display_snapshot(cx).max_point().row().0
+    });
+    assert!(rows > 3, "the line is on several rows: {rows}");
+    assert!(!display_text(&mut vault).contains("Then it is still."));
+
+    press(MoveDown, &mut vault);
+    assert!(display_text(&mut vault).ends_with("Then it is still."));
+    assert_eq!(question(&mut vault), None);
+}
+
+#[gpui::test]
+async fn test_escape_is_first_for_what_is_being_edited(cx: &mut TestAppContext) {
+    let mut vault = open(NOTE, "", cx).await;
+    ask(FLUX_ROW, "why?", &mut vault);
+    reopen_at(START + WAIT_SECONDS, &mut vault).await;
+
+    let first = Point::new(2, 0)..Point::new(2, 0);
+    let second = Point::new(STILL_ROW, 0)..Point::new(STILL_ROW, 0);
+    let word = Point::new(2, 0)..Point::new(2, 3);
+    for ranges in [vec![first, second], vec![word]] {
+        vault.editor.update_in(vault.cx, |editor, window, cx| {
+            editor.change_selections(Default::default(), window, cx, |selections| {
+                selections.select_ranges(ranges);
+            });
+        });
+        press(Cancel, &mut vault);
+        vault.editor.update(vault.cx, |editor, cx| {
+            let snapshot = editor.display_snapshot(cx);
+            assert_eq!(editor.selections.count(), 1);
+            assert!(!editor.has_non_empty_selection(&snapshot));
+        });
+        assert!(question(&mut vault).is_some());
+    }
+
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        let snippet = editor::actions::InsertSnippet {
+            language: None,
+            name: None,
+            snippet: Some("x$1y$2".into()),
+        };
+        editor.insert_snippet_at_selections(&snippet, window, cx);
+    });
+    draw(vault.cx);
+    press(Cancel, &mut vault);
+    assert!(question(&mut vault).is_some(), "it left the snippet");
+    press(Cancel, &mut vault);
+    assert_eq!(question(&mut vault), None);
+}
+
+#[gpui::test]
+async fn test_a_question_goes_with_its_line(cx: &mut TestAppContext) {
+    let mut vault = open(NOTE, "", cx).await;
+    ask(FLUX_ROW, "why?", &mut vault);
+    let edit = |range: Range<Point>, text: &str, vault: &mut Vault<'_>| {
+        vault.editor.update(vault.cx, |editor, cx| {
+            editor.edit([(range, text)], cx);
+        });
+        draw(vault.cx);
+    };
+
+    reopen_at(START + WAIT_SECONDS, &mut vault).await;
+    edit(Point::new(2, 0)..Point::new(2, 0), "New.\n\n", &mut vault);
+    edit(Point::new(6, 0)..Point::new(6, 0), "More.\n", &mut vault);
+    assert!(question(&mut vault).is_some(), "its line only moved");
+    edit(Point::new(7, 0)..Point::new(8, 0), "", &mut vault);
+    assert_eq!(question(&mut vault), None);
+}
+
+#[gpui::test]
 async fn test_a_question_is_not_asked_over_the_source(cx: &mut TestAppContext) {
     let mut vault = open(NOTE, "", cx).await;
     ask(FLUX_ROW, "why?", &mut vault);
@@ -390,8 +518,103 @@ async fn test_escape_closes_the_box_and_saves_nothing(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn test_a_blank_line_cannot_be_asked_about(cx: &mut TestAppContext) {
     let mut vault = open(NOTE, "", cx).await;
+    open_box(FLUX_ROW, &mut vault);
+    press(menu::Cancel, &mut vault);
+    assert!(can_ask(&mut vault));
     open_box(FLUX_ROW + 1, &mut vault);
     assert_eq!(vault.cx.debug_bounds(BOX), None);
+    assert!(!can_ask(&mut vault), "the menu entry is grey");
+}
+
+/// Whether the menu offers it, wherever in the note the keyboard is.
+fn can_ask(vault: &mut Vault<'_>) -> bool {
+    draw(vault.cx);
+    vault
+        .cx
+        .update(|window, cx| window.is_action_available(&AskMeLater, cx))
+}
+
+const TABLE_NOTE: &str = indoc::indoc! {r"
+    ---
+    title: Plates
+    ---
+
+    Three plates.
+
+    | plate | flux |
+    | --- | --- |
+    | thin | 12 |
+    | thick | 3 |
+
+    End.
+"};
+
+#[gpui::test]
+async fn test_a_row_of_a_table_can_be_asked_about(cx: &mut TestAppContext) {
+    let mut vault = open(TABLE_NOTE, "", cx).await;
+    open_box(4, &mut vault);
+    press(menu::Cancel, &mut vault);
+
+    let cell = vault
+        .cx
+        .debug_bounds("mdlp-cell-1-0")
+        .expect("the table is drawn");
+    vault
+        .cx
+        .simulate_click(cell.center(), gpui::Modifiers::none());
+    draw(vault.cx);
+    press(AskMeLater, &mut vault);
+    let bounds = vault.cx.debug_bounds(BOX).expect("the box is open");
+    assert!(
+        bounds.bottom() <= cell.center().y && bounds.bottom() > cell.top() - cell.size.height,
+        "the box is at {bounds:?}, the cell at {cell:?}"
+    );
+    vault.cx.simulate_input("why so little?");
+    press(menu::Confirm, &mut vault);
+    assert!(
+        vault
+            .editor
+            .update_in(vault.cx, |editor, window, _| editor.is_focused(window))
+    );
+
+    reopen_at(START + WAIT_SECONDS, &mut vault).await;
+    assert_eq!(question(&mut vault).as_deref(), Some("why so little?"));
+    press(ToggleSheet, &mut vault);
+    let row = vault.editor.read_with(vault.cx, |editor, cx| {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let cursor = editor.selections.newest_anchor().head();
+        cursor.to_point(&snapshot).row
+    });
+    assert_eq!(row, 9);
+    assert!(has_sheet(&vault));
+    assert!(!display_text(&mut vault).contains("End."));
+    press(MoveDown, &mut vault);
+    assert!(display_text(&mut vault).contains("End."));
+    assert_eq!(question(&mut vault), None);
+}
+
+#[gpui::test]
+async fn test_a_property_cannot_be_asked_about(cx: &mut TestAppContext) {
+    let mut vault = open(TABLE_NOTE, "", cx).await;
+    open_box(4, &mut vault);
+    press(menu::Cancel, &mut vault);
+    assert!(can_ask(&mut vault));
+
+    let editor = vault.editor.downgrade();
+    let frontmatter = vault.editor.read_with(vault.cx, |editor, _| {
+        let addon = editor.addon::<LivePreviewAddon>().expect("live preview");
+        let markers = addon.markers.as_ref().expect("a rendered note");
+        markers
+            .blocks
+            .iter()
+            .find(|block| matches!(block.kind, BlockRenderKind::Frontmatter))
+            .map(|block| block.range.clone())
+            .expect("the note has properties")
+    });
+    vault.cx.update(|window, cx| {
+        start_property_edit(editor, frontmatter, "title".into(), window, cx);
+    });
+    assert!(!can_ask(&mut vault));
 }
 
 #[gpui::test]

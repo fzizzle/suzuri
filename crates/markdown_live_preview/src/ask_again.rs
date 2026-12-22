@@ -11,7 +11,7 @@ use anyhow::Result;
 use editor::{DisplayPoint, Editor, actions::SelectAll};
 use gpui::{
     App, Bounds, Context, DismissEvent, DispatchPhase, Entity, EventEmitter, FocusHandle,
-    Focusable, SharedString, Subscription, Window, actions, anchored, point, size,
+    Focusable, Subscription, Window, actions, anchored, point, size,
 };
 use language::LocalFile;
 use multi_buffer::{Anchor, MultiBufferRow, MultiBufferSnapshot, ToPoint as _};
@@ -21,9 +21,10 @@ use util::ResultExt as _;
 use workspace::{Item as _, ModalView};
 
 use crate::{
-    LivePreviewAddon, ToggleSheet,
+    LivePreviewAddon, ToggleSheet, commit_active_cell,
     question_strip::{self, Strip, show_asked_again},
-    sheet,
+    refocus_main_editor,
+    sheet::{self, Sheet},
 };
 use persistence::SuzuriAskedLinesDb;
 
@@ -55,9 +56,9 @@ pub(crate) struct AskedLine {
 pub(crate) struct AskAgain {
     /// Each editor asks at most once.
     looked_up: bool,
-    /// The question in the strip has been answered with the sheet laid below
-    /// its line.
-    sheet_laid: bool,
+    /// The reader has gone from the question in the strip to its line, and is
+    /// thinking of the answer.
+    pub(crate) is_answering: bool,
 }
 
 // --- Finding a line again ---
@@ -211,9 +212,34 @@ fn now(_cx: &App) -> i64 {
 
 // --- Asking again ---
 
+/// Call it when the note has changed, and when it has just opened.
+pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
+    if let Some(Strip::AskedAgain {
+        line, line_text, ..
+    }) = editor
+        .addon::<LivePreviewAddon>()
+        .and_then(|addon| addon.question_strip.asked_again.as_ref())
+        && !still_reads(*line, line_text, &editor.buffer().read(cx).snapshot(cx))
+    {
+        put_away(editor, cx);
+    }
+    look_up(editor, cx);
+}
+
+/// Once its line is edited or deleted, a question would lead to some other
+/// text, as if it were about that.
+fn still_reads(line: Anchor, text: &str, snapshot: &MultiBufferSnapshot) -> bool {
+    let row = line.to_point(snapshot).row;
+    let end = Point::new(row, snapshot.line_len(MultiBufferRow(row)));
+    let now = snapshot
+        .text_for_range(Point::new(row, 0)..end)
+        .collect::<String>();
+    now.trim() == text
+}
+
 /// Asks what is due once the note is first drawn. The strip draws over the
 /// page, so the note opens as it would without a question.
-pub(crate) fn look_up(editor: &mut Editor, cx: &mut Context<Editor>) {
+fn look_up(editor: &mut Editor, cx: &mut Context<Editor>) {
     let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
         return;
     };
@@ -232,8 +258,16 @@ pub(crate) fn look_up(editor: &mut Editor, cx: &mut Context<Editor>) {
         };
         editor
             .update(cx, |editor, cx| {
-                let question = SharedString::from(asked.question);
-                show_asked_again(editor, Some(Strip::AskedAgain { question, line }), cx);
+                // The note can have been edited in the meantime.
+                if !still_reads(line, &asked.line, &editor.buffer().read(cx).snapshot(cx)) {
+                    return;
+                }
+                let strip = Strip::AskedAgain {
+                    question: asked.question.into(),
+                    line,
+                    line_text: asked.line.into(),
+                };
+                show_asked_again(editor, Some(strip), cx);
                 if let Some(database) = SuzuriAskedLinesDb::try_global(cx) {
                     db::write_and_log(cx, move || async move {
                         database.postpone(now + WAIT_SECONDS, asked.id).await
@@ -255,7 +289,7 @@ fn showing(editor: &Editor) -> Option<Strip> {
 
 fn put_away(editor: &mut Editor, cx: &mut Context<Editor>) {
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-        addon.ask_again.sheet_laid = false;
+        addon.ask_again.is_answering = false;
     }
     show_asked_again(editor, None, cx);
 }
@@ -269,11 +303,11 @@ pub(crate) fn cover_answer(
     cx: &mut Context<Editor>,
 ) {
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-        addon.ask_again.sheet_laid = false;
+        addon.ask_again.is_answering = false;
     }
     sheet::lay_sheet(editor, line, window, cx);
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-        addon.ask_again.sheet_laid = addon.sheet.is_some();
+        addon.ask_again.is_answering = true;
     }
 }
 
@@ -281,10 +315,28 @@ pub(crate) fn cover_answer(
 pub(crate) fn sheet_changed(editor: &mut Editor, cx: &mut Context<Editor>) {
     if editor
         .addon::<LivePreviewAddon>()
-        .is_some_and(|addon| addon.ask_again.sheet_laid)
+        .is_some_and(|addon| addon.ask_again.is_answering)
     {
         put_away(editor, cx);
     }
+}
+
+/// Whether the cursor is on the line in question with the answer right below.
+/// The line can be wrapped onto several rows, with the cursor on the first, and
+/// moving down should still uncover the answer.
+pub(crate) fn is_above_answer(editor: &Editor, sheet: &Sheet, cx: &App) -> bool {
+    let Some(addon) = editor.addon::<LivePreviewAddon>() else {
+        return false;
+    };
+    let Some(Strip::AskedAgain { line, .. }) = &addon.question_strip.asked_again else {
+        return false;
+    };
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let row = line.to_point(&snapshot).row;
+    let cursor = editor.selections.newest_anchor().head();
+    addon.ask_again.is_answering
+        && cursor.to_point(&snapshot).row == row
+        && sheet.from.to_point(&snapshot).row == row
 }
 
 /// Call it before [`sheet::register`], whose listeners for the same actions
@@ -296,13 +348,7 @@ pub(crate) fn register(editor: &mut Editor, cx: &mut Context<Editor>) -> Vec<Sub
     // Document menu greys out what would do nothing.
     let weak_editor = cx.weak_entity();
     subscriptions.push(editor.register_action_renderer(move |editor, window, cx| {
-        let Some(addon) = editor.addon::<LivePreviewAddon>() else {
-            return;
-        };
-        if addon.markers.is_none() {
-            return;
-        }
-        if local_file(editor, cx).is_some() {
+        if line_to_ask_about(editor, cx).is_some() {
             let weak_editor = weak_editor.clone();
             window.on_action(TypeId::of::<AskMeLater>(), move |_, phase, window, cx| {
                 if phase == DispatchPhase::Bubble
@@ -312,7 +358,10 @@ pub(crate) fn register(editor: &mut Editor, cx: &mut Context<Editor>) -> Vec<Sub
                 }
             });
         }
-        if addon.sheet.is_none() && showing(editor).is_some() {
+        let has_sheet = editor
+            .addon::<LivePreviewAddon>()
+            .is_some_and(|addon| addon.sheet.is_some());
+        if !has_sheet && showing(editor).is_some() {
             let weak_editor = weak_editor.clone();
             window.on_action(TypeId::of::<ToggleSheet>(), move |_, phase, window, cx| {
                 if phase != DispatchPhase::Bubble {
@@ -330,10 +379,20 @@ pub(crate) fn register(editor: &mut Editor, cx: &mut Context<Editor>) -> Vec<Sub
 
     let weak_editor = cx.weak_entity();
     subscriptions.push(
-        editor.register_action::<editor::actions::Cancel>(move |_, _, cx| {
+        editor.register_action::<editor::actions::Cancel>(move |_, window, cx| {
             let is_done = weak_editor
                 .update(cx, |editor, cx| {
                     if showing(editor).is_none() {
+                        return false;
+                    }
+                    // Escape is first of all for what the reader is in the
+                    // middle of, as it is without a question.
+                    if editor.dismiss_menus_and_popups(true, window, cx) {
+                        cx.notify();
+                        return true;
+                    }
+                    let snapshot = editor.display_snapshot(cx);
+                    if editor.selections.count() > 1 || editor.has_non_empty_selection(&snapshot) {
                         return false;
                     }
                     put_away(editor, cx);
@@ -354,12 +413,34 @@ pub(crate) fn register(editor: &mut Editor, cx: &mut Context<Editor>) -> Vec<Sub
 
 // --- Writing a question ---
 
+/// The start of the line `AskMeLater` is about, or `None` where it can do
+/// nothing.
+fn line_to_ask_about(editor: &Editor, cx: &App) -> Option<Anchor> {
+    let addon = editor.addon::<LivePreviewAddon>()?;
+    addon.markers.as_ref()?;
+    // The note's own cursor stays where it was while the reader types in one
+    // of the note's properties, or in a cell of a table.
+    if addon.active_property.is_some() {
+        return None;
+    }
+    local_file(editor, cx)?;
+    SuzuriAskedLinesDb::try_global(cx)?;
+    let position = match &addon.active_cell {
+        Some(cell) => cell.cell_range.start,
+        None => editor.selections.newest_anchor().head(),
+    };
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let row = position.to_point(&snapshot).row;
+    (!snapshot.is_line_blank(MultiBufferRow(row)))
+        .then(|| snapshot.anchor_after(Point::new(row, 0)))
+}
+
 /// A modal rather than a part of the note's editor, where keys the box has no
 /// use for, such as Tab, would go on to the note and change it.
 struct QuestionBox {
     editor: Entity<Editor>,
     line: Anchor,
-    /// Where the cursor's row is in the window.
+    /// Where the row with the cursor is in the window.
     row: Bounds<Pixels>,
     has_room_above: bool,
     input: Entity<Editor>,
@@ -372,16 +453,28 @@ impl QuestionBox {
         let Some(workspace) = editor.read(cx).workspace() else {
             return;
         };
+        let Some(line) = line_to_ask_about(editor.read(cx), cx) else {
+            return;
+        };
+        let cell = editor
+            .read(cx)
+            .addon::<LivePreviewAddon>()
+            .and_then(|addon| Some(addon.active_cell.as_ref()?.editor.clone()));
+        let has_cell = cell.is_some();
+        let row = cell
+            .unwrap_or_else(|| editor.clone())
+            .update(cx, |editor, cx| cursor_row_bounds(editor, window, cx));
+        if has_cell {
+            // The cell closes once the box has the keyboard, which then has to
+            // come back to the note.
+            editor.update(cx, |editor, cx| {
+                commit_active_cell(editor, cx);
+                refocus_main_editor(editor, window, cx);
+            });
+        }
         let Some(note) = Note::new(editor.read(cx), cx) else {
             return;
         };
-        let cursor = editor.read(cx).selections.newest_anchor().head();
-        let row = cursor.to_point(&note.snapshot).row;
-        if note.snapshot.is_line_blank(MultiBufferRow(row)) {
-            return;
-        }
-        let line = note.snapshot.anchor_after(Point::new(row, 0));
-        let row = editor.update(cx, |editor, cx| cursor_row_bounds(editor, window, cx));
         let top = editor.read(cx).last_bounds().map_or(px(0.), Bounds::top);
         workspace.update(cx, |workspace, cx| {
             workspace.toggle_modal(window, cx, |window, cx| {
