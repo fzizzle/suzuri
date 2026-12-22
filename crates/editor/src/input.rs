@@ -23,6 +23,13 @@ impl Editor {
         self.use_autoclose = autoclose;
     }
 
+    /// SUZURI: Makes an opening bracket replace the current selection like any
+    /// other character, until the selection changes. For text the editor
+    /// selected itself, which is there to be typed over.
+    pub fn suspend_auto_surround(&mut self) {
+        self.auto_surround_suspended = true;
+    }
+
     pub fn replay_insert_event(
         &mut self,
         text: &str,
@@ -161,8 +168,10 @@ impl Editor {
                 if let Some(bracket_pair) = bracket_pair {
                     let snapshot_settings = snapshot.language_settings_at(selection.start, cx);
                     let autoclose = self.use_autoclose && snapshot_settings.use_autoclose;
-                    let auto_surround =
-                        self.use_auto_surround && snapshot_settings.use_auto_surround;
+                    // SUZURI: See `suspend_auto_surround`.
+                    let auto_surround = self.use_auto_surround
+                        && !self.auto_surround_suspended
+                        && snapshot_settings.use_auto_surround;
                     if selection.is_empty() {
                         if is_bracket_pair_start {
                             // If the inserted text is a suffix of an opening bracket and the

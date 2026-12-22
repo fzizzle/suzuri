@@ -1539,6 +1539,8 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         self.last_selection_from_search = effects.from_search;
+        // SUZURI: See `suspend_auto_surround`.
+        self.auto_surround_suspended = false;
         window.invalidate_character_coordinates();
 
         // Copy selections to primary selection buffer

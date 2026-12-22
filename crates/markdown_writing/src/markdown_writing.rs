@@ -13,6 +13,7 @@ use language::{BufferSnapshot, LanguageName};
 use multi_buffer::MultiBufferOffset;
 use util::ResultExt as _;
 
+mod carry_line;
 mod word_count;
 
 pub use word_count::{WordCount, WordCountSettings};
@@ -631,6 +632,8 @@ fn set_heading(text: &str, selection: Range<usize>, level: usize) -> Change {
 /// knows nothing of quotes, so without this the new line drops out of the
 /// quote, and the list indentation it carries over shows up once a `>` is
 /// typed back in.
+///
+/// Before that, Enter at the end of a row of a derivation carries the row.
 fn register_quote_continuation(editor: &mut Editor) {
     editor
         .register_action_renderer(|editor, window, cx| {
@@ -643,7 +646,10 @@ fn register_quote_continuation(editor: &mut Editor) {
                     return;
                 }
                 let handled = weak_editor
-                    .update(cx, |editor, cx| continue_quotes(editor, window, cx))
+                    .update(cx, |editor, cx| {
+                        carry_line::carry_line_at_cursor(editor, window, cx)
+                            || continue_quotes(editor, window, cx)
+                    })
                     .log_err()
                     .unwrap_or(false);
                 if !handled {
@@ -680,7 +686,8 @@ fn continue_quotes(editor: &mut Editor, window: &mut Window, cx: &mut Context<Ed
         // text and not a quote.
         let in_quote = snapshot
             .point_to_buffer_offset(MultiBufferOffset(marker))
-            .is_some_and(|(buffer, offset)| is_block_quote_marker(buffer, offset.0));
+            .and_then(|(buffer, offset)| enclosing_block(buffer, offset.0))
+            .is_some_and(|block| block == "block_quote");
         if !in_quote {
             return false;
         }
@@ -690,27 +697,26 @@ fn continue_quotes(editor: &mut Editor, window: &mut Window, cx: &mut Context<Ed
     true
 }
 
-fn is_block_quote_marker(buffer: &BufferSnapshot, offset: usize) -> bool {
+/// The kind of the innermost quote, code or HTML block around `offset`.
+fn enclosing_block(buffer: &BufferSnapshot, offset: usize) -> Option<&str> {
     // The innermost markdown layer, so a quote inside a ```markdown fence
     // counts as a quote.
-    let Some(root) = buffer
+    let root = buffer
         .syntax_layers()
         .filter(|layer| layer.language.name() == LanguageName::new(MARKDOWN))
         .map(|layer| layer.node())
         .filter(|node| node.start_byte() <= offset && offset < node.end_byte())
-        .min_by_key(|node| node.end_byte() - node.start_byte())
-    else {
-        return false;
-    };
+        .min_by_key(|node| node.end_byte() - node.start_byte())?;
     let mut node = root.descendant_for_byte_range(offset, offset + 1);
     while let Some(current) = node {
         match current.kind() {
-            "block_quote" => return true,
-            "fenced_code_block" | "indented_code_block" | "html_block" => return false,
+            kind @ ("block_quote" | "fenced_code_block" | "indented_code_block" | "html_block") => {
+                return Some(kind);
+            }
             _ => node = current.parent(),
         }
     }
-    false
+    None
 }
 
 /// What Enter does at `cursor` when its line starts with quote markers, and
@@ -873,7 +879,7 @@ mod tests {
 
     /// Applies a change to `text` and renders the selection as `«…»`, or `ˇ`
     /// for a cursor, so a test reads as before and after.
-    fn run(marked: &str, transform: impl Fn(&str, Range<usize>) -> Change) -> String {
+    pub(crate) fn run(marked: &str, transform: impl Fn(&str, Range<usize>) -> Change) -> String {
         let (text, selection) = parse(marked);
         let change = transform(&text, selection);
         let mut result = text;
@@ -889,7 +895,7 @@ mod tests {
         result
     }
 
-    fn parse(marked: &str) -> (String, Range<usize>) {
+    pub(crate) fn parse(marked: &str) -> (String, Range<usize>) {
         if let Some(cursor) = marked.find('ˇ') {
             return (marked.replacen('ˇ', "", 1), cursor..cursor);
         }
