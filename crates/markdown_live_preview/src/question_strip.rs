@@ -561,7 +561,7 @@ fn is_question_heading(title: &str) -> bool {
         .collect();
     words
         .iter()
-        .any(|word| matches!(*word, "question" | "exercise" | "enonce"))
+        .any(|word| matches!(*word, "question" | "exercise" | "exercice" | "enonce"))
         || words
             .windows(2)
             .any(|pair| pair == ["problem", "statement"])

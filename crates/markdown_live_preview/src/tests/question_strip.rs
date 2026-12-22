@@ -148,6 +148,7 @@ fn test_question_headings_in_other_spellings() {
         "The Problem Statement",
         "Question 4.",
         "Exercise",
+        "Exercice 2",
     ] {
         let note = format!("## {heading}\ntext\n");
         assert_eq!(texts(&questions(&note)), ["text"], "{heading}");
