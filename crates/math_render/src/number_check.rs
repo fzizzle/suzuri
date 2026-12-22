@@ -80,7 +80,15 @@ fn compared_pairs(source: &str) -> Vec<Option<NumberMismatch>> {
     for (index, rows) in columns(&nodes).into_iter().enumerate() {
         // Only the first pair of columns reads on from one row to the next.
         // Later ones hold separate equations or remarks.
-        compare_rows(rows, index == 0, &mut pairs);
+        let covered: Vec<usize> = rows
+            .iter()
+            .filter(|row| row.is_covered)
+            .map(|row| row.index)
+            .collect();
+        let mut found = Vec::new();
+        compare_rows(rows, index == 0, &mut found);
+        found.retain(|mismatch| mismatch.is_none_or(|mismatch| !covered.contains(&mismatch.row)));
+        pairs.append(&mut found);
     }
     pairs
 }
@@ -238,11 +246,6 @@ impl Piece {
             self,
             Self::Plus | Self::Minus | Self::Times | Self::Dot | Self::Slash
         )
-    }
-
-    /// Whether a row that starts with this goes on with a side of the row above.
-    fn goes_on_with_a_side(&self) -> bool {
-        self.is_operator() || matches!(self, Self::Units(_))
     }
 }
 
@@ -859,10 +862,10 @@ struct Row {
     index: usize,
     sides: Vec<Side>,
     relations: Vec<Relation>,
-    /// Set in a row that is not drawn, as when [`crate::cover_rows`] covers it,
-    /// if it goes on with the last side of the row above. That side is then
-    /// not all there is to it.
-    covers_mid_side: bool,
+    /// Whether none of the row is drawn, as when [`crate::cover_rows`] covers
+    /// it. It is still read, because what it goes on with can tell that the row
+    /// above is right, but nothing is said about it.
+    is_covered: bool,
 }
 
 struct Break {
@@ -872,16 +875,19 @@ struct Break {
 }
 
 impl Row {
-    fn new(index: usize, flat: Vec<Piece>) -> Self {
-        let mut pieces = nest(flat);
-        let covers_mid_side = pieces.iter().all(Piece::is_space)
-            && pieces
-                .iter()
-                .find_map(|piece| match piece {
-                    Piece::Phantom(covered) => covered.iter().find(|piece| !piece.is_space()),
-                    _ => None,
+    fn new(index: usize, mut flat: Vec<Piece>) -> Self {
+        let is_covered = flat.iter().all(Piece::is_space)
+            && flat.iter().any(|piece| matches!(piece, Piece::Phantom(_)));
+        if is_covered {
+            flat = flat
+                .into_iter()
+                .flat_map(|piece| match piece {
+                    Piece::Phantom(covered) => covered,
+                    piece => vec![piece],
                 })
-                .is_some_and(Piece::goes_on_with_a_side);
+                .collect();
+        }
+        let mut pieces = nest(flat);
         // The full stop that ends a sentence. More than one are the dots of a
         // number that goes on, as in `0.6...`.
         let mut has_full_stop = false;
@@ -901,7 +907,7 @@ impl Row {
             index,
             sides: Vec::new(),
             relations: Vec::new(),
-            covers_mid_side,
+            is_covered,
         };
         let mut side = Side {
             pieces: Vec::new(),
@@ -928,12 +934,10 @@ impl Row {
 
     /// Whether the first side carries on the last side of the row above.
     fn starts_mid_side(&self) -> bool {
-        self.covers_mid_side
-            || self
-                .sides
-                .first()
-                .and_then(|side| side.pieces.iter().find(|piece| !piece.is_space()))
-                .is_some_and(Piece::goes_on_with_a_side)
+        self.sides
+            .first()
+            .and_then(|side| side.pieces.iter().find(|piece| !piece.is_space()))
+            .is_some_and(|piece| piece.is_operator() || matches!(piece, Piece::Units(_)))
     }
 
     fn ends_mid_side(&self) -> bool {

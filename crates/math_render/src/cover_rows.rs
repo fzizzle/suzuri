@@ -499,6 +499,22 @@ mod tests {
                 }
             }
         }
+        // A side can be right only because of the row that goes on from it, and
+        // covering that row must not make it wrong.
+        for rows in [
+            r"2\,\text{h} &= 2 \times 60 \\ &= 120\,\text{min}",
+            r"92.5\,\text{kW} &= \frac{92\,500}{735.5} \\ &= 126\,\text{CV}",
+            r"F &= (2 + 3) \times 2 \\ &= 12 \\ &= 12",
+            r"500 &= 480 \\ &= 2 \times (200 + 40)",
+        ] {
+            let source = format!(r"\begin{{aligned}} {rows} \end{{aligned}}");
+            let whole = crate::check_numbers(&source);
+            for shown in 1..=row_count(&source) {
+                let covered = cover_rows(&source, shown).expect("several rows");
+                let expected = whole.filter(|mismatch| mismatch.row < shown);
+                assert_eq!(crate::check_numbers(&covered), expected, "{covered}");
+            }
+        }
         // Space held open beside a number is still only space.
         for source in [r"2 + 3 = \phantom{+}6", r"2 + \phantom{0}3 = 6"] {
             assert!(crate::check_numbers(source).is_some(), "{source}");
