@@ -20,7 +20,7 @@ fn question_for<'a>(note: &str, questions: &'a [Question], line: &str) -> Option
 }
 
 #[test]
-fn test_a_callout_question_lasts_until_its_heading_ends() {
+fn test_a_callout_question_lasts_until_a_higher_heading() {
     let note = indoc::indoc! {"
         # Chapter
         before
@@ -36,7 +36,10 @@ fn test_a_callout_question_lasts_until_its_heading_ends() {
         ### Step
         deeper
 
-        ## Next
+        ## The solve
+        next to it
+
+        # Another chapter
         after
     "};
     let questions = questions(note);
@@ -51,7 +54,14 @@ fn test_a_callout_question_lasts_until_its_heading_ends() {
     assert_eq!(question_for(note, &questions, "before"), None);
     assert!(question_for(note, &questions, "working").is_some());
     assert!(question_for(note, &questions, "deeper").is_some());
-    assert_eq!(question_for(note, &questions, "## Next"), None);
+    assert!(question_for(note, &questions, "next to it").is_some());
+    assert_eq!(question_for(note, &questions, "# Another chapter"), None);
+
+    // The usual layout, with nothing above the headings of the work.
+    let note = "# The question\n> [!question] Why?\n\n# The solve\nso\n\n# Exercise 2\nHow?\n";
+    let questions = crate::question_strip::questions(note);
+    assert_eq!(question_for(note, &questions, "so"), Some("Why?"));
+    assert_eq!(question_for(note, &questions, "# Exercise 2"), Some("How?"));
 }
 
 #[test]

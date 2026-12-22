@@ -571,14 +571,15 @@ fn is_question_heading(title: &str) -> bool {
 pub(crate) fn questions(text: &str) -> Vec<Question> {
     let Outline { headings, callouts } = outline(text);
     // Each with the deepest heading level that ends the work on it, and where
-    // the work on the question before it ends.
+    // the work on the question before it ends. A question is often followed by
+    // headings of its own level that hold the work on it.
     let mut found = Vec::new();
     for callout in &callouts {
         let level = headings
             .iter()
             .take_while(|heading| heading.start < callout.source.start)
             .last()
-            .map_or(0, |heading| heading.level);
+            .map_or(0, |heading| heading.level - 1);
         found.push((
             callout.source.clone(),
             callout.text.clone(),
