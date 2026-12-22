@@ -567,6 +567,26 @@ async fn test_hidden_text_is_left_out_of_callout_titles(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+async fn test_a_comment_goes_on_from_a_callout_title_into_its_body(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    for (callout, shown) in [
+        ("Work %%check\n> this%% Rest.", " Rest."),
+        ("Work %%check\n> this\n> too%%\n> Rest.", "Rest."),
+        ("Work %%check\n> %% Rest %%here%%.", " Rest ."),
+        // The title is whole, or nothing in the body ends its comment.
+        ("Work %%check%%\n> 50%% of it.", "50%% of it."),
+        ("50%% done\n> Rest.", "Rest."),
+    ] {
+        cx.set_state(&format!("ˇplain line\n\n> [!note] {callout}\n"));
+        cx.executor().run_until_parked();
+        let body = only_callout_body(&mut cx);
+        let drawn = body.update(&mut cx.cx, |body, cx| body.display_text(cx));
+        // What is hidden at the start of a line leaves a character of no width.
+        assert_eq!(drawn.replace('\u{200b}', ""), shown, "{callout}");
+    }
+}
+
+#[gpui::test]
 async fn test_hidden_text_is_left_out_of_quarto_titles(cx: &mut TestAppContext) {
     let (editor, _fs, cx) = markdown_vault_test_context(
         cx,

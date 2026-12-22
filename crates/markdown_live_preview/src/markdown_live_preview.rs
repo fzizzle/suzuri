@@ -2829,6 +2829,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                         && state.parent.mapping == parent.mapping
                         && state.parent.source_note == parent.source_note
                         && state.parent.note_text == parent.note_text
+                        && state.parent.starts_in_comment == parent.starts_in_comment
                 })
                 .cloned()
                 .unwrap_or_else(|| {
@@ -2925,6 +2926,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                             embed_sections: ancestor_sections.clone(),
                             note_text,
                             quarto,
+                            starts_in_comment: false,
                         },
                     )
                 });
@@ -3084,6 +3086,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                                 embed_sections: ancestor_sections.clone(),
                                 note_text: note_text.clone(),
                                 quarto: is_quarto_path(absolute),
+                                starts_in_comment: false,
                             },
                         ))
                     }
@@ -3103,6 +3106,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                                 embed_sections,
                                 note_text: note_text_for(body),
                                 quarto,
+                                starts_in_comment: false,
                             },
                         ))
                     }
@@ -3143,6 +3147,12 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                                 (body_source, BodyMapping::Quarto { first_row_offset })
                             }
                         };
+                        let title_rows = match mapping {
+                            BodyMapping::Quarto { first_row_offset } => first_row_offset as usize,
+                            _ => 1,
+                        };
+                        let starts_in_comment =
+                            comments::leave_comment_open(source.lines().take(title_rows));
                         (!body_source.trim().is_empty()).then(|| {
                             let note_text = note_text_for(&body_source);
                             body_editor(
@@ -3158,6 +3168,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                                     embed_sections: ancestor_sections.clone(),
                                     note_text,
                                     quarto,
+                                    starts_in_comment,
                                 },
                             )
                         })
@@ -8996,6 +9007,8 @@ struct CalloutParent {
     /// middle of an update when the body is recomputed.
     note_text: SharedString,
     quarto: bool,
+    /// A comment that opens in the callout's title goes on in the body.
+    starts_in_comment: bool,
 }
 
 impl CalloutParent {
@@ -10468,7 +10481,11 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
         extraction.walk_inline_layer(root);
     }
 
-    extraction.scan_comments();
+    let starts_in_comment = editor
+        .addon::<LivePreviewAddon>()
+        .and_then(|addon| addon.callout.as_ref())
+        .is_some_and(|callout| callout.starts_in_comment);
+    extraction.scan_comments(starts_in_comment);
     extraction.scan_wikilinks();
     extraction.scan_citations();
     extraction.scan_footnotes();

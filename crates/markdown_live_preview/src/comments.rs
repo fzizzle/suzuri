@@ -28,6 +28,16 @@ pub(super) fn comment_marks_in_line(line: &str) -> Vec<usize> {
     comment_marks(line, &literal)
 }
 
+/// Whether `lines` leave a comment open, which then goes on in the text below
+/// them if that has a mark to end it.
+pub(super) fn leave_comment_open<'a>(lines: impl IntoIterator<Item = &'a str>) -> bool {
+    let marks: usize = lines
+        .into_iter()
+        .map(|line| comment_marks_in_line(line).len())
+        .sum();
+    marks % 2 == 1
+}
+
 /// The comments between `marks`, sorted and disjoint. Each mark comes with the
 /// table or quote it is in, and pairs only with a mark in the same one: two
 /// values like `50%%` can stand in a table and in the text around it, and
@@ -158,10 +168,13 @@ impl Extraction<'_> {
     /// Finds Obsidian's `%%comments%%`, which can run over several blocks, so
     /// the whole note is scanned rather than its prose regions. The scans that
     /// follow treat a comment like code: a citation in one is not cited.
-    pub(super) fn scan_comments(&mut self) {
+    ///
+    /// `starts_in_comment` is for the body of a callout, when a comment in the
+    /// title goes on in it.
+    pub(super) fn scan_comments(&mut self, starts_in_comment: bool) {
         let literal = [self.code_spans.as_slice(), &self.literal_regions].concat();
         let marks = comment_marks(self.text, &literal);
-        if marks.len() < 2 {
+        if marks.len() + usize::from(starts_in_comment) < 2 {
             return;
         }
         let containers = self
@@ -176,7 +189,7 @@ impl Extraction<'_> {
                 Some((self.offsets(&block.range), quoted))
             })
             .collect::<Vec<_>>();
-        let comments = pair_comment_marks(marks.into_iter().map(|mark| {
+        let marks = marks.into_iter().map(|mark| {
             let container = containers.iter().position(|(range, quoted)| {
                 // An unprefixed line right under a quote belongs to it in
                 // markdown, but it is where a comment around the quote ends.
@@ -188,7 +201,9 @@ impl Extraction<'_> {
                             .is_some_and(|line| line.trim_start().starts_with('>')))
             });
             (mark, container)
-        }));
+        });
+        let opened_above = starts_in_comment.then_some((0, None));
+        let comments = pair_comment_marks(opened_above.into_iter().chain(marks));
         self.code_spans.extend(comments.iter().cloned());
         self.comments = comments;
     }
