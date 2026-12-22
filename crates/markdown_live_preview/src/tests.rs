@@ -6661,6 +6661,36 @@ async fn test_editor_emits_focused_and_blurred_contract(cx: &mut TestAppContext)
     assert_eq!(*events.borrow(), ["blurred", "focused"]);
 }
 
+/// Selection changes that reveal nothing new skip their pass unless a widget
+/// has gone missing, which `selections_need_a_pass` learns from
+/// `block_for_id` alone.
+#[gpui::test]
+async fn test_unfolding_takes_replace_blocks_out_of_the_snapshot_contract(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state("ˇabove\none\ntwo\nbelow");
+    cx.executor().run_until_parked();
+    cx.update_editor(|editor, _, cx| {
+        let buffer = editor.buffer().read(cx).snapshot(cx);
+        let block_ids = editor.insert_blocks(
+            [BlockProperties {
+                placement: BlockPlacement::Replace(
+                    buffer.anchor_before(Point::new(1, 0))..=buffer.anchor_after(Point::new(2, 3)),
+                ),
+                height: Some(1),
+                style: BlockStyle::Flex,
+                render: Arc::new(|_| div().into_any_element()),
+                priority: 0,
+            }],
+            None,
+            cx,
+        );
+        let id = editor::display_map::BlockId::Custom(block_ids[0]);
+        assert!(editor.display_snapshot(cx).block_for_id(id).is_some());
+        editor.unfold_ranges(&[Point::new(2, 0)..Point::new(2, 1)], false, false, cx);
+        assert!(editor.display_snapshot(cx).block_for_id(id).is_none());
+    });
+}
+
 #[gpui::test]
 async fn test_concealed_source_selection_with_unrelated_fold_contract(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;

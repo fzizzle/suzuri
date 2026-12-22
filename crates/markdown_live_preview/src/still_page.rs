@@ -1,16 +1,21 @@
 //! Keeps the page still while the cursor moves through it and while a formula
 //! is being typed.
 
-use std::{ops::Range, sync::Arc};
+use std::{
+    ops::{Range, RangeInclusive},
+    sync::Arc,
+};
 
+use collections::HashMap;
 use editor::{Editor, display_map::BlockId};
 use gpui::{Empty, Hsla, Size, Svg, svg};
-use multi_buffer::{Anchor, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
+use multi_buffer::{Anchor, MultiBufferRow, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
+use text::Point;
 use ui::prelude::*;
 
 use crate::{
-    BlockRenderKind, EmbedState, LivePreviewAddon, MATH_FONT_SCALE, MarkerSet, MathEntry,
-    fit_display_math,
+    BlockMarker, BlockRenderKind, EmbedState, LivePreviewAddon, MATH_FONT_SCALE, MarkerSet,
+    MathEntry, fit_display_math,
     note_files::{Lookup, RESCAN_INTERVAL},
     note_font, rows_intersect, selection_offset_ranges, selection_row_ranges,
     sheet::Sheet,
@@ -127,7 +132,11 @@ pub(crate) fn selections_need_a_pass(editor: &Editor, cx: &mut Context<Editor>) 
     let Some(addon) = editor.addon::<LivePreviewAddon>() else {
         return false;
     };
-    let (Some(markers), Some(last_reveal)) = (&addon.markers, &addon.last_reveal) else {
+    // Whatever took the markers away has cleared the page too.
+    let Some(markers) = &addon.markers else {
+        return false;
+    };
+    let Some(last_reveal) = &addon.last_reveal else {
         return true;
     };
     let snapshot = editor.buffer().read(cx).snapshot(cx);
@@ -183,12 +192,135 @@ impl FormulaDrawing {
     }
 }
 
-/// The last formula a display formula's block drew, handed from each block to
-/// the one that replaces it as the source is edited.
+/// The last formula drawn for a display formula, shared by its marker and the
+/// block that draws it.
 pub(crate) type LastDrawing = Arc<parking_lot::Mutex<Option<FormulaDrawing>>>;
 
-/// What stays under the source of a display formula that is not typeset yet or
-/// does not parse: the last drawing, faded, and what is wrong with the source.
+/// Hands what the note's display formulas last drew to the markers about to
+/// replace them, and holds the formula being edited while it does not read as
+/// one. A blank row ends the paragraph a formula has to be in, and a row that
+/// starts with `=` or `-` can make a heading or a list of it, so adding a row
+/// takes most formulas through such a state.
+pub(crate) fn keep_formulas(markers: &mut MarkerSet, editor: &Editor, cx: &App) {
+    let Some(old_markers) = editor
+        .addon::<LivePreviewAddon>()
+        .and_then(|addon| addon.markers.clone())
+    else {
+        return;
+    };
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let offsets =
+        |range: &Range<Anchor>| range.start.to_offset(&snapshot)..range.end.to_offset(&snapshot);
+    let is_formula = |block: &BlockMarker| matches!(block.kind, BlockRenderKind::Math { .. });
+
+    let mut formulas = markers
+        .blocks
+        .iter_mut()
+        .filter(|block| is_formula(block))
+        .map(|block| (offsets(&block.range), &mut block.last_drawing))
+        .collect::<HashMap<_, _>>();
+    let mut unread = Vec::new();
+    for old in old_markers.blocks.iter().filter(|block| is_formula(block)) {
+        let rows = old.range.start.to_point(&snapshot)..old.range.end.to_point(&snapshot);
+        // The rows of a deleted formula may belong to another one now.
+        if rows.is_empty() {
+            continue;
+        }
+        let rows = rows.start.row..=rows.end.row;
+        let Some((range, source)) = formula_in_rows(rows.clone(), &snapshot) else {
+            continue;
+        };
+        if let Some(last_drawing) = formulas.get_mut(&offsets(&range)) {
+            **last_drawing = old.last_drawing.clone();
+        } else {
+            unread.push((old, rows, range, source));
+        }
+    }
+    if unread.is_empty() {
+        return;
+    }
+
+    let selected_rows = if reveals_source(editor) {
+        selection_row_ranges(editor, &snapshot)
+    } else {
+        Vec::new()
+    };
+    let mut holding = false;
+    for (old, rows, range, source) in unread {
+        let held = old.held || rows_intersect(&selected_rows, *rows.start(), *rows.end());
+        // The closing delimiter of a held formula can pair with the opening
+        // one of the next, which undoes the formulas further down as well.
+        if !held && !holding {
+            continue;
+        }
+        let kept = offsets(&range);
+        let inside_another_block = markers.blocks.iter().any(|block| {
+            let block = offsets(&block.range);
+            block.start <= kept.start && kept.end <= block.end
+        });
+        if inside_another_block {
+            continue;
+        }
+        holding |= held;
+        // What the rows read as meanwhile would restyle or conceal them.
+        let overlaps = |range: &Range<Anchor>| {
+            let range = offsets(range);
+            range.start < kept.end && kept.start < range.end
+        };
+        markers.blocks.retain(|block| !overlaps(&block.range));
+        markers.inline.retain(|marker| !overlaps(&marker.range));
+        let index = markers
+            .blocks
+            .partition_point(|block| offsets(&block.range).start < kept.start);
+        markers.blocks.insert(
+            index,
+            BlockMarker {
+                range,
+                height_estimate: old.height_estimate,
+                kind: BlockRenderKind::Math { source },
+                indent_columns: old.indent_columns,
+                last_drawing: old.last_drawing.clone(),
+                held,
+            },
+        );
+    }
+}
+
+/// The formula written in these rows, with nothing but blank space around its
+/// delimiters: its rows, and the LaTeX between the delimiters.
+fn formula_in_rows(
+    rows: RangeInclusive<u32>,
+    snapshot: &MultiBufferSnapshot,
+) -> Option<(Range<Anchor>, String)> {
+    let row_end = |row| Point::new(row, snapshot.line_len(MultiBufferRow(row)));
+    let start = Point::new(*rows.start(), 0);
+    let text: String = snapshot
+        .text_for_range(start..row_end(*rows.end()))
+        .collect();
+    let formula = text.trim();
+    let source = [("$$", "$$"), ("\\[", "\\]")]
+        .into_iter()
+        .find_map(|(open, close)| {
+            formula
+                .strip_prefix(open)?
+                .strip_suffix(close)
+                .filter(|source| !source.contains(close))
+        })?;
+
+    let blank_before = text.len() - text.trim_start().len();
+    let start = snapshot.point_to_offset(start);
+    let first_row = (start + blank_before).to_point(snapshot).row;
+    let last_row = (start + blank_before + formula.len())
+        .to_point(snapshot)
+        .row;
+    let range =
+        snapshot.anchor_before(Point::new(first_row, 0))..snapshot.anchor_after(row_end(last_row));
+    Some((range, source.to_string()))
+}
+
+/// What stays under the source of a display formula that is not typeset yet,
+/// does not parse or is held: the last drawing, faded, and what is wrong with
+/// the source.
 pub(crate) fn unfinished_formula(
     last_drawing: Option<&FormulaDrawing>,
     entry: Option<&MathEntry>,

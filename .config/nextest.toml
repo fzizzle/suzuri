@@ -46,3 +46,8 @@ slow-timeout = { period = "300s", terminate-after = 1 }
 [[profile.default.overrides]]
 filter =  'package(editor) and test(test_random_blocks)'
 slow-timeout = { period = "300s", terminate-after = 1 }
+
+# SUZURI: Compares every step with a freshly wrapped map.
+[[profile.default.overrides]]
+filter = 'package(editor) and test(test_scaled_lines_wrap_right_after_rows_shift)'
+slow-timeout = { period = "300s", terminate-after = 1 }

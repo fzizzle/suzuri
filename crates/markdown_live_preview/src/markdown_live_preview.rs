@@ -1293,6 +1293,12 @@ struct BlockMarker {
     /// Leading-whitespace columns of the first line, so nested widgets (e.g.
     /// a code block inside a list item) keep their indentation.
     indent_columns: u32,
+    /// What a display formula last drew. Handed from marker to marker as the
+    /// source is edited, see [`still_page::keep_formulas`].
+    last_drawing: LastDrawing,
+    /// A display formula whose source does not read as one for the moment. It
+    /// is drawn only under its source, never in place of it.
+    held: bool,
 }
 
 /// The warning under a References list, with a link to what fixes it.
@@ -1635,8 +1641,8 @@ struct AppliedBlock {
     /// this has to take part in the reuse check or toggling one redraws
     /// nothing. Always false for every other block kind.
     collapsed: bool,
-    /// What a display formula last drew, for the block that replaces this one.
-    last_drawing: LastDrawing,
+    /// See `BlockMarker::held`.
+    held: bool,
     block_id: CustomBlockId,
 }
 
@@ -1776,6 +1782,7 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
                 markers.definitions.push_str(&outer_definitions);
             }
             attach_citation_rendering(&mut markers, editor, cx);
+            still_page::keep_formulas(&mut markers, editor, cx);
             Arc::new(markers)
         })
     } else {
@@ -2544,6 +2551,9 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             continue;
         }
         let mut below = false;
+        if marker.held && !reveal.reveals_block(index) {
+            continue;
+        }
         if reveal.reveals_block(index) {
             // Interactive widgets reveal source only through their explicit controls.
             let keeps_widget_when_selected = matches!(
@@ -2704,7 +2714,6 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         .collect::<HashSet<_>>();
     let mut new_applied_blocks = Vec::new();
     let mut block_ids_to_remove = HashSet::default();
-    let mut last_drawings = HashMap::default();
     for mut applied in applied_blocks {
         let start = applied.range.start.to_offset(&snapshot).0;
         let end = applied.range.end.to_offset(&snapshot).0;
@@ -2726,6 +2735,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     && desired.marker.kind == applied.kind
                     && desired.marker.height_estimate == applied.height_estimate
                     && desired.marker.indent_columns == applied.indent_columns
+                    && desired.marker.held == applied.held
             });
         if keep {
             if let Some(desired) = desired_blocks.remove(&key) {
@@ -2736,11 +2746,6 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         }
 
         block_ids_to_remove.insert(applied.block_id);
-        // The range of a deleted formula is empty, and may sit where another
-        // formula now starts.
-        if start < end {
-            last_drawings.insert(start, applied.last_drawing);
-        }
     }
 
     let definitions = SharedString::from(markers.definitions.clone());
@@ -2808,7 +2813,6 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 SharedString::default()
             }
         };
-        let mut last_drawing = LastDrawing::default();
         let mut body_editor = |source: SharedString, parent: CalloutParent| {
             let start = parent.range.start.to_offset(&snapshot);
             let body = callout_bodies
@@ -3166,23 +3170,22 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 )
             }
             BlockRenderKind::Math { source } => {
-                if let Some(drawing) =
-                    last_drawings.remove(&marker.range.start.to_offset(&snapshot).0)
-                {
-                    last_drawing = drawing;
-                }
                 let source = covered_math.unwrap_or_else(|| SharedString::from(source.clone()));
-                block_math.push(MathKey {
-                    source: source.clone(),
-                    style: MathStyle::Display,
-                });
+                // Only a held formula can be empty, and that is no error.
+                if !source.trim().is_empty() {
+                    block_math.push(MathKey {
+                        source: source.clone(),
+                        style: MathStyle::Display,
+                    });
+                }
                 render_math_block(
                     weak_editor.clone(),
                     marker.range.clone(),
                     source,
                     below,
                     marker.indent_columns,
-                    last_drawing.clone(),
+                    marker.last_drawing.clone(),
+                    marker.held,
                 )
             }
         };
@@ -3202,7 +3205,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             embed.map(Box::new),
             image_file,
             block_math,
-            last_drawing,
+            marker.held,
             marker.range.clone(),
             source,
             below,
@@ -3228,7 +3231,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 embed,
                 image_file,
                 math_keys,
-                last_drawing,
+                held,
                 range,
                 source,
                 below,
@@ -3251,7 +3254,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 indent_columns,
                 below,
                 collapsed,
-                last_drawing,
+                held,
                 block_id,
             });
         }
@@ -9366,6 +9369,7 @@ fn render_math_block(
     below: bool,
     indent_columns: u32,
     last_drawing: LastDrawing,
+    held: bool,
 ) -> RenderBlock {
     Arc::new(move |block_cx| {
         let editor = editor.clone();
@@ -9410,7 +9414,7 @@ fn render_math_block(
                 height_em,
                 number_mismatch,
                 ..
-            }) => {
+            }) if !held => {
                 let drawing = FormulaDrawing {
                     svg: document.clone(),
                     width_em: *width_em,
@@ -10988,6 +10992,8 @@ impl Extraction<'_> {
             height_estimate,
             kind,
             indent_columns,
+            last_drawing: LastDrawing::default(),
+            held: false,
         });
     }
 
@@ -11445,6 +11451,8 @@ impl Extraction<'_> {
                             height_estimate: 8,
                             kind,
                             indent_columns: 0,
+                            last_drawing: LastDrawing::default(),
+                            held: false,
                         });
                     }
                     push_children(node, &mut stack);

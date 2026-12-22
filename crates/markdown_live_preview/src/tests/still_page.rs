@@ -47,6 +47,20 @@ async fn test_moving_within_plain_text_skips_the_pass(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_moving_without_a_preview_skips_the_pass(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state("plain **bˇold**\nend");
+    cx.executor().run_until_parked();
+    cx.dispatch_action(ToggleLivePreview);
+    cx.executor().run_until_parked();
+    let passes = decoration_passes(&mut cx);
+    move_to(&mut cx, 1, 1);
+    move_to(&mut cx, 0, 10);
+    assert_eq!(decoration_passes(&mut cx), passes);
+    assert_eq!(cx.display_text(), cx.buffer_text());
+}
+
+#[gpui::test]
 async fn test_moving_into_a_mark_still_reveals(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;
     cx.set_state("# Title\n\nplˇain words\nmore **bold** text\n\n> quote\n> more\n\nend");
@@ -277,6 +291,148 @@ async fn test_an_unfinished_equation_keeps_its_last_drawing(cx: &mut TestAppCont
     assert!(draws(&mut cx, "mdlp-math-unfinished"));
     assert!(!draws(&mut cx, "mdlp-math-error"));
     assert_eq!(first_block_height(&mut cx).0, good_height);
+}
+
+/// Types a key sequence in which only the first and last states are formulas,
+/// checking that the drawing stays and nothing below it moves up.
+fn assert_drawing_survives(cx: &mut EditorTestContext, name: &str, keys: &[&str]) {
+    let (good_height, line_height) = first_block_height(cx);
+    assert!(good_height > line_height * 1.5, "{name}: a tall formula");
+    for key in keys {
+        if *key == "\n" {
+            cx.dispatch_action(editor::actions::Newline);
+            cx.executor().run_until_parked();
+        } else {
+            type_text(cx, key);
+        }
+        let text = cx.buffer_text();
+        assert!(draws(cx, "mdlp-math-unfinished"), "{name}: {text}");
+        let height = first_block_height(cx).0;
+        assert!(
+            height >= good_height && height <= good_height + line_height * 2.,
+            "{name}: {good_height:?} became {height:?} at {text}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn test_adding_a_row_to_an_equation_keeps_its_drawing(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    for (name, note, keys) in [
+        (
+            "a row",
+            "above\n\n$$\na = \\frac{1}{2}ˇ\n$$\n\nbelow",
+            &["\n", "\\frac{"][..],
+        ),
+        (
+            "in brackets",
+            "above\n\n\\[\na = \\frac{1}{2}ˇ\n\\]\n\nbelow",
+            &["\n", "\\frac{"],
+        ),
+        (
+            "a row that reads as an underline",
+            "above\n\n$$\na = \\frac{1}{2}ˇ\n$$\n\nbelow",
+            &["\n", "=", " \\frac{"],
+        ),
+        (
+            "while unfinished",
+            "above\n\n$$\na = \\frac{1}{2}ˇ\n$$\n\nbelow",
+            &[" + \\frac{", "\n"],
+        ),
+        (
+            "the body again",
+            "above\n\n$$\n«a = \\frac{1}{2}ˇ»\n$$\n\nbelow",
+            &["", "\\frac{"],
+        ),
+    ] {
+        cx.set_state(note);
+        cx.executor().run_until_parked();
+        assert_drawing_survives(&mut cx, name, keys);
+    }
+
+    type_text(&mut cx, "3}{4}");
+    assert!(!formula_failed(&mut cx));
+    assert!(!draws(&mut cx, "mdlp-math-unfinished"));
+}
+
+#[gpui::test]
+async fn test_a_held_equation_is_source_until_the_cursor_returns(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state("above\n\n$$\na = \\frac{1}{2}ˇ\n$$\n\nbelow");
+    cx.executor().run_until_parked();
+    cx.dispatch_action(editor::actions::Newline);
+    cx.executor().run_until_parked();
+    assert_eq!(mounted_blocks(&mut cx), 1);
+
+    move_to(&mut cx, 7, 0);
+    assert_eq!(mounted_blocks(&mut cx), 0, "it does not read as a formula");
+    assert_eq!(cx.display_text(), cx.buffer_text());
+    type_text(&mut cx, "far ");
+    assert_eq!(mounted_blocks(&mut cx), 0);
+
+    move_to(&mut cx, 4, 0);
+    assert!(draws(&mut cx, "mdlp-math-unfinished"));
+    type_text(&mut cx, "= \\frac{");
+    assert!(formula_failed(&mut cx));
+    assert!(draws(&mut cx, "mdlp-math-unfinished"));
+
+    // Taken apart, it is a formula no more.
+    cx.set_state("$$\na = b\n$ˇ$\n\nbelow");
+    cx.executor().run_until_parked();
+    assert_eq!(mounted_blocks(&mut cx), 1);
+    cx.dispatch_action(editor::actions::Backspace);
+    cx.executor().run_until_parked();
+    assert_eq!(mounted_blocks(&mut cx), 0);
+}
+
+#[gpui::test]
+async fn test_a_row_added_to_an_equation_leaves_the_next_one_alone(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    // One paragraph, where a blank row pairs the delimiters differently.
+    cx.set_state("$$\na = \\frac{1}{2}ˇ\n$$\ntext\n$$\nb = c\n$$\nbelow");
+    cx.executor().run_until_parked();
+    let formulas = |cx: &mut EditorTestContext| {
+        cx.update_editor(|editor, _, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let addon = editor.addon::<LivePreviewAddon>().expect("live preview");
+            let mut formulas = addon
+                .applied_blocks
+                .iter()
+                .map(|block| {
+                    let rows = block.range.start.to_point(&snapshot).row
+                        ..block.range.end.to_point(&snapshot).row;
+                    (rows.start, rows.end, block.below)
+                })
+                .collect::<Vec<_>>();
+            formulas.sort();
+            formulas
+        })
+    };
+    assert_eq!(formulas(&mut cx), [(0, 2, true), (4, 6, false)]);
+    cx.dispatch_action(editor::actions::Newline);
+    cx.executor().run_until_parked();
+    assert_eq!(formulas(&mut cx), [(0, 3, true), (5, 7, false)]);
+    type_text(&mut cx, "+ d");
+    type_text(&mut cx, " = 1");
+    assert_eq!(formulas(&mut cx), [(0, 3, true), (5, 7, false)]);
+}
+
+#[gpui::test]
+async fn test_a_line_break_before_an_unfinished_equation_keeps_its_drawing(
+    cx: &mut TestAppContext,
+) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state("above\n\n$$\na = \\frac{1}{2}ˇ\n$$\n\nbelow");
+    cx.executor().run_until_parked();
+    type_text(&mut cx, " + \\frac{");
+    let (height, _) = first_block_height(&mut cx);
+    move_to(&mut cx, 2, 0);
+    cx.dispatch_action(editor::actions::Newline);
+    cx.executor().run_until_parked();
+    assert!(cx.buffer_text().starts_with("above\n\n\n$$"));
+    assert!(draws(&mut cx, "mdlp-math-unfinished"));
+    assert!(draws(&mut cx, "mdlp-math-error"));
+    assert_eq!(first_block_height(&mut cx).0, height);
 }
 
 #[gpui::test]
