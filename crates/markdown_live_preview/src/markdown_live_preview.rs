@@ -1940,6 +1940,8 @@ fn apply_heading_line_styles(
     markers: Option<&MarkerSet>,
     cx: &mut Context<Editor>,
 ) {
+    let mut line_styles = Vec::new();
+    let mut unused_keys = Vec::new();
     for level in 1..=6 {
         let key = HighlightKey::MarkdownLivePreview(HEADING_STYLE_BASE + level as usize);
         let ranges = markers
@@ -1956,7 +1958,7 @@ fn apply_heading_line_styles(
             })
             .unwrap_or_default();
         if ranges.is_empty() {
-            editor.clear_highlights(key, cx);
+            unused_keys.push(key);
             continue;
         }
         let heading_style = MarkdownLivePreviewSettings::get_global(cx)
@@ -1976,15 +1978,26 @@ fn apply_heading_line_styles(
             },
             cx,
         );
-        editor.style_lines(
+        line_styles.push((
             key,
             ranges,
             editor::display_map::LineStyle {
                 font_scale: heading_style.font_size,
                 line_height: heading_visual_rows(Some(level), cx),
             },
-            cx,
-        );
+        ));
+    }
+    // All levels at once: the headings of a level not yet handed over are
+    // still where the last edit left their anchors, and wrapping one level
+    // beside those would rewrap the whole note for a line that only moved.
+    if !line_styles.is_empty() {
+        editor.display_map.update(cx, |display_map, cx| {
+            display_map.style_line_sets(line_styles, cx);
+        });
+        cx.notify();
+    }
+    for key in unused_keys {
+        editor.clear_highlights(key, cx);
     }
 }
 

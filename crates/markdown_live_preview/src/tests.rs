@@ -10,6 +10,8 @@ use std::{
 };
 use workspace::searchable::{SearchToken, SearchableItem as _};
 
+mod still_page;
+
 fn init_test(cx: &mut TestAppContext) {
     cx.update(|cx| {
         zlog::init_test();
