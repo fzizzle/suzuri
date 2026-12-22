@@ -762,6 +762,8 @@ impl DisplayMap {
         let (snapshot, edits) = fold_map.fold(inline);
 
         let (snapshot, edits) = self.tab_map.sync(snapshot, edits, tab_size);
+        // SUZURI: See `refresh_wrap_line_font_scales_after_folding`.
+        let rows_changed = wrap_map::changes_rows(&edits);
         let (snapshot, edits) = self
             .wrap_map
             .update(cx, |map, cx| map.sync(snapshot, edits, cx));
@@ -802,6 +804,8 @@ impl DisplayMap {
             });
 
         self.block_map.write(snapshot, edits, None).insert(blocks);
+        // SUZURI: See the function.
+        self.refresh_wrap_line_font_scales_after_folding(rows_changed, cx);
     }
 
     /// Replaces the owner's entire set of rendering-only concealments.
@@ -826,12 +830,14 @@ impl DisplayMap {
 
         let (snapshot, edits) = fold_map.set_concealments(owner, concealments);
         let (snapshot, edits) = self.tab_map.sync(snapshot, edits, tab_size);
+        let rows_changed = wrap_map::changes_rows(&edits);
         let (new_wrap_snapshot, new_wrap_edits) = self
             .wrap_map
             .update(cx, |map, cx| map.sync(snapshot, edits, cx));
 
         self.block_map
             .write(new_wrap_snapshot, new_wrap_edits, None);
+        self.refresh_wrap_line_font_scales_after_folding(rows_changed, cx);
     }
 
     /// Removes any folds with the given ranges.
@@ -856,12 +862,16 @@ impl DisplayMap {
 
         let (snapshot, edits) = fold_map.remove_folds(ranges, type_id);
         let (snapshot, edits) = self.tab_map.sync(snapshot, edits, tab_size);
+        // SUZURI: See `refresh_wrap_line_font_scales_after_folding`.
+        let rows_changed = wrap_map::changes_rows(&edits);
         let (self_new_wrap_snapshot, self_new_wrap_edits) = self
             .wrap_map
             .update(cx, |map, cx| map.sync(snapshot, edits, cx));
 
         self.block_map
             .write(self_new_wrap_snapshot, self_new_wrap_edits, None);
+        // SUZURI: See the function.
+        self.refresh_wrap_line_font_scales_after_folding(rows_changed, cx);
     }
 
     /// Removes any folds whose ranges intersect any of the given ranges.
@@ -891,6 +901,8 @@ impl DisplayMap {
         let (snapshot, edits) =
             fold_map.unfold_intersecting(offset_ranges.iter().cloned(), inclusive);
         let (snapshot, edits) = self.tab_map.sync(snapshot, edits, tab_size);
+        // SUZURI: See `refresh_wrap_line_font_scales_after_folding`.
+        let rows_changed = wrap_map::changes_rows(&edits);
         let (self_new_wrap_snapshot, self_new_wrap_edits) = self
             .wrap_map
             .update(cx, |map, cx| map.sync(snapshot, edits, cx));
@@ -898,6 +910,8 @@ impl DisplayMap {
         self.block_map
             .write(self_new_wrap_snapshot.clone(), self_new_wrap_edits, None)
             .remove_intersecting_replace_blocks(offset_ranges, inclusive);
+        // SUZURI: See the function.
+        self.refresh_wrap_line_font_scales_after_folding(rows_changed, cx);
 
         self_new_wrap_snapshot
     }
@@ -1219,24 +1233,40 @@ impl DisplayMap {
     pub fn style_lines(
         &mut self,
         key: HighlightKey,
-        mut ranges: Vec<Range<Anchor>>,
+        ranges: Vec<Range<Anchor>>,
         style: LineStyle,
         cx: &mut Context<Self>,
     ) {
-        // SUZURI: Reject invalid metrics before wrapping, shaping, and hit testing can diverge.
-        if !style.font_scale.is_finite()
-            || style.font_scale <= 0.0
-            || !style.line_height.is_finite()
-            || style.line_height <= 0.0
-        {
-            log::error!("Ignoring invalid line style: {style:?}");
-            return;
-        }
+        self.style_line_sets([(key, ranges, style)], cx);
+    }
+
+    // SUZURI: Styles several sets of lines that change together. Styled one at
+    // a time, a set is wrapped beside the old anchors of the others, and a line
+    // break typed at the edge of a styled line stretches those over two rows.
+    pub fn style_line_sets(
+        &mut self,
+        sets: impl IntoIterator<Item = (HighlightKey, Vec<Range<Anchor>>, LineStyle)>,
+        cx: &mut Context<Self>,
+    ) {
         let snapshot = self.buffer.read(cx).snapshot(cx);
-        ranges.sort_by(|a, b| a.start.cmp(&b.start, &snapshot));
-        Arc::make_mut(&mut self.line_styles).insert(key, Arc::new((style, ranges)));
-        let _ = self.sync_through_wrap(cx);
-        self.refresh_wrap_line_font_scales(cx);
+        let mut styled = false;
+        for (key, mut ranges, style) in sets {
+            // SUZURI: Reject invalid metrics before wrapping, shaping, and hit testing can diverge.
+            if !style.font_scale.is_finite()
+                || style.font_scale <= 0.0
+                || !style.line_height.is_finite()
+                || style.line_height <= 0.0
+            {
+                log::error!("Ignoring invalid line style: {style:?}");
+                continue;
+            }
+            ranges.sort_by(|a, b| a.start.cmp(&b.start, &snapshot));
+            Arc::make_mut(&mut self.line_styles).insert(key, Arc::new((style, ranges)));
+            styled = true;
+        }
+        if styled {
+            self.refresh_wrap_line_font_scales(cx);
+        }
     }
 
     // SUZURI: Text in another font family must wrap at the width it is painted
@@ -1270,13 +1300,41 @@ impl DisplayMap {
             Some(entry) => highlights.insert(key, entry),
             None => highlights.remove(&key),
         };
-        let _ = self.sync_through_wrap(cx);
+        self.sync_wrap_and_defer_edits(cx);
         self.wrap_map.update(cx, |map, cx| {
             map.set_font_highlights(Arc::new(highlights), cx)
         });
     }
 
+    // SUZURI: Brings the wrap map up to the buffer without a snapshot being
+    // taken. The block map has to hear of these edits, which nothing else will
+    // report again.
+    fn sync_wrap_and_defer_edits(&mut self, cx: &mut Context<Self>) {
+        let (_, edits) = self.sync_through_wrap(cx);
+        let deferred = self.block_map.deferred_edits.take().compose(&edits);
+        self.block_map.deferred_edits.set(deferred);
+    }
+
+    // SUZURI: Folding joins styled lines to others and unfolding brings them
+    // back, and the wrap map cannot tell their scale from the edit alone.
+    fn refresh_wrap_line_font_scales_after_folding(
+        &mut self,
+        rows_changed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if rows_changed && !self.line_styles.is_empty() {
+            self.refresh_wrap_line_font_scales(cx);
+        }
+    }
+
+    // SUZURI: See `WrapMap::rewrap_count`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn rewrap_count(&self, cx: &App) -> usize {
+        self.wrap_map.read(cx).rewrap_count()
+    }
+
     pub fn refresh_wrap_line_font_scales(&mut self, cx: &mut Context<Self>) {
+        self.sync_wrap_and_defer_edits(cx);
         let snapshot = self.buffer.read(cx).snapshot(cx);
         let tab_snapshot = self.wrap_map.read(cx).tab_snapshot().clone();
         let mut scales = HashMap::default();
@@ -3688,6 +3746,384 @@ pub mod tests {
         assert!(close(snapshot.visual_y_for_row(1.0), 1.0));
         assert_eq!(snapshot.line_style_for_row(DisplayRow(0)), None);
     }
+
+    // SUZURI: begin. Scaled lines and soft wrapping.
+    fn scaled_lines_map(
+        buffer: &Entity<MultiBuffer>,
+        wrap_width: Option<Pixels>,
+        cx: &mut gpui::TestAppContext,
+    ) -> Entity<DisplayMap> {
+        cx.new(|cx| {
+            DisplayMap::new(
+                buffer.clone(),
+                test_font(),
+                px(14.0),
+                wrap_width,
+                1,
+                1,
+                FoldPlaceholder::test(),
+                DiagnosticSeverity::Warning,
+                cx,
+            )
+        })
+    }
+
+    /// Scales the lines that start with `#` or `##`. A `!` anywhere keeps a
+    /// line at its own size, whatever it starts with.
+    fn style_scaled_lines(
+        map: &Entity<DisplayMap>,
+        heading_scale: f32,
+        cx: &mut gpui::TestAppContext,
+    ) {
+        map.update(cx, |map, cx| {
+            let snapshot = map.buffer.read(cx).snapshot(cx);
+            let mut plain = Vec::new();
+            let mut headings = Vec::new();
+            let mut subheadings = Vec::new();
+            for row in 0..=snapshot.max_point().row {
+                let end = Point::new(row, snapshot.line_len(MultiBufferRow(row)));
+                let line = snapshot
+                    .text_for_range(Point::new(row, 0)..end)
+                    .collect::<String>();
+                let range = snapshot.anchor_before(Point::new(row, 0))..snapshot.anchor_after(end);
+                if line.contains('!') {
+                    plain.push(range.clone());
+                }
+                if line.starts_with("##") {
+                    subheadings.push(range);
+                } else if line.starts_with('#') {
+                    headings.push(range);
+                }
+            }
+            let sets = [(plain, 1.0), (headings, heading_scale), (subheadings, 1.4)]
+                .into_iter()
+                .enumerate()
+                .map(|(index, (ranges, font_scale))| {
+                    (
+                        HighlightKey::MarkdownLivePreview(index),
+                        ranges,
+                        LineStyle {
+                            font_scale,
+                            line_height: 1.25,
+                        },
+                    )
+                });
+            map.style_line_sets(sets, cx);
+        });
+    }
+
+    fn rewrap_count(map: &Entity<DisplayMap>, cx: &mut gpui::TestAppContext) -> usize {
+        map.read_with(cx, |map, cx| map.rewrap_count(cx))
+    }
+
+    /// Asserts that `map` wraps every line as a map that never saw an edit.
+    #[track_caller]
+    fn assert_wraps_like_a_fresh_map(
+        map: &Entity<DisplayMap>,
+        wrap_width: Option<Pixels>,
+        heading_scale: f32,
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.run_until_parked();
+        let snapshot = map.update(cx, |map, cx| map.snapshot(cx));
+        let buffer = map.read_with(cx, |map, _| map.buffer.clone());
+        let fresh = scaled_lines_map(&buffer, wrap_width, cx);
+        fresh.update(cx, |fresh, cx| fresh.set_state(&snapshot, cx));
+        style_scaled_lines(&fresh, heading_scale, cx);
+        cx.run_until_parked();
+        let fresh_snapshot = fresh.update(cx, |map, cx| map.snapshot(cx));
+        pretty_assertions::assert_eq!(snapshot.text(), fresh_snapshot.text());
+        assert_eq!(snapshot.max_point(), fresh_snapshot.max_point());
+    }
+
+    fn edit_buffer(
+        buffer: &Entity<MultiBuffer>,
+        range: Range<Point>,
+        text: &str,
+        cx: &mut gpui::TestAppContext,
+    ) {
+        buffer.update(cx, |buffer, cx| buffer.edit([(range, text)], None, cx));
+    }
+
+    const SCALED_LINES: &str = "intro words that are long enough to wrap\n\n\
+        # first heading with enough words to wrap\n\
+        body words that are long enough to wrap too\n\
+        ## second heading with enough words to wrap\nend";
+
+    #[gpui::test]
+    async fn test_enter_above_a_scaled_line_does_not_rewrap(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| init_test(cx, &|_| {}));
+        let wrap_width = Some(px(200.0));
+        let buffer = cx.update(|cx| MultiBuffer::build_simple(SCALED_LINES, cx));
+        let map = scaled_lines_map(&buffer, wrap_width, cx);
+        style_scaled_lines(&map, 1.75, cx);
+        assert_wraps_like_a_fresh_map(&map, wrap_width, 1.75, cx);
+        let rewraps = rewrap_count(&map, cx);
+
+        let edits: [(&str, Range<Point>, &str); 6] = [
+            (
+                "in the text above",
+                Point::new(0, 5)..Point::new(0, 5),
+                "\n",
+            ),
+            ("before a heading", Point::new(3, 0)..Point::new(3, 0), "\n"),
+            (
+                "after a heading",
+                Point::new(4, 41)..Point::new(4, 41),
+                "\n",
+            ),
+            (
+                "inside a heading",
+                Point::new(4, 15)..Point::new(4, 15),
+                "\n",
+            ),
+            ("joining rows above", Point::new(0, 5)..Point::new(1, 0), ""),
+            (
+                "typing in a heading",
+                Point::new(3, 9)..Point::new(3, 9),
+                "er",
+            ),
+        ];
+        for (name, range, text) in edits {
+            edit_buffer(&buffer, range, text, cx);
+            style_scaled_lines(&map, 1.75, cx);
+            assert_eq!(rewrap_count(&map, cx), rewraps, "{name}");
+            assert_wraps_like_a_fresh_map(&map, wrap_width, 1.75, cx);
+        }
+    }
+
+    #[gpui::test]
+    async fn test_a_changed_scale_still_rewraps(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| init_test(cx, &|_| {}));
+        let wrap_width = Some(px(200.0));
+        let buffer = cx.update(|cx| MultiBuffer::build_simple(SCALED_LINES, cx));
+        let map = scaled_lines_map(&buffer, wrap_width, cx);
+        let mut rewraps = rewrap_count(&map, cx);
+        let mut assert_rewrapped = |rewrapped: bool, name: &str, cx: &mut gpui::TestAppContext| {
+            let count = rewrap_count(&map, cx);
+            assert_eq!(count > rewraps, rewrapped, "{name}");
+            rewraps = count;
+        };
+
+        style_scaled_lines(&map, 1.75, cx);
+        assert_rewrapped(true, "the first styles", cx);
+        assert_wraps_like_a_fresh_map(&map, wrap_width, 1.75, cx);
+
+        style_scaled_lines(&map, 2.5, cx);
+        assert_rewrapped(true, "a new size", cx);
+        assert_wraps_like_a_fresh_map(&map, wrap_width, 2.5, cx);
+
+        edit_buffer(&buffer, Point::new(4, 0)..Point::new(4, 0), "# ", cx);
+        style_scaled_lines(&map, 2.5, cx);
+        assert_rewrapped(true, "a line that becomes a heading", cx);
+        assert_wraps_like_a_fresh_map(&map, wrap_width, 2.5, cx);
+
+        edit_buffer(&buffer, Point::new(2, 5)..Point::new(2, 5), "!", cx);
+        style_scaled_lines(&map, 2.5, cx);
+        assert_rewrapped(true, "a heading back at its own size", cx);
+        assert_wraps_like_a_fresh_map(&map, wrap_width, 2.5, cx);
+
+        edit_buffer(&buffer, Point::new(0, 5)..Point::new(0, 5), "!", cx);
+        style_scaled_lines(&map, 2.5, cx);
+        assert_rewrapped(false, "a line styled at the size it had", cx);
+        assert_wraps_like_a_fresh_map(&map, wrap_width, 2.5, cx);
+    }
+
+    #[gpui::test]
+    async fn test_scaled_lines_wrap_right_after_unfolding(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| init_test(cx, &|_| {}));
+        let wrap_width = Some(px(200.0));
+        let buffer = cx.update(|cx| MultiBuffer::build_simple(SCALED_LINES, cx));
+        let map = scaled_lines_map(&buffer, wrap_width, cx);
+        style_scaled_lines(&map, 1.75, cx);
+        let folded = Point::new(0, 5)..Point::new(4, 4);
+        map.update(cx, |map, cx| {
+            map.fold(
+                vec![Crease::simple(folded.clone(), FoldPlaceholder::test())],
+                cx,
+            );
+        });
+        assert_wraps_like_a_fresh_map(&map, wrap_width, 1.75, cx);
+        map.update(cx, |map, cx| {
+            map.unfold_intersecting([folded], true, cx);
+        });
+        assert_wraps_like_a_fresh_map(&map, wrap_width, 1.75, cx);
+    }
+
+    #[gpui::test]
+    async fn test_scaled_lines_wrap_right_after_waiting_for_a_rewrap(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.background_executor.set_block_on_ticks(0..=0);
+        cx.update(|cx| init_test(cx, &|_| {}));
+        // Enough rows for a rewrap to go to the background.
+        let text = (0..120)
+            .map(|row| match row {
+                58 => "# heading with enough words to wrap in every width",
+                _ => "body words that are long enough to wrap in every width",
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let buffer = cx.update(|cx| MultiBuffer::build_simple(&text, cx));
+        let map = scaled_lines_map(&buffer, Some(px(300.0)), cx);
+        style_scaled_lines(&map, 1.75, cx);
+        cx.run_until_parked();
+
+        let wrap_width = Some(px(200.0));
+        map.update(cx, |map, cx| map.set_wrap_width(wrap_width, cx));
+        // The second edit moves the heading to the row of the first.
+        edit_buffer(&buffer, Point::new(60, 4)..Point::new(60, 4), " more", cx);
+        map.update(cx, |map, cx| map.snapshot(cx));
+        edit_buffer(&buffer, Point::new(9, 0)..Point::new(9, 0), "\n\n", cx);
+        map.update(cx, |map, cx| map.snapshot(cx));
+        let is_waiting = map.read_with(cx, |map, cx| map.wrap_map.read(cx).is_rewrapping());
+        assert!(is_waiting, "the edits must wait for the rewrap");
+        assert_wraps_like_a_fresh_map(&map, wrap_width, 1.75, cx);
+    }
+
+    #[gpui::test(iterations = 2)]
+    async fn test_scaled_lines_wrap_right_after_rows_shift(
+        cx: &mut gpui::TestAppContext,
+        mut rng: StdRng,
+    ) {
+        // Few enough for a rewrap to go to the background half of the time.
+        cx.background_executor.set_block_on_ticks(0..=3);
+        cx.update(|cx| init_test(cx, &|_| {}));
+
+        fn random_line(rng: &mut StdRng) -> String {
+            let start = match rng.random_range(0..10) {
+                0..=2 => "# ",
+                3..=4 => "## ",
+                5 => "\t",
+                6 => "! ",
+                7 => "#! ",
+                _ => "",
+            };
+            let words = (0..rng.random_range(0..12))
+                .map(|_| {
+                    "abcdefgh"
+                        .get(..rng.random_range(1..=8))
+                        .unwrap_or_default()
+                })
+                .collect::<Vec<_>>();
+            format!("{start}{}", words.join(" "))
+        }
+
+        // Enough rows for a rewrap to be able to go to the background.
+        let text = (0..110)
+            .map(|_| random_line(&mut rng))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let buffer = cx.update(|cx| MultiBuffer::build_simple(&text, cx));
+        buffer.update(cx, |buffer, cx| {
+            buffer.set_group_interval(std::time::Duration::ZERO, cx)
+        });
+        let mut wrap_width = Some(px(200.0));
+        let map = scaled_lines_map(&buffer, wrap_width, cx);
+        style_scaled_lines(&map, 1.75, cx);
+
+        for step in 0..200 {
+            let snapshot = buffer.read_with(cx, |buffer, cx| buffer.snapshot(cx));
+            let random_point = |rng: &mut StdRng| {
+                let row = rng.random_range(0..=snapshot.max_point().row);
+                let length = snapshot.line_len(MultiBufferRow(row));
+                // Where a line starts and ends is where a guess can go wrong.
+                let column = match rng.random_range(0..4) {
+                    0 => 0,
+                    1 => length,
+                    _ => rng.random_range(0..=length),
+                };
+                Point::new(row, column)
+            };
+            let mut edits = Vec::new();
+            match rng.random_range(0..20) {
+                0..=5 => {
+                    let point = random_point(&mut rng);
+                    edits.push((point..point, "\n".to_string()));
+                }
+                6..=9 => {
+                    let start = random_point(&mut rng);
+                    let row = (start.row + rng.random_range(0..3)).min(snapshot.max_point().row);
+                    let column = rng.random_range(0..=snapshot.line_len(MultiBufferRow(row)));
+                    let end = Point::new(row, column).max(start);
+                    edits.push((start..end, String::new()));
+                }
+                10..=11 => {
+                    let point = random_point(&mut rng);
+                    let text = format!("\n{}\n{}", random_line(&mut rng), random_line(&mut rng));
+                    edits.push((point..point, text));
+                }
+                12..=13 => {
+                    let mut points = (0..4).map(|_| random_point(&mut rng)).collect::<Vec<_>>();
+                    points.sort();
+                    points.dedup();
+                    edits.extend(
+                        points
+                            .chunks_exact(2)
+                            .map(|pair| {
+                                let text = if rng.random() { "\n" } else { "# a\n" };
+                                (pair[0]..pair[1].min(pair[0] + Point::new(1, 0)), text)
+                            })
+                            .map(|(range, text)| (range, text.to_string())),
+                    );
+                }
+                14..=15 => {
+                    buffer.update(cx, |buffer, cx| buffer.undo(cx));
+                }
+                16 => {
+                    buffer.update(cx, |buffer, cx| buffer.redo(cx));
+                }
+                17 => {
+                    let start = random_point(&mut rng);
+                    let end = random_point(&mut rng).min(start + Point::new(4, 0));
+                    let end = snapshot.clip_point(end, Bias::Left);
+                    if start < end {
+                        map.update(cx, |map, cx| {
+                            map.fold(
+                                vec![Crease::simple(start..end, FoldPlaceholder::test())],
+                                cx,
+                            );
+                        });
+                    }
+                }
+                18 => {
+                    let start = random_point(&mut rng);
+                    let end = random_point(&mut rng).max(start);
+                    map.update(cx, |map, cx| {
+                        map.unfold_intersecting([start..end], true, cx);
+                    });
+                }
+                _ => {
+                    wrap_width = rng
+                        .random_bool(0.9)
+                        .then(|| px(rng.random_range(60.0..=400.0)));
+                    map.update(cx, |map, cx| map.set_wrap_width(wrap_width, cx));
+                }
+            }
+            if !edits.is_empty() {
+                let edits = edits.into_iter().map(|(range, text)| {
+                    let start = snapshot.clip_point(range.start, Bias::Left);
+                    let end = snapshot.clip_point(range.end, Bias::Left).max(start);
+                    (start..end, text)
+                });
+                buffer.update(cx, |buffer, cx| buffer.edit(edits, None, cx));
+            }
+
+            // Leave some edits to be wrapped with the ones after them.
+            if rng.random_bool(0.3) {
+                map.update(cx, |map, cx| map.snapshot(cx));
+                continue;
+            }
+            style_scaled_lines(&map, 1.75, cx);
+            if rng.random_bool(0.25) {
+                log::info!("checking step {step}");
+                assert_wraps_like_a_fresh_map(&map, wrap_width, 1.75, cx);
+            }
+        }
+        style_scaled_lines(&map, 1.75, cx);
+        assert_wraps_like_a_fresh_map(&map, wrap_width, 1.75, cx);
+    }
+    // SUZURI: end
 
     #[gpui::test]
     fn test_thousand_styled_rows_stress(cx: &mut gpui::App) {

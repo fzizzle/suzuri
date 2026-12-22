@@ -45,7 +45,8 @@ impl_for_row_types! {
 /// See the [`display_map` module documentation](crate::display_map) for more information.
 pub struct WrapMap {
     snapshot: WrapSnapshot,
-    pending_edits: VecDeque<(TabSnapshot, Vec<TabEdit>)>,
+    // SUZURI: Each edit is wrapped with the scales its own rows had.
+    pending_edits: VecDeque<(TabSnapshot, Vec<TabEdit>, LineFontScales)>,
     interpolated_edits: WrapPatch,
     edits_since_sync: WrapPatch,
     wrap_width: Option<Pixels>,
@@ -53,11 +54,19 @@ pub struct WrapMap {
     background_task: Option<Task<()>>,
     font_with_size: (Font, Pixels),
     // SUZURI: Native line typography must keep wrapping aligned with scaled text.
-    line_font_scales: Arc<HashMap<u32, f32>>,
+    // Holds the scale each row of the latest tab snapshot is wrapped with, for
+    // the rows whose scale is not 1.
+    line_font_scales: LineFontScales,
     // SUZURI: The text highlights that change the font family, so that text
     // wraps at the width it is painted with.
     font_highlights: TextHighlights,
+    // SUZURI: Lets tests see a rewrap of the whole buffer.
+    #[cfg(any(test, feature = "test-support"))]
+    rewrap_count: usize,
 }
+
+// SUZURI: Font scales by tab row.
+type LineFontScales = Arc<HashMap<u32, f32>>;
 
 #[derive(Clone)]
 pub struct WrapSnapshot {
@@ -271,6 +280,9 @@ impl WrapMap {
                 line_font_scales: Arc::default(),
                 // SUZURI: See the field.
                 font_highlights: Default::default(),
+                // SUZURI: See the field.
+                #[cfg(any(test, feature = "test-support"))]
+                rewrap_count: 0,
                 wrap_width: None,
                 soft_wrap_indent: SoftWrapIndent::default(),
                 pending_edits: Default::default(),
@@ -298,8 +310,16 @@ impl WrapMap {
         edits: Vec<TabEdit>,
         cx: &mut Context<Self>,
     ) -> (WrapSnapshot, WrapPatch) {
+        // SUZURI: Rows that only moved keep their wrapping, so they must keep
+        // the scale they were wrapped with.
+        if !self.line_font_scales.is_empty() && changes_rows(&edits) {
+            self.line_font_scales =
+                Arc::new(shift_line_font_scales(&self.line_font_scales, &edits));
+        }
         if self.wrap_width.is_some() {
-            self.pending_edits.push_back((tab_snapshot, edits));
+            // SUZURI: See the field.
+            self.pending_edits
+                .push_back((tab_snapshot, edits, self.line_font_scales.clone()));
             self.flush_edits(cx);
         } else {
             self.edits_since_sync = self
@@ -354,9 +374,10 @@ impl WrapMap {
     // SUZURI: Native line typography must keep wrapping aligned with scaled text.
     pub fn set_line_font_scales(
         &mut self,
-        scales: HashMap<u32, f32>,
+        mut scales: HashMap<u32, f32>,
         cx: &mut Context<Self>,
     ) -> bool {
+        scales.retain(|_, scale| *scale != 1.0);
         if self.line_font_scales.as_ref() == &scales {
             return false;
         }
@@ -376,6 +397,12 @@ impl WrapMap {
         &self.font_highlights
     }
 
+    // SUZURI: See the field.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn rewrap_count(&self) -> usize {
+        self.rewrap_count
+    }
+
     #[ztracing::instrument(skip_all)]
     pub fn set_soft_wrap_indent(&mut self, indent: SoftWrapIndent, cx: &mut Context<Self>) -> bool {
         if indent == self.soft_wrap_indent {
@@ -393,6 +420,11 @@ impl WrapMap {
 
     #[ztracing::instrument(skip_all)]
     fn rewrap(&mut self, cx: &mut Context<Self>) {
+        // SUZURI: See the field.
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.rewrap_count += 1;
+        }
         self.background_task.take();
         self.interpolated_edits.clear();
         self.pending_edits.clear();
@@ -497,7 +529,7 @@ impl WrapMap {
     fn flush_edits(&mut self, cx: &mut Context<Self>) {
         if !self.snapshot.interpolated {
             let mut to_remove_len = 0;
-            for (tab_snapshot, _) in &self.pending_edits {
+            for (tab_snapshot, ..) in &self.pending_edits {
                 if tab_snapshot.version <= self.snapshot.tab_snapshot.version {
                     to_remove_len += 1;
                 } else {
@@ -521,19 +553,17 @@ impl WrapMap {
             let mut fragment_builder =
                 LineFragmentBuilder::new(text_system.clone(), &font, font_size);
             let mut line_wrapper = text_system.line_wrapper(font, font_size);
-            // SUZURI: Native line typography must keep wrapping aligned with scaled text.
-            let line_font_scales = self.line_font_scales.clone();
             let font_highlights = self.font_highlights.clone();
 
             let update_passes = pending_edits.len();
             let total_new_rows = pending_edits
                 .iter()
-                .flat_map(|(_, tab_edits)| tab_edits.iter())
+                .flat_map(|(_, tab_edits, _)| tab_edits.iter())
                 .map(|edit| (edit.new.end.row().saturating_sub(edit.new.start.row()) + 1) as usize)
                 .sum::<usize>();
             if update_passes + total_new_rows < WRAP_YIELD_ROW_INTERVAL {
                 let mut wrap_edits = Patch::default();
-                for (tab_snapshot, tab_edits) in pending_edits {
+                for (tab_snapshot, tab_edits, line_font_scales) in pending_edits {
                     let indent_adjustment = self.indent_adjustment(tab_snapshot.tab_size);
                     let edits = gpui::block_on(snapshot.update(
                         tab_snapshot,
@@ -554,7 +584,7 @@ impl WrapMap {
                 let soft_wrap_indent = self.soft_wrap_indent;
                 let update_task = cx.background_spawn(async move {
                     let mut edits = Patch::default();
-                    for (tab_snapshot, tab_edits) in pending_edits {
+                    for (tab_snapshot, tab_edits, line_font_scales) in pending_edits {
                         let indent_adjustment =
                             indent_adjustment_for(soft_wrap_indent, tab_snapshot.tab_size);
                         let wrap_edits = snapshot
@@ -605,7 +635,7 @@ impl WrapMap {
 
         let was_interpolated = self.snapshot.interpolated;
         let mut to_remove_len = 0;
-        for (tab_snapshot, edits) in &self.pending_edits {
+        for (tab_snapshot, edits, _) in &self.pending_edits {
             if tab_snapshot.version <= self.snapshot.tab_snapshot.version {
                 to_remove_len += 1;
             } else {
@@ -1632,6 +1662,48 @@ impl<'a> sum_tree::Dimension<'a, TransformSummary> for WrapPoint {
         self.0 += summary.output.lines;
     }
 }
+
+// SUZURI: begin. Keeps `WrapMap::line_font_scales` on the lines it was given for.
+
+/// Whether any edit adds, removes or joins rows.
+pub(super) fn changes_rows(edits: &[TabEdit]) -> bool {
+    edits.iter().any(|edit| {
+        edit.old.start.row() != edit.old.end.row() || edit.new.start.row() != edit.new.end.row()
+    })
+}
+
+/// Moves each scale to the row its line has after `edits`.
+///
+/// A line is followed by where it starts. What an edit inserts has no scale
+/// until the next [`WrapMap::set_line_font_scales`], and an edited row is
+/// wrapped with the scale it gets here, so a line this places wrongly costs a
+/// rewrap later but never leaves a row wrapped at a scale the map does not know.
+fn shift_line_font_scales(scales: &HashMap<u32, f32>, edits: &[TabEdit]) -> HashMap<u32, f32> {
+    scales
+        .iter()
+        .filter_map(|(&row, &scale)| {
+            // The first edit that ends on this row or below it. An edit further
+            // along the same row does not move where the line starts.
+            let index = edits.partition_point(|edit| edit.old.end.row() < row);
+            let edit = edits.get(index).filter(|edit| edit.old.start.row() <= row);
+            let Some(edit) = edit else {
+                let previous = index.checked_sub(1).and_then(|index| edits.get(index));
+                let new_row =
+                    previous.map_or(row, |edit| edit.new.end.row() + (row - edit.old.end.row()));
+                return Some((new_row, scale));
+            };
+            let starts_before_edit = edit.old.start.row() == row && edit.old.start.column() > 0;
+            if starts_before_edit {
+                return Some((edit.new.start.row(), scale));
+            }
+            let joined_to_previous_line =
+                edit.new.start.row() == edit.new.end.row() && edit.new.start.column() > 0;
+            (edit.old.end.row() == row && !joined_to_previous_line)
+                .then_some((edit.new.end.row(), scale))
+        })
+        .collect()
+}
+// SUZURI: end
 
 fn consolidate_wrap_edits(edits: Vec<WrapEdit>) -> Vec<WrapEdit> {
     let _old_alloc_ptr = edits.as_ptr();

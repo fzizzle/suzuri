@@ -71,6 +71,7 @@ const MARKDOWN_INLINE: &str = "Markdown-Inline";
 
 pub use citations::{Bibliography, CitationCompletionProvider, CitationSemanticsProvider};
 use sheet::Sheet;
+use still_page::{FormulaDrawing, LastDrawing, RevealSignature, reveal_signature};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MarkdownHeadingStyle {
@@ -370,7 +371,16 @@ fn attach_live_preview(
                     addon.focus_awaits_mouse_up = false;
                     addon.focused = true;
                 }
-                apply_decorations(editor, cx);
+                if still_page::selections_need_a_pass(editor, cx) {
+                    apply_decorations(editor, cx);
+                }
+            }
+            // Transclusions resolve against the note's folder, which nothing
+            // but a pass looks up again.
+            EditorEvent::FileHandleChanged => {
+                if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+                    addon.last_reveal = None;
+                }
             }
             EditorEvent::Focused | EditorEvent::Blurred => {
                 let focused = matches!(event, EditorEvent::Focused);
@@ -818,6 +828,9 @@ fn attach_live_preview(
         ),
         markers: None,
         applied_blocks: Vec::new(),
+        last_reveal: None,
+        #[cfg(test)]
+        decoration_passes: 0,
         markdown_blocks: HashMap::default(),
         callout_bodies: Vec::new(),
         body_cache: Default::default(),
@@ -866,6 +879,12 @@ struct LivePreviewAddon {
     pdf_pages: Entity<pdf_page::PageStore>,
     markers: Option<Arc<MarkerSet>>,
     applied_blocks: Vec<AppliedBlock>,
+    /// What the selections revealed in the last pass of `apply_decorations`
+    /// over `markers`, or `None` when the next selection change needs a pass
+    /// whatever it touches.
+    last_reveal: Option<RevealSignature>,
+    #[cfg(test)]
+    decoration_passes: usize,
     markdown_blocks: HashMap<(usize, usize), (String, Entity<Markdown>, Subscription)>,
     callout_bodies: Vec<Arc<CalloutBody>>,
     body_cache: Arc<parking_lot::Mutex<CalloutBodyCache>>,
@@ -1187,6 +1206,25 @@ struct MarkerSet {
 struct InlineMarker {
     range: Range<Anchor>,
     kind: InlineKind,
+}
+
+impl InlineMarker {
+    /// The text that shows the marker's source while the selection touches it:
+    /// the enclosing construct, or for list markers the marker itself, leaving
+    /// the rest of the line rendered.
+    fn reveal_span(&self) -> &Range<Anchor> {
+        match &self.kind {
+            InlineKind::Hide { reveal_span } => reveal_span,
+            // Math reveals when the selection touches the formula, so putting
+            // the cursor in it hands back the LaTeX to edit.
+            InlineKind::Bullet
+            | InlineKind::Checkbox { .. }
+            | InlineKind::Footnote { .. }
+            | InlineKind::Link { .. }
+            | InlineKind::Citation { .. }
+            | InlineKind::Math { .. } => &self.range,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -1594,6 +1632,8 @@ struct AppliedBlock {
     /// this has to take part in the reuse check or toggling one redraws
     /// nothing. Always false for every other block kind.
     collapsed: bool,
+    /// What a display formula last drew, for the block that replaces this one.
+    last_drawing: LastDrawing,
     block_id: CustomBlockId,
 }
 
@@ -2019,6 +2059,8 @@ fn apply_heading_line_styles(
         .addon::<LivePreviewAddon>()
         .and_then(|addon| addon.sheet.clone());
     let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let mut line_styles = Vec::new();
+    let mut unused_keys = Vec::new();
     for level in 1..=6 {
         let key = HighlightKey::MarkdownLivePreview(HEADING_STYLE_BASE + level as usize);
         let ranges = markers
@@ -2040,7 +2082,7 @@ fn apply_heading_line_styles(
             })
             .unwrap_or_default();
         if ranges.is_empty() {
-            editor.clear_highlights(key, cx);
+            unused_keys.push(key);
             continue;
         }
         let heading_style = MarkdownLivePreviewSettings::get_global(cx)
@@ -2060,15 +2102,26 @@ fn apply_heading_line_styles(
             },
             cx,
         );
-        editor.style_lines(
+        line_styles.push((
             key,
             ranges,
             editor::display_map::LineStyle {
                 font_scale: heading_style.font_size,
                 line_height: heading_visual_rows(Some(level), cx),
             },
-            cx,
-        );
+        ));
+    }
+    // All levels at once: the headings of a level not yet handed over are
+    // still where the last edit left their anchors, and wrapping one level
+    // beside those would rewrap the whole note for a line that only moved.
+    if !line_styles.is_empty() {
+        editor.display_map.update(cx, |display_map, cx| {
+            display_map.style_line_sets(line_styles, cx);
+        });
+        cx.notify();
+    }
+    for key in unused_keys {
+        editor.clear_highlights(key, cx);
     }
 }
 
@@ -2175,6 +2228,10 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         return;
     };
     let markers = addon.markers.clone();
+    #[cfg(test)]
+    {
+        addon.decoration_passes += 1;
+    }
     let image_cache = addon.image_cache.clone();
     let pdf_pages = addon.pdf_pages.clone();
     let mut image_files = std::mem::take(&mut addon.image_files);
@@ -2232,11 +2289,8 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     // decorations refresh.
     remove_stale_restored_folds(editor, cx);
 
-    let reveals_source = editor
-        .addon::<LivePreviewAddon>()
-        .is_none_or(|addon| !addon.reveal_requires_focus || addon.focused);
-    let selection_reveals = reveals_source && sheet.is_none();
-    let selection_rows = if selection_reveals {
+    let reveals_source = still_page::reveals_source(editor);
+    let selection_rows = if reveals_source && sheet.is_none() {
         selection_row_ranges(editor, &snapshot)
     } else {
         Vec::new()
@@ -2252,11 +2306,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
         addon.source_revealed = source_revealed.clone();
     }
-    let selection_offsets = if selection_reveals {
-        selection_offset_ranges(editor, &snapshot)
-    } else {
-        Vec::new()
-    };
+    let reveal = reveal_signature(editor, &markers, &snapshot);
     let base_directory = buffer_base_directory(editor, cx);
     let project = editor.project().cloned();
     let ancestors = embed_ancestors(editor, cx);
@@ -2282,31 +2332,13 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     let weak_editor = cx.weak_entity();
     let mut concealments = Vec::new();
     let mut concealed_math = Vec::new();
-    for marker in &markers.inline {
+    for (index, marker) in markers.inline.iter().enumerate() {
         let start = marker.range.start.to_point(&snapshot);
         let end = marker.range.end.to_point(&snapshot);
         if start >= end {
             continue;
         }
-        // Per-token: reveal only when the selection touches the marker's
-        // enclosing construct (for list markers, the marker itself), leaving
-        // the rest of the line rendered.
-        let reveal_span = match &marker.kind {
-            InlineKind::Hide { reveal_span } => reveal_span,
-            // Math reveals when the selection touches the formula, so putting
-            // the cursor in it hands back the LaTeX to edit.
-            InlineKind::Bullet
-            | InlineKind::Checkbox { .. }
-            | InlineKind::Footnote { .. }
-            | InlineKind::Link { .. }
-            | InlineKind::Citation { .. }
-            | InlineKind::Math { .. } => &marker.range,
-        };
-        let span = reveal_span.start.to_offset(&snapshot).0..reveal_span.end.to_offset(&snapshot).0;
-        let revealed = selection_offsets
-            .iter()
-            .any(|selection| selection.start <= span.end && span.start <= selection.end);
-        if revealed {
+        if reveal.reveals_inline(index) {
             continue;
         }
         if let InlineKind::Math { source, style } = &marker.kind {
@@ -2322,7 +2354,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             content_key: marker_content_key(&marker.kind),
         });
     }
-    for block in &markers.blocks {
+    for (index, block) in markers.blocks.iter().enumerate() {
         let BlockRenderKind::Heading { level } = block.kind else {
             continue;
         };
@@ -2335,11 +2367,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         if content_start == 0 {
             continue;
         }
-        let revealed = !editor.selection_is_from_search()
-            && selection_offsets
-                .iter()
-                .any(|selection| selection.start <= end && start <= selection.end);
-        if revealed {
+        if reveal.reveals_block(index) {
             continue;
         }
         let marker_range = snapshot.anchor_before(MultiBufferOffset(start))
@@ -2499,7 +2527,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     image_files.begin_pass(base_directory.clone());
     let hidden = markers.hidden_offsets(&snapshot);
     let mut desired_blocks: HashMap<(usize, usize), DesiredBlock<'_>> = HashMap::default();
-    for marker in &markers.blocks {
+    for (index, marker) in markers.blocks.iter().enumerate() {
         if matches!(marker.kind, BlockRenderKind::Heading { .. })
             || sheet
                 .as_ref()
@@ -2513,7 +2541,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             continue;
         }
         let mut below = false;
-        if rows_intersect(&selection_rows, start.row, end.row) {
+        if reveal.reveals_block(index) {
             // Interactive widgets reveal source only through their explicit controls.
             let keeps_widget_when_selected = matches!(
                 marker.kind,
@@ -2673,6 +2701,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         .collect::<HashSet<_>>();
     let mut new_applied_blocks = Vec::new();
     let mut block_ids_to_remove = HashSet::default();
+    let mut last_drawings = HashMap::default();
     for mut applied in applied_blocks {
         let start = applied.range.start.to_offset(&snapshot).0;
         let end = applied.range.end.to_offset(&snapshot).0;
@@ -2704,6 +2733,11 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         }
 
         block_ids_to_remove.insert(applied.block_id);
+        // The range of a deleted formula is empty, and may sit where another
+        // formula now starts.
+        if start < end {
+            last_drawings.insert(start, applied.last_drawing);
+        }
     }
 
     let definitions = SharedString::from(markers.definitions.clone());
@@ -2771,6 +2805,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 SharedString::default()
             }
         };
+        let mut last_drawing = LastDrawing::default();
         let mut body_editor = |source: SharedString, parent: CalloutParent| {
             let start = parent.range.start.to_offset(&snapshot);
             let body = callout_bodies
@@ -3128,6 +3163,11 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 )
             }
             BlockRenderKind::Math { source } => {
+                if let Some(drawing) =
+                    last_drawings.remove(&marker.range.start.to_offset(&snapshot).0)
+                {
+                    last_drawing = drawing;
+                }
                 let source = covered_math.unwrap_or_else(|| SharedString::from(source.clone()));
                 block_math.push(MathKey {
                     source: source.clone(),
@@ -3139,6 +3179,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     source,
                     below,
                     marker.indent_columns,
+                    last_drawing.clone(),
                 )
             }
         };
@@ -3158,6 +3199,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             embed.map(Box::new),
             image_file,
             block_math,
+            last_drawing,
             marker.range.clone(),
             source,
             below,
@@ -3183,6 +3225,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 embed,
                 image_file,
                 math_keys,
+                last_drawing,
                 range,
                 source,
                 below,
@@ -3205,6 +3248,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 indent_columns,
                 below,
                 collapsed,
+                last_drawing,
                 block_id,
             });
         }
@@ -3313,6 +3357,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         addon.image_files = image_files;
         addon.concealed_math = concealed_math;
         addon.applied_blocks = new_applied_blocks;
+        addon.last_reveal = Some(reveal);
         addon.markdown_blocks = markdown_blocks;
         addon.callout_bodies = callout_bodies.into_values().collect();
     }
@@ -9308,13 +9353,15 @@ fn range_in_callout_parent(
 /// lines, so while the render is pending — or permanently, if the LaTeX does
 /// not parse — it shows the source text instead: the buffer content must
 /// never disappear. In below mode the source lines are already visible above
-/// the widget, so those states render nothing.
+/// the widget, so those states keep showing the last formula drawn there, and
+/// nothing if there never was one.
 fn render_math_block(
     editor: WeakEntity<Editor>,
     range: Range<Anchor>,
     source: SharedString,
     below: bool,
     indent_columns: u32,
+    last_drawing: LastDrawing,
 ) -> RenderBlock {
     Arc::new(move |block_cx| {
         let editor = editor.clone();
@@ -9340,6 +9387,7 @@ fn render_math_block(
             .min(block_cx.max_width)
             .max(block_cx.em_width);
         let horizontal_padding = block_cx.em_width;
+        let available_width = text_width - horizontal_padding * 2.0;
         let cx = &mut *block_cx.app;
         let font_size = theme_settings::ThemeSettings::get_global(cx).buffer_font_size(cx);
         let text_color = cx.theme().colors().editor_foreground;
@@ -9359,31 +9407,34 @@ fn render_math_block(
                 number_mismatch,
                 ..
             }) => {
-                let math_em = font_size * MATH_FONT_SCALE;
-                let size = fit_display_math(
-                    gpui::size(math_em * *width_em, math_em * *height_em),
-                    text_width - horizontal_padding * 2.0,
-                );
+                let drawing = FormulaDrawing {
+                    svg: document.clone(),
+                    width_em: *width_em,
+                    height_em: *height_em,
+                };
+                let height = drawing.size(font_size, available_width).height;
+                let element = drawing.element(font_size, available_width, text_color);
+                *last_drawing.lock() = Some(drawing);
                 div()
                     .relative()
                     .flex_none()
-                    .child(
-                        svg()
-                            .data(document)
-                            .text_color(text_color)
-                            .h(size.height)
-                            .w(size.width),
-                    )
+                    .child(element)
                     // Below its own source the formula is still being written.
                     .children(number_check::mismatch_line(
                         block_cx.block_id,
                         number_mismatch.as_ref().filter(|_| !below),
-                        size.height,
+                        height,
                         cx,
                     ))
                     .into_any_element()
             }
-            _ if below => Empty.into_any_element(),
+            entry if below => still_page::unfinished_formula(
+                last_drawing.lock().as_ref(),
+                entry,
+                font_size,
+                available_width,
+                cx,
+            ),
             entry => div()
                 .max_w_full()
                 .child(math_source_fallback(
@@ -12818,6 +12869,7 @@ mod pdf_page;
 mod question_strip;
 mod sections;
 mod sheet;
+mod still_page;
 
 #[cfg(test)]
 mod tests;

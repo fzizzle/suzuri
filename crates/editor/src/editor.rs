@@ -10150,9 +10150,12 @@ impl Editor {
     pub fn clear_highlights(&mut self, key: HighlightKey, cx: &mut Context<Self>) {
         // SUZURI: Native line typography must share row geometry with editor input and painting.
         let cleared = self.display_map.update(cx, |map, cx| {
+            let styled_lines = map.line_styles().any(|(styled, _)| *styled == key);
             let cleared = map.clear_highlights(key);
-            if cleared {
+            if styled_lines {
                 map.refresh_wrap_line_font_scales(cx);
+            }
+            if cleared {
                 map.refresh_wrap_font_highlight(key, cx);
             }
             cleared
@@ -10167,15 +10170,10 @@ impl Editor {
         f: &mut dyn FnMut(&HighlightKey) -> bool,
         cx: &mut Context<Self>,
     ) {
-        // SUZURI: Native line typography must share row geometry with editor input and painting.
-        let cleared = self.display_map.update(cx, |map, cx| {
-            let cleared = map.clear_highlights_with(f);
-            if cleared {
-                map.refresh_wrap_line_font_scales(cx);
-            }
-            cleared
-        });
-        if cleared {
+        if self
+            .display_map
+            .update(cx, |map, _| map.clear_highlights_with(f))
+        {
             cx.notify();
         }
     }

@@ -18,6 +18,7 @@ mod pdf_page;
 mod question_strip;
 mod sections;
 mod sheet;
+mod still_page;
 
 fn init_test(cx: &mut TestAppContext) {
     cx.update(|cx| {
