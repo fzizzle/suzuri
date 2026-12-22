@@ -509,31 +509,64 @@ async fn test_a_jump_to_a_covered_row_lifts_the_sheet(cx: &mut TestAppContext) {
 /// nothing.
 #[gpui::test]
 async fn test_hidden_text_is_not_a_stop(cx: &mut TestAppContext) {
-    let mut cx = open("oneˇ\n\nhidden\n\nhidden too\n\ntwo\n\nalso hidden\n", cx).await;
-    cx.update_editor(|editor, _, cx| {
-        let snapshot = editor.buffer().read(cx).snapshot(cx);
-        let markers = editor
-            .addon_mut::<LivePreviewAddon>()
-            .and_then(|addon| addon.markers.as_mut())
-            .and_then(Arc::get_mut)
-            .expect("nothing else holds the markers");
-        for (start, end) in [(2, 5), (8, 9)] {
-            let range = snapshot.anchor_after(Point::new(start, 0))
-                ..snapshot.anchor_before(Point::new(end, 0));
-            markers.inline.push(InlineMarker {
-                range: range.clone(),
-                kind: InlineKind::Hide { reveal_span: range },
-            });
-        }
-    });
+    let note = indoc::indoc! {"
+        oneˇ
+
+        %%hidden%%
+
+        %%
+        hidden
+
+        too
+        %%
+
+        two
+
+        ^hidden
+
+        $$ x $$
+        ^hidden-2
+
+        %%also hidden%% ^hidden-3
+    "};
+    let mut cx = open(note, cx).await;
     press(&mut cx, ToggleSheet);
-    assert!(sheet(&mut cx).is_some());
+    assert_eq!(cx.display_text(), "one");
     press(&mut cx, MoveDown);
-    assert_eq!(cursor(&mut cx), Point::new(6, 0));
+    assert_eq!(cursor(&mut cx), Point::new(10, 0));
     assert!(!cx.display_text().contains("hidden"));
+    assert!(cx.display_text().ends_with("two"));
+
+    press(&mut cx, MoveDown);
+    assert_eq!(cursor(&mut cx), Point::new(14, 0));
+    assert_eq!(applied_block_count(&mut cx), 1);
     assert_eq!(sheet(&mut cx), None, "nothing that shows is left to cover");
+    assert!(!cx.display_text().contains("hidden"));
 
     press(&mut cx, ToggleSheet);
+    assert_eq!(sheet(&mut cx), None);
+}
+
+/// An id on a line of its own names the paragraph right above it.
+#[gpui::test]
+async fn test_hidden_lines_leave_no_empty_row_at_the_sheet(cx: &mut TestAppContext) {
+    let mut cx = open(
+        "one ˇtwo\n^first\n\nthree\n%%note%%\n^second\n\nfour\n^third",
+        cx,
+    )
+    .await;
+    press(&mut cx, ToggleSheet);
+    assert_eq!(cx.display_text(), "one two");
+    press(&mut cx, MoveDown);
+    assert_eq!(cursor(&mut cx), Point::new(3, 0));
+    assert!(
+        cx.display_text().ends_with("three"),
+        "{}",
+        cx.display_text()
+    );
+    press(&mut cx, MoveDown);
+    assert_eq!(cursor(&mut cx), Point::new(7, 0));
+    assert!(cx.display_text().ends_with("four"), "{}", cx.display_text());
     assert_eq!(sheet(&mut cx), None);
 }
 

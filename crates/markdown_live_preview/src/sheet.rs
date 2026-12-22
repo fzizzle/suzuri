@@ -224,6 +224,7 @@ pub(crate) fn lay_sheet(
     let snapshot = editor.buffer().read(cx).snapshot(cx);
     let text = snapshot.text();
     let below = below.to_offset(&snapshot).0;
+    let hidden = hidden_ranges(&markers, &snapshot);
     let Some(piece) = pieces(&text, &block_ranges(&markers, &snapshot))
         .into_iter()
         .rev()
@@ -231,11 +232,11 @@ pub(crate) fn lay_sheet(
     else {
         return;
     };
-    let from = last_line_end(&text, &piece);
+    let from = last_line_end(&text, &piece, &hidden);
     let shown_rows = Derivation::ending_at(from, &markers, &text, &snapshot, cx)
         .and_then(|derivation| derivation.rows_down_to(below, &text));
     if shown_rows.is_none()
-        && pieces_below(from, &text, &markers, &snapshot)
+        && pieces_below(from, &text, &hidden, &markers, &snapshot)
             .next()
             .is_none()
     {
@@ -266,7 +267,8 @@ pub(crate) fn uncover_next(
     let text = snapshot.text();
     let from = sheet.from.to_offset(&snapshot).0;
 
-    let mut below = pieces_below(from, &text, &markers, &snapshot);
+    let hidden = hidden_ranges(&markers, &snapshot);
+    let mut below = pieces_below(from, &text, &hidden, &markers, &snapshot);
     let next_row = sheet.shown_rows.and_then(|shown_rows| {
         Derivation::ending_at(from, &markers, &text, &snapshot, cx)?.after(shown_rows)
     });
@@ -368,29 +370,33 @@ fn set_sheet(
     ask_again::sheet_changed(editor, cx);
 }
 
-/// The pieces that start at `from` or later, each without the blank lines after
-/// it. One that live preview hides whole shows nothing when it is uncovered,
-/// so it is left out.
-fn pieces_below<'a>(
-    from: usize,
-    text: &'a str,
-    markers: &MarkerSet,
-    snapshot: &MultiBufferSnapshot,
-) -> impl Iterator<Item = Range<usize>> + use<'a> {
-    let hidden = markers
+/// What live preview hides.
+fn hidden_ranges(markers: &MarkerSet, snapshot: &MultiBufferSnapshot) -> Vec<Range<usize>> {
+    markers
         .inline
         .iter()
         .filter(|marker| matches!(marker.kind, InlineKind::Hide { .. }))
         .map(|marker| {
             marker.range.start.to_offset(snapshot).0..marker.range.end.to_offset(snapshot).0
         })
-        .filter(|hidden| hidden.end > from)
-        .collect::<Vec<_>>();
+        .collect()
+}
+
+/// The pieces that start at `from` or later, each without the lines after it
+/// that show nothing. One that is hidden whole shows nothing when it is
+/// uncovered, so it is left out.
+fn pieces_below<'a>(
+    from: usize,
+    text: &'a str,
+    hidden: &'a [Range<usize>],
+    markers: &MarkerSet,
+    snapshot: &MultiBufferSnapshot,
+) -> impl Iterator<Item = Range<usize>> + use<'a> {
     pieces(text, &block_ranges(markers, snapshot))
         .into_iter()
         .filter(move |piece| piece.start >= from)
-        .map(move |piece| piece.start..last_line_end(text, &piece))
-        .filter(move |piece| !is_within_any(piece, &hidden))
+        .map(move |piece| piece.start..last_line_end(text, &piece, hidden))
+        .filter(move |piece| !is_within_any(piece, hidden))
 }
 
 fn is_within_any(piece: &Range<usize>, ranges: &[Range<usize>]) -> bool {
@@ -588,9 +594,24 @@ fn block_ranges(markers: &MarkerSet, snapshot: &MultiBufferSnapshot) -> Vec<Rang
         .collect()
 }
 
-/// The end of the last line of a piece that is not blank.
-fn last_line_end(text: &str, piece: &Range<usize>) -> usize {
-    let written = piece.start + text[piece.clone()].trim_end().len();
+/// The end of the last line of a piece that shows something. An `^id` or a
+/// comment on lines of its own can end a paragraph, and hiding it there would
+/// leave an empty line at the edge of the sheet.
+fn last_line_end(text: &str, piece: &Range<usize>, hidden: &[Range<usize>]) -> usize {
+    let mut written = piece.start + text[piece.clone()].trim_end().len();
+    while let Some(shown) = hidden
+        .iter()
+        .filter(|hidden| {
+            (piece.start + 1..written).contains(&hidden.start) && written <= hidden.end
+        })
+        .find(|hidden| {
+            text[..hidden.start].ends_with('\n') || text[hidden.start..].starts_with('\n')
+        })
+        .map(|hidden| text[piece.start..hidden.start].trim_end().len())
+        .filter(|shown| *shown > 0)
+    {
+        written = piece.start + shown;
+    }
     text[written..]
         .find('\n')
         .map_or(text.len(), |newline| written + newline)
