@@ -1116,6 +1116,9 @@ struct MarkerSet {
     /// The sections of the note that `![[#Heading]]` embeds here name, by
     /// what follows the `#`.
     own_sections: HashMap<String, OwnSection>,
+    /// The comments and block ids, sorted, each with the newline that goes
+    /// with it. A widget drawn from its source leaves them out.
+    hidden: Vec<Range<Anchor>>,
 }
 
 #[derive(Clone)]
@@ -1536,13 +1539,13 @@ struct AppliedBlock {
 }
 
 struct CalloutBody {
-    source: SharedString,
     // Render closures outlive edits around the block. Remounts need the
     // current anchors and link definitions even if no editor was resident.
     state: parking_lot::Mutex<CalloutBodyState>,
 }
 
 struct CalloutBodyState {
+    source: SharedString,
     parent: CalloutParent,
     editor: Option<Entity<Editor>>,
 }
@@ -2407,6 +2410,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     }
     // --- Block widgets ---
 
+    let hidden = markers.hidden_offsets(&snapshot);
     let mut desired_blocks: HashMap<(usize, usize), DesiredBlock<'_>> = HashMap::default();
     for marker in &markers.blocks {
         if matches!(marker.kind, BlockRenderKind::Heading { .. }) {
@@ -2445,6 +2449,14 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         let mut source: String = snapshot.text_for_range(start_offset..end_offset).collect();
         if source.trim().is_empty() {
             continue;
+        }
+        if !hidden.is_empty()
+            && matches!(
+                marker.kind,
+                BlockRenderKind::Markdown | BlockRenderKind::Image { .. }
+            )
+        {
+            source = comments::without_ranges(&source, start_offset.0, &hidden).into_owned();
         }
         // The widget renders its slice as a document of its own, where a
         // list item's indentation reads differently: four columns turn a
@@ -2544,14 +2556,21 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         .collect::<HashSet<_>>();
     let mut new_applied_blocks = Vec::new();
     let mut block_ids_to_remove = HashSet::default();
-    for applied in applied_blocks {
+    for mut applied in applied_blocks {
         let start = applied.range.start.to_offset(&snapshot).0;
         let end = applied.range.end.to_offset(&snapshot).0;
         let key = (start, end);
         let keep = mounted_block_ids.contains(&applied.block_id)
             && desired_blocks.get(&key).is_some_and(|desired| {
                 desired.source == applied.source
-                    && desired.embed.as_ref() == applied.embed.as_deref()
+                    && match (desired.embed.as_ref(), applied.embed.as_deref()) {
+                        // The body of the card follows the note by itself.
+                        (
+                            Some(EmbedState::OwnSection { .. }),
+                            Some(EmbedState::OwnSection { .. }),
+                        ) => true,
+                        (desired, applied) => desired == applied,
+                    }
                     && desired.below == applied.below
                     && desired.collapsed == applied.collapsed
                     && desired.marker.kind == applied.kind
@@ -2559,7 +2578,9 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     && desired.marker.indent_columns == applied.indent_columns
             });
         if keep {
-            desired_blocks.remove(&key);
+            if let Some(desired) = desired_blocks.remove(&key) {
+                applied.embed = desired.embed.map(Box::new);
+            }
             new_applied_blocks.push(applied);
             continue;
         }
@@ -2618,7 +2639,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 .get(&start)
                 .filter(|body| {
                     let state = body.state.lock();
-                    body.source == source
+                    state.source == source
                         && state.parent.mapping == parent.mapping
                         && state.parent.source_note == parent.source_note
                         && state.parent.note_text == parent.note_text
@@ -2626,8 +2647,8 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 .cloned()
                 .unwrap_or_else(|| {
                     Arc::new(CalloutBody {
-                        source,
                         state: parking_lot::Mutex::new(CalloutBodyState {
+                            source,
                             parent,
                             editor: None,
                         }),
@@ -3038,7 +3059,8 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     }
 
     // A body outlives edits around its callout, which can move the callout,
-    // change the definitions it uses, or give the note a folder.
+    // change the definitions it uses, or give the note a folder. The body of
+    // an embedded section of this note outlives edits to that section too.
     for marker in &markers.blocks {
         if !matches!(
             marker.kind,
@@ -3054,22 +3076,44 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         };
         let mut state = cached.state.lock();
         state.parent.range = marker.range.clone();
-        let draws_own_section =
-            matches!(&marker.kind, BlockRenderKind::Embed { target, .. } if target.is_empty());
+        let mut source_changed = false;
+        let (draws_own_section, own_section) = match &marker.kind {
+            BlockRenderKind::Embed { target, section } if target.is_empty() => (
+                true,
+                section
+                    .as_ref()
+                    .and_then(|section| markers.own_sections.get(section)),
+            ),
+            _ => (false, None),
+        };
         if draws_own_section || !matches!(state.parent.mapping, BodyMapping::Embed) {
             state.parent.base_directory.clone_from(&base_directory);
             state.parent.definitions = definitions.clone();
             state.parent.source_note.clone_from(&parent_source_note);
             state.parent.embed_ancestors.clone_from(&ancestors);
             state.parent.quarto = quarto;
-            if !markers.note_text.is_empty() && sections::embeds_own_section(&cached.source) {
-                state.parent.note_text = markers.note_text.clone();
+            state.parent.embed_sections.clone_from(&ancestor_sections);
+            if let Some(section) = own_section {
+                source_changed = state.source != section.body;
+                state.source = section.body.clone();
+                state.parent.embed_sections.push(section.body.clone());
             }
+            state.parent.note_text = if sections::embeds_own_section(&state.source) {
+                markers.note_text.clone()
+            } else {
+                SharedString::default()
+            };
         }
         if let Some(body) = state.editor.clone() {
             let parent = state.parent.clone();
+            let source = state.source.clone();
             drop(state);
-            body.update(cx, |body, cx| set_callout_parent(body, parent, cx));
+            body.update(cx, |body, cx| {
+                if source_changed {
+                    sections::update_body_text(body, &source, cx);
+                }
+                set_callout_parent(body, parent, cx);
+            });
         }
     }
 
@@ -4579,9 +4623,9 @@ fn index_before_dedent(original: &str, columns: u32, dedented_index: usize) -> u
 
 /// Reveals a widget's source with the cursor at `source_index`, an index into
 /// the markdown string the widget renders, which starts at the block's start
-/// offset, with up to `indent_columns` of each line's indentation removed.
-/// Returns false when the editor is gone so the widget can fall back to its
-/// own text selection.
+/// offset, without its comments and block ids and with up to `indent_columns`
+/// of each line's indentation removed. Returns false when the editor is gone
+/// so the widget can fall back to its own text selection.
 fn reveal_at_source_index(
     editor: &WeakEntity<Editor>,
     range: &Range<Anchor>,
@@ -4595,14 +4639,21 @@ fn reveal_at_source_index(
             let snapshot = editor.buffer().read(cx).snapshot(cx);
             let start = range.start.to_offset(&snapshot).0;
             let end = range.end.to_offset(&snapshot).0;
+            let hidden = editor
+                .addon::<LivePreviewAddon>()
+                .and_then(|addon| addon.markers.as_ref())
+                .map(|markers| markers.hidden_offsets(&snapshot))
+                .unwrap_or_default();
             let source_index = if indent_columns == 0 {
                 source_index
             } else {
                 let original: String = snapshot
                     .text_for_range(MultiBufferOffset(start)..MultiBufferOffset(end))
                     .collect();
+                let original = comments::without_ranges(&original, start, &hidden);
                 index_before_dedent(&original, indent_columns, source_index)
             };
+            let source_index = comments::index_before_hiding(source_index, start, &hidden);
             // The widget's mini-document can carry appended reference
             // definitions past the block's own text; clamp to the block.
             let offset = snapshot.clip_offset(
@@ -8669,8 +8720,11 @@ impl CalloutBodyEditor {
             (state.editor.clone(), state.parent.muted_text())
         };
         let editor = editor.unwrap_or_else(|| {
-            let parent = self.body.state.lock().parent.clone();
-            let editor = self.create_editor(parent, window, cx);
+            let (source, parent) = {
+                let state = self.body.state.lock();
+                (state.source.clone(), state.parent.clone())
+            };
+            let editor = self.create_editor(source, parent, window, cx);
             self.body.state.lock().editor = Some(editor.clone());
             editor
         });
@@ -8706,12 +8760,13 @@ impl CalloutBodyEditor {
 
     fn create_editor(
         &self,
+        source: SharedString,
         parent: CalloutParent,
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<Editor> {
         let buffer = cx.new(|cx| {
-            let mut buffer = Buffer::local(self.body.source.to_string(), cx);
+            let mut buffer = Buffer::local(source.to_string(), cx);
             if let Some(language_registry) = self.language_registry.clone() {
                 buffer.set_language_registry(language_registry);
             }
@@ -9990,6 +10045,7 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
         code_spans: Vec::new(),
         literal_regions: Vec::new(),
         comments: Vec::new(),
+        hidden: Vec::new(),
         heading_regions: Vec::new(),
         last_table_end_row: None,
         references_heading: None,
@@ -10069,6 +10125,7 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
         highlights,
         tags,
         code,
+        hidden,
         ..
     } = extraction;
 
@@ -10138,6 +10195,7 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
         soft_breaks,
         note_text,
         own_sections,
+        hidden,
     })
 }
 
@@ -10153,6 +10211,8 @@ struct Extraction<'a> {
     literal_regions: Vec<Range<usize>>,
     /// `%%comments%%`, sorted and disjoint. They are in `code_spans` as well.
     comments: Vec<Range<usize>>,
+    /// See [`MarkerSet::hidden`].
+    hidden: Vec<Range<Anchor>>,
     /// The text of ATX headings, where formulas pair as in a paragraph.
     heading_regions: Vec<Range<usize>>,
     /// End row of the last table block pushed, for deduplicating table nodes
@@ -10492,7 +10552,7 @@ impl Extraction<'_> {
         }
     }
 
-    /// Whether only whitespace shares the node's first and last lines with it.
+    /// Whether the node is all the reader sees on its first and last lines.
     fn node_is_alone_on_its_lines(&self, node: tree_sitter::Node) -> bool {
         self.range_is_alone_on_its_lines(node.byte_range())
     }
@@ -10507,9 +10567,7 @@ impl Extraction<'_> {
         let before = self.text.get(line_start..range.start);
         let after = self.text.get(range.end..line_end);
         match (before, after) {
-            (Some(before), Some(after)) => {
-                before.chars().all(char::is_whitespace) && after.chars().all(char::is_whitespace)
-            }
+            (Some(before), Some(after)) => comments::nothing_shown_beside(before, after),
             _ => false,
         }
     }
@@ -11157,13 +11215,7 @@ impl Extraction<'_> {
             .snapshot
             .offset_to_point(MultiBufferOffset(embed_start))
             .row;
-        let line_start = self.snapshot.point_to_offset(Point::new(row, 0));
-        let line_end = self
-            .snapshot
-            .point_to_offset(Point::new(row, self.snapshot.line_len(MultiBufferRow(row))));
-        let line_text: String = self.snapshot.text_for_range(line_start..line_end).collect();
-        let embed_text = self.text.get(embed_start..embed_end).unwrap_or_default();
-        if line_text.trim() != embed_text.trim() {
+        if !self.range_is_alone_on_its_lines(embed_start..embed_end) {
             return;
         }
 
@@ -11607,18 +11659,8 @@ impl Extraction<'_> {
 
     /// Whether this single-line node is the only content on its line.
     fn is_alone_on_line(&self, node: tree_sitter::Node) -> bool {
-        if node.start_position().row != node.end_position().row {
-            return false;
-        }
-        let row = node.start_position().row as u32;
-        let line_start = self.snapshot.point_to_offset(Point::new(row, 0));
-        let line_end = self
-            .snapshot
-            .point_to_offset(Point::new(row, self.snapshot.line_len(MultiBufferRow(row))));
-        let line_text: String = self.snapshot.text_for_range(line_start..line_end).collect();
-        self.text
-            .get(node.byte_range())
-            .is_some_and(|node_text| line_text.trim() == node_text.trim())
+        node.start_position().row == node.end_position().row
+            && self.node_is_alone_on_its_lines(node)
     }
 
     /// Obsidian's image size syntax: `![alt|640](p)` or `![alt|640x480](p)`.

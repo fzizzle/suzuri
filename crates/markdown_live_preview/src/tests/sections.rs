@@ -54,6 +54,35 @@ fn section_range_finds_nested_headings() {
 }
 
 #[test]
+fn section_range_reads_comments_as_the_page_does() {
+    let note = indoc::indoc! {"
+        intro %%
+        # Old
+        %%
+
+        # A %%rename%% ^a
+        body %%x%% end
+
+        | share |
+        | - |
+        | 50%% |
+
+        # B
+        > 40%% of it
+
+        # %%was C%% D
+        kept 30%% of it
+    "};
+    assert_eq!(section(note, "Old"), None);
+    assert_eq!(
+        section(note, "A").map(|section| section.lines().count()),
+        Some(6)
+    );
+    assert_eq!(section(note, "B"), Some("# B\n> 40%% of it"));
+    assert_eq!(section(note, "D"), Some("# %%was C%% D\nkept 30%% of it"));
+}
+
+#[test]
 fn section_range_finds_blocks() {
     let note = indoc::indoc! {"
         # Title
@@ -276,6 +305,72 @@ async fn test_a_section_of_the_same_note_is_drawn(cx: &mut TestAppContext) {
         .find(|body| !embed_block_sources(body, &mut cx.cx).is_empty())
         .expect("the callout draws an embed");
     assert_eq!(first_body_text(&callout, &mut cx.cx), "Never assume.");
+}
+
+#[gpui::test]
+async fn test_typing_in_an_embedded_section_keeps_its_card(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    let section = indoc::indoc! {"
+        # Method
+
+        We sampled fortyˇ.
+
+        ```py
+        x = 1
+        ```
+
+        > [!tip]- Folded
+        > details
+    "};
+    cx.set_state(&format!("plain line\n\n![[#Method]]\n\n{section}"));
+    let editor = cx.editor.clone();
+    let bodies = callout_body_editors(&editor, &mut cx.cx);
+    assert_eq!(bodies.len(), 1);
+    let card = bodies[0].clone();
+
+    // The reader opens the callout in the card.
+    let callout = card.read_with(&cx.cx, |card, _| {
+        card.addon::<LivePreviewAddon>()
+            .expect("live preview is attached")
+            .applied_blocks
+            .iter()
+            .find(|block| matches!(block.kind, BlockRenderKind::Callout { .. }))
+            .expect("the callout is drawn")
+            .range
+            .clone()
+    });
+    cx.cx
+        .update(|_, cx| toggle_callout(&card.downgrade(), &callout, true, cx));
+    assert_eq!(callout_body_editors(&card, &mut cx.cx).len(), 1);
+
+    let rows = |cx: &mut EditorTestContext| {
+        cx.update_editor(|editor, _, cx| editor.display_snapshot(cx).max_point().row())
+    };
+    callout_body_editors(&editor, &mut cx.cx);
+    let rows_before = rows(&mut cx);
+    for typed in ["y", "z"] {
+        cx.update_editor(|editor, window, cx| editor.handle_input(typed, window, cx));
+        cx.run_until_parked();
+        card.read_with(&cx.cx, |card, _| {
+            let addon = card
+                .addon::<LivePreviewAddon>()
+                .expect("live preview is attached");
+            assert_eq!(addon.applied_blocks.len(), 2, "nothing is drawn anew");
+        });
+        assert_eq!(rows(&mut cx), rows_before);
+    }
+    let bodies = callout_body_editors(&editor, &mut cx.cx);
+    assert_eq!(bodies, std::slice::from_ref(&card));
+    assert!(drawn_text(&card, &mut cx.cx).contains("We sampled fortyyz."));
+    assert_eq!(
+        callout_body_editors(&card, &mut cx.cx).len(),
+        1,
+        "the callout is still open"
+    );
+    cx.assert_editor_state(&format!(
+        "plain line\n\n![[#Method]]\n\n{}",
+        section.replace("forty", "fortyyz")
+    ));
 }
 
 #[gpui::test]

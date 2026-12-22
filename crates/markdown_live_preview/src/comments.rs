@@ -14,23 +14,114 @@ fn comment_marks(text: &str, literal: &[Range<usize>]) -> Vec<usize> {
         .collect()
 }
 
-/// The text of a table cell without its comments. A cell is drawn from its
-/// text rather than by the editor, so nothing else can hide them there.
+/// Where each `%%` of a single line starts, leaving out code and formulas.
+pub(super) fn comment_marks_in_line(line: &str) -> Vec<usize> {
+    if !line.contains(COMMENT_MARK) {
+        return Vec::new();
+    }
+    let mut literal = code_span_ranges(line);
+    literal.extend(cell_math_ranges(line).into_iter().map(|(math, _)| math));
+    comment_marks(line, &literal)
+}
+
+/// The comments between `marks`, sorted and disjoint. Each mark comes with the
+/// table or quote it is in, and pairs only with a mark in the same one: two
+/// values like `50%%` can stand in a table and in the text around it, and
+/// pairing those would hide everything in between.
+pub(super) fn pair_comment_marks(
+    marks: impl IntoIterator<Item = (usize, Option<usize>)>,
+) -> Vec<Range<usize>> {
+    let mut open_marks: HashMap<Option<usize>, usize> = HashMap::default();
+    let mut comments = Vec::new();
+    for (mark, container) in marks {
+        match open_marks.remove(&container) {
+            Some(start) => comments.push(start..mark + COMMENT_MARK.len()),
+            None => {
+                open_marks.insert(container, mark);
+            }
+        }
+    }
+    comments.sort_by_key(|comment: &Range<usize>| comment.start);
+    let mut last_end = 0;
+    comments.retain(|comment| {
+        let outermost = comment.start >= last_end;
+        if outermost {
+            last_end = comment.end;
+        }
+        outermost
+    });
+    comments
+}
+
+/// `text` without its comments, for a line or a table cell on its own.
 pub(super) fn without_comments(text: &str) -> Cow<'_, str> {
-    if !text.contains(COMMENT_MARK) {
+    let marks = comment_marks_in_line(text);
+    let comments = pair_comment_marks(marks.into_iter().map(|mark| (mark, None)));
+    without_ranges(text, 0, &comments)
+}
+
+/// `text`, which starts at `start` in the note, without the parts of it that
+/// are in the sorted ranges `hidden` of the note.
+pub(super) fn without_ranges<'a>(
+    text: &'a str,
+    start: usize,
+    hidden: &[Range<usize>],
+) -> Cow<'a, str> {
+    let end = start + text.len();
+    let first = hidden.partition_point(|range| range.end <= start);
+    let last = hidden.partition_point(|range| range.start < end);
+    if first >= last {
         return Cow::Borrowed(text);
     }
-    let mut literal = code_span_ranges(text);
-    literal.extend(cell_math_ranges(text).into_iter().map(|(math, _)| math));
-    let marks = comment_marks(text, &literal);
     let mut visible = String::with_capacity(text.len());
-    let mut shown_until = 0;
-    for pair in marks.chunks_exact(2) {
-        visible.push_str(&text[shown_until..pair[0]]);
-        shown_until = pair[1] + COMMENT_MARK.len();
+    let mut shown_until = start;
+    for range in &hidden[first..last] {
+        if shown_until < range.start {
+            visible.push_str(&text[shown_until - start..range.start - start]);
+        }
+        shown_until = range.end.min(end);
     }
-    visible.push_str(&text[shown_until..]);
+    visible.push_str(&text[shown_until - start..]);
     Cow::Owned(visible)
+}
+
+/// Maps an index into `without_ranges(text, start, hidden)` back to the same
+/// character in `text`.
+pub(super) fn index_before_hiding(
+    mut index: usize,
+    start: usize,
+    hidden: &[Range<usize>],
+) -> usize {
+    let first = hidden.partition_point(|range| range.end <= start);
+    for range in &hidden[first..] {
+        if range.start > start + index {
+            break;
+        }
+        index += range.end - range.start.max(start);
+    }
+    index
+}
+
+/// Whether what stands beside a construct on its lines is nothing the reader
+/// sees: blanks, comments, and the `^id` that names the construct.
+pub(super) fn nothing_shown_beside(before: &str, after: &str) -> bool {
+    if !without_comments(before).trim().is_empty() {
+        return false;
+    }
+    let after = without_comments(after);
+    let name = sections::trailing_block_id(&after).filter(|id| id.start > 0);
+    after[..name.map_or(after.len(), |id| id.start)]
+        .trim()
+        .is_empty()
+}
+
+impl MarkerSet {
+    pub(super) fn hidden_offsets(&self, snapshot: &MultiBufferSnapshot) -> Vec<Range<usize>> {
+        self.hidden
+            .iter()
+            .map(|range| range.start.to_offset(snapshot).0..range.end.to_offset(snapshot).0)
+            .collect()
+    }
 }
 
 impl Extraction<'_> {
@@ -43,8 +134,6 @@ impl Extraction<'_> {
         if marks.len() < 2 {
             return;
         }
-        // Two values like `50%%` can stand in a table or a quote and in the
-        // text around it. Pairing those would hide everything in between.
         let containers = self
             .blocks
             .iter()
@@ -57,9 +146,7 @@ impl Extraction<'_> {
                 Some((self.offsets(&block.range), quoted))
             })
             .collect::<Vec<_>>();
-        let mut open_marks: HashMap<Option<usize>, usize> = HashMap::default();
-        let mut comments = Vec::new();
-        for mark in marks {
+        let comments = pair_comment_marks(marks.into_iter().map(|mark| {
             let container = containers.iter().position(|(range, quoted)| {
                 // An unprefixed line right under a quote belongs to it in
                 // markdown, but it is where a comment around the quote ends.
@@ -70,22 +157,8 @@ impl Extraction<'_> {
                             .next()
                             .is_some_and(|line| line.trim_start().starts_with('>')))
             });
-            match open_marks.remove(&container) {
-                Some(start) => comments.push(start..mark + COMMENT_MARK.len()),
-                None => {
-                    open_marks.insert(container, mark);
-                }
-            }
-        }
-        comments.sort_by_key(|comment: &Range<usize>| comment.start);
-        let mut last_end = 0;
-        comments.retain(|comment| {
-            let outermost = comment.start >= last_end;
-            if outermost {
-                last_end = comment.end;
-            }
-            outermost
-        });
+            (mark, container)
+        }));
         self.code_spans.extend(comments.iter().cloned());
         self.comments = comments;
     }
@@ -93,10 +166,15 @@ impl Extraction<'_> {
     /// Hides the comments and the `^id` that names a block. The ones that
     /// fill their lines take the lines with them.
     pub(super) fn hide_comments_and_block_ids(&mut self) {
-        let mut hidden = std::mem::take(&mut self.comments);
-        self.drop_commented_markers(&hidden);
+        let comments = std::mem::take(&mut self.comments);
+        let mut hidden = comments.clone();
         self.collect_block_ids(&mut hidden);
+        if hidden.is_empty() {
+            return;
+        }
         hidden.sort_by_key(|range| range.start);
+        self.restore_rules(&hidden);
+        self.drop_commented_markers(&comments);
 
         // `%%one%% %%two%%` fills its line only when taken together.
         let mut runs: Vec<Range<usize>> = Vec::with_capacity(hidden.len());
@@ -113,25 +191,25 @@ impl Extraction<'_> {
             }
         }
 
+        let mut cuts = Vec::with_capacity(runs.len());
         let mut whole_lines: Vec<Range<usize>> = Vec::new();
         for range in runs {
-            if !self.range_is_alone_on_its_lines(range.clone()) {
-                self.hide(range.clone(), range);
-                continue;
-            }
             let start = self.text[..range.start]
                 .rfind('\n')
                 .map_or(0, |newline| newline + 1);
             let end = self.text[range.end..]
                 .find('\n')
                 .map_or(self.text.len(), |newline| range.end + newline);
+            let is_blank = |beside: Range<usize>| self.text[beside].trim().is_empty();
+            if !is_blank(start..range.start) || !is_blank(range.end..end) {
+                self.hide(range.clone(), range.clone());
+                cuts.push(range);
+                continue;
+            }
             match whole_lines.last_mut() {
                 Some(last) if last.end + 1 == start => last.end = end,
                 _ => whole_lines.push(start..end),
             }
-        }
-        if whole_lines.is_empty() {
-            return;
         }
         let widgets = self
             .blocks
@@ -143,17 +221,56 @@ impl Extraction<'_> {
             let has_next = lines.end < self.text.len();
             let widget_below = widgets.iter().any(|widget| widget.start == lines.end + 1);
             let widget_above = widgets.iter().any(|widget| widget.end + 1 == lines.start);
+            let ends_widget = widgets
+                .iter()
+                .any(|widget| widget.start < lines.start && widget.end == lines.end);
             // A row disappears only when one of its newlines is hidden, which
             // joins it to the line below or above. Joining it to a widget's
-            // line would put the text inside what the widget replaces.
-            let range = if has_next && !widget_below {
+            // line would put the text inside what the widget replaces, and
+            // joining a widget's last line to the next would do the same.
+            let range = if has_next && !widget_below && !ends_widget {
                 lines.start..lines.end + 1
             } else if lines.start > 0 && !widget_above {
                 lines.start - 1..lines.end
             } else {
                 lines.clone()
             };
-            self.hide(range, lines);
+            self.hide(range.clone(), lines);
+            cuts.push(range);
+        }
+        cuts.sort_by_key(|cut| cut.start);
+        self.hidden = cuts.into_iter().map(|cut| self.anchor_range(cut)).collect();
+    }
+
+    /// `---` under lines the reader does not see is a rule, but the grammar
+    /// takes it for the underline of a heading and those lines for its title.
+    fn restore_rules(&mut self, hidden: &[Range<usize>]) {
+        let mut rules = Vec::new();
+        let mut blocks = std::mem::take(&mut self.blocks);
+        blocks.retain(|block| {
+            if !matches!(block.kind, BlockRenderKind::Markdown) {
+                return true;
+            }
+            let block = self.offsets(&block.range);
+            let Some((title, underline)) = self.text[block.clone()].rsplit_once('\n') else {
+                return true;
+            };
+            let underline_start = block.start + title.len() + 1;
+            let is_shown =
+                |text: &str, start| !without_ranges(text, start, hidden).trim().is_empty();
+            if is_shown(title, block.start) || !is_shown(underline, underline_start) {
+                return true;
+            }
+            let underline = underline.trim();
+            if underline.len() >= 3 && underline.bytes().all(|byte| byte == b'-') {
+                rules.push(underline_start);
+            }
+            false
+        });
+        self.blocks = blocks;
+        for rule in rules {
+            let row = MultiBufferOffset(rule).to_point(self.snapshot).row;
+            self.push_block_rows(row, row, 1, BlockRenderKind::Rule);
         }
     }
 

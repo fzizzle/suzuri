@@ -99,6 +99,90 @@ async fn test_a_comment_beside_widgets_keeps_them(cx: &mut TestAppContext) {
     assert_eq!(with_comment, rows(&mut cx));
 }
 
+/// The source each widget is drawn from.
+fn widget_sources(cx: &mut EditorTestContext) -> Vec<String> {
+    cx.update_editor(|editor, _, _| {
+        let addon = editor
+            .addon::<LivePreviewAddon>()
+            .expect("live preview is attached");
+        addon
+            .applied_blocks
+            .iter()
+            .map(|block| match block.kind {
+                BlockRenderKind::Rule => format!("rule {}", block.source),
+                _ => block.source.clone(),
+            })
+            .collect()
+    })
+}
+
+#[gpui::test]
+async fn test_a_rule_under_a_comment_stays_a_rule(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    for hidden in ["%%todo%%", "%%\ntodo\n%%", "%%\n\ntodo\n%%", "^name"] {
+        shown(&format!("ˇabove\n\n{hidden}\n---\n\nbelow\n"), &mut cx).await;
+        assert_eq!(widget_sources(&mut cx), ["rule ---"], "{hidden:?}");
+    }
+    // Neither a rule nor a heading.
+    assert_eq!(
+        shown("ˇabove\n\n%%todo%%\n===\n", &mut cx).await,
+        "above\n\n===\n"
+    );
+    assert_eq!(applied_block_count(&mut cx), 0);
+}
+
+#[gpui::test]
+async fn test_widgets_drawn_from_source_leave_out_comments(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    for (source, drawn) in [
+        ("<div>a</div>\n%%note%%", "<div>a</div>"),
+        // A blank line in its place would end the HTML.
+        ("<div>\n%%note%%\n</div>", "<div>\n</div>"),
+        ("Title ^name\n---", "Title \n---"),
+        ("Title\n%%note%%\n---", "Title\n---"),
+    ] {
+        shown(&format!("ˇabove\n\n{source}\n\nbelow\n"), &mut cx).await;
+        let sources = widget_sources(&mut cx);
+        assert_eq!(sources.len(), 1, "{source:?}");
+        assert_eq!(sources[0].trim_end(), drawn.trim_end());
+    }
+
+    // A click after the comment still lands on the character clicked.
+    shown("ˇabove\n\n<div>\n%%note%%\nab</div>\n", &mut cx).await;
+    let range = cx.update_editor(|editor, _, _| {
+        let addon = editor
+            .addon::<LivePreviewAddon>()
+            .expect("live preview is attached");
+        addon.applied_blocks[0].range.clone()
+    });
+    let editor = cx.editor.downgrade();
+    cx.update(|window, cx| {
+        reveal_at_source_index(&editor, &range, "<div>\na".len(), 0, window, cx)
+    });
+    cx.assert_editor_state("above\n\n<div>\n%%note%%\naˇb</div>\n");
+}
+
+#[gpui::test]
+async fn test_a_widget_can_have_an_id_or_a_comment_beside_it(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    for line in [
+        "$$\nx\n$$ ^eq",
+        "$$\nx\n$$ %%todo%%",
+        "%%todo%% $$x$$ %%todo%% ^eq",
+        "\\[\nx\n\\] ^eq",
+        "![[fig.png]] %%todo%%",
+        "![a figure](fig.png) ^fig",
+        "![[#Section]] %%todo%%",
+    ] {
+        shown(&format!("ˇabove\n\n{line}\n\n# Section\n"), &mut cx).await;
+        assert_eq!(applied_block_count(&mut cx), 1, "{line:?}");
+    }
+    for line in ["$$x$$ text ^eq", "$$x$$^eq", "$$x$$ %%todo"] {
+        shown(&format!("ˇabove\n\n{line}\n"), &mut cx).await;
+        assert_eq!(applied_block_count(&mut cx), 0, "{line:?}");
+    }
+}
+
 #[gpui::test]
 async fn test_a_heading_under_a_comment_keeps_its_style(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;

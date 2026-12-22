@@ -80,6 +80,18 @@ pub(super) fn section_body(text: &str, range: Range<usize>) -> String {
     dedent_block_source(body, indent_columns(body))
 }
 
+/// Brings the read-only copy of a section up to date with the note. Only what
+/// changed is replaced, so the rest keeps its widgets, its height and the
+/// callouts the reader opened.
+pub(super) fn update_body_text(body: &mut Editor, text: &str, cx: &mut Context<Editor>) {
+    if let Some(buffer) = body.buffer().read(cx).as_singleton() {
+        buffer.update(cx, |buffer, cx| {
+            let edits = language::text_diff(&buffer.text(), text);
+            buffer.edit(edits, None, cx);
+        });
+    }
+}
+
 /// The `^id` a line ends with, which names the block it ends or follows.
 pub(super) fn trailing_block_id(line: &str) -> Option<Range<usize>> {
     let line = line.trim_end();
@@ -108,6 +120,8 @@ fn same_slug(title: &str, wanted: &str) -> bool {
 struct NoteLine<'a> {
     start: usize,
     text: &'a str,
+    /// `text` without the comments in it.
+    shown: Cow<'a, str>,
     /// The first line of the code, display math, comment or properties this
     /// line is part of. Such a line is no heading.
     region: Option<usize>,
@@ -130,9 +144,11 @@ impl NoteLine<'_> {
         if self.region.is_some() {
             return None;
         }
-        let (level, title) = heading_title(self.text)?;
+        // A comment that ends in front of a `#` does not make it a heading.
+        heading_title(self.text)?;
+        let (level, title) = heading_title(&self.shown)?;
         // `#tag` opens a line without being a heading.
-        if !title.is_empty() && !self.text[level..].starts_with([' ', '\t']) {
+        if !title.is_empty() && !self.shown[level..].starts_with([' ', '\t']) {
             return None;
         }
         let title = match trailing_block_id(title) {
@@ -173,6 +189,7 @@ fn note_lines(text: &str) -> Vec<NoteLine<'_>> {
             let note_line = NoteLine {
                 start,
                 text: line,
+                shown: Cow::Borrowed(line),
                 region: None,
             };
             start += line.len();
@@ -194,11 +211,58 @@ fn note_lines(text: &str) -> Vec<NoteLine<'_>> {
         }
         index = last + 1;
     }
+    if text.contains("%%") {
+        hide_comments(&mut lines);
+    }
     lines
 }
 
-/// The last line of the code block, display formula or comment that opens on
-/// line `first`.
+/// Leaves the comments out of what the lines show, pairing the marks as the
+/// page does.
+fn hide_comments(lines: &mut [NoteLine]) {
+    let mut marks = Vec::new();
+    // The quote or table a line is in, by its first line.
+    let mut quote = None;
+    let mut table = None;
+    for (index, line) in lines.iter().enumerate() {
+        if line.region.is_some() {
+            (quote, table) = (None, None);
+            continue;
+        }
+        let is_quoted = line.text.trim_start().starts_with('>');
+        quote = is_quoted.then(|| quote.unwrap_or(index));
+        let opens_table = || {
+            lines
+                .get(index + 1)
+                .is_some_and(|next| table_alignments(next.text).is_some())
+        };
+        table = (!is_quoted && line.text.contains('|'))
+            .then(|| table.or_else(|| opens_table().then_some(index)))
+            .flatten();
+        let container = quote.or(table);
+        marks.extend(
+            comments::comment_marks_in_line(line.text)
+                .into_iter()
+                .map(|mark| (line.start + mark, container)),
+        );
+    }
+    let comments = comments::pair_comment_marks(marks);
+    let first_lines = comments
+        .iter()
+        .map(|comment| lines.partition_point(|line| line.start <= comment.start) - 1)
+        .collect::<Vec<_>>();
+    for line in lines {
+        line.shown = comments::without_ranges(line.text, line.start, &comments);
+        let fills_line = matches!(line.shown, Cow::Owned(_)) && line.shown.trim().is_empty();
+        if fills_line && line.region.is_none() {
+            let comment = comments.partition_point(|comment| comment.end <= line.start);
+            line.region = first_lines.get(comment).copied();
+        }
+    }
+}
+
+/// The last line of the code block or display formula that opens on line
+/// `first`.
 fn region_end(lines: &[NoteLine], first: usize) -> Option<usize> {
     let text = lines[first].text.trim();
     for fence in ['`', '~'] {
@@ -212,11 +276,7 @@ fn region_end(lines: &[NoteLine], first: usize) -> Option<usize> {
         });
         return Some(closing.map_or(lines.len() - 1, |closing| first + 1 + closing));
     }
-    for (open, close, spans_paragraphs) in [
-        ("$$", "$$", false),
-        (r"\[", r"\]", false),
-        ("%%", "%%", true),
-    ] {
+    for (open, close) in [("$$", "$$"), (r"\[", r"\]")] {
         let Some(rest) = text.strip_prefix(open) else {
             continue;
         };
@@ -228,7 +288,7 @@ fn region_end(lines: &[NoteLine], first: usize) -> Option<usize> {
         }
         return lines[first + 1..]
             .iter()
-            .take_while(|line| spans_paragraphs || !line.is_blank())
+            .take_while(|line| !line.is_blank())
             .position(|line| line.text.contains(close))
             .map(|closing| first + 1 + closing);
     }
