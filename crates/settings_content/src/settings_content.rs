@@ -1642,6 +1642,13 @@ pub struct MarkdownLivePreviewSettingsContent {
     ///
     /// Default: true
     pub word_count: Option<bool>,
+    // SUZURI: number check.
+    /// Whether to draw a faint line under a rendered formula when both sides
+    /// of an equals sign are numbers and they disagree. Hovering over the
+    /// formula says what each side gives.
+    ///
+    /// Default: false
+    pub number_check: Option<bool>,
 }
 
 /// The settings for inserting citations from Zotero into the vault library.

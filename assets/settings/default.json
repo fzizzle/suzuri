@@ -175,6 +175,10 @@
     // Frontmatter, code, math, cite keys and the reference list are not
     // counted, the way a journal counts.
     "word_count": true,
+    // SUZURI: Whether to draw a faint line under a rendered formula when both
+    // sides of an equals sign are numbers and they disagree. Hovering over the
+    // formula says what each side gives.
+    "number_check": false,
   },
   // Citation settings
   "citations": {

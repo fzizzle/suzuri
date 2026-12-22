@@ -10,6 +10,8 @@ use std::{
 };
 use workspace::searchable::{SearchToken, SearchableItem as _};
 
+mod number_check;
+
 fn init_test(cx: &mut TestAppContext) {
     cx.update(|cx| {
         zlog::init_test();
@@ -5021,6 +5023,7 @@ async fn test_repeated_callouts_with_long_display_math_settle_in_one_frame(
                 width_em: 2.,
                 height_em: 1.,
                 svg: Arc::from(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec()),
+                number_mismatch: None,
             },
         );
     });
@@ -5115,6 +5118,7 @@ async fn test_callout_grows_for_a_tall_inline_formula(cx: &mut TestAppContext) {
             width_em: 1.,
             height_em: 4.,
             svg: Arc::from(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec()),
+            number_mismatch: None,
         },
         &mut cx,
     );
@@ -10360,6 +10364,7 @@ fn test_math_eviction_preserves_shared_results_until_the_last_reader_leaves() {
             width_em: 1.,
             height_em: 1.,
             baseline_fraction: 0.,
+            number_mismatch: None,
         },
     );
     cache.unsubscribe(&key, &first);
