@@ -731,6 +731,9 @@ impl EditorElement {
         register_action(editor, window, Editor::reload_file);
 
         if !editor.read(cx).read_only(cx) {
+            // SUZURI: Everything registered in this block may edit.
+            use register_editing_action as register_action;
+
             register_action(editor, window, Editor::newline);
             register_action(editor, window, Editor::newline_above);
             register_action(editor, window, Editor::newline_below);
@@ -11810,6 +11813,24 @@ pub fn register_action<T: Action>(
             listener(editor, action.downcast_ref().unwrap(), window, cx)
         }),
     )
+}
+
+/// SUZURI: Like [`register_action`], but the addons hear of the action on its way down, before any
+/// listener acts on it.
+fn register_editing_action<T: Action>(
+    editor: &Entity<Editor>,
+    window: &mut Window,
+    listener: impl Fn(&mut Editor, &T, &mut Window, &mut Context<Editor>) + 'static,
+) {
+    let editor = editor.clone();
+    window.on_action(TypeId::of::<T>(), move |action, phase, window, cx| {
+        editor.update(cx, |editor, cx| match phase {
+            DispatchPhase::Capture => editor.prepare_edit(window, cx),
+            DispatchPhase::Bubble => {
+                listener(editor, action.downcast_ref().unwrap(), window, cx);
+            }
+        })
+    })
 }
 
 fn register_action_erased(

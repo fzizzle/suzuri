@@ -1,0 +1,774 @@
+//! Covers a note below the cursor, the way a sheet of paper laid on a page
+//! does, and uncovers it one piece at a time.
+//!
+//! The covered text is one concealment that runs to the end of the note, so
+//! the buffer, its folds, and what is saved never change.
+
+use std::{any::TypeId, ops::Range, sync::Arc};
+
+use editor::{
+    DisplayPoint, Editor, EditorEvent, SelectionEffects,
+    display_map::{Concealment, DisplayRow, ToDisplayPoint as _},
+};
+use gpui::{App, Context, DispatchPhase, SharedString, Subscription, Window};
+use math_render::MathStyle;
+use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _};
+use text::{Bias, Point};
+use util::ResultExt as _;
+use zed_actions::editor::MoveDown;
+
+use crate::{
+    BlockMarker, BlockRenderKind, InlineKind, LivePreviewAddon, MarkerSet, MathCache, MathEntry,
+    MathKey, ToggleSheet, apply_decorations, apply_heading_line_styles, hidden_placeholder,
+    render_math_entry,
+};
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Sheet {
+    /// Everything from here to the end of the note is covered. It is the end
+    /// of the last line showing, so the blank lines under it are covered too
+    /// and the next piece is one press away.
+    pub from: Anchor,
+    /// How many rows show of the formula just above `from`, while some of
+    /// them are still covered.
+    pub shown_rows: Option<usize>,
+}
+
+impl Sheet {
+    pub(crate) fn covers(&self, position: &Anchor, snapshot: &MultiBufferSnapshot) -> bool {
+        position.to_offset(snapshot) >= self.from.to_offset(snapshot)
+    }
+
+    /// Replaces what a pass would conceal under the sheet with the sheet.
+    pub(crate) fn cover(
+        &self,
+        concealments: &mut Vec<Concealment>,
+        concealed_math: &mut Vec<(Range<Anchor>, MathKey)>,
+        snapshot: &MultiBufferSnapshot,
+    ) {
+        concealments.retain(|concealment| !self.covers(&concealment.range.start, snapshot));
+        concealed_math.retain(|(range, _)| !self.covers(&range.start, snapshot));
+        concealments.push(Concealment {
+            range: self.from..snapshot.anchor_before(snapshot.len()),
+            placeholder: hidden_placeholder(),
+            content_key: 0,
+        });
+    }
+
+    /// The LaTeX to draw instead of the formula's own when the sheet hides
+    /// its last rows.
+    pub(crate) fn covered_math(
+        &self,
+        marker: &BlockMarker,
+        snapshot: &MultiBufferSnapshot,
+        cx: &mut App,
+    ) -> Option<SharedString> {
+        let shown_rows = self.shown_rows?;
+        let BlockRenderKind::Math { source } = &marker.kind else {
+            return None;
+        };
+        if marker.range.end.to_offset(snapshot) != self.from.to_offset(snapshot) {
+            return None;
+        }
+        typeset_covered(source, shown_rows, cx)
+    }
+}
+
+/// Covers a formula's rows after the first `shown_rows` and typesets the
+/// result at once. Waiting for the background render would put the LaTeX of
+/// the covered rows on screen in the meantime.
+///
+/// `None` when the formula cannot be drawn that way.
+fn typeset_covered(source: &str, shown_rows: usize, cx: &mut App) -> Option<SharedString> {
+    let covered = SharedString::from(math_render::cover_rows(source, shown_rows)?);
+    let key = MathKey {
+        source: covered.clone(),
+        style: MathStyle::Display,
+    };
+    let cache = cx.default_global::<MathCache>();
+    if matches!(cache.entries.get(&key), None | Some(MathEntry::Pending)) {
+        cache.entries.insert(key.clone(), render_math_entry(&key));
+        // Until the pass that draws it subscribes, only this bounds its life.
+        if !cache.readers.contains_key(&key) {
+            cache.retire(&key);
+        }
+    }
+    matches!(cache.entries.get(&key), Some(MathEntry::Ready { .. })).then_some(covered)
+}
+
+pub(crate) fn register(
+    editor: &mut Editor,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> Vec<Subscription> {
+    let mut subscriptions = Vec::new();
+
+    let this = cx.entity();
+    subscriptions.push(cx.subscribe_in(
+        &this,
+        window,
+        |editor, _, event: &EditorEvent, window, cx| match event {
+            EditorEvent::BufferEdited => {
+                lift_sheet(editor, cx);
+            }
+            EditorEvent::SelectionsChanged { .. } => follow_selections(editor, window, cx),
+            _ => {}
+        },
+    ));
+    // Reloading a file that did not change edits nothing.
+    let buffer = editor.buffer().clone();
+    subscriptions.push(
+        cx.subscribe(&buffer, |editor, _, event: &multi_buffer::Event, cx| {
+            if matches!(event, multi_buffer::Event::Reloaded) {
+                lift_sheet(editor, cx);
+            }
+        }),
+    );
+
+    // The Document menu greys the entry out where no listener is found, so
+    // there is one only while there is a rendered page to cover.
+    let weak_editor = cx.weak_entity();
+    subscriptions.push(editor.register_action_renderer(move |editor, window, _| {
+        if editor
+            .addon::<LivePreviewAddon>()
+            .is_none_or(|addon| addon.markers.is_none())
+        {
+            return;
+        }
+        let weak_editor = weak_editor.clone();
+        window.on_action(TypeId::of::<ToggleSheet>(), move |_, phase, window, cx| {
+            if phase != DispatchPhase::Bubble {
+                return;
+            }
+            weak_editor
+                .update(cx, |editor, cx| {
+                    if !lift_sheet(editor, cx) {
+                        let cursor = editor.selections.newest_anchor().head();
+                        lay_sheet(editor, cursor, window, cx);
+                    }
+                })
+                .log_err();
+        });
+    }));
+
+    let weak_editor = cx.weak_entity();
+    subscriptions.push(editor.register_action::<MoveDown>(move |_, window, cx| {
+        let uncovered = weak_editor
+            .update(cx, |editor, cx| {
+                sheet(editor).is_some()
+                    && is_on_last_row(editor, cx)
+                    && uncover_next(editor, window, cx)
+            })
+            .unwrap_or(false);
+        if !uncovered {
+            cx.propagate();
+        }
+    }));
+
+    let weak_editor = cx.weak_entity();
+    subscriptions.push(
+        editor.register_action::<editor::actions::Cancel>(move |_, _, cx| {
+            let lifted = weak_editor
+                .update(cx, |editor, cx| lift_sheet(editor, cx))
+                .unwrap_or(false);
+            if !lifted {
+                cx.propagate();
+            }
+        }),
+    );
+
+    subscriptions
+}
+
+/// Covers everything after the piece that holds `below`. In a formula of
+/// several rows, everything after the row that holds it.
+pub(crate) fn lay_sheet(
+    editor: &mut Editor,
+    below: Anchor,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    let Some(markers) = markers(editor) else {
+        return;
+    };
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let text = snapshot.text();
+    let below = below.to_offset(&snapshot).0;
+    let Some(piece) = pieces(&text, &block_ranges(&markers, &snapshot))
+        .into_iter()
+        .rev()
+        .find(|piece| piece.start <= below)
+    else {
+        return;
+    };
+    let from = last_line_end(&text, &piece);
+    let shown_rows = Derivation::ending_at(from, &markers, &text, &snapshot, cx)
+        .and_then(|derivation| derivation.rows_down_to(below, &text));
+    if shown_rows.is_none()
+        && pieces_below(from, &text, &markers, &snapshot)
+            .next()
+            .is_none()
+    {
+        return;
+    }
+    let sheet = Sheet {
+        from: snapshot.anchor_after(MultiBufferOffset(from)),
+        shown_rows,
+    };
+    set_sheet(editor, Some(sheet), cx);
+    keep_selections_before(editor, from, window, cx);
+}
+
+/// Uncovers the next piece and puts the cursor on it. False when there is no
+/// sheet.
+pub(crate) fn uncover_next(
+    editor: &mut Editor,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> bool {
+    let Some(sheet) = sheet(editor) else {
+        return false;
+    };
+    let Some(markers) = markers(editor) else {
+        return false;
+    };
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let text = snapshot.text();
+    let from = sheet.from.to_offset(&snapshot).0;
+
+    let mut below = pieces_below(from, &text, &markers, &snapshot);
+    let next_row = sheet.shown_rows.and_then(|shown_rows| {
+        Derivation::ending_at(from, &markers, &text, &snapshot, cx)?.after(shown_rows)
+    });
+    let (cursor, from, shown_rows) = if let Some((row_start, shown_rows)) = next_row {
+        (row_start, from, shown_rows)
+    } else {
+        let folds = editor
+            .display_snapshot(cx)
+            .folds_in_range(MultiBufferOffset(from)..snapshot.len())
+            .map(|fold| {
+                fold.range.start.to_offset(&snapshot).0..fold.range.end.to_offset(&snapshot).0
+            })
+            .collect::<Vec<_>>();
+        // Uncovering a piece inside the reader's own fold shows nothing.
+        let next = below.find(|piece| !is_within_any(piece, &folds));
+        let Some(Range { start, end }) = next else {
+            return lift_sheet(editor, cx);
+        };
+        let shown_rows = Derivation::ending_at(end, &markers, &text, &snapshot, cx).map(|_| 1);
+        (start, end, shown_rows)
+    };
+
+    let covers_something = shown_rows.is_some() || below.next().is_some();
+    let sheet = covers_something.then(|| Sheet {
+        from: snapshot.anchor_after(MultiBufferOffset(from)),
+        shown_rows,
+    });
+    set_sheet(editor, sheet, cx);
+    let cursor = MultiBufferOffset(cursor);
+    editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+        selections.select_ranges([cursor..cursor]);
+    });
+    scroll_to_piece(editor, window, cx);
+    // A widget has the height it was estimated at until it has been drawn,
+    // and callbacks for a frame run before that frame is.
+    let cursor = editor.selections.newest_anchor().head();
+    cx.on_next_frame(window, move |_, window, cx| {
+        cx.on_next_frame(window, move |editor, window, cx| {
+            if editor.selections.newest_anchor().head() == cursor {
+                scroll_to_piece(editor, window, cx);
+            }
+        });
+    });
+    true
+}
+
+/// Uncovers the whole note. False when there is no sheet.
+pub(crate) fn lift_sheet(editor: &mut Editor, cx: &mut Context<Editor>) -> bool {
+    if sheet(editor).is_none() {
+        return false;
+    }
+    set_sheet(editor, None, cx);
+    true
+}
+
+/// Lifts the sheet before a command edits the note. To the editor's commands
+/// the covered text is part of the last line showing, so one that deletes or
+/// copies that line, or the rest of it, would take the whole note along.
+pub(crate) fn prepare_edit(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    follow_selections(editor, window, cx);
+    lift_sheet(editor, cx);
+}
+
+fn sheet(editor: &Editor) -> Option<Sheet> {
+    editor.addon::<LivePreviewAddon>()?.sheet.clone()
+}
+
+fn markers(editor: &Editor) -> Option<Arc<MarkerSet>> {
+    editor.addon::<LivePreviewAddon>()?.markers.clone()
+}
+
+fn set_sheet(editor: &mut Editor, sheet: Option<Sheet>, cx: &mut Context<Editor>) {
+    let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
+        return;
+    };
+    addon.sheet = sheet;
+    let markers = addon.markers.clone();
+    apply_heading_line_styles(editor, markers.as_deref(), cx);
+    apply_decorations(editor, cx);
+}
+
+/// The pieces that start at `from` or later, each without the blank lines after
+/// it. One that live preview hides whole shows nothing when it is uncovered,
+/// so it is left out.
+fn pieces_below<'a>(
+    from: usize,
+    text: &'a str,
+    markers: &MarkerSet,
+    snapshot: &MultiBufferSnapshot,
+) -> impl Iterator<Item = Range<usize>> + use<'a> {
+    let hidden = markers
+        .inline
+        .iter()
+        .filter(|marker| matches!(marker.kind, InlineKind::Hide { .. }))
+        .map(|marker| {
+            marker.range.start.to_offset(snapshot).0..marker.range.end.to_offset(snapshot).0
+        })
+        .filter(|hidden| hidden.end > from)
+        .collect::<Vec<_>>();
+    pieces(text, &block_ranges(markers, snapshot))
+        .into_iter()
+        .filter(move |piece| piece.start >= from)
+        .map(move |piece| piece.start..last_line_end(text, &piece))
+        .filter(move |piece| !is_within_any(piece, &hidden))
+}
+
+fn is_within_any(piece: &Range<usize>, ranges: &[Range<usize>]) -> bool {
+    ranges
+        .iter()
+        .any(|range| range.start <= piece.start && piece.end <= range.end)
+}
+
+/// Whether moving down would go under the sheet. All the rows of a widget are
+/// one stop, and clipping skips them as the motion does.
+fn is_on_last_row(editor: &Editor, cx: &mut Context<Editor>) -> bool {
+    let snapshot = editor.display_snapshot(cx);
+    let row = editor
+        .selections
+        .newest::<Point>(&snapshot)
+        .end
+        .to_display_point(&snapshot)
+        .row();
+    let below = DisplayPoint::new(DisplayRow(row.0 + 1), 0);
+    snapshot.clip_point(below, Bias::Right).row() <= row
+}
+
+/// The covered text is all on the far side of one display column, at the end
+/// of the last line showing, so moving or clicking there can put a selection
+/// at the end of the note. Typing would then write there instead of where the
+/// cursor is drawn. A selection that starts among the covered text is a jump
+/// to it, from a search or a link, and that asks to see it.
+fn follow_selections(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    let Some(sheet) = sheet(editor) else {
+        return;
+    };
+    // The mouse is still down.
+    if editor.selections.pending_anchor().is_some() {
+        return;
+    }
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let from = sheet.from.to_offset(&snapshot);
+    let blank = snapshot
+        .chars_at(from)
+        .take_while(|character| character.is_whitespace())
+        .map(char::len_utf8)
+        .sum::<usize>();
+    let covered = MultiBufferOffset(from.0 + blank)..snapshot.len();
+    let covered_rows = sheet
+        .shown_rows
+        .and_then(|shown_rows| {
+            let markers = markers(editor)?;
+            let derivation =
+                Derivation::ending_at(from.0, &markers, &snapshot.text(), &snapshot, cx)?;
+            let (start, _) = derivation.after(shown_rows)?;
+            Some(MultiBufferOffset(start)..from)
+        })
+        .unwrap_or(from..from);
+    let jumped = editor
+        .selections
+        .disjoint_anchors()
+        .iter()
+        .any(|selection| {
+            let start = selection.start.to_offset(&snapshot);
+            covered.contains(&start) || covered_rows.contains(&start)
+        });
+    if jumped {
+        lift_sheet(editor, cx);
+    } else {
+        keep_selections_before(editor, from.0, window, cx);
+    }
+}
+
+fn keep_selections_before(
+    editor: &mut Editor,
+    from: usize,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let from = MultiBufferOffset(from);
+    let selections = editor.selections.disjoint_anchors();
+    if selections
+        .iter()
+        .all(|selection| selection.end.to_offset(&snapshot) <= from)
+    {
+        return;
+    }
+    let ranges = selections
+        .iter()
+        .map(|selection| {
+            selection.tail().to_offset(&snapshot).min(from)
+                ..selection.head().to_offset(&snapshot).min(from)
+        })
+        .collect::<Vec<_>>();
+    editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+        selections.select_ranges(ranges);
+    });
+}
+
+/// Scrolls as little as it takes to show the piece the cursor starts, which
+/// is the last thing on the page. One taller than the window shows its top.
+fn scroll_to_piece(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    let Some(visible_rows) = editor.visible_line_count() else {
+        return;
+    };
+    let snapshot = editor.display_snapshot(cx);
+    let cursor_row = editor
+        .selections
+        .newest::<Point>(&snapshot)
+        .head()
+        .to_display_point(&snapshot)
+        .row();
+    let top = snapshot.visual_y_for_row(f64::from(cursor_row.0));
+    let bottom = snapshot.visual_y_for_row(f64::from(snapshot.max_point().row().0) + 1.0);
+    let mut position = editor.scroll_position(cx);
+    let scrolled = snapshot.visual_y_for_row(position.y);
+    let target = scrolled.max(bottom - visible_rows).min(top);
+    if target != scrolled {
+        position.y = snapshot.row_for_visual_y(target);
+        editor.set_scroll_position(position, window, cx);
+    }
+}
+
+/// A display formula of several rows that can be uncovered one at a time.
+struct Derivation {
+    /// The lines of the note the formula's widget stands in for.
+    block: Range<usize>,
+    /// Where each row starts in the note.
+    row_starts: Vec<usize>,
+}
+
+impl Derivation {
+    fn ending_at(
+        end: usize,
+        markers: &MarkerSet,
+        text: &str,
+        snapshot: &MultiBufferSnapshot,
+        cx: &mut App,
+    ) -> Option<Self> {
+        let (block, source) = markers.blocks.iter().find_map(|marker| {
+            let BlockRenderKind::Math { source } = &marker.kind else {
+                return None;
+            };
+            let block =
+                marker.range.start.to_offset(snapshot).0..marker.range.end.to_offset(snapshot).0;
+            (block.end == end).then_some((block, source))
+        })?;
+        let source_start = block.start + text.get(block.clone())?.find(source.as_str())?;
+        let row_starts = math_render::row_starts(source)
+            .into_iter()
+            .map(|start| source_start + start)
+            .collect::<Vec<_>>();
+        // One that cannot be drawn with rows missing is uncovered whole.
+        (row_starts.len() > 1 && typeset_covered(source, 1, cx).is_some())
+            .then_some(Self { block, row_starts })
+    }
+
+    /// How many rows show when the one at `position` is the last, or `None`
+    /// for all of them.
+    fn rows_down_to(&self, position: usize, text: &str) -> Option<usize> {
+        if !(self.block.start..=self.block.end).contains(&position) {
+            return None;
+        }
+        // The indentation before a row is part of it.
+        let rest = text.get(position..)?;
+        let position = position + rest.len() - rest.trim_start_matches([' ', '\t']).len();
+        let shown_rows = self
+            .row_starts
+            .iter()
+            .filter(|start| **start <= position)
+            .count()
+            .max(1);
+        (shown_rows < self.row_starts.len()).then_some(shown_rows)
+    }
+
+    /// Where the row after the first `shown_rows` starts, and how many show
+    /// once it does.
+    fn after(&self, shown_rows: usize) -> Option<(usize, Option<usize>)> {
+        let start = *self.row_starts.get(shown_rows)?;
+        let shown_rows = shown_rows + 1;
+        Some((
+            start,
+            (shown_rows < self.row_starts.len()).then_some(shown_rows),
+        ))
+    }
+}
+
+fn block_ranges(markers: &MarkerSet, snapshot: &MultiBufferSnapshot) -> Vec<Range<usize>> {
+    markers
+        .blocks
+        .iter()
+        .map(|block| block.range.start.to_offset(snapshot).0..block.range.end.to_offset(snapshot).0)
+        .collect()
+}
+
+/// The end of the last line of a piece that is not blank.
+fn last_line_end(text: &str, piece: &Range<usize>) -> usize {
+    let written = piece.start + text[piece.clone()].trim_end().len();
+    text[written..]
+        .find('\n')
+        .map_or(text.len(), |newline| written + newline)
+}
+
+/// Splits a note into what is uncovered at one press: a block of `blocks`
+/// (sorted, and headings are among them), a list item with the lines nested
+/// under it, or the text up to a blank line. Blank lines belong to the piece
+/// before them, and frontmatter to the one after it.
+pub(crate) fn pieces(text: &str, blocks: &[Range<usize>]) -> Vec<Range<usize>> {
+    enum Open {
+        Nothing,
+        Block,
+        Text,
+        Item { indent: usize },
+    }
+
+    let frontmatter_end = blocks
+        .first()
+        .filter(|block| {
+            block.start == 0
+                && (text.starts_with("---") || text.starts_with("+++"))
+                && text[(*block).clone()].contains('\n')
+        })
+        .map_or(0, |block| block.end);
+
+    let mut starts = Vec::new();
+    let mut open = Open::Nothing;
+    let mut after_blank = true;
+    let mut block_end = frontmatter_end;
+    let mut blocks = blocks.iter().peekable();
+    let mut line_start = 0;
+    for line in text.split_inclusive('\n') {
+        let start = line_start;
+        line_start += line.len();
+        if start < block_end {
+            continue;
+        }
+        while blocks.next_if(|block| block.end < start).is_some() {}
+        let block = blocks.next_if(|block| block.start <= start);
+        if block.is_none() && line.trim().is_empty() {
+            after_blank = true;
+            continue;
+        }
+        if let Some(block) = block {
+            block_end = block.end;
+        }
+        let indent = line
+            .chars()
+            .map_while(|character| match character {
+                ' ' => Some(1),
+                '\t' => Some(4),
+                _ => None,
+            })
+            .sum::<usize>();
+        // A block nested in an item is one of its lines.
+        let nested = matches!(open, Open::Item { indent: item } if indent >= item + 2);
+        let follows_text = !after_blank && matches!(open, Open::Text | Open::Item { .. });
+        after_blank = false;
+        if nested {
+            continue;
+        }
+        let item = list_marker(line).filter(|marker| {
+            marker.interrupts_paragraph || !follows_text || matches!(open, Open::Item { .. })
+        });
+        let continues = follows_text && block.is_none() && item.is_none();
+        if continues {
+            continue;
+        }
+        starts.push(start);
+        open = if item.is_some() {
+            Open::Item { indent }
+        } else if block.is_some() {
+            Open::Block
+        } else {
+            Open::Text
+        };
+    }
+
+    // What comes before the first piece, blank lines and frontmatter, is
+    // part of it.
+    match starts.first_mut() {
+        Some(first) => *first = 0,
+        None if !text.is_empty() => starts.push(0),
+        None => {}
+    }
+    let ends = starts
+        .iter()
+        .skip(1)
+        .copied()
+        .chain([text.len()])
+        .collect::<Vec<_>>();
+    starts
+        .into_iter()
+        .zip(ends)
+        .map(|(start, end)| start..end)
+        .collect()
+}
+
+struct ListMarker {
+    /// Whether it starts a list right under a line of text. A line of prose
+    /// that happens to open with `1987.` does not.
+    interrupts_paragraph: bool,
+}
+
+fn list_marker(line: &str) -> Option<ListMarker> {
+    let line = line.trim();
+    if let Some(rest) = line.strip_prefix(['-', '*', '+']) {
+        // `- - -` is a rule.
+        let is_rule = line.starts_with(['-', '*'])
+            && line
+                .chars()
+                .all(|character| character.is_whitespace() || line.starts_with(character));
+        let is_marker = rest.is_empty() || rest.starts_with([' ', '\t']) && !is_rule;
+        return is_marker.then_some(ListMarker {
+            interrupts_paragraph: !rest.is_empty(),
+        });
+    }
+    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    let rest = line[digits..].strip_prefix(['.', ')'])?;
+    ((1..=9).contains(&digits) && (rest.is_empty() || rest.starts_with([' ', '\t']))).then_some(
+        ListMarker {
+            interrupts_paragraph: &line[..digits] == "1" && !rest.is_empty(),
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pieces;
+    use std::ops::Range;
+
+    /// Splits `text`, with `blocks` found by what they hold, and gives each
+    /// piece's text.
+    fn split<'a>(text: &'a str, blocks: &[&str]) -> Vec<&'a str> {
+        let mut searched = 0;
+        let blocks = blocks
+            .iter()
+            .map(|block| {
+                let start = searched + text[searched..].find(block).expect("a block of the text");
+                searched = start + block.len();
+                start..searched
+            })
+            .collect::<Vec<Range<usize>>>();
+        let ranges = pieces(text, &blocks);
+        assert_eq!(ranges.first().map_or(0, |piece| piece.start), 0);
+        assert_eq!(ranges.last().map_or(0, |piece| piece.end), text.len());
+        assert!(ranges.windows(2).all(|pair| pair[0].end == pair[1].start));
+        ranges.into_iter().map(|piece| &text[piece]).collect()
+    }
+
+    #[test]
+    fn a_paragraph_runs_to_a_blank_line() {
+        assert_eq!(
+            split("one\ntwo\n\nthree\n\n\nfour", &[]),
+            ["one\ntwo\n\n", "three\n\n\n", "four"]
+        );
+        assert_eq!(split("\n\none\n", &[]), ["\n\none\n"]);
+        assert_eq!(split("", &[]), Vec::<&str>::new());
+        assert_eq!(split("\n\n", &[]), ["\n\n"]);
+    }
+
+    #[test]
+    fn a_heading_is_a_piece() {
+        assert_eq!(
+            split("intro\n# One\ntext\n\n## Two\n", &["# One", "## Two"]),
+            ["intro\n", "# One\n", "text\n\n", "## Two\n"]
+        );
+    }
+
+    #[test]
+    fn a_list_item_keeps_its_nested_lines() {
+        let text = "- one\n  - nested\n\n  more\n- two\nlazy\n\n1. three\n2) four\n\nafter\n";
+        assert_eq!(
+            split(text, &[]),
+            [
+                "- one\n  - nested\n\n  more\n",
+                "- two\nlazy\n\n",
+                "1. three\n",
+                "2) four\n\n",
+                "after\n"
+            ]
+        );
+        let text = "- one\n  ```\n  code\n\n  code\n  ```\n- two\n```\ncode\n```\n";
+        assert_eq!(
+            split(text, &["  ```\n  code\n\n  code\n  ```", "```\ncode\n```"]),
+            [
+                "- one\n  ```\n  code\n\n  code\n  ```\n",
+                "- two\n",
+                "```\ncode\n```\n"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_list_can_start_right_under_text() {
+        assert_eq!(
+            split("so:\n- one\n- two\n", &[]),
+            ["so:\n", "- one\n", "- two\n"]
+        );
+        let prose = "it was in\n1987. A year\n-5 degrees\n**bold**\n";
+        assert_eq!(split(prose, &[]), [prose]);
+    }
+
+    #[test]
+    fn a_block_is_a_piece_whatever_it_holds() {
+        let fence = "```\n- a\n\n# b\n```";
+        let callout = "> [!note] Title\n> body\n>\n> more";
+        let table = "| a |\n| - |\n| 1 |";
+        let rule = "* * *";
+        let text = format!("text\n{fence}\n{callout}\n\n{table}\n{rule}\nend");
+        assert_eq!(
+            split(&text, &[fence, callout, table, rule]),
+            [
+                "text\n".to_string(),
+                format!("{fence}\n"),
+                format!("{callout}\n\n"),
+                format!("{table}\n"),
+                format!("{rule}\n"),
+                "end".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn frontmatter_belongs_to_the_first_piece() {
+        let frontmatter = "---\ntitle: x\n---";
+        let text = format!("{frontmatter}\n# One\n\ntext\n");
+        assert_eq!(
+            split(&text, &[frontmatter, "# One"]),
+            [format!("{frontmatter}\n# One\n\n"), "text\n".to_string()]
+        );
+        // A note can open with a rule.
+        assert_eq!(split("---\ntext", &["---"]), ["---\n", "text"]);
+        assert_eq!(split(frontmatter, &[frontmatter]), [frontmatter]);
+    }
+}

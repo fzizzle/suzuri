@@ -16,6 +16,7 @@ mod note_files;
 mod pdf_page;
 mod question_strip;
 mod sections;
+mod sheet;
 
 fn init_test(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -10565,4 +10566,42 @@ async fn test_the_overlay_does_not_move_text(cx: &mut TestAppContext) {
     assert!((top_row - 10.5).abs() < 0.05, "top row {top_row}");
     let cursor_y = cursor_y.expect("the cursor is in view");
     assert!((cursor_y - line_height * 1.5).abs() < gpui::px(1.));
+}
+
+/// The gutter marks a line whose fold hides something. A fold that a
+/// concealment covers whole hides nothing of its own, so the sheet can lie over
+/// the reader's folds without a mark appearing beside the last line showing.
+#[gpui::test]
+async fn test_a_concealment_over_a_whole_fold_is_no_fold_contract(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state("ˇone\ntwo\nthree\nfour");
+    cx.executor().run_until_parked();
+    let folded_rows = |editor: &mut Editor, cx: &mut Context<Editor>| {
+        let snapshot = editor.display_snapshot(cx);
+        (0..4)
+            .filter(|row| {
+                snapshot
+                    .fold_snapshot()
+                    .is_line_folded(MultiBufferRow(*row))
+            })
+            .collect::<Vec<_>>()
+    };
+    cx.update_editor(|editor, window, cx| {
+        editor.fold_ranges(vec![Point::new(1, 3)..Point::new(2, 5)], false, window, cx);
+        assert_eq!(folded_rows(editor, cx), [1, 2]);
+
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let conceal = |start: Point| Concealment {
+            range: snapshot.anchor_after(start)..snapshot.anchor_before(Point::new(3, 4)),
+            placeholder: hidden_placeholder(),
+            content_key: 0,
+        };
+        struct Owner;
+        editor.set_concealments(TypeId::of::<Owner>(), vec![conceal(Point::new(0, 3))], cx);
+        assert_eq!(folded_rows(editor, cx), Vec::<u32>::new());
+
+        // One that hides only the end of a fold leaves it a fold.
+        editor.set_concealments(TypeId::of::<Owner>(), vec![conceal(Point::new(2, 0))], cx);
+        assert!(folded_rows(editor, cx).contains(&1));
+    });
 }

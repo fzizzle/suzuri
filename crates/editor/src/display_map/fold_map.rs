@@ -709,7 +709,10 @@ impl FoldMap {
                     }) {
                         let (_, next_fold_range, next_is_concealment) = folds.next().unwrap();
                         // A region containing a real fold is a fold.
-                        is_concealment &= next_is_concealment;
+                        // SUZURI: Unless a concealment hides the whole of it. The fold is not
+                        // on screen then, and the line above must not get its gutter marker.
+                        is_concealment &=
+                            next_is_concealment || next_fold_range.end <= fold_range.end;
                         if next_fold_range.end > fold_range.end {
                             fold_range.end = next_fold_range.end;
                         }

@@ -826,7 +826,22 @@ impl Editor {
             self.remove_blocks(reveal, None, cx);
         }
     }
+
+    /// Lets the addons get ready for an edit while the ranges it will touch have yet to be worked
+    /// out. Commands work them out from the display, before they open a transaction or inside it.
+    pub(crate) fn prepare_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let hooks = self
+            .addons
+            .values()
+            .filter_map(|addon| addon.before_edit())
+            .collect::<Vec<_>>();
+        for hook in hooks {
+            hook(self, window, cx);
+        }
+    }
 }
+
+pub type BeforeEdit = fn(&mut Editor, &mut Window, &mut Context<Editor>);
 // SUZURI: end
 
 /// Addons allow storing per-editor state in other crates (e.g. Vim)
@@ -839,6 +854,12 @@ pub trait Addon: 'static {
         _: &mut Context<Editor>,
     ) -> Vec<CustomBlockId> {
         Vec::new()
+    }
+
+    // SUZURI: See `Editor::prepare_edit`. A function rather than a method doing the work, because
+    // the editor cannot be changed while the addon is borrowed from it.
+    fn before_edit(&self) -> Option<BeforeEdit> {
+        None
     }
 
     fn extend_key_context(&self, _: &mut KeyContext, _: &App) {}
@@ -8948,6 +8969,8 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> Option<TransactionId> {
         self.end_selection(window, cx);
+        // SUZURI: Vim's commands and the mouse get here without an editor action.
+        self.prepare_edit(window, cx);
         if let Some(tx_id) = self
             .buffer
             .update(cx, |buffer, cx| buffer.start_transaction_at(now, cx))

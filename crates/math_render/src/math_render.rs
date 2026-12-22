@@ -29,6 +29,10 @@
 //! is the only place that names RaTeX, so swapping engines does not reach into
 //! the editor.
 
+mod cover_rows;
+
+pub use cover_rows::{cover_rows, row_count, row_starts};
+
 use anyhow::{Context as _, Result};
 use gpui::{Hsla, Rgba};
 use ratex_layout::{LayoutOptions, layout, to_display_list};
