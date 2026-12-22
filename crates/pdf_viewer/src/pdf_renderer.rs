@@ -72,7 +72,7 @@ pub fn parse_metadata(pdf_bytes: &[u8]) -> Result<PdfMetadata> {
     })
 }
 
-fn pixmap_to_render_image(pixmap: &hayro::vello_cpu::Pixmap) -> Result<Arc<RenderImage>> {
+pub fn pixmap_to_render_image(pixmap: &hayro::vello_cpu::Pixmap) -> Result<Arc<RenderImage>> {
     let width = pixmap.width() as u32;
     let height = pixmap.height() as u32;
 

@@ -7,6 +7,7 @@
 //! surface. hayro text-extraction support comes from the same author's
 //! hayro fork.
 
+mod page_image;
 mod pdf_item;
 mod pdf_renderer;
 mod search;
@@ -15,10 +16,12 @@ mod toolbar;
 
 use hayro::vello_cpu::color::palette::css::WHITE;
 
+pub use page_image::{NoSuchPage, PageImage, render_page_image};
 pub use pdf_item::{PdfItem, is_pdf_path};
 pub use search::PdfSearchMatch;
 pub use toolbar::PdfViewToolbarControls;
 
+use std::any::Any;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -111,6 +114,11 @@ pub enum PdfViewEvent {
     TitleChanged,
 }
 
+/// Passed to `Item::navigate` to have a viewer show a page, counted from 0.
+pub struct PdfPageTarget {
+    pub page_index: usize,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct TextPosition {
     page: usize,
@@ -165,6 +173,8 @@ pub struct PdfViewer {
     /// The page last written into `page_input`. `None` makes the next frame
     /// write the current page, which is how a half-typed number is discarded.
     shown_page: Option<usize>,
+    /// The page `show_page` asked for, until a frame can scroll to it.
+    requested_page: Option<usize>,
     _page_input_subscription: Subscription,
 }
 
@@ -306,6 +316,7 @@ impl PdfViewer {
             active_search_match: None,
             page_input,
             shown_page: None,
+            requested_page: None,
             _page_input_subscription: page_input_subscription,
         };
         this.load_metadata(cx);
@@ -544,6 +555,34 @@ impl PdfViewer {
     /// viewport, as the first page does at the start of the document.
     fn scroll_to_page(&mut self, index: usize, cx: &mut Context<Self>) {
         self.scroll_to_page_point(index, 0.0, cx);
+    }
+
+    /// Shows page `page_index`, or the last one if the document is shorter.
+    /// Unlike `scroll_to_page` this may be called before the document has
+    /// loaded.
+    pub fn show_page(&mut self, page_index: usize, cx: &mut Context<Self>) {
+        self.requested_page = Some(page_index);
+        cx.notify();
+    }
+
+    /// Scrolls to the page `show_page` asked for, once the document has loaded
+    /// and the view has a width to lay it out at.
+    fn scroll_to_requested_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(last_page) = self.page_count().checked_sub(1) else {
+            return;
+        };
+        if self.requested_page.is_none() {
+            return;
+        }
+        if self.scroll_handle.bounds().size.width > px(0.0) {
+            if let Some(index) = self.requested_page.take() {
+                self.set_scroll_to_page_point(index.min(last_page), 0.0);
+            }
+        } else if self.page_bounds.borrow().is_empty() {
+            // The document loaded before the first frame, which is the one
+            // that finds out the width.
+            cx.defer_in(window, |_, _, cx| cx.notify());
+        }
     }
 
     /// Like `scroll_to_page`, but lines up the point `top` PDF points below
@@ -1177,6 +1216,7 @@ impl Render for PdfViewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.display_scale = window.scale_factor();
         self.keep_reading_position_across_resize();
+        self.scroll_to_requested_page(window, cx);
         self.request_visible_pages(cx);
 
         let content = if let Some(error) = &self.render_error {
@@ -1386,6 +1426,19 @@ impl Item for PdfViewer {
         }
     }
 
+    fn navigate(
+        &mut self,
+        data: Arc<dyn Any + Send>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(target) = data.downcast_ref::<PdfPageTarget>() else {
+            return false;
+        };
+        self.show_page(target.page_index, cx);
+        true
+    }
+
     fn tab_content_text(&self, _detail: usize, cx: &App) -> SharedString {
         self.pdf_item.read(cx).file_name().to_string().into()
     }
@@ -1495,6 +1548,7 @@ impl Item for PdfViewer {
                 active_search_match: None,
                 page_input,
                 shown_page: None,
+                requested_page: None,
                 _page_input_subscription: page_input_subscription,
             }
         })))
@@ -1652,7 +1706,7 @@ mod navigation_tests {
 
     /// A document of `page_count` blank Letter pages, with a cross-reference
     /// table whose offsets are real.
-    fn blank_pdf(page_count: usize) -> String {
+    pub(crate) fn blank_pdf(page_count: usize) -> String {
         blank_pdf_with_links(page_count, "")
     }
 
@@ -2194,6 +2248,77 @@ mod navigation_tests {
                 "confirming hands focus back to the pages"
             );
         });
+    }
+
+    fn navigate(viewer: &Entity<PdfViewer>, page_index: usize, cx: &mut VisualTestContext) {
+        let navigated = cx.update(|window, cx| {
+            let item: &dyn ItemHandle = viewer;
+            item.navigate(Arc::new(PdfPageTarget { page_index }), window, cx)
+        });
+        assert!(navigated);
+    }
+
+    #[gpui::test]
+    async fn navigating_shows_that_page(cx: &mut TestAppContext) {
+        let (viewer, cx, _dir) = open_viewer(cx).await;
+
+        for page_index in [6, 0, 3] {
+            navigate(&viewer, page_index, cx);
+            redraw(&viewer, cx);
+            assert_eq!(
+                scroll_offset(&viewer, cx),
+                page_top_offset(&viewer, page_index, cx)
+            );
+        }
+
+        navigate(&viewer, 99, cx);
+        redraw(&viewer, cx);
+        assert_eq!(
+            scroll_offset(&viewer, cx),
+            page_top_offset(&viewer, 9, cx),
+            "a page past the end shows the last one"
+        );
+
+        let handled = cx.update(|window, cx| {
+            let item: &dyn ItemHandle = &viewer;
+            item.navigate(Arc::new("another item's data"), window, cx)
+        });
+        assert!(!handled);
+    }
+
+    #[gpui::test]
+    async fn navigating_before_loading_shows_that_page_after(cx: &mut TestAppContext) {
+        let (viewer, cx, _dir) = open_viewer(cx).await;
+
+        // A view of its own, that has neither loaded nor been drawn yet.
+        let (pdf_item, project) = viewer.read_with(cx, |viewer, _| {
+            (viewer.pdf_item.clone(), viewer.project.clone())
+        });
+        for loads_before_first_frame in [false, true] {
+            let viewer = cx.update(|window, cx| {
+                cx.new(|cx| PdfViewer::new(pdf_item.clone(), project.clone(), window, cx))
+            });
+            navigate(&viewer, 6, cx);
+            assert!(viewer.read_with(cx, |viewer, _| viewer.metadata.is_none()));
+            if loads_before_first_frame {
+                cx.run_until_parked();
+                assert!(viewer.read_with(cx, |viewer, _| viewer.metadata.is_some()));
+            }
+            cx.update(|window, cx| {
+                let toolbar = cx.new(|_| PdfViewToolbarControls::new());
+                window.replace_root(cx, |_, _| PdfViewerTestView {
+                    viewer: viewer.clone(),
+                    toolbar,
+                });
+            });
+            cx.run_until_parked();
+            assert_eq!(
+                scroll_offset(&viewer, cx),
+                page_top_offset(&viewer, 6, cx),
+                "loaded before the first frame: {loads_before_first_frame}"
+            );
+            assert!(scroll_offset(&viewer, cx) < px(0.0));
+        }
     }
 
     #[gpui::test]

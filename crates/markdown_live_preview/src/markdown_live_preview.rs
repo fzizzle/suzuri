@@ -634,6 +634,7 @@ fn attach_live_preview(
                 let Some(worktree) = project.read(cx).worktree_for_id(*worktree_id, cx) else {
                     return;
                 };
+                pdf_page::files_changed(editor, &worktree, changes, cx);
                 let (
                     changed_images,
                     images_moved,
@@ -791,6 +792,7 @@ fn attach_live_preview(
         note_font_family: None,
         image_cache,
         image_files: Default::default(),
+        pdf_pages: pdf_page::PageStore::new(cx),
         markers: None,
         applied_blocks: Vec::new(),
         markdown_blocks: HashMap::default(),
@@ -837,6 +839,7 @@ struct LivePreviewAddon {
     /// on disk can be evicted from it. See `register_editor`.
     image_cache: Entity<RetainAllImageCache>,
     image_files: note_files::ImageFiles,
+    pdf_pages: Entity<pdf_page::PageStore>,
     markers: Option<Arc<MarkerSet>>,
     applied_blocks: Vec<AppliedBlock>,
     markdown_blocks: HashMap<(usize, usize), (String, Entity<Markdown>, Subscription)>,
@@ -1243,6 +1246,12 @@ enum BlockRenderKind {
         destination: Option<String>,
         alt: String,
     },
+    /// A page of a PDF, counted from 0 (`![[sheet.pdf#page=3|400]]`).
+    PdfPage {
+        target: String,
+        page_index: usize,
+        display_width: Option<f32>,
+    },
     /// An Obsidian note transclusion (`![[Note]]`, `![[Note#Heading]]`),
     /// rendered as a card holding the target note's markdown. The body is
     /// loaded asynchronously and reaches the widget through [`EmbedCache`].
@@ -1534,7 +1543,7 @@ struct AppliedBlock {
     // Compare the resolved path and shared content directly. Formatting the
     // full target into the source key would copy it on every selection move.
     embed: Option<Box<EmbedState>>,
-    /// Where an image's file was found, so that drawing it reads no folder.
+    /// Where an image's or a PDF's file was found, so that drawing it reads no folder.
     image_file: Option<note_files::Lookup>,
     /// Reused blocks skip construction, but still need their render results.
     math_keys: Vec<MathKey>,
@@ -2115,6 +2124,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     };
     let markers = addon.markers.clone();
     let image_cache = addon.image_cache.clone();
+    let pdf_pages = addon.pdf_pages.clone();
     let mut image_files = std::mem::take(&mut addon.image_files);
     let callout_collapse = addon.callout_collapse.clone();
     let applied_blocks = std::mem::take(&mut addon.applied_blocks);
@@ -2442,10 +2452,14 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 let revealed_end = revealed.end.to_point(&snapshot).row;
                 revealed_start <= end.row && start.row <= revealed_end
             });
-            if matches!(marker.kind, BlockRenderKind::Math { .. }) {
+            if matches!(
+                marker.kind,
+                BlockRenderKind::Math { .. } | BlockRenderKind::PdfPage { .. }
+            ) {
                 // Editing display math keeps the rendering on screen: the
                 // widget moves below the revealed source and live-updates
-                // as the formula is typed, following Obsidian.
+                // as the formula is typed, following Obsidian. A PDF page
+                // does too: collapsing one would move a screenful of text.
                 below = true;
             } else if !keeps_widget_when_selected || explicitly_revealed {
                 continue;
@@ -2517,6 +2531,9 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 image_destination(destination.as_deref(), &source).and_then(|destination| {
                     image_files.find(&destination, project.as_ref(), weak_editor.clone(), cx)
                 })
+            }
+            BlockRenderKind::PdfPage { target, .. } => {
+                image_files.find(target, project.as_ref(), weak_editor.clone(), cx)
             }
             _ => None,
         };
@@ -2621,6 +2638,14 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             {
                 1
             }
+            BlockRenderKind::PdfPage { .. } => {
+                let page = pdf_page::PageBlock::new(
+                    &marker.kind,
+                    image_file.as_ref(),
+                    marker.indent_columns,
+                );
+                pdf_pages.read(cx).rows(&weak_editor, page.as_ref())
+            }
             _ => marker.height_estimate,
         };
         let mut block_math = Vec::new();
@@ -2652,6 +2677,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 language_registry: language_registry.clone(),
                 project: project.clone(),
                 image_cache: image_cache.clone(),
+                pdf_pages: pdf_pages.clone(),
             }
         };
         let render = match &marker.kind {
@@ -2832,6 +2858,15 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     image_cache.clone(),
                 )
             }
+            BlockRenderKind::PdfPage { target, .. } => pdf_page::render_page_block(
+                pdf_pages.clone(),
+                pdf_page::PageBlock::new(&marker.kind, image_file.as_ref(), marker.indent_columns),
+                SharedString::from(target.clone()),
+                image_file == Some(note_files::Lookup::Missing),
+                weak_editor.clone(),
+                marker.range.clone(),
+                marker.indent_columns,
+            ),
             BlockRenderKind::Rule => render_rule_block(
                 weak_editor.clone(),
                 marker.range.clone(),
@@ -8038,6 +8073,7 @@ fn open_markdown_link_from(
         return;
     };
 
+    let pdf_page_index = pdf_page::pdf_target(destination).map(|(_, page_index)| page_index);
     let path_style = project.read(cx).path_style(cx);
     let named_file = (!decoded.is_empty() && !path_style.is_absolute(Path::new(&decoded)))
         .then(|| (decoded.clone(), source_directory.clone(), editor.clone()));
@@ -8126,6 +8162,9 @@ fn open_markdown_link_from(
                 note_files::open_file(workspace, path, window, cx)
             })?;
             let item = open.await?;
+            if let Some(page_index) = pdf_page_index {
+                cx.update(|window, cx| pdf_page::show_page(item.as_ref(), page_index, window, cx))?;
+            }
             if let Some(fragment) = fragment
                 && let Some(opened) = item.downcast::<Editor>()
             {
@@ -8164,6 +8203,19 @@ fn open_wikilink(editor: &WeakEntity<Editor>, target: &str, window: &mut Window,
     else {
         return;
     };
+
+    if let Some((file, page_index)) = pdf_page::pdf_target(target) {
+        pdf_page::open_wikilinked_page(
+            file,
+            page_index,
+            source_directory,
+            workspace,
+            editor.clone(),
+            window,
+            cx,
+        );
+        return;
+    }
 
     let path = if note.is_empty() {
         let Some(source_note) = source_note else {
@@ -8580,6 +8632,7 @@ struct CalloutBodyEditor {
     language_registry: Option<Arc<LanguageRegistry>>,
     project: Option<Entity<Project>>,
     image_cache: Entity<RetainAllImageCache>,
+    pdf_pages: Entity<pdf_page::PageStore>,
 }
 
 /// Where the text of an embedded body editor lives in `editor`.
@@ -8725,6 +8778,7 @@ impl CalloutBodyEditor {
             attach_live_preview(&mut editor, Some(parent), window, cx);
             if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
                 addon.image_cache = self.image_cache.clone();
+                addon.pdf_pages = self.pdf_pages.clone();
             }
             editor
         });
@@ -11109,7 +11163,8 @@ impl Extraction<'_> {
     /// A target that names an image (`![[photo.png]]`, with Obsidian's
     /// `![[photo.png|640]]` width syntax) becomes an image block, resolved
     /// like a regular markdown image destination — relative to the buffer's
-    /// directory. Anything else is a note transclusion (`![[Some Note]]`,
+    /// directory. One that names a PDF (`![[sheet.pdf#page=3]]`) shows that
+    /// page. Anything else is a note transclusion (`![[Some Note]]`,
     /// `![[Some Note#Part]]`), whose target is a note name resolved against
     /// the whole project rather than a path.
     fn embed_block(&mut self, embed_start: usize, embed_end: usize, inner: &str) {
@@ -11131,19 +11186,32 @@ impl Extraction<'_> {
             Some((target, size)) => (target.trim(), Some(size)),
             None => (inner.trim(), None),
         };
+        let display_width = size
+            .map(|size| {
+                size.chars()
+                    .take_while(|character| character.is_ascii_digit())
+                    .collect::<String>()
+            })
+            .and_then(|width| width.parse::<f32>().ok())
+            .filter(|width| *width > 0.);
+        if let Some((file, page_index)) = pdf_page::pdf_target(target) {
+            self.push_block_rows(
+                row,
+                row,
+                1,
+                BlockRenderKind::PdfPage {
+                    target: file.to_string(),
+                    page_index,
+                    display_width,
+                },
+            );
+            return;
+        }
         let is_image = Path::new(target)
             .extension()
             .and_then(|extension| extension.to_str())
             .is_some_and(is_image_extension);
         if is_image {
-            let display_width = size
-                .map(|size| {
-                    size.chars()
-                        .take_while(|character| character.is_ascii_digit())
-                        .collect::<String>()
-                })
-                .and_then(|width| width.parse::<f32>().ok())
-                .filter(|width| *width > 0.);
             self.push_block_rows(
                 row,
                 row,
@@ -12401,6 +12469,7 @@ fn heading_level(node: tree_sitter::Node) -> u32 {
 
 mod diagram_tab;
 mod note_files;
+mod pdf_page;
 
 #[cfg(test)]
 mod tests;

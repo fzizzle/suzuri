@@ -6,19 +6,19 @@ use workspace::Workspace;
 
 /// A vault on disk with one of its notes open. Lookups read the disk itself,
 /// so the project's fake file system holds the same files at the same paths.
-struct Vault<'a> {
-    folder: PathBuf,
+pub(super) struct Vault<'a> {
+    pub(super) folder: PathBuf,
     fs: Arc<project::FakeFs>,
-    workspace: Entity<Workspace>,
-    editor: Entity<Editor>,
-    cx: &'a mut VisualTestContext,
+    pub(super) workspace: Entity<Workspace>,
+    pub(super) editor: Entity<Editor>,
+    pub(super) cx: &'a mut VisualTestContext,
     _directory: tempfile::TempDir,
 }
 
 impl<'a> Vault<'a> {
     /// `opened` is what the window was opened on: the vault's folder when
     /// empty, or a path in it.
-    async fn open(
+    pub(super) async fn open(
         cx: &'a mut TestAppContext,
         files: &[(&str, &str)],
         note: &str,
@@ -63,7 +63,7 @@ impl<'a> Vault<'a> {
         }
     }
 
-    async fn write(&self, path: &str, content: &str) {
+    pub(super) async fn write(&self, path: &str, content: &str) {
         write_file(&self.fs, &self.folder.join(path), content).await;
     }
 

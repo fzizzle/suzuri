@@ -1,0 +1,561 @@
+use super::note_files::Vault;
+use super::*;
+use crate::pdf_page::{PageStore, pdf_target};
+use editor::display_map::DisplayRow;
+use gpui::{Bounds, Pixels, VisualTestContext, px};
+use pdf_viewer::PdfViewer;
+use std::time::Duration;
+
+/// A PDF of blank pages, one of each size in points.
+fn sheet(page_sizes: &[(u32, u32)]) -> String {
+    let kids = (0..page_sizes.len())
+        .map(|index| format!("{} 0 R", index + 3))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        format!(
+            "<< /Type /Pages /Kids [{kids}] /Count {} >>",
+            page_sizes.len()
+        ),
+    ];
+    objects.extend(page_sizes.iter().map(|(width, height)| {
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] >>")
+    }));
+
+    let mut pdf = "%PDF-1.7\n".to_string();
+    let mut offsets = Vec::new();
+    for (index, object) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.push_str(&format!("{} 0 obj\n{object}\nendobj\n", index + 1));
+    }
+    let xref = pdf.len();
+    let size = objects.len() + 1;
+    pdf.push_str(&format!("xref\n0 {size}\n0000000000 65535 f \n"));
+    for offset in offsets {
+        pdf.push_str(&format!("{offset:010} 00000 n \n"));
+    }
+    pdf.push_str(&format!(
+        "trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+    ));
+    pdf
+}
+
+fn store(editor: &Entity<Editor>, cx: &VisualTestContext) -> Entity<PageStore> {
+    editor.read_with(cx, |editor, _| {
+        editor
+            .addon::<LivePreviewAddon>()
+            .expect("live preview is attached")
+            .pdf_pages
+            .clone()
+    })
+}
+
+/// The pages with a picture and how many pixels large it is.
+fn pictures(vault: &Vault) -> Vec<(usize, i32, i32)> {
+    let store = store(&vault.editor, vault.cx);
+    store.read_with(vault.cx, |store, _| {
+        store
+            .pictures()
+            .into_iter()
+            .map(|(number, size)| (number, size.width.0, size.height.0))
+            .collect()
+    })
+}
+
+fn draw(vault: &mut Vault) {
+    vault.cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    vault.cx.run_until_parked();
+}
+
+fn bounds(vault: &mut Vault, selector: &'static str) -> Bounds<Pixels> {
+    vault
+        .cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is not on the screen"))
+}
+
+fn put_cursor_on_row(vault: &mut Vault, row: u32) {
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([Point::new(row, 0)..Point::new(row, 0)]);
+        });
+    });
+    vault.cx.run_until_parked();
+}
+
+#[test]
+fn pdf_targets_are_parsed() {
+    for (target, expected) in [
+        ("a.pdf", Some(("a.pdf", 0))),
+        ("a.pdf#page=3", Some(("a.pdf", 2))),
+        ("a.pdf#page=3&width=2", Some(("a.pdf", 2))),
+        ("a.pdf#width=2&page=3", Some(("a.pdf", 2))),
+        ("a.pdf|400", Some(("a.pdf", 0))),
+        ("a.pdf#page=3|400", Some(("a.pdf", 2))),
+        ("A.PDF#page=0", Some(("A.PDF", 0))),
+        ("a.pdf#height=5", Some(("a.pdf", 0))),
+        ("a.pdf#page=two", Some(("a.pdf", 0))),
+        (" week 1/a b.pdf #page=2", Some(("week 1/a b.pdf", 1))),
+        ("a.pdf.md", None),
+        ("a.png#page=2", None),
+        ("Note#a.pdf", None),
+        ("Note", None),
+        ("", None),
+    ] {
+        assert_eq!(pdf_target(target), expected, "{target:?}");
+    }
+}
+
+#[gpui::test]
+async fn test_a_pdf_embed_draws_the_page(cx: &mut TestAppContext) {
+    let note = "Intro\n\n![[sheet.pdf#page=2|200]]\n\nMiddle\n\n![[sheet.pdf|300]]\n\nEnd\n";
+    let pdf = sheet(&[(300, 100), (100, 150)]);
+    let mut vault = Vault::open(
+        cx,
+        &[("week/Note.md", note), ("lectures/sheet.pdf", &pdf)],
+        "week/Note.md",
+        "week/Note.md",
+    )
+    .await;
+    draw(&mut vault);
+
+    let second = bounds(&mut vault, "mdlp-pdf-page-2");
+    let first = bounds(&mut vault, "mdlp-pdf-page-1");
+    assert_eq!(second.size, gpui::size(px(200.), px(300.)));
+    assert_eq!(first.size, gpui::size(px(300.), px(100.)));
+    assert!(first.top() > second.bottom());
+    let scale = vault.cx.update(|window, _| window.scale_factor()) as i32;
+    assert_eq!(
+        pictures(&vault),
+        [(1, 300 * scale, 100 * scale), (2, 200 * scale, 300 * scale)]
+    );
+
+    // With the cursor on its line the source shows, and the page stays put
+    // under it instead of pulling up everything after it.
+    put_cursor_on_row(&mut vault, 2);
+    draw(&mut vault);
+    let shown = vault
+        .editor
+        .update(vault.cx, |editor, cx| editor.display_text(cx));
+    assert!(shown.contains("![[sheet.pdf#page=2|200]]"), "{shown}");
+    assert!(!shown.contains("![[sheet.pdf|300]]"), "{shown}");
+    let moved = bounds(&mut vault, "mdlp-pdf-page-1").top() - first.top();
+    assert!(moved > px(0.) && moved < px(60.), "moved by {moved:?}");
+    assert_eq!(bounds(&mut vault, "mdlp-pdf-page-2").size, second.size);
+
+    let text = vault
+        .editor
+        .read_with(vault.cx, |editor, cx| editor.text(cx));
+    assert_eq!(text, note);
+}
+
+/// Pages are white until they are drawn, at the size they will most likely
+/// have, so that reading on does not mean chasing the text.
+#[gpui::test]
+async fn test_a_page_keeps_its_place_while_it_is_drawn(cx: &mut TestAppContext) {
+    let pdf = sheet(&[(300, 100); 3]);
+    let mut vault = Vault::open(
+        cx,
+        &[("Note.md", "Intro\n"), ("sheet.pdf", &pdf)],
+        "Note.md",
+        "Note.md",
+    )
+    .await;
+    let set_text = |vault: &mut Vault, text: &str| {
+        vault.editor.update_in(vault.cx, |editor, window, cx| {
+            editor.set_text(text, window, cx);
+            recompute(editor, cx);
+        });
+        vault.cx.update(|window, cx| window.draw(cx).clear(cx));
+    };
+
+    // Nothing is known about the file yet, so its page is taken for an A4 one.
+    set_text(&mut vault, "Intro\n\n![[sheet.pdf|210]]\n\nEnd\n");
+    let page = vault.cx.debug_bounds("mdlp-pdf-page-1");
+    assert_eq!(
+        page.map(|bounds| bounds.size),
+        Some(gpui::size(px(210.), px(297.)))
+    );
+    assert_eq!(pictures(&vault), []);
+    vault.cx.run_until_parked();
+    draw(&mut vault);
+    let page = bounds(&mut vault, "mdlp-pdf-page-1");
+    assert_eq!(page.size, gpui::size(px(210.), px(70.)));
+
+    // Its other pages are taken to be like the one already seen.
+    set_text(&mut vault, "Intro\n\n![[sheet.pdf#page=3|210]]\n\nEnd\n");
+    let page = vault.cx.debug_bounds("mdlp-pdf-page-3");
+    assert_eq!(
+        page.map(|bounds| bounds.size),
+        Some(gpui::size(px(210.), px(70.)))
+    );
+    assert!(!pictures(&vault).iter().any(|(number, ..)| *number == 3));
+}
+
+#[gpui::test]
+async fn test_only_pages_near_the_screen_are_drawn(cx: &mut TestAppContext) {
+    const PAGES: usize = 30;
+    let mut note = "Intro\n".to_string();
+    for number in 1..=PAGES {
+        note.push_str(&format!("\n![[sheet.pdf#page={number}]]\n"));
+    }
+    let pdf = sheet(&[(600, 800); PAGES]);
+    let mut vault = Vault::open(
+        cx,
+        &[("Note.md", &note), ("sheet.pdf", &pdf)],
+        "Note.md",
+        "Note.md",
+    )
+    .await;
+    draw(&mut vault);
+    let numbers = |vault: &Vault| {
+        pictures(vault)
+            .into_iter()
+            .map(|(number, ..)| number)
+            .collect::<Vec<_>>()
+    };
+    let first = numbers(&vault);
+    assert!(first.starts_with(&[1]) && first.len() <= 3, "{first:?}");
+
+    let mut seen = first.into_iter().collect::<HashSet<_>>();
+    for _ in 0..10 {
+        vault.editor.update_in(vault.cx, |editor, window, cx| {
+            let mut position = editor.scroll_position(cx);
+            position.y += 20.;
+            editor.set_scroll_position(position, window, cx);
+        });
+        draw(&mut vault);
+        let kept = pictures(&vault);
+        let bytes = kept
+            .iter()
+            .map(|(_, width, height)| 4 * width * height)
+            .sum::<i32>();
+        assert!(bytes <= 80 * 1024 * 1024, "{bytes} bytes for {kept:?}");
+        seen.extend(kept.into_iter().map(|(number, ..)| number));
+    }
+    assert!(seen.len() > 3, "scrolling draws further pages: {seen:?}");
+    assert!(
+        !numbers(&vault).contains(&1),
+        "the first page has long been off the screen"
+    );
+
+    // Coming back to it draws it again.
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        editor.set_scroll_position(gpui::Point::default(), window, cx);
+    });
+    draw(&mut vault);
+    draw(&mut vault);
+    assert!(numbers(&vault).contains(&1));
+}
+
+/// Slides take up far less room than the A4 pages they are first taken for.
+/// The editor gives up on blocks that keep shrinking as it lays them out, and
+/// panics in a debug build.
+#[gpui::test]
+async fn test_a_screenful_of_slides_can_be_laid_out(cx: &mut TestAppContext) {
+    let slide = sheet(&[(160, 90)]);
+    let mut note = "Intro\n".to_string();
+    let mut names = Vec::new();
+    for index in 0..40 {
+        note.push_str(&format!("\n![[slide-{index}.pdf|100]]\n"));
+        names.push(format!("slide-{index}.pdf"));
+    }
+    let mut files = vec![("Note.md", note.as_str())];
+    files.extend(names.iter().map(|name| (name.as_str(), slide.as_str())));
+    let mut vault = Vault::open(cx, &files, "Note.md", "Note.md").await;
+    for width in [700., 90., 400.] {
+        vault.cx.simulate_resize(gpui::size(px(width), px(900.)));
+        for _ in 0..4 {
+            draw(&mut vault);
+            vault
+                .cx
+                .executor()
+                .advance_clock(Duration::from_millis(250));
+            vault.cx.run_until_parked();
+        }
+    }
+    let drawn = store(&vault.editor, vault.cx).read_with(vault.cx, |store, _| store.pictures());
+    assert!(drawn.len() > 5, "only {} slides on the screen", drawn.len());
+}
+
+#[gpui::test]
+async fn test_a_page_is_drawn_again_at_a_new_width(cx: &mut TestAppContext) {
+    let pdf = sheet(&[(100, 100)]);
+    let mut vault = Vault::open(
+        cx,
+        &[
+            ("Note.md", "Intro\n\n![[sheet.pdf]]\n\nEnd\n"),
+            ("sheet.pdf", &pdf),
+        ],
+        "Note.md",
+        "Note.md",
+    )
+    .await;
+    draw(&mut vault);
+    let scale = vault.cx.update(|window, _| window.scale_factor()) as i32;
+    assert_eq!(pictures(&vault), [(1, 800 * scale, 800 * scale)]);
+
+    vault.cx.simulate_resize(gpui::size(px(500.), px(900.)));
+    draw(&mut vault);
+    let width = f32::from(bounds(&mut vault, "mdlp-pdf-page-1").size.width) as i32;
+    assert!(width < 500, "the page fits the window, {width} wide");
+    assert_eq!(
+        pictures(&vault),
+        [(1, 800 * scale, 800 * scale)],
+        "while the window is being resized the old picture is stretched"
+    );
+    vault
+        .cx
+        .executor()
+        .advance_clock(Duration::from_millis(250));
+    vault.cx.run_until_parked();
+    assert_eq!(pictures(&vault), [(1, width * scale, width * scale)]);
+}
+
+#[gpui::test]
+async fn test_a_rewritten_pdf_is_drawn_again(cx: &mut TestAppContext) {
+    let mut vault = Vault::open(
+        cx,
+        &[
+            ("Note.md", "Intro\n\n![[sheet.pdf#page=2|200]]\n\nEnd\n"),
+            ("sheet.pdf", &sheet(&[(100, 100)])),
+        ],
+        "Note.md",
+        "",
+    )
+    .await;
+    draw(&mut vault);
+    assert!(vault.cx.debug_bounds("mdlp-pdf-problem").is_some());
+
+    let rewrite = async |vault: &mut Vault, content: &str| {
+        vault.write("sheet.pdf", content).await;
+        vault.cx.run_until_parked();
+        draw(vault);
+        vault
+            .cx
+            .executor()
+            .advance_clock(Duration::from_millis(250));
+        vault.cx.run_until_parked();
+        draw(vault);
+    };
+    rewrite(&mut vault, &sheet(&[(100, 100); 2])).await;
+    let page = bounds(&mut vault, "mdlp-pdf-page-2");
+    assert_eq!(page.size, gpui::size(px(200.), px(200.)));
+
+    // Half a file is what a compiler leaves until it is done.
+    rewrite(&mut vault, "%PDF-1.7\n").await;
+    assert_eq!(pictures(&vault).len(), 1);
+    assert!(vault.cx.debug_bounds("mdlp-pdf-problem").is_none());
+
+    rewrite(&mut vault, &sheet(&[(100, 50); 2])).await;
+    let page = bounds(&mut vault, "mdlp-pdf-page-2");
+    assert_eq!(page.size, gpui::size(px(200.), px(100.)));
+}
+
+#[gpui::test]
+async fn test_a_missing_pdf_shows_its_name(cx: &mut TestAppContext) {
+    let mut vault = Vault::open(
+        cx,
+        &[("Note.md", "Intro\n\n![[lectures/sheet.pdf#page=2]]\n")],
+        "Note.md",
+        "Note.md",
+    )
+    .await;
+    let name = bounds(&mut vault, "mdlp-missing-file");
+    assert!(name.size.width > px(0.) && name.size.height > px(0.));
+    let file = vault.editor.read_with(vault.cx, |editor, _| {
+        let addon = editor.addon::<LivePreviewAddon>().expect("live preview");
+        match &addon.applied_blocks[0].kind {
+            BlockRenderKind::PdfPage { target, .. } => target.clone(),
+            _ => panic!("the embed is a page"),
+        }
+    });
+    assert_eq!(
+        crate::note_files::absent_image_text(&file, true),
+        "sheet.pdf not found"
+    );
+}
+
+#[gpui::test]
+async fn test_a_page_past_the_end_says_so(cx: &mut TestAppContext) {
+    let mut vault = Vault::open(
+        cx,
+        &[
+            (
+                "Note.md",
+                "Intro\n\n![[sheet.pdf#page=9]]\n\n![[broken.pdf]]\n\nEnd\n",
+            ),
+            ("sheet.pdf", &sheet(&[(100, 100); 4])),
+            ("broken.pdf", "not a document"),
+        ],
+        "Note.md",
+        "Note.md",
+    )
+    .await;
+    draw(&mut vault);
+    let mut problems =
+        store(&vault.editor, vault.cx).read_with(vault.cx, |store, _| store.problems());
+    problems.sort();
+    assert_eq!(
+        problems,
+        [
+            "broken.pdf could not be drawn",
+            "sheet.pdf has 4 pages, no page 9"
+        ]
+    );
+    let line = bounds(&mut vault, "mdlp-pdf-problem");
+    assert!(line.size.height > px(0.) && line.size.height < px(40.));
+    let rows = vault.editor.update(vault.cx, |editor, cx| {
+        editor.display_snapshot(cx).max_point().row()
+    });
+    assert_eq!(rows, DisplayRow(7), "each problem takes one line");
+}
+
+#[gpui::test]
+async fn test_a_callout_shares_the_pages_of_its_note(cx: &mut TestAppContext) {
+    let mut vault = Vault::open(
+        cx,
+        &[
+            (
+                "week/Note.md",
+                "Intro\n\n> [!note] Slide\n> ![[sheet.pdf#page=2|200]]\n\nEnd\n",
+            ),
+            ("lectures/sheet.pdf", &sheet(&[(100, 100); 2])),
+        ],
+        "week/Note.md",
+        "week/Note.md",
+    )
+    .await;
+    let bodies = callout_body_editors(&vault.editor, vault.cx);
+    let [body] = bodies.as_slice() else {
+        panic!("expected one callout");
+    };
+    assert_eq!(store(body, vault.cx), store(&vault.editor, vault.cx));
+    let page = bounds(&mut vault, "mdlp-pdf-page-2");
+    assert_eq!(page.size, gpui::size(px(200.), px(200.)));
+    assert_eq!(pictures(&vault).len(), 1);
+}
+
+#[gpui::test]
+async fn test_closing_the_note_releases_its_pages(cx: &mut TestAppContext) {
+    let vault = Vault::open(
+        cx,
+        &[
+            ("Note.md", "Intro\n\n![[sheet.pdf]]\n\nEnd\n"),
+            ("sheet.pdf", &sheet(&[(100, 100)])),
+        ],
+        "Note.md",
+        "Note.md",
+    )
+    .await;
+    let store = store(&vault.editor, vault.cx).downgrade();
+    assert_eq!(pictures(&vault).len(), 1);
+    let Vault {
+        workspace,
+        editor,
+        cx,
+        ..
+    } = vault;
+    drop(editor);
+    workspace
+        .update_in(cx, |workspace, window, cx| {
+            workspace.active_pane().update(cx, |pane, cx| {
+                pane.close_all_items(&Default::default(), window, cx)
+            })
+        })
+        .await
+        .expect("failed to close the note");
+    cx.run_until_parked();
+    assert!(store.upgrade().is_none());
+}
+
+#[gpui::test]
+async fn test_a_pdf_link_opens_the_page(cx: &mut TestAppContext) {
+    let note = "Intro\n\n![[my sheet.pdf#page=2|200]]\n\nEnd\n";
+    let mut vault = Vault::open(
+        cx,
+        &[
+            ("week/Note.md", note),
+            ("lectures/my sheet.pdf", &sheet(&[(600, 800); 5])),
+        ],
+        "week/Note.md",
+        "week/Note.md",
+    )
+    .await;
+    vault.cx.executor().allow_parking();
+    vault.cx.update(|_, cx| pdf_viewer::init(cx));
+    draw(&mut vault);
+    let link = vault.editor.downgrade();
+    let sheet_path = vault.folder.join("lectures/my sheet.pdf");
+
+    // Where the top of `page` is, once the link has been followed.
+    let page_top = |vault: &mut Vault, page: &'static str| {
+        vault.cx.run_until_parked();
+        draw(vault);
+        draw(vault);
+        let opened = vault.workspace.read_with(vault.cx, |workspace, cx| {
+            let path = workspace.active_item(cx)?.project_path(cx)?;
+            workspace.active_item_as::<PdfViewer>(cx)?;
+            let worktree = workspace
+                .project()
+                .read(cx)
+                .worktree_for_id(path.worktree_id, cx)?;
+            Some(worktree.read(cx).absolutize(&path.path))
+        });
+        assert_eq!(opened.as_ref(), Some(&sheet_path));
+        bounds(vault, page).top()
+    };
+
+    vault
+        .cx
+        .update(|window, cx| open_wikilink(&link, "my sheet.pdf", window, cx));
+    let top = page_top(&mut vault, "pdf-page-0");
+
+    vault
+        .cx
+        .update(|window, cx| open_wikilink(&link, "my sheet.pdf#page=3", window, cx));
+    assert_eq!(page_top(&mut vault, "pdf-page-2"), top);
+
+    vault.cx.update(|window, cx| {
+        open_markdown_link(&link, "my%20sheet.pdf#page=4", window, cx);
+    });
+    assert_eq!(page_top(&mut vault, "pdf-page-3"), top);
+
+    // A click on a page drawn in the note opens it there, and leaves the
+    // cursor where it was.
+    let editor = vault.editor.clone();
+    vault
+        .workspace
+        .update_in(vault.cx, |workspace, window, cx| {
+            workspace.activate_item(&editor, true, true, window, cx);
+        });
+    draw(&mut vault);
+    let page = bounds(&mut vault, "mdlp-pdf-page-2");
+    vault.cx.simulate_click(page.center(), Modifiers::default());
+    assert_eq!(page_top(&mut vault, "pdf-page-1"), top);
+    let cursor = editor.update(vault.cx, |editor, cx| {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        editor.selections.newest_anchor().head().to_point(&snapshot)
+    });
+    assert_eq!(cursor, Point::new(0, 0));
+    let viewers = vault.workspace.read_with(vault.cx, |workspace, cx| {
+        workspace.items_of_type::<PdfViewer>(cx).count()
+    });
+    assert_eq!(viewers, 1, "every link leads to the same tab");
+
+    vault
+        .cx
+        .update(|window, cx| open_wikilink(&link, "gone.pdf#page=3", window, cx));
+    vault.cx.run_until_parked();
+    let toast =
+        workspace::notifications::NotificationId::Named("markdown-live-preview-wikilink".into());
+    assert!(
+        vault
+            .workspace
+            .read_with(vault.cx, |workspace, _| workspace.has_notification(&toast))
+    );
+}

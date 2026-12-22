@@ -1,0 +1,727 @@
+//! Pages of PDF files in a note: `![[sheet.pdf#page=3]]` draws the page, and a
+//! link to `sheet.pdf#page=3` opens the file there.
+//!
+//! A note can embed dozens of pages, and each one drawn is many megabytes. So
+//! a page is only drawn once its block is, one at a time in the background,
+//! and few pages are kept once they are off the screen.
+
+use std::{
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+use anyhow::Context as _;
+use collections::{HashMap, HashSet};
+use editor::{
+    Editor,
+    display_map::{BlockContext, RenderBlock},
+};
+use gpui::{
+    AnyElement, App, AppContext as _, AsyncWindowContext, Context, Entity, MouseButton,
+    RenderImage, Size, Task, WeakEntity, Window,
+};
+use multi_buffer::Anchor;
+use pdf_viewer::{NoSuchPage, PageImage, PdfPageTarget};
+use project::{PathChange, UpdatedEntriesSet, Worktree};
+use ui::prelude::*;
+use workspace::{ItemHandle, Workspace};
+
+use super::{
+    BlockRenderKind, LivePreviewAddon, note_editor,
+    note_files::{self, Lookup},
+    reveal_source_on_mouse_down,
+};
+
+/// Close to the size A4 has on paper, so that a page can be read without
+/// filling a wide window.
+const DEFAULT_PAGE_WIDTH: f32 = 800.;
+const MAX_PIXEL_WIDTH: f32 = 2000.;
+const A4_ASPECT: f32 = 297. / 210.;
+/// Enough to scroll back a page or two without waiting for it.
+const MAX_OFF_SCREEN_BYTES: usize = 32 * 1024 * 1024;
+/// How long the width or the file must stay the same before a page that
+/// already has a picture is drawn again.
+const REDRAW_DELAY: Duration = Duration::from_millis(200);
+
+/// Splits what a link names into a PDF file and a page, counted from 0:
+/// `a.pdf#page=3&width=2` is page 2 of `a.pdf`. `None` if it is not a PDF.
+pub(crate) fn pdf_target(target: &str) -> Option<(&str, usize)> {
+    let target = target.split_once('|').map_or(target, |(target, _)| target);
+    let (file, fragment) = target.split_once('#').unwrap_or((target, ""));
+    let file = file.trim();
+    if !pdf_viewer::is_pdf_path(Path::new(file)) {
+        return None;
+    }
+    let page_number = fragment
+        .split('&')
+        .find_map(|parameter| parameter.trim().strip_prefix("page="))
+        .and_then(|number| number.parse::<usize>().ok())
+        .unwrap_or(1);
+    Some((file, page_number.saturating_sub(1)))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct PageKey {
+    path: PathBuf,
+    index: usize,
+}
+
+/// A page whose file was found, as one of a note's blocks shows it.
+#[derive(Clone)]
+pub(crate) struct PageBlock {
+    page: PageKey,
+    display_width: Option<f32>,
+    indent_columns: u32,
+}
+
+impl PageBlock {
+    pub(crate) fn new(
+        kind: &BlockRenderKind,
+        file: Option<&Lookup>,
+        indent_columns: u32,
+    ) -> Option<Self> {
+        let BlockRenderKind::PdfPage {
+            page_index,
+            display_width,
+            ..
+        } = kind
+        else {
+            return None;
+        };
+        let Some(Lookup::Found(path)) = file else {
+            return None;
+        };
+        Some(Self {
+            page: PageKey {
+                path: path.clone(),
+                index: *page_index,
+            },
+            display_width: *display_width,
+            indent_columns,
+        })
+    }
+}
+
+/// What the height of an editor's pages depends on, in pixels.
+#[derive(Clone, Copy, PartialEq)]
+struct TextMetrics {
+    text_width: f32,
+    em_width: f32,
+    line_height: f32,
+}
+
+/// For an editor that has not been drawn yet. Its blocks are given their real
+/// height right after its first frame.
+const UNKNOWN_METRICS: TextMetrics = TextMetrics {
+    text_width: DEFAULT_PAGE_WIDTH,
+    em_width: 0.,
+    line_height: 24.,
+};
+
+struct Page {
+    /// Height over width.
+    aspect: Option<f32>,
+    picture: Option<Picture>,
+    /// What to say instead of drawing the page.
+    problem: Option<SharedString>,
+    /// The file has changed since it was last read, or was never read.
+    outdated: bool,
+    last_frame: usize,
+}
+
+struct Picture {
+    image: Arc<RenderImage>,
+    /// The width asked for, which a page too tall to draw at it falls short of.
+    pixel_width: u32,
+}
+
+impl Default for Page {
+    fn default() -> Self {
+        Self {
+            aspect: None,
+            picture: None,
+            problem: None,
+            outdated: true,
+            last_frame: 0,
+        }
+    }
+}
+
+impl Page {
+    fn needs_drawing(&self, pixel_width: u32) -> bool {
+        self.outdated
+            || self.problem.is_none()
+                && self
+                    .picture
+                    .as_ref()
+                    .is_none_or(|picture| picture.pixel_width != pixel_width)
+    }
+}
+
+/// The pages a note shows. The editors that draw its callouts and embedded
+/// notes share it.
+#[derive(Default)]
+pub(crate) struct PageStore {
+    pages: HashMap<PageKey, Page>,
+    /// The aspect of the last page drawn from each file, which its other pages
+    /// most likely have too.
+    aspects: HashMap<PathBuf, f32>,
+    /// The pages the current frame has asked for so far, and how many pixels
+    /// wide.
+    asked: Vec<(PageKey, u32)>,
+    /// The same for the last complete frame, from top to bottom.
+    on_screen: Vec<(PageKey, u32)>,
+    frame: usize,
+    drawing: Option<Task<()>>,
+    editors: HashMap<WeakEntity<Editor>, TextMetrics>,
+    /// The editors whose metrics the current frame found to have changed, and
+    /// what they were before it.
+    remeasured: HashMap<WeakEntity<Editor>, Option<TextMetrics>>,
+}
+
+impl PageStore {
+    pub(crate) fn new(cx: &mut App) -> Entity<Self> {
+        cx.new(|cx| {
+            // An image keeps its place in the window's textures until it is
+            // dropped explicitly.
+            cx.on_release(|store: &mut Self, cx| {
+                for picture in store
+                    .pages
+                    .values_mut()
+                    .filter_map(|page| page.picture.take())
+                {
+                    cx.drop_image(picture.image, None);
+                }
+            })
+            .detach();
+            Self::default()
+        })
+    }
+
+    /// The height to give a page's block, or that of the line of text that
+    /// stands in for a page that cannot be drawn.
+    pub(crate) fn rows(&self, editor: &WeakEntity<Editor>, block: Option<&PageBlock>) -> u32 {
+        let Some(block) = block else {
+            return 1;
+        };
+        let has_problem = self
+            .pages
+            .get(&block.page)
+            .is_some_and(|page| page.problem.is_some());
+        if has_problem {
+            return 1;
+        }
+        let line_height = self.metrics(editor).line_height;
+        let height = f32::from(self.page_size(editor, block).height);
+        ((height / line_height).ceil() as u32).max(1)
+    }
+
+    fn metrics(&self, editor: &WeakEntity<Editor>) -> TextMetrics {
+        self.editors.get(editor).copied().unwrap_or(UNKNOWN_METRICS)
+    }
+
+    fn page_size(&self, editor: &WeakEntity<Editor>, block: &PageBlock) -> Size<Pixels> {
+        let metrics = self.metrics(editor);
+        let available = metrics.text_width - metrics.em_width * block.indent_columns as f32;
+        let width = block
+            .display_width
+            .unwrap_or(DEFAULT_PAGE_WIDTH)
+            .min(available)
+            .round()
+            .max(1.);
+        let aspect = self
+            .pages
+            .get(&block.page)
+            .and_then(|page| page.aspect)
+            .or_else(|| self.aspects.get(&block.page.path).copied())
+            .unwrap_or(A4_ASPECT);
+        gpui::size(px(width), px((width * aspect).round().max(1.)))
+    }
+
+    /// Notes that a page is part of the current frame, to be drawn after it.
+    fn ask(
+        &mut self,
+        editor: &WeakEntity<Editor>,
+        metrics: TextMetrics,
+        block: &PageBlock,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Size<Pixels> {
+        let previous = self.editors.insert(editor.clone(), metrics);
+        if previous != Some(metrics) {
+            self.remeasured.entry(editor.clone()).or_insert(previous);
+        }
+        let size = self.page_size(editor, block);
+        let pixel_width = (f32::from(size.width) * window.scale_factor())
+            .ceil()
+            .min(MAX_PIXEL_WIDTH) as u32;
+        if self.asked.is_empty() {
+            // A frame may lay the same block out more than once.
+            let store = cx.weak_entity();
+            window.defer(cx, move |window, cx| finish_frame(&store, window, cx));
+        }
+        // A page shown twice is drawn once, for the larger of the two.
+        match self.asked.iter_mut().find(|(page, _)| *page == block.page) {
+            Some((_, asked_width)) => *asked_width = pixel_width.max(*asked_width),
+            None => self.asked.push((block.page.clone(), pixel_width)),
+        }
+        size
+    }
+
+    fn draw_next(&mut self, cx: &mut Context<Self>) {
+        if self.drawing.is_some() {
+            return;
+        }
+        let waiting = || {
+            self.on_screen.iter().filter_map(|(key, pixel_width)| {
+                let page = self.pages.get(key)?;
+                page.needs_drawing(*pixel_width)
+                    .then(|| (key, *pixel_width, page.picture.is_some()))
+            })
+        };
+        let Some((key, pixel_width, has_picture)) = waiting()
+            .find(|(.., has_picture)| !has_picture)
+            .or_else(|| waiting().next())
+        else {
+            return;
+        };
+        let key = key.clone();
+        self.drawing = Some(cx.spawn(async move |this, cx| {
+            if has_picture {
+                cx.background_executor().timer(REDRAW_DELAY).await;
+            }
+            let begins = this.update(cx, |this, cx| this.begin(&key, pixel_width, cx));
+            if !begins.unwrap_or(false) {
+                return;
+            }
+            let drawn = cx
+                .background_spawn({
+                    let key = key.clone();
+                    async move {
+                        let pdf = std::fs::read(&key.path)
+                            .with_context(|| format!("failed to read {}", key.path.display()))?;
+                        pdf_viewer::render_page_image(&pdf, key.index, pixel_width)
+                    }
+                })
+                .await;
+            if let Some(store) = this.upgrade() {
+                cx.update(|cx| finish_page(&store, key, pixel_width, drawn, cx));
+            }
+        }));
+    }
+
+    /// Whether the page is still wanted at this width. If not, whatever is
+    /// wanted now is drawn instead.
+    fn begin(&mut self, key: &PageKey, pixel_width: u32, cx: &mut Context<Self>) -> bool {
+        let is_wanted = self
+            .on_screen
+            .iter()
+            .any(|(page, wanted_width)| page == key && *wanted_width == pixel_width);
+        match self.pages.get_mut(key) {
+            Some(page) if is_wanted => {
+                page.outdated = false;
+                true
+            }
+            _ => {
+                self.drawing = None;
+                self.draw_next(cx);
+                false
+            }
+        }
+    }
+
+    /// Stores what came of drawing a page, and returns the image it replaces.
+    fn place(
+        &mut self,
+        key: PageKey,
+        pixel_width: u32,
+        drawn: anyhow::Result<PageImage>,
+    ) -> Option<Arc<RenderImage>> {
+        let page = self.pages.entry(key.clone()).or_default();
+        let error = match drawn {
+            Ok(drawn) => {
+                let aspect = drawn.height / drawn.width;
+                page.aspect = Some(aspect);
+                page.problem = None;
+                let replaced = page.picture.replace(Picture {
+                    image: drawn.image,
+                    pixel_width,
+                });
+                self.aspects.insert(key.path, aspect);
+                return replaced.map(|picture| picture.image);
+            }
+            Err(error) => error,
+        };
+
+        let name = key
+            .path
+            .file_name()
+            .unwrap_or(key.path.as_os_str())
+            .to_string_lossy();
+        if let Some(NoSuchPage { page_count, .. }) = error.downcast_ref() {
+            let pages = if *page_count == 1 { "page" } else { "pages" };
+            let page_number = key.index + 1;
+            page.problem =
+                Some(format!("{name} has {page_count} {pages}, no page {page_number}").into());
+            return page.picture.take().map(|picture| picture.image);
+        }
+        log::warn!("could not draw a page: {error:#}");
+        match &mut page.picture {
+            // Most likely the file was caught halfway through being written.
+            // The rest of it arrives as another change.
+            Some(picture) => picture.pixel_width = pixel_width,
+            None => page.problem = Some(format!("{name} could not be drawn").into()),
+        }
+        None
+    }
+
+    /// Takes the pictures that have been off the screen for longest, down to
+    /// what is worth keeping.
+    fn take_unused_images(&mut self) -> Vec<Arc<RenderImage>> {
+        let on_screen = &self.on_screen;
+        let mut off_screen = self
+            .pages
+            .iter_mut()
+            .filter(|(key, page)| {
+                page.picture.is_some() && !on_screen.iter().any(|(shown, _)| shown == *key)
+            })
+            .map(|(_, page)| page)
+            .collect::<Vec<_>>();
+        off_screen.sort_by_key(|page| std::cmp::Reverse(page.last_frame));
+        let mut kept_bytes = 0;
+        off_screen
+            .into_iter()
+            .filter_map(|page| {
+                kept_bytes += image_bytes(&page.picture.as_ref()?.image);
+                if kept_bytes <= MAX_OFF_SCREEN_BYTES {
+                    return None;
+                }
+                page.picture.take().map(|picture| picture.image)
+            })
+            .collect()
+    }
+}
+
+fn image_bytes(image: &RenderImage) -> usize {
+    image.as_bytes(0).map_or(0, <[u8]>::len)
+}
+
+/// Runs once every block of a frame has been laid out.
+fn finish_frame(store: &WeakEntity<PageStore>, window: &mut Window, cx: &mut App) {
+    let Some(store) = store.upgrade() else {
+        return;
+    };
+    let (remeasured, unused_images) = store.update(cx, |store, cx| {
+        store.on_screen = std::mem::take(&mut store.asked);
+        store.frame += 1;
+        for (key, _) in &store.on_screen {
+            store.pages.entry(key.clone()).or_default().last_frame = store.frame;
+        }
+        store.editors.retain(|editor, _| editor.upgrade().is_some());
+        store.draw_next(cx);
+        // An editor that settles on the metrics it had, after trying others,
+        // must not be drawn again for it: the next frame would do the same.
+        let remeasured = std::mem::take(&mut store.remeasured)
+            .into_iter()
+            .filter(|(editor, previous)| store.editors.get(editor) != previous.as_ref())
+            .map(|(editor, _)| editor)
+            .collect::<Vec<_>>();
+        (remeasured, store.take_unused_images())
+    });
+    for image in unused_images {
+        cx.drop_image(image, Some(window));
+    }
+    resize_blocks(remeasured, cx);
+}
+
+fn finish_page(
+    store: &Entity<PageStore>,
+    key: PageKey,
+    pixel_width: u32,
+    drawn: anyhow::Result<PageImage>,
+    cx: &mut App,
+) {
+    let (images, editors) = store.update(cx, |store, cx| {
+        store.drawing = None;
+        let mut images = store.take_unused_images();
+        images.extend(store.place(key, pixel_width, drawn));
+        store.draw_next(cx);
+        (images, store.editors.keys().cloned().collect::<Vec<_>>())
+    });
+    for image in images {
+        cx.drop_image(image, None);
+    }
+    resize_blocks(editors, cx);
+}
+
+/// Gives the pages of `editors` the height they are now known to need, and
+/// draws them again. Left to find out while laying out a frame, an editor
+/// gives up when page after page turns out to be shorter than its block.
+fn resize_blocks(editors: impl IntoIterator<Item = WeakEntity<Editor>>, cx: &mut App) {
+    for editor in editors.into_iter().filter_map(|editor| editor.upgrade()) {
+        editor.update(cx, |editor, cx| {
+            let weak_editor = cx.weak_entity();
+            let Some(addon) = editor.addon::<LivePreviewAddon>() else {
+                return;
+            };
+            let store = addon.pdf_pages.read(cx);
+            let heights = addon
+                .applied_blocks
+                .iter()
+                .filter_map(|block| {
+                    let page = PageBlock::new(
+                        &block.kind,
+                        block.image_file.as_ref(),
+                        block.indent_columns,
+                    )?;
+                    Some((block.block_id, store.rows(&weak_editor, Some(&page))))
+                })
+                .collect();
+            editor.resize_blocks(heights, None, cx);
+        });
+    }
+}
+
+/// Draws the pages of files that changed on disk again.
+pub(crate) fn files_changed(
+    editor: &mut Editor,
+    worktree: &Entity<Worktree>,
+    changes: &UpdatedEntriesSet,
+    cx: &mut Context<Editor>,
+) {
+    let Some(addon) = editor.addon::<LivePreviewAddon>() else {
+        return;
+    };
+    let store = addon.pdf_pages.clone();
+    if store.read(cx).pages.is_empty() {
+        return;
+    }
+    let worktree = worktree.read(cx);
+    let mut has_moved = false;
+    let changed = changes
+        .iter()
+        .filter(|(_, _, change)| *change != PathChange::Loaded)
+        .filter_map(|(path, _, change)| {
+            // A file opened on its own has an empty path in its worktree.
+            let path = worktree.absolutize(path);
+            if !pdf_viewer::is_pdf_path(&path) {
+                return None;
+            }
+            has_moved |= *change != PathChange::Updated;
+            // `find_file` returns canonical paths, which a deleted file has not.
+            Some(std::fs::canonicalize(&path).unwrap_or(path))
+        })
+        .collect::<HashSet<_>>();
+    if changed.is_empty() {
+        return;
+    }
+    store.update(cx, |store, _| {
+        for (key, page) in &mut store.pages {
+            page.outdated |= changed.contains(&key.path);
+        }
+    });
+    if has_moved {
+        note_files::refresh(editor, cx);
+    }
+    cx.notify();
+}
+
+pub(crate) fn render_page_block(
+    store: Entity<PageStore>,
+    block: Option<PageBlock>,
+    file_name: SharedString,
+    is_missing: bool,
+    editor: WeakEntity<Editor>,
+    range: Range<Anchor>,
+    indent_columns: u32,
+) -> RenderBlock {
+    Arc::new(move |block_cx| {
+        let gutter_width = block_cx.margins.gutter.full_width();
+        let metrics = TextMetrics {
+            text_width: f32::from(block_cx.max_width - gutter_width),
+            em_width: f32::from(block_cx.em_width),
+            line_height: f32::from(block_cx.line_height),
+        };
+        let content = match &block {
+            Some(block) => render_page(&store, block, &editor, metrics, block_cx),
+            None => {
+                let muted = block_cx.app.theme().colors().text_muted;
+                note_files::render_absent_image(&file_name, is_missing, muted)
+            }
+        };
+        let is_remeasured = store.read(block_cx.app).remeasured.contains_key(&editor);
+        div()
+            .pl(gutter_width + block_cx.em_width * indent_columns as f32)
+            .w(block_cx.max_width)
+            // Blocks that turn out shorter stay as they are until the frame is
+            // over, see `resize_blocks`. A pixel less, so that rounding cannot
+            // make one a row taller.
+            .when(is_remeasured, |this| {
+                this.min_h(block_cx.line_height * block_cx.height as f32 - px(1.))
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                reveal_source_on_mouse_down(editor.clone(), range.start),
+            )
+            .child(content)
+            .into_any_element()
+    })
+}
+
+fn render_page(
+    store: &Entity<PageStore>,
+    block: &PageBlock,
+    editor: &WeakEntity<Editor>,
+    metrics: TextMetrics,
+    block_cx: &mut BlockContext,
+) -> AnyElement {
+    let size = store.update(block_cx.app, |store, cx| {
+        store.ask(editor, metrics, block, block_cx.window, cx)
+    });
+    let (image, problem) = store
+        .read(block_cx.app)
+        .pages
+        .get(&block.page)
+        .map(|page| {
+            let image = page.picture.as_ref().map(|picture| picture.image.clone());
+            (image, page.problem.clone())
+        })
+        .unwrap_or_default();
+    let colors = block_cx.app.theme().colors();
+    if let Some(problem) = problem {
+        return div()
+            .debug_selector(|| "mdlp-pdf-problem".into())
+            .text_color(colors.text_muted)
+            .child(problem)
+            .into_any_element();
+    }
+
+    let open_editor = editor.clone();
+    let page = block.page.clone();
+    div()
+        .id(block_cx.block_id)
+        .debug_selector(|| format!("mdlp-pdf-page-{}", page.index + 1))
+        .relative()
+        .w(size.width)
+        .h(size.height)
+        .bg(gpui::white())
+        .cursor_pointer()
+        .when_some(image, |this, image| {
+            this.child(gpui::img(image).w(size.width).h(size.height))
+        })
+        // Over the page, so that the page keeps the size it was drawn for.
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .border_1()
+                .border_color(colors.border_variant),
+        )
+        // A click opens the page, so it must not move the cursor here as well.
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .on_click(move |_, window, cx| {
+            let editor = note_editor(&open_editor, cx);
+            let Some(workspace) = editor
+                .read_with(cx, |editor, _| editor.workspace())
+                .ok()
+                .flatten()
+            else {
+                return;
+            };
+            let page = page.clone();
+            window
+                .spawn(cx, async move |cx| {
+                    open_page(&workspace, page.path, page.index, cx).await
+                })
+                .detach_and_log_err(cx);
+        })
+        .into_any_element()
+}
+
+async fn open_page(
+    workspace: &Entity<Workspace>,
+    path: PathBuf,
+    page_index: usize,
+    cx: &mut AsyncWindowContext,
+) -> anyhow::Result<()> {
+    let item = workspace
+        .update_in(cx, |workspace, window, cx| {
+            note_files::open_file(workspace, path, window, cx)
+        })?
+        .await?;
+    cx.update(|window, cx| show_page(item.as_ref(), page_index, window, cx))
+}
+
+pub(crate) fn show_page(
+    item: &dyn ItemHandle,
+    page_index: usize,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    item.navigate(Arc::new(PdfPageTarget { page_index }), window, cx);
+}
+
+/// Opens the PDF a wikilink names. Unlike a note it may be in no project, as
+/// next to a note opened on its own.
+pub(crate) fn open_wikilinked_page(
+    file: &str,
+    page_index: usize,
+    note_directory: Option<PathBuf>,
+    workspace: Entity<Workspace>,
+    editor: WeakEntity<Editor>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let project = workspace.read(cx).project().clone();
+    let path = note_files::find_file_for_click(
+        vec![file.to_string()],
+        note_directory,
+        project,
+        editor,
+        cx,
+    );
+    let file = file.to_string();
+    window
+        .spawn(cx, async move |cx| {
+            let Some(path) = path.await else {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.show_toast(
+                        workspace::Toast::new(
+                            workspace::notifications::NotificationId::Named(
+                                "markdown-live-preview-wikilink".into(),
+                            ),
+                            format!("No file named \u{201c}{file}\u{201d}."),
+                        )
+                        .autohide(),
+                        cx,
+                    );
+                });
+                return anyhow::Ok(());
+            };
+            open_page(&workspace, path, page_index, cx).await
+        })
+        .detach_and_log_err(cx);
+}
+
+#[cfg(test)]
+impl PageStore {
+    /// The numbers of the pages that have a picture, and how large it is.
+    pub(crate) fn pictures(&self) -> Vec<(usize, Size<gpui::DevicePixels>)> {
+        let mut pictures = self
+            .pages
+            .iter()
+            .filter_map(|(key, page)| Some((key.index + 1, page.picture.as_ref()?.image.size(0))))
+            .collect::<Vec<_>>();
+        pictures.sort_by_key(|(page_number, _)| *page_number);
+        pictures
+    }
+
+    pub(crate) fn problems(&self) -> Vec<SharedString> {
+        self.pages
+            .values()
+            .filter_map(|page| page.problem.clone())
+            .collect()
+    }
+}

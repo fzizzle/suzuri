@@ -7,7 +7,7 @@ use gpui::{
     App, AppContext as _, BackgroundExecutor, Context, Entity, EventEmitter, Subscription, Task,
     WeakEntity,
 };
-use project::{Project, ProjectEntryId, ProjectItem, ProjectPath};
+use project::{Project, ProjectEntryId, ProjectItem, ProjectPath, Worktree};
 use util::ResultExt as _;
 
 pub struct PdfItem {
@@ -20,6 +20,10 @@ pub struct PdfItem {
     pdf_bytes: Arc<[u8]>,
     reload_task: Task<()>,
     _project_subscription: Subscription,
+    /// The project forgets a file opened from outside its folders once nothing
+    /// holds on to it. The document would no longer follow its file, and a
+    /// link to it would open a second tab.
+    _worktree: Entity<Worktree>,
 }
 
 pub enum PdfItemEvent {
@@ -296,6 +300,7 @@ impl ProjectItem for PdfItem {
                         pdf_bytes,
                         reload_task: Task::ready(()),
                         _project_subscription: subscription,
+                        _worktree: worktree,
                     }
                 })
             });
