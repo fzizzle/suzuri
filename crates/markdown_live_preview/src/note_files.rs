@@ -78,17 +78,26 @@ impl Root {
                 })
                 .max_by_key(|worktree| worktree.read(cx).abs_path().components().count())
         });
-        match opened_folder {
-            Some(worktree) => Some(Self {
+        if is_remote {
+            let worktree = opened_folder?;
+            return Some(Self {
                 folder: worktree.read(cx).abs_path().to_path_buf(),
-                remote: is_remote.then(|| worktree.downgrade()),
-            }),
-            None if is_remote => None,
-            None => Some(Self {
-                folder: enclosing_root(note_directory?)?,
-                remote: None,
-            }),
+                remote: Some(worktree.downgrade()),
+            });
         }
+        let opened_folder =
+            opened_folder.map(|worktree| worktree.read(cx).abs_path().to_path_buf());
+        // Whichever is wider: a figure may lie outside the part of a vault
+        // that is open, and a vault can hold a repository of its own.
+        let folder = note_directory
+            .and_then(enclosing_root)
+            .into_iter()
+            .chain(opened_folder)
+            .min_by_key(|folder| folder.components().count())?;
+        Some(Self {
+            folder,
+            remote: None,
+        })
     }
 }
 

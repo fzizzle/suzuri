@@ -154,6 +154,23 @@ async fn test_an_image_in_another_folder_is_found_by_name(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+async fn test_a_figure_outside_the_opened_folder_is_found(cx: &mut TestAppContext) {
+    let mut vault = Vault::open(
+        cx,
+        &[
+            ("courses/week/Note.md", "Intro\n\n![[plot.png]]\n"),
+            ("attachments/plot.png", "png"),
+        ],
+        "courses/week/Note.md",
+        "courses",
+    )
+    .await;
+
+    let found = vault.found("attachments/plot.png");
+    assert_eq!(vault.images(), [found]);
+}
+
+#[gpui::test]
 async fn test_a_missing_image_shows_its_name(cx: &mut TestAppContext) {
     let mut vault = Vault::open(
         cx,
