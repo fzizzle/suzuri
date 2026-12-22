@@ -10641,3 +10641,31 @@ async fn test_a_concealment_over_a_whole_fold_is_no_fold_contract(cx: &mut TestA
         assert!(folded_rows(editor, cx).contains(&1));
     });
 }
+
+/// `sheet::LastPiece` knows by its id whether a cursor was set again where it
+/// already was, as a click does, or was only left alone.
+#[gpui::test]
+async fn test_setting_a_cursor_again_gives_it_a_new_id_contract(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state("ˇone\ntwo");
+    let id = |cx: &mut EditorTestContext| {
+        cx.executor().run_until_parked();
+        cx.update_editor(|editor, _, _| editor.selections.newest_anchor().id)
+    };
+    let first = id(&mut cx);
+    cx.dispatch_action(editor::actions::MoveToBeginningOfLine::default());
+    assert_eq!(id(&mut cx), first, "a motion that goes nowhere");
+
+    cx.update_editor(|editor, window, cx| {
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([Point::new(0, 0)..Point::new(0, 0)]);
+        });
+    });
+    let set_again = id(&mut cx);
+    assert_ne!(set_again, first, "the same place, set again");
+
+    let cursor = cx.pixel_position("ˇone\ntwo");
+    cx.simulate_click(cursor, gpui::Modifiers::none());
+    assert_ne!(id(&mut cx), set_again, "a click at the cursor");
+    cx.assert_editor_state("ˇone\ntwo");
+}
