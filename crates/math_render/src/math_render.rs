@@ -29,6 +29,11 @@
 //! is the only place that names RaTeX, so swapping engines does not reach into
 //! the editor.
 
+mod number_check;
+mod units;
+
+pub use number_check::{NumberMismatch, check_numbers, count_checked_pairs};
+
 use anyhow::{Context as _, Result};
 use gpui::{Hsla, Rgba};
 use ratex_layout::{LayoutOptions, layout, to_display_list};
