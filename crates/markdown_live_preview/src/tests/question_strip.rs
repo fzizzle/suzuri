@@ -149,6 +149,72 @@ fn test_question_headings_in_other_spellings() {
 }
 
 #[test]
+fn test_a_callout_question_inside_another_callout() {
+    let note = indoc::indoc! {"
+        > [!example]- Exercise 1
+        >
+        > > [!question] Statement
+        > > Find $F$.
+        >
+        > first
+
+        > [!example]- Exercise 2
+        > intro
+        >
+        > > [!question]
+        > > Find $M$.
+        > > > [!tip] Hint
+        >
+        > second
+        >
+        > > [!question]
+        > > Draw it.
+        >
+        > third
+    "};
+    let questions = questions(note);
+    assert_eq!(
+        texts(&questions),
+        [
+            "Statement\nFind $F$.",
+            "Find $M$.\n> [!tip] Hint",
+            "Draw it."
+        ]
+    );
+    assert_eq!(
+        &note[questions[0].source.clone()],
+        "> > [!question] Statement\n> > Find $F$."
+    );
+    for (line, text) in [
+        ("> first", Some("Statement\nFind $F$.")),
+        ("> [!example]- Exercise 2", None),
+        ("> second", Some("Find $M$.\n> [!tip] Hint")),
+        ("> third", Some("Draw it.")),
+    ] {
+        assert_eq!(question_for(note, &questions, line), text, "{line}");
+    }
+}
+
+#[test]
+fn test_code_in_a_quote_holds_no_questions() {
+    let note = indoc::indoc! {"
+        > [!note] Syntax
+        > ```md
+        > > [!question] In code
+        > ```
+        >
+        >     > [!question] Indented code
+        >
+        > ```md
+        > never closed
+
+        > [!note]
+        > > [!question] In the note
+    "};
+    assert_eq!(texts(&questions(note)), ["In the note"]);
+}
+
+#[test]
 fn test_code_properties_and_tags_hold_no_questions() {
     let note = indoc::indoc! {"
         ---
@@ -184,6 +250,9 @@ fn test_part_names() {
         ("b) Find the force", Some('b')),
         ("**(c)**", Some('c')),
         ("Solution to part d", Some('d')),
+        ("Exercise 1 (b)", Some('b')),
+        ("Velocity (v)", None),
+        ("Acceleration (a): the answer", None),
         ("Problem", None),
         ("Part of the answer", None),
         ("The value of f(x)", None),
@@ -209,6 +278,53 @@ fn test_part_texts() {
     let one_line = "A beam (see figure b). (a) Find F. (b) Draw it.";
     assert_eq!(part_text(one_line, 'a'), Some("(a) Find F."));
     assert_eq!(part_text(one_line, 'b'), Some("(b) Draw it."));
+
+    let in_a_sentence = "Find (a) the force, (b) the moment.";
+    assert_eq!(part_text(in_a_sentence, 'a'), Some("(a) the force,"));
+    assert_eq!(part_text(in_a_sentence, 'b'), Some("(b) the moment."));
+
+    for mentioned in [
+        "Parts (a) and (b) are independent. (a) Find F. (b) Draw it.",
+        "Parts (a) and (b) are independent.\n- **(a)** Find F.\n- **(b)** Draw it.",
+    ] {
+        let part = |name| part_text(mentioned, name).map(|text| text.replace('*', ""));
+        assert!(part('a').is_some_and(|text| text.starts_with("(a) Find F.")));
+        assert_eq!(part('b').as_deref(), Some("(b) Draw it."), "{mentioned}");
+    }
+    let bare = "A beam (see Fig. b). Parts a) and b) are independent. a) Find F. b) Draw it.";
+    assert_eq!(part_text(bare, 'a'), Some("a) Find F."));
+    assert_eq!(part_text(bare, 'b'), Some("b) Draw it."));
+}
+
+#[test]
+fn test_a_heading_inside_a_part_keeps_the_part() {
+    let note = indoc::indoc! {"
+        ## Exercise 1
+        A beam. (a) Find F. (b) Draw it.
+
+        ### Part b
+        first
+
+        #### Velocity (v)
+        second
+
+        #### Acceleration (a)
+        third
+
+        #### (i) Units
+        fourth
+
+        #### Check
+        fifth
+    "};
+    let questions = questions_by_part(note);
+    for line in ["first", "second", "third", "fourth", "fifth"] {
+        assert_eq!(
+            question_for(note, &questions, line),
+            Some("(b) Draw it."),
+            "{line}"
+        );
+    }
 }
 
 #[test]
@@ -280,6 +396,16 @@ fn test_the_words_of_a_question() {
             "Given <F = ma> find it",
         ),
         ("Given\n\\[\na \\\\[2pt]\nb\n\\]\n", "Given <a \\\\[2pt] b>"),
+        ("$$\nF = ma\n- kx\n + b\n* c\n$$", "<F = ma - kx + b * c>"),
+        ("$$\nx\n> 0\n$$\n- so", "<x > 0> so"),
+        (
+            "so $$\n|F_1| = |F_2|\n$$ and\n- on",
+            "so <|F_1| = |F_2|> and on",
+        ),
+        ("\\[\na\n- b\n\\]\n- c", "<a - b> c"),
+        ("> $$\n> a\n> - b\n> > 0\n> $$", "<a - b > 0>"),
+        ("$[[a, b]]$", "<[[a, b]]>"),
+        ("it costs 5 $$\n- one\n\ntwo", "it costs 5 $$ one two"),
         (r"Take \(x\) as `x = 1`", "Take <x> as `x` `=` `1`"),
         ("1. one\n2. two\n- three", "1. one 2. two three"),
         ("a [[Note|link]] and [text](url)", "a link and text"),
@@ -436,6 +562,30 @@ async fn test_the_strip_hides_over_the_cursor(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_the_strip_hides_over_any_cursor(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    set_pinned_question(true, &mut cx);
+    cx.set_state(&exercise());
+
+    let mut strip_with_cursors_on = |rows: [u32; 2]| {
+        cx.update_editor(|editor, window, cx| {
+            editor.change_selections(
+                editor::SelectionEffects::no_scroll(),
+                window,
+                cx,
+                // The last one is the newest.
+                |selections| {
+                    selections.select_ranges(rows.map(|row| Point::new(row, 0)..Point::new(row, 0)))
+                },
+            );
+        });
+        strip_after_scrolling_to(20., &mut cx)
+    };
+    assert_eq!(strip_with_cursors_on([20, 24]), None);
+    assert!(strip_with_cursors_on([21, 24]).is_some());
+}
+
+#[gpui::test]
 async fn test_the_strip_is_three_rows_at_most(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;
     set_pinned_question(true, &mut cx);
@@ -494,6 +644,35 @@ async fn test_a_callout_question_is_pinned_and_its_body_pins_nothing(cx: &mut Te
     let below_question = f64::from(below_question);
     assert_eq!(strip_after_scrolling_to(below_question - 1., &mut cx), None);
     assert!(strip_after_scrolling_to(below_question, &mut cx).is_some());
+}
+
+#[gpui::test]
+async fn test_a_question_inside_another_callout_is_pinned(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    set_pinned_question(true, &mut cx);
+    let note = |exercise_end: &str, end: &str| {
+        format!(
+            "> [!example] Exercise\n>\n> > [!question]\n> > Find it.\n>\n{}{exercise_end}\n{}{end}",
+            "> inside\n>\n".repeat(30),
+            "after\n\n".repeat(60),
+        )
+    };
+
+    // Drawn, the whole outer callout stands in for the question.
+    cx.set_state(&note("", "ˇ"));
+    strip_after_scrolling_to(0., &mut cx);
+    let after_callout = cx.update_editor(|editor, _, cx| {
+        let snapshot = editor.display_snapshot(cx);
+        Point::new(65, 0).to_display_point(&snapshot).row().0
+    });
+    let after_callout = f64::from(after_callout);
+    assert_eq!(strip_after_scrolling_to(after_callout - 1., &mut cx), None);
+    assert!(strip_after_scrolling_to(after_callout, &mut cx).is_some());
+
+    // With the cursor in it, it is source, and the question has rows of its own.
+    cx.set_state(&note("> ˇlast\n", ""));
+    assert_eq!(strip_after_scrolling_to(3., &mut cx), None);
+    assert!(strip_after_scrolling_to(4., &mut cx).is_some());
 }
 
 /// The strip draws displayed formulas at the size of inline ones, which

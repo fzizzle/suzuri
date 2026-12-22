@@ -215,25 +215,17 @@ fn strip_at(editor: &Entity<Editor>, top_row: f64, cx: &mut App) -> Option<Strip
 
     let snapshot = editor.update(cx, |editor, cx| editor.display_snapshot(cx));
     let buffer = snapshot.buffer_snapshot();
-    let top_row = top_row + ROW_TOLERANCE;
     let top = DisplayPoint::new(
-        DisplayRow(top_row as u32).min(snapshot.max_point().row()),
+        DisplayRow((top_row + ROW_TOLERANCE) as u32).min(snapshot.max_point().row()),
         0,
     );
-    let offset = snapshot
-        .display_point_to_point(top, Bias::Left)
-        .to_offset(buffer);
+    // Anywhere in a widget this is the widget's first line, so a question is in
+    // view until all of the widget it is drawn in has gone.
+    let top = snapshot.display_point_to_point(top, Bias::Left);
     let strip = &editor.read(cx).addon::<LivePreviewAddon>()?.question_strip;
-    let question = question_at(&strip.questions, offset.0)?;
-
-    // The row after the question, and not its last one, because a widget can
-    // stand for all of its rows.
+    let question = question_at(&strip.questions, top.to_offset(buffer).0)?;
     let last_row = clipped(question.source.end, buffer).to_point(buffer).row;
-    if last_row >= buffer.max_point().row {
-        return None;
-    }
-    let below = Point::new(last_row + 1, 0).to_display_point(&snapshot);
-    (f64::from(below.row().0) <= top_row).then(|| Strip::PinnedQuestion(question.clone()))
+    (top.row > last_row).then(|| Strip::PinnedQuestion(question.clone()))
 }
 
 /// An offset from the last pass over the note, which an edit may have made
@@ -379,10 +371,17 @@ struct Heading<'a> {
     title: &'a str,
 }
 
+struct QuestionCallout {
+    source: Range<usize>,
+    text: String,
+    /// Where the outermost quote around it starts, which is its own start
+    /// unless it is inside another callout.
+    quote_start: usize,
+}
+
 struct Outline<'a> {
     headings: Vec<Heading<'a>>,
-    /// Each `[!question]` callout, with its text.
-    callouts: Vec<(Range<usize>, String)>,
+    callouts: Vec<QuestionCallout>,
 }
 
 fn outline(text: &str) -> Outline<'_> {
@@ -392,50 +391,85 @@ fn outline(text: &str) -> Outline<'_> {
     };
     let body = without_properties(text);
     let mut offset = text.len() - body.len();
-    let mut fence: Option<&str> = None;
+    // With how deep in quotes it is.
+    let mut fence: Option<(usize, &str)> = None;
+    let mut quote_start = None;
     let mut lines = body.split_inclusive('\n').peekable();
     while let Some(line) = lines.next() {
         let start = offset;
         offset += line.len();
         let line = line.trim_end();
-        if let Some(open) = fence {
-            if fence_marker(line).is_some_and(|close| {
-                close.starts_with(open) && close.len() == line.trim_start().len()
-            }) {
-                fence = None;
+        if let Some((fence_depth, open)) = fence {
+            let (depth, code) = unquoted(line, fence_depth);
+            // A code block ends with the quote it is in, closed or not.
+            if depth == fence_depth {
+                if fence_marker(code).is_some_and(|close| {
+                    close.starts_with(open) && close.len() == code.trim_start().len()
+                }) {
+                    fence = None;
+                }
+                continue;
             }
+            fence = None;
+        }
+
+        let (depth, content) = unquoted(line, usize::MAX);
+        quote_start = (depth > 0).then(|| quote_start.unwrap_or(start));
+        if let Some(open) = fence_marker(content) {
+            fence = Some((depth, open));
             continue;
         }
-        fence = fence_marker(line);
-        if fence.is_some() || line.starts_with("    ") || line.starts_with('\t') {
+        if content.starts_with("    ") || content.starts_with('\t') {
             continue;
         }
 
         let mut end = start + line.len();
-        if let Some((level, title)) = heading(line) {
-            outline.headings.push(Heading {
-                start,
-                end,
-                level,
-                title,
-            });
-        } else if let Some(title) = question_callout_title(line) {
+        let Some(quote_start) = quote_start else {
+            if let Some((level, title)) = heading(line) {
+                outline.headings.push(Heading {
+                    start,
+                    end,
+                    level,
+                    title,
+                });
+            }
+            continue;
+        };
+        if let Some(title) = question_callout_title(content) {
             let mut text = title.to_string();
-            while let Some(line) = lines.next_if(|line| line.trim_start().starts_with('>')) {
+            while let Some(line) = lines.next_if(|line| unquoted(line, depth).0 == depth) {
                 let content = line.trim_end();
                 end = offset + content.len();
                 offset += line.len();
                 text.push('\n');
-                text.push_str(
-                    content
-                        .get(callout_line_prefix_len(content)..)
-                        .unwrap_or_default(),
-                );
+                text.push_str(unquoted(content, depth).1);
             }
-            outline.callouts.push((start..end, text.trim().to_string()));
+            outline.callouts.push(QuestionCallout {
+                source: start..end,
+                text: text.trim().to_string(),
+                quote_start,
+            });
         }
     }
     outline
+}
+
+/// Takes up to `depth` quote marks off the start of a line, and tells how many
+/// there were.
+fn unquoted(line: &str, depth: usize) -> (usize, &str) {
+    let mut rest = line;
+    for taken in 0..depth {
+        let marked = rest.trim_start_matches(' ');
+        // Four spaces make it code.
+        let is_code = rest.len() - marked.len() >= 4;
+        match marked.strip_prefix('>') {
+            Some(quoted) if !is_code => {
+                rest = quoted.strip_prefix([' ', '\t']).unwrap_or(quoted);
+            }
+            _ => return (taken, rest),
+        }
+    }
+    (depth, rest)
 }
 
 /// The run of backticks or tildes that opens or closes a code block.
@@ -456,9 +490,9 @@ fn heading(line: &str) -> Option<(usize, &str)> {
     is_heading.then(|| (level, title.trim_end_matches('#').trim_end()))
 }
 
+/// The title on a `[!question]` line, its quote marks already taken off.
 fn question_callout_title(line: &str) -> Option<&str> {
-    let header = line.trim_start().strip_prefix('>')?.trim_start();
-    let (kind, title) = header.strip_prefix("[!")?.split_once(']')?;
+    let (kind, title) = line.trim_start().strip_prefix("[!")?.split_once(']')?;
     kind.trim()
         .eq_ignore_ascii_case("question")
         .then(|| title.strip_prefix(['+', '-']).unwrap_or(title).trim())
@@ -490,15 +524,21 @@ fn is_question_heading(title: &str) -> bool {
 /// The note's questions, in order.
 pub(crate) fn questions(text: &str) -> Vec<Question> {
     let Outline { headings, callouts } = outline(text);
-    // Each with the deepest heading level that ends the work on it.
+    // Each with the deepest heading level that ends the work on it, and where
+    // the work on the question before it ends.
     let mut found = Vec::new();
-    for (source, body) in &callouts {
+    for callout in &callouts {
         let level = headings
             .iter()
-            .take_while(|heading| heading.start < source.start)
+            .take_while(|heading| heading.start < callout.source.start)
             .last()
             .map_or(0, |heading| heading.level);
-        found.push((source.clone(), body.clone(), level));
+        found.push((
+            callout.source.clone(),
+            callout.text.clone(),
+            level,
+            callout.quote_start,
+        ));
     }
     for (index, heading) in headings.iter().enumerate() {
         if !is_question_heading(heading.title) {
@@ -511,7 +551,7 @@ pub(crate) fn questions(text: &str) -> Vec<Question> {
             .map_or(text.len(), |next| next.start);
         if callouts
             .iter()
-            .any(|(source, _)| (heading.start..section_end).contains(&source.start))
+            .any(|callout| (heading.start..section_end).contains(&callout.source.start))
         {
             continue;
         }
@@ -529,16 +569,25 @@ pub(crate) fn questions(text: &str) -> Vec<Question> {
             heading.start..heading.end + body.len(),
             question.to_string(),
             heading.level - 1,
+            heading.start,
         ));
     }
     found.sort_by_key(|(source, ..)| source.start);
 
-    let starts: Vec<usize> = found.iter().map(|(source, ..)| source.start).collect();
+    let starts: Vec<(usize, usize)> = found
+        .iter()
+        .map(|(source, _, _, quote_start)| (source.start, *quote_start))
+        .collect();
     found
         .into_iter()
         .enumerate()
-        .map(|(index, (source, body, last_level))| {
-            let next_question = starts.get(index + 1).copied().unwrap_or(text.len());
+        .map(|(index, (source, body, last_level, _))| {
+            let next_question = match starts.get(index + 1) {
+                // Both can be inside the same callout.
+                Some((start, quote_start)) if *quote_start < source.end => *start,
+                Some((_, quote_start)) => *quote_start,
+                None => text.len(),
+            };
             let scope_end = headings
                 .iter()
                 .find(|heading| heading.start >= source.end && heading.level <= last_level)
@@ -559,18 +608,18 @@ pub(crate) fn questions_by_part(text: &str) -> Vec<Question> {
     let mut split = Vec::new();
     for question in questions(text) {
         let mut current = question.clone();
-        let mut part: Option<(usize, char)> = None;
+        // The parts named by the headings around this place, outermost first.
+        let mut parts: Vec<(usize, char)> = Vec::new();
         for heading in &headings {
             if !(question.source.end..question.scope_end).contains(&heading.start) {
                 continue;
             }
-            if let Some(name) = part_name(heading.title) {
-                part = Some((heading.level, name));
-            } else if part.is_some_and(|(level, _)| heading.level <= level) {
-                part = None;
-            }
-            let text = part
-                .and_then(|(_, name)| part_text(&question.text, name))
+            parts.retain(|(level, _)| *level < heading.level);
+            parts.extend(part_name(heading.title).map(|name| (heading.level, name)));
+            let text = parts
+                .iter()
+                .rev()
+                .find_map(|(_, name)| part_text(&question.text, *name))
                 .unwrap_or(&question.text);
             if text != current.text {
                 current.scope_end = heading.start;
@@ -593,26 +642,28 @@ pub(crate) fn question_at(questions: &[Question], offset: usize) -> Option<&Ques
         .find(|question| question.source.start <= offset && offset < question.scope_end)
 }
 
-/// The part of a question a heading names: `Part b`, `(b)` or `b)`.
+/// The part of a question a heading names: `Part b`, `Exercise 1 (b)`, or
+/// `(b)` or `b)` at its start. Elsewhere a letter can be a symbol or a unit.
 pub(crate) fn part_name(heading: &str) -> Option<char> {
     let words = heading
         .split_whitespace()
         .map(|word| word.trim_matches(['#', '*', '_', ':', '.', ',', '-', '–', '—']))
         .filter(|word| !word.is_empty());
     let mut after_part = false;
+    let mut after_number = false;
     for (index, word) in words.enumerate() {
-        let opened = word.starts_with('(');
         let closed = word.ends_with(')');
         let letter = word.strip_prefix('(').unwrap_or(word);
         let letter = letter.strip_suffix(')').unwrap_or(letter);
         let mut characters = letter.chars();
         if let (Some(name), None) = (characters.next(), characters.next())
             && name.is_ascii_alphabetic()
-            && (after_part || (closed && (opened || index == 0)))
+            && (after_part || (closed && (after_number || index == 0)))
         {
             return Some(name.to_ascii_lowercase());
         }
         after_part = word.eq_ignore_ascii_case("part");
+        after_number = word.ends_with(|character: char| character.is_ascii_digit());
     }
     None
 }
@@ -620,17 +671,27 @@ pub(crate) fn part_name(heading: &str) -> Option<char> {
 /// The text of one part, from its `(b)` or `b)` up to the next part's.
 pub(crate) fn part_text(question: &str, part: char) -> Option<&str> {
     let next = char::from_u32(part as u32 + 1)?;
-    // `b)` alone is also how "(see figure b)" ends, so it comes second.
-    ["(", ""].into_iter().find_map(|open| {
-        let marker = part_marker(question, part, open, 0)?;
-        let end = part_marker(question, next, open, marker.end)
-            .map_or(question.len(), |marker| marker.start);
-        question.get(marker.start..end).map(str::trim)
-    })
+    // Parts can be mentioned before they start, as in "(a) and (b) are
+    // independent", so one that opens a sentence comes first.
+    [("(", true), ("", true), ("(", false), ("", false)]
+        .into_iter()
+        .find_map(|(open, opens_sentence)| {
+            let marker = part_marker(question, part, open, opens_sentence, 0)?;
+            let end = part_marker(question, next, open, opens_sentence, marker.end)
+                .or_else(|| part_marker(question, next, open, false, marker.end))
+                .map_or(question.len(), |marker| marker.start);
+            question.get(marker.start..end).map(str::trim)
+        })
 }
 
 /// Where a part starts after `from`: its marker, with the emphasis before it.
-fn part_marker(question: &str, part: char, open: &str, from: usize) -> Option<Range<usize>> {
+fn part_marker(
+    question: &str,
+    part: char,
+    open: &str,
+    opens_sentence: bool,
+    from: usize,
+) -> Option<Range<usize>> {
     let marker = format!("{open}{part})");
     question
         .to_ascii_lowercase()
@@ -645,7 +706,17 @@ fn part_marker(question: &str, part: char, open: &str, from: usize) -> Option<Ra
                     || after.starts_with(|character: char| {
                         character.is_whitespace() || matches!(character, '*' | '_' | ':')
                     }));
-            stands_alone.then_some(before.len()..end)
+            let line = before.rsplit('\n').next().unwrap_or_default();
+            // `b)` alone is also how "(see figure b)" ends.
+            let closes_aside = open.is_empty() && line.rfind('(') > line.rfind(')');
+            let is_part = stands_alone
+                && !closes_aside
+                && (!opens_sentence
+                    || !line.contains(char::is_alphanumeric)
+                    || line
+                        .trim_end_matches([' ', '\t', '*', '_'])
+                        .ends_with(['.', ':', ';', '?', '!']));
+            is_part.then_some(before.len()..end)
         })
 }
 
@@ -677,7 +748,6 @@ const FORMULA_MARKS: RangeInclusive<char> = '\u{e000}'..='\u{f8ff}';
 pub(crate) fn words(markdown: &str) -> Vec<Word> {
     let text = on_one_line(markdown);
     let text = without_marks(&text, "%%", |_| Some(""));
-    let text = replace_wikilinks(&text, |_, display| display.to_string());
 
     let mut formulas = Vec::new();
     let mut prose = String::new();
@@ -697,6 +767,7 @@ pub(crate) fn words(markdown: &str) -> Vec<Word> {
         copied = construct.end;
     }
     prose.push_str(text.get(copied..).unwrap_or_default());
+    let prose = replace_wikilinks(&prose, |_, display| display.to_string());
     // Delimiters bind tightly, as in the note itself.
     let prose = without_marks(&prose, "==", |inner| {
         (!inner.is_empty() && inner.trim() == inner).then_some(inner)
@@ -802,6 +873,7 @@ fn on_one_line(markdown: &str) -> String {
             {}
             continue;
         }
+        let quote_depth = unquoted(line, usize::MAX).0;
         let line = line.trim_start_matches(['>', ' ', '\t']).trim_end();
         let is_figure = line.starts_with("![") && line.ends_with([')', ']']);
         let is_table_row = line.len() > 1 && line.starts_with('|') && line.ends_with('|');
@@ -813,6 +885,7 @@ fn on_one_line(markdown: &str) -> String {
             .into_iter()
             .find_map(|bullet| line.strip_prefix(bullet))
             .unwrap_or(line);
+        let formula_end = open_formula_end(line, quote_depth, lines.clone());
         // A formula displayed on lines of its own is drawn like any other.
         let (open, line) = match line.strip_prefix(r"\[") {
             Some(rest) => (r"\(", rest),
@@ -823,6 +896,22 @@ fn on_one_line(markdown: &str) -> String {
             None => (line, ""),
         };
         joined.extend([open, line, close, " "]);
+        if let Some(formula_end) = formula_end {
+            // A sign or a bar that starts a row of a formula is part of it.
+            for row in lines.by_ref() {
+                let row = unquoted(row, quote_depth).1.trim();
+                let is_last = ends_formula(row, formula_end);
+                match row.strip_suffix(r"\]") {
+                    Some(row) if is_last && formula_end == r"\]" => {
+                        joined.extend([row, r"\) "]);
+                    }
+                    _ => joined.extend([row, " "]),
+                }
+                if is_last {
+                    break;
+                }
+            }
+        }
         // Text under the note's last heading can be the rest of the note.
         word_count += line.split_whitespace().count();
         if word_count > MAX_WORDS * 2 {
@@ -830,6 +919,36 @@ fn on_one_line(markdown: &str) -> String {
         }
     }
     joined.replace(|character| FORMULA_MARKS.contains(&character), "")
+}
+
+/// The mark that ends the displayed formula which `line` leaves open, when one
+/// of the lines `after` it has that mark. A blank line ends a formula too.
+fn open_formula_end<'a>(
+    line: &str,
+    quote_depth: usize,
+    after: impl Iterator<Item = &'a str>,
+) -> Option<&'static str> {
+    let end = if line.starts_with(r"\[") && !line.ends_with(r"\]") {
+        r"\]"
+    } else if ends_formula(line, "$$") {
+        "$$"
+    } else {
+        return None;
+    };
+    after
+        .map(|row| unquoted(row, quote_depth).1.trim())
+        .take_while(|row| !row.is_empty())
+        .any(|row| ends_formula(row, end))
+        .then_some(end)
+}
+
+/// Whether `row` has the mark that ends a displayed formula, with no other
+/// formula opened after it.
+fn ends_formula(row: &str, end: &str) -> bool {
+    match end {
+        "$$" => row.matches("$$").count() % 2 == 1,
+        _ => row.ends_with(end),
+    }
 }
 
 /// Replaces each marked span of `text`, marks included, with what `inner`
