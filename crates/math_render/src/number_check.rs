@@ -56,6 +56,9 @@ const EQUAL_TOLERANCE: f64 = 0.02;
 const APPROXIMATE_TOLERANCE: f64 = 0.05;
 /// A difference below this share of its largest term counts as 0.
 const ZERO_TOLERANCE: f64 = 0.02;
+/// A sum below this share of its largest term has lost so many digits that the
+/// rounding of its terms shows.
+const CANCELLED_SHARE: f64 = 0.1;
 /// How deep brackets, fractions, roots and exponents may stand in each other.
 /// RaTeX allows any number of brackets, and following them without a limit
 /// would overflow the stack.
@@ -142,6 +145,17 @@ enum Relation {
     Unclear,
 }
 
+impl Relation {
+    /// How far apart the sides may be, for a relation that says they are equal.
+    fn tolerance(&self) -> Option<f64> {
+        match self {
+            Self::Equal => Some(EQUAL_TOLERANCE),
+            Self::Approximate => Some(APPROXIMATE_TOLERANCE),
+            Self::Break | Self::Unclear => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum FunctionName {
     Sine,
@@ -177,7 +191,10 @@ enum Piece {
     WideSpace,
     Plus,
     Minus,
+    /// `\times`, which also stands between the two numbers of a size.
     Times,
+    /// `\cdot`.
+    Dot,
     Slash,
     Relation(Relation),
     Open(char),
@@ -202,6 +219,8 @@ enum Piece {
     RowBreak,
     /// Text that is not a unit.
     Words,
+    /// Upright letters in a formula, such as `\mathrm{hp}`.
+    UprightLetters,
     Unknown,
 }
 
@@ -211,7 +230,10 @@ impl Piece {
     }
 
     fn is_operator(&self) -> bool {
-        matches!(self, Self::Plus | Self::Minus | Self::Times | Self::Slash)
+        matches!(
+            self,
+            Self::Plus | Self::Minus | Self::Times | Self::Dot | Self::Slash
+        )
     }
 }
 
@@ -350,6 +372,9 @@ impl Lowering {
             },
             ParseNode::Font { font, body, .. } => match upright(node) {
                 Some(piece) if font == "mathrm" => self.push(piece),
+                None if font == "mathrm" && is_letters(node) => {
+                    self.push(Piece::UprightLetters);
+                }
                 _ => self.node(body),
             },
             ParseNode::SupSub { base, sup, sub, .. } => {
@@ -477,7 +502,8 @@ fn symbol(text: &str) -> Piece {
     match text {
         "+" => Piece::Plus,
         "-" | "\u{2212}" => Piece::Minus,
-        "\\times" | "×" | "\\cdot" | "⋅" | "·" | "\\cdotp" => Piece::Times,
+        "\\times" | "×" => Piece::Times,
+        "\\cdot" | "⋅" | "·" | "\\cdotp" => Piece::Dot,
         "/" => Piece::Slash,
         "=" => Piece::Relation(Relation::Equal),
         "\\approx" | "≈" => Piece::Relation(Relation::Approximate),
@@ -578,6 +604,11 @@ fn is_number_text(node: &ParseNode) -> bool {
             .all(|byte| byte.is_ascii_digit() || byte == b'.')
 }
 
+fn is_letters(node: &ParseNode) -> bool {
+    let mut text = String::new();
+    unit_text(node, &mut text).is_some() && text.chars().all(char::is_alphabetic)
+}
+
 /// The units in upright letters, with any exponent on them. `prefix` is what
 /// stood just before them.
 fn units_in(node: &ParseNode, prefix: &str) -> Option<Units> {
@@ -651,22 +682,33 @@ fn columns(nodes: &[ParseNode]) -> Vec<Vec<Row>> {
         return match (col_separation_type.as_deref(), cols, body.as_slice()) {
             (Some("align" | "alignat" | "gather"), _, rows) => {
                 let width = rows.iter().map(Vec::len).max().unwrap_or(0);
-                (0..width)
+                let mut labels = Vec::new();
+                let mut columns = (0..width)
                     .step_by(2)
                     .map(|column| {
                         rows.iter()
                             .enumerate()
                             .map(|(index, cells)| {
-                                let mut pieces = Vec::new();
-                                for cell in cells.iter().skip(column).take(2) {
-                                    pieces.extend(flat_pieces(std::slice::from_ref(cell)));
-                                    pieces.push(Piece::Space);
+                                let mut cells = cells
+                                    .iter()
+                                    .skip(column)
+                                    .map(|cell| flat_pieces(std::slice::from_ref(cell)));
+                                let mut pieces = cells.next().unwrap_or_default();
+                                let after = cells.next().unwrap_or_default();
+                                if let Some(end) = label_end(&pieces, &after) {
+                                    let label = pieces.splice(..end, [Piece::Unknown]).collect();
+                                    labels.push(vec![Row::new(index, label)]);
                                 }
+                                pieces.push(Piece::Space);
+                                pieces.extend(after);
                                 Row::new(index, pieces)
                             })
                             .collect()
                     })
-                    .collect()
+                    .collect::<Vec<_>>();
+                // A label is a statement of its own, so it is still checked.
+                columns.append(&mut labels);
+                columns
             }
             // The `equation` environment, a table of one cell.
             (None, None, [row]) if row.len() == 1 => columns(row),
@@ -691,6 +733,31 @@ fn columns(nodes: &[ParseNode]) -> Vec<Vec<Row>> {
             .map(|(index, pieces)| Row::new(index, pieces))
             .collect(),
     ]
+}
+
+/// Where the label ends in front of an aligned relation, as in
+/// `\text{at } x = 2 &= 5`. Only what holds a relation of its own is a label,
+/// and the arrow or equals sign that a row starts with is not one.
+fn label_end(before: &[Piece], after: &[Piece]) -> Option<usize> {
+    let is_relation = |piece: &Piece| matches!(piece, Piece::Relation(_));
+    let last = before.iter().rposition(|piece| !piece.is_space())?;
+    // The relation stands on either side of the `&`.
+    let end = if is_relation(&before[last]) {
+        last
+    } else if after
+        .iter()
+        .find(|piece| !piece.is_space())
+        .is_some_and(is_relation)
+    {
+        last + 1
+    } else {
+        return None;
+    };
+    before[..end]
+        .iter()
+        .skip_while(|piece| piece.is_space() || is_relation(piece))
+        .any(is_relation)
+        .then_some(end)
 }
 
 /// The contents of a formula that is wrapped as a whole, in `\boxed` or a
@@ -730,12 +797,41 @@ struct Side {
 }
 
 impl Side {
-    fn quantity(&self, reading: Reading) -> Option<Quantity> {
-        if !self.is_whole {
+    /// What this side gives when `5 \times 10^3` is one number, and when it is
+    /// worked out step by step. The two differ behind a stroke, as in
+    /// `6/5 \times 10^3`. `None` when the side is unknown.
+    fn quantities(&self, reading: Reading) -> Option<[Quantity; 2]> {
+        if !self.is_whole || self.is_product_of_sizes() {
             return None;
         }
-        // A unit alone, as in `N = kg·m/s²`, is a remark about units.
-        evaluate(&self.pieces, reading, 0).filter(|quantity| !quantity.only_units)
+        let [one_number, step_by_step] = [true, false].map(|scientific_notation| {
+            let reading = Reading {
+                scientific_notation,
+                ..reading
+            };
+            // A unit alone, as in `N = kg·m/s²`, is a remark about units.
+            evaluate(&self.pieces, reading, 0).filter(|quantity| !quantity.only_units)
+        });
+        let step_by_step = step_by_step?;
+        Some([one_number.unwrap_or(step_by_step), step_by_step])
+    }
+
+    fn quantity(&self) -> Option<Quantity> {
+        let [quantity, _] = self.quantities(Reading::ALL[0])?;
+        Some(quantity)
+    }
+
+    /// `(4 \times 2)(2 \times 5)` is about matrices.
+    fn is_product_of_sizes(&self) -> bool {
+        let is_size = |piece: &Piece| {
+            let Piece::Group(pieces) = piece else {
+                return false;
+            };
+            let mut numbers = pieces.split(|piece| matches!(piece, Piece::Times));
+            numbers.clone().count() == 2 && numbers.all(is_integer)
+        };
+        let mut factors = self.pieces.iter().filter(|piece| !piece.is_space());
+        factors.clone().count() > 1 && factors.all(is_size)
     }
 
     fn is_empty(&self) -> bool {
@@ -818,24 +914,20 @@ impl Row {
             .is_some_and(Piece::is_operator)
     }
 
-    /// The side that a row below starting with a relation carries on from.
-    /// After a list or a remark, as in `F = 6 \text{ at } t = 2`, that is not
-    /// the last side written.
-    fn carried_side(&self) -> Option<&Side> {
+    /// Whether a row below that starts with a relation carries on from the last
+    /// side of this one. After a list or a remark, as in
+    /// `F = 6 \text{ at } t = 2`, that is not the side it means.
+    fn can_be_carried_on(&self) -> bool {
         let is_one_chain = self
             .relations
             .iter()
-            .all(|relation| matches!(relation, Relation::Equal | Relation::Approximate));
+            .all(|relation| relation.tolerance().is_some());
         let has_words = self
             .sides
             .iter()
             .flat_map(|side| &side.pieces)
             .any(|piece| matches!(piece, Piece::Words));
-        if is_one_chain && !has_words {
-            self.sides.last()
-        } else {
-            None
-        }
+        is_one_chain && !has_words
     }
 }
 
@@ -894,53 +986,147 @@ fn compare_rows(mut rows: Vec<Row>, carries: bool, pairs: &mut Vec<Option<Number
             }
         }
     }
-    for (index, row) in rows.iter().enumerate() {
-        let neighbours = row.sides.iter().zip(row.sides.iter().skip(1));
-        for (position, (relation, (left, right))) in
-            row.relations.iter().zip(neighbours).enumerate()
-        {
-            let tolerance = match relation {
-                Relation::Equal => EQUAL_TOLERANCE,
-                Relation::Approximate => APPROXIMATE_TOLERANCE,
-                Relation::Break | Relation::Unclear => continue,
-            };
-            let left = if position == 0 && left.is_empty() {
-                index
-                    .checked_sub(1)
-                    .filter(|_| carries)
-                    .and_then(|above| rows.get(above)?.carried_side())
-            } else {
-                Some(left)
-            };
-            let Some(difference) = left.and_then(|left| compare_sides(left, right, tolerance))
-            else {
-                continue;
-            };
-            pairs.push(difference.map(|difference| NumberMismatch {
-                row: row.index,
-                left: difference.left,
-                right: difference.right,
-                power_of_ten: difference.power_of_ten,
-            }));
+    for chain in chains(&rows, carries) {
+        for index in 1..chain.len() {
+            if let Some(difference) = compare_links(&chain, index) {
+                pairs.push(difference.map(|difference| NumberMismatch {
+                    row: chain[index].row,
+                    left: difference.left,
+                    right: difference.right,
+                    power_of_ten: difference.power_of_ten,
+                }));
+            }
         }
     }
+}
+
+/// A side in a chain such as `a = b \approx c`.
+struct Link<'a> {
+    side: &'a Side,
+    row: usize,
+    /// How far it may be from the side before it.
+    tolerance: f64,
+}
+
+fn chains(rows: &[Row], carries: bool) -> Vec<Vec<Link<'_>>> {
+    let mut chains: Vec<Vec<Link>> = Vec::new();
+    let mut above: Option<&Row> = None;
+    for row in rows {
+        let carries_on = carries
+            && !row.relations.is_empty()
+            && row.sides.first().is_some_and(Side::is_empty)
+            && above.is_some_and(Row::can_be_carried_on);
+        above = Some(row);
+        let tolerances = std::iter::once(None).chain(row.relations.iter().map(Relation::tolerance));
+        for (side, tolerance) in row.sides.iter().zip(tolerances).skip(carries_on as usize) {
+            let link = Link {
+                side,
+                row: row.index,
+                tolerance: tolerance.unwrap_or_default(),
+            };
+            match chains.last_mut() {
+                Some(chain) if tolerance.is_some() => chain.push(link),
+                _ => chains.push(vec![link]),
+            }
+        }
+    }
+    chains
+}
+
+/// Compares a side with the one before it. `None` when they cannot be compared,
+/// `Some(None)` when nothing is wrong.
+fn compare_links(chain: &[Link], index: usize) -> Option<Option<Difference>> {
+    let left = chain.get(index.checked_sub(1)?)?;
+    let right = chain.get(index)?;
+    let Some(difference) = compare_sides(left.side, right.side, right.tolerance)? else {
+        return Some(None);
+    };
+    let before_left = index.checked_sub(2).and_then(|index| chain.get(index));
+    let after_right = chain.get(index + 1);
+    if before_left.is_some_and(|before| {
+        is_in_unknown_units(left.side, before.side, right.side, left.tolerance)
+    }) || after_right.is_some_and(|after| {
+        is_in_unknown_units(right.side, after.side, left.side, after.tolerance)
+    }) {
+        return None;
+    }
+    // `-4 = 0` shows a contradiction. Beside a calculation, as in
+    // `2 + 2 = 4 = 5`, it is a slip.
+    let is_beside_calculation = [before_left, after_right]
+        .into_iter()
+        .flatten()
+        .filter_map(|link| link.side.quantity())
+        .any(|quantity| !quantity.is_written);
+    if difference.has_nothing_to_work_out && !is_beside_calculation {
+        return Some(None);
+    }
+    Some(Some(difference))
+}
+
+/// Whether `bare`, written without a unit, is in a unit that only its other
+/// neighbour names and that this code does not know. In
+/// `1\,\text{kW} = \frac{1000}{745.7} = 1.34\,\text{hp}` the quotient is not in
+/// watts.
+fn is_in_unknown_units(bare: &Side, neighbour: &Side, united: &Side, tolerance: f64) -> bool {
+    bare.quantity().is_some_and(|bare| !bare.has_units)
+        && united.quantity().is_some_and(|united| united.has_units)
+        && neighbour.quantity().is_none()
+        && agree_without_units(bare, neighbour, tolerance)
 }
 
 /// `None` when a side is unknown, `Some(None)` when the sides agree.
 fn compare_sides(left: &Side, right: &Side, tolerance: f64) -> Option<Option<Difference>> {
     let mut first = None;
+    let mut has_converted_units = false;
     for reading in Reading::ALL {
-        let difference = difference(
-            &left.quantity(reading)?,
-            &right.quantity(reading)?,
-            tolerance,
-        );
-        if difference.is_none() {
-            return Some(None);
+        let mut closest: Option<Difference> = None;
+        let (left, right) = (left.quantities(reading)?, right.quantities(reading)?);
+        // The 60 of `60 \times 10^3\,\text{N}` converts nothing, which shows only
+        // when that is taken as one number.
+        has_converted_units |= left[0].has_converted_units || right[0].has_converted_units;
+        for (left, right) in pairings(left, right) {
+            let Some(difference) = difference(&left, &right, tolerance) else {
+                return Some(None);
+            };
+            if closest.as_ref().is_none_or(|closest| {
+                distance(difference.left, difference.right) < distance(closest.left, closest.right)
+            }) {
+                closest = Some(difference);
+            }
         }
-        first = first.or(difference);
+        first = first.or(closest);
+    }
+    // In `\frac{5000\,\text{N}}{1000} = 5\,\text{kN}` the factor changes the
+    // unit and not the force.
+    if has_converted_units && agree_without_units(left, right, tolerance) {
+        return Some(None);
     }
     Some(first)
+}
+
+/// Whether two sides agree as plain numbers, whatever units stand beside them.
+fn agree_without_units(left: &Side, right: &Side, tolerance: f64) -> bool {
+    Reading::ALL.into_iter().any(|reading| {
+        let reading = Reading {
+            leaves_out_units: true,
+            ..reading
+        };
+        left.quantities(reading)
+            .zip(right.quantities(reading))
+            .is_some_and(|(left, right)| {
+                pairings(left, right).any(|(left, right)| {
+                    agree(left.value, right.value, slack(&left, 1., &right), tolerance)
+                })
+            })
+    })
+}
+
+fn pairings(
+    left: [Quantity; 2],
+    right: [Quantity; 2],
+) -> impl Iterator<Item = (Quantity, Quantity)> {
+    left.into_iter()
+        .flat_map(move |left| right.map(|right| (left, right)))
 }
 
 // Quantities.
@@ -954,27 +1140,29 @@ struct Reading {
     like_a_calculator: bool,
     /// `1{,}500` as fifteen hundred rather than one and a half.
     comma_groups_thousands: bool,
+    /// `5 \times 10^3` as one number rather than two.
+    scientific_notation: bool,
+    /// The numbers alone, with every unit and word beside them passed over.
+    leaves_out_units: bool,
 }
 
 impl Reading {
+    /// [`Side::quantities`] tries both ways to take scientific notation.
     const ALL: [Self; 4] = [
-        Self {
-            like_a_calculator: true,
-            comma_groups_thousands: false,
-        },
-        Self {
-            like_a_calculator: false,
-            comma_groups_thousands: false,
-        },
-        Self {
-            like_a_calculator: true,
-            comma_groups_thousands: true,
-        },
-        Self {
-            like_a_calculator: false,
-            comma_groups_thousands: true,
-        },
+        Self::new(true, false),
+        Self::new(false, false),
+        Self::new(true, true),
+        Self::new(false, true),
     ];
+
+    const fn new(like_a_calculator: bool, comma_groups_thousands: bool) -> Self {
+        Self {
+            like_a_calculator,
+            comma_groups_thousands,
+            scientific_notation: false,
+            leaves_out_units: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -991,6 +1179,18 @@ struct Quantity {
     /// Half a unit of the last digit written, for a number that stands alone,
     /// and 0 for anything worked out.
     rounding: f64,
+    /// How far the rounding of the decimals that went in may have moved the
+    /// value. Whole numbers are exact.
+    uncertainty: f64,
+    /// Whether nearly equal terms cancelled on the way here, which makes the
+    /// uncertainty matter.
+    has_cancelled: bool,
+    /// One number as it was written, with or without a unit.
+    is_written: bool,
+    /// A bare number that turns one unit into another, such as 1000 or 3.6.
+    is_conversion_factor: bool,
+    /// Whether something with a unit was multiplied or divided by such a number.
+    has_converted_units: bool,
     /// The largest term of the sum this came from.
     largest_term: f64,
     /// An angle in radians, however it was written.
@@ -1007,6 +1207,11 @@ impl Quantity {
             has_units: false,
             only_units: false,
             rounding: 0.,
+            uncertainty: 0.,
+            has_cancelled: false,
+            is_written: false,
+            is_conversion_factor: false,
+            has_converted_units: false,
             largest_term: value.abs(),
             is_angle: false,
             is_power_of_ten: false,
@@ -1033,9 +1238,18 @@ impl Quantity {
         }
     }
 
+    fn left_out_units() -> Self {
+        Self {
+            has_units: true,
+            only_units: true,
+            ..Self::number(1.)
+        }
+    }
+
     fn negated(self) -> Self {
         Self {
             value: -self.value,
+            is_conversion_factor: false,
             is_power_of_ten: false,
             ..self
         }
@@ -1059,6 +1273,15 @@ impl Quantity {
             has_units: self.has_units || other.has_units,
             only_units: self.only_units && other.only_units,
             rounding,
+            uncertainty: self.uncertainty * other.value.abs()
+                + other.uncertainty * self.value.abs(),
+            has_cancelled: self.has_cancelled || other.has_cancelled,
+            is_written: self.is_written && other.only_units,
+            is_conversion_factor: self.is_conversion_factor && other.is_conversion_factor,
+            has_converted_units: self.has_converted_units
+                || other.has_converted_units
+                || self.is_converted_by(&other)
+                || other.is_converted_by(&self),
             largest_term: (self.largest_term * other.value)
                 .abs()
                 .max((other.largest_term * self.value).abs()),
@@ -1087,12 +1310,25 @@ impl Quantity {
                 } else {
                     0.
                 },
+                uncertainty: (self.uncertainty
+                    + other.uncertainty * (self.value / other.value).abs())
+                    / other.value.abs(),
+                has_cancelled: self.has_cancelled || other.has_cancelled,
+                is_written: self.is_written && other.only_units,
+                is_conversion_factor: self.is_conversion_factor && other.is_conversion_factor,
+                has_converted_units: self.has_converted_units
+                    || other.has_converted_units
+                    || self.is_converted_by(&other),
                 largest_term: (self.largest_term / other.value).abs(),
                 is_angle: self.is_angle && !other.is_angle,
                 is_power_of_ten: false,
             }
             .without_cancelled_units(),
         )
+    }
+
+    fn is_converted_by(&self, factor: &Self) -> bool {
+        self.has_units && !self.only_units && factor.is_conversion_factor && factor.value != 1.
     }
 
     /// `6 m / 2 m` is as plain a number as 3.
@@ -1106,19 +1342,46 @@ impl Quantity {
         }
     }
 
-    fn power(self, exponent: f64) -> Option<Self> {
+    /// How far `function` of this value may be off because this value is. For a
+    /// small uncertainty that is the uncertainty times the slope, but the slope
+    /// of a root at 0 has no limit.
+    fn uncertainty_through(&self, function: impl Fn(f64) -> Option<f64>) -> f64 {
+        if self.uncertainty == 0. {
+            return 0.;
+        }
+        let Some(value) = function(self.value) else {
+            return 0.;
+        };
+        [-self.uncertainty, self.uncertainty]
+            .into_iter()
+            .filter_map(|shift| function(self.value + shift))
+            .map(|shifted| (shifted - value).abs())
+            .filter(|uncertainty| uncertainty.is_finite())
+            .fold(0., f64::max)
+    }
+
+    fn power(self, exponent: Self) -> Option<Self> {
+        let uncertainty = self.uncertainty_through(|base| Some(base.powf(exponent.value)))
+            + exponent.uncertainty_through(|exponent| Some(self.value.powf(exponent)));
+        let has_cancelled = self.has_cancelled || exponent.has_cancelled;
+        let exponent = exponent.ratio()?;
         let value = self.value.powf(exponent);
         if !value.is_finite() || (self.value == 0. && exponent <= 0.) {
             return None;
         }
+        let is_power_of_ten = self.value == 10. && !self.has_units && exponent.fract() == 0.;
         Some(Self {
             value,
             scale: self.scale.map(|scale| scale.powf(exponent)),
             dimension: self.dimension.power(exponent),
             rounding: 0.,
+            uncertainty,
+            has_cancelled,
+            is_written: false,
+            is_conversion_factor: is_power_of_ten,
             largest_term: value.abs(),
             is_angle: false,
-            is_power_of_ten: self.value == 10. && !self.has_units && exponent.fract() == 0.,
+            is_power_of_ten,
             ..self
         })
     }
@@ -1134,17 +1397,33 @@ impl Quantity {
         }
         Some(Self {
             value: self.value + other.value,
-            scale: self
-                .scale
-                .zip(other.scale)
-                .filter(|(scale, other)| (scale / other - 1.).abs() < 1e-9)
-                .map(|(scale, _)| scale),
+            scale: self.scale.filter(|_| self.has_same_scale(&other)),
             rounding: 0.,
+            uncertainty: self.uncertainty + other.uncertainty,
+            has_cancelled: self.has_cancelled || other.has_cancelled,
+            is_written: false,
+            is_conversion_factor: false,
+            has_converted_units: self.has_converted_units || other.has_converted_units,
             largest_term: self.largest_term.max(other.largest_term),
             is_angle: self.is_angle || other.is_angle,
             is_power_of_ten: false,
             ..self
         })
+    }
+
+    fn has_same_scale(&self, other: &Self) -> bool {
+        self.scale
+            .zip(other.scale)
+            .is_some_and(|(scale, other)| (scale / other - 1.).abs() < 1e-9)
+    }
+
+    /// The uncertainty, where it is worth allowing for.
+    fn cancelled_uncertainty(&self) -> f64 {
+        if self.has_cancelled {
+            self.uncertainty
+        } else {
+            0.
+        }
     }
 
     /// The value as a bare number, for what allows only that.
@@ -1157,11 +1436,25 @@ struct Difference {
     left: f64,
     right: f64,
     power_of_ten: Option<i32>,
+    /// Each side is one written number, and no units need converting.
+    has_nothing_to_work_out: bool,
 }
 
 fn agree(left: f64, right: f64, rounding: f64, tolerance: f64) -> bool {
     let allowed = (tolerance * left.abs().max(right.abs())).max(rounding);
     (left - right).abs() <= allowed * (1. + 1e-9)
+}
+
+/// What rounding allows between `factor` times one quantity and the other.
+fn slack(one: &Quantity, factor: f64, other: &Quantity) -> f64 {
+    (one.rounding * factor).max(other.rounding)
+        + one.cancelled_uncertainty() * factor
+        + other.cancelled_uncertainty()
+}
+
+/// How far apart two numbers are by their ratio, whichever is larger.
+fn distance(left: f64, right: f64) -> f64 {
+    (left / right).abs().ln().abs()
 }
 
 fn difference(left: &Quantity, right: &Quantity, tolerance: f64) -> Option<Difference> {
@@ -1176,13 +1469,11 @@ fn difference(left: &Quantity, right: &Quantity, tolerance: f64) -> Option<Diffe
         (false, true) => (left.value, difference_from_bare(right, left, tolerance)?),
         _ => {
             if !left.dimension.matches(right.dimension)
-                || agree(
-                    left.value,
-                    right.value,
-                    left.rounding.max(right.rounding),
-                    tolerance,
-                )
+                || agree(left.value, right.value, slack(left, 1., right), tolerance)
             {
+                return None;
+            }
+            if !left.has_units && !right.has_units && may_differ_by_unit(left, right, tolerance) {
                 return None;
             }
             // `50 Hz = 314 rad/s` names the same rotation twice.
@@ -1200,10 +1491,33 @@ fn difference(left: &Quantity, right: &Quantity, tolerance: f64) -> Option<Diffe
     let power_of_ten = power_of_ten_between(left_shown, right_shown).filter(|power| {
         *power != 0 && agree(left_shown, right_shown * 10f64.powi(*power), 0., tolerance)
     });
+    let has_same_units = left.has_units == right.has_units
+        && left.dimension == right.dimension
+        && left.has_same_scale(right);
+    // Nothing is nothing in any unit.
+    let is_bare_zero = |quantity: &Quantity| quantity.value == 0. && !quantity.has_units;
     Some(Difference {
         left: left_shown,
         right: right_shown,
         power_of_ten,
+        has_nothing_to_work_out: left.is_written
+            && right.is_written
+            && (has_same_units || is_bare_zero(left) || is_bare_zero(right)),
+    })
+}
+
+/// Whether two bare numbers are apart by a power of ten that a unit or a
+/// percent sign after the formula accounts for: `81/250 = 32.4` and then "%".
+fn may_differ_by_unit(left: &Quantity, right: &Quantity, tolerance: f64) -> bool {
+    power_of_ten_between(left.value, right.value).is_some_and(|power| {
+        let factor = 10f64.powi(power);
+        (power % 3 == 0 || matches!(power, -4 | -2 | 2 | 4))
+            && agree(
+                left.value,
+                right.value * factor,
+                slack(right, factor, left),
+                tolerance,
+            )
     })
 }
 
@@ -1227,12 +1541,12 @@ fn difference_from_bare(united: &Quantity, bare: &Quantity, tolerance: f64) -> O
         if agree(
             value * factor,
             bare.value,
-            (united.rounding / scale * factor).max(bare.rounding),
+            slack(united, factor / scale, bare),
             tolerance,
         ) {
             return None;
         }
-        let distance = (value / bare.value).abs().ln().abs();
+        let distance = distance(value, bare.value);
         if closest.is_none_or(|(nearest, _)| distance < nearest) {
             closest = Some((distance, value));
         }
@@ -1310,22 +1624,44 @@ impl<'a> Evaluator<'a> {
     }
 
     fn sum(&mut self) -> Option<Quantity> {
+        let start = self.position;
         let mut total = self.term()?;
+        let mut largest_term = total.value.abs();
+        let mut has_lone_pi = self.is_lone_pi_since(start);
+        let mut has_plain_number = !total.is_angle;
         loop {
             self.skip_spaces();
             let is_minus = match self.peek() {
                 Some(Piece::Plus) => false,
                 Some(Piece::Minus) => true,
-                _ => return Some(total),
+                _ => break,
             };
             self.position += 1;
             self.skip_spaces();
             if matches!(self.peek(), Some(Piece::Plus | Piece::Minus)) {
                 return None;
             }
+            let start = self.position;
             let term = self.term()?;
+            largest_term = largest_term.max(term.value.abs());
+            has_lone_pi |= self.is_lone_pi_since(start);
+            has_plain_number |= !term.is_angle;
             total = total.plus(if is_minus { term.negated() } else { term })?;
         }
+        // In `1 - \pi` it is the name of a probability.
+        if has_lone_pi && has_plain_number {
+            return None;
+        }
+        total.has_cancelled |= total.value.abs() < CANCELLED_SHARE * largest_term;
+        Some(total)
+    }
+
+    /// Whether the term that started at `start` is `\pi` and nothing else.
+    fn is_lone_pi_since(&self, start: usize) -> bool {
+        self.pieces[start..self.position]
+            .iter()
+            .filter(|piece| !piece.is_space() && !matches!(piece, Piece::Plus | Piece::Minus))
+            .all(|piece| matches!(piece, Piece::Pi))
     }
 
     fn term(&mut self) -> Option<Quantity> {
@@ -1334,7 +1670,7 @@ impl<'a> Evaluator<'a> {
         loop {
             self.skip_spaces();
             let divides = match self.peek() {
-                Some(Piece::Times) => false,
+                Some(Piece::Times | Piece::Dot) => false,
                 Some(Piece::Slash) => true,
                 _ => return Some(product),
             };
@@ -1406,23 +1742,39 @@ impl<'a> Evaluator<'a> {
     }
 
     fn is_at_factor(&self) -> bool {
-        matches!(
-            self.peek(),
-            Some(
-                Piece::Digit(_)
-                    | Piece::Point
-                    | Piece::Group(_)
-                    | Piece::Fraction(..)
-                    | Piece::Root { .. }
-                    | Piece::Pi
-                    | Piece::Euler { .. }
-                    | Piece::Function(_)
-                    | Piece::Units(_)
+        self.is_at_left_out_units()
+            || matches!(
+                self.peek(),
+                Some(
+                    Piece::Digit(_)
+                        | Piece::Point
+                        | Piece::Group(_)
+                        | Piece::Fraction(..)
+                        | Piece::Root { .. }
+                        | Piece::Pi
+                        | Piece::Euler { .. }
+                        | Piece::Function(_)
+                        | Piece::Units(_)
+                )
             )
-        )
+    }
+
+    fn is_at_left_out_units(&self) -> bool {
+        self.reading.leaves_out_units
+            && matches!(
+                self.peek(),
+                Some(Piece::Units(_) | Piece::Words | Piece::UprightLetters)
+            )
     }
 
     fn factor(&mut self) -> Option<(Quantity, Factor)> {
+        if self.is_at_left_out_units() {
+            self.position += 1;
+            if matches!(self.peek(), Some(Piece::Superscript(_))) {
+                self.position += 1;
+            }
+            return Some((Quantity::left_out_units(), Factor::Units { divides: false }));
+        }
         let (quantity, factor) = match self.peek()? {
             Piece::Digit(_) | Piece::Point => self.number()?,
             piece => {
@@ -1465,7 +1817,7 @@ impl<'a> Evaluator<'a> {
                 if index < 1. {
                     return None;
                 }
-                let quantity = self.inner(body)?.power(1. / index)?;
+                let quantity = self.inner(body)?.power(Quantity::number(1. / index))?;
                 (quantity, Factor::Other)
             }
             Piece::Pi => {
@@ -1484,7 +1836,7 @@ impl<'a> Evaluator<'a> {
                     return None;
                 }
                 self.position += 1;
-                let quantity = Quantity::number(self.inner(exponent)?.ratio()?.exp());
+                let quantity = Quantity::number(E).power(self.inner(exponent)?)?;
                 (quantity, Factor::Other)
             }
             Piece::Units(units) => (
@@ -1513,7 +1865,7 @@ impl<'a> Evaluator<'a> {
                 return None;
             }
             self.position += 1;
-            quantity = quantity.power(self.inner(exponent)?.ratio()?)?;
+            quantity = quantity.power(self.inner(exponent)?)?;
             factor = match factor {
                 Factor::Number { .. } => Factor::Number { is_integer: false },
                 _ => Factor::Other,
@@ -1572,13 +1924,43 @@ impl<'a> Evaluator<'a> {
             whole.push_str(&fraction);
             fraction.clear();
         }
-        let value = format!("{whole}.{fraction}0").parse().ok()?;
+        let value: f64 = format!("{whole}.{fraction}0").parse().ok()?;
+        let is_integer = fraction.is_empty();
+        let rounding = 0.5 * 10f64.powi(-(fraction.len() as i32));
+        let is_power_of_ten = format!("{whole}{fraction}").trim_matches('0') == "1";
         let quantity = Quantity {
-            rounding: 0.5 * 10f64.powi(-(fraction.len() as i32)),
+            rounding,
+            uncertainty: if is_integer { 0. } else { rounding },
+            is_written: true,
+            is_conversion_factor: is_power_of_ten || [3.6, 60., 3600.].contains(&value),
             ..Quantity::number(value)
         };
-        let is_integer = fraction.is_empty();
+        if self.reading.scientific_notation
+            && let Some(power) = self.power_of_ten()
+        {
+            return Some((quantity.times(power), Factor::Number { is_integer: false }));
+        }
         Some((quantity, Factor::Number { is_integer }))
+    }
+
+    /// The `\times 10^{n}` behind a number.
+    fn power_of_ten(&mut self) -> Option<Quantity> {
+        let start = self.position;
+        self.skip_spaces();
+        if matches!(self.peek(), Some(Piece::Times | Piece::Dot)) {
+            self.position += 1;
+            self.skip_spaces();
+            if self.digits() == "10"
+                && let Some(Piece::Superscript(exponent)) = self.peek()
+                && let [Piece::Minus | Piece::Plus, digits @ ..] | digits = exponent.as_slice()
+                && is_integer(digits)
+            {
+                self.position += 1;
+                return Quantity::number(10.).power(self.inner(exponent)?);
+            }
+        }
+        self.position = start;
+        None
     }
 
     fn digits(&mut self) -> String {
@@ -1618,55 +2000,23 @@ impl<'a> Evaluator<'a> {
         } else {
             self.open_argument()?
         };
-        let value = argument.ratio()?;
-        let angle = if argument.is_angle || !self.reading.like_a_calculator {
-            value
-        } else {
-            value.to_radians()
-        };
         let power = match &function.power {
             Some(power) => Some(self.inner(power)?.ratio()?),
             None => None,
         };
-        let is_inverse = power == Some(-1.);
-        let result = match function.name {
-            FunctionName::Sine if is_inverse => return inverse(value.asin()),
-            FunctionName::Cosine if is_inverse => return inverse(value.acos()),
-            FunctionName::Tangent if is_inverse => return inverse(value.atan()),
-            _ if power.is_some_and(|power| power < 1.) => return None,
-            FunctionName::ArcSine if power.is_none() => return inverse(value.asin()),
-            FunctionName::ArcCosine if power.is_none() => return inverse(value.acos()),
-            FunctionName::ArcTangent if power.is_none() => return inverse(value.atan()),
-            FunctionName::ArcSine | FunctionName::ArcCosine | FunctionName::ArcTangent => {
-                return None;
-            }
-            FunctionName::Sine => angle.sin(),
-            FunctionName::Cosine => angle.cos(),
-            // The tangent of a right angle comes out as a huge number.
-            FunctionName::Tangent => Some(angle.tan()).filter(|value| value.abs() < 1e12)?,
-            FunctionName::NaturalLogarithm => value.ln(),
-            FunctionName::Exponential => value.exp(),
-            FunctionName::Logarithm => {
-                let base = match &function.base {
-                    Some(base) => self.inner(base)?.ratio()?,
-                    None if self.reading.like_a_calculator => 10.,
-                    None => E,
-                };
-                value.ln() / base.ln()
-            }
+        let base = match &function.base {
+            Some(base) => self.inner(base)?.ratio()?,
+            None if self.reading.like_a_calculator => 10.,
+            None => E,
         };
-        let result = result.powf(power.unwrap_or(1.));
-        // Sines and cosines run to 1, so what floating point leaves of
-        // cos 90° is nothing beside them.
-        let largest_term = match function.name {
-            FunctionName::Sine | FunctionName::Cosine | FunctionName::Tangent => {
-                result.abs().max(1.)
-            }
-            _ => result.abs(),
-        };
-        result.is_finite().then(|| Quantity {
-            largest_term,
-            ..Quantity::number(result)
+        let is_in_degrees = !argument.is_angle && self.reading.like_a_calculator;
+        let apply = |value| apply(function.name, value, is_in_degrees, power, base);
+        let result = apply(argument.ratio()?)?;
+        Some(Quantity {
+            uncertainty: argument
+                .uncertainty_through(|value| apply(value).map(|result| result.value)),
+            has_cancelled: argument.has_cancelled,
+            ..result
         })
     }
 
@@ -1692,12 +2042,57 @@ impl<'a> Evaluator<'a> {
         }
         match self.peek() {
             Some(Piece::Slash) => None,
-            Some(Piece::Times) if !is_closed => None,
+            Some(Piece::Times | Piece::Dot) if !is_closed => None,
             Some(Piece::Units(_) | Piece::Function(_)) => Some(argument),
             _ if self.is_at_factor() => None,
             _ => Some(argument),
         }
     }
+}
+
+fn apply(
+    name: FunctionName,
+    value: f64,
+    is_in_degrees: bool,
+    power: Option<f64>,
+    base: f64,
+) -> Option<Quantity> {
+    let angle = if is_in_degrees {
+        value.to_radians()
+    } else {
+        value
+    };
+    let is_inverse = power == Some(-1.);
+    let result = match name {
+        FunctionName::Sine if is_inverse => return inverse(value.asin()),
+        FunctionName::Cosine if is_inverse => return inverse(value.acos()),
+        FunctionName::Tangent if is_inverse => return inverse(value.atan()),
+        _ if power.is_some_and(|power| power < 1.) => return None,
+        FunctionName::ArcSine if power.is_none() => return inverse(value.asin()),
+        FunctionName::ArcCosine if power.is_none() => return inverse(value.acos()),
+        FunctionName::ArcTangent if power.is_none() => return inverse(value.atan()),
+        FunctionName::ArcSine | FunctionName::ArcCosine | FunctionName::ArcTangent => {
+            return None;
+        }
+        FunctionName::Sine => angle.sin(),
+        FunctionName::Cosine => angle.cos(),
+        // The tangent of a right angle comes out as a huge number.
+        FunctionName::Tangent => Some(angle.tan()).filter(|value| value.abs() < 1e12)?,
+        FunctionName::NaturalLogarithm => value.ln(),
+        FunctionName::Exponential => value.exp(),
+        FunctionName::Logarithm => value.ln() / base.ln(),
+    };
+    let result = result.powf(power.unwrap_or(1.));
+    // Sines and cosines run to 1, so what floating point leaves of
+    // cos 90° is nothing beside them.
+    let largest_term = match name {
+        FunctionName::Sine | FunctionName::Cosine | FunctionName::Tangent => result.abs().max(1.),
+        _ => result.abs(),
+    };
+    result.is_finite().then(|| Quantity {
+        largest_term,
+        ..Quantity::number(result)
+    })
 }
 
 /// An angle worked out from its sine, cosine or tangent, which people write
@@ -1985,7 +2380,6 @@ mod tests {
     fn wrong_sums_are_reported() {
         for (source, left, right) in [
             (r"250 \times 2 = 600", 500., 600.),
-            (r"500 = 480", 500., 480.),
             (r"\frac{1}{3} = 0.36", 1. / 3., 0.36),
             (r"\frac{1}{3} \approx 0.36", 1. / 3., 0.36),
             (r"2 + 2 = 4 = 5", 4., 5.),
@@ -2004,7 +2398,6 @@ mod tests {
             (r"\frac{100}{4} = 15\,\text{m/s}", 25., 15.),
             (r"5 \times 2 = 12\,\text{mol}", 10., 12.),
             (r"1.0\,\text{kN} = 700\,\text{N}", 1000., 700.),
-            (r"25\,\text{MPa} = 30\,\text{MPa}", 25., 30.),
             (r"\frac{1}{5} = 27\%", 0.2, 0.27),
             (r"100 - 90 = 0", 10., 0.),
             (r"\boxed{2 + 3 = 7}.", 5., 7.),
@@ -2016,10 +2409,10 @@ mod tests {
     #[test]
     fn a_power_of_ten_is_named() {
         for (source, left, right, power) in [
-            (r"500\,\text{N} = 0.5\,\text{N}", 500., 0.5, 3),
-            (r"0.5 = 500", 0.5, 500., -3),
+            (r"5\,\text{N} \times 100 = 0.5\,\text{N}", 500., 0.5, 3),
             (r"1\,\text{kN} = 100\,\text{N}", 1000., 100., 1),
-            (r"\frac{1}{4} = 25", 0.25, 25., -2),
+            (r"0.2^3 = 0.08", 0.008, 0.08, -1),
+            (r"2 \times 5 = 10^6", 10., 1e6, -5),
         ] {
             assert_eq!(
                 assert_wrong(source, 0, left, right),
@@ -2067,6 +2460,258 @@ mod tests {
     }
 
     #[test]
+    fn a_unit_may_follow_the_formula() {
+        assert_right(&[
+            r"400 \times 10 \times 12 = 48.0",
+            r"70/0.35 = 0.200",
+            r"81.5/250 = 32.6",
+            r"\frac{1}{4} = 25",
+            r"2 \times 0.03 = 600",
+            r"3 \times 4 = 12 \times 10^{-9}",
+        ]);
+        assert_eq!(
+            assert_wrong(r"400 \times 10 \times 12 = 52.0", 0, 48000., 52.),
+            None
+        );
+        assert_eq!(assert_wrong(r"81.5/250 = 36.2", 0, 0.326, 36.2), None);
+    }
+
+    #[test]
+    fn scientific_notation_is_one_number() {
+        assert_right(&[
+            r"1.2 \times 0.5/1.5 \times 10^{-5} = 4 \times 10^4",
+            r"1.2 \cdot 0.5/1.5 \cdot 10^{-5} = 4 \cdot 10^4",
+            // Read step by step.
+            r"6/2 \times 10^5 = 3 \times 10^5",
+            r"6/2 \times 10^3\,\text{N} = 3\,\text{kN}",
+            // One side each way.
+            r"1.2 \times 0.5/1.5 \times 10^{-5} = 8/2 \times 10^4",
+            r"2(6.25 \times 10^{-5})(11.8) = 1.5 \times 10^{-3}",
+            r"0.347 \times 0.005 = 1.7 \times 10^{-3}",
+            r"0.347\,\text{m} \times 0.005 = 1.7 \times 10^{-3}\,\text{m}",
+        ]);
+        assert_unknown(&[r"\ln 2 \times 10^3 = 7"]);
+        for (source, left, right) in [
+            (
+                r"1.2 \times 0.5/1.5 \times 10^{-5} = 5 \times 10^4",
+                4e4,
+                5e4,
+            ),
+            (r"6/2 \times 10^5 = 4 \times 10^5", 3e5, 4e5),
+            (
+                r"2(6.25 \times 10^{-5})(11.8) = 1.4 \times 10^{-3}",
+                1.475e-3,
+                1.4e-3,
+            ),
+            (
+                r"0.347\,\text{m} \times 0.005 = 1.6 \times 10^{-3}\,\text{m}",
+                1.735e-3,
+                1.6e-3,
+            ),
+        ] {
+            assert_eq!(assert_wrong(source, 0, left, right), None, "{source}");
+        }
+    }
+
+    #[test]
+    fn rounded_numbers_may_cancel() {
+        assert_right(&[
+            r"\sqrt{81.6^2 - 81.0^2} = 10.4",
+            r"5.23 - 5.19 = 0.05",
+            r"0.05 = 5.23 - 5.19",
+            r"\frac{0.42}{5.23 - 5.19} = 11.5",
+            r"\ln(5.3 - 5.1) = -1.4",
+            r"10^{5.32 - 5.29} = 1.09",
+            r"(5.3\,\text{kN} - 5.1\,\text{kN}) \times 3 = 700\,\text{N}",
+            r"(5.3\,\text{kN} - 5.1\,\text{kN}) \times 3 = 700",
+            r"\sqrt{5.2 - 5.2} = 0.3",
+        ]);
+        for (source, left, right) in [
+            (r"\sqrt{81.6^2 - 81.0^2} = 12.4", 9.8773, 12.4),
+            (r"5.23 - 5.19 = 0.07", 0.04, 0.07),
+            (r"\ln(5.3 - 5.1) = -0.5", 0.2f64.ln(), -0.5),
+            (r"10^{5.32 - 5.29} = 1.2", 10f64.powf(0.03), 1.2),
+            // Whole numbers are exact.
+            (r"\sqrt{81^2 - 80^2} = 13.4", 161f64.sqrt(), 13.4),
+            // Nothing cancels.
+            (r"0.5 \times 0.2 = 0.12", 0.1, 0.12),
+            (r"8.3/0.06 = 130", 138.333, 130.),
+            (r"5.3 - 5.1 + 0.5 = 0.9", 0.7, 0.9),
+        ] {
+            assert_eq!(assert_wrong(source, 0, left, right), None, "{source}");
+        }
+    }
+
+    #[test]
+    fn a_condition_before_an_aligned_relation_is_a_label() {
+        assert_right(&[
+            r"\begin{aligned} \text{slope left of } x = 2 &= \frac{12 - 2}{1} = 10 \end{aligned}",
+            r"\begin{aligned} x = 2 &= \frac{12 - 2}{1} \\ &= 10 \end{aligned}",
+            r"\begin{aligned} x = 2 =& \frac{12 - 2}{1} = 10 \end{aligned}",
+            r"\begin{aligned} y &= 1 + 1 = 2 & x = 2 &= 3 + 4 \end{aligned}",
+        ]);
+        assert_unknown(&[
+            r"\begin{aligned} x = 2 &= 5 \times 2 \end{aligned}",
+            r"\begin{aligned} x > 2 &= 5 \times 2 \end{aligned}",
+        ]);
+        for (source, row, left, right) in [
+            (
+                r"\begin{aligned} \text{slope left of } x = 2 &= \frac{12 - 2}{1} = 11 \end{aligned}",
+                0,
+                10.,
+                11.,
+            ),
+            (
+                r"\begin{aligned} x = 2 &= \frac{12 - 2}{1} \\ &= 11 \end{aligned}",
+                1,
+                10.,
+                11.,
+            ),
+            (
+                r"\begin{aligned} x =& 2 + 3 \\ =& 6 \end{aligned}",
+                1,
+                5.,
+                6.,
+            ),
+            (
+                r"\begin{aligned} \Rightarrow 2 + 3 &= 6 \end{aligned}",
+                0,
+                5.,
+                6.,
+            ),
+            // The label is wrong in itself.
+            (r"\begin{aligned} 2 + 2 = 5 &= 5 \end{aligned}", 0, 4., 5.),
+        ] {
+            assert_eq!(assert_wrong(source, row, left, right), None, "{source}");
+        }
+    }
+
+    #[test]
+    fn pi_may_be_a_letter() {
+        assert_unknown(&[
+            r"1 - \pi = 0.998",
+            r"\pi + 0.2 = 1",
+            r"-\pi + 1 = 0.9",
+            r"1 - (1 - \pi)^3 = 0.9",
+        ]);
+        assert_right(&[
+            r"\pi/4 = 0.785",
+            r"2\pi \times 3 = 18.85",
+            r"\pi (0.01)^2 = 3.14 \times 10^{-4}",
+            r"\pi - \frac{\pi}{4} = 2.356",
+        ]);
+        for (source, left, right) in [
+            (r"\pi/4 = 0.9", PI / 4., 0.9),
+            (r"2\pi \times 3 = 20", 6. * PI, 20.),
+            (r"1 - \pi/4 = 0.3", 1. - PI / 4., 0.3),
+        ] {
+            assert_eq!(assert_wrong(source, 0, left, right), None, "{source}");
+        }
+    }
+
+    #[test]
+    fn sizes_of_matrices_are_not_products() {
+        assert_unknown(&[
+            r"(4 \times 2)(2 \times 5) = 4 \times 5",
+            r"4 \times 3 = (4 \times 2)\,(2 \times 5)\,(5 \times 3)",
+        ]);
+        for (source, left, right) in [
+            (r"(4 \times 2)(2 + 5) = 60", 56., 60.),
+            (r"(4 \cdot 2)(2 \cdot 5) = 90", 80., 90.),
+            (r"(4 \times 2.5)(2 \times 5) = 90", 100., 90.),
+            (r"4 \times 2 \times 2 \times 5 = 90", 80., 90.),
+        ] {
+            assert_eq!(assert_wrong(source, 0, left, right), None, "{source}");
+        }
+    }
+
+    #[test]
+    fn two_written_numbers_leave_nothing_to_work_out() {
+        assert_silent(&[
+            r"-4 = 0",
+            r"500 = 480",
+            r"0.5 = 500",
+            r"-2.5\,\text{W} = 2.5\,\text{W}",
+            r"500\,\text{N} = 0.5\,\text{N}",
+            r"-5\,\text{kN} = 0",
+            r"20\% = 30\%",
+            r"x + 1 = x - 3 \Rightarrow 1 = -3",
+        ]);
+        for (source, left, right) in [
+            (r"2 - 6 = 0", -4., 0.),
+            (r"4 = 5 = 2 + 3", 4., 5.),
+            (r"3.0\,\text{h} = 150\,\text{min}", 180., 150.),
+            (r"12\,\text{kN} = 1300", 12000., 1300.),
+        ] {
+            assert_eq!(assert_wrong(source, 0, left, right), None, "{source}");
+        }
+    }
+
+    #[test]
+    fn a_bare_factor_may_convert_units() {
+        assert_right(&[
+            r"v = \frac{90\,\text{km/h}}{3.6} = 25\,\text{m/s}",
+            r"90\,\text{km/h}/3.6 = 25\,\text{m/s}",
+            r"90\,\text{km/h} \times \frac{1000}{3600} = 25\,\text{m/s}",
+            r"\frac{5000\,\text{N}}{1000} = 5\,\text{kN}",
+            r"5\,\text{kN} = 5000\,\text{N} \times 10^{-3}",
+            r"1.5\,\text{h} \times 60 = 90\,\text{min}",
+        ]);
+        for (source, left, right, power) in [
+            (
+                r"\frac{90\,\text{km/h}}{3.6} = 28\,\text{m/s}",
+                90. / 3.6 / 3.6,
+                28.,
+                None,
+            ),
+            (
+                r"\frac{5000\,\text{N}}{1000} = 6\,\text{kN}",
+                0.005,
+                6.,
+                None,
+            ),
+            (
+                r"\frac{5000\,\text{N}}{200} = 25\,\text{kN}",
+                0.025,
+                25.,
+                Some(-3),
+            ),
+            (
+                r"60 \times 10^3\,\text{N} = 60\,000\,\text{kN}",
+                60.,
+                60_000.,
+                Some(-3),
+            ),
+            (r"\frac{5\,\text{N}}{1} = 5\,\text{kN}", 0.005, 5., Some(-3)),
+            (
+                r"\frac{5000\,\text{N}}{1000\,\text{mm}^2} = 5\,\text{kN/mm}^2",
+                0.005,
+                5.,
+                Some(-3),
+            ),
+        ] {
+            assert_eq!(assert_wrong(source, 0, left, right), power, "{source}");
+        }
+    }
+
+    #[test]
+    fn a_bare_side_may_be_in_a_unit_that_is_not_known() {
+        assert_unknown(&[
+            r"92.5\,\text{kW} = \frac{92\,500}{735.5} = 126\,\text{CV}",
+            r"92.5\,\text{kW} = \frac{92\,500}{735.5} = 126\,\mathrm{CV}",
+            r"126\,\text{CV} = \frac{92\,500}{735.5} = 92.5\,\text{kW}",
+            r"2.50\,\text{m}^2 = \frac{2.50}{0.0929} = 26.9\,\text{ft}^2",
+        ]);
+        for source in [
+            r"92.5\,\text{kW} = \frac{92\,500}{735.5} = 140\,\text{CV}",
+            r"92.5\,\text{kW} = \frac{92\,500}{735.5} = 126",
+            r"92.5\,\text{kW} = \frac{92\,500}{735.5} = 126a",
+        ] {
+            assert_eq!(assert_wrong(source, 0, 92.5, 125.765), None, "{source}");
+        }
+    }
+
+    #[test]
     fn a_mismatch_is_described_in_a_few_words() {
         let description = |source: &str| {
             check_numbers(source)
@@ -2075,7 +2720,7 @@ mod tests {
         };
         assert_eq!(description(r"250 \times 2 = 480"), "Left 500, right 480");
         assert_eq!(
-            description(r"500\,\text{N} = 0.5\,\text{N}"),
+            description(r"5\,\text{N} \times 100 = 0.5\,\text{N}"),
             "Left 500, right 0.5: a factor of 1000 apart"
         );
         assert_eq!(
