@@ -1,0 +1,404 @@
+use super::*;
+use crate::note_files::{Lookup, RESCAN_INTERVAL, index_count, scan_count};
+use gpui::VisualTestContext;
+use project::Fs as _;
+use workspace::Workspace;
+
+/// A vault on disk with one of its notes open. Lookups read the disk itself,
+/// so the project's fake file system holds the same files at the same paths.
+struct Vault<'a> {
+    folder: PathBuf,
+    fs: Arc<project::FakeFs>,
+    workspace: Entity<Workspace>,
+    editor: Entity<Editor>,
+    cx: &'a mut VisualTestContext,
+    _directory: tempfile::TempDir,
+}
+
+impl<'a> Vault<'a> {
+    /// `opened` is what the window was opened on: the vault's folder when
+    /// empty, or a path in it.
+    async fn open(
+        cx: &'a mut TestAppContext,
+        files: &[(&str, &str)],
+        note: &str,
+        opened: &str,
+    ) -> Self {
+        init_test(cx);
+        let directory = tempfile::tempdir().expect("failed to create a temp dir");
+        let folder =
+            std::fs::canonicalize(directory.path()).expect("the temp dir should canonicalize");
+        let fs = project::FakeFs::new(cx.executor());
+        std::fs::create_dir(folder.join(".obsidian")).expect("failed to mark the vault");
+        for (path, content) in files {
+            write_file(&fs, &folder.join(path), content).await;
+        }
+        let opened = if opened.is_empty() {
+            folder.clone()
+        } else {
+            folder.join(opened)
+        };
+        let project = Project::test(fs.clone(), [opened.as_path()], cx).await;
+        let registry = project.read_with(cx, |project, _| project.languages().clone());
+        registry.add(language::markdown_lang());
+        registry.add(markdown_inline_lang());
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        let editor = workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.open_abs_path(folder.join(note), Default::default(), window, cx)
+            })
+            .await
+            .expect("failed to open the note")
+            .downcast::<Editor>()
+            .expect("a note opens in an editor");
+        cx.run_until_parked();
+        Self {
+            folder,
+            fs,
+            workspace,
+            editor,
+            cx,
+            _directory: directory,
+        }
+    }
+
+    async fn write(&self, path: &str, content: &str) {
+        write_file(&self.fs, &self.folder.join(path), content).await;
+    }
+
+    fn found(&self, path: &str) -> Lookup {
+        Lookup::Found(self.folder.join(path))
+    }
+
+    fn images(&mut self) -> Vec<Lookup> {
+        let editor = self.editor.clone();
+        images_in(&editor, self.cx)
+    }
+
+    /// Any cursor move draws the note's widgets again.
+    fn move_cursor(&mut self) {
+        self.editor.update_in(self.cx, |editor, window, cx| {
+            editor.move_right(&Default::default(), window, cx);
+        });
+        self.cx.run_until_parked();
+    }
+
+    fn active_file(&mut self) -> Option<PathBuf> {
+        self.workspace.read_with(self.cx, |workspace, cx| {
+            let editor = workspace.active_item_as::<Editor>(cx)?;
+            let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
+            buffer.read(cx).file()?.file_system_abs_path(cx)
+        })
+    }
+
+    fn scans(&mut self) -> usize {
+        self.cx.update(|_, cx| scan_count(cx))
+    }
+}
+
+async fn write_file(fs: &Arc<project::FakeFs>, path: &Path, content: &str) {
+    let folder = path.parent().expect("a file has a folder");
+    std::fs::create_dir_all(folder).expect("failed to create a folder");
+    std::fs::write(path, content).expect("failed to write a file");
+    fs.create_dir(folder)
+        .await
+        .expect("failed to create a folder");
+    fs.insert_file(path, content.as_bytes().to_vec()).await;
+}
+
+fn images_in(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Vec<Lookup> {
+    editor.update(cx, |editor, cx| {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let mut images = editor
+            .addon::<LivePreviewAddon>()
+            .expect("live preview is attached")
+            .applied_blocks
+            .iter()
+            .filter_map(|block| {
+                Some((
+                    block.range.start.to_offset(&snapshot),
+                    block.image_file.clone()?,
+                ))
+            })
+            .collect::<Vec<_>>();
+        images.sort_by_key(|(start, _)| *start);
+        images.into_iter().map(|(_, file)| file).collect()
+    })
+}
+
+#[gpui::test]
+async fn test_an_image_in_another_folder_is_found_by_name(cx: &mut TestAppContext) {
+    let mut vault = Vault::open(
+        cx,
+        &[
+            (
+                "week/Note.md",
+                "Intro\n\n![[plot.png|300]]\n\n![a plot](my%20plot.png)\n\n![by label][plot]\n\n[plot]: plot.png\n",
+            ),
+            ("figures/plot.png", "png"),
+            ("figures/my plot.png", "png"),
+            (".trash/plot.png", "png"),
+        ],
+        "week/Note.md",
+        "week/Note.md",
+    )
+    .await;
+    let expected = vec![
+        vault.found("figures/plot.png"),
+        vault.found("figures/my plot.png"),
+        vault.found("figures/plot.png"),
+    ];
+    assert_eq!(vault.images(), expected);
+    assert!(vault.cx.debug_bounds("mdlp-missing-file").is_none());
+}
+
+#[gpui::test]
+async fn test_a_missing_image_shows_its_name(cx: &mut TestAppContext) {
+    let mut vault = Vault::open(
+        cx,
+        &[("Note.md", "Intro\n\n![[figures/plot.png]]\n")],
+        "Note.md",
+        "Note.md",
+    )
+    .await;
+    assert_eq!(vault.images(), [Lookup::Missing]);
+    let bounds = vault
+        .cx
+        .debug_bounds("mdlp-missing-file")
+        .expect("a missing image must not be a blank");
+    assert!(bounds.size.width > gpui::px(0.) && bounds.size.height > gpui::px(0.));
+    assert_eq!(
+        crate::note_files::absent_image_text("figures/plot.png", true),
+        "plot.png not found"
+    );
+    assert_eq!(
+        crate::note_files::absent_image_text("figures/my%20plot.png", false),
+        "my plot.png"
+    );
+}
+
+/// The editor gives up on blocks that keep shrinking as it lays them out, and
+/// panics in a debug build.
+#[gpui::test]
+async fn test_a_screenful_of_missing_images_can_be_laid_out(cx: &mut TestAppContext) {
+    let note = format!("Intro\n{}", "\n![[plot.png]]\n".repeat(100));
+    let mut vault = Vault::open(cx, &[("Note.md", &note)], "Note.md", "Note.md").await;
+    assert_eq!(vault.images(), vec![Lookup::Missing; 100]);
+}
+
+#[gpui::test]
+async fn test_an_image_added_later_appears(cx: &mut TestAppContext) {
+    let mut vault = Vault::open(
+        cx,
+        &[("week/Note.md", "Intro\n\n![[plot.png]]\n")],
+        "week/Note.md",
+        "week/Note.md",
+    )
+    .await;
+    assert_eq!(vault.images(), [Lookup::Missing]);
+    vault.write("figures/plot.png", "png").await;
+
+    // Nothing watches the folder of a note opened on its own, and typing must
+    // not read it over and over.
+    vault.move_cursor();
+    assert_eq!(vault.images(), [Lookup::Missing]);
+    assert_eq!(vault.scans(), 1);
+
+    vault.cx.executor().advance_clock(RESCAN_INTERVAL);
+    vault.move_cursor();
+    let expected = [vault.found("figures/plot.png")];
+    assert_eq!(vault.images(), expected);
+    assert_eq!(vault.scans(), 2);
+}
+
+#[gpui::test]
+async fn test_an_image_added_to_the_opened_folder_appears_at_once(cx: &mut TestAppContext) {
+    let mut vault = Vault::open(
+        cx,
+        &[("week/Note.md", "Intro\n\n![[plot.png]]\n")],
+        "week/Note.md",
+        "",
+    )
+    .await;
+    assert_eq!(vault.images(), [Lookup::Missing]);
+
+    vault.write("figures/other.png", "png").await;
+    vault.cx.run_until_parked();
+    assert_eq!(vault.scans(), 1, "nothing asked for that name");
+
+    vault.write("figures/plot.png", "png").await;
+    vault.cx.run_until_parked();
+    let expected = [vault.found("figures/plot.png")];
+    assert_eq!(vault.images(), expected);
+    assert_eq!(vault.scans(), 2);
+
+    let path = vault.folder.join("figures/plot.png");
+    std::fs::remove_file(&path).expect("failed to delete the image");
+    vault
+        .fs
+        .remove_file(&path, Default::default())
+        .await
+        .expect("failed to delete the image");
+    vault.cx.run_until_parked();
+    assert_eq!(vault.images(), [Lookup::Missing]);
+}
+
+#[gpui::test]
+async fn test_three_hundred_images_scan_the_folder_once(cx: &mut TestAppContext) {
+    let mut note = "Intro\n".to_string();
+    let mut files = Vec::new();
+    for index in 0..300 {
+        // Spaced out so that only a few are drawn, and so decoded, at once.
+        note.push_str(&format!("\n![[plot-{index}.png]]\n{}", "\n".repeat(40)));
+        files.push(format!("figures/plot-{index}.png"));
+    }
+    let mut contents = vec![("week/Note.md", note.as_str())];
+    contents.extend(files.iter().map(|file| (file.as_str(), "png")));
+    let mut vault = Vault::open(cx, &contents, "week/Note.md", "week/Note.md").await;
+    let expected = files
+        .iter()
+        .map(|file| vault.found(file))
+        .collect::<Vec<_>>();
+    assert_eq!(vault.images(), expected);
+    vault.move_cursor();
+    assert_eq!(vault.scans(), 1);
+}
+
+#[gpui::test]
+async fn test_images_in_callouts_and_embeds_are_found_by_name(cx: &mut TestAppContext) {
+    let mut vault = Vault::open(
+        cx,
+        &[
+            (
+                "week/Note.md",
+                "Intro\n\n> [!note] Plot\n> ![[plot.png]]\n\n![[Method]]\n",
+            ),
+            (
+                "methods/Method.md",
+                "Text\n\n![[setup.png]]\n\n![[gone.png]]\n",
+            ),
+            ("figures/plot.png", "png"),
+            ("figures/setup.png", "png"),
+        ],
+        "week/Note.md",
+        "week/Note.md",
+    )
+    .await;
+    let mut images = callout_body_editors(&vault.editor, vault.cx)
+        .iter()
+        .map(|body| images_in(body, vault.cx))
+        .collect::<Vec<_>>();
+    images.sort_by_key(Vec::len);
+    assert_eq!(
+        images,
+        [
+            vec![vault.found("figures/plot.png")],
+            vec![vault.found("figures/setup.png"), Lookup::Missing],
+        ]
+    );
+    assert!(vault.cx.debug_bounds("mdlp-missing-file").is_some());
+    assert_eq!(vault.scans(), 1);
+}
+
+#[gpui::test]
+async fn test_a_note_opened_alone_follows_a_wikilink(cx: &mut TestAppContext) {
+    let mut vault = Vault::open(
+        cx,
+        &[
+            ("week/Note.md", "See [[Method]]\n"),
+            ("methods/Method.md", "# Method\n\n## Sampling\n"),
+            ("methods/Other.md", "Other\n"),
+        ],
+        "week/Note.md",
+        "week/Note.md",
+    )
+    .await;
+    let note = vault.folder.join("week/Note.md");
+    let link = vault.editor.downgrade();
+
+    vault
+        .cx
+        .update(|window, cx| open_wikilink(&link, "Nowhere", window, cx));
+    vault.cx.run_until_parked();
+    assert_eq!(vault.active_file(), Some(note));
+    let toast =
+        workspace::notifications::NotificationId::Named("markdown-live-preview-wikilink".into());
+    assert!(
+        vault
+            .workspace
+            .read_with(vault.cx, |workspace, _| workspace.has_notification(&toast))
+    );
+
+    vault
+        .cx
+        .update(|window, cx| open_wikilink(&link, "Method#Sampling", window, cx));
+    vault.cx.run_until_parked();
+    let method = vault.folder.join("methods/Method.md");
+    assert_eq!(vault.active_file(), Some(method));
+    let cursor = vault.workspace.read_with(vault.cx, |workspace, cx| {
+        let editor = workspace
+            .active_item_as::<Editor>(cx)
+            .expect("an editor is active")
+            .read(cx);
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        editor.selections.newest_anchor().head().to_point(&snapshot)
+    });
+    assert_eq!(cursor, Point::new(2, 0));
+
+    // A markdown link to a file that is not where it says is found the same way.
+    vault
+        .cx
+        .update(|window, cx| open_markdown_link(&link, "Other.md", window, cx));
+    vault.cx.run_until_parked();
+    let other = vault.folder.join("methods/Other.md");
+    assert_eq!(vault.active_file(), Some(other));
+}
+
+#[gpui::test]
+async fn test_closing_the_last_note_drops_the_index(cx: &mut TestAppContext) {
+    let vault = Vault::open(
+        cx,
+        &[
+            ("week/Note.md", "Intro\n\n> [!note] Plot\n> ![[plot.png]]\n"),
+            ("figures/plot.png", "png"),
+        ],
+        "week/Note.md",
+        "week/Note.md",
+    )
+    .await;
+    let bodies = callout_body_editors(&vault.editor, vault.cx);
+    assert_eq!(bodies.len(), 1);
+    drop(bodies);
+
+    // A body that scrolled away leaves the index to its note.
+    vault.editor.update(vault.cx, |editor, _| {
+        for body in &editor
+            .addon::<LivePreviewAddon>()
+            .expect("live preview is attached")
+            .callout_bodies
+        {
+            body.state.lock().editor = None;
+        }
+    });
+    vault.cx.run_until_parked();
+    assert_eq!(vault.cx.update(|_, cx| index_count(cx)), 1);
+
+    let Vault {
+        workspace,
+        editor,
+        cx,
+        ..
+    } = vault;
+    drop(editor);
+    workspace
+        .update_in(cx, |workspace, window, cx| {
+            workspace.active_pane().update(cx, |pane, cx| {
+                pane.close_all_items(&Default::default(), window, cx)
+            })
+        })
+        .await
+        .expect("failed to close the note");
+    cx.run_until_parked();
+    assert_eq!(cx.update(|_, cx| index_count(cx)), 0);
+}

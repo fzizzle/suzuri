@@ -636,6 +636,7 @@ fn attach_live_preview(
                 };
                 let (
                     changed_images,
+                    images_moved,
                     changed_notes,
                     note_created,
                     changed_bibs,
@@ -644,6 +645,7 @@ fn attach_live_preview(
                 ) = {
                     let worktree = worktree.read(cx);
                     let mut images = Vec::new();
+                    let mut images_moved = false;
                     let mut notes = Vec::new();
                     let mut created = false;
                     let mut bibs = Vec::new();
@@ -688,13 +690,22 @@ fn attach_live_preview(
                             // canonicalized; fall back to the literal path so
                             // an exactly-spelled reference still evicts.
                             images.push(std::fs::canonicalize(&absolute).unwrap_or(absolute));
+                            images_moved |= *change != PathChange::Updated;
                         } else if is_note_extension(extension) {
                             created |=
                                 matches!(change, PathChange::Added | PathChange::AddedOrUpdated);
                             notes.push(absolute);
                         }
                     }
-                    (images, notes, created, bibs, removed_bibs, styles)
+                    (
+                        images,
+                        images_moved,
+                        notes,
+                        created,
+                        bibs,
+                        removed_bibs,
+                        styles,
+                    )
                 };
 
                 if !changed_bibs.is_empty() {
@@ -720,6 +731,9 @@ fn attach_live_preview(
                             );
                         }
                     });
+                    if images_moved {
+                        note_files::refresh(editor, cx);
+                    }
                     // The widgets keep their blocks; they just need to redraw
                     // so the evicted images are fetched again.
                     cx.notify();
@@ -749,7 +763,13 @@ fn attach_live_preview(
         }));
     }
 
-    subscriptions.push(cx.on_release(|editor, cx| {
+    let weak_editor = cx.weak_entity();
+    subscriptions.push(cx.on_release(move |editor, cx| {
+        let embedding_editor = editor
+            .addon::<LivePreviewAddon>()
+            .and_then(|addon| addon.callout.as_ref())
+            .map(|parent| parent.editor.clone());
+        note_files::release(&weak_editor, embedding_editor, cx);
         if let Some(addon) = editor.addon::<LivePreviewAddon>()
             && !addon.embed_keys.is_empty()
             && cx.has_global::<EmbedCache>()
@@ -770,6 +790,7 @@ fn attach_live_preview(
         },
         note_font_family: None,
         image_cache,
+        image_files: Default::default(),
         markers: None,
         applied_blocks: Vec::new(),
         markdown_blocks: HashMap::default(),
@@ -815,6 +836,7 @@ struct LivePreviewAddon {
     /// Cache backing every local image this editor renders, so a file changed
     /// on disk can be evicted from it. See `register_editor`.
     image_cache: Entity<RetainAllImageCache>,
+    image_files: note_files::ImageFiles,
     markers: Option<Arc<MarkerSet>>,
     applied_blocks: Vec<AppliedBlock>,
     markdown_blocks: HashMap<(usize, usize), (String, Entity<Markdown>, Subscription)>,
@@ -1213,7 +1235,9 @@ enum BlockRenderKind {
     /// A standalone image, width-capped and honoring Obsidian's
     /// `![alt|640](path)` size syntax. When the destination is known the
     /// widget renders a bare image element (which the selection border hugs
-    /// exactly); reference-style images fall back to the markdown renderer.
+    /// exactly), as it does for a reference-style image once its label is
+    /// looked up; one with an undefined label falls back to the markdown
+    /// renderer.
     Image {
         display_width: Option<f32>,
         destination: Option<String>,
@@ -1510,6 +1534,8 @@ struct AppliedBlock {
     // Compare the resolved path and shared content directly. Formatting the
     // full target into the source key would copy it on every selection move.
     embed: Option<Box<EmbedState>>,
+    /// Where an image's file was found, so that drawing it reads no folder.
+    image_file: Option<note_files::Lookup>,
     /// Reused blocks skip construction, but still need their render results.
     math_keys: Vec<MathKey>,
     range: Range<Anchor>,
@@ -2080,6 +2106,7 @@ struct DesiredBlock<'a> {
     /// What the cache held for an embed this pass. Not on `AppliedBlock`,
     /// because `source` already stands in for it in the reuse check.
     embed: Option<EmbedState>,
+    image_file: Option<note_files::Lookup>,
 }
 
 fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
@@ -2088,6 +2115,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     };
     let markers = addon.markers.clone();
     let image_cache = addon.image_cache.clone();
+    let mut image_files = std::mem::take(&mut addon.image_files);
     let callout_collapse = addon.callout_collapse.clone();
     let applied_blocks = std::mem::take(&mut addon.applied_blocks);
     let mut markdown_blocks = std::mem::take(&mut addon.markdown_blocks);
@@ -2389,6 +2417,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     }
     // --- Block widgets ---
 
+    image_files.begin_pass(base_directory.clone());
     let mut desired_blocks: HashMap<(usize, usize), DesiredBlock<'_>> = HashMap::default();
     for marker in &markers.blocks {
         if matches!(marker.kind, BlockRenderKind::Heading { .. }) {
@@ -2472,14 +2501,22 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     cx,
                 );
                 let state = match state {
-                    EmbedState::Ready { path, absolute, .. }
+                    EmbedState::Ready { absolute, .. }
                         if ancestors.contains(&absolute) || ancestors.len() >= MAX_EMBED_DEPTH =>
                     {
-                        EmbedState::Recursive { path }
+                        EmbedState::Recursive { absolute }
                     }
                     other => other,
                 };
                 Some(state)
+            }
+            _ => None,
+        };
+        let image_file = match &marker.kind {
+            BlockRenderKind::Image { destination, .. } => {
+                image_destination(destination.as_deref(), &source).and_then(|destination| {
+                    image_files.find(&destination, project.as_ref(), weak_editor.clone(), cx)
+                })
             }
             _ => None,
         };
@@ -2500,6 +2537,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 below,
                 collapsed,
                 embed,
+                image_file,
             },
         );
     }
@@ -2524,6 +2562,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             && desired_blocks.get(&key).is_some_and(|desired| {
                 desired.source == applied.source
                     && desired.embed.as_ref() == applied.embed.as_deref()
+                    && desired.image_file == applied.image_file
                     && desired.below == applied.below
                     && desired.collapsed == applied.collapsed
                     && desired.marker.kind == applied.kind
@@ -2556,6 +2595,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         below,
         collapsed,
         embed,
+        image_file,
     } in desired_blocks.into_values()
     {
         let height = match &marker.kind {
@@ -2571,6 +2611,16 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 }
                 _ => COLLAPSED_CALLOUT_ROWS,
             },
+            // A line of text. Shrinking a picture's worth of rows for each of
+            // many missing images would outlast the editor's layout passes.
+            BlockRenderKind::Image { .. }
+                if matches!(
+                    image_file,
+                    Some(note_files::Lookup::Missing | note_files::Lookup::Searching)
+                ) =>
+            {
+                1
+            }
             _ => marker.height_estimate,
         };
         let mut block_math = Vec::new();
@@ -2774,10 +2824,10 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     markdown,
                     weak_editor.clone(),
                     marker.range.clone(),
-                    base_directory.clone(),
+                    image_file.clone(),
                     marker.indent_columns,
                     *display_width,
-                    destination.clone(),
+                    image_destination(destination.as_deref(), &source).map(Cow::into_owned),
                     SharedString::from(alt.clone()),
                     image_cache.clone(),
                 )
@@ -2913,6 +2963,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         });
         pending_applied.push((
             embed.map(Box::new),
+            image_file,
             block_math,
             marker.range.clone(),
             source,
@@ -2937,6 +2988,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         for (
             (
                 embed,
+                image_file,
                 math_keys,
                 range,
                 source,
@@ -2951,6 +3003,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         {
             new_applied_blocks.push(AppliedBlock {
                 embed,
+                image_file,
                 math_keys,
                 range,
                 source,
@@ -3023,6 +3076,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     update_math_requests(editor, math_keys, cx);
 
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.image_files = image_files;
         addon.concealed_math = concealed_math;
         addon.applied_blocks = new_applied_blocks;
         addon.markdown_blocks = markdown_blocks;
@@ -3224,7 +3278,9 @@ fn evict_embeds(changed: &[PathBuf], note_created: bool, cx: &mut App) -> bool {
     let cache = cx.default_global::<EmbedCache>();
     let before = cache.entries.len();
     cache.entries.retain(|_, entry| match entry {
-        EmbedEntry::Ready { absolute, .. } => !changed.contains(absolute),
+        EmbedEntry::Ready { absolute, .. } | EmbedEntry::Unreadable { absolute } => {
+            !changed.contains(absolute)
+        }
         EmbedEntry::Missing => !note_created,
         EmbedEntry::Pending(_) => true,
     });
@@ -3246,13 +3302,14 @@ enum EmbedEntry {
     /// when the load lands, not just the one that started it.
     Pending(Vec<WeakEntity<Editor>>),
     /// The target resolved and loaded. `absolute` is kept so a change on disk
-    /// can evict exactly this entry, and `path` so the card's header can open
-    /// the note it is showing.
+    /// can evict exactly this entry, and so the card's header can open the
+    /// note it is showing.
     Ready {
         body: SharedString,
-        path: ProjectPath,
         absolute: PathBuf,
     },
+    /// The target resolved, but could not be read or has no such heading.
+    Unreadable { absolute: PathBuf },
     /// No note in the project answers to this target.
     Missing,
 }
@@ -3296,11 +3353,10 @@ enum EmbedState {
     Loading,
     Missing,
     Recursive {
-        path: ProjectPath,
+        absolute: PathBuf,
     },
     Ready {
         body: SharedString,
-        path: ProjectPath,
         absolute: PathBuf,
     },
 }
@@ -3328,7 +3384,11 @@ fn embed_state(
     editor: WeakEntity<Editor>,
     cx: &mut App,
 ) -> EmbedState {
-    if let Some(entry) = cx.default_global::<EmbedCache>().entries.get_mut(&key) {
+    let entry = cx.default_global::<EmbedCache>().entries.get_mut(&key);
+    let known_missing = matches!(entry, Some(EmbedEntry::Missing));
+    if let Some(entry) = entry
+        && !known_missing
+    {
         return match entry {
             EmbedEntry::Pending(waiting) => {
                 if !waiting.contains(&editor) {
@@ -3336,14 +3396,9 @@ fn embed_state(
                 }
                 EmbedState::Loading
             }
-            EmbedEntry::Missing => EmbedState::Missing,
-            EmbedEntry::Ready {
-                body,
-                path,
-                absolute,
-            } => EmbedState::Ready {
+            EmbedEntry::Missing | EmbedEntry::Unreadable { .. } => EmbedState::Missing,
+            EmbedEntry::Ready { body, absolute } => EmbedState::Ready {
                 body: body.clone(),
-                path: path.clone(),
                 absolute: absolute.clone(),
             },
         };
@@ -3353,12 +3408,33 @@ fn embed_state(
         return EmbedState::Missing;
     };
 
-    let resolved = resolve_embed_target(&project, key.source_directory.as_deref(), &key.target, cx);
-    let Some((path, absolute)) = resolved else {
-        cx.default_global::<EmbedCache>()
-            .entries
-            .insert(key, EmbedEntry::Missing);
-        return EmbedState::Missing;
+    let source_directory = key.source_directory.as_deref();
+    let resolved = if known_missing {
+        None
+    } else {
+        resolve_embed_target(&project, source_directory, &key.target, cx)
+    };
+    let absolute = match resolved {
+        Some((_, absolute)) => absolute,
+        None => {
+            let lookup = note_files::find_note(
+                &key.target,
+                source_directory,
+                Some(&project),
+                editor.clone(),
+                cx,
+            );
+            if !known_missing {
+                cx.global_mut::<EmbedCache>()
+                    .entries
+                    .insert(key.clone(), EmbedEntry::Missing);
+            }
+            match lookup {
+                note_files::Lookup::Found(absolute) => absolute,
+                note_files::Lookup::Searching => return EmbedState::Loading,
+                note_files::Lookup::Missing => return EmbedState::Missing,
+            }
+        }
     };
 
     cx.global_mut::<EmbedCache>()
@@ -3387,14 +3463,13 @@ fn embed_state(
                     match body {
                         Some(body) => EmbedEntry::Ready {
                             body: SharedString::from(body),
-                            path,
                             absolute,
                         },
                         // The note exists but has no such heading.
-                        None => EmbedEntry::Missing,
+                        None => EmbedEntry::Unreadable { absolute },
                     }
                 }
-                Err(_) => EmbedEntry::Missing,
+                Err(_) => EmbedEntry::Unreadable { absolute },
             };
             let previous = cache.entries.insert(key, entry);
             if let Some(EmbedEntry::Pending(waiting)) = previous {
@@ -7154,7 +7229,7 @@ fn render_image_block(
     markdown: Entity<Markdown>,
     editor: WeakEntity<Editor>,
     range: Range<Anchor>,
-    base_directory: Option<PathBuf>,
+    file: Option<note_files::Lookup>,
     indent_columns: u32,
     display_width: Option<f32>,
     destination: Option<String>,
@@ -7167,8 +7242,6 @@ fn render_image_block(
         // hugs the image instead of leaving a gap beneath it.
         style.height_is_multiple_of_line_height = true;
         let start = range.start;
-        let base_directory = base_directory.clone();
-        let image_cache = image_cache.clone();
         let gutter_width =
             block_cx.margins.gutter.full_width() + block_cx.em_width * indent_columns as f32;
         let max_width = block_cx.max_width;
@@ -7213,15 +7286,21 @@ fn render_image_block(
         let move_drag_range = range.clone();
         let menu_editor = editor.clone();
         let menu_range = range.clone();
-        let menu_destination = destination.clone();
-        let menu_base_directory = base_directory.clone();
+        let image_path = match &file {
+            Some(note_files::Lookup::Found(path)) => Some(path.clone()),
+            _ => None,
+        };
 
         // A direct image element lets the selection border hug the image
-        // exactly; reference-style images (no inline destination) fall back
-        // to the markdown renderer.
-        let resolved = destination.as_deref().and_then(|destination| {
-            resolve_image_source(destination, base_directory.as_deref(), &image_cache)
-        });
+        // exactly; a reference-style image whose label nothing defines falls
+        // back to the markdown renderer.
+        let resolved = match &image_path {
+            Some(path) => Some(cached_image_source(path, &image_cache)),
+            None if file.is_some() => None,
+            None => destination
+                .as_deref()
+                .and_then(|destination| resolve_image_source(destination, None, &image_cache)),
+        };
         let muted = block_cx.app.theme().colors().text_muted;
         let preview_name: SharedString = destination
             .as_deref()
@@ -7240,9 +7319,13 @@ fn render_image_block(
                 }
             });
         let move_range = range.clone();
-        let image_content: gpui::AnyElement = match (&destination, resolved) {
-            (Some(_), Some(source)) => {
-                let fallback_alt = alt.clone();
+        let image_content: gpui::AnyElement = match (&destination, resolved, &file) {
+            (Some(_), Some(source), _) => {
+                let fallback_alt = if alt.is_empty() {
+                    preview_name.clone()
+                } else {
+                    alt.clone()
+                };
                 gpui::img(source)
                     .id(("mdlp-image", f32::from(max_width) as u64))
                     .max_w_full()
@@ -7264,15 +7347,15 @@ fn render_image_block(
                     })
                     .into_any_element()
             }
-            (Some(_), None) => div()
+            (Some(destination), None, Some(file)) => {
+                let is_missing = *file == note_files::Lookup::Missing;
+                note_files::render_absent_image(destination, is_missing, muted)
+            }
+            (Some(_), None, None) => div()
                 .text_color(muted)
                 .child(alt.clone())
                 .into_any_element(),
-            (None, _) => MarkdownElement::new(markdown.clone(), style)
-                .image_resolver(move |destination, _cx| {
-                    resolve_image_source(destination, base_directory.as_deref(), &image_cache)
-                })
-                .into_any_element(),
+            (None, ..) => MarkdownElement::new(markdown.clone(), style).into_any_element(),
         };
 
         let mut content = div()
@@ -7393,9 +7476,7 @@ fn render_image_block(
             // deploying and replaces it with one that targets the image file.
             .on_mouse_down(MouseButton::Right, move |event, window, cx| {
                 cx.stop_propagation();
-                let image_path = menu_destination.as_deref().and_then(|destination| {
-                    local_image_path(destination, menu_base_directory.as_deref())
-                });
+                let image_path = image_path.clone();
                 let range = menu_range.clone();
                 menu_editor
                     .update(cx, |editor, cx| {
@@ -7958,7 +8039,9 @@ fn open_markdown_link_from(
     };
 
     let path_style = project.read(cx).path_style(cx);
-    let path = if decoded.is_empty() {
+    let named_file = (!decoded.is_empty() && !path_style.is_absolute(Path::new(&decoded)))
+        .then(|| (decoded.clone(), source_directory.clone(), editor.clone()));
+    let mut path = if decoded.is_empty() {
         // `[text](#heading)` stays in the current note, or opens the embedded
         // note at that heading when clicked inside a transclusion.
         let Some(source_note) = source_note else {
@@ -8010,7 +8093,18 @@ fn open_markdown_link_from(
             } else {
                 (fs.is_file(&path).await, None)
             };
-            if !is_file {
+            let found_by_name = if !is_file && let Some((name, directory, editor)) = named_file {
+                let project = project.clone();
+                cx.update(|_, cx| {
+                    note_files::find_file_for_click(vec![name], directory, project, editor, cx)
+                })?
+                .await
+            } else {
+                None
+            };
+            if let Some(found) = found_by_name {
+                path = found;
+            } else if !is_file {
                 workspace.update(cx, |workspace, cx| {
                     workspace.show_toast(
                         workspace::Toast::new(
@@ -8029,18 +8123,7 @@ fn open_markdown_link_from(
                 if let Some(target) = remote_target {
                     return workspace.open_resolved_path(target, window, cx);
                 }
-                // A file inside the project opens as one of its own; anything
-                // else is opened by absolute path, which the workspace adds
-                // as a single-file worktree.
-                match project.read(cx).find_project_path(&path, cx) {
-                    Some(project_path) => workspace.open_path(project_path, None, true, window, cx),
-                    None => workspace.open_abs_path(
-                        path.clone(),
-                        workspace::OpenOptions::default(),
-                        window,
-                        cx,
-                    ),
-                }
+                note_files::open_file(workspace, path, window, cx)
             })?;
             let item = open.await?;
             if let Some(fragment) = fragment
@@ -8100,18 +8183,15 @@ fn open_wikilink(editor: &WeakEntity<Editor>, target: &str, window: &mut Window,
     } else {
         let Some((path, _)) = resolve_embed_target(&project, source_directory.as_deref(), note, cx)
         else {
-            workspace.update(cx, |workspace, cx| {
-                workspace.show_toast(
-                    workspace::Toast::new(
-                        workspace::notifications::NotificationId::Named(
-                            "markdown-live-preview-wikilink".into(),
-                        ),
-                        format!("No note named \u{201c}{note}\u{201d} in this project."),
-                    )
-                    .autohide(),
-                    cx,
-                );
-            });
+            note_files::open_note_by_name(
+                note,
+                section,
+                source_directory,
+                workspace,
+                editor.clone(),
+                window,
+                cx,
+            );
             return;
         };
         path
@@ -8173,7 +8253,7 @@ fn jump_to_heading(
 /// editor belongs to.
 fn open_embedded_note(
     editor: &WeakEntity<Editor>,
-    path: ProjectPath,
+    path: PathBuf,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -8186,9 +8266,7 @@ fn open_embedded_note(
         return;
     };
     workspace.update(cx, |workspace, cx| {
-        workspace
-            .open_path(path, None, true, window, cx)
-            .detach_and_log_err(cx);
+        note_files::open_file(workspace, path, window, cx).detach_and_log_err(cx);
     });
 }
 
@@ -8221,7 +8299,9 @@ fn render_embed_block(
             .map(|body| body.render(block_cx.window, block_cx.app));
         let open_editor = editor.clone();
         let open_path = match &state {
-            EmbedState::Ready { path, .. } | EmbedState::Recursive { path } => Some(path.clone()),
+            EmbedState::Ready { absolute, .. } | EmbedState::Recursive { absolute } => {
+                Some(absolute.clone())
+            }
             EmbedState::Loading | EmbedState::Missing => None,
         };
         // Accent color promises a click. A target that has not resolved has
@@ -9729,18 +9809,30 @@ fn resolve_image_source(
         ))));
     }
     let path = local_image_path(destination, base_directory)?;
+    Some(cached_image_source(&path, image_cache))
+}
+
+fn cached_image_source(path: &Path, image_cache: &Entity<RetainAllImageCache>) -> ImageSource {
     // Deliberately not `ImageSource::Resource`: that reads through gpui's
     // app-level asset cache, which has no eviction, so a file rewritten in
     // place would keep serving its first-decoded bitmap. Routing every local
     // image through the editor's own cache is what makes the eviction in
     // `register_editor` possible.
-    let resource = Resource::Path(Arc::from(path.as_path()));
+    let resource = Resource::Path(Arc::from(path));
     let image_cache = image_cache.clone();
-    Some(ImageSource::Custom(Arc::new(move |window, cx| {
+    ImageSource::Custom(Arc::new(move |window, cx| {
         image_cache.update(cx, |image_cache, cx| {
             image_cache.load(&resource, window, cx)
         })
-    })))
+    }))
+}
+
+/// An image's destination as written, or the one its label is defined with.
+fn image_destination<'a>(destination: Option<&'a str>, source: &str) -> Option<Cow<'a, str>> {
+    match destination {
+        Some(destination) => Some(Cow::Borrowed(destination)),
+        None => note_files::reference_image_destination(source).map(Cow::Owned),
+    }
 }
 
 /// The on-disk file an image link points at, or `None` for remote and
@@ -12308,6 +12400,7 @@ fn heading_level(node: tree_sitter::Node) -> u32 {
 }
 
 mod diagram_tab;
+mod note_files;
 
 #[cfg(test)]
 mod tests;

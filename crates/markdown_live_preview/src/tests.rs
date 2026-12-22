@@ -10,6 +10,8 @@ use std::{
 };
 use workspace::searchable::{SearchToken, SearchableItem as _};
 
+mod note_files;
+
 fn init_test(cx: &mut TestAppContext) {
     cx.update(|cx| {
         zlog::init_test();
@@ -1385,8 +1387,8 @@ fn test_local_image_path_resolves_only_files_on_disk() {
     assert_eq!(local_image_path("shot.png", None), None);
 }
 
-#[gpui::test]
-fn test_embedded_note_images_resolve_beside_the_embedded_note(cx: &mut TestAppContext) {
+#[test]
+fn test_embedded_note_images_resolve_beside_the_embedded_note() {
     let dir = tempfile::tempdir().expect("failed to create a temp dir");
     let embedding = dir.path().join("vault");
     let embedded = embedding.join("sub");
@@ -1396,13 +1398,8 @@ fn test_embedded_note_images_resolve_beside_the_embedded_note(cx: &mut TestAppCo
     std::fs::write(embedding.join("chart.png"), b"wrong").unwrap();
     std::fs::write(embedded.join("chart.png"), b"right").unwrap();
 
-    let path = cx.update(|_| ProjectPath {
-        worktree_id: project::WorktreeId::from_usize(0),
-        path: util::rel_path::rel_path("sub/Embedded.md").into(),
-    });
     let ready = EmbedState::Ready {
         body: "![](chart.png)".into(),
-        path,
         absolute: embedded.join("Embedded.md"),
     };
     let base = ready.image_base_directory(Some(&embedding));
@@ -9421,6 +9418,31 @@ async fn test_remote_relative_markdown_link_renders_pdf(
             }),
         );
     });
+
+    // The project's entries are all that is known of the other machine.
+    let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+    let find = |target: &str, cx: &mut App| {
+        crate::note_files::find_file(
+            target,
+            Some(Path::new(path!("/workspace/manuscript"))),
+            Some(&project),
+            editor.downgrade(),
+            cx,
+        )
+    };
+    use crate::note_files::Lookup;
+    assert_eq!(cx.update(|_, cx| find("sample.pdf", cx)), Lookup::Searching);
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, cx| find("sample.pdf", cx)),
+        Lookup::Found(path!("/workspace/manuscript/refs/sample.pdf").into())
+    );
+    let local_reference = reference.to_string_lossy();
+    assert_eq!(
+        cx.update(|_, cx| find(&local_reference, cx)),
+        Lookup::Missing,
+        "a file on this machine must not stand in for one on the server"
+    );
 
     cx.update(|window, cx| {
         open_markdown_link(&editor.downgrade(), "refs/missing.md", window, cx);
