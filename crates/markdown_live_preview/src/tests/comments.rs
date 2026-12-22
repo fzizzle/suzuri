@@ -1,0 +1,252 @@
+use super::*;
+use crate::comments::without_comments;
+
+/// What the reader sees of `state`, with `ˇ` for the cursor.
+async fn shown(state: &str, cx: &mut EditorTestContext) -> String {
+    cx.set_state(state);
+    cx.executor().run_until_parked();
+    cx.display_text()
+}
+
+#[gpui::test]
+async fn test_comments_are_hidden_until_touched(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    pretty_assertions::assert_eq!(
+        shown(
+            indoc::indoc! {"
+                ˇplain line
+                one %%check this%% two
+                # Title %%rename%%
+                a %%first
+                second%% b
+            "},
+            &mut cx
+        )
+        .await,
+        indoc::indoc! {"
+            plain line
+            one  two
+            Title 
+            a  b
+        "}
+    );
+
+    let display = shown("one %%cheˇck **this**%% two %%not this%%\n", &mut cx).await;
+    assert_eq!(display, "one %%check **this**%% two \n");
+}
+
+#[gpui::test]
+async fn test_a_comment_over_several_lines_leaves_no_gap(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    let comment = indoc::indoc! {"
+        %%
+        # Old title
+
+        - a **point** with $x$
+
+        | a | b |
+        | - | - |
+        | 1 | 2 |
+
+        > a quote
+        %%
+    "};
+    let note = |before: &str, after: &str| format!("{before}{comment}{after}");
+
+    assert_eq!(
+        shown(&note("ˇabove\n", "below\n"), &mut cx).await,
+        "above\nbelow\n"
+    );
+    assert_eq!(applied_block_count(&mut cx), 0, "nothing in it is drawn");
+
+    // On the last line there is no line below to join.
+    let at_end = note("ˇabove\n", "");
+    assert_eq!(shown(at_end.trim_end(), &mut cx).await, "above");
+
+    // Comments under each other leave no line between them either.
+    assert_eq!(
+        shown("ˇabove\n%%one%%\n%%two%% %%three%%\nbelow\n", &mut cx).await,
+        "above\nbelow\n"
+    );
+
+    let touched = note("above\n", "below\n").replacen("Old title", "Old ˇtitle", 1);
+    assert_eq!(
+        shown(&touched, &mut cx).await,
+        note("above\n", "below\n"),
+        "a touched comment shows its source as it is written"
+    );
+}
+
+#[gpui::test]
+async fn test_a_comment_beside_widgets_keeps_them(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    let rows = |cx: &mut EditorTestContext| {
+        cx.update_editor(|editor, _, cx| {
+            let snapshot = editor.display_snapshot(cx);
+            (0..=snapshot.max_point().row().0)
+                .filter(|row| !snapshot.is_block_line(editor::display_map::DisplayRow(*row)))
+                .count()
+        })
+    };
+    shown(
+        "ˇabove\n\n$$\nx\n$$\n%%note%%\n\n| a |\n| - |\n| 1 |\n",
+        &mut cx,
+    )
+    .await;
+    assert_eq!(applied_block_count(&mut cx), 2);
+    let with_comment = rows(&mut cx);
+    shown("ˇabove\n\n$$\nx\n$$\n\n| a |\n| - |\n| 1 |\n", &mut cx).await;
+    assert_eq!(with_comment, rows(&mut cx));
+}
+
+#[gpui::test]
+async fn test_a_heading_under_a_comment_keeps_its_style(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    let style = |cx: &mut EditorTestContext| {
+        cx.update_editor(|editor, _, cx| {
+            editor
+                .display_snapshot(cx)
+                .line_style_for_row(editor::display_map::DisplayRow(1))
+        })
+    };
+    shown("ˇabove\n# Title\n", &mut cx).await;
+    let alone = style(&mut cx);
+    assert!(alone.is_some());
+    assert_eq!(
+        shown("ˇabove\n%%note%%\n# Title\n", &mut cx).await,
+        "above\nTitle\n"
+    );
+    assert_eq!(style(&mut cx), alone);
+}
+
+#[gpui::test]
+async fn test_moving_down_onto_a_hidden_comment_reveals_it(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    let hidden = shown("above\nˇ\n%%note%%\n\nbelow\n", &mut cx).await;
+    assert_eq!(hidden, "above\n\n\nbelow\n");
+    cx.dispatch_action(zed_actions::editor::MoveDown);
+    cx.executor().run_until_parked();
+    assert_eq!(cx.display_text(), "above\n\n%%note%%\n\nbelow\n");
+    cx.assert_editor_state("above\n\nˇ%%note%%\n\nbelow\n");
+}
+
+#[gpui::test]
+async fn test_percent_signs_in_code_and_math_stay(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    let note = indoc::indoc! {"
+        ---
+        title: a %%b%% c
+        ---
+
+        ˇplain line
+
+        `a %%b%% c`
+
+        ```
+        %%b%%
+        ```
+
+            %%indented%%
+
+        $a %%b%% c$
+
+        $$
+        a %%b%% c
+        $$
+
+        \\(a %%b%% c\\)
+    "};
+    shown(note, &mut cx).await;
+    let hidden = hidden_texts(&mut cx);
+    assert!(!hidden.iter().any(|text| text.contains("%%")), "{hidden:?}");
+
+    assert_eq!(
+        shown("ˇx\n\n%%\n```\n%% in code\n```\n%%\ny\n", &mut cx).await,
+        "x\n\ny\n"
+    );
+    // A mark in code does not end a comment that began before it.
+    assert_eq!(
+        shown("ˇx\n\na %%b `%%` c%% d\n", &mut cx).await,
+        "x\n\na  d\n"
+    );
+}
+
+#[gpui::test]
+async fn test_an_unclosed_comment_hides_nothing(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    for note in [
+        "plain line\n\na %%b c\n\n**d**\n",
+        "plain line\n\n%%\nnot closed\n",
+    ] {
+        shown(&format!("ˇ{note}"), &mut cx).await;
+        let hidden = hidden_texts(&mut cx);
+        assert!(!hidden.iter().any(|text| text.contains('%')), "{hidden:?}");
+    }
+
+    // Percentages in a table and in the text after it are no pair.
+    shown(
+        "ˇplain line\n\n| a |\n| - |\n| 50%% |\n\nkept 40%% of it\n",
+        &mut cx,
+    )
+    .await;
+    assert_eq!(applied_block_count(&mut cx), 1);
+    assert!(cx.display_text().contains("kept 40%% of it"));
+}
+
+#[gpui::test]
+async fn test_block_ids_are_hidden_until_touched(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    assert_eq!(
+        shown(
+            indoc::indoc! {"
+                ˇplain line
+                a paragraph ^first-1
+                x^2 and `code ^two` stay
+                so does a ^caret in a line
+
+                alone on its line
+
+                ^third
+
+                below
+            "},
+            &mut cx
+        )
+        .await,
+        indoc::indoc! {"
+            plain line
+            a paragraph 
+            x^2 and code ^two stay
+            so does a ^caret in a line
+
+            alone on its line
+
+
+            below
+        "}
+    );
+    assert_eq!(
+        shown("a paragraph ^firˇst\n", &mut cx).await,
+        "a paragraph ^first\n"
+    );
+}
+
+#[test]
+fn test_table_cells_leave_out_comments() {
+    assert_eq!(without_comments("12 %%check%% mm"), "12  mm");
+    assert_eq!(without_comments("`%%a%%` 5%%"), "`%%a%%` 5%%");
+}
+
+/// The source behind everything hidden but not drawn as something else.
+fn hidden_texts(cx: &mut EditorTestContext) -> Vec<String> {
+    cx.update_editor(|editor, _, cx| {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        extract_markers(editor, cx)
+            .expect("markdown buffer should produce markers")
+            .inline
+            .iter()
+            .filter(|marker| matches!(marker.kind, InlineKind::Hide { .. }))
+            .map(|marker| snapshot.text_for_range(marker.range.clone()).collect())
+            .collect()
+    })
+}
