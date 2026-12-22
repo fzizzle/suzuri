@@ -1,6 +1,17 @@
-//! The page stays still: line breaks do not rewrap the note.
+//! The page stays still: selection changes that reveal nothing do no work, and
+//! line breaks do not rewrap the note.
 
 use super::*;
+use editor::{RowExt as _, display_map::DisplayRow};
+
+fn decoration_passes(cx: &mut EditorTestContext) -> usize {
+    cx.update_editor(|editor, _, _| {
+        editor
+            .addon::<LivePreviewAddon>()
+            .expect("live preview")
+            .decoration_passes
+    })
+}
 
 fn move_to(cx: &mut EditorTestContext, row: u32, column: u32) {
     cx.update_editor(|editor, window, cx| {
@@ -9,6 +20,148 @@ fn move_to(cx: &mut EditorTestContext, row: u32, column: u32) {
         });
     });
     cx.executor().run_until_parked();
+}
+
+/// Widgets on screen, rather than those live preview believes it applied.
+fn mounted_blocks(cx: &mut EditorTestContext) -> usize {
+    cx.update_editor(|editor, _, cx| {
+        let snapshot = editor.display_snapshot(cx);
+        snapshot
+            .blocks_in_range(DisplayRow(0)..snapshot.max_point().row().next_row())
+            .count()
+    })
+}
+
+#[gpui::test]
+async fn test_moving_within_plain_text_skips_the_pass(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state("# Title\n\nplˇain words\nmore **bold** text\n\n| a | b |\n| - | - |\n\nend");
+    cx.executor().run_until_parked();
+    let text = cx.display_text();
+    let passes = decoration_passes(&mut cx);
+    for (row, column) in [(2, 5), (3, 0), (3, 4), (3, 14), (1, 0), (8, 3), (4, 0)] {
+        move_to(&mut cx, row, column);
+        assert_eq!(decoration_passes(&mut cx), passes, "at {row}:{column}");
+        assert_eq!(cx.display_text(), text, "at {row}:{column}");
+    }
+}
+
+#[gpui::test]
+async fn test_moving_into_a_mark_still_reveals(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state("# Title\n\nplˇain words\nmore **bold** text\n\n> quote\n> more\n\nend");
+    cx.executor().run_until_parked();
+    let rendered = cx.display_text();
+    let mut passes = decoration_passes(&mut cx);
+
+    // Into each construct, along inside it without another pass, and out.
+    for (inside, further, source) in [
+        ((3, 7), (3, 10), "**bold**"),
+        ((0, 0), (0, 4), "# Title"),
+        ((5, 1), (6, 2), "> quote"),
+    ] {
+        move_to(&mut cx, inside.0, inside.1);
+        passes += 1;
+        assert!(cx.display_text().contains(source), "{source} is revealed");
+        assert_eq!(decoration_passes(&mut cx), passes, "into {source}");
+
+        move_to(&mut cx, further.0, further.1);
+        assert!(cx.display_text().contains(source), "{source} stays");
+        assert_eq!(decoration_passes(&mut cx), passes, "inside {source}");
+
+        move_to(&mut cx, 2, 2);
+        passes += 1;
+        assert_eq!(cx.display_text(), rendered, "{source} is hidden again");
+        assert_eq!(decoration_passes(&mut cx), passes, "out of {source}");
+    }
+}
+
+#[gpui::test]
+async fn test_moving_from_mark_to_mark_reveals_each(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state("*onˇe* and *two*");
+    cx.executor().run_until_parked();
+    assert_eq!(cx.display_text(), "*one* and two");
+    move_to(&mut cx, 0, 13);
+    assert_eq!(cx.display_text(), "one and *two*");
+}
+
+#[gpui::test]
+async fn test_up_through_a_quote_restores_it(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state("above\n\n> one\n> two\n\nbeˇlow\nlast");
+    cx.executor().run_until_parked();
+    let rendered = cx.display_text();
+    assert_eq!(mounted_blocks(&mut cx), 1);
+
+    for _ in 0..5 {
+        cx.dispatch_action(zed_actions::editor::MoveUp);
+        cx.executor().run_until_parked();
+    }
+    cx.assert_editor_state("abˇove\n\n> one\n> two\n\nbelow\nlast");
+    assert_eq!(mounted_blocks(&mut cx), 1);
+    assert_eq!(cx.display_text(), rendered);
+
+    // A motion by lines takes away every quote ahead, including those it stops
+    // short of, where the selection reveals no more than it did before.
+    move_to(&mut cx, 6, 0);
+    cx.update_editor(|editor, window, cx| {
+        reveal_editable_blocks_toward(editor, true, cx);
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([Point::new(5, 0)..Point::new(5, 0)]);
+        });
+    });
+    cx.executor().run_until_parked();
+    assert_eq!(mounted_blocks(&mut cx), 1);
+    assert_eq!(cx.display_text(), rendered);
+}
+
+#[gpui::test]
+async fn test_a_widget_taken_away_by_unfolding_returns(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state("above\n\n| ˇa | b |\n| - | - |\n| c | d |\n\nbelow");
+    cx.executor().run_until_parked();
+    assert_eq!(mounted_blocks(&mut cx), 1);
+
+    // As when a search lands on a match in the table the cursor is in.
+    cx.update_editor(|editor, window, cx| {
+        editor.unfold_ranges(&[Point::new(4, 2)..Point::new(4, 3)], false, false, cx);
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([Point::new(4, 2)..Point::new(4, 3)]);
+        });
+    });
+    cx.executor().run_until_parked();
+    assert_eq!(mounted_blocks(&mut cx), 1);
+}
+
+#[gpui::test]
+async fn test_leaving_an_opened_table_closes_it_for_good(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state("above\n\n| a | b |\n| - | - |\n| c | d |\n\nbeˇlow");
+    cx.executor().run_until_parked();
+    // What the table's `</>` button does.
+    cx.update_editor(|editor, window, cx| {
+        let addon = editor
+            .addon_mut::<LivePreviewAddon>()
+            .expect("live preview");
+        let range = addon.applied_blocks[0].range.clone();
+        addon.source_revealed = Some(range);
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([Point::new(2, 0)..Point::new(2, 0)]);
+        });
+    });
+    cx.executor().run_until_parked();
+    assert_eq!(mounted_blocks(&mut cx), 0);
+    move_to(&mut cx, 4, 2);
+    assert_eq!(mounted_blocks(&mut cx), 0, "still open further down");
+    move_to(&mut cx, 0, 0);
+    assert_eq!(mounted_blocks(&mut cx), 1);
+    move_to(&mut cx, 3, 0);
+    assert_eq!(
+        mounted_blocks(&mut cx),
+        1,
+        "the cursor alone does not open it"
+    );
 }
 
 #[gpui::test]

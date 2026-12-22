@@ -65,6 +65,7 @@ const MARKDOWN: &str = "Markdown";
 const MARKDOWN_INLINE: &str = "Markdown-Inline";
 
 pub use citations::{Bibliography, CitationCompletionProvider, CitationSemanticsProvider};
+use still_page::{RevealSignature, reveal_signature};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MarkdownHeadingStyle {
@@ -360,7 +361,16 @@ fn attach_live_preview(
                     addon.focus_awaits_mouse_up = false;
                     addon.focused = true;
                 }
-                apply_decorations(editor, cx);
+                if still_page::selections_need_a_pass(editor, cx) {
+                    apply_decorations(editor, cx);
+                }
+            }
+            // Transclusions resolve against the note's folder, which nothing
+            // but a pass looks up again.
+            EditorEvent::FileHandleChanged => {
+                if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+                    addon.last_reveal = None;
+                }
             }
             EditorEvent::Focused | EditorEvent::Blurred => {
                 let focused = matches!(event, EditorEvent::Focused);
@@ -772,6 +782,9 @@ fn attach_live_preview(
         image_cache,
         markers: None,
         applied_blocks: Vec::new(),
+        last_reveal: None,
+        #[cfg(test)]
+        decoration_passes: 0,
         markdown_blocks: HashMap::default(),
         callout_bodies: Vec::new(),
         body_cache: Default::default(),
@@ -817,6 +830,12 @@ struct LivePreviewAddon {
     image_cache: Entity<RetainAllImageCache>,
     markers: Option<Arc<MarkerSet>>,
     applied_blocks: Vec<AppliedBlock>,
+    /// What the selections revealed in the last pass of `apply_decorations`
+    /// over `markers`, or `None` when the next selection change needs a pass
+    /// whatever it touches.
+    last_reveal: Option<RevealSignature>,
+    #[cfg(test)]
+    decoration_passes: usize,
     markdown_blocks: HashMap<(usize, usize), (String, Entity<Markdown>, Subscription)>,
     callout_bodies: Vec<Arc<CalloutBody>>,
     body_cache: Arc<parking_lot::Mutex<CalloutBodyCache>>,
@@ -1115,6 +1134,25 @@ struct MarkerSet {
 struct InlineMarker {
     range: Range<Anchor>,
     kind: InlineKind,
+}
+
+impl InlineMarker {
+    /// The text that shows the marker's source while the selection touches it:
+    /// the enclosing construct, or for list markers the marker itself, leaving
+    /// the rest of the line rendered.
+    fn reveal_span(&self) -> &Range<Anchor> {
+        match &self.kind {
+            InlineKind::Hide { reveal_span } => reveal_span,
+            // Math reveals when the selection touches the formula, so putting
+            // the cursor in it hands back the LaTeX to edit.
+            InlineKind::Bullet
+            | InlineKind::Checkbox { .. }
+            | InlineKind::Footnote { .. }
+            | InlineKind::Link { .. }
+            | InlineKind::Citation { .. }
+            | InlineKind::Math { .. } => &self.range,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -2100,6 +2138,10 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         return;
     };
     let markers = addon.markers.clone();
+    #[cfg(test)]
+    {
+        addon.decoration_passes += 1;
+    }
     let image_cache = addon.image_cache.clone();
     let callout_collapse = addon.callout_collapse.clone();
     let applied_blocks = std::mem::take(&mut addon.applied_blocks);
@@ -2154,9 +2196,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     // decorations refresh.
     remove_stale_restored_folds(editor, cx);
 
-    let reveals_source = editor
-        .addon::<LivePreviewAddon>()
-        .is_none_or(|addon| !addon.reveal_requires_focus || addon.focused);
+    let reveals_source = still_page::reveals_source(editor);
     let selection_rows = if reveals_source {
         selection_row_ranges(editor, &snapshot)
     } else {
@@ -2173,11 +2213,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
         addon.source_revealed = source_revealed.clone();
     }
-    let selection_offsets = if reveals_source {
-        selection_offset_ranges(editor, &snapshot)
-    } else {
-        Vec::new()
-    };
+    let reveal = reveal_signature(editor, &markers, &snapshot);
     let base_directory = buffer_base_directory(editor, cx);
     let project = editor.project().cloned();
     let ancestors = embed_ancestors(editor, cx);
@@ -2191,31 +2227,13 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     let weak_editor = cx.weak_entity();
     let mut concealments = Vec::new();
     let mut concealed_math = Vec::new();
-    for marker in &markers.inline {
+    for (index, marker) in markers.inline.iter().enumerate() {
         let start = marker.range.start.to_point(&snapshot);
         let end = marker.range.end.to_point(&snapshot);
         if start >= end {
             continue;
         }
-        // Per-token: reveal only when the selection touches the marker's
-        // enclosing construct (for list markers, the marker itself), leaving
-        // the rest of the line rendered.
-        let reveal_span = match &marker.kind {
-            InlineKind::Hide { reveal_span } => reveal_span,
-            // Math reveals when the selection touches the formula, so putting
-            // the cursor in it hands back the LaTeX to edit.
-            InlineKind::Bullet
-            | InlineKind::Checkbox { .. }
-            | InlineKind::Footnote { .. }
-            | InlineKind::Link { .. }
-            | InlineKind::Citation { .. }
-            | InlineKind::Math { .. } => &marker.range,
-        };
-        let span = reveal_span.start.to_offset(&snapshot).0..reveal_span.end.to_offset(&snapshot).0;
-        let revealed = selection_offsets
-            .iter()
-            .any(|selection| selection.start <= span.end && span.start <= selection.end);
-        if revealed {
+        if reveal.reveals_inline(index) {
             continue;
         }
         if let InlineKind::Math { source, style } = &marker.kind {
@@ -2231,7 +2249,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             content_key: marker_content_key(&marker.kind),
         });
     }
-    for block in &markers.blocks {
+    for (index, block) in markers.blocks.iter().enumerate() {
         let BlockRenderKind::Heading { level } = block.kind else {
             continue;
         };
@@ -2244,11 +2262,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         if content_start == 0 {
             continue;
         }
-        let revealed = !editor.selection_is_from_search()
-            && selection_offsets
-                .iter()
-                .any(|selection| selection.start <= end && start <= selection.end);
-        if revealed {
+        if reveal.reveals_block(index) {
             continue;
         }
         let marker_range = snapshot.anchor_before(MultiBufferOffset(start))
@@ -2403,7 +2417,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     // --- Block widgets ---
 
     let mut desired_blocks: HashMap<(usize, usize), DesiredBlock<'_>> = HashMap::default();
-    for marker in &markers.blocks {
+    for (index, marker) in markers.blocks.iter().enumerate() {
         if matches!(marker.kind, BlockRenderKind::Heading { .. }) {
             continue;
         }
@@ -2413,7 +2427,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             continue;
         }
         let mut below = false;
-        if rows_intersect(&selection_rows, start.row, end.row) {
+        if reveal.reveals_block(index) {
             // Interactive widgets reveal source only through their explicit controls.
             let keeps_widget_when_selected = matches!(
                 marker.kind,
@@ -3038,6 +3052,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
         addon.concealed_math = concealed_math;
         addon.applied_blocks = new_applied_blocks;
+        addon.last_reveal = Some(reveal);
         addon.markdown_blocks = markdown_blocks;
         addon.callout_bodies = callout_bodies.into_values().collect();
     }
@@ -12321,6 +12336,7 @@ fn heading_level(node: tree_sitter::Node) -> u32 {
 }
 
 mod diagram_tab;
+mod still_page;
 
 #[cfg(test)]
 mod tests;
