@@ -2,7 +2,7 @@ use super::*;
 use crate::note_files::{Lookup, RESCAN_INTERVAL, index_count, scan_count};
 use gpui::VisualTestContext;
 use project::Fs as _;
-use workspace::Workspace;
+use workspace::{MultiWorkspace, Workspace};
 
 /// A vault on disk with one of its notes open. Lookups read the disk itself,
 /// so the project's fake file system holds the same files at the same paths.
@@ -42,8 +42,10 @@ impl<'a> Vault<'a> {
         let registry = project.read_with(cx, |project, _| project.languages().clone());
         registry.add(language::markdown_lang());
         registry.add(markdown_inline_lang());
-        let (workspace, cx) =
-            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        // It draws the modals, which a workspace alone does not.
+        let (window, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = window.read_with(cx, |window, _| window.workspace().clone());
         let editor = workspace
             .update_in(cx, |workspace, window, cx| {
                 workspace.open_abs_path(folder.join(note), Default::default(), window, cx)

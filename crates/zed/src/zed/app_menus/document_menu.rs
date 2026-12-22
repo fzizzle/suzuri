@@ -24,6 +24,7 @@ pub fn document_menu() -> Menu {
         MenuItem::separator(),
         MenuItem::action("Show Local Graph", note_graph::OpenLocalGraph),
         MenuItem::action("Cover the Page Below", markdown_live_preview::ToggleSheet),
+        MenuItem::action("Ask Me About This Line…", markdown_live_preview::AskMeLater),
         MenuItem::separator(),
         export_submenu(),
         MenuItem::separator(),

@@ -50,6 +50,7 @@ use text::Point;
 use ui::{Checkbox, ContextMenu, ContextMenuEntry, ToggleState, prelude::*};
 use util::ResultExt as _;
 
+pub use ask_again::AskMeLater;
 use callout_title::CalloutTitle;
 
 actions!(
@@ -611,6 +612,7 @@ fn attach_live_preview(
     }
 
     if callout.is_none() {
+        subscriptions.extend(ask_again::register(editor, cx));
         subscriptions.extend(sheet::register(editor, window, cx));
     }
 
@@ -855,6 +857,7 @@ fn attach_live_preview(
         focused: false,
         focus_awaits_mouse_up: false,
         question_strip: Default::default(),
+        ask_again: Default::default(),
         callout,
         _subscriptions: subscriptions,
     });
@@ -951,6 +954,7 @@ struct LivePreviewAddon {
     /// so `focused` is still to be set.
     focus_awaits_mouse_up: bool,
     question_strip: question_strip::QuestionStrip,
+    ask_again: ask_again::AskAgain,
     /// Set on an editor that draws a callout's body: where its text really
     /// lives. See [`callout_body_editor`].
     callout: Option<CalloutParent>,
@@ -1834,6 +1838,7 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
     apply_heading_line_styles(editor, markers.as_deref(), cx);
     question_strip::refresh(editor, cx);
     apply_decorations(editor, cx);
+    ask_again::look_up(editor, cx);
 }
 
 /// Namespaces within `HighlightKey::MarkdownLivePreview`, one per decoration
@@ -12872,6 +12877,7 @@ fn heading_level(node: tree_sitter::Node) -> u32 {
     6
 }
 
+mod ask_again;
 mod callout_title;
 mod comments;
 mod diagram_tab;

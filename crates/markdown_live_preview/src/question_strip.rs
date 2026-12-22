@@ -47,10 +47,6 @@ pub(crate) enum Strip {
     /// A question the reader once asked about a line of the note. It shows
     /// wherever the page is scrolled to and wherever the cursor is, since a
     /// note opens with both at its top.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "nothing asks about a line again yet")
-    )]
     AskedAgain {
         question: SharedString,
         line: Anchor,
@@ -75,7 +71,7 @@ pub(crate) struct QuestionStrip {
     /// under headings of their own is here once for each.
     pub(crate) questions: Vec<Question>,
     /// Shown in place of a pinned question.
-    asked_again: Option<Strip>,
+    pub(crate) asked_again: Option<Strip>,
     /// What to draw for each text the strip can show.
     words: HashMap<String, Vec<Word>>,
 }
@@ -146,10 +142,6 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
 }
 
 /// Shows a question about a line in the strip, or puts it away with `None`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "nothing asks about a line again yet")
-)]
 pub(crate) fn show_asked_again(
     editor: &mut Editor,
     asked: Option<Strip>,
@@ -205,8 +197,9 @@ fn render(
 
 /// What the strip shows while `top_row` is the first visible row.
 fn strip_at(editor: &Entity<Editor>, top_row: f64, cx: &mut App) -> Option<Strip> {
-    let strip = &editor.read(cx).addon::<LivePreviewAddon>()?.question_strip;
-    if strip.asked_again.is_some() {
+    let addon = editor.read(cx).addon::<LivePreviewAddon>()?;
+    let strip = &addon.question_strip;
+    if strip.asked_again.is_some() && addon.markers.is_some() {
         return strip.asked_again.clone();
     }
     if strip.questions.is_empty() {
@@ -234,7 +227,12 @@ fn clipped(offset: usize, buffer: &MultiBufferSnapshot) -> MultiBufferOffset {
     buffer.clip_offset(MultiBufferOffset(offset).min(buffer.len()), Bias::Left)
 }
 
-fn go_to(editor: &mut Editor, strip: &Strip, window: &mut Window, cx: &mut Context<Editor>) {
+pub(crate) fn go_to(
+    editor: &mut Editor,
+    strip: &Strip,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
     let buffer = editor.buffer().read(cx).snapshot(cx);
     let (offset, autoscroll) = match strip {
         Strip::PinnedQuestion(question) => {
@@ -249,6 +247,9 @@ fn go_to(editor: &mut Editor, strip: &Strip, window: &mut Window, cx: &mut Conte
         cx,
         |selections| selections.select_ranges([offset..offset]),
     );
+    if let Strip::AskedAgain { line, .. } = strip {
+        ask_again::cover_answer(editor, *line, window, cx);
+    }
 }
 
 // --- Drawing ---
@@ -483,7 +484,7 @@ fn fence_marker(line: &str) -> Option<&str> {
 }
 
 /// Unlike [`heading_title`], tells a heading from a `#tag`.
-fn heading(line: &str) -> Option<(usize, &str)> {
+pub(crate) fn heading(line: &str) -> Option<(usize, &str)> {
     let (level, title) = heading_title(line)?;
     let is_heading = line
         .get(level..)

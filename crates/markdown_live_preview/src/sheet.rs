@@ -19,8 +19,8 @@ use zed_actions::editor::MoveDown;
 
 use crate::{
     BlockMarker, BlockRenderKind, InlineKind, LivePreviewAddon, MarkerSet, MathCache, MathEntry,
-    MathKey, ToggleSheet, apply_decorations, apply_heading_line_styles, hidden_placeholder,
-    render_math_entry,
+    MathKey, ToggleSheet, apply_decorations, apply_heading_line_styles, ask_again,
+    hidden_placeholder, render_math_entry,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -316,6 +316,7 @@ fn set_sheet(editor: &mut Editor, sheet: Option<Sheet>, cx: &mut Context<Editor>
     let markers = addon.markers.clone();
     apply_heading_line_styles(editor, markers.as_deref(), cx);
     apply_decorations(editor, cx);
+    ask_again::sheet_changed(editor, cx);
 }
 
 /// The pieces that start at `from` or later, each without the blank lines after

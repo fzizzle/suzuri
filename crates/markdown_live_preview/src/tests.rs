@@ -10,6 +10,7 @@ use std::{
 };
 use workspace::searchable::{SearchToken, SearchableItem as _};
 
+mod ask_again;
 mod callout_title;
 mod comments;
 mod note_files;

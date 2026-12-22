@@ -1,0 +1,525 @@
+//! Asks a question about a line of a note again a week after it was written.
+//!
+//! The question shows in the strip at the top of the text. Going to its line
+//! lays the sheet below it, so that the answer has to be uncovered.
+
+mod persistence;
+
+use std::any::TypeId;
+
+use anyhow::Result;
+use editor::{DisplayPoint, Editor, actions::SelectAll};
+use gpui::{
+    App, Bounds, Context, DismissEvent, DispatchPhase, Entity, EventEmitter, FocusHandle,
+    Focusable, SharedString, Subscription, Window, actions, anchored, point, size,
+};
+use language::LocalFile;
+use multi_buffer::{Anchor, MultiBufferRow, MultiBufferSnapshot, ToPoint as _};
+use text::Point;
+use ui::prelude::*;
+use util::ResultExt as _;
+use workspace::{Item as _, ModalView};
+
+use crate::{
+    LivePreviewAddon, ToggleSheet,
+    question_strip::{self, Strip, show_asked_again},
+    sheet,
+};
+use persistence::SuzuriAskedLinesDb;
+
+actions!(
+    markdown,
+    [
+        /// Writes down a question about the current line, to be asked when the note is opened a week or more later. On a line that has one, edits it, and clearing the text deletes it.
+        AskMeLater
+    ]
+);
+
+pub(crate) const WAIT_SECONDS: i64 = 7 * 24 * 60 * 60;
+
+pub(crate) struct AskedLine {
+    pub id: i64,
+    pub question: String,
+    /// The line without the space around it, as `before` and `heading` are.
+    pub line: String,
+    /// The line above it that is not blank, or nothing.
+    pub before: String,
+    /// The heading it is under, or nothing.
+    pub heading: String,
+    pub row: u32,
+    /// In seconds since the start of 1970.
+    pub due_at: i64,
+}
+
+#[derive(Default)]
+pub(crate) struct AskAgain {
+    /// Each editor asks at most once.
+    looked_up: bool,
+    /// The question in the strip has been answered with the sheet laid below
+    /// its line.
+    sheet_laid: bool,
+}
+
+// --- Finding a line again ---
+
+struct Place<'a> {
+    row: u32,
+    line: &'a str,
+    before: &'a str,
+    heading: &'a str,
+}
+
+/// Every line that is not blank.
+fn places(text: &str) -> impl Iterator<Item = Place<'_>> {
+    let mut before = "";
+    let mut heading = "";
+    text.split('\n').zip(0..).filter_map(move |(line, row)| {
+        let line = line.trim();
+        if line.is_empty() {
+            return None;
+        }
+        let place = Place {
+            row,
+            line,
+            before,
+            heading,
+        };
+        before = line;
+        if question_strip::heading(line).is_some() {
+            heading = line;
+        }
+        Some(place)
+    })
+}
+
+/// The row a question's line is on now, or `None` when it is gone or could be
+/// any of several.
+pub(crate) fn find_line(text: &str, asked: &AskedLine) -> Option<u32> {
+    let mut found: Vec<Place> = places(text)
+        .filter(|place| place.line == asked.line)
+        .collect();
+    let same_before = |place: &Place| place.before == asked.before;
+    if found.iter().any(same_before) {
+        found.retain(same_before);
+    }
+    let same_heading = |place: &Place| place.heading == asked.heading;
+    if found.iter().any(same_heading) {
+        found.retain(same_heading);
+    }
+    let distance = |place: &Place| place.row.abs_diff(asked.row);
+    let shortest = found.iter().map(distance).min()?;
+    let mut nearest = found.iter().filter(|place| distance(place) == shortest);
+    let row = nearest.next()?.row;
+    nearest.next().is_none().then_some(row)
+}
+
+// --- A note and its questions ---
+
+/// A note as it is now, to be compared with its questions in the background.
+struct Note {
+    database: SuzuriAskedLinesDb,
+    abs_path: String,
+    snapshot: MultiBufferSnapshot,
+}
+
+impl Note {
+    fn new(editor: &Editor, cx: &App) -> Option<Self> {
+        Some(Self {
+            database: SuzuriAskedLinesDb::try_global(cx)?,
+            // A lossy copy of a path that is not UTF-8 would name another file.
+            abs_path: local_file(editor, cx)?.abs_path(cx).to_str()?.to_string(),
+            snapshot: editor.buffer().read(cx).snapshot(cx),
+        })
+    }
+
+    /// The question that has been due the longest, with its line.
+    fn due(&self, now: i64) -> Result<Option<(AskedLine, Anchor)>> {
+        let mut asked = self.database.asked_lines(self.abs_path.clone())?;
+        asked.retain(|asked| asked.due_at <= now);
+        if asked.is_empty() {
+            return Ok(None);
+        }
+        let text = self.snapshot.text();
+        Ok(asked.into_iter().find_map(|asked| {
+            let row = find_line(&text, &asked)?;
+            let line = self.snapshot.anchor_after(Point::new(row, 0));
+            Some((asked, line))
+        }))
+    }
+
+    fn about(&self, line: Anchor) -> Result<Option<AskedLine>> {
+        let asked = self.database.asked_lines(self.abs_path.clone())?;
+        let text = self.snapshot.text();
+        let row = line.to_point(&self.snapshot).row;
+        Ok(asked
+            .into_iter()
+            .find(|asked| find_line(&text, asked) == Some(row)))
+    }
+
+    /// Writes down the question about a line in place of the one it had. No
+    /// text deletes it.
+    async fn save(self, line: Anchor, question: String, due_at: i64) -> Result<()> {
+        let id = self.about(line)?.map(|asked| asked.id);
+        if question.is_empty() {
+            return match id {
+                Some(id) => self.database.delete(id).await,
+                None => Ok(()),
+            };
+        }
+        let text = self.snapshot.text();
+        let row = line.to_point(&self.snapshot).row;
+        let Some(place) = places(&text).find(|place| place.row == row) else {
+            return Ok(());
+        };
+        self.database
+            .save(
+                id,
+                self.abs_path,
+                question,
+                place.line.to_string(),
+                place.before.to_string(),
+                place.heading.to_string(),
+                row,
+                due_at,
+            )
+            .await
+    }
+}
+
+/// `None` for a note that was never saved, or that is on another machine,
+/// where its path can name a different file.
+fn local_file<'a>(editor: &Editor, cx: &'a App) -> Option<&'a dyn LocalFile> {
+    let buffer = editor.buffer().read(cx).as_singleton()?;
+    buffer.read(cx).file()?.as_local()
+}
+
+#[cfg(test)]
+pub(crate) struct TestClock(pub i64);
+
+#[cfg(test)]
+impl gpui::Global for TestClock {}
+
+fn now(_cx: &App) -> i64 {
+    #[cfg(test)]
+    if let Some(clock) = _cx.try_global::<TestClock>() {
+        return clock.0;
+    }
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs() as i64)
+}
+
+// --- Asking again ---
+
+/// Asks what is due once the note is first drawn. The strip draws over the
+/// page, so the note opens as it would without a question.
+pub(crate) fn look_up(editor: &mut Editor, cx: &mut Context<Editor>) {
+    let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
+        return;
+    };
+    if addon.markers.is_none() || addon.callout.is_some() || addon.ask_again.looked_up {
+        return;
+    }
+    addon.ask_again.looked_up = true;
+    let Some(note) = Note::new(editor, cx) else {
+        return;
+    };
+    let now = now(cx);
+    let due = cx.background_spawn(async move { note.due(now) });
+    cx.spawn(async move |editor, cx| {
+        let Some((asked, line)) = due.await.log_err().flatten() else {
+            return;
+        };
+        editor
+            .update(cx, |editor, cx| {
+                let question = SharedString::from(asked.question);
+                show_asked_again(editor, Some(Strip::AskedAgain { question, line }), cx);
+                if let Some(database) = SuzuriAskedLinesDb::try_global(cx) {
+                    db::write_and_log(cx, move || async move {
+                        database.postpone(now + WAIT_SECONDS, asked.id).await
+                    });
+                }
+            })
+            // The note was closed in the meantime.
+            .ok();
+    })
+    .detach();
+}
+
+/// The question in the strip, if one is being asked and can be seen.
+fn showing(editor: &Editor) -> Option<Strip> {
+    let addon = editor.addon::<LivePreviewAddon>()?;
+    addon.markers.as_ref()?;
+    addon.question_strip.asked_again.clone()
+}
+
+fn put_away(editor: &mut Editor, cx: &mut Context<Editor>) {
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.ask_again.sheet_laid = false;
+    }
+    show_asked_again(editor, None, cx);
+}
+
+/// Covers what follows the line of the question in the strip, which stays up
+/// to be read while the answer is thought of.
+pub(crate) fn cover_answer(
+    editor: &mut Editor,
+    line: Anchor,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.ask_again.sheet_laid = false;
+    }
+    sheet::lay_sheet(editor, line, window, cx);
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.ask_again.sheet_laid = addon.sheet.is_some();
+    }
+}
+
+/// Once some of the answer is uncovered, the question has been answered.
+pub(crate) fn sheet_changed(editor: &mut Editor, cx: &mut Context<Editor>) {
+    if editor
+        .addon::<LivePreviewAddon>()
+        .is_some_and(|addon| addon.ask_again.sheet_laid)
+    {
+        put_away(editor, cx);
+    }
+}
+
+/// Call it before [`sheet::register`], whose listeners for the same actions
+/// have to come second.
+pub(crate) fn register(editor: &mut Editor, cx: &mut Context<Editor>) -> Vec<Subscription> {
+    let mut subscriptions = Vec::new();
+
+    // Like the sheet's, these are there only while they apply, so that the
+    // Document menu greys out what would do nothing.
+    let weak_editor = cx.weak_entity();
+    subscriptions.push(editor.register_action_renderer(move |editor, window, cx| {
+        let Some(addon) = editor.addon::<LivePreviewAddon>() else {
+            return;
+        };
+        if addon.markers.is_none() {
+            return;
+        }
+        if local_file(editor, cx).is_some() {
+            let weak_editor = weak_editor.clone();
+            window.on_action(TypeId::of::<AskMeLater>(), move |_, phase, window, cx| {
+                if phase == DispatchPhase::Bubble
+                    && let Some(editor) = weak_editor.upgrade()
+                {
+                    QuestionBox::open(editor, window, cx);
+                }
+            });
+        }
+        if addon.sheet.is_none() && showing(editor).is_some() {
+            let weak_editor = weak_editor.clone();
+            window.on_action(TypeId::of::<ToggleSheet>(), move |_, phase, window, cx| {
+                if phase != DispatchPhase::Bubble {
+                    return;
+                }
+                weak_editor
+                    .update(cx, |editor, cx| match showing(editor) {
+                        Some(strip) => question_strip::go_to(editor, &strip, window, cx),
+                        None => cx.propagate(),
+                    })
+                    .log_err();
+            });
+        }
+    }));
+
+    let weak_editor = cx.weak_entity();
+    subscriptions.push(
+        editor.register_action::<editor::actions::Cancel>(move |_, _, cx| {
+            let is_done = weak_editor
+                .update(cx, |editor, cx| {
+                    if showing(editor).is_none() {
+                        return false;
+                    }
+                    put_away(editor, cx);
+                    // The same press lifts the sheet laid for the question.
+                    editor
+                        .addon::<LivePreviewAddon>()
+                        .is_none_or(|addon| addon.sheet.is_none())
+                })
+                .unwrap_or(false);
+            if !is_done {
+                cx.propagate();
+            }
+        }),
+    );
+
+    subscriptions
+}
+
+// --- Writing a question ---
+
+/// A modal rather than a part of the note's editor, where keys the box has no
+/// use for, such as Tab, would go on to the note and change it.
+struct QuestionBox {
+    editor: Entity<Editor>,
+    line: Anchor,
+    /// Where the cursor's row is in the window.
+    row: Bounds<Pixels>,
+    has_room_above: bool,
+    input: Entity<Editor>,
+    /// Whether what was saved about the line is known.
+    is_loaded: bool,
+}
+
+impl QuestionBox {
+    fn open(editor: Entity<Editor>, window: &mut Window, cx: &mut App) {
+        let Some(workspace) = editor.read(cx).workspace() else {
+            return;
+        };
+        let Some(note) = Note::new(editor.read(cx), cx) else {
+            return;
+        };
+        let cursor = editor.read(cx).selections.newest_anchor().head();
+        let row = cursor.to_point(&note.snapshot).row;
+        if note.snapshot.is_line_blank(MultiBufferRow(row)) {
+            return;
+        }
+        let line = note.snapshot.anchor_after(Point::new(row, 0));
+        let row = editor.update(cx, |editor, cx| cursor_row_bounds(editor, window, cx));
+        let top = editor.read(cx).last_bounds().map_or(px(0.), Bounds::top);
+        workspace.update(cx, |workspace, cx| {
+            workspace.toggle_modal(window, cx, |window, cx| {
+                Self::load(note, line, window, cx);
+                Self {
+                    editor,
+                    line,
+                    row,
+                    has_room_above: row.top() - top >= row.size.height * 2.,
+                    input: cx.new(|cx| {
+                        let mut input = Editor::single_line(window, cx);
+                        input.set_placeholder_text("What should I ask you?", window, cx);
+                        input
+                    }),
+                    is_loaded: false,
+                }
+            })
+        });
+    }
+
+    fn load(note: Note, line: Anchor, window: &mut Window, cx: &mut Context<Self>) {
+        let saved = cx.background_spawn(async move { note.about(line) });
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(saved) = saved.await.log_err() else {
+                return;
+            };
+            this.update_in(cx, |this, window, cx| {
+                this.is_loaded = true;
+                this.input.update(cx, |input, cx| {
+                    if let Some(saved) = saved
+                        && input.text(cx).is_empty()
+                    {
+                        input.set_text(saved.question, window, cx);
+                        input.select_all(&SelectAll, window, cx);
+                    }
+                });
+            })
+            // The box was closed in the meantime.
+            .ok();
+        })
+        .detach();
+    }
+
+    fn confirm(&mut self, _: &menu::Confirm, window: &mut Window, cx: &mut Context<Self>) {
+        let question = self.input.read(cx).text(cx).trim().to_string();
+        // An empty box that has not been filled in yet was not cleared.
+        if self.is_loaded || !question.is_empty() {
+            let line = self.line;
+            self.editor.update(cx, |editor, cx| {
+                save(editor, line, question, window, cx);
+            });
+        }
+        cx.emit(DismissEvent);
+    }
+
+    fn cancel(&mut self, _: &menu::Cancel, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(DismissEvent);
+    }
+}
+
+fn save(
+    editor: &mut Editor,
+    line: Anchor,
+    question: String,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    let Some(note) = Note::new(editor, cx) else {
+        return;
+    };
+    // What the strip says about the line no longer stands.
+    if let Some(Strip::AskedAgain { line: shown, .. }) = showing(editor)
+        && shown.to_point(&note.snapshot).row == line.to_point(&note.snapshot).row
+    {
+        put_away(editor, cx);
+    }
+    let due_at = now(cx) + WAIT_SECONDS;
+    let saving = cx.background_spawn(note.save(line, question, due_at));
+    editor.detach_and_notify_err(saving, window, cx);
+}
+
+/// The cursor's row, from where its text starts. It has no width.
+fn cursor_row_bounds(
+    editor: &mut Editor,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> Bounds<Pixels> {
+    let line_height = editor
+        .style(cx)
+        .text
+        .line_height_in_pixels(window.rem_size());
+    let cursor = editor.pixel_position_of_cursor(cx).unwrap_or_default();
+    let snapshot = editor.snapshot(window, cx);
+    let head = editor.selections.newest_display(&snapshot).head();
+    let start = DisplayPoint::new(head.row(), 0);
+    let mut x_of = |position| {
+        editor
+            .display_to_pixel_point(position, &snapshot, window, cx)
+            .map_or(px(0.), |point| point.x)
+    };
+    let indent = x_of(head) - x_of(start);
+    Bounds::new(
+        point(cursor.x - indent, cursor.y - line_height / 2.),
+        size(px(0.), line_height),
+    )
+}
+
+impl EventEmitter<DismissEvent> for QuestionBox {}
+
+impl ModalView for QuestionBox {}
+
+impl Focusable for QuestionBox {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.input.focus_handle(cx)
+    }
+}
+
+impl Render for QuestionBox {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (row_corner, box_corner) = if self.has_room_above {
+            (gpui::Anchor::TopLeft, gpui::Anchor::BottomLeft)
+        } else {
+            (gpui::Anchor::BottomLeft, gpui::Anchor::TopLeft)
+        };
+        anchored()
+            .attach(self.row, row_corner)
+            .anchor(box_corner)
+            .child(
+                div()
+                    .debug_selector(|| "mdlp-question-box".into())
+                    .occlude()
+                    .on_action(cx.listener(Self::confirm))
+                    .on_action(cx.listener(Self::cancel))
+                    .w(rems(28.))
+                    .px_2()
+                    .py_1()
+                    .elevation_2(cx)
+                    .child(self.input.clone()),
+            )
+    }
+}
