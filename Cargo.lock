@@ -11179,6 +11179,7 @@ dependencies = [
  "gpui",
  "language",
  "multi_buffer",
+ "pulldown-cmark 0.13.6",
  "settings",
  "theme",
  "theme_settings",

@@ -10,6 +10,7 @@ use std::{borrow::Cow, ops::Range, time::Duration};
 use editor::{Editor, EditorEvent};
 use gpui::{App, Entity, Subscription, Task, WeakEntity};
 use multi_buffer::MultiBufferOffset;
+use pulldown_cmark::{Event, Options, Parser, Tag};
 use settings::{RegisterSetting, Settings, SettingsStore};
 use ui::{Tooltip, prelude::*};
 use workspace::{HideStatusItem, StatusItemView, item::ItemHandle};
@@ -353,27 +354,34 @@ fn without_comments(text: &str) -> Cow<'_, str> {
     if !text.contains("%%") {
         return Cow::Borrowed(text);
     }
+    let mut code_blocks: Vec<Range<usize>> = Vec::new();
+    // Quotes and tables, the outermost first.
+    let mut containers: Vec<(Range<usize>, bool)> = Vec::new();
+    for (event, range) in Parser::new_ext(text, Options::ENABLE_TABLES).into_offset_iter() {
+        match event {
+            Event::Start(Tag::CodeBlock(_)) => code_blocks.push(range),
+            Event::Start(Tag::BlockQuote(_)) => containers.push((range, true)),
+            Event::Start(Tag::Table(_)) => containers.push((range, false)),
+            _ => {}
+        }
+    }
+
     let mut comments: Vec<Range<usize>> = Vec::new();
-    let mut open_in_text = None;
-    // With the character that starts the lines of the quote or table.
-    let mut open_in_block: Option<(char, usize)> = None;
+    let mut open_marks: Vec<(Option<usize>, usize)> = Vec::new();
     for (start, line) in prose_lines(text) {
-        let block = line
-            .trim_start()
-            .chars()
-            .next()
-            .filter(|first| matches!(first, '>' | '|'));
-        open_in_block = open_in_block.filter(|(open, _)| Some(*open) == block);
         for mark in comment_marks(line) {
             let mark = start + mark;
-            let open = match block {
-                Some(_) => open_in_block.take().map(|(_, open)| open),
-                None => open_in_text.take(),
-            };
-            match (open, block) {
-                (Some(open), _) => comments.push(open..mark + 2),
-                (None, Some(block)) => open_in_block = Some((block, mark)),
-                (None, None) => open_in_text = Some(mark),
+            if code_blocks.iter().any(|code| code.contains(&mark)) {
+                continue;
+            }
+            let container = containers.iter().position(|(range, is_quote)| {
+                // An unprefixed line right under a quote belongs to it in
+                // markdown, but it is where a comment around the quote ends.
+                range.contains(&mark) && (!is_quote || line.trim_start().starts_with('>'))
+            });
+            match open_marks.iter().position(|(open, _)| *open == container) {
+                Some(open) => comments.push(open_marks.swap_remove(open).1..mark + 2),
+                None => open_marks.push((container, mark)),
             }
         }
     }
@@ -662,6 +670,13 @@ mod tests {
             ("Kept 40%% of\n\n| 50%% |\n| --- |\n\n> or 60%% of it", 8),
             ("> One %%not\n> this%% two", 2),
             ("%%\nnot\n\n> %%this%%\n%%\nOne", 1),
+            // Code by its indent, which is not a comment.
+            ("One\n\n    %% Setup\n\nTwo three\n\n    %% Run\n\nFour", 6),
+            ("One\n\n    %% Setup\n\nTwo %%not this%%", 3),
+            // Indented as much, but part of a list.
+            ("- One\n\n    %%not this%% two", 2),
+            // A table needs no `|` at the start of its lines.
+            ("a | b\n--- | ---\nc | 50%%\n\nTwo three at 60%% five", 9),
         ] {
             assert_eq!(count_words(note), words, "{note}");
         }

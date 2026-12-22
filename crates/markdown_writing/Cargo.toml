@@ -16,6 +16,7 @@ editor.workspace = true
 gpui.workspace = true
 language.workspace = true
 multi_buffer.workspace = true
+pulldown-cmark.workspace = true
 settings.workspace = true
 ui.workspace = true
 util.workspace = true
