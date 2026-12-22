@@ -15,8 +15,8 @@ pub struct TextOverlayContext {
     pub line_height: Pixels,
     /// The first visible display row, with the part of it that is scrolled away.
     pub top_row: f64,
-    /// The top of the newest cursor's row, from the top of `text_bounds`. Negative when
-    /// that row is partly scrolled away, `None` when none of it is visible.
+    /// The top of the highest visible cursor's row, from the top of `text_bounds`. Negative
+    /// when that row is partly scrolled away, `None` when no cursor is visible.
     pub cursor_y: Option<Pixels>,
 }
 
@@ -39,7 +39,7 @@ pub(crate) fn prepaint_text_overlay(
     position_map: &PositionMap,
     sticky_header_height: Pixels,
     right_margin: Pixels,
-    cursor_row: Option<DisplayRow>,
+    cursor_rows: impl Iterator<Item = DisplayRow>,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyElement> {
@@ -58,8 +58,9 @@ pub(crate) fn prepaint_text_overlay(
     };
     // The scroll position is snapped to whole pixels, so a row scrolled just out of view can
     // still reach a tiny fraction of a pixel into it.
-    let cursor_y = cursor_row
+    let cursor_y = cursor_rows
         .filter(|row| row_y(row.0 + 1) > px(0.5) && row_y(row.0) < text_bounds.size.height)
+        .min()
         .map(|row| row_y(row.0));
 
     let context = TextOverlayContext {

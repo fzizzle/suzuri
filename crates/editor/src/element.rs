@@ -10442,7 +10442,13 @@ impl Element for EditorElement {
                         &position_map,
                         sticky_header_height,
                         right_margin,
-                        current_selection_head,
+                        current_selection_head.into_iter().chain(
+                            selections
+                                .iter()
+                                .flat_map(|(_, layouts)| layouts)
+                                .filter(|layout| layout.is_local)
+                                .map(|layout| layout.head.row()),
+                        ),
                         window,
                         cx,
                     );
