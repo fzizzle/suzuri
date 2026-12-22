@@ -2868,7 +2868,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     .flatten();
                 render_callout_block(
                     *kind,
-                    CalloutTitle::new(title, &mut block_math, cx),
+                    CalloutTitle::new(title, collapsed, &mut block_math),
                     body,
                     weak_editor.clone(),
                     marker.range.clone(),
@@ -5938,7 +5938,7 @@ fn render_cell_pieces(
     cell_id: SharedString,
     pieces: &[CellPiece],
     math_color: Hsla,
-    markdown_element: &dyn Fn(&Entity<Markdown>) -> AnyElement,
+    markdown_element: &dyn Fn(&Entity<Markdown>) -> MarkdownElement,
 ) -> AnyElement {
     // `min_w_0` is load-bearing: as a flex item the markdown container would
     // otherwise take its min-content width, which for text measured without a
@@ -6088,7 +6088,6 @@ fn render_table_block(
                     text_pressed.set(true);
                     true
                 })
-                .into_any_element()
         };
 
         let (active_range, active_editor) = editor
@@ -8302,6 +8301,10 @@ fn render_embed_block(
     })
 }
 
+/// The line to the left of a nested callout, and the space after it.
+const SIDE_LINE_WIDTH: Pixels = gpui::px(1.);
+const SIDE_LINE_GAP: Pixels = gpui::px(12.);
+
 /// Renders a callout the way a printed page would: its title, then its body,
 /// both on the text's own left edge.
 ///
@@ -8342,11 +8345,19 @@ fn render_callout_block(
         // callout on screen.
         let title_id = block_cx.block_id;
         let start = range.start;
+        // A folded title is cut short so that its triangle still fits.
+        let title_gap = rems(0.375);
+        let rem_size = block_cx.window.rem_size();
+        let mut title_width =
+            width - gutter_width - (title_gap + IconSize::XSmall.rems()).to_pixels(rem_size);
+        if side_line {
+            title_width -= SIDE_LINE_WIDTH + SIDE_LINE_GAP;
+        }
         let title_element = title.render(
             title_color,
             !collapsed || kind.is_alert(),
+            title_width,
             &editor,
-            (!collapsible).then_some(start),
             block_cx.window,
             block_cx.app,
         );
@@ -8378,13 +8389,15 @@ fn render_callout_block(
                     // around it instead.
                     .map(|this| {
                         if collapsed {
-                            this.my_neg_1()
+                            this.my(-callout_title::FOLDED_TITLE_LEADING)
                         } else {
                             this.gap_1().py_1()
                         }
                     })
                     .when(side_line, |this| {
-                        this.border_l_1().border_color(line_color).pl(gpui::px(12.))
+                        this.border_l(SIDE_LINE_WIDTH)
+                            .border_color(line_color)
+                            .pl(SIDE_LINE_GAP)
                     })
                     .child(
                         h_flex()
@@ -8393,7 +8406,7 @@ fn render_callout_block(
                                 let title = title.source.clone();
                                 move || format!("mdlp-callout-title-{title}")
                             })
-                            .gap_1p5()
+                            .gap(title_gap)
                             .items_center()
                             .when(collapsible, |this| {
                                 this.on_mouse_down(MouseButton::Left, |_, window, _| {
@@ -11675,7 +11688,7 @@ fn callout_body(source: &str) -> String {
 const DISPLAY_MATH_ROWS: u32 = 2;
 
 /// Rows a callout showing only its title takes up.
-const COLLAPSED_CALLOUT_ROWS: u32 = 1;
+const FOLDED_CALLOUT_ROWS: u32 = 1;
 
 /// Rows an open callout or an embed takes up besides its body: the title, and
 /// the padding, which the editor rounds up to a row.
@@ -11689,7 +11702,7 @@ const TITLED_BLOCK_ROWS: u32 = 2;
 /// that grows pushes the blocks below it away.
 fn callout_height_estimate(source: &str, syntax: CalloutSyntax, collapsed: bool) -> u32 {
     if collapsed {
-        return COLLAPSED_CALLOUT_ROWS;
+        return FOLDED_CALLOUT_ROWS;
     }
     let (body, quarto) = match syntax {
         CalloutSyntax::Quote => {

@@ -1,152 +1,508 @@
 //! The title line of a callout, with its formulas and inline Markdown drawn.
 
 use super::*;
+use gpui::{FontStyle, StyledText, TextRun, TextStyle};
+use markdown::parser::{MarkdownEvent, MarkdownTag, parse_links_only};
+use pulldown_cmark::{Event, Options, Parser, Tag, TextMergeStream};
 
 pub(crate) struct CalloutTitle {
     /// As written, which is how the debug selectors name the callout.
     pub(crate) source: SharedString,
     selector: SharedString,
-    pieces: Vec<CellPiece>,
+    /// Pieces that stay on one line together. A folded title is one such
+    /// group, and is cut short instead of wrapped.
+    words: Vec<Vec<TitlePiece>>,
+    collapsed: bool,
+}
+
+pub(crate) struct TitlePiece {
+    pub(crate) content: TitleContent,
+    pub(crate) link: Option<SharedString>,
+}
+
+pub(crate) enum TitleContent {
+    Text {
+        text: SharedString,
+        runs: Vec<(Range<usize>, Marks)>,
+    },
+    Math(MathKey),
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) struct Marks {
+    pub(crate) bold: bool,
+    pub(crate) italic: bool,
+    pub(crate) struck: bool,
+    pub(crate) code: bool,
+}
+
+/// What drawing and measuring a piece both need.
+struct TitleStyle {
+    text: TextStyle,
+    font_size: Pixels,
+    inline_code: TextStyleRefinement,
+    link: TextStyleRefinement,
 }
 
 impl CalloutTitle {
     /// Adds the title's formulas to `math`, which the caller has typeset.
-    pub(crate) fn new(title: &str, math: &mut Vec<MathKey>, cx: &mut App) -> Self {
-        let text = wikilink_link_text(title);
-        let pieces = split_cell_math(&text)
-            .into_iter()
-            .map(|segment| match segment {
-                CellSegment::Text {
-                    text,
-                    space_before,
-                    space_after,
-                } => CellPiece::Text {
-                    markdown: title_markdown(text, cx),
-                    space_before,
-                    space_after,
-                },
-                CellSegment::Math(source) => {
-                    let key = MathKey {
-                        source: SharedString::from(source.to_string()),
-                        style: MathStyle::Inline,
-                    };
-                    math.push(key.clone());
-                    CellPiece::Math(key)
-                }
-            })
-            .collect();
+    pub(crate) fn new(title: &str, collapsed: bool, math: &mut Vec<MathKey>) -> Self {
+        let pieces = title_pieces(title);
+        math.extend(pieces.iter().filter_map(|piece| match &piece.content {
+            TitleContent::Math(key) => Some(key.clone()),
+            TitleContent::Text { .. } => None,
+        }));
+        // Text on its own wraps by itself.
+        let words = if collapsed || pieces.len() < 2 {
+            vec![pieces]
+        } else {
+            title_words(pieces)
+        };
         Self {
             source: SharedString::from(title.to_string()),
             selector: SharedString::from(format!("mdlp-callout-title-{title}")),
-            pieces,
+            words,
+            collapsed,
         }
     }
 
-    /// Clicking the text moves the cursor to `reveal_on_click`, when given.
-    /// Otherwise the click is left to the row the title is in.
+    /// A folded title is one row high whatever is in it, so it is cut short
+    /// at `width`, and a formula too tall for the row is drawn smaller.
     pub(crate) fn render(
         &self,
         color: Hsla,
         bold: bool,
+        width: Pixels,
         editor: &WeakEntity<Editor>,
-        reveal_on_click: Option<Anchor>,
         window: &Window,
         cx: &App,
     ) -> AnyElement {
-        let markdown_element = |markdown: &Entity<Markdown>| {
-            let parsed = markdown.read(cx);
-            let source = parsed.source();
-            // Markdown draws nothing until it is parsed, which would blink the
-            // title each time a callout is folded or opened.
-            if !has_inline_markup(source) || parsed.is_parsing() {
-                return div().child(source.clone()).into_any_element();
-            }
-            let mut style = block_markdown_style(window, cx);
-            style.height_is_multiple_of_line_height = true;
-            style.base_text_style.color = color;
-            style.container_style.text.color = Some(color);
-            if bold {
-                style.base_text_style.font_weight = FontWeight::BOLD;
-                style.container_style.text.font_weight = Some(FontWeight::BOLD);
-            }
-            // Selecting text in a title is of no use, and would take the
-            // click that folds the callout.
-            style.prevent_mouse_interaction = !has_link(source);
-            let link_editor = editor.clone();
-            let reveal_editor = editor.clone();
-            MarkdownElement::new(markdown.clone(), style)
-                .on_url_click(move |url, window, cx| {
-                    open_rendered_link(&link_editor, &url, None, window, cx);
-                    cx.stop_propagation();
-                })
-                .on_source_click(move |_, _, window, cx| {
-                    if let Some(start) = reveal_on_click {
-                        reveal_source_on_mouse_down(reveal_editor.clone(), start)(
-                            &MouseDownEvent::default(),
-                            window,
-                            cx,
-                        );
-                    }
-                    true
-                })
-                .into_any_element()
+        let markdown_style = block_markdown_style(window, cx);
+        let mut text = markdown_style.base_text_style;
+        text.color = color;
+        if bold {
+            text.font_weight = FontWeight::BOLD;
+        }
+        let style = TitleStyle {
+            font_size: text.font_size.to_pixels(window.rem_size()),
+            text,
+            inline_code: markdown_style.inline_code,
+            link: markdown_style.link,
         };
-        div()
+        let title = div()
             .min_w_0()
             .font(note_font(cx))
             .when(bold, |this| this.font_weight(FontWeight::BOLD))
-            .text_color(color)
-            .child(render_cell_pieces(
-                self.selector.clone(),
-                &self.pieces,
-                color,
-                &markdown_element,
-            ))
+            .text_color(color);
+        if self.collapsed {
+            return title
+                .child(self.render_line(&style, width, editor, window, cx))
+                .into_any_element();
+        }
+        if let [word] = self.words.as_slice()
+            && let [piece] = word.as_slice()
+        {
+            return title
+                .child(self.render_piece(piece, 0, &style, 1., editor))
+                .into_any_element();
+        }
+        let mut index = 0;
+        title
+            .child(
+                h_flex()
+                    .min_w_0()
+                    .flex_wrap()
+                    .children(self.words.iter().map(|word| {
+                        h_flex().max_w_full().children(word.iter().map(|piece| {
+                            let element = self.render_piece(piece, index, &style, 1., editor);
+                            index += 1;
+                            element
+                        }))
+                    })),
+            )
+            .into_any_element()
+    }
+
+    fn render_line(
+        &self,
+        style: &TitleStyle,
+        width: Pixels,
+        editor: &WeakEntity<Editor>,
+        window: &Window,
+        cx: &App,
+    ) -> AnyElement {
+        let row = folded_row_height(style.font_size, window, cx);
+        let pieces: Vec<(&TitlePiece, Pixels, f32)> = self
+            .words
+            .iter()
+            .flatten()
+            .map(|piece| {
+                let (width, scale) = piece.measure(style, row, window, cx);
+                (piece, width, scale)
+            })
+            .collect();
+        let total = pieces
+            .iter()
+            .fold(gpui::px(0.), |total, (_, width, _)| total + *width);
+        let ellipsis = style.width("…".into(), window);
+        let mut room = if total > width {
+            width - ellipsis
+        } else {
+            width
+        };
+        let mut line = h_flex().min_w_0().overflow_hidden().whitespace_nowrap();
+        for (index, (piece, piece_width, scale)) in pieces.into_iter().enumerate() {
+            let element = self.render_piece(piece, index, style, scale, editor);
+            if piece_width <= room {
+                room -= piece_width;
+                line = line.child(div().flex_none().child(element));
+                continue;
+            }
+            line = line.child(match piece.content {
+                TitleContent::Text { .. } => div()
+                    .flex_none()
+                    .w((room + ellipsis).max(ellipsis))
+                    .truncate()
+                    .child(element),
+                TitleContent::Math(_) => div().flex_none().child("…"),
+            });
+            break;
+        }
+        line.into_any_element()
+    }
+
+    fn render_piece(
+        &self,
+        piece: &TitlePiece,
+        index: usize,
+        style: &TitleStyle,
+        scale: f32,
+        editor: &WeakEntity<Editor>,
+    ) -> AnyElement {
+        let piece_id = SharedString::from(format!("{}-piece-{index}", self.selector));
+        let content = match &piece.content {
+            TitleContent::Text { text, runs } => StyledText::new(text.clone())
+                .with_runs(style.runs(runs, piece.link.is_some()))
+                .into_any_element(),
+            // Going through the table cell's drawing keeps a formula the same
+            // in both. It has no text, so nothing asks for the Markdown.
+            TitleContent::Math(key) => div()
+                .text_size(style.font_size * scale)
+                .child(render_cell_pieces(
+                    piece_id.clone(),
+                    &[CellPiece::Math(key.clone())],
+                    style.text.color,
+                    &|markdown| MarkdownElement::new(markdown.clone(), MarkdownStyle::default()),
+                ))
+                .into_any_element(),
+        };
+        let element = div()
+            .id(piece_id.clone())
+            .debug_selector(move || piece_id.to_string())
+            .min_w_0()
+            .child(content);
+        let Some(url) = piece.link.clone() else {
+            return element.into_any_element();
+        };
+        let editor = editor.clone();
+        element
+            .cursor_pointer()
+            // The row would fold the callout, and the block reveal its source.
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(move |_, window, cx| {
+                open_rendered_link(&editor, &url, None, window, cx);
+                cx.stop_propagation();
+            })
             .into_any_element()
     }
 }
 
-/// A note can hold hundreds of callouts, and few titles have any markup, so
-/// only those are parsed.
-fn title_markdown(text: &str, cx: &mut App) -> Entity<Markdown> {
-    let has_markup = has_inline_markup(text);
-    let source = if has_markup {
-        as_paragraph(text)
-    } else {
-        Cow::Borrowed(text)
-    };
-    let source = SharedString::from(source.into_owned());
-    cx.new(|cx| {
-        Markdown::new_with_options(
-            source,
-            None,
-            None,
-            markdown::MarkdownOptions {
-                defer_parsing: !has_markup,
-                ..Default::default()
-            },
+impl TitlePiece {
+    /// The piece's width in a folded title, and the scale it is drawn at to
+    /// be no taller than `row`.
+    fn measure(&self, style: &TitleStyle, row: Pixels, window: &Window, cx: &App) -> (Pixels, f32) {
+        let key = match &self.content {
+            TitleContent::Text { text, runs } => {
+                let runs = style.runs(runs, self.link.is_some());
+                let line =
+                    window
+                        .text_system()
+                        .shape_line(text.clone(), style.font_size, &runs, None);
+                return (line.width().ceil(), 1.);
+            }
+            TitleContent::Math(key) => key,
+        };
+        let entry = cx
+            .try_global::<MathCache>()
+            .and_then(|cache| cache.entries.get(key));
+        let Some(MathEntry::Ready {
+            baseline_fraction,
+            width_em,
+            height_em,
+            ..
+        }) = entry
+        else {
+            return (style.width(format!("${}$", key.source).into(), window), 1.);
+        };
+        let layout = InlineMathLayout::new(
+            *baseline_fraction,
+            *width_em,
+            *height_em,
+            style.font_size,
             cx,
-        )
-    })
+        );
+        let scale = (row / layout.element_height()).min(1.);
+        (layout.width * scale, scale)
+    }
 }
 
-fn has_inline_markup(text: &str) -> bool {
-    text.contains(['*', '_', '`', '~', '^', '[', '<', '&', '\\']) || text.contains("://")
+impl TitleStyle {
+    fn width(&self, text: SharedString, window: &Window) -> Pixels {
+        let runs = [self.text.to_run(text.len())];
+        window
+            .text_system()
+            .shape_line(text, self.font_size, &runs, None)
+            .width()
+            .ceil()
+    }
+
+    fn runs(&self, runs: &[(Range<usize>, Marks)], is_link: bool) -> Vec<TextRun> {
+        runs.iter()
+            .map(|(range, marks)| {
+                let mut style = self.text.clone();
+                if marks.bold {
+                    style.font_weight = FontWeight::BOLD;
+                }
+                if marks.italic {
+                    style.font_style = FontStyle::Italic;
+                }
+                if marks.struck {
+                    style.strikethrough = Some(StrikethroughStyle {
+                        thickness: gpui::px(1.),
+                        color: None,
+                    });
+                }
+                if is_link {
+                    style.refine(&self.link);
+                }
+                if marks.code {
+                    style.refine(&self.inline_code);
+                }
+                style.to_run(range.len())
+            })
+            .collect()
+    }
 }
 
-fn has_link(text: &str) -> bool {
-    text.contains("](") || text.contains("://")
+/// The leading above and below a folded title, which a formula taller than
+/// the text may use.
+pub(crate) const FOLDED_TITLE_LEADING: gpui::Rems = rems(0.25);
+
+fn folded_row_height(font_size: Pixels, window: &Window, cx: &App) -> Pixels {
+    let line_height = theme_settings::ThemeSettings::get_global(cx).line_height();
+    font_size * line_height + FOLDED_TITLE_LEADING.to_pixels(window.rem_size()) * 2.
+}
+
+/// Stands in for the formula at `index` while the Markdown around it is
+/// parsed, so that emphasis can start on one side of it and end on the other.
+/// The characters are from the last private use plane, which text never has.
+fn formula_placeholder(index: usize) -> Option<char> {
+    let offset = u32::try_from(index).ok()?;
+    char::from_u32(FIRST_PLACEHOLDER.checked_add(offset)?)
+}
+
+const FIRST_PLACEHOLDER: u32 = 0x10_0000;
+
+fn formula_index(character: char) -> Option<usize> {
+    usize::try_from(u32::from(character).checked_sub(FIRST_PLACEHOLDER)?).ok()
+}
+
+/// A title's text and formulas in order. Neighbouring text is one piece.
+pub(crate) fn title_pieces(title: &str) -> Vec<TitlePiece> {
+    let text = wikilink_link_text(title);
+    let mut formulas = Vec::new();
+    let mut source = String::with_capacity(text.len());
+    let mut cursor = 0;
+    for (construct, formula) in cell_math_ranges(&text) {
+        let (Some(before), Some(formula), Some(placeholder)) = (
+            text.get(cursor..construct.start),
+            text.get(formula),
+            formula_placeholder(formulas.len()),
+        ) else {
+            continue;
+        };
+        source.push_str(before);
+        source.push(placeholder);
+        formulas.push(MathKey {
+            source: SharedString::from(formula.to_string()),
+            style: MathStyle::Inline,
+        });
+        cursor = construct.end;
+    }
+    source.push_str(text.get(cursor..).unwrap_or_default());
+
+    let mut pieces = Vec::new();
+    let mut outer = Vec::new();
+    let mut marks = Marks::default();
+    let mut link: Option<SharedString> = None;
+    let paragraph = as_paragraph(&source);
+    let parser = Parser::new_ext(&paragraph, Options::ENABLE_STRIKETHROUGH);
+    for event in TextMergeStream::new(parser) {
+        match event {
+            Event::Start(tag) => {
+                outer.push((marks, link.clone()));
+                match tag {
+                    Tag::Strong => marks.bold = true,
+                    Tag::Emphasis => marks.italic = true,
+                    Tag::Strikethrough => marks.struck = true,
+                    Tag::Link { dest_url, .. } => {
+                        link = Some(SharedString::from(dest_url.to_string()))
+                    }
+                    _ => {}
+                }
+            }
+            Event::End(_) => {
+                if let Some(before) = outer.pop() {
+                    (marks, link) = before;
+                }
+            }
+            Event::Code(code) => {
+                let marks = Marks {
+                    code: true,
+                    ..marks
+                };
+                push_title_text(&mut pieces, &code, marks, &link, &formulas);
+            }
+            Event::Text(text) if link.is_none() && text.contains("://") => {
+                let mut url = None;
+                for (range, event) in parse_links_only(&text) {
+                    match event {
+                        MarkdownEvent::Start(MarkdownTag::Link { dest_url, .. }) => {
+                            url = Some(dest_url)
+                        }
+                        MarkdownEvent::End(_) => url = None,
+                        _ => {
+                            let text = text.get(range).unwrap_or_default();
+                            push_title_text(&mut pieces, text, marks, &url, &formulas);
+                        }
+                    }
+                }
+            }
+            Event::Text(text) | Event::InlineHtml(text) => {
+                push_title_text(&mut pieces, &text, marks, &link, &formulas);
+            }
+            _ => {}
+        }
+    }
+    pieces
+}
+
+/// Adds `text`, with the formulas its placeholders stand for.
+fn push_title_text(
+    pieces: &mut Vec<TitlePiece>,
+    text: &str,
+    marks: Marks,
+    link: &Option<SharedString>,
+    formulas: &[MathKey],
+) {
+    let mut rest = text;
+    while let Some((index, placeholder, key)) =
+        rest.char_indices().find_map(|(index, character)| {
+            let key = formulas.get(formula_index(character)?)?;
+            Some((index, character, key))
+        })
+    {
+        let (before, after) = rest.split_at(index);
+        push_plain_text(pieces, before, marks, link);
+        pieces.push(TitlePiece {
+            content: TitleContent::Math(key.clone()),
+            link: link.clone(),
+        });
+        rest = after.strip_prefix(placeholder).unwrap_or_default();
+    }
+    push_plain_text(pieces, rest, marks, link);
+}
+
+fn push_plain_text(
+    pieces: &mut Vec<TitlePiece>,
+    added: &str,
+    marks: Marks,
+    link: &Option<SharedString>,
+) {
+    if added.is_empty() {
+        return;
+    }
+    if let Some(TitlePiece {
+        content: TitleContent::Text { text, runs },
+        link: last_link,
+    }) = pieces.last_mut()
+        && last_link == link
+    {
+        let start = text.len();
+        *text = SharedString::from(format!("{text}{added}"));
+        runs.push((start..text.len(), marks));
+        return;
+    }
+    pieces.push(TitlePiece {
+        content: TitleContent::Text {
+            text: SharedString::from(added.to_string()),
+            runs: vec![(0..added.len(), marks)],
+        },
+        link: link.clone(),
+    });
+}
+
+/// Groups the pieces so that a line can end after any space and nowhere else.
+/// The text after a formula then continues on the formula's line, and a comma
+/// stays with the formula before it.
+pub(crate) fn title_words(pieces: Vec<TitlePiece>) -> Vec<Vec<TitlePiece>> {
+    let mut words = Vec::new();
+    let mut word = Vec::new();
+    let mut after_space = false;
+    for piece in pieces {
+        let TitleContent::Text { text, runs } = &piece.content else {
+            if after_space {
+                words.push(std::mem::take(&mut word));
+            }
+            after_space = false;
+            word.push(piece);
+            continue;
+        };
+        let mut start = 0;
+        for part in text.split_inclusive(' ') {
+            if after_space && part != " " {
+                words.push(std::mem::take(&mut word));
+            }
+            after_space = part.ends_with(' ');
+            let end = start + part.len();
+            word.push(TitlePiece {
+                content: TitleContent::Text {
+                    text: SharedString::from(part.to_string()),
+                    runs: runs
+                        .iter()
+                        .filter_map(|(range, marks)| {
+                            let run = range.start.max(start)..range.end.min(end);
+                            (run.start < run.end)
+                                .then(|| (run.start - start..run.end - start, *marks))
+                        })
+                        .collect(),
+                },
+                link: piece.link.clone(),
+            });
+            start = end;
+        }
+    }
+    words.push(word);
+    words
 }
 
 /// Escapes what would open a list, a heading or another block, since a title
-/// such as `2. **Second** step`, or the ` - why` after a formula, is one line
-/// of text.
+/// such as `2. **Second** step` is one line of text.
 pub(crate) fn as_paragraph(text: &str) -> Cow<'_, str> {
-    let first = pulldown_cmark::Parser::new(text).next();
-    if matches!(
-        first,
-        Some(pulldown_cmark::Event::Start(pulldown_cmark::Tag::Paragraph))
-    ) {
+    if matches!(Parser::new(text).next(), Some(Event::Start(Tag::Paragraph))) {
         return Cow::Borrowed(text);
     }
     let digits = text.len()
