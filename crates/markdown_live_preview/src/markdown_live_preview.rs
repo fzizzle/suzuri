@@ -829,6 +829,7 @@ fn attach_live_preview(
         markers: None,
         applied_blocks: Vec::new(),
         last_reveal: None,
+        last_pass_at: cx.background_executor().now(),
         #[cfg(test)]
         decoration_passes: 0,
         markdown_blocks: HashMap::default(),
@@ -883,6 +884,8 @@ struct LivePreviewAddon {
     /// over `markers`, or `None` when the next selection change needs a pass
     /// whatever it touches.
     last_reveal: Option<RevealSignature>,
+    /// When that pass ran. See [`still_page::selections_need_a_pass`].
+    last_pass_at: std::time::Instant,
     #[cfg(test)]
     decoration_passes: usize,
     markdown_blocks: HashMap<(usize, usize), (String, Entity<Markdown>, Subscription)>,
@@ -3358,6 +3361,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         addon.concealed_math = concealed_math;
         addon.applied_blocks = new_applied_blocks;
         addon.last_reveal = Some(reveal);
+        addon.last_pass_at = cx.background_executor().now();
         addon.markdown_blocks = markdown_blocks;
         addon.callout_bodies = callout_bodies.into_values().collect();
     }

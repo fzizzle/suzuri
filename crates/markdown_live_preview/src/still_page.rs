@@ -9,8 +9,11 @@ use multi_buffer::{Anchor, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
 use ui::prelude::*;
 
 use crate::{
-    BlockRenderKind, LivePreviewAddon, MATH_FONT_SCALE, MarkerSet, MathEntry, fit_display_math,
-    note_font, rows_intersect, selection_offset_ranges, selection_row_ranges, sheet::Sheet,
+    BlockRenderKind, EmbedState, LivePreviewAddon, MATH_FONT_SCALE, MarkerSet, MathEntry,
+    fit_display_math,
+    note_files::{Lookup, RESCAN_INTERVAL},
+    note_font, rows_intersect, selection_offset_ranges, selection_row_ranges,
+    sheet::Sheet,
 };
 
 /// Everything `apply_decorations` takes from the selections and the focus. A
@@ -133,6 +136,16 @@ pub(crate) fn selections_need_a_pass(editor: &Editor, cx: &mut Context<Editor>) 
     }
     if addon.applied_blocks.is_empty() {
         return false;
+    }
+    // Nothing reports a file added beside a note opened on its own, so a pass
+    // looks for the missing ones again once in a while.
+    let is_missing_a_file = addon.applied_blocks.iter().any(|block| {
+        matches!(block.image_file, Some(Lookup::Missing))
+            || matches!(block.embed.as_deref(), Some(EmbedState::Missing))
+    });
+    let now = cx.background_executor().now();
+    if is_missing_a_file && now.duration_since(addon.last_pass_at) >= RESCAN_INTERVAL {
+        return true;
     }
     // A vertical motion takes away the quotes it might land in, and unfolding
     // takes away every widget in its way. Only a pass puts them back.
