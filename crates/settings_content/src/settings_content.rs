@@ -1642,6 +1642,14 @@ pub struct MarkdownLivePreviewSettingsContent {
     ///
     /// Default: true
     pub word_count: Option<bool>,
+    // SUZURI: Keep the question in view while solving it.
+    /// Whether the question being worked on stays at the top of the text, up
+    /// to three lines of it, once it has scrolled away. A question is a
+    /// `[!question]` callout, or the text under a heading such as "Problem
+    /// statement" or "Exercise 2".
+    ///
+    /// Default: false
+    pub pinned_question: Option<bool>,
 }
 
 /// The settings for inserting citations from Zotero into the vault library.

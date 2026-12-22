@@ -175,6 +175,12 @@
     // Frontmatter, code, math, cite keys and the reference list are not
     // counted, the way a journal counts.
     "word_count": true,
+    // SUZURI: Keep the question in view while solving it.
+    // Whether the question being worked on stays at the top of the text, up
+    // to three lines of it, once it has scrolled away. A question is a
+    // `[!question]` callout, or the text under a heading such as "Problem
+    // statement" or "Exercise 2".
+    "pinned_question": false,
   },
   // Citation settings
   "citations": {
