@@ -2,6 +2,10 @@ use super::*;
 
 const COMMENT_MARK: &str = "%%";
 
+/// What [`blank_ranges`] writes for hidden text. A vertical tab is as long as
+/// a space and as blank, but nobody types one, so it can be taken out again.
+pub(super) const BLANKED: char = '\u{b}';
+
 /// Where each `%%` of `text` starts, leaving out the ones in `literal` ranges.
 fn comment_marks(text: &str, literal: &[Range<usize>]) -> Vec<usize> {
     text.match_indices(COMMENT_MARK)
@@ -85,9 +89,9 @@ pub(super) fn without_ranges<'a>(
     Cow::Owned(visible)
 }
 
-/// `text` with spaces in place of what is in the sorted ranges `hidden`, so
-/// that every other character stays at its offset. Line breaks stay, and so do
-/// the marks that keep a line in its quote.
+/// `text` with [`BLANKED`] in place of what is in the sorted ranges `hidden`,
+/// so that every other character stays at its offset. Line breaks stay, and so
+/// do the marks that keep a line in its quote.
 pub(super) fn blank_ranges<'a>(text: &'a str, hidden: &[Range<usize>]) -> Cow<'a, str> {
     if hidden.is_empty() {
         return Cow::Borrowed(text);
@@ -99,12 +103,11 @@ pub(super) fn blank_ranges<'a>(text: &'a str, hidden: &[Range<usize>]) -> Cow<'a
         let hidden = text.get(blanked.len()..range.end).unwrap_or_default();
         let mut opens_line = blanked.is_empty() || blanked.ends_with('\n');
         for character in hidden.chars() {
-            let stays = character.is_ascii_whitespace() || (character == '>' && opens_line);
-            opens_line = character == '\n' || (opens_line && stays);
-            if stays {
+            opens_line = character == '\n' || (opens_line && matches!(character, ' ' | '\t' | '>'));
+            if opens_line {
                 blanked.push(character);
             } else {
-                blanked.extend(std::iter::repeat_n(' ', character.len_utf8()));
+                blanked.extend(std::iter::repeat_n(BLANKED, character.len_utf8()));
             }
         }
     }

@@ -133,7 +133,14 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
             .as_ref()
             .map(|markers| markers.hidden_offsets(&snapshot))
             .unwrap_or_default();
-        questions_by_part(&comments::blank_ranges(&snapshot.text(), &hidden))
+        let mut questions = questions_by_part(&comments::blank_ranges(&snapshot.text(), &hidden));
+        // A gap in place of a comment could split a word or undo its emphasis.
+        for question in &mut questions {
+            question
+                .text
+                .retain(|character| character != comments::BLANKED);
+        }
+        questions
     } else {
         Vec::new()
     };
@@ -471,7 +478,8 @@ fn outline(text: &str) -> Outline<'_> {
             fence = Some((depth, open));
             continue;
         }
-        if content.starts_with("    ") || content.starts_with('\t') {
+        // Behind a comment, a `#` or a `[!question]` is only text.
+        if content.starts_with("    ") || content.starts_with(['\t', comments::BLANKED]) {
             continue;
         }
 

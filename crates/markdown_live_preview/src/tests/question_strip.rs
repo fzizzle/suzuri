@@ -1,5 +1,5 @@
 use super::*;
-use crate::comments::blank_ranges;
+use crate::comments::{BLANKED, blank_ranges};
 use crate::question_strip::{
     Piece, Question, Strip, TogglePinnedQuestion, Word, part_name, part_text, question_at,
     questions, questions_by_part, show_asked_again, words,
@@ -712,6 +712,10 @@ async fn test_what_the_note_hides_is_not_in_the_strip(cx: &mut TestAppContext) {
         %%
         > [!question] Old
         %%
+
+        # Exercise 3
+
+        %%hint%% Find **F%%c%%** or **%%two words%%G** of the be%%x y%%am, 5 kN%%check%%.
     "});
     cx.executor().run_until_parked();
     let shown = cx.update_editor(|editor, _, _| {
@@ -725,7 +729,11 @@ async fn test_what_the_note_hides_is_not_in_the_strip(cx: &mut TestAppContext) {
     });
     assert_eq!(
         shown,
-        ["Beam Find <F>, then end `%%` with `%%`.", "Exercise 2"]
+        [
+            "Beam Find <F>, then end `%%` with `%%`.",
+            "Exercise 2",
+            "Find *F* or *G* of the beam, 5 kN."
+        ]
     );
 }
 
@@ -733,12 +741,12 @@ async fn test_what_the_note_hides_is_not_in_the_strip(cx: &mut TestAppContext) {
 fn test_blanked_text_keeps_its_offsets_and_its_quotes() {
     let blank = |text: &str, hidden: &str| {
         let start = text.find(hidden).expect("in the text");
-        blank_ranges(text, &[start..start + hidden.len()]).into_owned()
+        blank_ranges(text, &[start..start + hidden.len()]).replace(BLANKED, "_")
     };
-    assert_eq!(blank("a %%é%% b", "%%é%%"), "a        b");
+    assert_eq!(blank("a %%é b%% c", "%%é b%%"), "a ________ c");
     assert_eq!(
         blank("> a %%b > c\n> > d%% e", "%%b > c\n> > d%%"),
-        "> a        \n> >     e"
+        "> a _______\n> > ___ e"
     );
 }
 
