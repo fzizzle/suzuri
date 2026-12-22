@@ -118,7 +118,11 @@ pub(crate) fn selections_need_a_pass(editor: &Editor, cx: &mut Context<Editor>) 
     let Some(addon) = editor.addon::<LivePreviewAddon>() else {
         return false;
     };
-    let (Some(markers), Some(last_reveal)) = (&addon.markers, &addon.last_reveal) else {
+    // Whatever took the markers away has cleared the page too.
+    let Some(markers) = &addon.markers else {
+        return false;
+    };
+    let Some(last_reveal) = &addon.last_reveal else {
         return true;
     };
     let snapshot = editor.buffer().read(cx).snapshot(cx);

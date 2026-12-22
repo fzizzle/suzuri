@@ -47,6 +47,20 @@ async fn test_moving_within_plain_text_skips_the_pass(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_moving_without_a_preview_skips_the_pass(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state("plain **bˇold**\nend");
+    cx.executor().run_until_parked();
+    cx.dispatch_action(ToggleLivePreview);
+    cx.executor().run_until_parked();
+    let passes = decoration_passes(&mut cx);
+    move_to(&mut cx, 1, 1);
+    move_to(&mut cx, 0, 10);
+    assert_eq!(decoration_passes(&mut cx), passes);
+    assert_eq!(cx.display_text(), cx.buffer_text());
+}
+
+#[gpui::test]
 async fn test_moving_into_a_mark_still_reveals(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;
     cx.set_state("# Title\n\nplˇain words\nmore **bold** text\n\n> quote\n> more\n\nend");
