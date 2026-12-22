@@ -10,7 +10,7 @@ use std::f64::consts::{E, PI};
 
 use ratex_parser::parse_node::{AtomFamily, Measurement, ParseNode};
 
-use crate::units::{Dimension, Units, parse_units};
+use crate::units::{Dimension, Units, may_be_units, parse_units};
 
 /// Two neighbouring sides of a formula that disagree.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -57,8 +57,9 @@ const APPROXIMATE_TOLERANCE: f64 = 0.05;
 /// A difference below this share of its largest term counts as 0.
 const ZERO_TOLERANCE: f64 = 0.02;
 /// A sum below this share of its largest term has lost so many digits that the
-/// rounding of its terms shows.
-const CANCELLED_SHARE: f64 = 0.1;
+/// rounding of its terms shows. A hair under a tenth, because `1 - 0.9` comes
+/// out just below 0.1.
+const CANCELLED_SHARE: f64 = 0.1 * (1. - 1e-9);
 /// How deep brackets, fractions, roots and exponents may stand in each other.
 /// RaTeX allows any number of brackets, and following them without a limit
 /// would overflow the stack.
@@ -219,7 +220,8 @@ enum Piece {
     RowBreak,
     /// Text that is not a unit.
     Words,
-    /// Upright letters in a formula, such as `\mathrm{hp}`.
+    /// Upright letters in a formula that may be a unit this code does not know,
+    /// such as `\mathrm{hp}` or `\mathrm{ft^2}`.
     UprightLetters,
     Unknown,
 }
@@ -372,7 +374,7 @@ impl Lowering {
             },
             ParseNode::Font { font, body, .. } => match upright(node) {
                 Some(piece) if font == "mathrm" => self.push(piece),
-                None if font == "mathrm" && is_letters(node) => {
+                None if font == "mathrm" && looks_like_units(node) => {
                     self.push(Piece::UprightLetters);
                 }
                 _ => self.node(body),
@@ -604,9 +606,9 @@ fn is_number_text(node: &ParseNode) -> bool {
             .all(|byte| byte.is_ascii_digit() || byte == b'.')
 }
 
-fn is_letters(node: &ParseNode) -> bool {
+fn looks_like_units(node: &ParseNode) -> bool {
     let mut text = String::new();
-    unit_text(node, &mut text).is_some() && text.chars().all(char::is_alphabetic)
+    unit_text(node, &mut text).is_some() && may_be_units(&text)
 }
 
 /// The units in upright letters, with any exponent on them. `prefix` is what
@@ -799,7 +801,9 @@ struct Side {
 impl Side {
     /// What this side gives when `5 \times 10^3` is one number, and when it is
     /// worked out step by step. The two differ behind a stroke, as in
-    /// `6/5 \times 10^3`. `None` when the side is unknown.
+    /// `6/5 \times 10^3`. `None` when the side is unknown, also when only one of
+    /// the two is: `6/5 \times 10^3\,\text{N}` gives a value step by step, but
+    /// that value being wrong does not make the side wrong.
     fn quantities(&self, reading: Reading) -> Option<[Quantity; 2]> {
         if !self.is_whole || self.is_product_of_sizes() {
             return None;
@@ -812,8 +816,7 @@ impl Side {
             // A unit alone, as in `N = kg·m/s²`, is a remark about units.
             evaluate(&self.pieces, reading, 0).filter(|quantity| !quantity.only_units)
         });
-        let step_by_step = step_by_step?;
-        Some([one_number.unwrap_or(step_by_step), step_by_step])
+        Some([one_number?, step_by_step?])
     }
 
     fn quantity(&self) -> Option<Quantity> {
@@ -1043,11 +1046,11 @@ fn compare_links(chain: &[Link], index: usize) -> Option<Option<Difference>> {
     };
     let before_left = index.checked_sub(2).and_then(|index| chain.get(index));
     let after_right = chain.get(index + 1);
-    if before_left.is_some_and(|before| {
-        is_in_unknown_units(left.side, before.side, right.side, left.tolerance)
-    }) || after_right.is_some_and(|after| {
-        is_in_unknown_units(right.side, after.side, left.side, after.tolerance)
-    }) {
+    if before_left
+        .is_some_and(|before| is_in_unit_of(left.side, before.side, right.side, left.tolerance))
+        || after_right
+            .is_some_and(|after| is_in_unit_of(right.side, after.side, left.side, after.tolerance))
+    {
         return None;
     }
     // `-4 = 0` shows a contradiction. Beside a calculation, as in
@@ -1063,14 +1066,21 @@ fn compare_links(chain: &[Link], index: usize) -> Option<Option<Difference>> {
     Some(Some(difference))
 }
 
-/// Whether `bare`, written without a unit, is in a unit that only its other
-/// neighbour names and that this code does not know. In
+/// Whether `bare`, written without a unit, is in the unit of `neighbour` and not
+/// in that of `united`, the side it stands between. In
 /// `1\,\text{kW} = \frac{1000}{745.7} = 1.34\,\text{hp}` the quotient is not in
-/// watts.
-fn is_in_unknown_units(bare: &Side, neighbour: &Side, united: &Side, tolerance: f64) -> bool {
-    bare.quantity().is_some_and(|bare| !bare.has_units)
-        && united.quantity().is_some_and(|united| united.has_units)
-        && neighbour.quantity().is_none()
+/// watts. A unit this code knows must also make `neighbour` equal to `united`, as
+/// in `2\,\text{h} = 2 \times 60 = 120\,\text{min}`.
+fn is_in_unit_of(bare: &Side, neighbour: &Side, united: &Side, tolerance: f64) -> bool {
+    let Some(united_quantity) = united.quantity().filter(|united| united.has_units) else {
+        return false;
+    };
+    let may_have_that_unit =
+        neighbour.quantity().is_none_or(|neighbour| {
+            neighbour.has_units && neighbour.dimension.matches(united_quantity.dimension)
+        }) && !matches!(compare_sides(united, neighbour, tolerance), Some(Some(_)));
+    may_have_that_unit
+        && bare.quantity().is_some_and(|bare| !bare.has_units)
         && agree_without_units(bare, neighbour, tolerance)
 }
 
@@ -2483,14 +2493,21 @@ mod tests {
             r"1.2 \cdot 0.5/1.5 \cdot 10^{-5} = 4 \cdot 10^4",
             // Read step by step.
             r"6/2 \times 10^5 = 3 \times 10^5",
-            r"6/2 \times 10^3\,\text{N} = 3\,\text{kN}",
             // One side each way.
             r"1.2 \times 0.5/1.5 \times 10^{-5} = 8/2 \times 10^4",
             r"2(6.25 \times 10^{-5})(11.8) = 1.5 \times 10^{-3}",
             r"0.347 \times 0.005 = 1.7 \times 10^{-3}",
             r"0.347\,\text{m} \times 0.005 = 1.7 \times 10^{-3}\,\text{m}",
         ]);
-        assert_unknown(&[r"\ln 2 \times 10^3 = 7"]);
+        assert_unknown(&[
+            r"\ln 2 \times 10^3 = 7",
+            // As in `10/2\,\text{m}`, the unit may belong to either side of the
+            // stroke.
+            r"1.2 \times 0.5/1.5 \times 10^{-5}\,\text{Pa} = 4 \times 10^4\,\text{Pa}",
+            r"30/1.5 \times 10^{-5}\,\text{Pa} = 2\,\text{MPa}",
+            r"3/1.5 \times 10^{-5}(2.0) = 4 \times 10^5",
+            r"6/2 \times 10^3\,\text{N} = 3\,\text{kN}",
+        ]);
         for (source, left, right) in [
             (
                 r"1.2 \times 0.5/1.5 \times 10^{-5} = 5 \times 10^4",
@@ -2537,6 +2554,9 @@ mod tests {
             (r"0.5 \times 0.2 = 0.12", 0.1, 0.12),
             (r"8.3/0.06 = 130", 138.333, 130.),
             (r"5.3 - 5.1 + 0.5 = 0.9", 0.7, 0.9),
+            // A tenth is left, which floating point puts just below a tenth.
+            (r"1 - 0.9 = 0.15", 0.1, 0.15),
+            (r"100 \times (1 - 0.9) = 15", 10., 15.),
         ] {
             assert_eq!(assert_wrong(source, 0, left, right), None, "{source}");
         }
@@ -2701,6 +2721,10 @@ mod tests {
             r"92.5\,\text{kW} = \frac{92\,500}{735.5} = 126\,\mathrm{CV}",
             r"126\,\text{CV} = \frac{92\,500}{735.5} = 92.5\,\text{kW}",
             r"2.50\,\text{m}^2 = \frac{2.50}{0.0929} = 26.9\,\text{ft}^2",
+            r"2.50\,\text{m}^2 = \frac{2.50}{0.0929} = 26.9\,\mathrm{ft^2}",
+            r"100\,\text{kPa} = \frac{100}{6.895} = 14.5\,\mathrm{lbf/in^2}",
+            r"100\,\text{J} = \frac{100}{1.356} = 73.7\,\mathrm{ft\,lb}",
+            r"100\,\text{J} = \frac{100}{1.356} = 73.7\,\mathrm{ft \cdot lb}",
         ]);
         for source in [
             r"92.5\,\text{kW} = \frac{92\,500}{735.5} = 140\,\text{CV}",
@@ -2708,6 +2732,39 @@ mod tests {
             r"92.5\,\text{kW} = \frac{92\,500}{735.5} = 126a",
         ] {
             assert_eq!(assert_wrong(source, 0, 92.5, 125.765), None, "{source}");
+        }
+        assert_eq!(
+            assert_wrong(
+                r"100\,\text{kPa} = \frac{100}{6.895} = 16.5\,\mathrm{lbf/in^2}",
+                0,
+                100.,
+                14.503
+            ),
+            None
+        );
+        // Upright letters that are a number are still worked out.
+        assert_right(&[r"\mathrm{e^5} = 148.4"]);
+        assert_eq!(assert_wrong(r"\mathrm{e^5} = 160", 0, 148.413, 160.), None);
+    }
+
+    #[test]
+    fn a_bare_side_may_be_in_the_unit_of_the_next_side() {
+        assert_right(&[
+            r"2\,\text{h} = 2 \times 60 = 120\,\text{min}",
+            r"25\,\text{m/s} = 25 \times 3.6 = 90\,\text{km/h}",
+            r"120\,\text{min} = 2 \times 60 = 2\,\text{h}",
+        ]);
+        for (source, left, right) in [
+            (r"2\,\text{h} = 2 \times 60 = 130\,\text{min}", 2., 120.),
+            (
+                r"2.0\,\text{h} = 3 \times 60 = 180\,\text{min}",
+                7200.,
+                180.,
+            ),
+            // Not a conversion at all.
+            (r"2\,\text{h} = 2 \times 60 = 120\,\text{N}", 2., 120.),
+        ] {
+            assert_eq!(assert_wrong(source, 0, left, right), None, "{source}");
         }
     }
 

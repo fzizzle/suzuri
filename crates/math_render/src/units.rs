@@ -215,6 +215,13 @@ pub(crate) fn parse_units(text: &str) -> Option<Units> {
     (position == tokens.len()).then_some(units)
 }
 
+/// Whether `text` is written like units, whatever their names. `e` is left out,
+/// since `e^2` is a number.
+pub(crate) fn may_be_units(text: &str) -> bool {
+    tokens(text)
+        .is_some_and(|tokens| matches!(tokens.as_slice(), [Token::Name(name), ..] if name != "e"))
+}
+
 fn tokens(text: &str) -> Option<Vec<Token>> {
     let mut tokens = Vec::new();
     let mut characters = text.chars().peekable();
@@ -405,6 +412,16 @@ mod tests {
             "m^2.5", "/s", "(m", "m)", "N/", "1", "N 1", "€", "kk", "k",
         ] {
             assert_eq!(parse_units(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn unknown_names_may_still_be_units() {
+        for text in ["hp", "ft^2", "lbf/in^2", "ft lb", "ft·lb", "BTU/(h ft^2)"] {
+            assert!(may_be_units(text), "{text:?}");
+        }
+        for text in ["", "12", "e^5", "x=3", "2 ft"] {
+            assert!(!may_be_units(text), "{text:?}");
         }
     }
 
