@@ -1,14 +1,16 @@
-//! Keeps the page still while the cursor moves through it.
+//! Keeps the page still while the cursor moves through it and while a formula
+//! is being typed.
 
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
 use editor::{Editor, display_map::BlockId};
+use gpui::{Empty, Hsla, Svg, svg};
 use multi_buffer::{Anchor, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
 use ui::prelude::*;
 
 use crate::{
-    BlockRenderKind, LivePreviewAddon, MarkerSet, rows_intersect, selection_offset_ranges,
-    selection_row_ranges,
+    BlockRenderKind, LivePreviewAddon, MATH_FONT_SCALE, MarkerSet, MathEntry, fit_display_math,
+    note_font, rows_intersect, selection_offset_ranges, selection_row_ranges,
 };
 
 /// Everything `apply_decorations` takes from the selections and the focus. A
@@ -134,4 +136,71 @@ pub(crate) fn selections_need_a_pass(editor: &Editor, cx: &mut Context<Editor>) 
             .block_for_id(BlockId::Custom(block.block_id))
             .is_none()
     })
+}
+
+/// A typeset formula, as [`MathEntry::Ready`] holds it.
+pub(crate) struct FormulaDrawing {
+    pub(crate) svg: Arc<[u8]>,
+    pub(crate) width_em: f32,
+    pub(crate) height_em: f32,
+}
+
+impl FormulaDrawing {
+    pub(crate) fn element(&self, font_size: Pixels, available: Pixels, color: Hsla) -> Svg {
+        let em = font_size * MATH_FONT_SCALE;
+        let size = fit_display_math(
+            gpui::size(em * self.width_em, em * self.height_em),
+            available,
+        );
+        svg()
+            .data(&self.svg)
+            .text_color(color)
+            .h(size.height)
+            .w(size.width)
+    }
+}
+
+/// The last formula a display formula's block drew, handed from each block to
+/// the one that replaces it as the source is edited.
+pub(crate) type LastDrawing = Arc<parking_lot::Mutex<Option<FormulaDrawing>>>;
+
+/// What stays under the source of a display formula that is not typeset yet or
+/// does not parse: the last drawing, faded, and what is wrong with the source.
+pub(crate) fn unfinished_formula(
+    last_drawing: Option<&FormulaDrawing>,
+    entry: Option<&MathEntry>,
+    font_size: Pixels,
+    available: Pixels,
+    cx: &App,
+) -> AnyElement {
+    let Some(last_drawing) = last_drawing else {
+        return Empty.into_any_element();
+    };
+    let colors = cx.theme().colors();
+    let error = match entry {
+        Some(MathEntry::Failed { message }) => message.lines().next().map(str::to_string),
+        _ => None,
+    };
+    v_flex()
+        .items_center()
+        .max_w_full()
+        .child(
+            div()
+                .debug_selector(|| "mdlp-math-unfinished".into())
+                .opacity(0.5)
+                .child(last_drawing.element(font_size, available, colors.editor_foreground)),
+        )
+        .when_some(error, |this, error| {
+            this.child(
+                div()
+                    .debug_selector(|| "mdlp-math-error".into())
+                    .max_w(available)
+                    .truncate()
+                    .font(note_font(cx))
+                    .text_size(font_size * 0.85)
+                    .text_color(colors.text_muted)
+                    .child(error),
+            )
+        })
+        .into_any_element()
 }

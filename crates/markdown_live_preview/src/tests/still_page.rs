@@ -1,5 +1,5 @@
-//! The page stays still: selection changes that reveal nothing do no work, and
-//! line breaks do not rewrap the note.
+//! The page stays still: selection changes that reveal nothing do no work, line
+//! breaks do not rewrap the note, and a formula keeps its last drawing.
 
 use super::*;
 use editor::{RowExt as _, display_map::DisplayRow};
@@ -197,4 +197,118 @@ async fn test_enter_around_headings_keeps_the_wrapping(cx: &mut TestAppContext) 
     cx.set_state(&format!("{text}ˇ"));
     cx.executor().run_until_parked();
     pretty_assertions::assert_eq!(cx.display_text(), edited);
+}
+
+/// What the cache holds for the note's only display formula.
+fn formula_key(cx: &mut EditorTestContext) -> MathKey {
+    cx.update_editor(|editor, _, _| {
+        editor
+            .addon::<LivePreviewAddon>()
+            .expect("live preview")
+            .applied_blocks
+            .iter()
+            .find_map(|block| match &block.kind {
+                BlockRenderKind::Math { source } => Some(MathKey {
+                    source: SharedString::from(source.clone()),
+                    style: MathStyle::Display,
+                }),
+                _ => None,
+            })
+            .expect("a display formula")
+    })
+}
+
+fn formula_failed(cx: &mut EditorTestContext) -> bool {
+    let key = formula_key(cx);
+    cx.update(|_, cx| {
+        matches!(
+            cx.global::<MathCache>().entries.get(&key),
+            Some(MathEntry::Failed { .. })
+        )
+    })
+}
+
+fn type_text(cx: &mut EditorTestContext, text: &str) {
+    cx.update_editor(|editor, window, cx| editor.insert(text, window, cx));
+    cx.executor().run_until_parked();
+}
+
+fn draws(cx: &mut EditorTestContext, selector: &'static str) -> bool {
+    cx.cx.debug_bounds(selector).is_some()
+}
+
+#[gpui::test]
+async fn test_an_unfinished_equation_keeps_its_last_drawing(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state("above\n\n$$\n\\sum_{i=1}^{n} \\frac{a}{b}ˇ\n$$\n\nbelow");
+    cx.executor().run_until_parked();
+    assert!(!draws(&mut cx, "mdlp-math-unfinished"));
+    let (good_height, line_height) = first_block_height(&mut cx);
+    assert!(
+        good_height > line_height,
+        "a formula taller than an empty block"
+    );
+
+    type_text(&mut cx, " + \\frac{");
+    assert!(formula_failed(&mut cx));
+    assert!(draws(&mut cx, "mdlp-math-unfinished"));
+    let error = cx.cx.debug_bounds("mdlp-math-error").expect("the error");
+    assert!(error.size.height <= line_height, "one line: {error:?}");
+    let (failed_height, _) = first_block_height(&mut cx);
+    assert!(
+        failed_height >= good_height && failed_height <= good_height + line_height * 2.,
+        "{good_height:?} became {failed_height:?}"
+    );
+
+    // A second bad state still falls back to the last good one.
+    type_text(&mut cx, "x");
+    assert!(formula_failed(&mut cx));
+    assert!(draws(&mut cx, "mdlp-math-unfinished"));
+
+    // Before the renderer has answered there is no error to show.
+    let key = formula_key(&mut cx);
+    cx.update_editor(|_, _, cx| {
+        cx.global_mut::<MathCache>()
+            .entries
+            .insert(key, MathEntry::Pending);
+        cx.notify();
+    });
+    cx.executor().run_until_parked();
+    assert!(draws(&mut cx, "mdlp-math-unfinished"));
+    assert!(!draws(&mut cx, "mdlp-math-error"));
+    assert_eq!(first_block_height(&mut cx).0, good_height);
+}
+
+#[gpui::test]
+async fn test_a_repaired_equation_drops_the_error(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state("above\n\n$$\na = bˇ\n$$\n\nbelow");
+    cx.executor().run_until_parked();
+    type_text(&mut cx, " + \\frac{");
+    assert!(draws(&mut cx, "mdlp-math-error"));
+    type_text(&mut cx, "1}{2}");
+    assert!(!formula_failed(&mut cx));
+    assert!(!draws(&mut cx, "mdlp-math-unfinished"));
+    assert!(!draws(&mut cx, "mdlp-math-error"));
+}
+
+#[gpui::test]
+async fn test_an_equation_that_was_never_good_shows_nothing(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state("ˇ$$\na = b\n$$\n$$\n\\frac{\n$$\n\nbelow");
+    cx.executor().run_until_parked();
+    move_to(&mut cx, 4, 3);
+    assert!(!draws(&mut cx, "mdlp-math-unfinished"));
+
+    // Nor does it take over the drawing of a formula deleted from its place.
+    cx.update_editor(|editor, window, cx| {
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([Point::new(0, 0)..Point::new(3, 0)]);
+        });
+    });
+    cx.executor().run_until_parked();
+    type_text(&mut cx, "");
+    assert_eq!(cx.buffer_text(), "$$\n\\frac{\n$$\n\nbelow");
+    assert!(formula_failed(&mut cx));
+    assert!(!draws(&mut cx, "mdlp-math-unfinished"));
 }

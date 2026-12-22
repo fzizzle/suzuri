@@ -65,7 +65,7 @@ const MARKDOWN: &str = "Markdown";
 const MARKDOWN_INLINE: &str = "Markdown-Inline";
 
 pub use citations::{Bibliography, CitationCompletionProvider, CitationSemanticsProvider};
-use still_page::{RevealSignature, reveal_signature};
+use still_page::{FormulaDrawing, LastDrawing, RevealSignature, reveal_signature};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MarkdownHeadingStyle {
@@ -1562,6 +1562,8 @@ struct AppliedBlock {
     /// this has to take part in the reuse check or toggling one redraws
     /// nothing. Always false for every other block kind.
     collapsed: bool,
+    /// What a display formula last drew, for the block that replaces this one.
+    last_drawing: LastDrawing,
     block_id: CustomBlockId,
 }
 
@@ -2543,6 +2545,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         .collect::<HashSet<_>>();
     let mut new_applied_blocks = Vec::new();
     let mut block_ids_to_remove = HashSet::default();
+    let mut last_drawings = HashMap::default();
     for applied in applied_blocks {
         let start = applied.range.start.to_offset(&snapshot).0;
         let end = applied.range.end.to_offset(&snapshot).0;
@@ -2564,6 +2567,11 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         }
 
         block_ids_to_remove.insert(applied.block_id);
+        // The range of a deleted formula is empty, and may sit where another
+        // formula now starts.
+        if start < end {
+            last_drawings.insert(start, applied.last_drawing);
+        }
     }
 
     let definitions = SharedString::from(markers.definitions.clone());
@@ -2601,6 +2609,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             _ => marker.height_estimate,
         };
         let mut block_math = Vec::new();
+        let mut last_drawing = LastDrawing::default();
         let mut body_editor = |source: SharedString, parent: CalloutParent| {
             let start = parent.range.start.to_offset(&snapshot);
             let body = callout_bodies
@@ -2912,6 +2921,11 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 )
             }
             BlockRenderKind::Math { source } => {
+                if let Some(drawing) =
+                    last_drawings.remove(&marker.range.start.to_offset(&snapshot).0)
+                {
+                    last_drawing = drawing;
+                }
                 let source = SharedString::from(source.clone());
                 block_math.push(MathKey {
                     source: source.clone(),
@@ -2923,6 +2937,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     source,
                     below,
                     marker.indent_columns,
+                    last_drawing.clone(),
                 )
             }
         };
@@ -2941,6 +2956,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         pending_applied.push((
             embed.map(Box::new),
             block_math,
+            last_drawing,
             marker.range.clone(),
             source,
             below,
@@ -2965,6 +2981,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             (
                 embed,
                 math_keys,
+                last_drawing,
                 range,
                 source,
                 below,
@@ -2986,6 +3003,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 indent_columns,
                 below,
                 collapsed,
+                last_drawing,
                 block_id,
             });
         }
@@ -8899,13 +8917,15 @@ fn range_in_callout_parent(
 /// lines, so while the render is pending — or permanently, if the LaTeX does
 /// not parse — it shows the source text instead: the buffer content must
 /// never disappear. In below mode the source lines are already visible above
-/// the widget, so those states render nothing.
+/// the widget, so those states keep showing the last formula drawn there, and
+/// nothing if there never was one.
 fn render_math_block(
     editor: WeakEntity<Editor>,
     range: Range<Anchor>,
     source: SharedString,
     below: bool,
     indent_columns: u32,
+    last_drawing: LastDrawing,
 ) -> RenderBlock {
     Arc::new(move |block_cx| {
         let editor = editor.clone();
@@ -8931,6 +8951,7 @@ fn render_math_block(
             .min(block_cx.max_width)
             .max(block_cx.em_width);
         let horizontal_padding = block_cx.em_width;
+        let available_width = text_width - horizontal_padding * 2.0;
         let cx = &mut *block_cx.app;
         let font_size = theme_settings::ThemeSettings::get_global(cx).buffer_font_size(cx);
         let text_color = cx.theme().colors().editor_foreground;
@@ -8949,19 +8970,22 @@ fn render_math_block(
                 height_em,
                 ..
             }) => {
-                let math_em = font_size * MATH_FONT_SCALE;
-                let size = fit_display_math(
-                    gpui::size(math_em * *width_em, math_em * *height_em),
-                    text_width - horizontal_padding * 2.0,
-                );
-                svg()
-                    .data(document)
-                    .text_color(text_color)
-                    .h(size.height)
-                    .w(size.width)
-                    .into_any_element()
+                let drawing = FormulaDrawing {
+                    svg: document.clone(),
+                    width_em: *width_em,
+                    height_em: *height_em,
+                };
+                let element = drawing.element(font_size, available_width, text_color);
+                *last_drawing.lock() = Some(drawing);
+                element.into_any_element()
             }
-            _ if below => Empty.into_any_element(),
+            entry if below => still_page::unfinished_formula(
+                last_drawing.lock().as_ref(),
+                entry,
+                font_size,
+                available_width,
+                cx,
+            ),
             entry => div()
                 .max_w_full()
                 .child(math_source_fallback(
