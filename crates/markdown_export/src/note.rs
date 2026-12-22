@@ -13,11 +13,14 @@ use std::ops::Range;
 use pulldown_cmark::{Event, Options, Parser, Tag};
 
 use crate::preprocess::{
-    bracket_math, heading_title, list_item_content, note_embed_alone, split_quote_prefix,
-    starts_table,
+    bracket_math, heading_title, is_setext_underline, list_item_content, note_embed_alone,
+    split_quote_prefix, starts_table,
 };
 
 const COMMENT_MARK: &str = "%%";
+
+/// Text to Pandoc's reader, and nothing in what it writes.
+const PLACEHOLDER: &str = "<!-- -->";
 
 pub struct Note<'a> {
     text: &'a str,
@@ -303,12 +306,14 @@ impl Line<'_> {
     }
 }
 
-/// The code and formulas of the note, where `%%` and `^` are text. The lines
-/// of the ones that are blocks are marked as a region.
+/// The code and formulas of the note, where `%%` and `^` are text, sorted and
+/// disjoint. The lines of the ones that are blocks are marked as a region.
 fn find_literal(text: &str, lines: &mut [Line]) -> Vec<Range<usize>> {
     let mut literal = Vec::new();
     let mut blocks = Vec::new();
-    let options = Options::ENABLE_MATH | Options::ENABLE_TABLES;
+    // Without footnotes the later paragraphs of one, which are indented, would
+    // be code.
+    let options = Options::ENABLE_MATH | Options::ENABLE_TABLES | Options::ENABLE_FOOTNOTES;
     for (event, range) in Parser::new_ext(text, options).into_offset_iter() {
         match event {
             Event::Start(Tag::CodeBlock(_)) => blocks.push(range),
@@ -357,6 +362,14 @@ fn find_literal(text: &str, lines: &mut [Line]) -> Vec<Range<usize>> {
         index += 1;
     }
     literal.append(&mut blocks);
+    literal.sort_by_key(|range| range.start);
+    literal.dedup_by(|next, last| {
+        let is_joined = next.start < last.end;
+        if is_joined {
+            last.end = last.end.max(next.end);
+        }
+        is_joined
+    });
     literal
 }
 
@@ -533,11 +546,32 @@ fn cuts(text: &str, lines: &[Line], hidden: Vec<Range<usize>>) -> Vec<Cut> {
     }
 
     cuts.into_iter()
-        .map(|(range, whole_lines)| Cut {
-            replacement: paragraph_break(text, lines, &range, whole_lines),
-            range,
+        .map(|(range, whole_lines)| {
+            let mut replacement = paragraph_break(text, lines, &range, whole_lines);
+            if !whole_lines && leaves_underline(text, lines, &range) {
+                replacement = format!(" {PLACEHOLDER}{replacement}");
+            }
+            Cut { range, replacement }
         })
         .collect()
+}
+
+/// Whether the line `cut` ends in would be left with nothing but list markers
+/// or dashes. Under a line of text those are the underline of a heading.
+fn leaves_underline(text: &str, lines: &[Line], cut: &Range<usize>) -> bool {
+    let last = &lines[line_at(lines, cut.end - 1)];
+    if !text[cut.end..last.start + last.text.len()]
+        .trim()
+        .is_empty()
+    {
+        return false;
+    }
+    let before = &text[lines[line_at(lines, cut.start)].start..cut.start];
+    let mut content = unquoted(before).trim();
+    while let Some((_, item)) = list_item_content(content) {
+        content = item;
+    }
+    content.is_empty() || is_setext_underline(content)
 }
 
 /// A blank line inside a comment parts the paragraphs around it, and has to
@@ -590,13 +624,15 @@ fn trailing_block_id(line: &str) -> Option<Range<usize>> {
     (is_id && opens_word).then_some(start..line.len())
 }
 
+/// Whether `range` touches one of the sorted and disjoint `ranges`.
 fn overlaps(ranges: &[Range<usize>], range: &Range<usize>) -> bool {
+    let next = ranges.partition_point(|other| other.end <= range.start);
     ranges
-        .iter()
-        .any(|other| other.start < range.end && range.start < other.end)
+        .get(next)
+        .is_some_and(|other| other.start < range.end)
 }
 
-fn is_blank_or_quoted_blank(text: &str) -> bool {
+pub(crate) fn is_blank_or_quoted_blank(text: &str) -> bool {
     text.chars()
         .all(|character| character == '>' || character.is_whitespace())
 }
