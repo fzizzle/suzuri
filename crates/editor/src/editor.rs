@@ -1181,6 +1181,8 @@ pub struct Editor {
     >,
     use_autoclose: bool,
     use_auto_surround: bool,
+    // SUZURI: See `suspend_auto_surround`.
+    auto_surround_suspended: bool,
     use_selection_highlight: bool,
     auto_replace_emoji_shortcode: bool,
     jsx_tag_auto_close_enabled_buffers: HashSet<BufferId>,
@@ -2536,6 +2538,7 @@ impl Editor {
             read_only: is_minimap,
             use_autoclose: true,
             use_auto_surround: true,
+            auto_surround_suspended: false,
             use_selection_highlight: true,
             auto_replace_emoji_shortcode: false,
             jsx_tag_auto_close_enabled_buffers: HashSet::default(),

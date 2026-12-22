@@ -62,13 +62,19 @@ pub(crate) fn carry_line_at_cursor(
     let Some(change) = carry_line(&text, selection.start.0..selection.end.0) else {
         return false;
     };
-    // The `\begin` is looked up rather than the cursor: indented rows after a
-    // blank line parse as an indented code block, but are still a derivation.
-    let in_code = enclosing_derivation(&text, selection.start.0)
-        .and_then(|derivation| snapshot.point_to_buffer_offset(MultiBufferOffset(derivation.begin)))
-        .and_then(|(buffer, offset)| enclosing_block(buffer, offset.0))
+    let block_at = |offset| {
+        let (buffer, offset) = snapshot.point_to_buffer_offset(MultiBufferOffset(offset))?;
+        enclosing_block(buffer, offset.0)
+    };
+    // The start of the line, because the cursor can be at the end of the note,
+    // where there is no block. Indented code is fine there: indented rows after
+    // a blank line parse as that, but are still a derivation.
+    let row_in_code =
+        block_at(line_at(&text, selection.start.0).start) == Some("fenced_code_block");
+    let begin_in_code = enclosing_derivation(&text, selection.start.0)
+        .and_then(|derivation| block_at(derivation.begin))
         .is_some_and(|block| matches!(block, "fenced_code_block" | "indented_code_block"));
-    if in_code {
+    if row_in_code || begin_in_code {
         return false;
     }
 
@@ -76,6 +82,9 @@ pub(crate) fn carry_line_at_cursor(
     // the carried row would take the row it came from along.
     editor.finalize_last_transaction(cx);
     apply_changes(editor, vec![change], window, cx);
+    // A next row often starts with a bracket, which would otherwise be put
+    // around the carried text instead of replacing it.
+    editor.suspend_auto_surround();
     true
 }
 
@@ -169,7 +178,11 @@ fn enclosing_derivation(text: &str, offset: usize) -> Option<Derivation> {
     loop {
         let position = text[..end].rfind(['\\', '$'])?;
         let found = &text[position..offset];
-        if let Some(rest) = found.strip_prefix("\\begin{") {
+        if (found.starts_with("\\begin{") || found.starts_with("\\end{"))
+            && is_in_code_span(text, position)
+        {
+            // Only mentioned, as in "rows go in `\begin{aligned}`".
+        } else if let Some(rest) = found.strip_prefix("\\begin{") {
             if closed == 0 {
                 let (name, _) = rest.split_once('}')?;
                 return ENVIRONMENTS.contains(&name).then_some(Derivation {
@@ -186,6 +199,42 @@ fn enclosing_derivation(text: &str, offset: usize) -> Option<Derivation> {
         }
         end = position;
     }
+}
+
+/// Whether `offset` is in inline code. Looks at its line alone, although a code
+/// span can go on over a line break.
+fn is_in_code_span(text: &str, offset: usize) -> bool {
+    let line = line_at(text, offset);
+    let mut rest = &text[line.start..line.end];
+    let mut column = offset - line.start;
+    while let Some(open) = rest.find('`')
+        && open < column
+    {
+        let fence_len = backticks(&rest[open..]);
+        let content = open + fence_len;
+        // Only a run of the same length closes it.
+        let mut close = content;
+        let end = loop {
+            let Some(next) = rest[close..].find('`') else {
+                break content;
+            };
+            let run_len = backticks(&rest[close + next..]);
+            close += next + run_len;
+            if run_len == fence_len {
+                break close;
+            }
+        };
+        if column < end {
+            return true;
+        }
+        rest = &rest[end..];
+        column -= end;
+    }
+    false
+}
+
+fn backticks(text: &str) -> usize {
+    text.len() - text.trim_start_matches('`').len()
 }
 
 fn line_at(text: &str, offset: usize) -> Range<usize> {
@@ -216,10 +265,17 @@ struct Row {
 /// The last row in `source`, one line of a derivation without its prefix.
 /// `None` when that row has nothing to carry.
 fn last_row(source: &str) -> Option<Row> {
-    struct Opening {
+    #[derive(PartialEq)]
+    enum OpeningKind {
         /// Braces and environments hide everything in them from the row.
-        /// Parentheses only hide relations, as in `P(X = 1)`.
-        is_group: bool,
+        Group,
+        /// These only hide relations, as in `P(X = 1)`.
+        Bracket,
+        /// `\left`, closed by a `\right` with any delimiter, or a `.` for none.
+        Left,
+    }
+    struct Opening {
+        kind: OpeningKind,
         relation_before: Option<usize>,
     }
 
@@ -241,7 +297,9 @@ fn last_row(source: &str) -> Option<Row> {
             relation_end = None;
             openings.clear();
         }
-        let in_group = openings.iter().any(|opening| opening.is_group);
+        let in_group = openings
+            .iter()
+            .any(|opening| opening.kind == OpeningKind::Group);
         match token {
             // A `\\` added after a comment would be part of it.
             "%" => return None,
@@ -268,14 +326,34 @@ fn last_row(source: &str) -> Option<Row> {
                     labels.push(start..index);
                 }
             }
-            // The bracket after these is a delimiter, even a `<`.
-            "\\left" | "\\right" if source[index..].starts_with(['<', '>']) => index += 1,
+            "\\left" | "\\right" => {
+                // What follows is a delimiter, even a `<`.
+                let rest = &source[index..];
+                index += rest.len() - rest.trim_start().len();
+                index += next_token(&source[index..]).map_or(0, str::len);
+                if token == "\\left" {
+                    openings.push(Opening {
+                        kind: OpeningKind::Left,
+                        relation_before: relation_end,
+                    });
+                } else if let Some(position) = openings
+                    .iter()
+                    .rposition(|opening| opening.kind != OpeningKind::Bracket)
+                    && openings[position].kind == OpeningKind::Left
+                {
+                    relation_end = openings[position].relation_before;
+                    openings.truncate(position);
+                }
+            }
             "{" | "\\begin" => openings.push(Opening {
-                is_group: true,
+                kind: OpeningKind::Group,
                 relation_before: relation_end,
             }),
             "}" | "\\end" => {
-                if let Some(position) = openings.iter().rposition(|opening| opening.is_group) {
+                if let Some(position) = openings
+                    .iter()
+                    .rposition(|opening| opening.kind == OpeningKind::Group)
+                {
                     relation_end = openings[position].relation_before;
                     openings.truncate(position);
                 } else {
@@ -286,12 +364,14 @@ fn last_row(source: &str) -> Option<Row> {
                 }
             }
             "(" | "[" | "\\{" => openings.push(Opening {
-                is_group: false,
+                kind: OpeningKind::Bracket,
                 relation_before: relation_end,
             }),
             // Any of them closes any other, for intervals such as `[0, 1)`.
             ")" | "]" | "\\}" => {
-                if let Some(opening) = openings.pop_if(|opening| !opening.is_group) {
+                if let Some(opening) =
+                    openings.pop_if(|opening| opening.kind == OpeningKind::Bracket)
+                {
                     relation_end = opening.relation_before;
                 }
             }
@@ -299,7 +379,11 @@ fn last_row(source: &str) -> Option<Row> {
             _ => {}
         }
     }
-    if !has_alignment || openings.iter().any(|opening| opening.is_group) {
+    if !has_alignment
+        || openings
+            .iter()
+            .any(|opening| opening.kind == OpeningKind::Group)
+    {
         return None;
     }
 
@@ -363,7 +447,7 @@ mod tests {
     use super::*;
     use crate::tests::{parse, run};
     use editor::{
-        actions::{Newline, Undo},
+        actions::{MoveRight, Newline, SelectLeft, Undo},
         test::editor_test_context::EditorTestContext,
     };
 
@@ -438,6 +522,19 @@ mod tests {
     }
 
     #[test]
+    fn an_environment_named_in_inline_code_is_not_a_derivation() {
+        for mention in [
+            "Steps go in `\\begin{aligned}`.",
+            "The `&` lines up rows in `\\begin{aligned}`.",
+            "Write ``a ` b \\begin{aligned}``.",
+        ] {
+            assert_eq!(enter(&format!("{mention}\nR & D share = 5ˇ")), None);
+        }
+        assert!(enter("`a` and `b`: \\begin{aligned}\ny &= xˇ").is_some());
+        assert!(enter("a stray ` before \\begin{aligned}\ny &= xˇ").is_some());
+    }
+
+    #[test]
     fn quote_markers_and_indentation_carry_over() {
         assert_eq!(
             enter("> [!note]\n> \\begin{aligned}\n> y &= xˇ\n> \\end{aligned}").as_deref(),
@@ -475,6 +572,16 @@ mod tests {
             carried("y &= \\left< u \\right>").as_deref(),
             Some("\\left< u \\right>")
         );
+        for group in [
+            "\\left\\{ a = b \\right.",
+            "\\left. a = b \\right|",
+            "\\left\\langle a = (b \\right\\rangle",
+            "\\left ( a = [0, 1 \\right )",
+            "\\left( \\left\\{ a = b \\right. \\right)",
+        ] {
+            assert_eq!(carried(&format!("y &= {group}")).as_deref(), Some(group));
+            assert_eq!(carried(&format!("y &= {group} = c")).as_deref(), Some("c"));
+        }
         assert_eq!(
             carried("A &= \\begin{pmatrix} 1 & x = 2 \\\\ 3 & 4 \\end{pmatrix}").as_deref(),
             Some("\\begin{pmatrix} 1 & x = 2 \\\\ 3 & 4 \\end{pmatrix}")
@@ -612,12 +719,53 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn a_bracket_typed_over_the_carried_text_replaces_it(cx: &mut gpui::TestAppContext) {
+        let mut cx = markdown_editor(cx).await;
+        for next_row in [
+            "(a+b)c", "[a]", "{a}", "<a>", "\"a\"", "'a'", "`a`", "*a*", "~a",
+        ] {
+            cx.set_state("\\begin{aligned}\ny &= x + 1ˇ\n\\end{aligned}\n");
+            cx.executor().run_until_parked();
+            cx.dispatch_action(Newline);
+            for character in next_row.chars() {
+                cx.update_editor(|editor, window, cx| {
+                    editor.handle_input(&character.to_string(), window, cx)
+                });
+            }
+            cx.assert_editor_state(&format!(
+                "\\begin{{aligned}}\ny &= x + 1 \\\\\n&= {next_row}ˇ\n\\end{{aligned}}\n"
+            ));
+        }
+
+        // Text the person selected is still surrounded, the carried text too.
+        cx.set_state("\\begin{aligned}\ny &= x + 1ˇ\n\\end{aligned}\n");
+        cx.executor().run_until_parked();
+        cx.dispatch_action(Newline);
+        cx.dispatch_action(MoveRight);
+        cx.update_editor(|editor, window, cx| {
+            for _ in "x + 1".chars() {
+                editor.select_left(&SelectLeft, window, cx);
+            }
+            editor.handle_input("(", window, cx);
+        });
+        cx.assert_editor_state(
+            "\\begin{aligned}\ny &= x + 1 \\\\\n&= («ˇx + 1»)\n\\end{aligned}\n",
+        );
+    }
+
+    #[gpui::test]
     async fn enter_in_a_code_block_does_not_carry(cx: &mut gpui::TestAppContext) {
         let mut cx = markdown_editor(cx).await;
         cx.set_state("```latex\n\\begin{aligned}\ny &= xˇ\n\\end{aligned}\n```\n");
         cx.executor().run_until_parked();
         cx.dispatch_action(Newline);
         cx.assert_editor_state("```latex\n\\begin{aligned}\ny &= x\nˇ\n\\end{aligned}\n```\n");
+
+        // A `\begin` before the code block says nothing about the code.
+        cx.set_state("An open \\begin{aligned}\n\n```c\nok = flags & mask == wantˇ");
+        cx.executor().run_until_parked();
+        cx.dispatch_action(Newline);
+        cx.assert_editor_state("An open \\begin{aligned}\n\n```c\nok = flags & mask == want\nˇ");
 
         // Indented rows after a blank line look like code to markdown alone.
         cx.set_state("$$\n\\begin{aligned}\n\n    y &= xˇ\n\\end{aligned}\n$$\n");
