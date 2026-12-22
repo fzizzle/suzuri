@@ -1,6 +1,14 @@
 use super::*;
 use crate::sheet::{Sheet, lay_sheet, uncover_next};
-use editor::actions::{Cancel, MoveToEnd, MoveToEndOfLine, SelectAll, Undo, UnfoldAll};
+use editor::{
+    SelectionEffects,
+    actions::{
+        Cancel, CutToEndOfLine, Delete, DeleteLine, DeleteToEndOfLine, DeleteToNextWordEnd,
+        DuplicateLineDown, JoinLines, KillRingCut, MoveLeft, MoveLineDown, MoveRight, MoveToEnd,
+        MoveToEndOfLine, NewlineBelow, SelectAll, SelectToEnd, Undo, UnfoldAll,
+    },
+    movement,
+};
 use zed_actions::editor::{MoveDown, MoveUp};
 
 const NOTE: &str = indoc::indoc! {r"
@@ -290,6 +298,83 @@ async fn test_undo_and_reload_lift_the_sheet(cx: &mut TestAppContext) {
     cx.executor().run_until_parked();
     assert_eq!(sheet(&mut cx), None);
     assert_eq!(cx.display_text(), "one\n\ntwo");
+
+    // A change that no command of this editor made.
+    press(&mut cx, ToggleSheet);
+    assert!(sheet(&mut cx).is_some());
+    cx.update_buffer(|buffer, cx| buffer.edit([(0..0, "zero ")], None, cx));
+    cx.executor().run_until_parked();
+    assert_eq!(sheet(&mut cx), None);
+    assert_eq!(cx.display_text(), "zero one\n\ntwo");
+}
+
+/// To the editor all the covered text is on the last line showing.
+#[gpui::test]
+async fn test_editing_commands_do_not_reach_under_the_sheet(cx: &mut TestAppContext) {
+    let mut cx = open("ˇ", cx).await;
+    let commands: Vec<Box<dyn gpui::Action>> = vec![
+        Box::new(Delete),
+        Box::new(DeleteLine),
+        Box::new(DeleteToEndOfLine),
+        Box::new(DeleteToNextWordEnd::default()),
+        Box::new(CutToEndOfLine::default()),
+        Box::new(KillRingCut),
+        Box::new(DuplicateLineDown),
+        Box::new(MoveLineDown),
+        Box::new(JoinLines),
+        Box::new(NewlineBelow),
+    ];
+    for note in ["one ˇtwo\n\nthree\n\nfour", "one twoˇ\n\nthree\n\nfour"] {
+        for command in &commands {
+            let mut run = |covered: bool| {
+                cx.set_state(note);
+                cx.executor().run_until_parked();
+                if covered {
+                    press(&mut cx, ToggleSheet);
+                    assert!(sheet(&mut cx).is_some());
+                }
+                cx.update(|window, cx| window.dispatch_action(command.boxed_clone(), cx));
+                cx.executor().run_until_parked();
+                assert_eq!(sheet(&mut cx), None);
+                (cx.buffer_text(), cursor(&mut cx))
+            };
+            let expected = run(false);
+            assert_eq!(run(true), expected, "{} in {note:?}", command.name());
+        }
+    }
+}
+
+/// Vim's commands and the mouse edit without an editor action.
+#[gpui::test]
+async fn test_transactions_do_not_reach_under_the_sheet(cx: &mut TestAppContext) {
+    let mut cx = open("one ˇtwo\n\nthree\n\nfour", cx).await;
+    press(&mut cx, ToggleSheet);
+    cx.update_editor(|editor, window, cx| {
+        editor.transact(window, cx, |editor, window, cx| {
+            editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+                selections.move_with(&mut |map, selection| {
+                    let end = movement::line_end(map, selection.head(), false);
+                    selection.set_head(end, text::SelectionGoal::None);
+                });
+            });
+            editor.insert("", window, cx);
+        });
+    });
+    cx.executor().run_until_parked();
+    cx.assert_editor_state("one ˇ\n\nthree\n\nfour");
+    assert_eq!(sheet(&mut cx), None);
+
+    // A paste where the pointer is, past the end of the last line showing.
+    press(&mut cx, ToggleSheet);
+    cx.update_editor(|editor, window, cx| {
+        let end = editor.buffer().read(cx).snapshot(cx).len();
+        editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+            selections.select_ranges([end..end]);
+        });
+        editor.insert("2", window, cx);
+    });
+    cx.executor().run_until_parked();
+    cx.assert_editor_state("one 2ˇ\n\nthree\n\nfour");
 }
 
 #[gpui::test]
@@ -388,6 +473,88 @@ async fn test_selections_stay_out_from_under_the_sheet(cx: &mut TestAppContext) 
     cx.executor().run_until_parked();
     assert_eq!(sheet(&mut cx), None);
     cx.assert_editor_state("one\n\ntˇwo\n\nthree");
+}
+
+#[gpui::test]
+async fn test_a_jump_to_a_covered_row_lifts_the_sheet(cx: &mut TestAppContext) {
+    let mut cx = open(DERIVATION, cx).await;
+    press(&mut cx, ToggleSheet);
+    press(&mut cx, MoveDown);
+    press(&mut cx, MoveDown);
+    assert_eq!(shown_rows(&mut cx), Some(2));
+    // Moving about on the formula is no jump.
+    press(&mut cx, MoveToEndOfLine::default());
+    press(&mut cx, MoveLeft);
+    press(&mut cx, MoveRight);
+    press(&mut cx, MoveRight);
+    press(&mut cx, MoveLeft);
+    press(&mut cx, MoveUp);
+    press(&mut cx, SelectToEnd);
+    press(&mut cx, MoveToEnd);
+    press(&mut cx, MoveLeft);
+    assert_eq!(shown_rows(&mut cx), Some(2));
+
+    for (row, lifts) in [(5, false), (6, true)] {
+        cx.update_editor(|editor, window, cx| {
+            editor.change_selections(Default::default(), window, cx, |selections| {
+                selections.select_ranges([Point::new(row, 5)..Point::new(row, 6)]);
+            });
+        });
+        cx.executor().run_until_parked();
+        assert_eq!(sheet(&mut cx).is_none(), lifts, "to row {row}");
+    }
+}
+
+/// Uncovering what live preview hides whole would be a press that shows
+/// nothing.
+#[gpui::test]
+async fn test_hidden_text_is_not_a_stop(cx: &mut TestAppContext) {
+    let mut cx = open("oneˇ\n\nhidden\n\nhidden too\n\ntwo\n\nalso hidden\n", cx).await;
+    cx.update_editor(|editor, _, cx| {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let markers = editor
+            .addon_mut::<LivePreviewAddon>()
+            .and_then(|addon| addon.markers.as_mut())
+            .and_then(Arc::get_mut)
+            .expect("nothing else holds the markers");
+        for (start, end) in [(2, 5), (8, 9)] {
+            let range = snapshot.anchor_after(Point::new(start, 0))
+                ..snapshot.anchor_before(Point::new(end, 0));
+            markers.inline.push(InlineMarker {
+                range: range.clone(),
+                kind: InlineKind::Hide { reveal_span: range },
+            });
+        }
+    });
+    press(&mut cx, ToggleSheet);
+    assert!(sheet(&mut cx).is_some());
+    press(&mut cx, MoveDown);
+    assert_eq!(cursor(&mut cx), Point::new(6, 0));
+    assert!(!cx.display_text().contains("hidden"));
+    assert_eq!(sheet(&mut cx), None, "nothing that shows is left to cover");
+
+    press(&mut cx, ToggleSheet);
+    assert_eq!(sheet(&mut cx), None);
+}
+
+#[gpui::test]
+async fn test_covered_formulas_stay_typeset(cx: &mut TestAppContext) {
+    let mut cx = open(
+        "topˇ\n\nAn $x^2$ here.\n\n$$ a = b $$\n\n| $c$ | d |\n| - | - |\n| e | f |\n",
+        cx,
+    )
+    .await;
+    let unused = |cx: &mut EditorTestContext| {
+        cx.update(|_, cx| {
+            let cache = cx.global::<MathCache>();
+            assert!(cache.entries.len() >= 3);
+            cache.inactive.len()
+        })
+    };
+    assert_eq!(unused(&mut cx), 0);
+    press(&mut cx, ToggleSheet);
+    assert!(sheet(&mut cx).is_some());
+    assert_eq!(unused(&mut cx), 0, "the cache may drop unused formulas");
 }
 
 #[gpui::test]

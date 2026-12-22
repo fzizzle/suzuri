@@ -18,8 +18,8 @@ use util::ResultExt as _;
 use zed_actions::editor::MoveDown;
 
 use crate::{
-    BlockMarker, BlockRenderKind, LivePreviewAddon, MarkerSet, MathCache, MathEntry, MathKey,
-    ToggleSheet, apply_decorations, apply_heading_line_styles, hidden_placeholder,
+    BlockMarker, BlockRenderKind, InlineKind, LivePreviewAddon, MarkerSet, MathCache, MathEntry,
+    MathKey, ToggleSheet, apply_decorations, apply_heading_line_styles, hidden_placeholder,
     render_math_entry,
 };
 
@@ -155,7 +155,9 @@ pub(crate) fn register(
     subscriptions.push(editor.register_action::<MoveDown>(move |_, window, cx| {
         let uncovered = weak_editor
             .update(cx, |editor, cx| {
-                is_on_last_row(editor, cx) && uncover_next(editor, window, cx)
+                sheet(editor).is_some()
+                    && is_on_last_row(editor, cx)
+                    && uncover_next(editor, window, cx)
             })
             .unwrap_or(false);
         if !uncovered {
@@ -202,8 +204,16 @@ pub(crate) fn lay_sheet(
     let from = last_line_end(&text, &piece);
     let shown_rows = Derivation::ending_at(from, &markers, &text, &snapshot, cx)
         .and_then(|derivation| derivation.rows_down_to(below, &text));
-    let Some(sheet) = sheet_from(from, shown_rows, &text, &snapshot) else {
+    if shown_rows.is_none()
+        && pieces_below(from, &text, &markers, &snapshot)
+            .next()
+            .is_none()
+    {
         return;
+    }
+    let sheet = Sheet {
+        from: snapshot.anchor_after(MultiBufferOffset(from)),
+        shown_rows,
     };
     set_sheet(editor, Some(sheet), cx);
     keep_selections_before(editor, from, window, cx);
@@ -226,6 +236,7 @@ pub(crate) fn uncover_next(
     let text = snapshot.text();
     let from = sheet.from.to_offset(&snapshot).0;
 
+    let mut below = pieces_below(from, &text, &markers, &snapshot);
     let next_row = sheet.shown_rows.and_then(|shown_rows| {
         Derivation::ending_at(from, &markers, &text, &snapshot, cx)?.after(shown_rows)
     });
@@ -239,24 +250,21 @@ pub(crate) fn uncover_next(
                 fold.range.start.to_offset(&snapshot).0..fold.range.end.to_offset(&snapshot).0
             })
             .collect::<Vec<_>>();
-        let next = pieces(&text, &block_ranges(&markers, &snapshot))
-            .into_iter()
-            .filter(|piece| piece.start >= from)
-            .map(|piece| (piece.start, last_line_end(&text, &piece)))
-            // Uncovering a piece inside the reader's own fold shows nothing.
-            .find(|(start, end)| {
-                !folds
-                    .iter()
-                    .any(|fold| fold.start <= *start && *end <= fold.end)
-            });
-        let Some((start, end)) = next else {
+        // Uncovering a piece inside the reader's own fold shows nothing.
+        let next = below.find(|piece| !is_within_any(piece, &folds));
+        let Some(Range { start, end }) = next else {
             return lift_sheet(editor, cx);
         };
         let shown_rows = Derivation::ending_at(end, &markers, &text, &snapshot, cx).map(|_| 1);
         (start, end, shown_rows)
     };
 
-    set_sheet(editor, sheet_from(from, shown_rows, &text, &snapshot), cx);
+    let covers_something = shown_rows.is_some() || below.next().is_some();
+    let sheet = covers_something.then(|| Sheet {
+        from: snapshot.anchor_after(MultiBufferOffset(from)),
+        shown_rows,
+    });
+    set_sheet(editor, sheet, cx);
     let cursor = MultiBufferOffset(cursor);
     editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
         selections.select_ranges([cursor..cursor]);
@@ -284,6 +292,14 @@ pub(crate) fn lift_sheet(editor: &mut Editor, cx: &mut Context<Editor>) -> bool 
     true
 }
 
+/// Lifts the sheet before a command edits the note. To the editor's commands
+/// the covered text is part of the last line showing, so one that deletes or
+/// copies that line, or the rest of it, would take the whole note along.
+pub(crate) fn prepare_edit(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    follow_selections(editor, window, cx);
+    lift_sheet(editor, cx);
+}
+
 fn sheet(editor: &Editor) -> Option<Sheet> {
     editor.addon::<LivePreviewAddon>()?.sheet.clone()
 }
@@ -302,20 +318,35 @@ fn set_sheet(editor: &mut Editor, sheet: Option<Sheet>, cx: &mut Context<Editor>
     apply_decorations(editor, cx);
 }
 
-/// A sheet over everything from `from` on, or `None` when it would cover
-/// nothing.
-fn sheet_from(
+/// The pieces that start at `from` or later, each without the blank lines after
+/// it. One that live preview hides whole shows nothing when it is uncovered,
+/// so it is left out.
+fn pieces_below<'a>(
     from: usize,
-    shown_rows: Option<usize>,
-    text: &str,
+    text: &'a str,
+    markers: &MarkerSet,
     snapshot: &MultiBufferSnapshot,
-) -> Option<Sheet> {
-    let covers_something =
-        shown_rows.is_some() || text.get(from..).is_some_and(|rest| !rest.trim().is_empty());
-    covers_something.then(|| Sheet {
-        from: snapshot.anchor_after(MultiBufferOffset(from)),
-        shown_rows,
-    })
+) -> impl Iterator<Item = Range<usize>> + use<'a> {
+    let hidden = markers
+        .inline
+        .iter()
+        .filter(|marker| matches!(marker.kind, InlineKind::Hide { .. }))
+        .map(|marker| {
+            marker.range.start.to_offset(snapshot).0..marker.range.end.to_offset(snapshot).0
+        })
+        .filter(|hidden| hidden.end > from)
+        .collect::<Vec<_>>();
+    pieces(text, &block_ranges(markers, snapshot))
+        .into_iter()
+        .filter(move |piece| piece.start >= from)
+        .map(move |piece| piece.start..last_line_end(text, &piece))
+        .filter(move |piece| !is_within_any(piece, &hidden))
+}
+
+fn is_within_any(piece: &Range<usize>, ranges: &[Range<usize>]) -> bool {
+    ranges
+        .iter()
+        .any(|range| range.start <= piece.start && piece.end <= range.end)
 }
 
 /// Whether moving down would go under the sheet. All the rows of a widget are
@@ -353,11 +384,24 @@ fn follow_selections(editor: &mut Editor, window: &mut Window, cx: &mut Context<
         .map(char::len_utf8)
         .sum::<usize>();
     let covered = MultiBufferOffset(from.0 + blank)..snapshot.len();
+    let covered_rows = sheet
+        .shown_rows
+        .and_then(|shown_rows| {
+            let markers = markers(editor)?;
+            let derivation =
+                Derivation::ending_at(from.0, &markers, &snapshot.text(), &snapshot, cx)?;
+            let (start, _) = derivation.after(shown_rows)?;
+            Some(MultiBufferOffset(start)..from)
+        })
+        .unwrap_or(from..from);
     let jumped = editor
         .selections
         .disjoint_anchors()
         .iter()
-        .any(|selection| covered.contains(&selection.start.to_offset(&snapshot)));
+        .any(|selection| {
+            let start = selection.start.to_offset(&snapshot);
+            covered.contains(&start) || covered_rows.contains(&start)
+        });
     if jumped {
         lift_sheet(editor, cx);
     } else {

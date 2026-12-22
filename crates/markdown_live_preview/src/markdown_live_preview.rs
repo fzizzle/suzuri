@@ -951,6 +951,12 @@ fn reveal_editable_blocks_toward(editor: &mut Editor, upward: bool, cx: &mut Con
 }
 
 impl Addon for LivePreviewAddon {
+    fn before_edit(&self) -> Option<editor::BeforeEdit> {
+        self.sheet
+            .is_some()
+            .then_some(sheet::prepare_edit as editor::BeforeEdit)
+    }
+
     fn blocks_to_reveal_before(
         &self,
         motion: &RowMotion,
@@ -3061,12 +3067,19 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
 
     // A table or body editor requests its own math. Requesting it from
     // the host too would typeset even the contents of collapsed callouts.
-    let math_keys = concealed_math
+    let mut math_keys = concealed_math
         .iter()
         .map(|(_, key)| key)
         .chain(new_applied_blocks.iter().flat_map(|block| &block.math_keys))
         .cloned()
-        .collect();
+        .collect::<HashSet<_>>();
+    // Formulas under the sheet stay requested. The cache would soon drop those
+    // of a long note, and they would come back as LaTeX until typeset again.
+    if sheet.is_some()
+        && let Some(addon) = editor.addon::<LivePreviewAddon>()
+    {
+        math_keys.extend(addon.math_keys.iter().cloned());
+    }
     update_math_requests(editor, math_keys, cx);
 
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
