@@ -70,10 +70,6 @@ impl Dimension {
         !self.has_same_angle(Self::NONE)
     }
 
-    pub(crate) fn has_time(self) -> bool {
-        !same_power(self.0[TIME], 0.)
-    }
-
     pub(crate) fn has_amount(self) -> bool {
         !same_power(self.0[AMOUNT], 0.)
     }

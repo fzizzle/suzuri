@@ -56,6 +56,12 @@ const EQUAL_TOLERANCE: f64 = 0.02;
 const APPROXIMATE_TOLERANCE: f64 = 0.05;
 /// A difference below this share of its largest term counts as 0.
 const ZERO_TOLERANCE: f64 = 0.02;
+/// How deep brackets, fractions, roots and exponents may stand in each other.
+/// RaTeX allows any number of brackets, and following them without a limit
+/// would overflow the stack.
+const MAX_NESTING: usize = 32;
+/// The particles in a mole.
+const AVOGADRO: f64 = 6.022e23;
 
 /// An entry for each pair of neighbouring sides that are both known, `None` when
 /// they agree.
@@ -224,12 +230,14 @@ fn flat_pieces(nodes: &[ParseNode]) -> Vec<Piece> {
 }
 
 /// Turns brackets into groups. Brackets that do not pair up, such as those of
-/// the interval `[0;1[`, leave everything around them unknown.
+/// the interval `[0;1[`, leave everything around them unknown, and so do more
+/// than [`MAX_NESTING`] of them.
 fn nest(flat: Vec<Piece>) -> Vec<Piece> {
     let mut outer = Vec::new();
     let mut current = Vec::new();
     for piece in flat {
         match piece {
+            Piece::Open(_) if outer.len() == MAX_NESTING => return vec![Piece::Unknown],
             Piece::Open(bracket) => outer.push((bracket, std::mem::take(&mut current))),
             Piece::Close(bracket) => match outer.pop() {
                 Some((open, enclosing)) if open == bracket => {
@@ -727,7 +735,7 @@ impl Side {
             return None;
         }
         // A unit alone, as in `N = kg·m/s²`, is a remark about units.
-        evaluate(&self.pieces, reading).filter(|quantity| !quantity.only_units)
+        evaluate(&self.pieces, reading, 0).filter(|quantity| !quantity.only_units)
     }
 
     fn is_empty(&self) -> bool {
@@ -752,11 +760,16 @@ struct Break {
 impl Row {
     fn new(index: usize, flat: Vec<Piece>) -> Self {
         let mut pieces = nest(flat);
-        // The full stop that ends a sentence.
-        while pieces
-            .last()
-            .is_some_and(|piece| piece.is_space() || matches!(piece, Piece::Point | Piece::Comma))
-        {
+        // The full stop that ends a sentence. More than one are the dots of a
+        // number that goes on, as in `0.6...`.
+        let mut has_full_stop = false;
+        while let Some(piece) = pieces.last() {
+            match piece {
+                Piece::Point if !has_full_stop => has_full_stop = true,
+                Piece::Comma => {}
+                piece if piece.is_space() => {}
+                _ => break,
+            }
             pieces.pop();
         }
         let breaks = (0..pieces.len())
@@ -1199,40 +1212,25 @@ fn power_of_ten_between(left: f64, right: f64) -> Option<i32> {
     (ratio.is_finite() && ratio > 0.).then(|| ratio.log10().round() as i32)
 }
 
-/// Compares a quantity with a number whose unit was left out. `None` when some
-/// unit would make them agree, and otherwise what to show for the quantity.
+/// Compares a quantity with a number whose unit was left out. `None` when they
+/// agree up to a power of ten, which the unit may account for, and otherwise
+/// what to show for the quantity.
 fn difference_from_bare(united: &Quantity, bare: &Quantity, tolerance: f64) -> Option<f64> {
-    // `1 mol = 6.02 × 10^23` counts particles.
-    if united.dimension.has_amount() {
+    // `1 mol = 6.022 × 10^23` counts particles.
+    if united.dimension.has_amount() && agree(united.value * AVOGADRO, bare.value, 0., tolerance) {
         return None;
     }
-    let mut conversions = vec![1.];
-    if united.dimension.has_time() {
-        conversions.extend([60., 3600., 2. * PI]);
-    }
-    if united.dimension.has_angle() {
-        conversions.extend([180. / PI, 2. * PI]);
-    }
-    let readings = [united.scale, Some(1.)]
-        .into_iter()
-        .flatten()
-        .map(|scale| (united.value / scale, united.rounding / scale));
     let mut closest = None;
-    for (value, rounding) in readings {
-        for conversion in conversions
-            .iter()
-            .flat_map(|conversion| [*conversion, 1. / conversion])
-        {
-            let power = power_of_ten_between(bare.value, value * conversion).unwrap_or(0);
-            let factor = conversion * 10f64.powi(power);
-            if agree(
-                value * factor,
-                bare.value,
-                (rounding * factor).max(bare.rounding),
-                tolerance,
-            ) {
-                return None;
-            }
+    for scale in [united.scale, Some(1.)].into_iter().flatten() {
+        let value = united.value / scale;
+        let factor = 10f64.powi(power_of_ten_between(bare.value, value).unwrap_or(0));
+        if agree(
+            value * factor,
+            bare.value,
+            (united.rounding / scale * factor).max(bare.rounding),
+            tolerance,
+        ) {
+            return None;
         }
         let distance = (value / bare.value).abs().ln().abs();
         if closest.is_none_or(|(nearest, _)| distance < nearest) {
@@ -1244,11 +1242,15 @@ fn difference_from_bare(united: &Quantity, bare: &Quantity, tolerance: f64) -> O
 
 // Working a side out.
 
-fn evaluate(pieces: &[Piece], reading: Reading) -> Option<Quantity> {
+fn evaluate(pieces: &[Piece], reading: Reading, nesting: usize) -> Option<Quantity> {
+    if nesting > MAX_NESTING {
+        return None;
+    }
     let mut evaluator = Evaluator {
         pieces,
         position: 0,
         reading,
+        nesting,
     };
     let quantity = evaluator.sum()?;
     evaluator.skip_spaces();
@@ -1287,9 +1289,16 @@ struct Evaluator<'a> {
     pieces: &'a [Piece],
     position: usize,
     reading: Reading,
+    /// How many groups these pieces stand in.
+    nesting: usize,
 }
 
 impl<'a> Evaluator<'a> {
+    /// Works out what stands inside one of these pieces.
+    fn inner(&self, pieces: &[Piece]) -> Option<Quantity> {
+        evaluate(pieces, self.reading, self.nesting + 1)
+    }
+
     fn peek(&self) -> Option<&'a Piece> {
         self.pieces.get(self.position)
     }
@@ -1425,10 +1434,9 @@ impl<'a> Evaluator<'a> {
     }
 
     fn factor_in(&mut self, piece: &Piece) -> Option<(Quantity, Factor)> {
-        let reading = self.reading;
         Some(match piece {
             Piece::Group(pieces) => {
-                let quantity = evaluate(pieces, reading)?;
+                let quantity = self.inner(pieces)?;
                 let factor = if quantity.only_units {
                     Factor::Units { divides: false }
                 } else {
@@ -1439,8 +1447,7 @@ impl<'a> Evaluator<'a> {
                 (quantity, factor)
             }
             Piece::Fraction(numerator, denominator) => {
-                let quantity =
-                    evaluate(numerator, reading)?.over(evaluate(denominator, reading)?)?;
+                let quantity = self.inner(numerator)?.over(self.inner(denominator)?)?;
                 let factor = if quantity.only_units {
                     Factor::Units { divides: true }
                 } else {
@@ -1452,13 +1459,13 @@ impl<'a> Evaluator<'a> {
             }
             Piece::Root { index, body } => {
                 let index = match index {
-                    Some(index) => evaluate(index, reading)?.ratio()?,
+                    Some(index) => self.inner(index)?.ratio()?,
                     None => 2.,
                 };
                 if index < 1. {
                     return None;
                 }
-                let quantity = evaluate(body, reading)?.power(1. / index)?;
+                let quantity = self.inner(body)?.power(1. / index)?;
                 (quantity, Factor::Other)
             }
             Piece::Pi => {
@@ -1477,7 +1484,7 @@ impl<'a> Evaluator<'a> {
                     return None;
                 }
                 self.position += 1;
-                let quantity = Quantity::number(evaluate(exponent, reading)?.ratio()?.exp());
+                let quantity = Quantity::number(self.inner(exponent)?.ratio()?.exp());
                 (quantity, Factor::Other)
             }
             Piece::Units(units) => (
@@ -1506,7 +1513,7 @@ impl<'a> Evaluator<'a> {
                 return None;
             }
             self.position += 1;
-            quantity = quantity.power(evaluate(exponent, self.reading)?.ratio()?)?;
+            quantity = quantity.power(self.inner(exponent)?.ratio()?)?;
             factor = match factor {
                 Factor::Number { .. } => Factor::Number { is_integer: false },
                 _ => Factor::Other,
@@ -1550,6 +1557,10 @@ impl<'a> Evaluator<'a> {
             }
         }
         if whole.is_empty() && fraction.is_empty() {
+            return None;
+        }
+        // `5.10^3` is also written for 5 × 10³.
+        if !has_comma && fraction == "10" && matches!(self.peek(), Some(Piece::Superscript(_))) {
             return None;
         }
         if has_comma
@@ -1603,7 +1614,7 @@ impl<'a> Evaluator<'a> {
             ) {
                 return None;
             }
-            evaluate(pieces, self.reading)?
+            self.inner(pieces)?
         } else {
             self.open_argument()?
         };
@@ -1614,7 +1625,7 @@ impl<'a> Evaluator<'a> {
             value.to_radians()
         };
         let power = match &function.power {
-            Some(power) => Some(evaluate(power, self.reading)?.ratio()?),
+            Some(power) => Some(self.inner(power)?.ratio()?),
             None => None,
         };
         let is_inverse = power == Some(-1.);
@@ -1637,7 +1648,7 @@ impl<'a> Evaluator<'a> {
             FunctionName::Exponential => value.exp(),
             FunctionName::Logarithm => {
                 let base = match &function.base {
-                    Some(base) => evaluate(base, self.reading)?.ratio()?,
+                    Some(base) => self.inner(base)?.ratio()?,
                     None if self.reading.like_a_calculator => 10.,
                     None => E,
                 };
@@ -1824,7 +1835,13 @@ mod tests {
             r"1.2.3 = 5",
             r"0.(3) = 1",
             r"2^3 4 = 32",
+            r"5.10^3 = 5000",
+            r"2.10^5 \times 3 = 6.10^5",
+            r"210.{10}^{3}\,\text{MPa} = 210\,\text{GPa}",
+            r"\frac{2}{3} = 0.6...",
+            r"\frac{2}{3} = 0.6\ldots",
         ]);
+        assert_right(&[r"5.10 \times 10^3 = 5100", r"1.1^2 = 1.21"]);
     }
 
     #[test]
@@ -1838,9 +1855,9 @@ mod tests {
             r"1\,\text{m} + 20\,\text{cm} = 1.2\,\text{m}",
             r"1\,\text{m} + 20\,\text{cm} = 120",
             r"90\,\text{km/h} = 25\,\text{m/s}",
-            r"25\,\text{m/s} = 90",
+            r"25 = 90\,\text{km/h}",
             r"1.5\,\text{h} = 90\,\text{min}",
-            r"1.5\,\text{h} = 90",
+            r"1.5\,\text{h} = 5400",
             r"1\,\mathrm{bar} = 10^5\,\mathrm{Pa}",
             r"1\,\text{L} = 1\,\text{dm}^3",
             r"2\,\mathrm{kg\cdot m/s^2} = 2\,\text{N}",
@@ -1854,6 +1871,7 @@ mod tests {
             r"\frac{6\,\text{m}}{2\,\text{m}} = 3",
             r"5\,\text{kN} - 5\,\text{kN} = 0",
             r"50\,\text{Hz} = 314\,\text{rad/s}",
+            r"1\,\text{mol} = 6.022 \times 10^{23}",
         ]);
     }
 
@@ -1871,11 +1889,7 @@ mod tests {
             r"100 + 5\% = 105",
             r"6 \text{ pieces} = 7",
         ]);
-        assert_silent(&[
-            r"5\,\text{kg} = 49\,\text{N}",
-            r"1\,\text{mol} = 6.022 \times 10^{23}",
-            r"5000\,\text{N} = 5",
-        ]);
+        assert_silent(&[r"5\,\text{kg} = 49\,\text{N}", r"5000\,\text{N} = 5"]);
     }
 
     #[test]
@@ -1981,6 +1995,14 @@ mod tests {
             (r"\sqrt{2} = 1.7", 2f64.sqrt(), 1.7),
             (r"\frac{5000}{200} = 30\,\text{MPa}", 25., 30.),
             (r"5\,\text{N} \times 2 = 12\,\text{N}", 10., 12.),
+            // Off by 60, 3600 or 2π and a power of ten.
+            (r"5 \times 6 = 18\,\text{N}", 30., 18.),
+            (r"2 \times 30 = 36\,\text{N}", 60., 36.),
+            (r"\frac{5000}{200} = 15\,\text{MPa}", 25., 15.),
+            (r"\frac{5000}{200} = 90\,\text{MPa}", 25., 90.),
+            (r"3 \times 5 = 9\,\text{kN}", 15., 9.),
+            (r"\frac{100}{4} = 15\,\text{m/s}", 25., 15.),
+            (r"5 \times 2 = 12\,\text{mol}", 10., 12.),
             (r"1.0\,\text{kN} = 700\,\text{N}", 1000., 700.),
             (r"25\,\text{MPa} = 30\,\text{MPa}", 25., 30.),
             (r"\frac{1}{5} = 27\%", 0.2, 0.27),
@@ -2064,6 +2086,31 @@ mod tests {
             description(r"2 \times 10^{12} = 3 \times 10^{12}"),
             "Left 2 × 10^12, right 3 × 10^12"
         );
+    }
+
+    /// RaTeX keeps brackets as a flat list, so it draws any number of them.
+    /// Formulas are checked on threads with small stacks.
+    #[test]
+    fn deep_brackets_do_not_overflow_the_stack() {
+        let bracketed = |depth: usize, inner: &str| {
+            format!("{}{inner}{}", "(".repeat(depth), ")".repeat(depth))
+        };
+        let mut nested = "1".to_string();
+        for _ in 0..10 {
+            nested = format!(r"\frac{{{}}}{{1}}", bracketed(30, &nested));
+        }
+        std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || {
+                assert_right(&[&format!("{} = 1", bracketed(10, "1"))]);
+                assert_unknown(&[
+                    &format!("{} = 1", bracketed(20_000, "1")),
+                    &format!("{nested} = 1"),
+                ]);
+            })
+            .expect("the thread starts")
+            .join()
+            .expect("deep brackets are left unknown");
     }
 
     #[test]
