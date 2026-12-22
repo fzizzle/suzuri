@@ -10,6 +10,8 @@ use std::{
 };
 use workspace::searchable::{SearchToken, SearchableItem as _};
 
+mod callout_title;
+
 fn init_test(cx: &mut TestAppContext) {
     cx.update(|cx| {
         zlog::init_test();
@@ -4996,7 +4998,7 @@ fn test_display_math_terms_do_not_inflate_body_height() {
                 CalloutSyntax::Quote,
                 false,
             ),
-            COLLAPSED_CALLOUT_ROWS + 1
+            TITLED_BLOCK_ROWS + 1
         );
     }
     assert_eq!(body_height_estimate("$$x$$\n- first\n- second", false), 3);
