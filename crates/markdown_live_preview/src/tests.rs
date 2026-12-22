@@ -10466,3 +10466,73 @@ async fn test_embed_cache_follows_the_last_body_reader(cx: &mut TestAppContext) 
         assert!(cx.global::<EmbedCache>().entries.is_empty());
     });
 }
+
+/// The question strip relies on an overlay being drawn over the top of the
+/// text, told where the text and the cursor are, and moving neither.
+#[gpui::test]
+async fn test_the_overlay_does_not_move_text(cx: &mut TestAppContext) {
+    use workspace::Item as _;
+
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state(&format!("ˇ{}", "line\n".repeat(80)));
+    let set_overlay = |overlay: Option<editor::TextOverlay>, cx: &mut EditorTestContext| {
+        cx.update_editor(|editor, window, cx| {
+            editor.set_text_overlay(overlay, cx);
+            editor.change_selections(
+                editor::SelectionEffects::no_scroll(),
+                window,
+                cx,
+                |selections| selections.select_ranges([Point::new(12, 0)..Point::new(12, 0)]),
+            );
+            editor.set_scroll_position(gpui::point(0., 10.5), window, cx);
+        });
+        cx.executor().run_until_parked();
+        cx.cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.update_editor(|editor, window, cx| {
+            let snapshot = editor.snapshot(window, cx);
+            let row = Point::new(14, 0).to_display_point(&snapshot);
+            (
+                editor.scroll_position(cx),
+                editor.pixel_position_of_cursor(cx),
+                editor.display_to_pixel_point(row, &snapshot, window, cx),
+            )
+        })
+    };
+
+    let before = set_overlay(None, &mut cx);
+    assert!(cx.cx.debug_bounds("OVERLAY").is_none());
+
+    let seen = Rc::new(Cell::new(None));
+    let overlay: editor::TextOverlay = Rc::new({
+        let seen = seen.clone();
+        move |context, _, _| {
+            seen.set(Some((
+                context.text_bounds,
+                context.line_height,
+                context.top_row,
+                context.cursor_y,
+            )));
+            Some(
+                div()
+                    .debug_selector(|| "OVERLAY".into())
+                    .w_full()
+                    .h(gpui::px(50.))
+                    .into_any_element(),
+            )
+        }
+    });
+    let after = set_overlay(Some(overlay), &mut cx);
+    assert_eq!(before, after, "the text moved");
+
+    let (text_bounds, line_height, top_row, cursor_y) = seen.get().expect("the overlay was asked");
+    let drawn = cx.cx.debug_bounds("OVERLAY").expect("the overlay is drawn");
+    let offset = drawn.origin - text_bounds.origin;
+    assert!(offset.x.abs() < gpui::px(1.) && offset.y.abs() < gpui::px(1.));
+    assert!((drawn.size.width - text_bounds.size.width).abs() < gpui::px(1.));
+    assert!((top_row - 10.5).abs() < 0.05, "top row {top_row}");
+    let cursor_y = cursor_y.expect("the cursor is in view");
+    assert!((cursor_y - line_height * 1.5).abs() < gpui::px(1.));
+}

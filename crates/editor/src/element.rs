@@ -10436,6 +10436,17 @@ impl Element for EditorElement {
                             horizontal_scrollbar_height.is_some();
                     });
 
+                    // SUZURI: Comes after every other hitbox over the text, and moves none of it.
+                    let text_overlay = crate::text_overlay::prepaint_text_overlay(
+                        &self.editor,
+                        &position_map,
+                        sticky_header_height,
+                        right_margin,
+                        current_selection_head,
+                        window,
+                        cx,
+                    );
+
                     EditorLayout {
                         mode,
                         position_map,
@@ -10479,6 +10490,7 @@ impl Element for EditorElement {
                         space_invisible,
                         sticky_buffer_header,
                         sticky_headers,
+                        text_overlay, // SUZURI
                         expand_toggles,
                         text_align: self.style.text.text_align,
                         content_width: text_hitbox.size.width,
@@ -10584,6 +10596,10 @@ impl Element for EditorElement {
                     });
 
                     self.paint_sticky_headers(layout, window, cx);
+                    // SUZURI: Over the text, under scrollbars and popovers.
+                    if let Some(text_overlay) = &mut layout.text_overlay {
+                        text_overlay.paint(window, cx);
+                    }
                     self.paint_minimap(layout, window, cx);
                     self.paint_scrollbars(layout, window, cx);
                     self.paint_edit_prediction_popover(layout, window, cx);
@@ -10691,6 +10707,7 @@ pub struct EditorLayout {
     space_invisible: ShapedLine,
     sticky_buffer_header: Option<AnyElement>,
     sticky_headers: Option<header::StickyHeaders>,
+    text_overlay: Option<AnyElement>, // SUZURI
     document_colors: Option<(DocumentColorsRenderMode, Vec<(Range<DisplayPoint>, Hsla)>)>,
     text_align: TextAlign,
     content_width: Pixels,
