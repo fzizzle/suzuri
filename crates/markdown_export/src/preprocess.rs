@@ -15,10 +15,15 @@
 //! Transclusions are the one transform that reads other files: `![[Note]]` is
 //! replaced by that note's text, recursively, so a paper assembled from section
 //! notes exports as one document. Everything else is a local rewrite.
+//!
+//! What the preview hides, comments and block ids, is gone before any of this
+//! runs (see [`Note`]), so nothing in a comment is embedded, cited or reported.
 
 use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+
+use crate::note::Note;
 
 /// How deep `![[Note]]` embeds may nest before the pass stops descending.
 /// Cycles are caught separately and exactly; this only bounds a legitimately
@@ -67,6 +72,7 @@ pub fn preprocess(
         citation_keys,
         missing_embeds: Vec::new(),
         open: Vec::new(),
+        depth: 0,
     };
     let (frontmatter, body) = split_frontmatter(text);
     let mut output = String::with_capacity(text.len());
@@ -76,7 +82,13 @@ pub fn preprocess(
             output.push('\n');
         }
     }
-    output.push_str(&convert_body(body, source_directory, &mut state));
+    let note = Note::new(body);
+    let source = Source {
+        note: &note,
+        directory: source_directory,
+        sections: Vec::new(),
+    };
+    output.push_str(&convert_body(&note.shown(), &source, &mut state));
     Preprocessed {
         text: output,
         missing_embeds: state.missing_embeds,
@@ -92,6 +104,18 @@ struct State<'a> {
     /// Notes currently being expanded, innermost last. A target already in
     /// here would embed itself.
     open: Vec<PathBuf>,
+    /// How many embeds the text being converted is in.
+    depth: usize,
+}
+
+/// The note that the text being converted comes from.
+struct Source<'a> {
+    note: &'a Note<'a>,
+    /// The folder its links are relative to.
+    directory: Option<&'a Path>,
+    /// The sections of it that the text is in, outermost first. One of these
+    /// embedded again would never end.
+    sections: Vec<Range<usize>>,
 }
 
 /// Splits a leading YAML or TOML frontmatter block off the document.
@@ -126,7 +150,7 @@ fn split_frontmatter(text: &str) -> (Option<&str>, &str) {
     (None, text)
 }
 
-fn convert_body(body: &str, source_directory: Option<&Path>, state: &mut State) -> String {
+fn convert_body(body: &str, source: &Source, state: &mut State) -> String {
     let body = &convert_bracket_math(body);
     let mut output = String::with_capacity(body.len());
     let mut fence: Option<String> = None;
@@ -193,14 +217,7 @@ fn convert_body(body: &str, source_directory: Option<&Path>, state: &mut State) 
 
         match note_embed_alone(line) {
             Some((indent, target, section)) => {
-                expand_embed(
-                    &mut output,
-                    indent,
-                    target,
-                    section,
-                    source_directory,
-                    state,
-                );
+                expand_embed(&mut output, indent, target, section, source, state);
             }
             None => {
                 output.push_str(&convert_line(line, state));
@@ -225,35 +242,60 @@ fn convert_body(body: &str, source_directory: Option<&Path>, state: &mut State) 
 /// rules are the preview's: delimiters pair within a paragraph, outside code,
 /// and `\[...\]` counts only alone on its lines.
 fn convert_bracket_math(body: &str) -> String {
-    if !body.contains(r"\(") && !body.contains(r"\[") {
-        return body.to_string();
-    }
     let mut output = String::with_capacity(body.len());
+    let mut copied = 0;
+    for (range, is_display) in bracket_math(body) {
+        let source = &body[range.start + 2..range.end - 2];
+        let after = &body[range.end..];
+        let math = if is_display {
+            if !after.lines().next().unwrap_or("").trim().is_empty() {
+                continue;
+            }
+            format!("$${source}$$")
+        } else {
+            // Pandoc does not close `$` math right before a digit.
+            let guard = if after.starts_with(|character: char| character.is_ascii_digit()) {
+                "<!-- -->"
+            } else {
+                ""
+            };
+            format!("${}${guard}", source.trim())
+        };
+        output.push_str(&body[copied..range.start]);
+        output.push_str(&math);
+        copied = range.end;
+    }
+    output.push_str(&body[copied..]);
+    output
+}
+
+/// The `\(...\)` and `\[...\]` formulas outside code, with whether each is a
+/// `\[...\]`. That one begins its line, but text may still follow it, which
+/// makes it no formula.
+pub(crate) fn bracket_math(body: &str) -> Vec<(Range<usize>, bool)> {
+    let mut formulas = Vec::new();
+    if !body.contains(r"\(") && !body.contains(r"\[") {
+        return formulas;
+    }
     let mut fence: Option<String> = None;
     let mut indented_code = false;
-    let mut paragraph = String::new();
+    let mut paragraph = 0..0;
+    let mut line_end = 0;
     for line in body.split_inclusive('\n') {
+        line_end += line.len();
         if let Some(open_fence) = &fence {
             if closes_fence(line, open_fence) {
                 fence = None;
             }
-            output.push_str(line);
+            paragraph = line_end..line_end;
             continue;
         }
-        if let Some(opened) = opens_fence(line) {
-            output.push_str(&convert_paragraph_bracket_math(&std::mem::take(
-                &mut paragraph,
-            )));
-            fence = Some(opened);
-            output.push_str(line);
-            continue;
-        }
-        if line.trim().is_empty() {
-            output.push_str(&convert_paragraph_bracket_math(&std::mem::take(
-                &mut paragraph,
-            )));
-            indented_code = false;
-            output.push_str(line);
+        let opened = opens_fence(line);
+        if opened.is_some() || line.trim().is_empty() {
+            collect_bracket_math(body, paragraph, &mut formulas);
+            paragraph = line_end..line_end;
+            indented_code &= opened.is_some();
+            fence = opened;
             continue;
         }
         // An indented code block, like `    sed 's/\(a\)/\1/'`, is code.
@@ -261,16 +303,16 @@ fn convert_bracket_math(body: &str) -> String {
             indented_code = true;
         }
         if indented_code {
-            output.push_str(line);
-            continue;
+            paragraph.start = line_end;
         }
-        paragraph.push_str(line);
+        paragraph.end = line_end;
     }
-    output.push_str(&convert_paragraph_bracket_math(&paragraph));
-    output
+    collect_bracket_math(body, paragraph, &mut formulas);
+    formulas
 }
 
-fn convert_paragraph_bracket_math(paragraph: &str) -> String {
+fn collect_bracket_math(body: &str, range: Range<usize>, formulas: &mut Vec<(Range<usize>, bool)>) {
+    let paragraph = &body[range.clone()];
     let mut delimiters = Vec::new();
     let mut index = 0;
     while let Some(offset) = paragraph[index..].find(['`', '\\', ']']) {
@@ -297,34 +339,16 @@ fn convert_paragraph_bracket_math(paragraph: &str) -> String {
         index = at + rest.chars().take(2).map(char::len_utf8).sum::<usize>();
     }
 
-    let mut replacements = Vec::new();
     let mut open: Option<(usize, &str)> = None;
     for (at, delimiter) in delimiters {
         match (open, delimiter) {
             (Some((start, r"\(")), r"\)") | (Some((start, r"\[")), r"\]") => {
                 open = None;
-                let source = &paragraph[start + 2..at];
-                if source.trim().is_empty() {
-                    continue;
-                }
-                let end = at + 2;
-                if delimiter == r"\)" {
-                    let mut math = format!("${}$", source.trim());
-                    // Pandoc does not close `$` math right before a digit.
-                    if paragraph[end..].starts_with(|character: char| character.is_ascii_digit()) {
-                        math.push_str("<!-- -->");
-                    }
-                    replacements.push((start..end, math));
-                } else {
-                    let line_start = paragraph[..start].rfind('\n').map_or(0, |line| line + 1);
-                    let line_end = paragraph[end..]
-                        .find('\n')
-                        .map_or(paragraph.len(), |line| end + line);
-                    if paragraph[line_start..start].trim().is_empty()
-                        && paragraph[end..line_end].trim().is_empty()
-                    {
-                        replacements.push((start..end, format!("$${source}$$")));
-                    }
+                if !paragraph[start + 2..at].trim().is_empty() {
+                    formulas.push((
+                        range.start + start..range.start + at + 2,
+                        delimiter == r"\]",
+                    ));
                 }
             }
             // A mid-line `\[` is an escaped bracket, never an opener.
@@ -338,16 +362,6 @@ fn convert_paragraph_bracket_math(paragraph: &str) -> String {
             _ => {}
         }
     }
-
-    let mut output = String::with_capacity(paragraph.len());
-    let mut copied = 0;
-    for (range, replacement) in replacements {
-        output.push_str(&paragraph[copied..range.start]);
-        output.push_str(&replacement);
-        copied = range.end;
-    }
-    output.push_str(&paragraph[copied..]);
-    output
 }
 
 /// The byte length of `](` plus the link destination after it, through its
@@ -400,7 +414,7 @@ fn closes_fence(line: &str, open_fence: &str) -> bool {
 /// section)`. Only a whole-line embed is spliced: one sitting inside a
 /// sentence is a reference to a note rather than a request to inline a
 /// document, and is rewritten as text instead.
-fn note_embed_alone(line: &str) -> Option<(&str, &str, Option<&str>)> {
+pub(crate) fn note_embed_alone(line: &str) -> Option<(&str, &str, Option<&str>)> {
     let indent_length = line.len() - line.trim_start().len();
     let (indent, rest) = line.split_at(indent_length);
     let rest = rest.trim_end();
@@ -415,7 +429,17 @@ fn note_embed_alone(line: &str) -> Option<(&str, &str, Option<&str>)> {
         return None;
     }
     let (target, section) = split_section(target);
-    (!target.is_empty()).then_some((indent, target, section))
+    // `![[#Heading]]` names a section of the note it is in.
+    let names_own_section = section.is_some_and(|section| !section.is_empty());
+    (!target.is_empty() || names_own_section).then_some((indent, target, section))
+}
+
+/// What an embed stands for.
+enum Embedded {
+    Text(String),
+    Missing,
+    /// It is inside itself, or too deep.
+    Endless,
 }
 
 fn expand_embed(
@@ -423,56 +447,29 @@ fn expand_embed(
     indent: &str,
     target: &str,
     section: Option<&str>,
-    source_directory: Option<&Path>,
+    source: &Source,
     state: &mut State,
 ) {
-    let label = match section {
-        Some(section) => format!("{target}#{section}"),
-        None => target.to_string(),
+    let embedded = match section {
+        Some(section) if target.is_empty() => embed_own_section(section, source, state),
+        _ => embed_note(target, section, source.directory, state),
     };
-
-    let Some(path) = state.vault.resolve(target, source_directory) else {
-        state.missing_embeds.push(label.clone());
-        output.push_str(indent);
-        output.push_str(&escape_text(&label));
-        output.push('\n');
-        return;
-    };
-
-    if state.open.contains(&path) || state.open.len() >= MAX_EMBED_DEPTH {
-        output.push_str(indent);
-        output.push_str(&escape_text(&label));
-        output.push('\n');
-        return;
-    }
-
-    let Some(contents) = state.vault.read(&path) else {
-        state.missing_embeds.push(label.clone());
-        output.push_str(indent);
-        output.push_str(&escape_text(&label));
-        output.push('\n');
-        return;
-    };
-
-    let (_, body) = split_frontmatter(&contents);
-    let body = match section {
-        Some(section) => match section_of(body, section) {
-            Some(slice) => slice,
-            None => {
-                state.missing_embeds.push(label.clone());
-                output.push_str(indent);
-                output.push_str(&escape_text(&label));
-                output.push('\n');
-                return;
+    let converted = match embedded {
+        Embedded::Text(converted) => converted,
+        Embedded::Missing | Embedded::Endless => {
+            let label = match section {
+                Some(section) => format!("{target}#{section}"),
+                None => target.to_string(),
+            };
+            output.push_str(indent);
+            output.push_str(&escape_text(&label));
+            output.push('\n');
+            if matches!(embedded, Embedded::Missing) {
+                state.missing_embeds.push(label);
             }
-        },
-        None => body.to_string(),
+            return;
+        }
     };
-
-    let nested_directory = path.parent().map(Path::to_path_buf);
-    state.open.push(path);
-    let converted = convert_body(&body, nested_directory.as_deref(), state);
-    state.open.pop();
 
     // A spliced note is a block, and without blank lines around it its first
     // line would be absorbed into the paragraph above.
@@ -487,27 +484,66 @@ fn expand_embed(
     output.push('\n');
 }
 
-/// The slice of `text` under the heading called `section`, heading included,
-/// ending where a heading of the same or higher rank begins.
-fn section_of(text: &str, section: &str) -> Option<String> {
-    let wanted = section.trim().to_lowercase();
-    let (start, level) = text.lines().enumerate().find_map(|(index, line)| {
-        let (level, title) = heading_title(line)?;
-        (title.to_lowercase() == wanted).then_some((index, level))
-    })?;
-    let end = text
-        .lines()
-        .enumerate()
-        .skip(start + 1)
-        .find(|(_, line)| heading_title(line).is_some_and(|(found, _)| found <= level))
-        .map_or(text.lines().count(), |(index, _)| index);
-    Some(
-        text.lines()
-            .take(end)
-            .skip(start)
-            .collect::<Vec<_>>()
-            .join("\n"),
-    )
+fn embed_note(
+    target: &str,
+    section: Option<&str>,
+    source_directory: Option<&Path>,
+    state: &mut State,
+) -> Embedded {
+    let Some(path) = state.vault.resolve(target, source_directory) else {
+        return Embedded::Missing;
+    };
+    if state.open.contains(&path) || state.depth >= MAX_EMBED_DEPTH {
+        return Embedded::Endless;
+    }
+    let Some(contents) = state.vault.read(&path) else {
+        return Embedded::Missing;
+    };
+    let (_, body) = split_frontmatter(&contents);
+    let note = Note::new(body);
+    let (body, sections) = match section {
+        Some(section) => match note.section(section) {
+            Some(section) => (note.shown_section(section.clone()), vec![section]),
+            None => return Embedded::Missing,
+        },
+        None => (note.shown(), Vec::new()),
+    };
+
+    let source = Source {
+        note: &note,
+        directory: path.parent(),
+        sections,
+    };
+    state.open.push(path.clone());
+    let converted = convert_embedded(&body, &source, state);
+    state.open.pop();
+    Embedded::Text(converted)
+}
+
+/// `![[#Heading]]` and `![[#^id]]`.
+fn embed_own_section(section: &str, source: &Source, state: &mut State) -> Embedded {
+    let Some(section) = source.note.section(section) else {
+        return Embedded::Missing;
+    };
+    if source.sections.contains(&section) || state.depth >= MAX_EMBED_DEPTH {
+        return Embedded::Endless;
+    }
+    let body = source.note.shown_section(section.clone());
+    let mut sections = source.sections.clone();
+    sections.push(section);
+    let source = Source {
+        note: source.note,
+        directory: source.directory,
+        sections,
+    };
+    Embedded::Text(convert_embedded(&body, &source, state))
+}
+
+fn convert_embedded(body: &str, source: &Source, state: &mut State) -> String {
+    state.depth += 1;
+    let converted = convert_body(body, source, state);
+    state.depth -= 1;
+    converted
 }
 
 /// An ATX heading's level and title.
@@ -548,7 +584,7 @@ fn quote_depth(prefix: &str) -> usize {
 
 /// Whether `line` is a table's header row, which it is when the next line
 /// is the delimiter row under it.
-fn starts_table(line: &str, next: &str) -> bool {
+pub(crate) fn starts_table(line: &str, next: &str) -> bool {
     let next = next.trim();
     line.contains('|')
         && next.contains('-')
@@ -572,7 +608,7 @@ fn is_paragraph_text(line: &str) -> bool {
 }
 
 /// A list item's ordinal (`None` for a bullet) and content.
-fn list_item_content(trimmed: &str) -> Option<(Option<u64>, &str)> {
+pub(crate) fn list_item_content(trimmed: &str) -> Option<(Option<u64>, &str)> {
     if let Some(rest) = trimmed.strip_prefix(['-', '*', '+']) {
         return (rest.is_empty() || rest.starts_with([' ', '\t'])).then(|| (None, rest.trim()));
     }
@@ -605,7 +641,7 @@ fn is_thematic_break(trimmed: &str) -> bool {
             >= 3
 }
 
-fn heading_title(line: &str) -> Option<(usize, &str)> {
+pub(crate) fn heading_title(line: &str) -> Option<(usize, &str)> {
     let trimmed = line.trim_start();
     let level = trimmed
         .chars()
@@ -615,7 +651,7 @@ fn heading_title(line: &str) -> Option<(usize, &str)> {
         return None;
     }
     let rest = &trimmed[level..];
-    if !rest.starts_with(' ') && !rest.is_empty() {
+    if !rest.starts_with([' ', '\t']) && !rest.is_empty() {
         return None;
     }
     Some((level, rest.trim()))
@@ -703,7 +739,7 @@ fn convert_callout_header(line: &str) -> String {
 }
 
 /// Splits a line's `>` quote markers from its content.
-fn split_quote_prefix(line: &str) -> Option<(&str, &str)> {
+pub(crate) fn split_quote_prefix(line: &str) -> Option<(&str, &str)> {
     let mut end = 0;
     let mut seen_marker = false;
     for (index, character) in line.char_indices() {
@@ -1587,6 +1623,232 @@ mod tests {
         let vault = MapVault::with(&[("Notes", "## Present\n\nText.\n")]);
         let output = run_in("![[Notes#Absent]]\n", &vault);
         assert_eq!(output.missing_embeds, vec!["Notes#Absent".to_string()]);
+    }
+
+    #[test]
+    fn comments_are_left_out() {
+        for (source, exported) in [
+            ("one %%check this%% two\n", "one  two\n"),
+            ("# Title %%rename%%\n", "# Title\n"),
+            ("a %%first\nsecond%% b\n", "a  b\n"),
+            ("- one %%x%%\n- two\n", "- one\n- two\n"),
+            (
+                "> [!tip] Look %%x%%\n> body %%y%% end\n",
+                "> **Look**\n> body  end\n",
+            ),
+            (
+                "| a %%x%% | b |\n|---|---|\n| 12 %%y%% mm | 2 |\n",
+                "| a  | b |\n|---|---|\n| 12  mm | 2 |\n",
+            ),
+            ("<div>\n%%note%%\n</div>\n", "<div>\n</div>\n"),
+            ("$$\nx\n$$ %%todo%%\n", "$$\nx\n$$\n"),
+            // A blank before a comment is not a hard line break after it.
+            ("one  %%x%%\ntwo\n", "one\ntwo\n"),
+        ] {
+            assert_eq!(run(source), exported, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn a_comment_on_its_own_lines_neither_joins_nor_splits_paragraphs() {
+        for (source, exported) in [
+            ("above\n%%note%%\nbelow\n", "above\nbelow\n"),
+            (
+                "above\n%%one%%\n%%two%% %%three%%\nbelow\n",
+                "above\nbelow\n",
+            ),
+            ("above\n\n%%note%%\n\nbelow\n", "above\n\n\nbelow\n"),
+            ("above\n%%\nold\n\n# Old\n%%\nbelow\n", "above\n\nbelow\n"),
+            ("above %%\n\nold%%\nbelow\n", "above\n\nbelow\n"),
+            ("above\n%%\n\nold%% below\n", "above\n\n below\n"),
+            ("> a\n> %%x%%\n> b\n", "> a\n> b\n"),
+            ("> a\n> %%\n>\n> x\n> %%\n> b\n", "> a\n>\n> b\n"),
+            ("- a\n  %%x%%\n  more\n", "- a\n  more\n"),
+            // A blank line here would space the items apart.
+            ("- a\n%%\n\nx\n%%\n- b\n", "- a\n- b\n"),
+            (
+                "above\n\n%%\n\ntodo\n%%\n---\n\nbelow\n",
+                "above\n\n---\n\n\nbelow\n",
+            ),
+            ("above\n%%note%%", "above\n"),
+        ] {
+            assert_eq!(run(source), exported, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn a_comment_over_many_blocks_is_left_out() {
+        let source = "above\n\n%%\n# Old title\n\n- a **point** with $x$\n\n\
+             | a | b |\n| - | - |\n| 1 | 2 |\n\n> a quote\n>\n> ```\n> %%\n> ```\n%%\n\nbelow\n";
+        assert_eq!(run(source), "above\n\n\nbelow\n");
+        // A quote holds a comment with code in it together.
+        assert_eq!(
+            run("> a\n> %%\n> ```\n> secret\n> ```\n> %%\n> b\n"),
+            "> a\n> b\n"
+        );
+    }
+
+    #[test]
+    fn percent_signs_in_code_and_formulas_stay() {
+        for source in [
+            "`a %%b%% c`\n",
+            "`a %%b\nc%% d`\n",
+            "```\n%%b%%\n```\n",
+            "text\n\n    %%indented%%\n",
+            "$a %%b%% c$\n",
+            "$$\na %%b%% c\n$$\n",
+        ] {
+            assert_eq!(run(source), source);
+        }
+        assert_eq!(run("\\(a %%b%% c\\)\n"), "$a %%b%% c$\n");
+        assert_eq!(run("\\[\na %%b%% c\n\\] ^eq\n"), "$$\na %%b%% c\n$$\n");
+        // A mark in code does not end a comment that began before it.
+        assert_eq!(run("a %%b `%%` c%% d\n"), "a  d\n");
+        assert_eq!(run("x\n\n%%\n```\n%% in code\n```\n%%\ny\n"), "x\n\ny\n");
+        let frontmatter = "---\ntitle: a %%b%% c\n---\n";
+        assert_eq!(run(frontmatter), frontmatter);
+    }
+
+    #[test]
+    fn an_unclosed_comment_hides_nothing() {
+        for source in [
+            "a %%b c\n\nd\n",
+            "%%\nnot closed\n",
+            "| a |\n| - |\n| 50%% |\n\nkept 40%% of it\n",
+            "| a | b |\n| - | - |\n| 50%% | 60%% |\n| 70%% | 80%% |\n",
+            "> 40%% of it\n\nkept 30%% of it\n",
+        ] {
+            assert_eq!(run(source), source);
+        }
+    }
+
+    #[test]
+    fn block_ids_are_left_out() {
+        for (source, exported) in [
+            ("a paragraph ^first-1\nmore\n", "a paragraph\nmore\n"),
+            ("# Title ^name\n", "# Title\n"),
+            ("- item ^one\n- two\n", "- item\n- two\n"),
+            ("> quoted ^q\n", "> quoted\n"),
+            ("text\n\n^third\n\nbelow\n", "text\n\n\nbelow\n"),
+            ("$$\nx\n$$ ^eq\n", "$$\nx\n$$\n"),
+            ("\\[\nx\n\\] ^eq\n", "$$\nx\n$$\n"),
+            ("![[figure.png]] %%crop%% ^fig\n", "![](figure.png)\n"),
+        ] {
+            assert_eq!(run(source), exported, "{source:?}");
+        }
+        for source in [
+            "x^2\n",
+            "so does a ^caret in a line\n",
+            "`code ^two`\n",
+            "```\ncode ^nope\n```\n",
+            "$$\nE = m c ^2\n$$\n",
+        ] {
+            assert_eq!(run(source), source);
+        }
+    }
+
+    #[test]
+    fn nothing_in_a_comment_is_embedded_or_cited() {
+        let vault = MapVault::with(&[("Method", "secret\n")]);
+        let output = run_in("a\n\n%%\n![[Method]]\n\n![[Nowhere]]\n%%\n", &vault);
+        assert_eq!(output.text, "a\n\n");
+        assert!(output.missing_embeds.is_empty());
+        assert_eq!(
+            run_with_keys("a [@doe2020] %%see @roe2021%%\n", &["doe2020", "roe2021"]),
+            "a [@doe2020]\n"
+        );
+    }
+
+    #[test]
+    fn embedded_notes_leave_out_comments_and_block_ids() {
+        let vault = MapVault::with(&[(
+            "Method",
+            "# Setup\nfixed %%secret%% rate ^rate\n%%\nsecret\n\n# Setup\n%%\nend\n\n# Other\nx\n",
+        )]);
+        for (embed, exported) in [
+            ("![[Method#Setup]]", "# Setup\nfixed  rate\n\nend\n\n"),
+            ("![[Method#^rate]]", "fixed  rate\n\n"),
+            ("![[Method#^rate]] %%check%%", "fixed  rate\n\n"),
+        ] {
+            assert_eq!(run_in(embed, &vault).text, exported, "{embed}");
+        }
+        assert!(!run_in("![[Method]]\n", &vault).text.contains("secret"));
+    }
+
+    #[test]
+    fn a_comment_that_leaves_an_embedded_block_stays_out() {
+        let vault = MapVault::with(&[("Method", "a %%secret\n\nsecret%% b ^b\n")]);
+        assert_eq!(run_in("![[Method#^b]]\n", &vault).text, " b\n\n");
+    }
+
+    #[test]
+    fn embeds_find_nested_headings_and_blocks() {
+        let vault = MapVault::with(&[(
+            "Method",
+            "# B\nfirst\n\n# A\n## B\nsecond\n\n- outer\n    - inner ^in\n        - child\n",
+        )]);
+        for (embed, exported) in [
+            ("![[Method#B]]", "# B\nfirst\n\n"),
+            (
+                "![[Method#A#B]]",
+                "## B\nsecond\n\n- outer\n    - inner\n        - child\n\n",
+            ),
+            ("![[Method#^in]]", "- inner\n    - child\n\n"),
+        ] {
+            let output = run_in(embed, &vault);
+            assert_eq!(output.text, exported, "{embed}");
+            assert!(output.missing_embeds.is_empty());
+        }
+        let output = run_in("![[Method#^nowhere]]\n", &vault);
+        assert_eq!(output.missing_embeds, ["Method#^nowhere"]);
+    }
+
+    #[test]
+    fn a_section_of_the_same_note_is_embedded() {
+        assert_eq!(
+            run("![[#Rule]]\n\n![[#^why]]\n\n# Rule\n\nNever guess.\n\n# Why\n\nIt fails. ^why\n"),
+            "# Rule\n\nNever guess.\n\n\nIt fails.\n\n\n# Rule\n\nNever guess.\n\n# Why\n\nIt fails.\n"
+        );
+        let output = run_in("![[#Nowhere]]\n", &EmptyVault);
+        assert_eq!(output.text, "\\#Nowhere\n");
+        assert_eq!(output.missing_embeds, ["#Nowhere"]);
+
+        // In an embedded note it is that note's section.
+        let vault = MapVault::with(&[(
+            "Method",
+            "# Short\n\n![[#Rule]]\n\n# Rule\n\nof the method\n",
+        )]);
+        let output = run_in("![[Method#Short]]\n\n# Rule\n\nof the host\n", &vault);
+        assert!(
+            output
+                .text
+                .starts_with("# Short\n\n# Rule\n\nof the method\n")
+        );
+        assert!(output.missing_embeds.is_empty());
+    }
+
+    #[test]
+    fn a_section_embedding_itself_stops() {
+        for (source, exported) in [
+            ("# Loop\n\n![[#loop]]\n", "# Loop\n\n\\#loop\n"),
+            (
+                "# Loop\n\n```\n![[#loop]]\n```\n",
+                "# Loop\n\n```\n![[#loop]]\n```\n",
+            ),
+            (
+                "![[#Loop]]\n\n# Loop\n\n![[#Loop]]\n",
+                "# Loop\n\n\\#Loop\n\n\n# Loop\n\n\\#Loop\n",
+            ),
+            (
+                "# One\n![[#Two]]\n# Two\n![[#One]]\n",
+                "# One\n\n# Two\n\n# One\n\\#Two\n\n\n\n\
+                 # Two\n\n# One\n\n# Two\n\\#One\n\n\n",
+            ),
+        ] {
+            let output = run_in(source, &EmptyVault);
+            assert_eq!(output.text, exported, "{source:?}");
+            assert!(output.missing_embeds.is_empty());
+        }
     }
 
     #[test]

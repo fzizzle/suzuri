@@ -24,6 +24,7 @@ use util::ResultExt as _;
 use workspace::notifications::NotificationId;
 use workspace::{Toast, Workspace};
 
+mod note;
 mod pandoc;
 mod preprocess;
 

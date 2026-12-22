@@ -11081,6 +11081,7 @@ dependencies = [
  "log",
  "paths",
  "project",
+ "pulldown-cmark 0.13.6",
  "settings",
  "smol",
  "tempfile",
