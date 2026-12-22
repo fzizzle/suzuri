@@ -4448,6 +4448,7 @@ fn fold_placeholder(marker: &InlineMarker, editor: WeakEntity<Editor>) -> FoldPl
                 at_editor_font_size(move |font_size, cx| {
                     div()
                         .id(fold_id)
+                        .debug_selector(|| "mdlp-link".into())
                         .cursor_pointer()
                         .font(note_font(cx))
                         .text_size(font_size)
@@ -4459,6 +4460,9 @@ fn fold_placeholder(marker: &InlineMarker, editor: WeakEntity<Editor>) -> FoldPl
                         // (which would reveal the source under the pointer).
                         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                         .on_click(move |_, window, cx| {
+                            // With the modifier held the editor would also go
+                            // to a definition, on top of the opened page.
+                            cx.stop_propagation();
                             open_link(&editor, &destination, window, cx);
                         })
                         .into_any_element()

@@ -430,3 +430,71 @@ async fn test_a_section_embedding_itself_stops(cx: &mut TestAppContext) {
     states.sort();
     assert_eq!(states, [one, one, two, two, "recursive", "recursive"]);
 }
+
+/// Holding the key that follows links in code must not also ask the language
+/// server, which would open a second page over the linked one.
+#[gpui::test]
+async fn test_a_link_clicked_with_the_modifier_opens_once(cx: &mut TestAppContext) {
+    use futures::StreamExt as _;
+    use project::Fs as _;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    init_test(cx);
+    let fs = project::FakeFs::new(cx.executor());
+    fs.create_dir("/vault".as_ref())
+        .await
+        .expect("failed to create the vault");
+    fs.insert_file("/vault/Note.md", b"top\n\nsee [[Method]]\n".to_vec())
+        .await;
+    fs.insert_file("/vault/Method.md", b"# Method\n".to_vec())
+        .await;
+    let project = project::Project::test(fs.clone(), ["/vault".as_ref()], cx).await;
+    let registry = project.read_with(cx, |project, _| project.languages().clone());
+    registry.add(language::markdown_lang());
+    registry.add(markdown_inline_lang());
+    let mut servers = registry.register_fake_lsp(
+        "Markdown",
+        language::FakeLspAdapter {
+            capabilities: lsp::ServerCapabilities {
+                definition_provider: Some(lsp::OneOf::Left(true)),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let (workspace, cx) = cx
+        .add_window_view(|window, cx| workspace::Workspace::test_new(project.clone(), window, cx));
+    let path = project
+        .read_with(cx, |project, cx| {
+            project.find_project_path("/vault/Note.md", cx)
+        })
+        .expect("the note is in the vault");
+    workspace
+        .update_in(cx, |workspace, window, cx| {
+            workspace.open_path(path, None, true, window, cx)
+        })
+        .await
+        .expect("failed to open the note");
+    let server = servers.next().await.expect("the server starts");
+    let asked = Arc::new(AtomicUsize::new(0));
+    server.set_request_handler::<lsp::request::GotoDefinition, _, _>({
+        let asked = asked.clone();
+        move |_, _| {
+            asked.fetch_add(1, Ordering::SeqCst);
+            async move { Ok(None) }
+        }
+    });
+    cx.run_until_parked();
+
+    let link = cx.debug_bounds("mdlp-link").expect("the link is drawn");
+    let modifier = cx.update(|_, cx| Modifiers::secondary_key(cx));
+    cx.simulate_click(link.center(), modifier);
+    cx.run_until_parked();
+
+    let title = workspace.read_with(cx, |workspace, cx| {
+        let item = workspace.active_item(cx).expect("a page is open");
+        item.tab_content_text(0, cx)
+    });
+    assert_eq!(title, "Method.md");
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+}
