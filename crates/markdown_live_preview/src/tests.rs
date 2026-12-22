@@ -10,9 +10,10 @@ use std::{
 };
 use workspace::searchable::{SearchToken, SearchableItem as _};
 
+mod comments;
 mod note_files;
 mod pdf_page;
-
+mod sections;
 fn init_test(cx: &mut TestAppContext) {
     cx.update(|cx| {
         zlog::init_test();
@@ -1400,6 +1401,7 @@ fn test_embedded_note_images_resolve_beside_the_embedded_note() {
     std::fs::write(embedded.join("chart.png"), b"right").unwrap();
 
     let ready = EmbedState::Ready {
+        note_text: SharedString::default(),
         body: "![](chart.png)".into(),
         absolute: embedded.join("Embedded.md"),
     };
@@ -5321,9 +5323,11 @@ fn embed_block_sources(editor: &Entity<Editor>, cx: &mut gpui::VisualTestContext
             .filter_map(|block| block.embed.as_deref())
             .map(|state| match state {
                 EmbedState::Loading => "loading".into(),
-                EmbedState::Missing => "missing".into(),
+                EmbedState::Missing | EmbedState::MissingSection => "missing".into(),
                 EmbedState::Recursive { .. } => "recursive".into(),
-                EmbedState::Ready { body, .. } => body.to_string(),
+                EmbedState::Ready { body, .. } | EmbedState::OwnSection { body } => {
+                    body.to_string()
+                }
             })
             .collect()
     })

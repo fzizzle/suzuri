@@ -44,6 +44,7 @@ use multi_buffer::{
     ToPoint as _,
 };
 use project::{PathChange, Project, ProjectPath};
+use sections::OwnSection;
 use settings::{IntoGpui as _, RegisterSetting, Settings, SettingsStore};
 use text::Point;
 use ui::{Checkbox, ContextMenu, ContextMenuEntry, ToggleState, prelude::*};
@@ -1139,6 +1140,15 @@ struct MarkerSet {
     /// the editor stands in for a rendered document; see
     /// [`reveal_source_only_while_focused`].
     soft_breaks: Vec<Range<Anchor>>,
+    /// The whole note, which a body holding part of it needs to draw a
+    /// section of it. Empty unless something here embeds one.
+    note_text: SharedString,
+    /// The sections of the note that `![[#Heading]]` embeds here name, by
+    /// what follows the `#`.
+    own_sections: HashMap<String, OwnSection>,
+    /// The comments and block ids, sorted, each with the newline that goes
+    /// with it. A widget drawn from its source leaves them out.
+    hidden: Vec<Range<Anchor>>,
 }
 
 #[derive(Clone)]
@@ -1260,6 +1270,7 @@ enum BlockRenderKind {
     /// An Obsidian note transclusion (`![[Note]]`, `![[Note#Heading]]`),
     /// rendered as a card holding the target note's markdown. The body is
     /// loaded asynchronously and reaches the widget through [`EmbedCache`].
+    /// An empty target is the note itself, whose text is already at hand.
     Embed {
         target: String,
         section: Option<String>,
@@ -1568,13 +1579,13 @@ struct AppliedBlock {
 }
 
 struct CalloutBody {
-    source: SharedString,
     // Render closures outlive edits around the block. Remounts need the
     // current anchors and link definitions even if no editor was resident.
     state: parking_lot::Mutex<CalloutBodyState>,
 }
 
 struct CalloutBodyState {
+    source: SharedString,
     parent: CalloutParent,
     editor: Option<Entity<Editor>>,
 }
@@ -1728,11 +1739,13 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
             .iter()
             .flat_map(|markers| &markers.blocks)
             .filter_map(|block| match &block.kind {
-                BlockRenderKind::Embed { target, section } => Some(EmbedKey {
-                    source_directory: directory.clone(),
-                    target: target.clone(),
-                    section: section.clone(),
-                }),
+                BlockRenderKind::Embed { target, section } if !target.is_empty() => {
+                    Some(EmbedKey {
+                        source_directory: directory.clone(),
+                        target: target.clone(),
+                        section: section.clone(),
+                    })
+                }
                 _ => None,
             })
             .collect::<HashSet<_>>();
@@ -2215,6 +2228,14 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         .addon::<LivePreviewAddon>()
         .and_then(|addon| addon.callout.as_ref())
         .and_then(|parent| parent.source_note.clone());
+    let is_body = editor
+        .addon::<LivePreviewAddon>()
+        .is_some_and(|addon| addon.callout.is_some());
+    let ancestor_sections = editor
+        .addon::<LivePreviewAddon>()
+        .and_then(|addon| addon.callout.as_ref())
+        .map(|parent| parent.embed_sections.clone())
+        .unwrap_or_default();
 
     // --- Inline concealments ---
 
@@ -2433,6 +2454,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     // --- Block widgets ---
 
     image_files.begin_pass(base_directory.clone());
+    let hidden = markers.hidden_offsets(&snapshot);
     let mut desired_blocks: HashMap<(usize, usize), DesiredBlock<'_>> = HashMap::default();
     for marker in &markers.blocks {
         if matches!(marker.kind, BlockRenderKind::Heading { .. }) {
@@ -2476,6 +2498,14 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         if source.trim().is_empty() {
             continue;
         }
+        if !hidden.is_empty()
+            && matches!(
+                marker.kind,
+                BlockRenderKind::Markdown | BlockRenderKind::Image { .. }
+            )
+        {
+            source = comments::without_ranges(&source, start_offset.0, &hidden).into_owned();
+        }
         // The widget renders its slice as a document of its own, where a
         // list item's indentation reads differently: four columns turn a
         // nested fenced code block into an indented one, fences and all.
@@ -2508,6 +2538,16 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             }
         }
         let embed = match &marker.kind {
+            BlockRenderKind::Embed { target, section } if target.is_empty() => {
+                Some(sections::own_section_state(
+                    section
+                        .as_ref()
+                        .and_then(|section| markers.own_sections.get(section)),
+                    (!is_body).then_some(start_offset.0),
+                    &ancestors,
+                    &ancestor_sections,
+                ))
+            }
             BlockRenderKind::Embed { target, section } => {
                 let state = embed_state(
                     EmbedKey {
@@ -2523,7 +2563,9 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     EmbedState::Ready { absolute, .. }
                         if ancestors.contains(&absolute) || ancestors.len() >= MAX_EMBED_DEPTH =>
                     {
-                        EmbedState::Recursive { absolute }
+                        EmbedState::Recursive {
+                            absolute: Some(absolute),
+                        }
                     }
                     other => other,
                 };
@@ -2576,15 +2618,22 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         .collect::<HashSet<_>>();
     let mut new_applied_blocks = Vec::new();
     let mut block_ids_to_remove = HashSet::default();
-    for applied in applied_blocks {
+    for mut applied in applied_blocks {
         let start = applied.range.start.to_offset(&snapshot).0;
         let end = applied.range.end.to_offset(&snapshot).0;
         let key = (start, end);
         let keep = mounted_block_ids.contains(&applied.block_id)
             && desired_blocks.get(&key).is_some_and(|desired| {
                 desired.source == applied.source
-                    && desired.embed.as_ref() == applied.embed.as_deref()
                     && desired.image_file == applied.image_file
+                    && match (desired.embed.as_ref(), applied.embed.as_deref()) {
+                        // The body of the card follows the note by itself.
+                        (
+                            Some(EmbedState::OwnSection { .. }),
+                            Some(EmbedState::OwnSection { .. }),
+                        ) => true,
+                        (desired, applied) => desired == applied,
+                    }
                     && desired.below == applied.below
                     && desired.collapsed == applied.collapsed
                     && desired.marker.kind == applied.kind
@@ -2592,7 +2641,9 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     && desired.marker.indent_columns == applied.indent_columns
             });
         if keep {
-            desired_blocks.remove(&key);
+            if let Some(desired) = desired_blocks.remove(&key) {
+                applied.embed = desired.embed.map(Box::new);
+            }
             new_applied_blocks.push(applied);
             continue;
         }
@@ -2631,6 +2682,9 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 Some(EmbedState::Ready { body, absolute, .. }) => {
                     COLLAPSED_CALLOUT_ROWS + body_height_estimate(body, is_quarto_path(absolute))
                 }
+                Some(EmbedState::OwnSection { body }) => {
+                    COLLAPSED_CALLOUT_ROWS + body_height_estimate(body, quarto)
+                }
                 _ => COLLAPSED_CALLOUT_ROWS,
             },
             // A line of text. Shrinking a picture's worth of rows for each of
@@ -2654,21 +2708,29 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             _ => marker.height_estimate,
         };
         let mut block_math = Vec::new();
+        let note_text_for = |source: &str| {
+            if sections::embeds_own_section(source) {
+                markers.note_text.clone()
+            } else {
+                SharedString::default()
+            }
+        };
         let mut body_editor = |source: SharedString, parent: CalloutParent| {
             let start = parent.range.start.to_offset(&snapshot);
             let body = callout_bodies
                 .get(&start)
                 .filter(|body| {
                     let state = body.state.lock();
-                    body.source == source
+                    state.source == source
                         && state.parent.mapping == parent.mapping
                         && state.parent.source_note == parent.source_note
+                        && state.parent.note_text == parent.note_text
                 })
                 .cloned()
                 .unwrap_or_else(|| {
                     Arc::new(CalloutBody {
-                        source,
                         state: parking_lot::Mutex::new(CalloutBodyState {
+                            source,
                             parent,
                             editor: None,
                         }),
@@ -2745,6 +2807,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     indent_columns: marker.indent_columns,
                 };
                 let body = (!body_source.trim().is_empty()).then(|| {
+                    let note_text = note_text_for(&body_source);
                     body_editor(
                         body_source.into(),
                         CalloutParent {
@@ -2755,6 +2818,8 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                             mapping,
                             source_note: parent_source_note.clone(),
                             embed_ancestors: ancestors.clone(),
+                            embed_sections: ancestor_sections.clone(),
+                            note_text,
                             quarto,
                         },
                     )
@@ -2788,6 +2853,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     let start = range.start.to_offset(&snapshot);
                     let end = range.end.to_offset(&snapshot);
                     let text: String = snapshot.text_for_range(start..end).collect();
+                    let text = comments::without_comments(text.trim());
                     let text = wikilink_link_text(text.trim()).into_owned();
                     split_cell_math(&text)
                         .into_iter()
@@ -2892,7 +2958,12 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 let state = embed.clone().unwrap_or(EmbedState::Missing);
                 let start = marker.range.start.to_offset(&snapshot);
                 let body = match &state {
-                    EmbedState::Ready { body, absolute, .. } if !body.trim().is_empty() => {
+                    EmbedState::Ready {
+                        body,
+                        note_text,
+                        absolute,
+                        ..
+                    } if !body.trim().is_empty() => {
                         let mut child_ancestors = ancestors.clone();
                         child_ancestors.push(absolute.clone());
                         Some(body_editor(
@@ -2906,7 +2977,28 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                                 mapping: BodyMapping::Embed,
                                 source_note: Some(absolute.clone()),
                                 embed_ancestors: child_ancestors,
+                                embed_sections: ancestor_sections.clone(),
+                                note_text: note_text.clone(),
                                 quarto: is_quarto_path(absolute),
+                            },
+                        ))
+                    }
+                    EmbedState::OwnSection { body } if !body.trim().is_empty() => {
+                        let mut embed_sections = ancestor_sections.clone();
+                        embed_sections.push(body.clone());
+                        Some(body_editor(
+                            body.clone(),
+                            CalloutParent {
+                                editor: weak_editor.clone(),
+                                range: marker.range.clone(),
+                                base_directory: base_directory.clone(),
+                                definitions: definitions.clone(),
+                                mapping: BodyMapping::Embed,
+                                source_note: parent_source_note.clone(),
+                                embed_ancestors: ancestors.clone(),
+                                embed_sections,
+                                note_text: note_text_for(body),
+                                quarto,
                             },
                         ))
                     }
@@ -2916,6 +3008,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     }
                 };
                 let label = match section {
+                    Some(section) if target.is_empty() => section.clone(),
                     Some(section) => format!("{target} › {section}"),
                     None => target.clone(),
                 };
@@ -2947,6 +3040,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                             }
                         };
                         (!body_source.trim().is_empty()).then(|| {
+                            let note_text = note_text_for(&body_source);
                             body_editor(
                                 body_source.into(),
                                 CalloutParent {
@@ -2957,6 +3051,8 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                                     mapping,
                                     source_note: parent_source_note.clone(),
                                     embed_ancestors: ancestors.clone(),
+                                    embed_sections: ancestor_sections.clone(),
+                                    note_text,
                                     quarto,
                                 },
                             )
@@ -3058,7 +3154,8 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     }
 
     // A body outlives edits around its callout, which can move the callout,
-    // change the definitions it uses, or give the note a folder.
+    // change the definitions it uses, or give the note a folder. The body of
+    // an embedded section of this note outlives edits to that section too.
     for marker in &markers.blocks {
         if !matches!(
             marker.kind,
@@ -3074,17 +3171,44 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         };
         let mut state = cached.state.lock();
         state.parent.range = marker.range.clone();
-        if !matches!(state.parent.mapping, BodyMapping::Embed) {
+        let mut source_changed = false;
+        let (draws_own_section, own_section) = match &marker.kind {
+            BlockRenderKind::Embed { target, section } if target.is_empty() => (
+                true,
+                section
+                    .as_ref()
+                    .and_then(|section| markers.own_sections.get(section)),
+            ),
+            _ => (false, None),
+        };
+        if draws_own_section || !matches!(state.parent.mapping, BodyMapping::Embed) {
             state.parent.base_directory.clone_from(&base_directory);
             state.parent.definitions = definitions.clone();
             state.parent.source_note.clone_from(&parent_source_note);
             state.parent.embed_ancestors.clone_from(&ancestors);
             state.parent.quarto = quarto;
+            state.parent.embed_sections.clone_from(&ancestor_sections);
+            if let Some(section) = own_section {
+                source_changed = state.source != section.body;
+                state.source = section.body.clone();
+                state.parent.embed_sections.push(section.body.clone());
+            }
+            state.parent.note_text = if sections::embeds_own_section(&state.source) {
+                markers.note_text.clone()
+            } else {
+                SharedString::default()
+            };
         }
         if let Some(body) = state.editor.clone() {
             let parent = state.parent.clone();
+            let source = state.source.clone();
             drop(state);
-            body.update(cx, |body, cx| set_callout_parent(body, parent, cx));
+            body.update(cx, |body, cx| {
+                if source_changed {
+                    sections::update_body_text(body, &source, cx);
+                }
+                set_callout_parent(body, parent, cx);
+            });
         }
     }
 
@@ -3346,6 +3470,8 @@ enum EmbedEntry {
     /// note it is showing.
     Ready {
         body: SharedString,
+        /// The whole note, when `body` embeds a section of it.
+        note_text: SharedString,
         absolute: PathBuf,
     },
     /// The target resolved, but could not be read or has no such heading.
@@ -3392,13 +3518,20 @@ const MAX_EMBED_DEPTH: usize = 6;
 enum EmbedState {
     Loading,
     Missing,
+    /// `absolute` is the note to open, or `None` for a section of the same note.
     Recursive {
-        absolute: PathBuf,
+        absolute: Option<PathBuf>,
     },
     Ready {
         body: SharedString,
+        note_text: SharedString,
         absolute: PathBuf,
     },
+    /// A section of the note the embed is written in.
+    OwnSection {
+        body: SharedString,
+    },
+    MissingSection,
 }
 
 impl EmbedState {
@@ -3408,9 +3541,11 @@ impl EmbedState {
     fn image_base_directory(&self, embedding_directory: Option<&Path>) -> Option<PathBuf> {
         match self {
             Self::Ready { absolute, .. } => absolute.parent().map(Path::to_path_buf),
-            Self::Loading | Self::Missing | Self::Recursive { .. } => {
-                embedding_directory.map(Path::to_path_buf)
-            }
+            Self::Loading
+            | Self::Missing
+            | Self::Recursive { .. }
+            | Self::OwnSection { .. }
+            | Self::MissingSection => embedding_directory.map(Path::to_path_buf),
         }
     }
 }
@@ -3437,8 +3572,13 @@ fn embed_state(
                 EmbedState::Loading
             }
             EmbedEntry::Missing | EmbedEntry::Unreadable { .. } => EmbedState::Missing,
-            EmbedEntry::Ready { body, absolute } => EmbedState::Ready {
+            EmbedEntry::Ready {
+                body,
+                note_text,
+                absolute,
+            } => EmbedState::Ready {
                 body: body.clone(),
+                note_text: note_text.clone(),
                 absolute: absolute.clone(),
             },
         };
@@ -3502,10 +3642,15 @@ fn embed_state(
                     };
                     match body {
                         Some(body) => EmbedEntry::Ready {
+                            note_text: if sections::embeds_own_section(&body) {
+                                SharedString::from(text)
+                            } else {
+                                SharedString::default()
+                            },
                             body: SharedString::from(body),
                             absolute,
                         },
-                        // The note exists but has no such heading.
+                        // The note exists but has no such section.
                         None => EmbedEntry::Unreadable { absolute },
                     }
                 }
@@ -3670,31 +3815,12 @@ fn without_properties(text: &str) -> &str {
     text
 }
 
-/// The slice of a note under one heading: from that heading to the next one at
-/// the same or a higher level. Returns `None` when the note has no such
-/// heading, which the card reports rather than silently embedding everything.
+/// The part of a note an embed's `#section` names, ready to be drawn as a note
+/// of its own. Returns `None` when the note has no such section, which the card
+/// reports rather than silently embedding everything.
 fn embed_section(text: &str, section: &str) -> Option<String> {
-    let wanted = section.trim().to_lowercase();
-
-    let mut lines = text.lines().enumerate();
-    let (start, level) = lines.find_map(|(index, line)| {
-        let (level, title) = heading_title(line)?;
-        (title.to_lowercase() == wanted).then_some((index, level))
-    })?;
-
-    let end = text
-        .lines()
-        .enumerate()
-        .skip(start + 1)
-        .find(|(_, line)| heading_title(line).is_some_and(|(found, _)| found <= level))
-        .map_or(text.lines().count(), |(index, _)| index);
-    Some(
-        text.lines()
-            .take(end)
-            .skip(start)
-            .collect::<Vec<_>>()
-            .join("\n"),
-    )
+    let range = sections::section_range(text, section)?;
+    Some(sections::section_body(text, range))
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -4617,9 +4743,9 @@ fn index_before_dedent(original: &str, columns: u32, dedented_index: usize) -> u
 
 /// Reveals a widget's source with the cursor at `source_index`, an index into
 /// the markdown string the widget renders, which starts at the block's start
-/// offset, with up to `indent_columns` of each line's indentation removed.
-/// Returns false when the editor is gone so the widget can fall back to its
-/// own text selection.
+/// offset, without its comments and block ids and with up to `indent_columns`
+/// of each line's indentation removed. Returns false when the editor is gone
+/// so the widget can fall back to its own text selection.
 fn reveal_at_source_index(
     editor: &WeakEntity<Editor>,
     range: &Range<Anchor>,
@@ -4633,14 +4759,21 @@ fn reveal_at_source_index(
             let snapshot = editor.buffer().read(cx).snapshot(cx);
             let start = range.start.to_offset(&snapshot).0;
             let end = range.end.to_offset(&snapshot).0;
+            let hidden = editor
+                .addon::<LivePreviewAddon>()
+                .and_then(|addon| addon.markers.as_ref())
+                .map(|markers| markers.hidden_offsets(&snapshot))
+                .unwrap_or_default();
             let source_index = if indent_columns == 0 {
                 source_index
             } else {
                 let original: String = snapshot
                     .text_for_range(MultiBufferOffset(start)..MultiBufferOffset(end))
                     .collect();
+                let original = comments::without_ranges(&original, start, &hidden);
                 index_before_dedent(&original, indent_columns, source_index)
             };
+            let source_index = comments::index_before_hiding(source_index, start, &hidden);
             // The widget's mini-document can carry appended reference
             // definitions past the block's own text; clamp to the block.
             let offset = snapshot.clip_offset(
@@ -8272,31 +8405,19 @@ fn open_wikilink(editor: &WeakEntity<Editor>, target: &str, window: &mut Window,
         .detach_and_log_err(cx);
 }
 
-/// Moves the cursor to the first heading titled `section` (case-insensitive,
-/// any level), scrolling it into view. Markdown fragments usually spell the
-/// heading as a slug (`#my-heading` for `# My Heading`), so a slug of the
-/// title matches too. A note without that heading is left where it is.
+/// Moves the cursor to the heading or block `section` names, scrolling it into
+/// view. Markdown fragments usually spell the heading as a slug (`#my-heading`
+/// for `# My Heading`), so a slug of the title matches too. A note without that
+/// section is left where it is.
 fn jump_to_heading(
     editor: &mut Editor,
     section: &str,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
-    let wanted = section.to_lowercase();
     let snapshot = editor.buffer().read(cx).snapshot(cx);
-    let row = (0..=snapshot.max_point().row).find(|row| {
-        let line: String = snapshot
-            .text_for_range(
-                Point::new(*row, 0)..Point::new(*row, snapshot.line_len(MultiBufferRow(*row))),
-            )
-            .collect();
-        heading_title(&line).is_some_and(|(_, title)| {
-            let title = title.to_lowercase();
-            title == wanted || heading_slug(&title) == wanted
-        })
-    });
-    if let Some(row) = row {
-        let start = Point::new(row, 0);
+    if let Some(range) = sections::section_range(&snapshot.text(), section) {
+        let start = MultiBufferOffset(range.start);
         editor.change_selections(
             editor::SelectionEffects::scroll(editor::scroll::Autoscroll::center()),
             window,
@@ -8356,14 +8477,22 @@ fn render_embed_block(
             .map(|body| body.render(block_cx.window, block_cx.app));
         let open_editor = editor.clone();
         let open_path = match &state {
-            EmbedState::Ready { absolute, .. } | EmbedState::Recursive { absolute } => {
-                Some(absolute.clone())
-            }
-            EmbedState::Loading | EmbedState::Missing => None,
+            EmbedState::Ready { absolute, .. } => Some(absolute.clone()),
+            EmbedState::Recursive { absolute } => absolute.clone(),
+            EmbedState::Loading
+            | EmbedState::Missing
+            | EmbedState::OwnSection { .. }
+            | EmbedState::MissingSection => None,
         };
+        // The label of a section of the same note is the section's name.
+        let own_section = matches!(
+            &state,
+            EmbedState::OwnSection { .. } | EmbedState::Recursive { absolute: None }
+        )
+        .then(|| SharedString::from(format!("#{label}")));
         // Accent color promises a click. A target that has not resolved has
         // nothing to open, so its header recedes instead of lying.
-        let label_color = if open_path.is_some() {
+        let label_color = if open_path.is_some() || own_section.is_some() {
             accent_color
         } else {
             muted_color
@@ -8405,6 +8534,15 @@ fn render_embed_block(
                                     open_embedded_note(&open_editor, path.clone(), window, cx);
                                 })
                             })
+                            .when_some(own_section, |this, target| {
+                                let editor = editor.clone();
+                                this.on_mouse_down(MouseButton::Left, |_, window, _| {
+                                    window.prevent_default()
+                                })
+                                .on_click(move |_, window, cx| {
+                                    open_wikilink(&editor, &target, window, cx);
+                                })
+                            })
                             .child(
                                 Icon::new(IconName::Link)
                                     .size(IconSize::XSmall)
@@ -8425,8 +8563,9 @@ fn render_embed_block(
                             ),
                     )
                     .map(|this| match (&state, body_element) {
-                        (EmbedState::Ready { .. }, Some(element)) => this.child(element),
-                        (EmbedState::Ready { .. }, None) => this,
+                        (EmbedState::Ready { .. } | EmbedState::OwnSection { .. }, element) => {
+                            this.children(element)
+                        }
                         (EmbedState::Recursive { .. }, _) => {
                             this.child(div().text_color(muted_color).child("Recursive embed."))
                         }
@@ -8434,6 +8573,11 @@ fn render_embed_block(
                             div()
                                 .text_color(muted_color)
                                 .child("No note in this project answers to that name."),
+                        ),
+                        (EmbedState::MissingSection, _) => this.child(
+                            div()
+                                .text_color(muted_color)
+                                .child("This note has no such section."),
                         ),
                         _ => this.child(div().text_color(muted_color).child("Loading\u{2026}")),
                     }),
@@ -8655,6 +8799,12 @@ struct CalloutParent {
     /// The notes being drawn, from the outermost in, so that two notes
     /// embedding each other do not nest forever.
     embed_ancestors: Vec<PathBuf>,
+    /// The same for the sections of one note that embed each other.
+    embed_sections: Vec<SharedString>,
+    /// The whole note this body is part of, when the body embeds a section of
+    /// it. The body cannot read it from the note's editor, which is in the
+    /// middle of an update when the body is recomputed.
+    note_text: SharedString,
     quarto: bool,
 }
 
@@ -8711,8 +8861,11 @@ impl CalloutBodyEditor {
             (state.editor.clone(), state.parent.muted_text())
         };
         let editor = editor.unwrap_or_else(|| {
-            let parent = self.body.state.lock().parent.clone();
-            let editor = self.create_editor(parent, window, cx);
+            let (source, parent) = {
+                let state = self.body.state.lock();
+                (state.source.clone(), state.parent.clone())
+            };
+            let editor = self.create_editor(source, parent, window, cx);
             self.body.state.lock().editor = Some(editor.clone());
             editor
         });
@@ -8748,12 +8901,13 @@ impl CalloutBodyEditor {
 
     fn create_editor(
         &self,
+        source: SharedString,
         parent: CalloutParent,
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<Editor> {
         let buffer = cx.new(|cx| {
-            let mut buffer = Buffer::local(self.body.source.to_string(), cx);
+            let mut buffer = Buffer::local(source.to_string(), cx);
             if let Some(language_registry) = self.language_registry.clone() {
                 buffer.set_language_registry(language_registry);
             }
@@ -8926,6 +9080,7 @@ fn set_callout_parent(body: &mut Editor, parent: CalloutParent, cx: &mut Context
         current.base_directory != parent.base_directory
             || current.definitions != parent.definitions
             || current.quarto != parent.quarto
+            || current.note_text != parent.note_text
             || current.muted_text() != parent.muted_text()
     });
     addon.callout = Some(parent);
@@ -10042,6 +10197,9 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
         snapshot: &multibuffer_snapshot,
         prose_regions: Vec::new(),
         code_spans: Vec::new(),
+        literal_regions: Vec::new(),
+        comments: Vec::new(),
+        hidden: Vec::new(),
         heading_regions: Vec::new(),
         last_table_end_row: None,
         references_heading: None,
@@ -10088,6 +10246,7 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
         extraction.walk_inline_layer(root);
     }
 
+    extraction.scan_comments();
     extraction.scan_wikilinks();
     extraction.scan_citations();
     extraction.scan_footnotes();
@@ -10099,6 +10258,7 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
         extraction.scan_quarto_callouts();
         extraction.scan_quarto_attributes();
     }
+    extraction.hide_comments_and_block_ids();
     let soft_breaks = extraction.soft_breaks();
 
     let Extraction {
@@ -10119,6 +10279,7 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
         highlights,
         tags,
         code,
+        hidden,
         ..
     } = extraction;
 
@@ -10146,6 +10307,27 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
         }
     });
 
+    let note_text = match editor
+        .addon::<LivePreviewAddon>()
+        .and_then(|addon| addon.callout.as_ref())
+    {
+        Some(parent) => parent.note_text.clone(),
+        None if sections::embeds_own_section(&text) => SharedString::from(text.clone()),
+        None => SharedString::default(),
+    };
+    let own_sections = blocks
+        .iter()
+        .filter_map(|block| match &block.kind {
+            BlockRenderKind::Embed {
+                target,
+                section: Some(section),
+            } if target.is_empty() => {
+                Some((section.clone(), OwnSection::find(&note_text, section)?))
+            }
+            _ => None,
+        })
+        .collect();
+
     Some(MarkerSet {
         inline,
         blocks,
@@ -10165,6 +10347,9 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
         tags,
         code,
         soft_breaks,
+        note_text,
+        own_sections,
+        hidden,
     })
 }
 
@@ -10176,6 +10361,12 @@ struct Extraction<'a> {
     /// wikilinks and the like only where they can occur.
     prose_regions: Vec<Range<usize>>,
     code_spans: Vec<Range<usize>>,
+    /// Code blocks, `$` formulas and properties, where `%%` and `^id` are text.
+    literal_regions: Vec<Range<usize>>,
+    /// `%%comments%%`, sorted and disjoint. They are in `code_spans` as well.
+    comments: Vec<Range<usize>>,
+    /// See [`MarkerSet::hidden`].
+    hidden: Vec<Range<Anchor>>,
     /// The text of ATX headings, where formulas pair as in a paragraph.
     heading_regions: Vec<Range<usize>>,
     /// End row of the last table block pushed, for deduplicating table nodes
@@ -10349,6 +10540,7 @@ impl Extraction<'_> {
             return;
         }
 
+        self.literal_regions.push(node.byte_range());
         if display && self.node_is_alone_on_its_lines(node) {
             let (start_row, end_row) = self.node_rows(node);
             self.push_block_rows(
@@ -10514,7 +10706,7 @@ impl Extraction<'_> {
         }
     }
 
-    /// Whether only whitespace shares the node's first and last lines with it.
+    /// Whether the node is all the reader sees on its first and last lines.
     fn node_is_alone_on_its_lines(&self, node: tree_sitter::Node) -> bool {
         self.range_is_alone_on_its_lines(node.byte_range())
     }
@@ -10529,9 +10721,7 @@ impl Extraction<'_> {
         let before = self.text.get(line_start..range.start);
         let after = self.text.get(range.end..line_end);
         match (before, after) {
-            (Some(before), Some(after)) => {
-                before.chars().all(char::is_whitespace) && after.chars().all(char::is_whitespace)
-            }
+            (Some(before), Some(after)) => comments::nothing_shown_beside(before, after),
             _ => false,
         }
     }
@@ -10718,7 +10908,9 @@ impl Extraction<'_> {
                         );
                     }
                 }
+                "indented_code_block" => self.literal_regions.push(node.byte_range()),
                 "fenced_code_block" => {
+                    self.literal_regions.push(node.byte_range());
                     let (start_row, end_row) = self.node_rows(node);
                     self.push_block_rows(
                         start_row,
@@ -10728,6 +10920,7 @@ impl Extraction<'_> {
                     );
                 }
                 "minus_metadata" | "plus_metadata" => {
+                    self.literal_regions.push(node.byte_range());
                     let (start_row, end_row) = self.node_rows(node);
                     // The card adds a "Properties" header and an "Add
                     // property" row beyond the property lines themselves.
@@ -11177,13 +11370,7 @@ impl Extraction<'_> {
             .snapshot
             .offset_to_point(MultiBufferOffset(embed_start))
             .row;
-        let line_start = self.snapshot.point_to_offset(Point::new(row, 0));
-        let line_end = self
-            .snapshot
-            .point_to_offset(Point::new(row, self.snapshot.line_len(MultiBufferRow(row))));
-        let line_text: String = self.snapshot.text_for_range(line_start..line_end).collect();
-        let embed_text = self.text.get(embed_start..embed_end).unwrap_or_default();
-        if line_text.trim() != embed_text.trim() {
+        if !self.range_is_alone_on_its_lines(embed_start..embed_end) {
             return;
         }
 
@@ -11234,9 +11421,9 @@ impl Extraction<'_> {
             Some((target, section)) => (target.trim(), Some(section.trim().to_string())),
             None => (target, None),
         };
-        // `![[#Heading]]`, an embed of the current note's own section, needs
-        // no resolution and is not handled here.
-        if target.is_empty() {
+        // `![[#Heading]]` embeds a section of the note itself.
+        let names_nothing = section.as_ref().is_none_or(String::is_empty);
+        if target.is_empty() && (names_nothing || !inner.starts_with('#')) {
             return;
         }
         self.push_block_rows(
@@ -11640,18 +11827,8 @@ impl Extraction<'_> {
 
     /// Whether this single-line node is the only content on its line.
     fn is_alone_on_line(&self, node: tree_sitter::Node) -> bool {
-        if node.start_position().row != node.end_position().row {
-            return false;
-        }
-        let row = node.start_position().row as u32;
-        let line_start = self.snapshot.point_to_offset(Point::new(row, 0));
-        let line_end = self
-            .snapshot
-            .point_to_offset(Point::new(row, self.snapshot.line_len(MultiBufferRow(row))));
-        let line_text: String = self.snapshot.text_for_range(line_start..line_end).collect();
-        self.text
-            .get(node.byte_range())
-            .is_some_and(|node_text| line_text.trim() == node_text.trim())
+        node.start_position().row == node.end_position().row
+            && self.node_is_alone_on_its_lines(node)
     }
 
     /// Obsidian's image size syntax: `![alt|640](p)` or `![alt|640x480](p)`.
@@ -12472,9 +12649,11 @@ fn heading_level(node: tree_sitter::Node) -> u32 {
     6
 }
 
+mod comments;
 mod diagram_tab;
 mod note_files;
 mod pdf_page;
+mod sections;
 
 #[cfg(test)]
 mod tests;
