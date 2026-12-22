@@ -34,6 +34,38 @@ pub(crate) struct Sheet {
     pub shown_rows: Option<usize>,
 }
 
+/// The cursor as it was put on the last piece of a note when that was
+/// uncovered. Nothing is covered any more, but the piece is what the reader was
+/// waiting for, so it stays drawn like the ones before it for as long as this
+/// is the cursor. Setting a cursor anew changes its id, so a click on the piece
+/// opens it although the cursor is there already.
+#[derive(PartialEq)]
+pub(crate) struct LastPiece {
+    selection_id: usize,
+    cursor: Range<Anchor>,
+}
+
+impl LastPiece {
+    fn at_cursor(editor: &Editor) -> Self {
+        let selection = editor.selections.newest_anchor();
+        Self {
+            selection_id: selection.id,
+            cursor: selection.range(),
+        }
+    }
+}
+
+/// Whether everything showing stays drawn, wherever the cursor is.
+pub(crate) fn keeps_page_drawn(editor: &Editor) -> bool {
+    editor.addon::<LivePreviewAddon>().is_some_and(|addon| {
+        addon.sheet.is_some()
+            || addon
+                .last_piece
+                .as_ref()
+                .is_some_and(|last_piece| *last_piece == LastPiece::at_cursor(editor))
+    })
+}
+
 impl Sheet {
     pub(crate) fn covers(&self, position: &Anchor, snapshot: &MultiBufferSnapshot) -> bool {
         position.to_offset(snapshot) >= self.from.to_offset(snapshot)
@@ -108,9 +140,7 @@ pub(crate) fn register(
         &this,
         window,
         |editor, _, event: &EditorEvent, window, cx| match event {
-            EditorEvent::BufferEdited => {
-                lift_sheet(editor, cx);
-            }
+            EditorEvent::BufferEdited => put_sheet_away(editor, cx),
             EditorEvent::SelectionsChanged { .. } => follow_selections(editor, window, cx),
             _ => {}
         },
@@ -120,7 +150,7 @@ pub(crate) fn register(
     subscriptions.push(
         cx.subscribe(&buffer, |editor, _, event: &multi_buffer::Event, cx| {
             if matches!(event, multi_buffer::Event::Reloaded) {
-                lift_sheet(editor, cx);
+                put_sheet_away(editor, cx);
             }
         }),
     );
@@ -215,12 +245,12 @@ pub(crate) fn lay_sheet(
         from: snapshot.anchor_after(MultiBufferOffset(from)),
         shown_rows,
     };
-    set_sheet(editor, Some(sheet), cx);
+    set_sheet(editor, Some(sheet), None, cx);
     keep_selections_before(editor, from, window, cx);
 }
 
-/// Uncovers the next piece and puts the cursor on it. False when there is no
-/// sheet.
+/// Uncovers the next piece and puts the cursor on it. After the last one there
+/// is no sheet any more. False when there was none.
 pub(crate) fn uncover_next(
     editor: &mut Editor,
     window: &mut Window,
@@ -253,7 +283,8 @@ pub(crate) fn uncover_next(
         // Uncovering a piece inside the reader's own fold shows nothing.
         let next = below.find(|piece| !is_within_any(piece, &folds));
         let Some(Range { start, end }) = next else {
-            return lift_sheet(editor, cx);
+            set_sheet(editor, None, Some(LastPiece::at_cursor(editor)), cx);
+            return true;
         };
         let shown_rows = Derivation::ending_at(end, &markers, &text, &snapshot, cx).map(|_| 1);
         (start, end, shown_rows)
@@ -264,11 +295,12 @@ pub(crate) fn uncover_next(
         from: snapshot.anchor_after(MultiBufferOffset(from)),
         shown_rows,
     });
-    set_sheet(editor, sheet, cx);
     let cursor = MultiBufferOffset(cursor);
     editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
         selections.select_ranges([cursor..cursor]);
     });
+    let last_piece = sheet.is_none().then(|| LastPiece::at_cursor(editor));
+    set_sheet(editor, sheet, last_piece, cx);
     scroll_to_piece(editor, window, cx);
     // A widget has the height it was estimated at until it has been drawn,
     // and callbacks for a frame run before that frame is.
@@ -288,16 +320,27 @@ pub(crate) fn lift_sheet(editor: &mut Editor, cx: &mut Context<Editor>) -> bool 
     if sheet(editor).is_none() {
         return false;
     }
-    set_sheet(editor, None, cx);
+    set_sheet(editor, None, None, cx);
     true
+}
+
+/// Leaves neither a sheet nor a last piece that stays drawn.
+fn put_sheet_away(editor: &mut Editor, cx: &mut Context<Editor>) {
+    let is_away = editor
+        .addon::<LivePreviewAddon>()
+        .is_none_or(|addon| addon.sheet.is_none() && addon.last_piece.is_none());
+    if !is_away {
+        set_sheet(editor, None, None, cx);
+    }
 }
 
 /// Lifts the sheet before a command edits the note. To the editor's commands
 /// the covered text is part of the last line showing, so one that deletes or
-/// copies that line, or the rest of it, would take the whole note along.
+/// copies that line, or the rest of it, would take the whole note along. What a
+/// widget stands in for is on one line in the same way.
 pub(crate) fn prepare_edit(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     follow_selections(editor, window, cx);
-    lift_sheet(editor, cx);
+    put_sheet_away(editor, cx);
 }
 
 fn sheet(editor: &Editor) -> Option<Sheet> {
@@ -308,11 +351,17 @@ fn markers(editor: &Editor) -> Option<Arc<MarkerSet>> {
     editor.addon::<LivePreviewAddon>()?.markers.clone()
 }
 
-fn set_sheet(editor: &mut Editor, sheet: Option<Sheet>, cx: &mut Context<Editor>) {
+fn set_sheet(
+    editor: &mut Editor,
+    sheet: Option<Sheet>,
+    last_piece: Option<LastPiece>,
+    cx: &mut Context<Editor>,
+) {
     let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
         return;
     };
     addon.sheet = sheet;
+    addon.last_piece = last_piece;
     let markers = addon.markers.clone();
     apply_heading_line_styles(editor, markers.as_deref(), cx);
     apply_decorations(editor, cx);
@@ -370,6 +419,12 @@ fn is_on_last_row(editor: &Editor, cx: &mut Context<Editor>) -> bool {
 /// cursor is drawn. A selection that starts among the covered text is a jump
 /// to it, from a search or a link, and that asks to see it.
 fn follow_selections(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    if !keeps_page_drawn(editor)
+        && let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
+    {
+        // Coming back to the last piece is not uncovering it.
+        addon.last_piece = None;
+    }
     let Some(sheet) = sheet(editor) else {
         return;
     };

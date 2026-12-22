@@ -71,7 +71,7 @@ const MARKDOWN: &str = "Markdown";
 const MARKDOWN_INLINE: &str = "Markdown-Inline";
 
 pub use citations::{Bibliography, CitationCompletionProvider, CitationSemanticsProvider};
-use sheet::Sheet;
+use sheet::{LastPiece, Sheet};
 use still_page::{FormulaDrawing, LastDrawing, RevealSignature, reveal_signature};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -820,6 +820,7 @@ fn attach_live_preview(
         },
         note_font_family: None,
         sheet: None,
+        last_piece: None,
         image_cache,
         image_files: Default::default(),
         pdf_pages: pdf_page::PageStore::new(
@@ -963,6 +964,7 @@ struct LivePreviewAddon {
     /// What covers the end of the note while it is being studied piece by
     /// piece. See [`sheet::lay_sheet`].
     sheet: Option<Sheet>,
+    last_piece: Option<LastPiece>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1020,8 +1022,7 @@ fn reveal_editable_blocks_toward(editor: &mut Editor, upward: bool, cx: &mut Con
 
 impl Addon for LivePreviewAddon {
     fn before_edit(&self) -> Option<editor::BeforeEdit> {
-        self.sheet
-            .is_some()
+        (self.sheet.is_some() || self.last_piece.is_some())
             .then_some(sheet::prepare_edit as editor::BeforeEdit)
     }
 
@@ -2305,7 +2306,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     remove_stale_restored_folds(editor, cx);
 
     let reveals_source = still_page::reveals_source(editor);
-    let selection_rows = if reveals_source && sheet.is_none() {
+    let selection_rows = if reveals_source && !sheet::keeps_page_drawn(editor) {
         selection_row_ranges(editor, &snapshot)
     } else {
         Vec::new()
@@ -3514,6 +3515,7 @@ fn clear_decorations(
         addon.concealed_math.clear();
         // Nothing left is drawn, so there is no page to cover.
         addon.sheet = None;
+        addon.last_piece = None;
     }
     update_math_requests(editor, HashSet::default(), cx);
     apply_math_line_styles(editor, cx);

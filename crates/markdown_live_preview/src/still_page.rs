@@ -18,7 +18,7 @@ use crate::{
     MathEntry, fit_display_math,
     note_files::{Lookup, RESCAN_INTERVAL},
     note_font, rows_intersect, selection_offset_ranges, selection_row_ranges,
-    sheet::Sheet,
+    sheet::{Sheet, keeps_page_drawn},
 };
 
 /// Everything `apply_decorations` takes from the selections and the focus. A
@@ -68,7 +68,7 @@ pub(crate) fn reveal_signature(
     let sheet = editor
         .addon::<LivePreviewAddon>()
         .and_then(|addon| addon.sheet.clone());
-    let (rows, offsets) = if reveals_source && sheet.is_none() {
+    let (rows, offsets) = if reveals_source && !keeps_page_drawn(editor) {
         (
             selection_row_ranges(editor, snapshot),
             selection_offset_ranges(editor, snapshot),

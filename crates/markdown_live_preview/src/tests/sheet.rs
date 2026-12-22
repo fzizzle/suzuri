@@ -537,6 +537,188 @@ async fn test_hidden_text_is_not_a_stop(cx: &mut TestAppContext) {
     assert_eq!(sheet(&mut cx), None);
 }
 
+/// Lays the sheet from the first line of `note` and uncovers all of it.
+fn uncover_all(note: &str, cx: &mut EditorTestContext) {
+    cx.set_state(note);
+    cx.executor().run_until_parked();
+    press(cx, ToggleSheet);
+    assert!(sheet(cx).is_some());
+    for _ in 0..10 {
+        if sheet(cx).is_none() {
+            break;
+        }
+        press(cx, MoveDown);
+    }
+    assert_eq!(sheet(cx), None);
+}
+
+/// What is on the page: its text, and each widget with whether it stands in for
+/// its source.
+fn page(cx: &mut EditorTestContext) -> (String, Vec<(String, bool)>) {
+    let widgets = cx.update_editor(|editor, _, _| {
+        let addon = editor.addon::<LivePreviewAddon>().unwrap();
+        let blocks = addon.applied_blocks.iter();
+        blocks
+            .map(|block| (block.source.clone(), !block.below))
+            .collect()
+    });
+    (cx.display_text(), widgets)
+}
+
+fn set_cursor(cx: &mut EditorTestContext, point: Point) {
+    cx.update_editor(|editor, window, cx| {
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([point..point]);
+        });
+    });
+    cx.executor().run_until_parked();
+}
+
+const LAST_PIECES: [&str; 8] = [
+    "$$ a = b $$",
+    "$$\n\\begin{aligned}\na &= b \\\\\n  &= c\n\\end{aligned}\n$$",
+    "> [!note] Last\n> body",
+    "> quoted\n> text",
+    "| a | b |\n| - | - |\n| c | d |",
+    "![[figure.png]]",
+    "## Last heading",
+    "**Bold** and $x$ in the last line.",
+];
+
+#[gpui::test]
+async fn test_the_last_piece_stays_drawn(cx: &mut TestAppContext) {
+    let mut cx = open("ˇ", cx).await;
+    for piece in LAST_PIECES {
+        for end in ["", "\n\n"] {
+            let note = format!("topˇ\n\n{piece}{end}");
+            cx.set_state(&note);
+            cx.executor().run_until_parked();
+            let drawn = page(&mut cx);
+
+            uncover_all(&note, &mut cx);
+            let on_piece = cursor(&mut cx);
+            assert!(on_piece.row >= 2, "{piece}");
+            assert_eq!(page(&mut cx), drawn, "{piece}");
+
+            // Neither key has a sheet to lift or anything to cover.
+            press(&mut cx, Cancel);
+            press(&mut cx, ToggleSheet);
+            assert_eq!(sheet(&mut cx), None, "{piece}");
+            assert_eq!(page(&mut cx), drawn, "{piece}");
+
+            // Setting the cursor where it is already is what a click does.
+            set_cursor(&mut cx, on_piece);
+            let opened = page(&mut cx);
+            let opens_at_the_cursor = !piece.starts_with(['|', '!']);
+            assert_eq!(opened != drawn, opens_at_the_cursor, "{piece}");
+
+            // From here on the page is as it would be had there been no sheet.
+            set_cursor(&mut cx, Point::new(0, 0));
+            assert_eq!(page(&mut cx), drawn, "{piece}");
+            set_cursor(&mut cx, on_piece);
+            assert_eq!(page(&mut cx), opened, "{piece}");
+        }
+    }
+}
+
+#[gpui::test]
+async fn test_moving_on_the_last_piece_opens_it(cx: &mut TestAppContext) {
+    let mut cx = open("ˇ", cx).await;
+    let note = "topˇ\n\n**Bold** and $x$";
+    uncover_all(note, &mut cx);
+    assert_eq!(cx.display_text(), "top\n\nBold and ⋯");
+    press(&mut cx, MoveRight);
+    assert_eq!(cx.display_text(), "top\n\n**Bold** and ⋯");
+    // The same cursor in the same place, but it was moved there.
+    press(&mut cx, MoveLeft);
+    assert_eq!(cursor(&mut cx), Point::new(2, 0));
+    assert_eq!(cx.display_text(), "top\n\n**Bold** and ⋯");
+
+    // Down goes on to the second line of a quote, as it always does.
+    uncover_all("topˇ\n\n> quoted\n> text", &mut cx);
+    assert_eq!(applied_block_count(&mut cx), 1);
+    press(&mut cx, MoveDown);
+    assert_eq!(cursor(&mut cx).row, 3);
+    assert!(cx.display_text().ends_with("> quoted\n> text"));
+
+    // Leaving a formula upwards leaves it drawn.
+    uncover_all("topˇ\n\n$$\na\n$$\n", &mut cx);
+    let drawn = page(&mut cx);
+    press(&mut cx, MoveUp);
+    assert!(cursor(&mut cx).row < 2);
+    assert_eq!(page(&mut cx), drawn);
+}
+
+#[gpui::test]
+async fn test_clicking_the_last_piece_opens_it(cx: &mut TestAppContext) {
+    let mut cx = open("ˇ", cx).await;
+    for (piece, selector) in [
+        ("> [!note] Last\n> body", "mdlp-callout-title-Last"),
+        ("> quoted\n> text", "mdlp-prose-block"),
+    ] {
+        uncover_all(&format!("topˇ\n\n{piece}\n"), &mut cx);
+        assert_eq!(applied_block_count(&mut cx), 1);
+        click_debug_element(&mut cx, selector);
+        assert_eq!(applied_block_count(&mut cx), 0, "{piece}");
+        assert!(cx.display_text().contains(piece));
+    }
+}
+
+/// To the editor all of a widget is on one line.
+#[gpui::test]
+async fn test_editing_the_last_piece_edits_its_source(cx: &mut TestAppContext) {
+    let mut cx = open("ˇ", cx).await;
+    let commands: Vec<Box<dyn gpui::Action>> = vec![
+        Box::new(Delete),
+        Box::new(DeleteLine),
+        Box::new(DeleteToEndOfLine),
+        Box::new(DuplicateLineDown),
+        Box::new(JoinLines),
+        Box::new(NewlineBelow),
+    ];
+    for piece in ["$$\na = b\n$$", "> quoted\n> text"] {
+        for command in &commands {
+            let mut run = |covered: bool| {
+                let note = format!("topˇ\n\n{piece}\n");
+                if covered {
+                    uncover_all(&note, &mut cx);
+                } else {
+                    cx.set_state(&note);
+                    cx.executor().run_until_parked();
+                    set_cursor(&mut cx, Point::new(2, 0));
+                }
+                cx.update(|window, cx| window.dispatch_action(command.boxed_clone(), cx));
+                cx.executor().run_until_parked();
+                (cx.buffer_text(), cursor(&mut cx), page(&mut cx))
+            };
+            let expected = run(false);
+            assert_eq!(run(true), expected, "{} in {piece:?}", command.name());
+        }
+    }
+
+    // An edit that leaves the cursor alone.
+    uncover_all("topˇ\n\n> quoted\n> text", &mut cx);
+    cx.update_buffer(|buffer, cx| buffer.edit([(0..0, "the ")], None, cx));
+    cx.executor().run_until_parked();
+    assert!(cx.display_text().ends_with("> quoted\n> text"));
+}
+
+/// Nothing shows when what is left is folded away, so what does stays drawn.
+#[gpui::test]
+async fn test_uncovering_only_a_fold_opens_nothing(cx: &mut TestAppContext) {
+    let mut cx = open("topˇ\n\n> quoted\n> text\n\ngamma\n\ndelta", cx).await;
+    cx.update_editor(|editor, window, cx| {
+        editor.fold_ranges(vec![Point::new(5, 0)..Point::new(7, 5)], false, window, cx);
+    });
+    press(&mut cx, ToggleSheet);
+    press(&mut cx, MoveDown);
+    assert_eq!(cursor(&mut cx), Point::new(2, 0));
+    press(&mut cx, MoveDown);
+    assert_eq!(sheet(&mut cx), None);
+    assert_eq!(applied_block_count(&mut cx), 1);
+    assert!(!cx.display_text().contains("quoted"));
+}
+
 #[gpui::test]
 async fn test_covered_formulas_stay_typeset(cx: &mut TestAppContext) {
     let mut cx = open(
