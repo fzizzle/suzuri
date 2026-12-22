@@ -30,8 +30,11 @@
 //! the editor.
 
 mod cover_rows;
+mod number_check;
+mod units;
 
 pub use cover_rows::{cover_rows, row_count, row_starts};
+pub use number_check::{NumberMismatch, check_numbers, count_checked_pairs};
 
 use anyhow::{Context as _, Result};
 use gpui::{Hsla, Rgba};

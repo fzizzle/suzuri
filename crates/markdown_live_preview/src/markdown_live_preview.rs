@@ -208,6 +208,7 @@ pub struct MarkdownLivePreviewSettings {
     pub block_quote_gap: Option<f32>,
     pub block_quote_paragraph_spacing: Option<f32>,
     pub pinned_question: bool,
+    pub number_check: bool,
 }
 
 impl Settings for MarkdownLivePreviewSettings {
@@ -237,6 +238,7 @@ impl Settings for MarkdownLivePreviewSettings {
                 .block_quote_paragraph_spacing
                 .filter(|value| value.is_finite() && *value >= 0.0),
             pinned_question: content.pinned_question.unwrap_or(false),
+            number_check: content.number_check.unwrap_or(false),
             heading_styles: MarkdownHeadingStyles {
                 h1: defaults.h1.with_content(heading_content.h1),
                 h2: defaults.h2.with_content(heading_content.h2),
@@ -3912,6 +3914,10 @@ enum MathEntry {
         /// exactly the space the glyphs occupy.
         width_em: f32,
         height_em: f32,
+        /// What each side of an equals sign gives, when they are numbers that
+        /// disagree. Kept whatever the setting says, so that turning the
+        /// number check on needs no new render.
+        number_mismatch: Option<SharedString>,
     },
     /// The formula does not parse. Callers keep showing the source, which is
     /// also what the user needs to see in order to fix it, marked with the
@@ -4093,6 +4099,8 @@ fn render_math_entry(key: &MathKey) -> MathEntry {
             width_em: rendered.width_em,
             height_em: rendered.height_em + rendered.depth_em,
             svg: Arc::from(rendered.svg.into_bytes()),
+            number_mismatch: math_render::check_numbers(&key.source)
+                .map(|mismatch| mismatch.description().into()),
         },
         Err(error) => MathEntry::Failed {
             message: error.root_cause().to_string().into(),
@@ -4448,6 +4456,7 @@ fn fold_placeholder(marker: &InlineMarker, editor: WeakEntity<Editor>) -> FoldPl
                             baseline_fraction,
                             width_em,
                             height_em,
+                            number_mismatch,
                         }) => {
                             let layout = InlineMathLayout::new(
                                 *baseline_fraction,
@@ -4457,6 +4466,7 @@ fn fold_placeholder(marker: &InlineMarker, editor: WeakEntity<Editor>) -> FoldPl
                                 cx,
                             );
                             div()
+                                .relative()
                                 .h(layout.element_height())
                                 .w(layout.width)
                                 .pt(layout.pad_top)
@@ -4468,6 +4478,12 @@ fn fold_placeholder(marker: &InlineMarker, editor: WeakEntity<Editor>) -> FoldPl
                                         .h(layout.height)
                                         .w(layout.width),
                                 )
+                                .children(number_check::mismatch_line(
+                                    fold_id,
+                                    number_mismatch.as_ref(),
+                                    layout.pad_top + layout.height,
+                                    cx,
+                                ))
                                 .into_any_element()
                         }
                         // While a render is in flight — and permanently for a
@@ -6309,7 +6325,9 @@ fn render_cell_pieces(
                                 baseline_fraction,
                                 width_em,
                                 height_em,
+                                number_mismatch,
                             }) => {
+                                let line_id = ElementId::Name(piece_id.clone());
                                 // The row centers its pieces, as the editor
                                 // centers inline elements in a line, so the
                                 // placeholder's padding puts the formula's
@@ -6323,6 +6341,7 @@ fn render_cell_pieces(
                                 );
                                 div()
                                     .debug_selector(move || piece_id.to_string())
+                                    .relative()
                                     .flex_none()
                                     .h(layout.element_height())
                                     .w(layout.width)
@@ -6335,6 +6354,12 @@ fn render_cell_pieces(
                                             .h(layout.height)
                                             .w(layout.width),
                                     )
+                                    .children(number_check::mismatch_line(
+                                        line_id,
+                                        number_mismatch.as_ref(),
+                                        layout.pad_top + layout.height,
+                                        cx,
+                                    ))
                                     .into_any_element()
                             }
                             entry => math_source_fallback(
@@ -9331,6 +9356,7 @@ fn render_math_block(
                 svg: document,
                 width_em,
                 height_em,
+                number_mismatch,
                 ..
             }) => {
                 let math_em = font_size * MATH_FONT_SCALE;
@@ -9338,11 +9364,23 @@ fn render_math_block(
                     gpui::size(math_em * *width_em, math_em * *height_em),
                     text_width - horizontal_padding * 2.0,
                 );
-                svg()
-                    .data(document)
-                    .text_color(text_color)
-                    .h(size.height)
-                    .w(size.width)
+                div()
+                    .relative()
+                    .flex_none()
+                    .child(
+                        svg()
+                            .data(document)
+                            .text_color(text_color)
+                            .h(size.height)
+                            .w(size.width),
+                    )
+                    // Below its own source the formula is still being written.
+                    .children(number_check::mismatch_line(
+                        block_cx.block_id,
+                        number_mismatch.as_ref().filter(|_| !below),
+                        size.height,
+                        cx,
+                    ))
                     .into_any_element()
             }
             _ if below => Empty.into_any_element(),
@@ -12775,6 +12813,7 @@ mod callout_title;
 mod comments;
 mod diagram_tab;
 mod note_files;
+mod number_check;
 mod pdf_page;
 mod question_strip;
 mod sections;

@@ -181,6 +181,10 @@
     // `[!question]` callout, or the text under a heading such as "Problem
     // statement" or "Exercise 2".
     "pinned_question": false,
+    // SUZURI: Whether to draw a faint line under a rendered formula when both
+    // sides of an equals sign are numbers and they disagree. Hovering over the
+    // formula says what each side gives.
+    "number_check": false,
   },
   // Citation settings
   "citations": {
