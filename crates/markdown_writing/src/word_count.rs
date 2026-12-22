@@ -5,7 +5,7 @@
 //! URLs behind links, the code, or the reference list. So this counts what a
 //! reader of the finished paper would read, the way a word processor would.
 
-use std::time::Duration;
+use std::{borrow::Cow, ops::Range, time::Duration};
 
 use editor::{Editor, EditorEvent};
 use gpui::{App, Entity, Subscription, Task, WeakEntity};
@@ -242,45 +242,13 @@ fn fence(line: &str) -> Option<String> {
 
 /// The words a reader of the finished document would read.
 pub(crate) fn count_words(text: &str) -> usize {
+    let text = without_comments(text);
     let mut words = 0;
-    let mut lines = text.lines().peekable();
-
-    if lines
-        .peek()
-        .is_some_and(|line| matches!(line.trim_end(), "---" | "+++"))
-    {
-        let opener = lines.next().unwrap_or_default().trim_end().to_string();
-        for line in lines.by_ref() {
-            let line = line.trim_end();
-            if line == opener || (opener == "---" && line == "...") {
-                break;
-            }
-        }
-    }
-
-    let mut open_fence: Option<String> = None;
-    let mut in_display_math = false;
     let mut in_comment = false;
     let mut skipped_section: Option<usize> = None;
 
-    for line in lines {
-        if let Some(marker) = &open_fence {
-            let trimmed = line.trim();
-            let closes = marker
-                .chars()
-                .next()
-                .is_some_and(|fence_character| trimmed.chars().all(|c| c == fence_character));
-            if closes && trimmed.len() >= marker.len() {
-                open_fence = None;
-            }
-            continue;
-        }
-        if in_display_math {
-            if line.trim_end().ends_with("$$") {
-                in_display_math = false;
-            }
-            continue;
-        }
+    for (_, line) in prose_lines(&text) {
+        let line = without_block_id(line);
         if let Some((level, title)) = heading(line) {
             if skipped_section.is_some_and(|skipped| level <= skipped) {
                 skipped_section = None;
@@ -291,15 +259,6 @@ pub(crate) fn count_words(text: &str) -> usize {
             }
         }
         if skipped_section.is_some() {
-            continue;
-        }
-        if let Some(marker) = fence(line) {
-            open_fence = Some(marker);
-            continue;
-        }
-        let trimmed = line.trim();
-        if trimmed.starts_with("$$") {
-            in_display_math = !(trimmed.len() > 2 && trimmed.ends_with("$$"));
             continue;
         }
 
@@ -333,6 +292,152 @@ pub(crate) fn count_words(text: &str) -> usize {
         words += count_line(&strip_inline(&visible));
     }
     words
+}
+
+/// The lines of a note that are not frontmatter, code blocks or display math,
+/// each with where it starts. After display math that is the rest of its line.
+fn prose_lines(text: &str) -> Vec<(usize, &str)> {
+    let mut prose = Vec::new();
+    let mut frontmatter: Option<&str> = None;
+    let mut open_fence: Option<String> = None;
+    let mut in_display_math = false;
+    let mut next_start = 0;
+    for line in text.split_inclusive('\n') {
+        let start = next_start;
+        next_start += line.len();
+        let trimmed = line.trim();
+        if start == 0 && matches!(line.trim_end(), "---" | "+++") {
+            frontmatter = Some(trimmed);
+            continue;
+        }
+        if let Some(opener) = frontmatter {
+            let line = line.trim_end();
+            if line == opener || (opener == "---" && line == "...") {
+                frontmatter = None;
+            }
+            continue;
+        }
+        if let Some(marker) = &open_fence {
+            let closes = marker
+                .chars()
+                .next()
+                .is_some_and(|fence_character| trimmed.chars().all(|c| c == fence_character));
+            if closes && trimmed.len() >= marker.len() {
+                open_fence = None;
+            }
+            continue;
+        }
+        if !in_display_math && let Some(marker) = fence(line) {
+            open_fence = Some(marker);
+            continue;
+        }
+        let formula = if in_display_math {
+            line
+        } else if let Some(formula) = line.trim_start().strip_prefix("$$") {
+            formula
+        } else {
+            prose.push((start, line));
+            continue;
+        };
+        let rest = formula.split_once("$$").map(|(_, rest)| rest);
+        in_display_math = rest.is_none();
+        prose.extend(rest.map(|rest| (next_start - rest.len(), rest)));
+    }
+    prose
+}
+
+/// The text without Obsidian's `%%comments%%`, which can run over many lines.
+/// As in the note itself, one that is never closed is no comment, and marks in
+/// a quote or a table pair only with each other: `50%%` can stand in both.
+fn without_comments(text: &str) -> Cow<'_, str> {
+    if !text.contains("%%") {
+        return Cow::Borrowed(text);
+    }
+    let mut comments: Vec<Range<usize>> = Vec::new();
+    let mut open_in_text = None;
+    // With the character that starts the lines of the quote or table.
+    let mut open_in_block: Option<(char, usize)> = None;
+    for (start, line) in prose_lines(text) {
+        let block = line
+            .trim_start()
+            .chars()
+            .next()
+            .filter(|first| matches!(first, '>' | '|'));
+        open_in_block = open_in_block.filter(|(open, _)| Some(*open) == block);
+        for mark in comment_marks(line) {
+            let mark = start + mark;
+            let open = match block {
+                Some(_) => open_in_block.take().map(|(_, open)| open),
+                None => open_in_text.take(),
+            };
+            match (open, block) {
+                (Some(open), _) => comments.push(open..mark + 2),
+                (None, Some(block)) => open_in_block = Some((block, mark)),
+                (None, None) => open_in_text = Some(mark),
+            }
+        }
+    }
+    comments.sort_by_key(|comment| comment.start);
+    let mut shown = String::with_capacity(text.len());
+    let mut shown_until = 0;
+    for comment in comments {
+        // One in a quote can be inside one around the quote.
+        if comment.start >= shown_until {
+            shown.push_str(&text[shown_until..comment.start]);
+            shown_until = comment.end;
+        }
+    }
+    shown.push_str(&text[shown_until..]);
+    Cow::Owned(shown)
+}
+
+/// Where each `%%` of a line starts, leaving out code and formulas.
+fn comment_marks(line: &str) -> Vec<usize> {
+    let mut marks = Vec::new();
+    let mut position = 0;
+    while let Some(found) = line[position..].find(['%', '`', '$']) {
+        position += found;
+        let rest = &line[position..];
+        position += if rest.starts_with("%%") {
+            marks.push(position);
+            2
+        } else if rest.starts_with('`') {
+            code_span_length(rest)
+        } else {
+            inline_math_length(rest).unwrap_or(1)
+        };
+    }
+    marks
+}
+
+/// The length of the code span that starts `text`, or of its backticks when
+/// no run of as many closes them.
+fn code_span_length(text: &str) -> usize {
+    let run_length = |text: &str| text.len() - text.trim_start_matches('`').len();
+    let opening = run_length(text);
+    let mut position = opening;
+    while let Some(found) = text[position..].find('`') {
+        position += found;
+        let run = run_length(&text[position..]);
+        position += run;
+        if run == opening {
+            return position;
+        }
+    }
+    opening
+}
+
+/// A line without the `^id` that names the block it ends, which a reader sees
+/// as little as a comment.
+fn without_block_id(line: &str) -> &str {
+    let line = line.trim_end();
+    line.rsplit_once('^')
+        .filter(|(before, id)| {
+            !id.is_empty()
+                && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                && (before.is_empty() || before.ends_with(char::is_whitespace))
+        })
+        .map_or(line, |(before, _)| before)
 }
 
 /// Removes what a reader never sees in a line: embeds, images, link
@@ -544,6 +649,34 @@ mod tests {
         );
         assert_eq!(count_words("One\n<!--\nhidden\nlines\n-->\nTwo"), 2);
         assert_eq!(count_words("> [!warning] Mind the gap"), 3);
+    }
+
+    #[test]
+    fn hidden_comments_are_not_counted() {
+        for (note, words) in [
+            ("One %%not this%% two", 2),
+            ("One\n%%\nnot\n\n```\n%% this\n```\n%%\ntwo", 2),
+            ("## References %%for now%%\n\nKnuth, D.\n\n## Next", 1),
+            ("One %%two three", 3),
+            ("`%%` one `%%` $a %% b$ two %%three", 3),
+            ("Kept 40%% of\n\n| 50%% |\n| --- |\n\n> or 60%% of it", 8),
+            ("> One %%not\n> this%% two", 2),
+            ("%%\nnot\n\n> %%this%%\n%%\nOne", 1),
+        ] {
+            assert_eq!(count_words(note), words, "{note}");
+        }
+    }
+
+    #[test]
+    fn block_ids_are_not_counted() {
+        for (note, words) in [
+            ("One two ^first-1\n\n^second", 2),
+            ("one and a ^caret inside", 5),
+            // Nor do they keep a formula from ending.
+            ("One\n$$\nx\n$$ ^eq\nTwo\n\n$$y$$ ^eq-2\n\nThree", 3),
+        ] {
+            assert_eq!(count_words(note), words, "{note}");
+        }
     }
 
     #[test]
