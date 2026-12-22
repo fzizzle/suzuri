@@ -6,7 +6,7 @@ use anyhow::{Context as _, Result, anyhow, ensure};
 use gpui::RenderImage;
 use hayro::{RenderSettings, hayro_interpret::InterpreterSettings, vello_cpu::color::palette};
 
-use crate::{MAX_GPU_TILE_PX, pdf_renderer};
+use crate::{MAX_GPU_TILE_PX, pdf_item::is_complete_pdf, pdf_renderer};
 
 pub struct PageImage {
     pub image: Arc<RenderImage>,
@@ -51,6 +51,8 @@ pub fn render_page_image(
     page_index: usize,
     pixel_width: u32,
 ) -> Result<PageImage> {
+    // Cut off, a document can still be read, only with fewer pages.
+    ensure!(is_complete_pdf(pdf_bytes), "the document is incomplete");
     // The interpreter recurses through nested forms and overflows the stack of
     // an executor's thread, which is why the viewer has a thread of its own too.
     std::thread::scope(|scope| {
@@ -141,5 +143,16 @@ mod tests {
         assert_eq!(error.to_string(), "the document has 4 pages, no page 9");
 
         assert!(render_page_image(b"not a document", 0, 100).is_err());
+    }
+
+    /// The parser makes do with what it gets, which here is two pages.
+    #[test]
+    fn a_document_cut_off_is_not_a_shorter_one() {
+        let pdf = blank_pdf(3);
+        let last_page = pdf.rfind("/Type /Page ").expect("the document has pages");
+        let error = render_page_image(&pdf.as_bytes()[..last_page], 2, 100)
+            .err()
+            .expect("the third page is missing");
+        assert!(error.downcast_ref::<NoSuchPage>().is_none(), "{error:#}");
     }
 }

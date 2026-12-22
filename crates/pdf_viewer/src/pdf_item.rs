@@ -107,7 +107,7 @@ const PDF_TRAILER_WINDOW: usize = 1024;
 /// the bytes reach the parser and only fail there. Every PDF opens with
 /// `%PDF-` and closes with `%%EOF`, and a writer that has not finished has
 /// not written the trailer yet.
-fn is_complete_pdf(bytes: &[u8]) -> bool {
+pub(crate) fn is_complete_pdf(bytes: &[u8]) -> bool {
     if !bytes.starts_with(b"%PDF-") {
         return false;
     }

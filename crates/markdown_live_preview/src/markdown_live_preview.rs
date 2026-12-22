@@ -792,7 +792,12 @@ fn attach_live_preview(
         note_font_family: None,
         image_cache,
         image_files: Default::default(),
-        pdf_pages: pdf_page::PageStore::new(cx),
+        pdf_pages: pdf_page::PageStore::new(
+            editor
+                .project()
+                .map(|project| project.read(cx).fs().clone()),
+            cx,
+        ),
         markers: None,
         applied_blocks: Vec::new(),
         markdown_blocks: HashMap::default(),

@@ -13,18 +13,19 @@ use std::{
 };
 
 use anyhow::Context as _;
-use collections::{HashMap, HashSet};
+use collections::HashMap;
 use editor::{
     Editor,
     display_map::{BlockContext, RenderBlock},
 };
+use futures::StreamExt as _;
 use gpui::{
     AnyElement, App, AppContext as _, AsyncWindowContext, Context, Entity, MouseButton,
     RenderImage, Size, Task, WeakEntity, Window,
 };
 use multi_buffer::Anchor;
 use pdf_viewer::{NoSuchPage, PageImage, PdfPageTarget};
-use project::{PathChange, UpdatedEntriesSet, Worktree};
+use project::{FS_WATCH_LATENCY, Fs, PathChange, UpdatedEntriesSet, Worktree};
 use ui::prelude::*;
 use workspace::{ItemHandle, Workspace};
 
@@ -179,10 +180,13 @@ pub(crate) struct PageStore {
     /// The editors whose metrics the current frame found to have changed, and
     /// what they were before it.
     remeasured: HashMap<WeakEntity<Editor>, Option<TextMetrics>>,
+    fs: Option<Arc<dyn Fs>>,
+    /// One for each file with a page that has been on the screen.
+    watches: HashMap<PathBuf, Task<()>>,
 }
 
 impl PageStore {
-    pub(crate) fn new(cx: &mut App) -> Entity<Self> {
+    pub(crate) fn new(fs: Option<Arc<dyn Fs>>, cx: &mut App) -> Entity<Self> {
         cx.new(|cx| {
             // An image keeps its place in the window's textures until it is
             // dropped explicitly.
@@ -196,7 +200,10 @@ impl PageStore {
                 }
             })
             .detach();
-            Self::default()
+            Self {
+                fs,
+                ..Self::default()
+            }
         })
     }
 
@@ -268,6 +275,60 @@ impl PageStore {
             None => self.asked.push((block.page.clone(), pixel_width)),
         }
         size
+    }
+
+    /// Has the pages on the screen drawn again whenever their file changes. The
+    /// project does not say so for a file next to a note opened on its own, nor
+    /// for one in a folder that git ignores.
+    fn watch_files(&mut self, cx: &mut Context<Self>) {
+        let Some(fs) = &self.fs else {
+            return;
+        };
+        for (PageKey { path, .. }, _) in &self.on_screen {
+            if self.watches.contains_key(path) {
+                continue;
+            }
+            let watch = cx.spawn({
+                let fs = fs.clone();
+                let path = path.clone();
+                async move |this, cx| {
+                    let mut has_changed = false;
+                    loop {
+                        // Anew after each change: the file may have been
+                        // replaced, and the old one is what was being watched.
+                        let (mut events, _watcher) = cx
+                            .background_spawn({
+                                let fs = fs.clone();
+                                let path = path.clone();
+                                async move { fs.watch(&path, FS_WATCH_LATENCY).await }
+                            })
+                            .await;
+                        if has_changed {
+                            let Ok(editors) = this.update(cx, |this, _| this.mark_outdated(&path))
+                            else {
+                                return;
+                            };
+                            for editor in editors {
+                                editor.update(cx, |_, cx| cx.notify()).ok();
+                            }
+                        }
+                        if events.next().await.is_none() {
+                            return;
+                        }
+                        has_changed = true;
+                    }
+                }
+            });
+            self.watches.insert(path.clone(), watch);
+        }
+    }
+
+    /// Returns the editors to draw for the pages of `path` to be drawn again.
+    fn mark_outdated(&mut self, path: &Path) -> Vec<WeakEntity<Editor>> {
+        for (key, page) in &mut self.pages {
+            page.outdated |= key.path == path;
+        }
+        self.editors.keys().cloned().collect()
     }
 
     fn draw_next(&mut self, cx: &mut Context<Self>) {
@@ -420,6 +481,7 @@ fn finish_frame(store: &WeakEntity<PageStore>, window: &mut Window, cx: &mut App
             store.pages.entry(key.clone()).or_default().last_frame = store.frame;
         }
         store.editors.retain(|editor, _| editor.upgrade().is_some());
+        store.watch_files(cx);
         store.draw_next(cx);
         // An editor that settles on the metrics it had, after trying others,
         // must not be drawn again for it: the next frame would do the same.
@@ -484,7 +546,8 @@ fn resize_blocks(editors: impl IntoIterator<Item = WeakEntity<Editor>>, cx: &mut
     }
 }
 
-/// Draws the pages of files that changed on disk again.
+/// Looks the files up again when a PDF has come or gone. A change to one that
+/// stays where it is reaches its pages through [`PageStore::watch_files`].
 pub(crate) fn files_changed(
     editor: &mut Editor,
     worktree: &Entity<Worktree>,
@@ -494,38 +557,18 @@ pub(crate) fn files_changed(
     let Some(addon) = editor.addon::<LivePreviewAddon>() else {
         return;
     };
-    let store = addon.pdf_pages.clone();
-    if store.read(cx).pages.is_empty() {
+    if addon.pdf_pages.read(cx).pages.is_empty() {
         return;
     }
     let worktree = worktree.read(cx);
-    let mut has_moved = false;
-    let changed = changes
-        .iter()
-        .filter(|(_, _, change)| *change != PathChange::Loaded)
-        .filter_map(|(path, _, change)| {
+    let has_moved = changes.iter().any(|(path, _, change)| {
+        !matches!(change, PathChange::Loaded | PathChange::Updated)
             // A file opened on its own has an empty path in its worktree.
-            let path = worktree.absolutize(path);
-            if !pdf_viewer::is_pdf_path(&path) {
-                return None;
-            }
-            has_moved |= *change != PathChange::Updated;
-            // `find_file` returns canonical paths, which a deleted file has not.
-            Some(std::fs::canonicalize(&path).unwrap_or(path))
-        })
-        .collect::<HashSet<_>>();
-    if changed.is_empty() {
-        return;
-    }
-    store.update(cx, |store, _| {
-        for (key, page) in &mut store.pages {
-            page.outdated |= changed.contains(&key.path);
-        }
+            && pdf_viewer::is_pdf_path(&worktree.absolutize(path))
     });
     if has_moved {
         note_files::refresh(editor, cx);
     }
-    cx.notify();
 }
 
 pub(crate) fn render_page_block(
@@ -539,8 +582,17 @@ pub(crate) fn render_page_block(
 ) -> RenderBlock {
     Arc::new(move |block_cx| {
         let gutter_width = block_cx.margins.gutter.full_width();
+        // `max_width` grows with the longest line that is not wrapped, which
+        // would put the right side of a page off the screen.
+        let visible_width = editor
+            .upgrade()
+            .and_then(|editor| {
+                let bounds = *editor.read(block_cx.app).last_bounds()?;
+                Some(bounds.size.width - block_cx.margins.right)
+            })
+            .map_or(block_cx.max_width, |width| width.min(block_cx.max_width));
         let metrics = TextMetrics {
-            text_width: f32::from(block_cx.max_width - gutter_width),
+            text_width: f32::from(visible_width - gutter_width),
             em_width: f32::from(block_cx.em_width),
             line_height: f32::from(block_cx.line_height),
         };
@@ -707,6 +759,10 @@ pub(crate) fn open_wikilinked_page(
 
 #[cfg(test)]
 impl PageStore {
+    pub(crate) fn set_fs(&mut self, fs: Arc<dyn Fs>) {
+        self.fs = Some(fs);
+    }
+
     /// The numbers of the pages that have a picture, and how large it is.
     pub(crate) fn pictures(&self) -> Vec<(usize, Size<gpui::DevicePixels>)> {
         let mut pictures = self

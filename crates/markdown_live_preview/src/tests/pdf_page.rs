@@ -282,6 +282,31 @@ async fn test_a_screenful_of_slides_can_be_laid_out(cx: &mut TestAppContext) {
     assert!(drawn.len() > 5, "only {} slides on the screen", drawn.len());
 }
 
+/// The blocks of an editor are as wide as its longest line, most of which is
+/// off the screen when lines are not wrapped.
+#[gpui::test]
+async fn test_a_page_fits_the_window_whatever_the_length_of_lines(cx: &mut TestAppContext) {
+    let note = format!("{}\n\n![[sheet.pdf]]\n\nEnd\n", "wide ".repeat(500));
+    let mut vault = Vault::open(
+        cx,
+        &[("Note.md", &note), ("sheet.pdf", &sheet(&[(100, 100)]))],
+        "Note.md",
+        "Note.md",
+    )
+    .await;
+    vault.editor.update(vault.cx, |editor, cx| {
+        editor.set_soft_wrap_mode(language::language_settings::SoftWrap::None, cx);
+    });
+    vault.cx.simulate_resize(gpui::size(px(500.), px(900.)));
+    draw(&mut vault);
+    draw(&mut vault);
+    let page = bounds(&mut vault, "mdlp-pdf-page-1");
+    assert!(
+        page.size.width > px(200.) && page.right() <= px(500.),
+        "the page does not fit the window: {page:?}"
+    );
+}
+
 #[gpui::test]
 async fn test_a_page_is_drawn_again_at_a_new_width(cx: &mut TestAppContext) {
     let pdf = sheet(&[(100, 100)]);
@@ -316,8 +341,7 @@ async fn test_a_page_is_drawn_again_at_a_new_width(cx: &mut TestAppContext) {
     assert_eq!(pictures(&vault), [(1, width * scale, width * scale)]);
 }
 
-#[gpui::test]
-async fn test_a_rewritten_pdf_is_drawn_again(cx: &mut TestAppContext) {
+async fn check_a_rewritten_pdf_is_drawn_again(cx: &mut TestAppContext, opened: &str) {
     let mut vault = Vault::open(
         cx,
         &[
@@ -325,7 +349,7 @@ async fn test_a_rewritten_pdf_is_drawn_again(cx: &mut TestAppContext) {
             ("sheet.pdf", &sheet(&[(100, 100)])),
         ],
         "Note.md",
-        "",
+        opened,
     )
     .await;
     draw(&mut vault);
@@ -342,18 +366,77 @@ async fn test_a_rewritten_pdf_is_drawn_again(cx: &mut TestAppContext) {
         vault.cx.run_until_parked();
         draw(vault);
     };
-    rewrite(&mut vault, &sheet(&[(100, 100); 2])).await;
+    let whole = sheet(&[(100, 100); 2]);
+    rewrite(&mut vault, &whole).await;
     let page = bounds(&mut vault, "mdlp-pdf-page-2");
     assert_eq!(page.size, gpui::size(px(200.), px(200.)));
 
-    // Half a file is what a compiler leaves until it is done.
-    rewrite(&mut vault, "%PDF-1.7\n").await;
-    assert_eq!(pictures(&vault).len(), 1);
-    assert!(vault.cx.debug_bounds("mdlp-pdf-problem").is_none());
+    // Part of a file is what a compiler leaves until it is done. The second
+    // part here can be read, as a document of one page.
+    let last_page = whole.find("4 0 obj").expect("the last page is object 4");
+    for length in ["%PDF-1.7\n".len(), last_page] {
+        rewrite(&mut vault, &whole[..length]).await;
+        assert_eq!(pictures(&vault).len(), 1, "cut off after {length} bytes");
+        assert!(vault.cx.debug_bounds("mdlp-pdf-problem").is_none());
+    }
 
     rewrite(&mut vault, &sheet(&[(100, 50); 2])).await;
     let page = bounds(&mut vault, "mdlp-pdf-page-2");
     assert_eq!(page.size, gpui::size(px(200.), px(100.)));
+}
+
+#[gpui::test]
+async fn test_a_rewritten_pdf_is_drawn_again(cx: &mut TestAppContext) {
+    check_a_rewritten_pdf_is_drawn_again(cx, "").await;
+}
+
+#[gpui::test]
+async fn test_a_rewritten_pdf_is_drawn_again_in_a_note_opened_alone(cx: &mut TestAppContext) {
+    check_a_rewritten_pdf_is_drawn_again(cx, "Note.md").await;
+}
+
+/// A file that takes the place of the old one is not the one being watched.
+/// Only the real file system behaves that way.
+#[gpui::test]
+async fn test_a_pdf_can_be_replaced_more_than_once(cx: &mut TestAppContext) {
+    let mut vault = Vault::open(
+        cx,
+        &[("Note.md", "Intro\n"), ("sheet.pdf", &sheet(&[(100, 100)]))],
+        "Note.md",
+        "Note.md",
+    )
+    .await;
+    vault.cx.executor().allow_parking();
+    let real_fs = project::RealFs::new(None, vault.cx.executor());
+    store(&vault.editor, vault.cx).update(vault.cx, |store, _| store.set_fs(real_fs));
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        editor.set_text("Intro\n\n![[sheet.pdf|200]]\n\nEnd\n", window, cx);
+        recompute(editor, cx);
+    });
+
+    for height in [100, 50, 150] {
+        if height != 100 {
+            let new_file = vault.folder.join("new.pdf");
+            std::fs::write(&new_file, sheet(&[(100, height)])).expect("failed to write the file");
+            std::fs::rename(&new_file, vault.folder.join("sheet.pdf"))
+                .expect("failed to replace the file");
+        }
+        let expected = gpui::size(px(200.), px(2. * height as f32));
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            draw(&mut vault);
+            let page = vault.cx.debug_bounds("mdlp-pdf-page-1");
+            if pictures(&vault).len() == 1 && page.is_some_and(|page| page.size == expected) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the page is {page:?} and not {height} points high"
+            );
+            // Lets the watcher's own thread report what it saw.
+            vault.cx.executor().timer(Duration::from_millis(50)).await;
+        }
+    }
 }
 
 #[gpui::test]
