@@ -23,6 +23,7 @@ pub fn document_menu() -> Menu {
         MenuItem::action("Open Citation Source", citations::OpenSource),
         MenuItem::separator(),
         MenuItem::action("Show Local Graph", note_graph::OpenLocalGraph),
+        MenuItem::action("Cover the Page Below", markdown_live_preview::ToggleSheet),
         MenuItem::separator(),
         export_submenu(),
         MenuItem::separator(),

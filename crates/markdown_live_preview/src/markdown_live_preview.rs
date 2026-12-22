@@ -53,7 +53,9 @@ actions!(
     markdown,
     [
         /// Toggles Obsidian-style live preview rendering in the current markdown buffer.
-        ToggleLivePreview
+        ToggleLivePreview,
+        /// Covers the note below the cursor, or uncovers all of it. Moving down from the last line showing uncovers the next piece.
+        ToggleSheet
     ]
 );
 
@@ -65,6 +67,7 @@ const MARKDOWN: &str = "Markdown";
 const MARKDOWN_INLINE: &str = "Markdown-Inline";
 
 pub use citations::{Bibliography, CitationCompletionProvider, CitationSemanticsProvider};
+use sheet::Sheet;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MarkdownHeadingStyle {
@@ -590,6 +593,10 @@ fn attach_live_preview(
         }
     }
 
+    if callout.is_none() {
+        subscriptions.extend(sheet::register(editor, window, cx));
+    }
+
     // Local images are cached by path, so overwriting a file in place (say,
     // re-cropping a screenshot) would otherwise keep serving the bitmap
     // decoded on first render for the life of the process: gpui's app-level
@@ -769,6 +776,7 @@ fn attach_live_preview(
             quarantined.then_some(false)
         },
         note_font_family: None,
+        sheet: None,
         image_cache,
         markers: None,
         applied_blocks: Vec::new(),
@@ -884,6 +892,9 @@ struct LivePreviewAddon {
     callout: Option<CalloutParent>,
     /// The family `apply_note_font` last put on the editor, if any.
     note_font_family: Option<SharedString>,
+    /// What covers the end of the note while it is being studied piece by
+    /// piece. See [`sheet::lay_sheet`].
+    sheet: Option<Sheet>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -891,6 +902,10 @@ impl LivePreviewAddon {
     /// Rendered prose blocks whose source can be edited in place: a motion that
     /// lands inside one must see its source rows, not the widget's.
     fn editable_replacement_blocks(&self) -> Vec<(Range<Anchor>, CustomBlockId)> {
+        // The cursor opens nothing while a sheet is down.
+        if self.sheet.is_some() {
+            return Vec::new();
+        }
         self.applied_blocks
             .iter()
             .filter(|block| {
@@ -1940,6 +1955,12 @@ fn apply_heading_line_styles(
     markers: Option<&MarkerSet>,
     cx: &mut Context<Editor>,
 ) {
+    // Every covered row is drawn on the last one showing, which would take the
+    // size of a covered heading.
+    let sheet = editor
+        .addon::<LivePreviewAddon>()
+        .and_then(|addon| addon.sheet.clone());
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
     for level in 1..=6 {
         let key = HighlightKey::MarkdownLivePreview(HEADING_STYLE_BASE + level as usize);
         let ranges = markers
@@ -1947,6 +1968,11 @@ fn apply_heading_line_styles(
                 markers
                     .blocks
                     .iter()
+                    .filter(|marker| {
+                        sheet
+                            .as_ref()
+                            .is_none_or(|sheet| !sheet.covers(&marker.range.start, &snapshot))
+                    })
                     .filter_map(|marker| {
                         matches!(marker.kind, BlockRenderKind::Heading { level: marker_level }
                             if marker_level == level)
@@ -2080,6 +2106,9 @@ struct DesiredBlock<'a> {
     /// What the cache held for an embed this pass. Not on `AppliedBlock`,
     /// because `source` already stands in for it in the reuse check.
     embed: Option<EmbedState>,
+    /// A formula the sheet hides the last rows of, as it is drawn this pass.
+    /// Part of `source` too, for the reuse check.
+    covered_math: Option<SharedString>,
 }
 
 fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
@@ -2093,6 +2122,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     let mut markdown_blocks = std::mem::take(&mut addon.markdown_blocks);
     let callout_bodies = std::mem::take(&mut addon.callout_bodies);
     let body_cache = addon.body_cache.clone();
+    let sheet = addon.sheet.clone();
 
     let snapshot = editor.buffer().read(cx).snapshot(cx);
     let Some(markers) = markers else {
@@ -2144,7 +2174,8 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     let reveals_source = editor
         .addon::<LivePreviewAddon>()
         .is_none_or(|addon| !addon.reveal_requires_focus || addon.focused);
-    let selection_rows = if reveals_source {
+    let selection_reveals = reveals_source && sheet.is_none();
+    let selection_rows = if selection_reveals {
         selection_row_ranges(editor, &snapshot)
     } else {
         Vec::new()
@@ -2160,7 +2191,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
         addon.source_revealed = source_revealed.clone();
     }
-    let selection_offsets = if reveals_source {
+    let selection_offsets = if selection_reveals {
         selection_offset_ranges(editor, &snapshot)
     } else {
         Vec::new()
@@ -2368,6 +2399,9 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             }
         }
     }
+    if let Some(sheet) = &sheet {
+        sheet.cover(&mut concealments, &mut concealed_math, &snapshot);
+    }
     editor.set_concealments(TypeId::of::<LivePreviewFoldTag>(), concealments, cx);
     if !quote_gap_ranges.is_empty() {
         let theme_settings = theme_settings::ThemeSettings::get_global(cx);
@@ -2391,7 +2425,11 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
 
     let mut desired_blocks: HashMap<(usize, usize), DesiredBlock<'_>> = HashMap::default();
     for marker in &markers.blocks {
-        if matches!(marker.kind, BlockRenderKind::Heading { .. }) {
+        if matches!(marker.kind, BlockRenderKind::Heading { .. })
+            || sheet
+                .as_ref()
+                .is_some_and(|sheet| sheet.covers(&marker.range.start, &snapshot))
+        {
             continue;
         }
         let start = marker.range.start.to_point(&snapshot);
@@ -2459,6 +2497,13 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 source.push_str(&note.url);
             }
         }
+        let covered_math = sheet
+            .as_ref()
+            .and_then(|sheet| sheet.covered_math(marker, &snapshot, cx));
+        if let Some(covered_math) = &covered_math {
+            source.push('\n');
+            source.push_str(covered_math);
+        }
         let embed = match &marker.kind {
             BlockRenderKind::Embed { target, section } => {
                 let state = embed_state(
@@ -2500,6 +2545,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 below,
                 collapsed,
                 embed,
+                covered_math,
             },
         );
     }
@@ -2556,6 +2602,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         below,
         collapsed,
         embed,
+        covered_math,
     } in desired_blocks.into_values()
     {
         let height = match &marker.kind {
@@ -2885,7 +2932,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 )
             }
             BlockRenderKind::Math { source } => {
-                let source = SharedString::from(source.clone());
+                let source = covered_math.unwrap_or_else(|| SharedString::from(source.clone()));
                 block_math.push(MathKey {
                     source: source.clone(),
                     style: MathStyle::Display,
@@ -3167,6 +3214,8 @@ fn clear_decorations(
     editor.clear_highlights(HighlightKey::MarkdownLivePreview(QUOTE_PARAGRAPH_GAP), cx);
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
         addon.concealed_math.clear();
+        // Nothing left is drawn, so there is no page to cover.
+        addon.sheet = None;
     }
     update_math_requests(editor, HashSet::default(), cx);
     apply_math_line_styles(editor, cx);
@@ -12308,6 +12357,7 @@ fn heading_level(node: tree_sitter::Node) -> u32 {
 }
 
 mod diagram_tab;
+mod sheet;
 
 #[cfg(test)]
 mod tests;
