@@ -1,0 +1,88 @@
+# An optimised Linux build of the study tools branch, for trying it out. It
+# publishes nothing: the tarball is an artifact of the run.
+name: Suzuri study tools for Linux
+on:
+  push:
+    branches: [study-tools]
+permissions:
+  contents: read
+concurrency:
+  group: suzuri-study-linux
+  cancel-in-progress: true
+jobs:
+  linux:
+    if: github.repository == 'fzizzle/suzuri'
+    # The oldest hosted image still offered, as suzuri-release.yml uses.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 350
+    env:
+      CC: clang
+      CXX: clang++
+      CARGO_PROFILE_RELEASE_DEBUG: "false"
+      ZED_UPDATE_EXPLANATION: "Custom Suzuri build"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      # Hosted Ubuntu images leave roughly 20G free, and a release build of
+      # the workspace needs more. Toolchains nothing here uses are the
+      # cheapest space to reclaim.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Install build dependencies
+        run: ./script/linux
+
+      # bundle-linux copies the builder's libstdc++.so.6 into the tarball, and
+      # the editor's DT_RPATH ($ORIGIN/../lib, see .cargo/bundle-config.toml)
+      # makes that copy win for every library the process loads, Mesa's
+      # Vulkan and GL drivers included. A copy older than the host's leaves
+      # those drivers unloadable, so no window can open (#136). Zed's 20.04
+      # builders get a current runtime from the toolchain PPA in script/linux;
+      # its 22.04 branch skips the PPA, so upgrade the runtime here.
+      - name: Upgrade the libstdc++ runtime bundled into the tarball
+        run: |
+          curl -fsSL 'https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x1E9377A2BA9EF27F' | \
+            sed -n '/-----BEGIN PGP PUBLIC KEY BLOCK-----/,/-----END PGP PUBLIC KEY BLOCK-----/p' | \
+            sudo gpg --dearmor -o /etc/apt/trusted.gpg.d/ubuntu-toolchain-r-test.gpg
+          echo "deb https://ppa.launchpadcontent.net/ubuntu-toolchain-r/test/ubuntu $(lsb_release -cs) main" | \
+            sudo tee /etc/apt/sources.list.d/ubuntu-toolchain-r-test.list > /dev/null
+          sudo apt-get update
+          sudo apt-get install -y --only-upgrade libstdc++6
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: study-linux-x86_64
+          cache-on-failure: true
+
+      - name: Build tarball
+        run: ./script/bundle-linux
+
+      # GLIBCXX_3.4.35 is what Zed's own tarball bundles; anything older has
+      # already failed on current Arch and Ubuntu (#136).
+      - name: Check the bundled libstdc++ is current
+        run: |
+          bundled=$(tar -xzOf target/release/suzuri-linux-x86_64.tar.gz suzuri.app/lib/libstdc++.so.6 | \
+            strings | grep -E '^GLIBCXX_3\.4\.[0-9]+$' | sort -V | tail -n 1)
+          echo "Bundled libstdc++ provides up to ${bundled}"
+          if [ "$(printf '%s\n' GLIBCXX_3.4.35 "${bundled}" | sort -V | head -n 1)" != GLIBCXX_3.4.35 ]; then
+            echo "::error::The tarball bundles libstdc++ up to ${bundled:-nothing}, older than GLIBCXX_3.4.35; host GPU drivers would fail to load."
+            exit 1
+          fi
+
+      - name: Record the checksum
+        run: |
+          cd target/release
+          sha256sum suzuri-linux-x86_64.tar.gz | tee SHA256SUMS
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: suzuri-study-linux-x86_64
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            target/release/suzuri-linux-x86_64.tar.gz
+            target/release/SHA256SUMS
