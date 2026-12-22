@@ -201,6 +201,7 @@ pub struct MarkdownLivePreviewSettings {
     pub block_quote_border_width: Option<f32>,
     pub block_quote_gap: Option<f32>,
     pub block_quote_paragraph_spacing: Option<f32>,
+    pub pinned_question: bool,
 }
 
 impl Settings for MarkdownLivePreviewSettings {
@@ -229,6 +230,7 @@ impl Settings for MarkdownLivePreviewSettings {
             block_quote_paragraph_spacing: content
                 .block_quote_paragraph_spacing
                 .filter(|value| value.is_finite() && *value >= 0.0),
+            pinned_question: content.pinned_question.unwrap_or(false),
             heading_styles: MarkdownHeadingStyles {
                 h1: defaults.h1.with_content(heading_content.h1),
                 h2: defaults.h2.with_content(heading_content.h2),
@@ -760,6 +762,9 @@ fn attach_live_preview(
             }
         }
     }));
+    if callout.is_none() {
+        subscriptions.push(question_strip::attach(editor, cx));
+    }
     editor.register_addon(LivePreviewAddon {
         embed_keys: HashSet::default(),
         enabled_override: if callout.is_some() {
@@ -794,6 +799,7 @@ fn attach_live_preview(
         reveal_requires_focus: callout.is_some(),
         focused: false,
         focus_awaits_mouse_up: false,
+        question_strip: Default::default(),
         callout,
         _subscriptions: subscriptions,
     });
@@ -879,6 +885,7 @@ struct LivePreviewAddon {
     /// The editor took focus from a mouse press that has not been released,
     /// so `focused` is still to be set.
     focus_awaits_mouse_up: bool,
+    question_strip: question_strip::QuestionStrip,
     /// Set on an editor that draws a callout's body: where its text really
     /// lives. See [`callout_body_editor`].
     callout: Option<CalloutParent>,
@@ -1710,6 +1717,7 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
     apply_note_font(editor, markers.is_some(), cx);
     apply_emphasis_highlights(editor, markers.as_deref(), cx);
     apply_heading_line_styles(editor, markers.as_deref(), cx);
+    question_strip::refresh(editor, cx);
     apply_decorations(editor, cx);
 }
 
@@ -3018,6 +3026,12 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         .iter()
         .map(|(_, key)| key)
         .chain(new_applied_blocks.iter().flat_map(|block| &block.math_keys))
+        .chain(
+            editor
+                .addon::<LivePreviewAddon>()
+                .into_iter()
+                .flat_map(|addon| addon.question_strip.math_keys()),
+        )
         .cloned()
         .collect();
     update_math_requests(editor, math_keys, cx);
@@ -12308,6 +12322,7 @@ fn heading_level(node: tree_sitter::Node) -> u32 {
 }
 
 mod diagram_tab;
+mod question_strip;
 
 #[cfg(test)]
 mod tests;

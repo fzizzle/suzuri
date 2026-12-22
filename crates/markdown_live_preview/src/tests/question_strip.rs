@@ -1,0 +1,560 @@
+use super::*;
+use crate::question_strip::{
+    Piece, Question, Strip, TogglePinnedQuestion, Word, part_name, part_text, question_at,
+    questions, questions_by_part, show_asked_again, words,
+};
+
+const STRIP: &str = "mdlp-question-strip";
+
+fn texts(questions: &[Question]) -> Vec<&str> {
+    questions
+        .iter()
+        .map(|question| question.text.as_str())
+        .collect()
+}
+
+/// The question that covers the start of the line reading `line`.
+fn question_for<'a>(note: &str, questions: &'a [Question], line: &str) -> Option<&'a str> {
+    let offset = note.find(line).expect("the line is in the note");
+    question_at(questions, offset).map(|question| question.text.as_str())
+}
+
+#[test]
+fn test_a_callout_question_lasts_until_its_heading_ends() {
+    let note = indoc::indoc! {"
+        # Chapter
+        before
+
+        ## Beam
+        > [!question]- Bending
+        > Find the *moment*.
+        >
+        > Use $M = Fd$.
+
+        working
+
+        ### Step
+        deeper
+
+        ## Next
+        after
+    "};
+    let questions = questions(note);
+    assert_eq!(
+        texts(&questions),
+        ["Bending\nFind the *moment*.\n\nUse $M = Fd$."]
+    );
+    assert_eq!(
+        &note[questions[0].source.clone()],
+        "> [!question]- Bending\n> Find the *moment*.\n>\n> Use $M = Fd$."
+    );
+    assert_eq!(question_for(note, &questions, "before"), None);
+    assert!(question_for(note, &questions, "working").is_some());
+    assert!(question_for(note, &questions, "deeper").is_some());
+    assert_eq!(question_for(note, &questions, "## Next"), None);
+}
+
+#[test]
+fn test_a_callout_question_above_every_heading_lasts_until_the_next_question() {
+    let note = "> [!question] Why?\n\nbecause\n\n# Later\nmore\n\n> [!question] How?\n\nso\n";
+    let questions = questions(note);
+    assert_eq!(texts(&questions), ["Why?", "How?"]);
+    assert_eq!(question_for(note, &questions, "more"), Some("Why?"));
+    assert_eq!(question_for(note, &questions, "so"), Some("How?"));
+}
+
+#[test]
+fn test_a_heading_question_outlives_headings_of_its_own_level() {
+    let note = indoc::indoc! {"
+        # Statics
+
+        ## Problem statement
+
+        Find the force in the cable.
+
+        It weighs 5 kg.
+
+        ## Part a
+        working
+
+        # Dynamics
+        after
+    "};
+    let questions = questions(note);
+    assert_eq!(
+        texts(&questions),
+        ["Find the force in the cable.\n\nIt weighs 5 kg."]
+    );
+    assert!(note[questions[0].source.clone()].ends_with("It weighs 5 kg."));
+    assert!(question_for(note, &questions, "working").is_some());
+    assert_eq!(question_for(note, &questions, "# Dynamics"), None);
+}
+
+#[test]
+fn test_a_heading_question_gives_way_to_a_callout_in_its_section() {
+    let note = indoc::indoc! {"
+        ## Exercise 1
+        From the book.
+
+        ### Data
+        > [!question]
+        > Find the load.
+
+        working
+
+        ## Exercise 2
+        Find the angle.
+    "};
+    assert_eq!(
+        texts(&questions(note)),
+        ["Find the load.", "Find the angle."]
+    );
+}
+
+#[test]
+fn test_two_exercises_in_a_row() {
+    let note = "## Exercise 1\nFirst.\n### Answer\none\n## Exercise 2\nSecond.\n### Answer\ntwo\n";
+    let questions = questions(note);
+    assert_eq!(question_for(note, &questions, "one"), Some("First."));
+    assert_eq!(
+        question_for(note, &questions, "## Exercise 2"),
+        Some("Second.")
+    );
+    assert_eq!(question_for(note, &questions, "two"), Some("Second."));
+}
+
+#[test]
+fn test_a_question_can_be_the_heading_itself() {
+    let note = "# Exercise 3: is it stable? #\n\n## Answer\nyes\n";
+    assert_eq!(texts(&questions(note)), ["Exercise 3: is it stable?"]);
+}
+
+#[test]
+fn test_question_headings_in_other_spellings() {
+    for heading in [
+        "Énoncé",
+        "ENONCE 2",
+        "E\u{301}nonce\u{301}",
+        "The Problem Statement",
+        "Question 4.",
+        "Exercise",
+    ] {
+        let note = format!("## {heading}\ntext\n");
+        assert_eq!(texts(&questions(&note)), ["text"], "{heading}");
+    }
+    for heading in ["Problem", "Statement of the problem", "Questionnaire"] {
+        let note = format!("## {heading}\ntext\n");
+        assert!(questions(&note).is_empty(), "{heading}");
+    }
+}
+
+#[test]
+fn test_code_properties_and_tags_hold_no_questions() {
+    let note = indoc::indoc! {"
+        ---
+        # Exercise in the properties
+        ---
+        ````md
+        > [!question] In code
+        ```
+        # Exercise in code
+        ````
+
+        ~~~
+        # Question in code
+        ~~~
+
+            > [!question] Indented code
+
+        #exercise
+        > [!note] Exercise
+
+        > [!question] In the note
+    "};
+    assert_eq!(texts(&questions(note)), ["In the note"]);
+}
+
+#[test]
+fn test_part_names() {
+    for (heading, part) in [
+        ("Part b", Some('b')),
+        ("Part (b)", Some('b')),
+        ("Part B: the force", Some('b')),
+        ("(b) Find the force", Some('b')),
+        ("b) Find the force", Some('b')),
+        ("**(c)**", Some('c')),
+        ("Solution to part d", Some('d')),
+        ("Problem", None),
+        ("Part of the answer", None),
+        ("The value of f(x)", None),
+        ("A beam", None),
+        ("", None),
+    ] {
+        assert_eq!(part_name(heading), part, "{heading}");
+    }
+}
+
+#[test]
+fn test_part_texts() {
+    let lines = "A beam.\n\n(a) Find $F$.\n(b) Using (a), find $M$.\n(c) Draw it.";
+    assert_eq!(part_text(lines, 'a'), Some("(a) Find $F$."));
+    assert_eq!(part_text(lines, 'b'), Some("(b) Using (a), find $M$."));
+    assert_eq!(part_text(lines, 'c'), Some("(c) Draw it."));
+    assert_eq!(part_text(lines, 'd'), None);
+
+    let bold = "**a)** Find $f(b)$.\n**b)** Draw it.";
+    assert_eq!(part_text(bold, 'a'), Some("**a)** Find $f(b)$."));
+    assert_eq!(part_text(bold, 'b'), Some("**b)** Draw it."));
+
+    let one_line = "A beam (see figure b). (a) Find F. (b) Draw it.";
+    assert_eq!(part_text(one_line, 'a'), Some("(a) Find F."));
+    assert_eq!(part_text(one_line, 'b'), Some("(b) Draw it."));
+}
+
+#[test]
+fn test_a_heading_picks_its_part_of_the_question() {
+    let note = indoc::indoc! {"
+        ## Exercise 1
+        A beam. (a) Find F. (b) Draw it.
+
+        intro
+
+        ### Part a
+        first
+
+        #### Units
+        second
+
+        ### Part b
+        third
+
+        ### Part c
+        fourth
+
+        ### Conclusion
+        fifth
+    "};
+    let whole = "A beam. (a) Find F. (b) Draw it.\n\nintro";
+    let questions = questions_by_part(note);
+    for (line, text) in [
+        ("intro", whole),
+        ("first", "(a) Find F."),
+        ("second", "(a) Find F."),
+        ("third", "(b) Draw it.\n\nintro"),
+        ("fourth", whole),
+        ("fifth", whole),
+    ] {
+        assert_eq!(question_for(note, &questions, line), Some(text), "{line}");
+    }
+    assert_eq!(questions.len(), 4, "the last two share one entry");
+}
+
+/// Each word as text, with formulas between `<` and `>`, bold text between
+/// `*` and code between backticks.
+fn drawn(words: &[Word]) -> String {
+    let word = |word: &Word| {
+        word.iter()
+            .map(|piece| match piece {
+                Piece::Math(key) => {
+                    assert!(key.style == MathStyle::Inline);
+                    format!("<{}>", key.source)
+                }
+                Piece::Text { text, style } if style.bold => format!("*{text}*"),
+                Piece::Text { text, style } if style.code => format!("`{text}`"),
+                Piece::Text { text, .. } => text.to_string(),
+            })
+            .collect::<String>()
+    };
+    words.iter().map(word).collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn test_the_words_of_a_question() {
+    for (markdown, expected) in [
+        (
+            "Find $F$, **the $x$ force**.",
+            "Find <F>, *the* <x> *force*.",
+        ),
+        (
+            "Given\n\n$$\nF = ma\n$$\n\nfind it",
+            "Given <F = ma> find it",
+        ),
+        ("Given\n\\[\na \\\\[2pt]\nb\n\\]\n", "Given <a \\\\[2pt] b>"),
+        (r"Take \(x\) as `x = 1`", "Take <x> as `x` `=` `1`"),
+        ("1. one\n2. two\n- three", "1. one 2. two three"),
+        ("a [[Note|link]] and [text](url)", "a link and text"),
+        ("==Find== it, a == b == c", "Find it, a == b == c"),
+        ("Find it %%the answer is 3%% now", "Find it now"),
+        (
+            "See\n![[beam.png]]\n![x](y.png)\n| a | b |\nthe beam",
+            "See the beam",
+        ),
+        (
+            "Find it\n> [!tip]- Hint\n> Use energy.\n\nnow",
+            "Find it now",
+        ),
+        ("costs $5 and $6", "costs $5 and $6"),
+    ] {
+        assert_eq!(drawn(&words(markdown)), expected, "{markdown}");
+    }
+}
+
+#[test]
+fn test_a_long_question_stops_at_what_can_be_seen() {
+    let count = words(&"word ".repeat(5000)).len();
+    assert!((100..500).contains(&count), "{count} words");
+}
+
+fn set_pinned_question(pinned: bool, cx: &mut EditorTestContext) {
+    cx.cx.update(|_, cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |content| {
+                content
+                    .markdown_live_preview
+                    .get_or_insert_default()
+                    .pinned_question = Some(pinned);
+            });
+        });
+    });
+    cx.executor().run_until_parked();
+}
+
+fn draw_frame(cx: &mut EditorTestContext) {
+    cx.executor().run_until_parked();
+    cx.cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    cx.executor().run_until_parked();
+}
+
+fn strip_after_scrolling_to(
+    row: f64,
+    cx: &mut EditorTestContext,
+) -> Option<gpui::Bounds<gpui::Pixels>> {
+    cx.update_editor(|editor, window, cx| {
+        editor.set_scroll_position(gpui::point(0., row), window, cx);
+    });
+    draw_frame(cx);
+    let scrolled_to = cx.update_editor(|editor, _, cx| editor.scroll_position(cx).y);
+    assert!(
+        (scrolled_to - row).abs() < 0.05,
+        "scrolled to {scrolled_to}"
+    );
+    cx.cx.debug_bounds(STRIP)
+}
+
+fn line_height(cx: &mut EditorTestContext) -> gpui::Pixels {
+    cx.update_editor(|editor, window, cx| {
+        editor
+            .style(cx)
+            .text
+            .line_height_in_pixels(window.rem_size())
+    })
+}
+
+/// Rows: heading 0, question 2, first step 4 and 5 on, next exercise 65.
+fn exercise() -> String {
+    format!(
+        "## Exercise 1\n\nFind the force.\n\n### Step\n{}## Exercise 2\n\nˇlast\n{}",
+        "working\n".repeat(60),
+        "more\n".repeat(60),
+    )
+}
+
+#[gpui::test]
+async fn test_the_question_shows_once_scrolled_past(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    set_pinned_question(true, &mut cx);
+    cx.set_state(&exercise());
+
+    assert_eq!(strip_after_scrolling_to(0., &mut cx), None);
+    assert_eq!(strip_after_scrolling_to(2.5, &mut cx), None);
+    let strip = strip_after_scrolling_to(3., &mut cx).expect("the question is out of view");
+    let text_bounds = cx.update_editor(|editor, _, _| *editor.last_bounds().expect("drawn"));
+    assert_eq!(strip.top(), text_bounds.top());
+    assert_eq!(strip.size.height, line_height(&mut cx) + gpui::px(1.));
+    assert!(strip_after_scrolling_to(40., &mut cx).is_some());
+    assert_eq!(strip_after_scrolling_to(66., &mut cx), None);
+}
+
+#[gpui::test]
+async fn test_the_strip_is_off_by_default(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state(&exercise());
+    assert_eq!(strip_after_scrolling_to(20., &mut cx), None);
+
+    cx.dispatch_action(TogglePinnedQuestion);
+    assert!(strip_after_scrolling_to(20., &mut cx).is_some());
+    cx.dispatch_action(TogglePinnedQuestion);
+    assert_eq!(strip_after_scrolling_to(20., &mut cx), None);
+
+    set_pinned_question(true, &mut cx);
+    assert_eq!(
+        strip_after_scrolling_to(20., &mut cx),
+        None,
+        "the note's own choice stands"
+    );
+}
+
+#[gpui::test]
+async fn test_the_strip_goes_away_with_live_preview(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    set_pinned_question(true, &mut cx);
+    cx.set_state(&exercise());
+    assert!(strip_after_scrolling_to(20., &mut cx).is_some());
+    cx.dispatch_action(ToggleLivePreview);
+    assert_eq!(strip_after_scrolling_to(20., &mut cx), None);
+}
+
+#[gpui::test]
+async fn test_the_strip_hides_over_the_cursor(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    set_pinned_question(true, &mut cx);
+    cx.set_state(&exercise());
+
+    let mut strip_with_cursor_on = |row: u32| {
+        cx.update_editor(|editor, window, cx| {
+            editor.change_selections(
+                editor::SelectionEffects::no_scroll(),
+                window,
+                cx,
+                |selections| selections.select_ranges([Point::new(row, 0)..Point::new(row, 0)]),
+            );
+        });
+        strip_after_scrolling_to(20., &mut cx)
+    };
+    assert_eq!(strip_with_cursor_on(20), None);
+    assert!(
+        strip_with_cursor_on(21).is_some(),
+        "the strip is one row high, and the cursor is on the next"
+    );
+    assert!(
+        strip_with_cursor_on(19).is_some(),
+        "the cursor is out of view"
+    );
+}
+
+#[gpui::test]
+async fn test_the_strip_is_three_rows_at_most(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    set_pinned_question(true, &mut cx);
+    let question = "Find every force in the cable. ".repeat(60);
+    cx.set_state(&exercise().replace("Find the force.", &question));
+
+    let strip = strip_after_scrolling_to(40., &mut cx).expect("the question is out of view");
+    assert_eq!(strip.size.height, line_height(&mut cx) * 3. + gpui::px(1.));
+}
+
+#[gpui::test]
+async fn test_clicking_the_strip_goes_to_the_question(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    set_pinned_question(true, &mut cx);
+    let note = exercise();
+    cx.set_state(&note);
+    strip_after_scrolling_to(40., &mut cx);
+
+    click_debug_element(&mut cx, STRIP);
+    draw_frame(&mut cx);
+    let (cursor, top_row) = cx.update_editor(|editor, _, cx| {
+        let snapshot = editor.display_snapshot(cx);
+        (
+            editor.selections.newest::<Point>(&snapshot).range(),
+            editor.scroll_position(cx).y,
+        )
+    });
+    assert_eq!(cursor, Point::new(0, 0)..Point::new(0, 0));
+    assert!(top_row < 1., "scrolled to row {top_row}");
+    assert_eq!(cx.cx.debug_bounds(STRIP), None);
+    assert_eq!(cx.buffer_text(), note.replace('ˇ', ""));
+}
+
+#[gpui::test]
+async fn test_a_callout_question_is_pinned_and_its_body_pins_nothing(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    set_pinned_question(true, &mut cx);
+    cx.set_state(&format!(
+        "intro\n\n> [!question] Beam\n> ## Exercise\n> Find it.\n>\n> ### Step\n> text\n\n{}ˇ",
+        "working\n\n".repeat(60)
+    ));
+
+    assert_eq!(strip_after_scrolling_to(0., &mut cx), None);
+    let editor = cx.editor.clone();
+    let bodies = callout_body_editors(&editor, &mut cx.cx);
+    assert_eq!(bodies.len(), 1);
+    bodies[0].read_with(&cx.cx, |body, _| {
+        let addon = body.addon::<LivePreviewAddon>().expect("live preview");
+        assert!(addon.question_strip.questions.is_empty());
+    });
+
+    let below_question = cx.update_editor(|editor, _, cx| {
+        let snapshot = editor.display_snapshot(cx);
+        Point::new(8, 0).to_display_point(&snapshot).row().0
+    });
+    let below_question = f64::from(below_question);
+    assert_eq!(strip_after_scrolling_to(below_question - 1., &mut cx), None);
+    assert!(strip_after_scrolling_to(below_question, &mut cx).is_some());
+}
+
+/// The strip draws displayed formulas at the size of inline ones, which
+/// nothing else in the note asks for.
+#[gpui::test]
+async fn test_the_strip_typesets_its_formulas(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    set_pinned_question(true, &mut cx);
+    cx.set_state(&exercise().replace("Find the force.", "$$F = ma$$"));
+    let is_typeset = |cx: &mut EditorTestContext| {
+        cx.executor().run_until_parked();
+        cx.update_editor(|editor, _, cx| {
+            let key = MathKey {
+                source: "F = ma".into(),
+                style: MathStyle::Inline,
+            };
+            let addon = editor.addon::<LivePreviewAddon>().expect("live preview");
+            addon.math_keys.contains(&key)
+                && matches!(
+                    cx.global::<MathCache>().entries.get(&key),
+                    Some(MathEntry::Ready { .. })
+                )
+        })
+    };
+    assert!(is_typeset(&mut cx));
+    assert!(strip_after_scrolling_to(40., &mut cx).is_some());
+
+    set_pinned_question(false, &mut cx);
+    assert!(!is_typeset(&mut cx));
+}
+
+#[gpui::test]
+async fn test_a_question_asked_again_takes_the_strip(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    set_pinned_question(true, &mut cx);
+    cx.set_state(&exercise().replace('ˇ', "").replacen("## E", "ˇ## E", 1));
+    cx.update_editor(|editor, _, cx| {
+        let line = editor
+            .buffer()
+            .read(cx)
+            .snapshot(cx)
+            .anchor_before(Point::new(30, 0));
+        let question = "why $x$?".into();
+        show_asked_again(editor, Some(Strip::AskedAgain { question, line }), cx);
+    });
+    assert!(
+        strip_after_scrolling_to(0., &mut cx).is_some(),
+        "it shows at the top of a note, where the cursor starts"
+    );
+
+    click_debug_element(&mut cx, STRIP);
+    let row = cx.update_editor(|editor, _, cx| {
+        let snapshot = editor.display_snapshot(cx);
+        editor.selections.newest::<Point>(&snapshot).head().row
+    });
+    assert_eq!(row, 30);
+
+    cx.update_editor(|editor, _, cx| show_asked_again(editor, None, cx));
+    assert_eq!(strip_after_scrolling_to(0., &mut cx), None);
+    assert!(
+        strip_after_scrolling_to(10., &mut cx).is_some(),
+        "the pinned question is back"
+    );
+}
