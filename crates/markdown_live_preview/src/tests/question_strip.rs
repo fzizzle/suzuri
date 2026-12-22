@@ -1,4 +1,5 @@
 use super::*;
+use crate::comments::blank_ranges;
 use crate::question_strip::{
     Piece, Question, Strip, TogglePinnedQuestion, Word, part_name, part_text, question_at,
     questions, questions_by_part, show_asked_again, words,
@@ -421,7 +422,7 @@ fn test_the_words_of_a_question() {
         ("1. one\n2. two\n- three", "1. one 2. two three"),
         ("a [[Note|link]] and [text](url)", "a link and text"),
         ("==Find== it, a == b == c", "Find it, a == b == c"),
-        ("Find it %%the answer is 3%% now", "Find it now"),
+        ("Use `%%` or `%%`", "Use `%%` or `%%`"),
         (
             "See\n![[beam.png]]\n![x](y.png)\n| a | b |\nthe beam",
             "See the beam",
@@ -684,6 +685,61 @@ async fn test_a_question_inside_another_callout_is_pinned(cx: &mut TestAppContex
     cx.set_state(&note("> ˇlast\n", ""));
     assert_eq!(strip_after_scrolling_to(3., &mut cx), None);
     assert!(strip_after_scrolling_to(4., &mut cx).is_some());
+}
+
+/// The question reads as it does in the note.
+#[gpui::test]
+async fn test_what_the_note_hides_is_not_in_the_strip(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    set_pinned_question(true, &mut cx);
+    cx.set_state(indoc::indoc! {"
+        ˇ# Exercise 1 %%from the book%%
+
+        > [!question] Beam %%easy%% ^beam
+        > Find $F$, %%it is 3%% then
+        > %%
+        > Use the lever.
+        > %%
+        > ![[beam.png]] ^figure
+        >
+        > end `%%` with `%%`. ^find
+
+        # Exercise 2 %%Part b%% ^two
+        %%A hint.%%
+
+        # Notes %%no question%%
+
+        %%
+        > [!question] Old
+        %%
+    "});
+    cx.executor().run_until_parked();
+    let shown = cx.update_editor(|editor, _, _| {
+        let addon = editor.addon::<LivePreviewAddon>().expect("live preview");
+        addon
+            .question_strip
+            .questions
+            .iter()
+            .map(|question| drawn(&words(&question.text)))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        shown,
+        ["Beam Find <F>, then end `%%` with `%%`.", "Exercise 2"]
+    );
+}
+
+#[test]
+fn test_blanked_text_keeps_its_offsets_and_its_quotes() {
+    let blank = |text: &str, hidden: &str| {
+        let start = text.find(hidden).expect("in the text");
+        blank_ranges(text, &[start..start + hidden.len()]).into_owned()
+    };
+    assert_eq!(blank("a %%é%% b", "%%é%%"), "a        b");
+    assert_eq!(
+        blank("> a %%b > c\n> > d%% e", "%%b > c\n> > d%%"),
+        "> a        \n> >     e"
+    );
 }
 
 /// The strip draws displayed formulas at the size of inline ones, which

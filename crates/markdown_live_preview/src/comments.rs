@@ -85,6 +85,33 @@ pub(super) fn without_ranges<'a>(
     Cow::Owned(visible)
 }
 
+/// `text` with spaces in place of what is in the sorted ranges `hidden`, so
+/// that every other character stays at its offset. Line breaks stay, and so do
+/// the marks that keep a line in its quote.
+pub(super) fn blank_ranges<'a>(text: &'a str, hidden: &[Range<usize>]) -> Cow<'a, str> {
+    if hidden.is_empty() {
+        return Cow::Borrowed(text);
+    }
+    let mut blanked = String::with_capacity(text.len());
+    for range in hidden {
+        let shown = text.get(blanked.len()..range.start).unwrap_or_default();
+        blanked.push_str(shown);
+        let hidden = text.get(blanked.len()..range.end).unwrap_or_default();
+        let mut opens_line = blanked.is_empty() || blanked.ends_with('\n');
+        for character in hidden.chars() {
+            let stays = character.is_ascii_whitespace() || (character == '>' && opens_line);
+            opens_line = character == '\n' || (opens_line && stays);
+            if stays {
+                blanked.push(character);
+            } else {
+                blanked.extend(std::iter::repeat_n(' ', character.len_utf8()));
+            }
+        }
+    }
+    blanked.push_str(text.get(blanked.len()..).unwrap_or_default());
+    Cow::Owned(blanked)
+}
+
 /// Maps an index into `without_ranges(text, start, hidden)` back to the same
 /// character in `text`.
 pub(super) fn index_before_hiding(
@@ -239,7 +266,38 @@ impl Extraction<'_> {
             cuts.push(range);
         }
         cuts.sort_by_key(|cut| cut.start);
+        self.hide_in_callout_titles(&cuts);
         self.hidden = cuts.into_iter().map(|cut| self.anchor_range(cut)).collect();
+    }
+
+    /// A callout's title is drawn from its marker, which was read before what
+    /// is hidden was known.
+    fn hide_in_callout_titles(&mut self, hidden: &[Range<usize>]) {
+        let mut blocks = std::mem::take(&mut self.blocks);
+        for block in &mut blocks {
+            let range = self.offsets(&block.range);
+            let BlockRenderKind::Callout { title, syntax, .. } = &mut block.kind else {
+                continue;
+            };
+            let source = &self.text[range.clone()];
+            let shown_title = match syntax {
+                CalloutSyntax::Quote => {
+                    let header = source.lines().next().unwrap_or_default();
+                    parse_callout_header(&without_ranges(header, range.start, hidden))
+                        .map(|(_, title, _)| title)
+                }
+                CalloutSyntax::QuartoDiv {
+                    title_from_heading: true,
+                } => quarto_heading_title(
+                    without_ranges(source, range.start, hidden).lines().skip(1),
+                ),
+                CalloutSyntax::QuartoDiv { .. } => None,
+            };
+            if let Some(shown_title) = shown_title {
+                *title = shown_title;
+            }
+        }
+        self.blocks = blocks;
     }
 
     /// `---` under lines the reader does not see is a rule, but the grammar

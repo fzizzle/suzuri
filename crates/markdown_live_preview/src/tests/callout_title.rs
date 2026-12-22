@@ -533,3 +533,50 @@ async fn test_clicking_a_callout_title_with_a_link(cx: &mut TestAppContext) {
         cx.display_text()
     );
 }
+
+#[gpui::test]
+async fn test_hidden_text_is_left_out_of_callout_titles(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    let mut title = |line: &str| {
+        cx.set_state(&format!("ˇplain line\n\n{line}\n> Body.\n"));
+        cx.executor().run_until_parked();
+        let title = cx.update_editor(|editor, _, _| {
+            let addon = editor.addon::<LivePreviewAddon>().expect("live preview");
+            match &addon.applied_blocks[0].kind {
+                BlockRenderKind::Callout { title, .. } => title.clone(),
+                _ => panic!("a callout is drawn"),
+            }
+        });
+        bounds_of(format!("mdlp-callout-title-{title}").leak(), &mut cx);
+        title
+    };
+    for fold in ["-", "+", ""] {
+        for (written, shown) in [
+            ("Work %%check%% done", "Work  done"),
+            ("Work done ^work", "Work done"),
+            ("%%first%% Work", "Work"),
+            // The comment goes on in the body.
+            ("Work %%check\n> this%% Rest.", "Work"),
+            ("%%unnamed%%", "Note"),
+            ("Keep `%%this%%` and x^2", "Keep `%%this%%` and x^2"),
+            ("50%% of it", "50%% of it"),
+        ] {
+            assert_eq!(title(&format!("> [!note]{fold} {written}")), shown);
+        }
+    }
+}
+
+#[gpui::test]
+async fn test_hidden_text_is_left_out_of_quarto_titles(cx: &mut TestAppContext) {
+    let (editor, _fs, cx) = markdown_vault_test_context(
+        cx,
+        &[(
+            "Paper.qmd",
+            "Intro line.\n\n::: {.callout-note}\n## Work %%check%% ^work\nBody.\n:::\n",
+        )],
+        "Paper.qmd",
+    )
+    .await;
+    callout_body_editors(&editor, cx);
+    assert!(cx.debug_bounds("mdlp-callout-title-Work").is_some());
+}

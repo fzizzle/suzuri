@@ -127,7 +127,13 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
     };
     let strip = &addon.question_strip;
     let questions = if addon.markers.is_some() && addon.callout.is_none() && strip.is_pinned(cx) {
-        questions_by_part(&editor.buffer().read(cx).snapshot(cx).text())
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let hidden = addon
+            .markers
+            .as_ref()
+            .map(|markers| markers.hidden_offsets(&snapshot))
+            .unwrap_or_default();
+        questions_by_part(&comments::blank_ranges(&snapshot.text(), &hidden))
     } else {
         Vec::new()
     };
@@ -794,8 +800,6 @@ const FORMULA_MARKS: RangeInclusive<char> = '\u{e000}'..='\u{f8ff}';
 /// three rows, so paragraphs, lists and displayed formulas all run on.
 pub(crate) fn words(markdown: &str) -> Vec<Word> {
     let text = on_one_line(markdown);
-    let text = without_marks(&text, "%%", |_| Some(""));
-
     let mut formulas = Vec::new();
     let mut prose = String::new();
     let mut copied = 0;
