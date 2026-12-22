@@ -50,6 +50,8 @@ use text::Point;
 use ui::{Checkbox, ContextMenu, ContextMenuEntry, ToggleState, prelude::*};
 use util::ResultExt as _;
 
+use callout_title::CalloutTitle;
+
 actions!(
     markdown,
     [
@@ -1275,9 +1277,9 @@ enum BlockRenderKind {
         target: String,
         section: Option<String>,
     },
-    /// An Obsidian callout (`> [!note] Title`), rendered as a tinted card
-    /// with its type's icon and color. `collapse` carries what the `+`/`-`
-    /// suffix asked for: `None` when the callout is not collapsible at all.
+    /// An Obsidian callout (`> [!note] Title`), rendered as a title line with
+    /// its body under it. `collapse` carries what the `+`/`-` suffix asked
+    /// for: `None` when the callout is not collapsible at all.
     Callout {
         kind: CalloutKind,
         title: String,
@@ -1366,38 +1368,25 @@ impl CalloutKind {
         }
     }
 
-    fn icon(self) -> IconName {
+    /// Whether the callout keeps its color and weight when folded, so that a
+    /// warning is not passed over in a page of quiet titles.
+    fn is_alert(self) -> bool {
+        matches!(self, Self::Warning | Self::Failure | Self::Danger)
+    }
+
+    fn title_color(self, collapsed: bool, cx: &App) -> Hsla {
         match self {
-            Self::Note => IconName::Info,
-            Self::Abstract => IconName::Notepad,
-            Self::Todo => IconName::ListTodo,
-            Self::Tip => IconName::Flame,
-            Self::Success => IconName::Check,
-            Self::Question => IconName::CircleHelp,
-            Self::Warning => IconName::Warning,
-            Self::Failure => IconName::XCircle,
-            Self::Danger => IconName::BoltFilled,
-            Self::Example => IconName::Book,
-            Self::Quote => IconName::Quote,
+            Self::Warning => cx.theme().status().warning,
+            Self::Failure | Self::Danger => cx.theme().status().error,
+            _ if collapsed => cx.theme().colors().text_muted,
+            _ => cx.theme().colors().editor_foreground,
         }
     }
 
-    /// The callout's accent, taken from the theme's status palette so both
-    /// Suzuri Light and Dark stay legible without pinning hex values.
-    fn accent(self, cx: &App) -> Hsla {
-        let status = cx.theme().status();
-        match self {
-            // Obsidian gives `example` a purple of its own, but the status
-            // palette has no purple: `hint` is blue in Zed's base theme and
-            // grey in Suzuri's, which would make this family collide with
-            // `note` under one theme and with `quote` under the other. It
-            // takes `info` and leans on its book icon to stay distinct.
-            Self::Note | Self::Abstract | Self::Todo | Self::Example => status.info,
-            Self::Tip | Self::Success => status.success,
-            Self::Question | Self::Warning => status.warning,
-            Self::Failure | Self::Danger => status.error,
-            Self::Quote => cx.theme().colors().text_muted,
-        }
+    /// Formula summaries are written as abstracts, and are set apart from the
+    /// argument around them even at the top level.
+    fn has_side_line(self) -> bool {
+        matches!(self, Self::Abstract)
     }
 
     /// What Obsidian titles an untitled callout: the type's own name.
@@ -2236,6 +2225,10 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         .and_then(|addon| addon.callout.as_ref())
         .map(|parent| parent.embed_sections.clone())
         .unwrap_or_default();
+    let in_callout = editor
+        .addon::<LivePreviewAddon>()
+        .and_then(|addon| addon.callout.as_ref())
+        .is_some_and(CalloutParent::is_callout);
 
     // --- Inline concealments ---
 
@@ -2680,12 +2673,12 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             }
             BlockRenderKind::Embed { .. } => match &embed {
                 Some(EmbedState::Ready { body, absolute, .. }) => {
-                    COLLAPSED_CALLOUT_ROWS + body_height_estimate(body, is_quarto_path(absolute))
+                    TITLED_BLOCK_ROWS + body_height_estimate(body, is_quarto_path(absolute))
                 }
                 Some(EmbedState::OwnSection { body }) => {
-                    COLLAPSED_CALLOUT_ROWS + body_height_estimate(body, quarto)
+                    TITLED_BLOCK_ROWS + body_height_estimate(body, quarto)
                 }
-                _ => COLLAPSED_CALLOUT_ROWS,
+                _ => TITLED_BLOCK_ROWS,
             },
             // A line of text. Shrinking a picture's worth of rows for each of
             // many missing images would outlast the editor's layout passes.
@@ -3061,13 +3054,14 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     .flatten();
                 render_callout_block(
                     *kind,
-                    SharedString::from(title.clone()),
+                    CalloutTitle::new(title, collapsed, &mut block_math),
                     body,
                     weak_editor.clone(),
                     marker.range.clone(),
                     marker.indent_columns,
                     collapse.is_some(),
                     collapsed,
+                    in_callout || kind.has_side_line(),
                 )
             }
             BlockRenderKind::Math { source } => {
@@ -6191,6 +6185,7 @@ enum CellPiece {
 fn render_cell_pieces(
     cell_id: SharedString,
     pieces: &[CellPiece],
+    math_color: Hsla,
     markdown_element: &dyn Fn(&Entity<Markdown>) -> MarkdownElement,
 ) -> AnyElement {
     // `min_w_0` is load-bearing: as a flex item the markdown container would
@@ -6260,7 +6255,7 @@ fn render_cell_pieces(
                                     .child(
                                         svg()
                                             .data(document)
-                                            .text_color(cx.theme().colors().editor_foreground)
+                                            .text_color(math_color)
                                             .h(layout.height)
                                             .w(layout.width),
                                     )
@@ -6674,6 +6669,7 @@ fn render_table_block(
                         )
                         .into(),
                         pieces,
+                        colors.editor_foreground,
                         &cell_markdown_element,
                     ))
                     .cursor_text()
@@ -8586,33 +8582,66 @@ fn render_embed_block(
     })
 }
 
-/// Renders an Obsidian callout as a tinted card: the type's icon and color, a
-/// title row, and the quote's body with its `>` prefixes stripped.
+/// The line to the left of a nested callout, and the space after it.
+const SIDE_LINE_WIDTH: Pixels = gpui::px(1.);
+const SIDE_LINE_GAP: Pixels = gpui::px(12.);
+
+/// Renders a callout the way a printed page would: its title, then its body,
+/// both on the text's own left edge.
 ///
 /// A collapsible callout's title row claims its own click so it toggles
 /// instead of revealing source, the way a rendered code block's copy button
-/// does. Everything else in the card falls through to the wrapper and reveals
-/// the markdown for editing, like any other block widget.
+/// does. Everything else falls through to the wrapper and reveals the markdown
+/// for editing, like any other block widget.
 #[allow(clippy::too_many_arguments)]
 fn render_callout_block(
     kind: CalloutKind,
-    title: SharedString,
+    title: CalloutTitle,
     body: Option<CalloutBodyEditor>,
     editor: WeakEntity<Editor>,
     range: Range<Anchor>,
     indent_columns: u32,
     collapsible: bool,
     collapsed: bool,
+    side_line: bool,
 ) -> RenderBlock {
     Arc::new(move |block_cx| {
-        let accent = kind.accent(block_cx.app);
+        let title_color = kind.title_color(collapsed, block_cx.app);
+        let line_color = block_cx.app.theme().colors().border_variant;
         let gutter_width =
             block_cx.margins.gutter.full_width() + block_cx.em_width * indent_columns as f32;
-        // The title row is the only stateful element in the card, so the
+        // The scroll range and the scrollbar are both in `max_width`, and the
+        // text must wrap short of them.
+        let right_margin = block_cx.margins.right;
+        let width = editor
+            .upgrade()
+            .and_then(|entity| entity.read(block_cx.app).last_bounds().copied())
+            .map_or(block_cx.max_width, |bounds| {
+                (bounds.size.width - right_margin)
+                    .max(gpui::px(1.))
+                    .min(block_cx.max_width)
+            });
+        // The title row is the only stateful element in the block, so the
         // block's own id is enough to keep it distinct from every other
         // callout on screen.
         let title_id = block_cx.block_id;
         let start = range.start;
+        // A folded title is cut short so that its triangle still fits.
+        let title_gap = rems(0.375);
+        let rem_size = block_cx.window.rem_size();
+        let mut title_width =
+            width - gutter_width - (title_gap + IconSize::XSmall.rems()).to_pixels(rem_size);
+        if side_line {
+            title_width -= SIDE_LINE_WIDTH + SIDE_LINE_GAP;
+        }
+        let title_element = title.render(
+            title_color,
+            !collapsed || kind.is_alert(),
+            title_width,
+            &editor,
+            block_cx.window,
+            block_cx.app,
+        );
         let editor_body = body
             .as_ref()
             .map(|body| body.render(block_cx.window, block_cx.app));
@@ -8620,8 +8649,11 @@ fn render_callout_block(
         let toggle_range = range.clone();
 
         div()
+            .when(collapsed, |this| {
+                this.flex().flex_col().h_full().justify_center()
+            })
             .pl(gutter_width)
-            .w(block_cx.max_width)
+            .w(width)
             .cursor_pointer()
             .on_mouse_down(
                 MouseButton::Left,
@@ -8630,24 +8662,32 @@ fn render_callout_block(
             .child(
                 v_flex()
                     .debug_selector({
-                        let title = title.clone();
+                        let title = title.source.clone();
                         move || format!("mdlp-callout-{title}")
                     })
-                    .gap_1()
-                    .px_3()
-                    .py_2()
-                    .border_l_2()
-                    .border_color(accent)
-                    .rounded_r_md()
-                    .bg(accent.opacity(0.1))
+                    // A formula a few pixels taller than the line would round
+                    // a folded title up to two rows. It may use the leading
+                    // around it instead.
+                    .map(|this| {
+                        if collapsed {
+                            this.my(-callout_title::FOLDED_TITLE_LEADING)
+                        } else {
+                            this.gap_1().py_1()
+                        }
+                    })
+                    .when(side_line, |this| {
+                        this.border_l(SIDE_LINE_WIDTH)
+                            .border_color(line_color)
+                            .pl(SIDE_LINE_GAP)
+                    })
                     .child(
                         h_flex()
                             .id(title_id)
                             .debug_selector({
-                                let title = title.clone();
+                                let title = title.source.clone();
                                 move || format!("mdlp-callout-title-{title}")
                             })
-                            .gap_1p5()
+                            .gap(title_gap)
                             .items_center()
                             .when(collapsible, |this| {
                                 this.on_mouse_down(MouseButton::Left, |_, window, _| {
@@ -8657,17 +8697,7 @@ fn render_callout_block(
                                     toggle_callout(&toggle_editor, &toggle_range, collapsed, cx);
                                 })
                             })
-                            .child(
-                                Icon::new(kind.icon())
-                                    .size(IconSize::Small)
-                                    .color(Color::Custom(accent)),
-                            )
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(accent)
-                                    .child(title.clone()),
-                            )
+                            .child(title_element)
                             .when(collapsible, |this| {
                                 this.child(
                                     Icon::new(if collapsed {
@@ -8676,7 +8706,7 @@ fn render_callout_block(
                                         IconName::ChevronDown
                                     })
                                     .size(IconSize::XSmall)
-                                    .color(Color::Custom(accent)),
+                                    .color(Color::Muted),
                                 )
                             }),
                     )
@@ -8817,6 +8847,13 @@ impl CalloutParent {
         matches!(self.mapping, BodyMapping::PlainQuote { .. })
     }
 
+    fn is_callout(&self) -> bool {
+        matches!(
+            self.mapping,
+            BodyMapping::CalloutQuote | BodyMapping::Quarto { .. }
+        )
+    }
+
     /// The position in the parent of a position in the body.
     fn position(&self, body_position: Point, snapshot: &MultiBufferSnapshot) -> Point {
         let start_row = self.range.start.to_point(snapshot).row;
@@ -8930,6 +8967,11 @@ impl CalloutBodyEditor {
             );
             editor.set_read_only(true);
             editor.set_show_gutter(false, cx);
+            if parent.is_callout() {
+                // The default inset would put the body to the right of its
+                // title and of the paragraphs around the callout.
+                editor.set_offset_content(false, cx);
+            }
             editor.set_use_modal_editing(false);
             editor.set_soft_wrap_mode(SoftWrap::EditorWidth, cx);
             editor.disable_mouse_wheel_zoom();
@@ -10956,7 +10998,7 @@ impl Extraction<'_> {
                                 syntax: CalloutSyntax::Quote,
                             },
                             // The same row count a plain block quote uses.
-                            // A card looks taller than its source — padding,
+                            // It looks taller than its source — padding,
                             // a title row — but its body is markdown, where
                             // consecutive quoted lines collapse into one
                             // wrapped paragraph, so it usually is not.
@@ -11988,7 +12030,11 @@ fn callout_body(source: &str) -> String {
 const DISPLAY_MATH_ROWS: u32 = 2;
 
 /// Rows a callout showing only its title takes up.
-const COLLAPSED_CALLOUT_ROWS: u32 = 2;
+const FOLDED_CALLOUT_ROWS: u32 = 1;
+
+/// Rows an open callout or an embed takes up besides its body: the title, and
+/// the padding, which the editor rounds up to a row.
+const TITLED_BLOCK_ROWS: u32 = 2;
 
 /// The rows a callout is drawn in, leaving out what is collapsed inside it
 /// and counting each paragraph once, since a body joins its hard-wrapped lines.
@@ -11998,7 +12044,7 @@ const COLLAPSED_CALLOUT_ROWS: u32 = 2;
 /// that grows pushes the blocks below it away.
 fn callout_height_estimate(source: &str, syntax: CalloutSyntax, collapsed: bool) -> u32 {
     if collapsed {
-        return COLLAPSED_CALLOUT_ROWS;
+        return FOLDED_CALLOUT_ROWS;
     }
     let (body, quarto) = match syntax {
         CalloutSyntax::Quote => {
@@ -12011,7 +12057,7 @@ fn callout_height_estimate(source: &str, syntax: CalloutSyntax, collapsed: bool)
             (quarto_callout_body(source, title_from_heading).1, true)
         }
     };
-    COLLAPSED_CALLOUT_ROWS + body_height_estimate(&body, quarto)
+    TITLED_BLOCK_ROWS + body_height_estimate(&body, quarto)
 }
 
 /// Count display math as one paragraph even when its terms start with
@@ -12649,6 +12695,7 @@ fn heading_level(node: tree_sitter::Node) -> u32 {
     6
 }
 
+mod callout_title;
 mod comments;
 mod diagram_tab;
 mod note_files;
