@@ -11330,6 +11330,8 @@ impl PositionMap {
                 None => previous_valid,
             }
         };
+        // SUZURI: What is left of a line is a place on that line, not on the lines hidden above it.
+        let nearest_valid = self.snapshot.after_hidden_lines(nearest_valid);
 
         let column_overshoot_after_line_end =
             (x_overshoot_after_line_end / self.em_layout_width) as u32;

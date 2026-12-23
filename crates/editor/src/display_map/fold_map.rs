@@ -1182,6 +1182,19 @@ impl FoldSnapshot {
         Transform::is_end_of_row(next)
     }
 
+    // SUZURI: Where the text of `row` starts. Lines hidden with the line break after them are on
+    // the row of the line below, ahead of its text, and `row` itself starts with what is hidden.
+    pub(crate) fn after_hidden_lines(&self, row: u32) -> FoldPoint {
+        let mut text_start = FoldPoint::new(row, 0);
+        let mut cursor = self.transforms.cursor::<FoldPoint>(());
+        cursor.seek(&text_start, Bias::Right);
+        while cursor.item().is_some_and(Transform::hides_lines_above) {
+            cursor.next();
+            text_start = *cursor.start();
+        }
+        text_start
+    }
+
     #[ztracing::instrument(skip_all)]
     pub fn is_line_folded(&self, buffer_row: MultiBufferRow) -> bool {
         let mut inlay_point = self
@@ -1500,13 +1513,21 @@ impl Transform {
         self.placeholder.is_some()
     }
 
-    // SUZURI: begin. See `FoldPoint::to_inlay_point`.
+    // SUZURI: begin. See `FoldPoint::to_inlay_point` and `FoldSnapshot::after_hidden_lines`.
     fn hides_lines(&self) -> bool {
-        self.starts_with_line_break()
-            && self
-                .placeholder
-                .as_ref()
-                .is_some_and(|placeholder| placeholder.is_concealment)
+        self.is_concealment() && self.starts_with_line_break()
+    }
+
+    fn hides_lines_above(&self) -> bool {
+        let lines = self.summary.input.lines;
+        let ends_with_line_break = lines.row > 0 && lines.column == 0;
+        self.is_concealment() && ends_with_line_break && !self.starts_with_line_break()
+    }
+
+    fn is_concealment(&self) -> bool {
+        self.placeholder
+            .as_ref()
+            .is_some_and(|placeholder| placeholder.is_concealment)
     }
 
     fn is_end_of_row(next: Option<&Self>) -> bool {
@@ -2768,6 +2789,16 @@ mod tests {
             }
 
             for row in 0..=snapshot.max_point().row() {
+                let text_start = snapshot.after_hidden_lines(row);
+                assert_eq!(text_start.row(), row);
+                let skipped = FoldPoint::new(row, 0).to_offset(&snapshot).0.0
+                    ..text_start.to_offset(&snapshot).0.0;
+                assert!(text[skipped.clone()].chars().all(|c| c == '⋯'));
+                if !skipped.is_empty() {
+                    let start = inlay_snapshot.to_offset(text_start.to_inlay_point(&snapshot));
+                    assert!(inlay_text[..start.0.0].ends_with('\n'), "{text_start:?}");
+                }
+
                 let mut last = InlayPoint::default();
                 for column in 0..=snapshot.line_len(row) + 1 {
                     let point = FoldPoint::new(row, column);

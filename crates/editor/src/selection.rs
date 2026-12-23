@@ -1168,6 +1168,12 @@ impl Editor {
             SelectMode::Line(_) => 3,
             SelectMode::All => 4,
         });
+        // SUZURI: See the function.
+        let position = before_hidden_lines(
+            position,
+            tail.to_point(display_map.buffer_snapshot()),
+            &display_map,
+        );
         self.begin_selection(position, false, click_count, window, cx);
 
         let tail_anchor = display_map.buffer_snapshot().anchor_before(tail);
@@ -1338,8 +1344,9 @@ impl Editor {
             let tail;
             match &mode {
                 SelectMode::Character => {
-                    head = position.to_point(&display_map);
                     tail = pending.tail().to_point(buffer);
+                    // SUZURI: See the function.
+                    head = before_hidden_lines(position, tail, &display_map).to_point(&display_map);
                 }
                 SelectMode::Word(original_range) => {
                     let offset = display_map
@@ -1886,7 +1893,12 @@ impl Editor {
                     return None;
                 }
 
-                let buffer_row = row.as_display_point().to_point(display_map).row;
+                // SUZURI: A row can begin with hidden lines, which are no part of the line on it.
+                let source_point = |column, bias| {
+                    let point = display_map.clip_point(DisplayPoint::new(row, column), bias);
+                    display_map.after_hidden_lines(point).to_point(display_map)
+                };
+                let buffer_row = source_point(0, Bias::Left).row;
                 if last_buffer_row == Some(buffer_row) {
                     return None;
                 }
@@ -1902,12 +1914,8 @@ impl Editor {
                 let start_column = layout.closest_index_for_x(start_x) as u32;
                 let end_column = layout.closest_index_for_x(end_x) as u32;
 
-                let start = display_map
-                    .clip_point(DisplayPoint::new(row, start_column), Bias::Left)
-                    .to_point(display_map);
-                let end = display_map
-                    .clip_point(DisplayPoint::new(row, end_column), Bias::Right)
-                    .to_point(display_map);
+                let start = source_point(start_column, Bias::Left);
+                let end = source_point(end_column, Bias::Right);
                 if reversed {
                     Some(end..start)
                 } else {
@@ -2820,5 +2828,23 @@ impl Editor {
         self.change_selections(Default::default(), window, cx, |s| {
             s.select(new_selections);
         });
+    }
+}
+
+// SUZURI: Where the mouse leads a selection that comes from `tail`. A selection from above that gets
+// to the start of a line ends before the lines hidden above that one, and takes none of them in.
+fn before_hidden_lines(
+    head: DisplayPoint,
+    tail: Point,
+    display_map: &DisplaySnapshot,
+) -> DisplayPoint {
+    let row_start = DisplayPoint::new(head.row(), 0);
+    if head != row_start
+        && display_map.after_hidden_lines(row_start) == head
+        && tail <= row_start.to_point(display_map)
+    {
+        row_start
+    } else {
+        head
     }
 }

@@ -19,6 +19,7 @@ mod note_files;
 mod number_check;
 mod pdf_page;
 mod question_strip;
+mod row_start;
 mod sections;
 mod sheet;
 mod still_page;

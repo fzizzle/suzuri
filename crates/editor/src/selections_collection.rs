@@ -444,6 +444,8 @@ impl SelectionsCollection {
             let end = DisplayPoint::new(row, end_col);
             (start, end)
         };
+        // SUZURI: A row can begin with hidden lines, which are no part of the line on it.
+        let [start, end] = [start, end].map(|point| display_map.after_hidden_lines(point));
 
         Some(Selection {
             id: self.allocate_selection_id(),

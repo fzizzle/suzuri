@@ -2084,8 +2084,27 @@ impl DisplaySnapshot {
         self.buffer_snapshot().widest_line_number()
     }
 
+    // SUZURI: The start of a row that begins with hidden lines is in front of those, and the start
+    // of its text is behind them. Whatever is meant to get to the start of the line, and not on to
+    // the lines above it, goes through here. Other points stay as they are.
+    pub fn after_hidden_lines(&self, point: DisplayPoint) -> DisplayPoint {
+        if point.column() > 0 {
+            return point;
+        }
+        let row_start = self.display_point_to_fold_point(point, Bias::Left);
+        if row_start.column() > 0 {
+            return point;
+        }
+        let text_start = self.fold_snapshot().after_hidden_lines(row_start.row());
+        if text_start == row_start {
+            return point;
+        }
+        self.fold_point_to_display_point(text_start)
+    }
+
     #[instrument(skip_all)]
     pub fn prev_line_boundary(&self, mut point: MultiBufferPoint) -> (Point, DisplayPoint) {
+        let original_point = point;
         loop {
             let mut inlay_point = self.inlay_snapshot().to_inlay_point(point);
             let mut fold_point = self.fold_snapshot().to_fold_point(inlay_point, Bias::Left);
@@ -2097,6 +2116,15 @@ impl DisplaySnapshot {
             *display_point.column_mut() = 0;
             let next_point = self.display_point_to_point(display_point, Bias::Left);
             if next_point == point {
+                // SUZURI: The lines hidden above a line are no part of it.
+                let text_start = self.after_hidden_lines(display_point);
+                let text_start = (
+                    self.display_point_to_point(text_start, Bias::Left),
+                    text_start,
+                );
+                if text_start.0 <= original_point {
+                    return text_start;
+                }
                 return (point, display_point);
             }
             point = next_point;

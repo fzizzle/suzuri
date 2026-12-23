@@ -148,6 +148,10 @@ pub(crate) fn up_by_rows(
     if clipped_point.row() < point.row() {
         clipped_point = map.clip_point(point, Bias::Right);
     }
+    // SUZURI: The line is met before the lines hidden above it are.
+    if clipped_point.row() < start.row() {
+        clipped_point = map.after_hidden_lines(clipped_point);
+    }
     (
         clipped_point,
         SelectionGoal::HorizontalPosition(goal_x.into()),

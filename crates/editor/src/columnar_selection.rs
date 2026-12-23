@@ -32,12 +32,17 @@ impl<'a> ColumnarSelectionRows<'a> {
         for endpoints in endpoints.chunk_by(|left, right| left.0.row() == right.0.row()) {
             let mut text = self.row(endpoints[0].0.row());
             let mut cursor = text.forward_cursor();
+            // SUZURI: The columns are those of the line, so what is hidden ahead of it has none.
+            let text_start = self.text_start(endpoints[0].0.row());
+            text.floor_forward(&mut cursor, text_start);
+            let first_column = cursor.column;
             for &(point, index, end) in endpoints {
-                text.floor_forward(&mut cursor, point.column());
+                text.floor_forward(&mut cursor, point.column().max(text_start));
+                let column = cursor.column - first_column;
                 if end {
-                    answers[index].end = cursor.column;
+                    answers[index].end = column;
                 } else {
-                    answers[index].start = cursor.column;
+                    answers[index].start = column;
                 }
             }
         }
@@ -68,7 +73,8 @@ impl<'a> ColumnarSelectionRows<'a> {
             let row = endpoints[0].0;
             let length = tabs.line_len(row);
             let mut text = self.row(row);
-            let mut cursor = text.cursor(0);
+            // SUZURI: See `columns_for_ranges`.
+            let mut cursor = text.cursor(self.text_start(row));
             let mut column = 0;
             let mut preceding = None;
             let mut buffer_cursor = None;
@@ -102,6 +108,13 @@ impl<'a> ColumnarSelectionRows<'a> {
             }
         }
         answers
+    }
+
+    // SUZURI: Where the line on `row` starts, behind the lines hidden above it.
+    fn text_start(&self, row: u32) -> u32 {
+        let tabs = self.snapshot.tab_snapshot();
+        let text_start = self.snapshot.fold_snapshot().after_hidden_lines(row);
+        tabs.fold_point_to_tab_point(text_start).column()
     }
 
     #[cfg(test)]

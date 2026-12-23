@@ -45,12 +45,26 @@ fn run(
     run_all(note, &[command], is_drawn, cx)
 }
 
-fn run_all(
+pub(super) fn run_all(
     note: &str,
     commands: &[&dyn gpui::Action],
     is_drawn: bool,
     cx: &mut EditorTestContext,
 ) -> (String, Option<String>) {
+    set_note(note, is_drawn, cx);
+    for command in commands {
+        if let Some(HandleInput(text)) = command.as_any().downcast_ref() {
+            cx.simulate_input(text);
+        } else {
+            cx.update(|window, cx| window.dispatch_action(command.boxed_clone(), cx));
+        }
+        cx.executor().run_until_parked();
+    }
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    (cx.buffer_text(), copied)
+}
+
+pub(super) fn set_note(note: &str, is_drawn: bool, cx: &mut EditorTestContext) {
     cx.set_state("ˇ");
     cx.update_editor(|editor, _, cx| {
         let addon = editor
@@ -62,16 +76,6 @@ fn run_all(
     cx.write_to_clipboard(gpui::ClipboardItem::new_string("clip".into()));
     cx.set_state(note);
     cx.executor().run_until_parked();
-    for command in commands {
-        if let Some(HandleInput(text)) = command.as_any().downcast_ref() {
-            cx.simulate_input(text);
-        } else {
-            cx.update(|window, cx| window.dispatch_action(command.boxed_clone(), cx));
-        }
-        cx.executor().run_until_parked();
-    }
-    let copied = cx.read_from_clipboard().and_then(|item| item.text());
-    (cx.buffer_text(), copied)
 }
 
 /// Every command does to `notes` what it does to them with the preview off,
