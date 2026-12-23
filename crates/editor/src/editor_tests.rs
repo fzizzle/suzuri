@@ -27681,6 +27681,52 @@ async fn test_advance_downward_on_toggle_comment(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_toggle_comments_beside_multibyte_characters(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+
+    let mut cx = EditorTestContext::new(cx).await;
+    for (start, end) in [("<!--", "-->"), ("<!-- ", " -->")] {
+        let language = Arc::new(Language::new(
+            LanguageConfig {
+                block_comment: Some(BlockCommentConfig {
+                    start: start.into(),
+                    prefix: "".into(),
+                    end: end.into(),
+                    tab_size: 0,
+                }),
+                ..Default::default()
+            },
+            None,
+        ));
+        cx.update_buffer(|buffer, cx| buffer.set_language(Some(language), cx));
+        for line in ["modèles", "é", "éa", "😀", "a😀%%", "日本", ""] {
+            cx.set_state(&format!("ˇ{line}\nb"));
+            cx.update_editor(|editor, window, cx| {
+                editor.toggle_comments(&ToggleComments::default(), window, cx)
+            });
+            assert_eq!(cx.buffer_text(), format!("{start}{line}{end}\nb"));
+            cx.update_editor(|editor, window, cx| {
+                editor.toggle_comments(&ToggleComments::default(), window, cx)
+            });
+            assert_eq!(cx.buffer_text(), format!("{line}\nb"));
+
+            // No space before the end, so that is where the character is.
+            for toggle_block in [false, true] {
+                cx.set_state(&format!("<!--ˇ{line}-->\nb"));
+                cx.update_editor(|editor, window, cx| {
+                    if toggle_block {
+                        editor.toggle_block_comments(&ToggleBlockComments, window, cx)
+                    } else {
+                        editor.toggle_comments(&ToggleComments::default(), window, cx)
+                    }
+                });
+                assert_eq!(cx.buffer_text(), format!("{line}\nb"));
+            }
+        }
+    }
+}
+
+#[gpui::test]
 async fn test_toggle_block_comment(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
 

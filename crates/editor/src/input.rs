@@ -1347,12 +1347,8 @@ impl Editor {
                     if suffix_range.start.column > 0 {
                         let before =
                             Point::new(suffix_range.start.row, suffix_range.start.column - 1);
-                        if snapshot
-                            .bytes_in_range(before..suffix_range.start)
-                            .flatten()
-                            .next()
-                            == Some(&b' ')
-                        {
+                        // SUZURI: This can be inside a character, where bytes cannot be read.
+                        if snapshot.contains_str_at(before, " ") {
                             suffix_range.start.column -= 1;
                         }
                     }
@@ -1488,14 +1484,10 @@ impl Editor {
                 let end = Point::new(row.0, snapshot.line_len(row));
                 let suffix_start_column = end.column.saturating_sub(comment_suffix.len() as u32);
 
-                let mut line_end_bytes = snapshot
-                    .bytes_in_range(Point::new(end.row, suffix_start_column.saturating_sub(1))..end)
-                    .flatten()
-                    .copied();
-
+                // SUZURI: Either column can be inside a character, where bytes cannot be read.
                 let leading_space_len = if suffix_start_column > 0
-                    && line_end_bytes.next() == Some(b' ')
                     && comment_suffix_has_leading_space
+                    && snapshot.contains_str_at(Point::new(end.row, suffix_start_column - 1), " ")
                 {
                     1
                 } else {
@@ -1504,7 +1496,9 @@ impl Editor {
 
                 // If this line currently begins with the line comment prefix, then record
                 // the range containing the prefix.
-                if line_end_bytes.by_ref().eq(comment_suffix.bytes()) {
+                if snapshot
+                    .contains_str_at(Point::new(end.row, suffix_start_column), comment_suffix)
+                {
                     let start = Point::new(end.row, suffix_start_column - leading_space_len);
                     start..end
                 } else {
