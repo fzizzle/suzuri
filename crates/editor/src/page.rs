@@ -4,9 +4,9 @@
 
 use std::{ops::Range, rc::Rc, sync::Arc};
 
-use gpui::{Context, Hsla, Window};
+use gpui::{App, Context, Hsla, Window};
 use language::Bias;
-use multi_buffer::Anchor;
+use multi_buffer::{Anchor, ToOffset as _};
 use theme::Theme;
 
 use crate::{
@@ -58,11 +58,20 @@ impl Editor {
             .collect()
     }
 
-    fn page_link_at(&self, position: DisplayPoint, map: &DisplaySnapshot) -> Option<PageLink> {
-        let offset = position.to_offset(map, Bias::Left);
+    /// `map` is what was painted. The text can have changed since, and the addon may know places
+    /// in it that the painted text does not have yet.
+    fn page_link_at(
+        &self,
+        position: DisplayPoint,
+        map: &DisplaySnapshot,
+        cx: &App,
+    ) -> Option<PageLink> {
+        let position = map.display_point_to_anchor(position, Bias::Left);
+        let snapshot = self.buffer.read(cx).snapshot(cx);
+        let offset = position.to_offset(&snapshot);
         self.addons
             .values()
-            .find_map(|addon| addon.link_at(offset, map.buffer_snapshot()))
+            .find_map(|addon| addon.link_at(offset, &snapshot))
     }
 
     pub(crate) fn hover_page_link(
@@ -71,8 +80,8 @@ impl Editor {
         map: &DisplaySnapshot,
         cx: &mut Context<Self>,
     ) {
-        let is_over =
-            self.is_page() && position.is_some_and(|point| self.page_link_at(point, map).is_some());
+        let is_over = self.is_page()
+            && position.is_some_and(|point| self.page_link_at(point, map, cx).is_some());
         if self.is_over_page_link != is_over {
             self.is_over_page_link = is_over;
             cx.notify();
@@ -88,7 +97,7 @@ impl Editor {
     ) -> bool {
         let link = self
             .is_page()
-            .then(|| self.page_link_at(position, map))
+            .then(|| self.page_link_at(position, map, cx))
             .flatten();
         if let Some(open) = &link {
             open(self, window, cx);
