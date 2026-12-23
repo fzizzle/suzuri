@@ -468,3 +468,29 @@ async fn test_an_accented_file_added_to_the_opened_folder_appears_at_once(cx: &m
     let found = vault.found("figures/sche\u{301}ma.png");
     assert_eq!(vault.images(), [found]);
 }
+
+#[gpui::test]
+async fn test_a_name_as_it_is_written_wins_over_another_spelling(cx: &mut TestAppContext) {
+    let mut vault = Vault::open(
+        cx,
+        &[
+            (
+                "week/Note.md",
+                "Intro\n\n![[sch\u{e9}ma.png]]\n\n![[sche\u{301}ma.png]]\n\n![[Plan.png]]\n\n![[plan.png]]\n",
+            ),
+            ("figures/sch\u{e9}ma.png", "png"),
+            ("figures/sche\u{301}ma.png", "png"),
+            ("figures/plan.png", "png"),
+        ],
+        "week/Note.md",
+        "",
+    )
+    .await;
+    let expected = [
+        vault.found("figures/sch\u{e9}ma.png"),
+        vault.found("figures/sche\u{301}ma.png"),
+        vault.found("figures/plan.png"),
+        vault.found("figures/plan.png"),
+    ];
+    assert_eq!(vault.images(), expected);
+}

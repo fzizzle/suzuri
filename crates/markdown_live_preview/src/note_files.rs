@@ -190,7 +190,8 @@ pub(crate) fn enclosing_root(directory: &Path) -> Option<PathBuf> {
 }
 
 /// Pure ranking over an index: exact path beside the note, then nearest to the
-/// note's folder, then fewest components, then alphabetical.
+/// note's folder, then fewest components, then written as in the target, then
+/// alphabetical.
 pub(crate) fn best_match<'a>(
     candidates: &'a [PathBuf],
     target: &str,
@@ -201,6 +202,10 @@ pub(crate) fn best_match<'a>(
     if wanted.is_empty() {
         return None;
     }
+    let as_written = target
+        .components()
+        .filter(|component| matches!(component, Component::Normal(_)))
+        .collect::<PathBuf>();
     let beside = note_directory
         .map(|directory| name_keys(&util::paths::normalize_path(&directory.join(target))));
     candidates
@@ -212,7 +217,9 @@ pub(crate) fn best_match<'a>(
                 let is_beside = beside.as_ref() == Some(&names);
                 let distance =
                     note_directory.map_or(0, |directory| folder_distance(candidate, directory));
-                (!is_beside, distance, names.len(), candidate)
+                // Two files can differ in nothing but the spelling of an accent.
+                let is_respelled = !candidate.ends_with(&as_written);
+                (!is_beside, distance, names.len(), is_respelled, candidate)
             })
         })
         .min()
