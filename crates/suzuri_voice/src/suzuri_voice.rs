@@ -1,3 +1,4 @@
+pub mod app_model;
 pub mod claude_code;
 pub mod context;
 pub mod helper;

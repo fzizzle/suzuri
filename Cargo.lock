@@ -18884,6 +18884,7 @@ dependencies = [
  "http_client",
  "image",
  "indoc",
+ "language_model",
  "libc",
  "libwebrtc",
  "log",
@@ -18904,6 +18905,7 @@ dependencies = [
  "unicode-normalization",
  "urlencoding",
  "util",
+ "uuid",
  "which",
 ]
 

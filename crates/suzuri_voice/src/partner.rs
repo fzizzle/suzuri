@@ -8,7 +8,7 @@ use futures::channel::mpsc;
 use gpui::App;
 use util::ResultExt as _;
 
-use crate::claude_code;
+use crate::{app_model, claude_code};
 
 /// The most text that goes to Opus. A longer note goes to Sonnet.
 pub const FULL_TEXT_LIMIT: usize = 40 * 1024;
@@ -128,11 +128,18 @@ impl ModelChoice {
     /// The model to give to Claude Code, or `None` for a model of the app.
     pub fn claude_model(&self, note_bytes: usize) -> Option<&str> {
         match self {
-            Self::ClaudeByLength if note_bytes <= FULL_TEXT_LIMIT => Some("opus"),
-            Self::ClaudeByLength => Some("sonnet"),
+            Self::ClaudeByLength => Some(claude_by_length(note_bytes)),
             Self::Claude(model) => Some(model),
             Self::App { .. } => None,
         }
+    }
+}
+
+fn claude_by_length(note_bytes: usize) -> &'static str {
+    if note_bytes <= FULL_TEXT_LIMIT {
+        "opus"
+    } else {
+        "sonnet"
     }
 }
 
@@ -142,11 +149,13 @@ pub fn open(
     opening: Opening,
     cx: &mut App,
 ) -> (Box<dyn Partner>, PartnerEvents) {
-    let Some(model) = choice.claude_model(opening.note_bytes) else {
-        let sentence = "Suzuri can only talk with Claude so far.";
-        return failed(Problem::Unavailable(sentence.to_string()));
-    };
-    claude_code::open(model, opening, cx)
+    match choice {
+        ModelChoice::ClaudeByLength => {
+            claude_code::open(claude_by_length(opening.note_bytes), opening, cx)
+        }
+        ModelChoice::Claude(model) => claude_code::open(model, opening, cx),
+        ModelChoice::App { provider, model } => app_model::open(provider, model, opening, cx),
+    }
 }
 
 /// A session that never came to be.
@@ -265,29 +274,6 @@ mod tests {
 
         let app = ModelChoice::parse("ollama/qwen3:8b");
         assert_eq!(app.claude_model(0), None);
-    }
-
-    #[gpui::test]
-    fn a_model_of_the_app_is_unavailable(cx: &mut gpui::TestAppContext) {
-        for setting in ["ollama/qwen3:8b", "ollama/"] {
-            let opening = Opening {
-                instructions: String::new(),
-                message: Message { parts: Vec::new() },
-                note_bytes: 0,
-            };
-            let (_partner, mut events) =
-                cx.update(|cx| open(&ModelChoice::parse(setting), opening, cx));
-            assert!(
-                matches!(
-                    events.try_recv(),
-                    Ok(PartnerEvent::Failed {
-                        turn: None,
-                        problem: Problem::Unavailable(_),
-                    })
-                ),
-                "{setting}"
-            );
-        }
     }
 
     #[test]
