@@ -3,6 +3,7 @@
 //! changes, and let go of when nobody has shown it for a while.
 
 use std::{
+    collections::VecDeque,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -23,6 +24,10 @@ const KEPT_UNSEEN: Duration = Duration::from_secs(30);
 /// A file caught halfway through being written is whole after this.
 const SECOND_LOOK: Duration = Duration::from_millis(500);
 
+/// Before reading the pages of a note that are not in sight: enough for the note
+/// to be drawn, and for those in sight to be read by whoever shows them.
+const BEFORE_LOOKING_AHEAD: Duration = Duration::from_millis(200);
+
 #[derive(Clone, Debug)]
 pub(crate) enum DiagramState {
     Reading,
@@ -32,11 +37,23 @@ pub(crate) enum DiagramState {
 }
 
 /// What is remembered of a page after it was let go of, to give it its height
-/// before it is read again.
+/// before it is read again. Observe the store to hear of new ones.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum PageShape {
     Diagram { canvas: Canvas, has_caption: bool },
     Unusable,
+}
+
+impl PageShape {
+    fn of(page: &Result<Diagram, Unusable>) -> Self {
+        match page {
+            Ok(diagram) => Self::Diagram {
+                canvas: diagram.canvas,
+                has_caption: !diagram.says_setting,
+            },
+            Err(_) => Self::Unusable,
+        }
+    }
 }
 
 /// A page that is being shown. Observe it to hear when its state changes.
@@ -83,6 +100,9 @@ pub(crate) struct DiagramStore {
     fs: Arc<dyn Fs>,
     kept: HashMap<PathBuf, Kept>,
     shapes: HashMap<PathBuf, PageShape>,
+    /// The pages whose shape is wanted before they are in sight.
+    awaited_shapes: VecDeque<PathBuf>,
+    is_looking_ahead: bool,
     unseen: mpsc::UnboundedSender<PathBuf>,
     _unseen: Task<()>,
 }
@@ -109,6 +129,8 @@ impl DiagramStore {
                 fs,
                 kept: HashMap::default(),
                 shapes: HashMap::default(),
+                awaited_shapes: VecDeque::new(),
+                is_looking_ahead: false,
                 unseen,
                 _unseen: cx.spawn(async move |this: WeakEntity<Self>, cx| {
                     while let Some(path) = paths.next().await {
@@ -151,6 +173,54 @@ impl DiagramStore {
     /// What the page looked like when it was last read.
     pub(crate) fn shape(&self, path: &Path) -> Option<PageShape> {
         self.shapes.get(path).copied()
+    }
+
+    /// Reads a page that is not in sight only to remember its shape. One page
+    /// after the other, and none that somebody has read by then. Tells the
+    /// observers in any case.
+    pub(crate) fn find_shape(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if !self.awaited_shapes.iter().any(|awaited| awaited == path) {
+            self.awaited_shapes.push_back(path.to_path_buf());
+        }
+        if std::mem::replace(&mut self.is_looking_ahead, true) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(BEFORE_LOOKING_AHEAD).await;
+            while let Ok(Some((path, fs))) = this.update(cx, Self::next_awaited) {
+                let shape = cx
+                    .background_spawn({
+                        let path = path.clone();
+                        async move { PageShape::of(&read_file(fs, path).await) }
+                    })
+                    .await;
+                let remembered = this.update(cx, |this, cx| {
+                    this.shapes.entry(path).or_insert(shape);
+                    cx.notify();
+                });
+                if remembered.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn next_awaited(&mut self, cx: &mut Context<Self>) -> Option<(PathBuf, Arc<dyn Fs>)> {
+        while let Some(path) = self.awaited_shapes.pop_front() {
+            if !self.shapes.contains_key(&path) {
+                return Some((path, self.fs.clone()));
+            }
+        }
+        self.is_looking_ahead = false;
+        cx.notify();
+        None
+    }
+
+    fn remember_shape(&mut self, path: &Path, shape: PageShape, cx: &mut Context<Self>) {
+        if self.shapes.insert(path.to_path_buf(), shape) != Some(shape) {
+            cx.notify();
+        }
     }
 
     pub(crate) fn fs(&self) -> &Arc<dyn Fs> {
@@ -210,14 +280,8 @@ async fn follow(
                 .background_spawn(read_file(fs.clone(), path.clone()))
                 .await;
         }
-        let shape = match &read {
-            Ok(diagram) => PageShape::Diagram {
-                canvas: diagram.canvas,
-                has_caption: !diagram.says_setting,
-            },
-            Err(_) => PageShape::Unusable,
-        };
-        let remembered = store.update(cx, |store, _| store.shapes.insert(path.clone(), shape));
+        let shape = PageShape::of(&read);
+        let remembered = store.update(cx, |store, cx| store.remember_shape(&path, shape, cx));
         if remembered.is_err() {
             return;
         }
@@ -240,9 +304,14 @@ async fn follow(
 }
 
 async fn read_file(fs: Arc<dyn Fs>, path: PathBuf) -> Result<Diagram, Unusable> {
+    read_diagram(&load_page(&fs, &path).await?)
+}
+
+/// The bytes of a page, if they are not too many.
+pub(super) async fn load_page(fs: &Arc<dyn Fs>, path: &Path) -> Result<Vec<u8>, Unusable> {
     let unreadable = |error: anyhow::Error| Unusable::Unreadable(format!("{error:#}").into());
     let metadata = fs
-        .metadata(&path)
+        .metadata(path)
         .await
         .map_err(unreadable)?
         .ok_or_else(|| Unusable::Unreadable("it is not there".into()))?;
@@ -252,11 +321,16 @@ async fn read_file(fs: Arc<dyn Fs>, path: PathBuf) -> Result<Diagram, Unusable> 
     if metadata.len > MAX_BYTES as u64 {
         return Err(Unusable::TooLarge);
     }
-    let page = fs.load_bytes(&path).await.map_err(unreadable)?;
-    read_diagram(&page)
+    fs.load_bytes(path).await.map_err(unreadable)
 }
 
 #[cfg(test)]
 pub(crate) fn has_store(cx: &App) -> bool {
     cx.has_global::<GlobalDiagramStore>()
+}
+
+#[cfg(test)]
+pub(crate) fn kept_pages(cx: &App) -> usize {
+    cx.try_global::<GlobalDiagramStore>()
+        .map_or(0, |store| store.0.read(cx).kept_count())
 }

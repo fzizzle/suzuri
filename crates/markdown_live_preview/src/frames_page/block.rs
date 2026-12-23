@@ -18,10 +18,10 @@ use editor::{
 };
 use gpui::{
     Action, AnyElement, App, AppContext as _, Context, Entity, Focusable as _, MouseButton, Size,
-    StyleRefinement, Subscription, Task, WeakEntity, Window, point, px, size,
+    Subscription, Task, WeakEntity, Window, point, px, size,
 };
-use language::Bias;
-use multi_buffer::{Anchor, MultiBufferRow, ToOffset as _, ToPoint as _};
+use language::{Bias, SelectionGoal};
+use multi_buffer::{Anchor, MultiBufferRow, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
 use project::{Fs, UpdatedEntriesSet};
 use text::Point;
 use ui::prelude::*;
@@ -34,13 +34,13 @@ use super::{
 };
 use crate::{
     AppliedBlock, BlockRenderKind, BodyMapping, LivePreviewAddon, MarkerSet, buffer_base_directory,
-    callout_parent,
+    callout_parent, comments, image_destination,
     note_files::{self, Lookup},
     pdf_page::{TextMetrics, UNKNOWN_METRICS},
     range_in_callout_parent, recompute, reveal_source_on_mouse_down,
 };
 
-/// Close to most drawings, for a page that was never read.
+/// Close to most drawings, for a page that is still to be read.
 const UNKNOWN_CANVAS: Canvas = Canvas {
     x: 0.,
     y: 0.,
@@ -102,14 +102,36 @@ fn as_svg(file: Option<&Lookup>) -> Option<&Path> {
         .then_some(path)
 }
 
+/// How many places a line has been moved away from are remembered, so that undo
+/// finds its diagram.
+const MAX_EARLIER_RANGES: usize = 16;
+
 /// A place in the note that shows a page.
 struct Place {
     /// Its line in the note, or that of the embed it is in.
     range: Range<Anchor>,
+    /// Where that was before the line was taken out and put in elsewhere.
+    earlier_ranges: Vec<Range<Anchor>>,
     /// Where it is in the embed, and in what that is in.
     in_embed: Vec<usize>,
     target: PageTarget,
     view: Entity<DiagramView>,
+}
+
+impl Place {
+    /// Lines that are taken out leave nothing of their range. Undo gives it
+    /// back.
+    fn is_taken_out(&self, snapshot: &MultiBufferSnapshot) -> bool {
+        self.range.start.to_offset(snapshot) == self.range.end.to_offset(snapshot)
+    }
+
+    fn move_to(&mut self, range: Range<Anchor>) {
+        self.earlier_ranges
+            .push(std::mem::replace(&mut self.range, range));
+        if self.earlier_ranges.len() > MAX_EARLIER_RANGES {
+            self.earlier_ranges.remove(0);
+        }
+    }
 }
 
 /// What became of looking for a page beside a picture. One with drawings is in
@@ -132,11 +154,21 @@ pub(crate) struct NoteDiagrams {
     fs: Option<Arc<dyn Fs>>,
     places: Vec<Place>,
     editors: HashMap<WeakEntity<Editor>, TextMetrics>,
+    /// The editors with a diagram of which it is not known yet how large their
+    /// text is.
+    unmeasured_editors: HashSet<WeakEntity<Editor>>,
+    /// Hears of the shapes of pages.
+    shapes: Option<Subscription>,
     /// The editors in which an SVG picture has been drawn.
     editors_with_pictures: HashSet<WeakEntity<Editor>>,
     neighbors: HashMap<PathBuf, Neighbor>,
-    pages_for_pictures: HashSet<PathBuf>,
+    /// The pages with drawings that were found beside pictures, and which
+    /// editors have been told to show them instead. Once is enough: one that
+    /// goes on drawing the picture has a reason to.
+    pages_for_pictures: HashMap<PathBuf, HashSet<WeakEntity<Editor>>>,
     is_resize_scheduled: bool,
+    #[cfg(test)]
+    pub(crate) look_count: usize,
 }
 
 impl NoteDiagrams {
@@ -145,10 +177,14 @@ impl NoteDiagrams {
             fs,
             places: Vec::new(),
             editors: HashMap::default(),
+            unmeasured_editors: HashSet::default(),
+            shapes: None,
             editors_with_pictures: HashSet::default(),
             neighbors: HashMap::default(),
-            pages_for_pictures: HashSet::default(),
+            pages_for_pictures: HashMap::default(),
             is_resize_scheduled: false,
+            #[cfg(test)]
+            look_count: 0,
         })
     }
 
@@ -156,9 +192,38 @@ impl NoteDiagrams {
         Some(DiagramStore::global(self.fs.as_ref()?, cx))
     }
 
-    /// The height to give a block, or that of the line of text that stands in
-    /// for a page without a diagram.
+    /// The height to give a block that is being made. If it is not known for
+    /// certain, it is found out before the block comes into sight, where the
+    /// text would move.
     pub(crate) fn rows(
+        &mut self,
+        editor: &WeakEntity<Editor>,
+        block: Option<&PageBlock>,
+        cx: &mut Context<Self>,
+    ) -> u32 {
+        if let Some(PageBlock {
+            target: PageTarget::File(page),
+            ..
+        }) = block
+            && let Some(store) = self.store(cx)
+        {
+            let is_measured = self.editors.contains_key(editor);
+            if !is_measured {
+                self.unmeasured_editors.insert(editor.clone());
+            }
+            if !is_measured || store.read(cx).shape(page).is_none() {
+                self.shapes.get_or_insert_with(|| {
+                    cx.observe(&store, |this, _, cx| this.schedule_resize(cx))
+                });
+                store.update(cx, |store, cx| store.find_shape(page, cx));
+            }
+        }
+        self.present_rows(editor, block, cx)
+    }
+
+    /// The height a block needs as far as is known, or that of the line of text
+    /// that stands in for a page without a diagram.
+    fn present_rows(
         &self,
         editor: &WeakEntity<Editor>,
         block: Option<&PageBlock>,
@@ -216,15 +281,7 @@ impl NoteDiagrams {
             .upgrade()
             .map(|note| note.read(cx).buffer().read(cx).snapshot(cx));
         let known = snapshot.and_then(|snapshot| {
-            let start = range_in_note.start.to_offset(&snapshot);
-            self.places.iter().find(|place| {
-                place.target == block.target
-                    && place.in_embed == in_embed
-                    && place.range.start.to_offset(&snapshot) == start
-                    // What was deleted has shrunk to where something else may
-                    // be now. Undo gives it back.
-                    && place.range.end.to_offset(&snapshot) > start
-            })
+            self.known_place(&block.target, &range_in_note, &in_embed, &snapshot)
         });
         if let Some(place) = known {
             place.view.update(cx, |view, _| {
@@ -246,6 +303,7 @@ impl NoteDiagrams {
         });
         self.places.push(Place {
             range: range_in_note,
+            earlier_ranges: Vec::new(),
             in_embed,
             target: block.target.clone(),
             view: view.clone(),
@@ -253,27 +311,83 @@ impl NoteDiagrams {
         view
     }
 
-    /// Has the blocks that turned out to be too high get their real height once
-    /// the frame is over. Left to find out while laying it out, an editor gives
-    /// up when block after block shrinks.
-    fn schedule_resize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The place these lines have been so far, from now on found at `range`.
+    fn known_place(
+        &mut self,
+        target: &PageTarget,
+        range: &Range<Anchor>,
+        in_embed: &[usize],
+        snapshot: &MultiBufferSnapshot,
+    ) -> Option<&Place> {
+        let start = range.start.to_offset(snapshot);
+        let start_row = range.start.to_point(snapshot).row;
+        let starts_here = |range: &Range<Anchor>| {
+            range.start.to_offset(snapshot) == start && range.end.to_offset(snapshot) > start
+        };
+        let find = |is_it: &dyn Fn(&Place) -> bool| {
+            self.places.iter().position(|place| {
+                place.target == *target && place.in_embed == in_embed && is_it(place)
+            })
+        };
+        if let Some(index) = find(&|place| starts_here(&place.range)) {
+            let place = self.places.get_mut(index)?;
+            // What was put in after it, such as a copy, is not part of it.
+            place.range.end = range.end;
+            return Some(place);
+        }
+        // A line was put in before it, where its range began.
+        let index = find(&|place| {
+            place.range.start.to_offset(snapshot) < start
+                && start < place.range.end.to_offset(snapshot)
+        })
+        .or_else(|| {
+            find(&|place| {
+                place.is_taken_out(snapshot) && place.earlier_ranges.iter().any(starts_here)
+            })
+        })
+        // The editor moves a line by taking it out and putting it in again.
+        .or_else(|| {
+            find(&|place| {
+                place.is_taken_out(snapshot)
+                    && place.range.start.to_point(snapshot).row.abs_diff(start_row) <= 1
+            })
+        })?;
+        let place = self.places.get_mut(index)?;
+        place.move_to(range.clone());
+        Some(place)
+    }
+
+    /// Has the blocks get the height they turned out to need, once whatever is
+    /// going on is over. Left to find out while laying out a frame, an editor
+    /// gives up when block after block shrinks, and lets the text move.
+    fn schedule_resize(&mut self, cx: &mut Context<Self>) {
         if self.is_resize_scheduled {
             return;
         }
         self.is_resize_scheduled = true;
         let diagrams = cx.weak_entity();
-        window.defer(cx, move |_, cx| {
+        cx.defer(move |cx| {
             let Ok(editors) = diagrams.update(cx, |diagrams, _| {
                 diagrams.is_resize_scheduled = false;
                 diagrams
                     .editors
                     .retain(|editor, _| editor.upgrade().is_some());
-                diagrams.editors.keys().cloned().collect::<Vec<_>>()
+                diagrams
+                    .unmeasured_editors
+                    .retain(|editor| editor.upgrade().is_some());
+                diagrams
+                    .editors
+                    .keys()
+                    .chain(&diagrams.unmeasured_editors)
+                    .cloned()
+                    .collect::<Vec<_>>()
             }) else {
                 return;
             };
             for editor in editors.iter().filter_map(|editor| editor.upgrade()) {
-                editor.update(cx, resize_blocks);
+                cx.with_window(editor.entity_id(), |window, cx| {
+                    editor.update(cx, |editor, cx| resize_blocks(editor, window, cx));
+                });
             }
         });
     }
@@ -281,12 +395,19 @@ impl NoteDiagrams {
     // --- Pages beside pictures ---
 
     /// Looks for a page beside a picture that is being drawn, once.
-    fn look_beside(&mut self, editor: &WeakEntity<Editor>, picture: &Path, cx: &mut Context<Self>) {
+    pub(crate) fn look_beside(
+        &mut self,
+        editor: &WeakEntity<Editor>,
+        picture: &Path,
+        cx: &mut Context<Self>,
+    ) {
         let page = page_beside(picture);
-        if self.pages_for_pictures.contains(&page) {
+        if let Some(told) = self.pages_for_pictures.get_mut(&page) {
             // The callout that draws it was made before the picture's file was
             // found.
-            recompute_later([editor.clone()], cx);
+            if told.insert(editor.clone()) {
+                recompute_later([editor.clone()], cx);
+            }
             return;
         }
         self.editors_with_pictures.insert(editor.clone());
@@ -296,6 +417,10 @@ impl NoteDiagrams {
         let Some(fs) = self.fs.clone() else {
             return;
         };
+        #[cfg(test)]
+        {
+            self.look_count += 1;
+        }
         let look = cx.spawn({
             let page = page.clone();
             async move |this, cx| {
@@ -347,8 +472,10 @@ impl NoteDiagrams {
             DiagramState::Reading => {}
             DiagramState::Ready(_) => {
                 self.neighbors.remove(path);
-                self.pages_for_pictures.insert(path.to_path_buf());
-                recompute_later(self.editors_with_pictures.drain(), cx);
+                let editors = std::mem::take(&mut self.editors_with_pictures);
+                self.pages_for_pictures
+                    .insert(path.to_path_buf(), editors.clone());
+                recompute_later(editors, cx);
             }
             DiagramState::Unusable => {
                 self.neighbors
@@ -359,7 +486,7 @@ impl NoteDiagrams {
 
     /// The page has no drawings anymore.
     pub(crate) fn show_picture_again(&mut self, page: &Path, cx: &mut Context<Self>) {
-        if self.pages_for_pictures.remove(page) {
+        if self.pages_for_pictures.remove(page).is_some() {
             self.neighbors
                 .insert(page.to_path_buf(), Neighbor::Unusable);
             recompute_later(self.editors.keys().cloned(), cx);
@@ -381,7 +508,19 @@ fn rows_for(size: Size<Pixels>, metrics: &TextMetrics) -> u32 {
     ((f32::from(size.height) / metrics.line_height).ceil() as u32).max(1)
 }
 
-fn resize_blocks(editor: &mut Editor, cx: &mut Context<Editor>) {
+/// The size of the text in an editor none of whose diagrams has been drawn. The
+/// text may be narrower than this, which shows when one is.
+fn estimated_metrics(editor: &Editor) -> Option<TextMetrics> {
+    let size = editor.last_bounds()?.size;
+    let line_count = editor.visible_line_count().filter(|count| *count > 0.)?;
+    Some(TextMetrics {
+        text_width: f32::from(size.width),
+        em_width: 0.,
+        line_height: f32::from(size.height) / line_count as f32,
+    })
+}
+
+fn resize_blocks(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     let Some(addon) = editor.addon::<LivePreviewAddon>() else {
         return;
     };
@@ -392,19 +531,42 @@ fn resize_blocks(editor: &mut Editor, cx: &mut Context<Editor>) {
         .filter_map(|block| Some((block.block_id, PageBlock::of(block)?)))
         .collect::<Vec<_>>();
     let weak_editor = cx.weak_entity();
+    let estimated_metrics = estimated_metrics(editor);
     let snapshot = editor.display_snapshot(cx);
     let heights = diagrams.update(cx, |diagrams, cx| {
+        if let Some(metrics) = estimated_metrics {
+            diagrams.unmeasured_editors.remove(&weak_editor);
+            diagrams
+                .editors
+                .entry(weak_editor.clone())
+                .or_insert(metrics);
+        }
         blocks
             .into_iter()
             .filter_map(|(id, block)| {
                 let height = snapshot.block_for_id(BlockId::Custom(id))?.height();
-                let rows = diagrams.rows(&weak_editor, Some(&block), cx);
+                let rows = diagrams.present_rows(&weak_editor, Some(&block), cx);
                 (rows != height).then_some((id, rows))
             })
             .collect::<HashMap<_, _>>()
     });
-    if !heights.is_empty() {
-        editor.resize_blocks(heights, None, cx);
+    if heights.is_empty() {
+        return;
+    }
+    // Where the top of the window is in a block, what is seen of the block is
+    // its end, and that is what has to stay where it is, with the text below.
+    let position = editor.scroll_position(cx);
+    let cut_block = heights.keys().copied().find_map(|id| {
+        let rows = block_rows(editor, id, cx)?;
+        let is_cut = (rows.start as f64) < position.y && position.y < rows.end as f64;
+        is_cut.then(|| (id, rows.end as f64 - position.y))
+    });
+    editor.resize_blocks(heights, None, cx);
+    if let Some((id, rows_seen)) = cut_block
+        && let Some(rows) = block_rows(editor, id, cx)
+    {
+        let top = (rows.end as f64 - rows_seen).max(0.);
+        editor.set_scroll_position(point(position.x, top), window, cx);
     }
 }
 
@@ -445,33 +607,56 @@ pub(crate) fn replace_pictures(
     editor: &mut Editor,
     cx: &mut Context<Editor>,
 ) {
+    let Some(addon) = editor.addon::<LivePreviewAddon>() else {
+        return;
+    };
+    let diagrams = addon.diagrams.clone();
+    if diagrams.read(cx).pages_for_pictures.is_empty() {
+        return;
+    }
     let directory = buffer_base_directory(editor, cx);
     let project = editor.project().cloned();
     let weak_editor = cx.weak_entity();
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let hidden = markers.hidden_offsets(&snapshot);
     let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
         return;
     };
-    let pages = &addon.diagrams.read(cx).pages_for_pictures;
-    if pages.is_empty() {
-        return;
-    }
-    let pages = pages.clone();
     addon.image_files.start_in(directory);
     for block in &mut markers.blocks {
         let BlockRenderKind::Image {
             display_width,
-            destination: Some(destination),
+            destination,
             ..
         } = &block.kind
         else {
             continue;
         };
+        // One without an address has a label, which the note gives the address
+        // for elsewhere.
+        let source = if destination.is_none() {
+            let start = block.range.start.to_offset(&snapshot);
+            let text = snapshot
+                .text_for_range(start..block.range.end.to_offset(&snapshot))
+                .collect::<String>();
+            let text = comments::without_ranges(&text, start.0, &hidden);
+            format!("{text}\n\n{}", markers.definitions)
+        } else {
+            String::new()
+        };
+        let Some(destination) = image_destination(destination.as_deref(), &source) else {
+            continue;
+        };
         let file = addon
             .image_files
-            .find(destination, project.as_ref(), weak_editor.clone(), cx);
-        if as_svg(file.as_ref()).is_some_and(|picture| pages.contains(&page_beside(picture))) {
+            .find(&destination, project.as_ref(), weak_editor.clone(), cx);
+        let has_page = as_svg(file.as_ref()).is_some_and(|picture| {
+            let pages = &diagrams.read(cx).pages_for_pictures;
+            pages.contains_key(&page_beside(picture))
+        });
+        if has_page {
             block.kind =
-                BlockRenderKind::SliderPage(PageLine::beside_picture(destination, *display_width));
+                BlockRenderKind::SliderPage(PageLine::beside_picture(&destination, *display_width));
         }
     }
 }
@@ -566,12 +751,10 @@ pub(crate) fn render_page_block(
                         let name = Path::new(name.as_ref()).file_stem().unwrap_or_default();
                         format!("mdlp-page-{}", name.to_string_lossy())
                     })
-                    // Typing next to it, or a cursor that blinks, draws the
-                    // note again but not this.
-                    .child(
-                        view.clone()
-                            .cached(StyleRefinement::default().w(size.width).h(size.height)),
-                    )
+                    // Not `cached`, which would do nothing: a pane is such a
+                    // view, and GPUI draws all of one anew if any of it has
+                    // changed. The view itself keeps the outlines it built.
+                    .child(view.clone())
                     .into_any_element();
                 (
                     content,
@@ -584,16 +767,14 @@ pub(crate) fn render_page_block(
                 (name, 1)
             }
         };
-        if rows < block_cx.height {
-            diagrams.update(block_cx.app, |diagrams, cx| {
-                diagrams.schedule_resize(block_cx.window, cx)
-            });
+        if rows != block_cx.height {
+            diagrams.update(block_cx.app, |diagrams, cx| diagrams.schedule_resize(cx));
         }
         div()
             .pl(block_cx.margins.gutter.full_width() + block_cx.em_width * indent_columns as f32)
             .w(block_cx.max_width)
             // A pixel less, so that rounding cannot make it a row taller.
-            .h(line_height * rows.max(block_cx.height) as f32 - px(1.))
+            .h(line_height * block_cx.height as f32 - px(1.))
             .on_mouse_down(
                 MouseButton::Left,
                 reveal_source_on_mouse_down(editor.clone(), range.start),
@@ -636,7 +817,7 @@ fn step_from_cursor(
     window: &mut Window,
     cx: &mut App,
 ) -> bool {
-    let row = editor.update(cx, |editor, cx| {
+    let cursor = editor.update(cx, |editor, cx| {
         let has_diagrams = editor
             .addon::<LivePreviewAddon>()
             .is_some_and(|addon| addon.applied_blocks.iter().any(|block| is_page(block)));
@@ -648,57 +829,82 @@ fn step_from_cursor(
         }
         let snapshot = editor.display_snapshot(cx);
         let selection = editor.selections.newest_display(&snapshot);
-        selection.is_empty().then(|| selection.head().row())
+        let row = selection.is_empty().then(|| selection.head().row().0)?;
+        let next_row = if onward { row + 1 } else { row.checked_sub(1)? };
+        let page = page_at(editor, next_row, onward, cx)?;
+        let column = match selection.goal {
+            SelectionGoal::HorizontalPosition(x) => px(x as f32),
+            _ => {
+                let layout = editor.text_layout_details(window, cx);
+                snapshot.x_for_display_point(selection.head(), &layout)
+            }
+        };
+        Some((page, column))
     });
-    let Some(row) = row else {
+    let Some((page, column)) = cursor else {
         return false;
     };
-    let next = if onward {
-        Some(row.0 + 1)
-    } else {
-        row.0.checked_sub(1)
-    };
-    next.is_some_and(|row| step_onto(editor, DisplayRow(row), onward, window, cx))
+    step_onto(editor, page, Some(column), window, cx);
+    true
 }
 
 fn is_page(block: &AppliedBlock) -> bool {
     matches!(block.kind, BlockRenderKind::SliderPage(_))
 }
 
-/// Gives the focus to the diagram that starts on `row`, or on the way back ends
-/// there. Returns false if there is none.
+/// A block of the note itself that shows a page.
+struct PageInNote {
+    rows: Range<u32>,
+    range: Range<Anchor>,
+    block: PageBlock,
+}
+
+/// The page that starts on `row`, or on the way back ends there.
+fn page_at(
+    note: &mut Editor,
+    row: u32,
+    onward: bool,
+    cx: &mut Context<Editor>,
+) -> Option<PageInNote> {
+    let pages = note
+        .addon::<LivePreviewAddon>()?
+        .applied_blocks
+        .iter()
+        .filter_map(|block| Some((block.block_id, block.range.clone(), PageBlock::of(block)?)))
+        .collect::<Vec<_>>();
+    pages.into_iter().find_map(|(id, range, block)| {
+        let rows = block_rows(note, id, cx)?;
+        let edge = if onward {
+            rows.start
+        } else {
+            rows.end.checked_sub(1)?
+        };
+        (edge == row).then_some(PageInNote { rows, range, block })
+    })
+}
+
+/// Gives the keys to a diagram. `column` is where the cursor came from, as a
+/// distance from the left side of the text.
 fn step_onto(
     note: &Entity<Editor>,
-    row: DisplayRow,
-    onward: bool,
+    page: PageInNote,
+    column: Option<Pixels>,
     window: &mut Window,
     cx: &mut App,
-) -> bool {
-    let found = note.update(cx, |note, cx| {
+) {
+    let diagrams = note.update(cx, |note, cx| {
+        bring_into_sight(note, page.rows, window, cx);
         let addon = note.addon::<LivePreviewAddon>()?;
-        let diagrams = addon.diagrams.clone();
-        let pages = addon
-            .applied_blocks
-            .iter()
-            .filter_map(|block| Some((block.block_id, block.range.clone(), PageBlock::of(block)?)))
-            .collect::<Vec<_>>();
-        let (rows, range, block) = pages.into_iter().find_map(|(id, range, block)| {
-            let rows = block_rows(note, id, cx)?;
-            let edge = if onward { rows.start } else { rows.end - 1 };
-            (edge == row.0).then_some((rows, range, block))
-        })?;
-        bring_into_sight(note, rows, window, cx);
-        Some((diagrams, range, block))
+        Some(addon.diagrams.clone())
     });
-    let Some((diagrams, range, block)) = found else {
-        return false;
+    let Some(diagrams) = diagrams else {
+        return;
     };
     let editor = note.downgrade();
     let view = diagrams.update(cx, |diagrams, cx| {
-        diagrams.view(&editor, &range, &block, window, cx)
+        diagrams.view(&editor, &page.range, &page.block, window, cx)
     });
-    view.update(cx, |view, cx| view.take_focus(window, cx));
-    true
+    view.update(cx, |view, cx| view.step_onto(column, window, cx));
 }
 
 fn block_rows(
@@ -734,46 +940,56 @@ fn bring_into_sight(
     }
 }
 
-/// Goes from a diagram to what is after it or before it: another diagram, or
-/// the text. `range` is its place in the note.
+/// Where the keys go from a diagram.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Way {
+    /// Whatever comes before it, be it another diagram or text.
+    Back,
+    Onward,
+    /// The text after it, past all other diagrams.
+    ToText,
+}
+
+/// Goes from the diagram that is at `range` in the note to another, or puts the
+/// cursor in the text, at `column` if it came from one.
 pub(crate) fn leave(
     note: &Entity<Editor>,
     range: &Range<Anchor>,
-    onward: bool,
+    way: Way,
+    column: Option<Pixels>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let next_row = note.update(cx, |note, cx| {
-        let snapshot = note.buffer().read(cx).snapshot(cx);
-        let start = range.start.to_offset(&snapshot);
-        // The diagram itself, or the callout it is in.
-        let id = note
-            .addon::<LivePreviewAddon>()?
-            .applied_blocks
-            .iter()
-            .find(|block| {
-                block.range.start.to_offset(&snapshot) <= start
-                    && start <= block.range.end.to_offset(&snapshot)
-            })?
-            .block_id;
-        let rows = block_rows(note, id, cx)?;
-        let last_row = note.display_snapshot(cx).max_point().row().0;
-        if onward {
-            (rows.end <= last_row).then_some(DisplayRow(rows.end))
-        } else {
-            rows.start.checked_sub(1).map(DisplayRow)
+    let onward = way != Way::Back;
+    let (next_row, next_page) = note.update(cx, |note, cx| {
+        let mut next_row = row_beside(note, range, onward, cx);
+        let mut next_page = next_row.and_then(|row| page_at(note, row, onward, cx));
+        while way == Way::ToText
+            && let Some(page) = next_page.take()
+        {
+            next_row = row_beside(note, &page.range, onward, cx);
+            next_page = next_row.and_then(|row| page_at(note, row, onward, cx));
         }
+        (next_row, next_page)
     });
-    if next_row.is_some_and(|row| step_onto(note, row, onward, window, cx)) {
+    if let Some(page) = next_page {
+        step_onto(note, page, column, window, cx);
         return;
     }
     note.update(cx, |note, cx| {
         let display_snapshot = note.display_snapshot(cx);
         let snapshot = display_snapshot.buffer_snapshot();
         let position = match next_row {
-            Some(row) => display_snapshot
-                .clip_point(DisplayPoint::new(row, 0), Bias::Left)
-                .to_point(&display_snapshot),
+            Some(row) => {
+                let row = DisplayRow(row);
+                let column = column.map_or(0, |x| {
+                    let layout = note.text_layout_details(window, cx);
+                    display_snapshot.display_column_for_x(row, x, &layout)
+                });
+                display_snapshot
+                    .clip_point(DisplayPoint::new(row, column), Bias::Left)
+                    .to_point(&display_snapshot)
+            }
             // At an end of the note there is only its own line.
             None if onward => {
                 let row = range.end.to_point(snapshot).row;
@@ -781,11 +997,46 @@ pub(crate) fn leave(
             }
             None => range.start.to_point(snapshot),
         };
+        let goal = column.map_or(SelectionGoal::None, |x| {
+            SelectionGoal::HorizontalPosition(x.into())
+        });
         note.change_selections(Default::default(), window, cx, |selections| {
             selections.select_ranges([position..position]);
+            // The end of a line that is a diagram has no place on the screen.
+            if next_row.is_some() {
+                selections.move_cursors_with(&mut |_, cursor, _| (cursor, goal));
+            }
         });
         window.focus(&note.focus_handle(cx), cx);
     });
+}
+
+/// The row after or before the diagram that is at `range`, or the callout it is
+/// in. `None` at that end of the note.
+fn row_beside(
+    note: &mut Editor,
+    range: &Range<Anchor>,
+    onward: bool,
+    cx: &mut Context<Editor>,
+) -> Option<u32> {
+    let snapshot = note.buffer().read(cx).snapshot(cx);
+    let start = range.start.to_offset(&snapshot);
+    let id = note
+        .addon::<LivePreviewAddon>()?
+        .applied_blocks
+        .iter()
+        .find(|block| {
+            block.range.start.to_offset(&snapshot) <= start
+                && start <= block.range.end.to_offset(&snapshot)
+        })?
+        .block_id;
+    let rows = block_rows(note, id, cx)?;
+    if onward {
+        let last_row = note.display_snapshot(cx).max_point().row().0;
+        (rows.end <= last_row).then_some(rows.end)
+    } else {
+        rows.start.checked_sub(1)
+    }
 }
 
 #[cfg(test)]

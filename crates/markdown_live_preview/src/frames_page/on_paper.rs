@@ -3,12 +3,12 @@
 
 use std::path::Path;
 
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::{Context as _, Result, anyhow, ensure};
 
 use super::{
     diagram::Color,
     lines::{PageLine, PageSource, iframes},
-    reading::{drawing_as_written, read_diagram},
+    reading::{MAX_BYTES, Unusable, drawing_as_written, read_diagram},
 };
 use crate::note_files::{absent_image_text, find_on_disk};
 
@@ -59,7 +59,10 @@ impl ExportedPage {
     pub fn first_drawing(&self, note_directory: &Path) -> Result<String> {
         let path = find_on_disk(&self.target, note_directory)
             .with_context(|| format!("{} is not there", self.file_name()))?;
-        let page = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+        let reading = || format!("reading {}", path.display());
+        let length = std::fs::metadata(&path).with_context(reading)?.len();
+        ensure!(length <= MAX_BYTES as u64, "{}", Unusable::TooLarge);
+        let page = std::fs::read(&path).with_context(reading)?;
         let diagram = read_diagram(&page).map_err(|reason| anyhow!("{reason}"))?;
         let value = diagram.values.get(diagram.start).cloned();
         let drawing = drawing_as_written(&page, diagram.start, &value.unwrap_or_default())?;

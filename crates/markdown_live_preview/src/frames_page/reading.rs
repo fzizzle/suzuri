@@ -10,6 +10,7 @@ use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use gpui::SharedString;
 use serde::Deserialize;
 use usvg::roxmltree::{Document, Node, NodeType, ParsingOptions};
+use util::truncate_and_trailoff;
 
 use super::{
     diagram::{
@@ -17,8 +18,8 @@ use super::{
         Stroke, equation_label,
     },
     geometry::{
-        Arc, Command, Outline, OutlineBuilder, Place, Transform, parse_number, parse_numbers,
-        parse_path, place,
+        Arc, Command, LARGEST_NUMBER, Outline, OutlineBuilder, Place, Transform, parse_number,
+        parse_numbers, parse_path, place,
     },
 };
 
@@ -32,6 +33,24 @@ const MAX_SHAPES: usize = 2_000;
 const MAX_NUMBERS: usize = 20_000;
 const MAX_DEPTH: usize = 32;
 const MAX_CANVAS: f32 = 10_000.;
+/// Of the longer side of the canvas to the shorter. The diagram is as wide as
+/// the text, so that a narrow canvas makes it endlessly high.
+const MAX_PROPORTION: f32 = 20.;
+/// Of all letters of a setting, their size squared, compared with the canvas.
+/// Each is painted from a picture of its own, however little of it is seen.
+const MAX_LETTER_AREA: f32 = 20.;
+/// The lengths of dashes and gaps in one line.
+const MAX_DASHES: usize = 16;
+/// The letters of the label, the unit, and each value.
+const MAX_LABEL: usize = 100;
+/// Of one element, and of all elements of a drawing for the namespaces. What
+/// the XML reader does with them takes the square of their number.
+const MAX_ATTRIBUTES: usize = 50;
+const MAX_NAMESPACES: usize = 100;
+/// Groups, and the pieces of a text inside them.
+const MAX_ELEMENT_DEPTH: usize = 2 * MAX_DEPTH + 4;
+/// The letters of the reason why a page is refused, which may quote the page.
+const MAX_REASON: usize = 300;
 
 const SVG_NAMESPACE: &str = "http://www.w3.org/2000/svg";
 const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
@@ -64,7 +83,9 @@ pub(crate) fn read_diagram(page: &[u8]) -> Result<Diagram, Unusable> {
         return Err(Unusable::TooLarge);
     }
     let frames = find_frames(page).ok_or(Unusable::NoFrames)?;
-    read_frames(frames).map_err(|error| Unusable::Refused(format!("{error:#}").into()))
+    read_frames(frames).map_err(|error| {
+        Unusable::Refused(truncate_and_trailoff(&format!("{error:#}"), MAX_REASON).into())
+    })
 }
 
 /// The drawing of a setting as the page has it, once the page is known to be
@@ -217,7 +238,8 @@ fn read_frames(json: &[u8]) -> Result<Diagram> {
     );
 
     let label = SharedString::from(shown_text(frames.label.as_deref().unwrap_or_default()));
-    let values = shown_values(&frames.values, frames.unit.as_deref().unwrap_or_default());
+    check_length("label", &label)?;
+    let values = shown_values(&frames.values, frames.unit.as_deref().unwrap_or_default())?;
     let mut builder = DiagramBuilder::default();
     let mut canvas = None;
     let mut paper = None;
@@ -232,6 +254,7 @@ fn read_frames(json: &[u8]) -> Result<Diagram> {
             nodes_limit: (MAX_NUMBERS * 4) as u32,
             ..ParsingOptions::default()
         };
+        check_tags(svg).with_context(name)?;
         let document = Document::parse_with_options(svg.trim(), options)
             .context("the SVG cannot be read")
             .with_context(name)?;
@@ -242,6 +265,7 @@ fn read_frames(json: &[u8]) -> Result<Diagram> {
             paper: &mut paper,
             shape_count: 0,
             number_count: 0,
+            letter_area: 0.,
             labels: Vec::new(),
         };
         ensure!(
@@ -324,6 +348,100 @@ impl<'a> Drawings<'a> {
     }
 }
 
+/// Refuses what the XML reader would take very long over. Whether the tags are
+/// well formed is left to it.
+fn check_tags(svg: &str) -> Result<()> {
+    let mut rest = svg.as_bytes();
+    let mut depth = 0_usize;
+    let mut namespace_count = 0;
+    while let Some(start) = rest.iter().position(|byte| *byte == b'<') {
+        rest = &rest[start..];
+        let skipped = [("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>")]
+            .into_iter()
+            .find_map(|(start, end)| Some((rest.strip_prefix(start.as_bytes())?, end)));
+        if let Some((content, end)) = skipped {
+            let Some(length) = find(content, end.as_bytes()) else {
+                return Ok(());
+            };
+            rest = &content[length + end.len()..];
+            continue;
+        }
+        ensure!(!rest.starts_with(b"<!"), "it has a document type");
+        let tag = read_tag(&rest[1..]);
+        ensure!(
+            tag.attribute_count <= MAX_ATTRIBUTES,
+            "an element has more than {MAX_ATTRIBUTES} attributes"
+        );
+        namespace_count += tag.namespace_count;
+        ensure!(
+            namespace_count <= MAX_NAMESPACES,
+            "it declares more than {MAX_NAMESPACES} namespaces"
+        );
+        if rest.starts_with(b"</") {
+            depth = depth.saturating_sub(1);
+        } else if !tag.is_closed {
+            depth += 1;
+            ensure!(depth <= MAX_ELEMENT_DEPTH, "its elements are too deep");
+        }
+        rest = tag.after;
+    }
+    Ok(())
+}
+
+struct Tag<'a> {
+    attribute_count: usize,
+    namespace_count: usize,
+    /// Whether it ends in `/>`.
+    is_closed: bool,
+    after: &'a [u8],
+}
+
+fn read_tag(content: &[u8]) -> Tag<'_> {
+    let mut tag = Tag {
+        attribute_count: 0,
+        namespace_count: 0,
+        is_closed: false,
+        after: &[],
+    };
+    let mut name = 0..0;
+    let mut quote = None;
+    for (index, byte) in content.iter().enumerate() {
+        if let Some(opened_by) = quote {
+            if *byte == opened_by {
+                quote = None;
+                name = index + 1..index + 1;
+            }
+            continue;
+        }
+        match byte {
+            b'"' | b'\'' => quote = Some(*byte),
+            b'=' => {
+                tag.attribute_count += 1;
+                if content[name.clone()].starts_with(b"xmlns") {
+                    tag.namespace_count += 1;
+                }
+            }
+            b'>' => {
+                tag.is_closed = content[..index].ends_with(b"/");
+                tag.after = &content[index + 1..];
+                break;
+            }
+            _ if byte.is_ascii_whitespace() => {}
+            _ if name.end == index => name.end = index + 1,
+            _ => name = index..index + 1,
+        }
+    }
+    tag
+}
+
+fn check_length(name: &str, text: &str) -> Result<()> {
+    ensure!(
+        text.chars().count() <= MAX_LABEL,
+        "a {name} is too long, with more than {MAX_LABEL} letters"
+    );
+    Ok(())
+}
+
 /// A label or a value as it is shown: a hyphen before a digit is a minus sign.
 fn shown_text(text: &str) -> String {
     let text = collapse_spaces(text);
@@ -342,7 +460,7 @@ fn shown_text(text: &str) -> String {
 
 const MINUS: char = '\u{2212}';
 
-fn shown_values(values: &[Value], unit: &str) -> Vec<SharedString> {
+fn shown_values(values: &[Value], unit: &str) -> Result<Vec<SharedString>> {
     let largest = values
         .iter()
         .filter_map(|value| match value {
@@ -351,6 +469,7 @@ fn shown_values(values: &[Value], unit: &str) -> Vec<SharedString> {
         })
         .fold(0., f64::max);
     let unit = unit.trim();
+    check_length("unit", unit)?;
     // Degrees, minutes and seconds of arc stand right behind their number;
     // `°C` does not.
     let space = if unit.is_empty() || matches!(unit, "°" | "′" | "″") {
@@ -365,7 +484,8 @@ fn shown_values(values: &[Value], unit: &str) -> Vec<SharedString> {
                 Value::Number(number) => shown_number(*number, largest),
                 Value::Text(text) => shown_text(text),
             };
-            format!("{value}{space}{unit}").into()
+            check_length("value", &value)?;
+            Ok(format!("{value}{space}{unit}").into())
         })
         .collect()
 }
@@ -485,8 +605,9 @@ fn read_canvas(svg: Node) -> Result<Canvas> {
     let &[x, y, width, height] = parse_numbers(view_box)?.as_slice() else {
         bail!("its viewBox cannot be read");
     };
+    let (shorter, longer) = (width.min(height), width.max(height));
     ensure!(
-        width > 0. && height > 0. && width <= MAX_CANVAS && height <= MAX_CANVAS,
+        shorter >= 1. && longer <= MAX_CANVAS && longer <= shorter * MAX_PROPORTION,
         "its canvas is {width} by {height}"
     );
     Ok(Canvas {
@@ -568,6 +689,10 @@ impl Style {
                 } else {
                     parse_numbers(value)?
                 };
+                ensure!(
+                    self.dashes.len() <= MAX_DASHES,
+                    "a line with more than {MAX_DASHES} dashes and gaps"
+                );
                 ensure!(
                     self.dashes.iter().all(|dash| *dash >= 0.),
                     "a dash with a length below 0"
@@ -705,6 +830,7 @@ struct DrawingReader<'a> {
     paper: &'a mut Option<Color>,
     shape_count: usize,
     number_count: usize,
+    letter_area: f32,
     /// What the texts of this drawing say.
     labels: Vec<String>,
 }
@@ -788,8 +914,8 @@ impl DrawingReader<'_> {
     }
 
     fn count(&mut self, shapes: usize, numbers: usize) -> Result<()> {
-        self.shape_count += shapes;
-        self.number_count += numbers;
+        self.shape_count = self.shape_count.saturating_add(shapes);
+        self.number_count = self.number_count.saturating_add(numbers);
         ensure!(
             self.shape_count <= MAX_SHAPES,
             "it has more than {MAX_SHAPES} shapes"
@@ -911,10 +1037,10 @@ impl DrawingReader<'_> {
         }
 
         self.count(1, outline.numbers.len())?;
-        ensure!(
-            outline.numbers.iter().all(|number| number.is_finite()),
-            "a transform that leads nowhere"
-        );
+        check_reach(&outline.numbers)?;
+        if kind.is_none() && outline.commands.is_empty() {
+            return Ok(());
+        }
         let Some(paint) = self.shape_paint(&style)? else {
             return Ok(());
         };
@@ -925,11 +1051,9 @@ impl DrawingReader<'_> {
             let period = stroke.dashes.iter().sum::<f32>();
             if period > 0. {
                 let length = outline_length(kind, &outline);
-                self.count(0, (length / period) as usize * stroke.dashes.len())?;
+                let period_count = (length / period) as usize;
+                self.count(0, period_count.saturating_mul(stroke.dashes.len()))?;
             }
-        }
-        if kind.is_none() && outline.commands.is_empty() {
-            return Ok(());
         }
         let kind = match kind {
             Some(kind) => kind,
@@ -958,19 +1082,22 @@ impl DrawingReader<'_> {
         covers && fill.opacity == 1. && *self.paper.get_or_insert(color) == color
     }
 
-    fn ink(&mut self, color: Option<Color>, opacity: f32) -> Option<Ink> {
-        let color = color.filter(|_| opacity > 0.)?;
-        Some(Ink {
-            color: self.builder.color(color),
-            opacity,
-        })
+    fn ink(&mut self, color: Option<Color>, opacity: f32) -> Result<Option<Ink>> {
+        let Some(color) = color.filter(|_| opacity > 0.) else {
+            return Ok(None);
+        };
+        let color = self
+            .builder
+            .color(color)
+            .context("it has too many different colors")?;
+        Ok(Some(Ink { color, opacity }))
     }
 
     /// `None` for a shape that cannot be seen.
     fn shape_paint(&mut self, style: &Style) -> Result<Option<Paint>> {
-        let fill = self.ink(style.fill, style.fill_opacity * style.opacity);
+        let fill = self.ink(style.fill, style.fill_opacity * style.opacity)?;
         let stroke = self
-            .ink(style.stroke, style.stroke_opacity * style.opacity)
+            .ink(style.stroke, style.stroke_opacity * style.opacity)?
             .filter(|_| style.stroke_width > 0.);
         if fill.is_none() && stroke.is_none() {
             return Ok(None);
@@ -982,15 +1109,19 @@ impl DrawingReader<'_> {
                     .even_scale()
                     .context("a transform that stretches a line")?;
                 let has_dashes = style.dashes.iter().any(|dash| *dash > 0.);
+                let width = style.stroke_width * scale;
+                let dashes = style
+                    .dashes
+                    .iter()
+                    .filter(|_| has_dashes)
+                    .map(|dash| dash * scale)
+                    .collect::<Box<[f32]>>();
+                check_reach(&[width])?;
+                check_reach(&dashes)?;
                 Ok::<_, anyhow::Error>(Stroke {
                     ink,
-                    width: style.stroke_width * scale,
-                    dashes: style
-                        .dashes
-                        .iter()
-                        .filter(|_| has_dashes)
-                        .map(|dash| dash * scale)
-                        .collect(),
+                    width,
+                    dashes,
                     cap: style.cap,
                     join: style.join,
                     miter_limit: style.miter_limit,
@@ -1062,7 +1193,7 @@ impl DrawingReader<'_> {
             left_moved = (0., 0.);
             self.count(1, 2 + piece.text.len())?;
             let style = &piece.style;
-            let fill = self.ink(style.fill, style.fill_opacity * style.opacity);
+            let fill = self.ink(style.fill, style.fill_opacity * style.opacity)?;
             ensure!(
                 style.stroke.is_none() || style.stroke_width == 0.,
                 "text with an outline"
@@ -1071,12 +1202,15 @@ impl DrawingReader<'_> {
                 .transform
                 .upright_scale()
                 .context("text that is turned or stretched")?;
+            let size = style.text_size * scale;
+            self.letter_area += piece.text.chars().count() as f32 * size * size;
+            let largest_area = self.canvas.width * self.canvas.height * MAX_LETTER_AREA;
             let paint = Paint {
                 fill,
                 even_odd: false,
                 stroke: None,
                 lettering: Some(Lettering {
-                    size: style.text_size * scale,
+                    size,
                     weight: style.text_weight,
                     anchor: style.anchor,
                 }),
@@ -1091,9 +1225,11 @@ impl DrawingReader<'_> {
                 }
                 None => [moved.0 * scale, moved.1 * scale],
             };
+            check_reach(&numbers)?;
+            // Not a number is not within it either.
             ensure!(
-                numbers.iter().all(|number| number.is_finite()),
-                "a transform that leads nowhere"
+                self.letter_area <= largest_area,
+                "its letters are too large for its canvas"
             );
             label.push_str(&piece.text);
             let text = self.builder.text(piece.text);
@@ -1172,6 +1308,15 @@ impl DrawingReader<'_> {
         }
         Ok(())
     }
+}
+
+/// A transform can lead further than any number that is written.
+fn check_reach(numbers: &[f32]) -> Result<()> {
+    ensure!(
+        numbers.iter().all(|number| number.abs() <= LARGEST_NUMBER),
+        "a transform that leads too far"
+    );
+    Ok(())
 }
 
 /// Where the next letters of a text go.

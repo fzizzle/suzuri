@@ -34,6 +34,6 @@ pub(crate) use {
     glide::{Between, shapes_at},
     lines::PageSource,
     reading::{Unusable, drawing_as_written, read_diagram},
-    store::{DiagramState, DiagramStore, ShownPage, has_store},
+    store::{DiagramState, DiagramStore, ShownPage, has_store, kept_pages},
     view::DiagramView,
 };

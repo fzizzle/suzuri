@@ -96,6 +96,11 @@ impl DiagramPainter {
         });
     }
 
+    /// The font of the labels, once something was painted.
+    pub(super) fn label_font(&self) -> Option<&Font> {
+        self.colors.as_ref().map(|colors| &colors.font)
+    }
+
     /// What to paint, built again only if it would come out different.
     pub(crate) fn marks(
         &mut self,
@@ -156,7 +161,7 @@ pub(crate) fn height_at(diagram: &Diagram, width: Pixels) -> Pixels {
     width * (diagram.canvas.height / diagram.canvas.width)
 }
 
-pub(super) fn label_font(fallback: &Font, window: &Window) -> Font {
+fn label_font(fallback: &Font, window: &Window) -> Font {
     let wanted = Font {
         family: SharedString::new_static(DRAWING_FONT),
         ..fallback.clone()

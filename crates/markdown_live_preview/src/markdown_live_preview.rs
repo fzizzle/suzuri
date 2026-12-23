@@ -11272,21 +11272,26 @@ impl Extraction<'_> {
     }
 
     /// Pushes the pages an HTML block begins with, and returns how many rows
-    /// they take.
-    fn iframe_blocks(&mut self, node: tree_sitter::Node) -> u32 {
+    /// they take. `None` where a page cannot have the whole line, as after the
+    /// marker of a list: there its source shows, rather than nothing.
+    fn iframe_blocks(&mut self, node: tree_sitter::Node) -> Option<u32> {
         let line_start = node.start_byte() - node.start_position().column;
         let (Some(before), Some(html)) = (
             self.text.get(line_start..node.start_byte()),
             self.text.get(node.byte_range()),
         ) else {
-            return 0;
+            return Some(0);
         };
+        let pages = frames_page::iframes(html);
         if !before.trim().is_empty() {
-            return 0;
+            let is_in_quote = before
+                .chars()
+                .all(|mark| mark.is_whitespace() || mark == '>');
+            return (is_in_quote || pages.is_empty()).then_some(0);
         }
         let first_row = node.start_position().row as u32;
         let mut rows_taken = 0;
-        for (rows, line) in frames_page::iframes(html) {
+        for (rows, line) in pages {
             self.push_block_rows(
                 first_row + rows.start,
                 first_row + rows.end - 1,
@@ -11295,7 +11300,7 @@ impl Extraction<'_> {
             );
             rows_taken = rows.end;
         }
-        rows_taken
+        Some(rows_taken)
     }
 
     /// Remembers the heading block just pushed when it names the reference
@@ -11496,7 +11501,9 @@ impl Extraction<'_> {
                 }
                 "html_block" => {
                     let (mut start_row, end_row) = self.node_rows(node);
-                    let page_rows = self.iframe_blocks(node);
+                    let Some(page_rows) = self.iframe_blocks(node) else {
+                        continue;
+                    };
                     if page_rows > 0 && self.are_rows_blank(start_row + page_rows..end_row + 1) {
                         continue;
                     }

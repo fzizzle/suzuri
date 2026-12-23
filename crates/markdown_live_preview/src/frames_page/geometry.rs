@@ -228,8 +228,11 @@ impl<'a> Numbers<'a> {
     }
 }
 
+/// Enough for the largest circle at the finest tolerance in use.
+const MAX_ARC_PIECES: f32 = 256.;
+
 /// Places far beyond any canvas would make the drawing slow, not better.
-const LARGEST_NUMBER: f32 = 100_000.;
+pub(super) const LARGEST_NUMBER: f32 = 100_000.;
 
 fn checked_number(text: &str) -> Result<f32> {
     let value = text
@@ -480,7 +483,9 @@ impl Arc {
         // the radius.
         let radius = self.radii.x.max(self.radii.y).max(tolerance);
         let half_step = (tolerance / (0.13 * radius)).sqrt().sqrt().min(0.5);
-        let count = (self.sweep.abs() / (2. * half_step)).ceil().max(1.);
+        let count = (self.sweep.abs() / (2. * half_step))
+            .ceil()
+            .clamp(1., MAX_ARC_PIECES);
         let reach = (self.sweep / count / 2.).tan();
         for index in 0..count as usize {
             let from = index as f32 / count;

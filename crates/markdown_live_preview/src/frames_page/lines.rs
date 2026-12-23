@@ -7,7 +7,10 @@ use editor::Editor;
 use gpui::{App, Entity, WeakEntity};
 use project::Project;
 
-use crate::note_files::{ImageFiles, Lookup};
+use crate::{
+    comments,
+    note_files::{ImageFiles, Lookup},
+};
 
 /// What a line of a note names, and how wide it asks the drawing to be.
 #[derive(Clone, Debug, PartialEq)]
@@ -130,7 +133,7 @@ pub(crate) fn iframes(html: &str) -> Vec<(Range<u32>, PageLine)> {
             return found;
         };
         let (beside, following) = after.split_once('\n').unwrap_or((after, ""));
-        if !beside.trim().is_empty() {
+        if !comments::nothing_shown_beside("", beside) {
             return found;
         }
         let end_row = row + line_count(&trimmed[..trimmed.len() - after.len()]) + 1;

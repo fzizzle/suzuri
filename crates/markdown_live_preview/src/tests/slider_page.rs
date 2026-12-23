@@ -303,6 +303,21 @@ async fn test_every_line_that_names_a_page_shows_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_an_iframe_is_never_an_empty_line(cx: &mut TestAppContext) {
+    let mut vault = open(
+        cx,
+        "Intro\n\n- <iframe src=\"x.html\"></iframe>\n\n\
+         <iframe src=\"y.html\"></iframe> %% a comment %%\n\nEnd\n",
+        &[("x.html", &five("a")), ("y.html", &five("a"))],
+    )
+    .await;
+    // After a list marker its source shows, as that of a picture does.
+    assert!(shown_text(&mut vault).contains("<iframe src=\"x.html\"></iframe>"));
+    bounds(&mut vault, "mdlp-page-y");
+    assert_eq!(views(&mut vault).len(), 1);
+}
+
+#[gpui::test]
 async fn test_the_diagram_stays_under_its_source(cx: &mut TestAppContext) {
     let mut vault = open(
         cx,
@@ -507,7 +522,7 @@ async fn test_down_and_up_step_onto_a_diagram_and_off(cx: &mut TestAppContext) {
     assert!(is_focused(&mut vault, 1));
     press(&mut vault, "down");
     assert!(note_has_focus(&mut vault));
-    assert_eq!(cursor(&mut vault), Point::new(3, 0));
+    assert_eq!(cursor(&mut vault), Point::new(3, 2));
 
     step(&mut vault, MoveUp);
     assert!(is_focused(&mut vault, 1));
@@ -540,6 +555,54 @@ async fn test_down_and_up_step_onto_a_diagram_and_off(cx: &mut TestAppContext) {
     put_cursor(&mut vault, Point::new(0, 0));
     step(&mut vault, editor::actions::SelectDown);
     assert!(note_has_focus(&mut vault));
+}
+
+#[gpui::test]
+async fn test_escape_goes_past_all_diagrams(cx: &mut TestAppContext) {
+    let mut vault = open(
+        cx,
+        "Above\n![[x.html]]\n![[x.html]]\n![[x.html]]\nBelow\n",
+        &[("x.html", &five("a"))],
+    )
+    .await;
+    put_cursor(&mut vault, Point::new(0, 3));
+    step(&mut vault, zed_actions::editor::MoveDown);
+    assert!(is_focused(&mut vault, 0));
+    press(&mut vault, "escape");
+    assert!(note_has_focus(&mut vault));
+    assert_eq!(cursor(&mut vault), Point::new(4, 3));
+}
+
+#[gpui::test]
+async fn test_stepping_past_a_diagram_keeps_the_column(cx: &mut TestAppContext) {
+    use zed_actions::editor::{MoveDown, MoveUp};
+    let good = five("a");
+    let mut vault = open(
+        cx,
+        "A long line\n\n![[x.html]]\n![[x.html]]\nshort\nAnother long line\n",
+        &[("x.html", &good)],
+    )
+    .await;
+    put_cursor(&mut vault, Point::new(0, 8));
+    step(&mut vault, MoveDown);
+    step(&mut vault, MoveDown);
+    assert!(is_focused(&mut vault, 0));
+    press(&mut vault, "down down");
+    assert_eq!(cursor(&mut vault), Point::new(4, 5));
+    step(&mut vault, MoveDown);
+    assert_eq!(cursor(&mut vault), Point::new(5, 8));
+    step(&mut vault, MoveUp);
+    step(&mut vault, MoveUp);
+    press(&mut vault, "up up");
+    assert_eq!(cursor(&mut vault), Point::new(1, 0));
+    step(&mut vault, MoveUp);
+    assert_eq!(cursor(&mut vault), Point::new(0, 8));
+
+    // Reached with the mouse there is no column to go back to.
+    let diagram = bounds(&mut vault, "mdlp-page-x");
+    click(&mut vault, diagram.center());
+    press(&mut vault, "escape");
+    assert_eq!(cursor(&mut vault), Point::new(4, 0));
 }
 
 #[gpui::test]
@@ -647,6 +710,51 @@ async fn test_a_setting_lasts_as_long_as_the_note_is_open(cx: &mut TestAppContex
     assert!(weak_editor.upgrade().is_none());
     assert!(view.upgrade().is_none());
     assert_eq!(settings(&mut vault), (2, 2));
+}
+
+#[gpui::test]
+async fn test_a_setting_goes_along_with_its_line(cx: &mut TestAppContext) {
+    let mut vault = open(
+        cx,
+        "Intro\n\n![[x.html]]\n\nMiddle\n\n![[x.html]]\n\nEnd\n",
+        &[("x.html", &five("a"))],
+    )
+    .await;
+    let first = views(&mut vault)[0].clone();
+    first.update_in(vault.cx, |view, window, cx| view.take_focus(window, cx));
+    draw(&mut vault);
+    press(&mut vault, "end");
+    let settings = |vault: &mut Vault| (place(vault, 0).0, place(vault, 1).0);
+    assert_eq!(settings(&mut vault), (4, 2));
+
+    put_cursor(&mut vault, Point::new(2, 0));
+    vault.cx.dispatch_action(editor::actions::Newline);
+    draw(&mut vault);
+    assert_eq!(cursor(&mut vault), Point::new(3, 0));
+    assert_eq!(settings(&mut vault), (4, 2));
+    for _ in 0..2 {
+        vault.cx.dispatch_action(editor::actions::MoveLineDown);
+        draw(&mut vault);
+        assert_eq!(settings(&mut vault), (4, 2));
+    }
+    assert!(text(&mut vault).contains("Middle\n![[x.html]]\n"));
+    vault.cx.dispatch_action(editor::actions::MoveLineUp);
+    draw(&mut vault);
+    assert_eq!(settings(&mut vault), (4, 2));
+    vault.cx.dispatch_action(editor::actions::Undo);
+    draw(&mut vault);
+    assert_eq!(settings(&mut vault), (4, 2));
+
+    // A copy is another diagram: one of the two is at the start.
+    let text = text(&mut vault);
+    let row = text.lines().position(|line| line.starts_with("![["));
+    put_cursor(&mut vault, Point::new(row.expect("a line") as u32, 0));
+    vault.cx.dispatch_action(editor::actions::DuplicateLineDown);
+    draw(&mut vault);
+    draw(&mut vault);
+    assert_eq!(views(&mut vault).len(), 3);
+    let (one, other) = settings(&mut vault);
+    assert_eq!((one.min(other), one.max(other)), (2, 4));
 }
 
 #[gpui::test]
@@ -790,6 +898,68 @@ async fn test_a_picture_becomes_the_page_beside_it(cx: &mut TestAppContext) {
     assert_eq!(pages(&mut vault), (1, 3));
     bounds(&mut vault, "MDLP-IMAGE-x.svg");
     bounds(&mut vault, "mdlp-page-alone");
+}
+
+#[gpui::test]
+async fn test_a_picture_by_reference_becomes_the_page(cx: &mut TestAppContext) {
+    let mut vault = open(
+        cx,
+        "Intro\n\n%%![no](y.svg)%% ![fig|150][f]\n\n> [!note] A\n> ![fig][f]\n\nEnd\n\n\
+         [f]: x.svg\n",
+        &[("x.svg", &svg("")), ("x.html", &five("a"))],
+    )
+    .await;
+    for _ in 0..3 {
+        let editor = vault.editor.clone();
+        callout_body_editors(&editor, vault.cx);
+        draw(&mut vault);
+    }
+    assert_eq!(views(&mut vault).len(), 2);
+    assert_eq!(place(&mut vault, 0), (2, 2.));
+}
+
+#[gpui::test]
+async fn test_a_picture_that_stays_one_is_looked_into_once(cx: &mut TestAppContext) {
+    let picture = svg("<rect width=\"50\" height=\"50\"/>");
+    let mut vault = open(
+        cx,
+        "Intro\n\n![](x.svg)\n\n![](alone.svg)\n\nEnd\n",
+        &[
+            ("x.svg", &picture),
+            ("x.html", &five("a")),
+            ("alone.svg", &picture),
+        ],
+    )
+    .await;
+    let editor = vault.editor.clone();
+    let diagrams = editor.read_with(vault.cx, |editor, _| {
+        let addon = editor.addon::<LivePreviewAddon>().expect("live preview");
+        addon.diagrams.clone()
+    });
+    let looks = |vault: &Vault| diagrams.read_with(vault.cx, |diagrams, _| diagrams.look_count);
+    draw(&mut vault);
+    let before = looks(&vault);
+    for _ in 0..5 {
+        draw(&mut vault);
+    }
+    assert_eq!(looks(&vault), before);
+    assert_eq!(before, 2);
+
+    // Were a picture not replaced, for whatever reason, drawing it would not
+    // have the note parsed again and again.
+    let parsed = |vault: &Vault| {
+        editor.read_with(vault.cx, |editor, _| {
+            let addon = editor.addon::<LivePreviewAddon>().expect("live preview");
+            addon.markers.clone().expect("the note is parsed")
+        })
+    };
+    let before = parsed(&vault);
+    let picture = vault.folder.join("x.svg");
+    diagrams.update(vault.cx, |diagrams, cx| {
+        diagrams.look_beside(&editor.downgrade(), &picture, cx);
+    });
+    vault.cx.run_until_parked();
+    assert!(Arc::ptr_eq(&parsed(&vault), &before));
 }
 
 #[gpui::test]
@@ -955,6 +1125,107 @@ async fn test_a_diagram_out_of_sight_lets_go_of_its_page(cx: &mut TestAppContext
     assert!(is_kept(&mut vault));
     assert_eq!(place(&mut vault, 0), (3, 3.));
     assert_eq!(bounds(&mut vault, "mdlp-page-x"), diagram);
+}
+
+/// The rows the diagram that comes first takes, and where on the screen the
+/// line `Below` is.
+fn rows_and_line_below(vault: &mut Vault) -> (u32, f64) {
+    vault.editor.update(vault.cx, |editor, cx| {
+        let addon = editor.addon::<LivePreviewAddon>().expect("live preview");
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let block = addon
+            .applied_blocks
+            .iter()
+            .min_by_key(|block| block.range.start.to_offset(&snapshot))
+            .expect("the note has a diagram")
+            .block_id;
+        let snapshot = editor.display_snapshot(cx);
+        let rows = snapshot
+            .block_for_id(editor::display_map::BlockId::Custom(block))
+            .expect("the block is there")
+            .height();
+        let text = editor.text(cx);
+        let row = text[..text.find("Below").expect("the line")]
+            .matches('\n')
+            .count();
+        let line = snapshot
+            .point_to_display_point(Point::new(row as u32, 0), language::Bias::Left)
+            .row();
+        (rows, line.0 as f64 - editor.scroll_position(cx).y)
+    })
+}
+
+#[gpui::test]
+async fn test_the_text_stands_still_when_a_page_comes_into_sight_from_below(
+    cx: &mut TestAppContext,
+) {
+    let above = "A line\n".repeat(100);
+    let note = format!("{above}![[x.html]]\nBelow\n{above}");
+    let mut vault = open(cx, &note, &[("x.html", "<p>An older page</p>")]).await;
+    // Before anything is known of the page, only the end of its block shows.
+    let (rows, line) = rows_and_line_below(&mut vault);
+    assert!(rows > 5, "{rows} rows");
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        let top = editor.scroll_position(cx).y + line - 3.;
+        editor.set_scroll_position(gpui::point(0., top), window, cx);
+    });
+    assert_eq!(rows_and_line_below(&mut vault).1, 3.);
+    draw(&mut vault);
+    draw(&mut vault);
+    let (rows, line) = rows_and_line_below(&mut vault);
+    assert_eq!((rows, line), (1, 3.));
+    bounds(&mut vault, "mdlp-page-x");
+}
+
+#[gpui::test]
+async fn test_a_tall_diagram_grows_upward_out_of_sight(cx: &mut TestAppContext) {
+    let above = "A line\n".repeat(100);
+    let note = format!("{above}![[x.html]]\nBelow\n{above}");
+    let tall = svg("").replace("0 0 200 100", "0 0 200 1500");
+    let page = page(json!({"label": "a", "values": [0, 1], "svgs": [tall, tall]}));
+    let mut vault = open(cx, &note, &[("x.html", &page)]).await;
+    let (before, line) = rows_and_line_below(&mut vault);
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        let top = editor.scroll_position(cx).y + line - 3.;
+        editor.set_scroll_position(gpui::point(0., top), window, cx);
+    });
+    draw(&mut vault);
+    draw(&mut vault);
+    let (after, line) = rows_and_line_below(&mut vault);
+    assert!(after > before, "{before} rows, then {after}");
+    assert_eq!(line, 3.);
+}
+
+#[gpui::test]
+async fn test_heights_are_found_out_before_a_page_is_in_sight(cx: &mut TestAppContext) {
+    let above = "A line\n".repeat(100);
+    let note = format!("{above}![[x.html]]\nBelow\n\n![[y.html]]\n{above}");
+    let mut vault = open(
+        cx,
+        &note,
+        &[("x.html", "<p>An older page</p>"), ("y.html", &five("a"))],
+    )
+    .await;
+    assert!(rows_and_line_below(&mut vault).0 > 5);
+    pass(&mut vault, 1_000);
+    assert_eq!(rows_and_line_below(&mut vault).0, 1);
+    let rows = vault.editor.update(vault.cx, |editor, cx| {
+        editor.display_snapshot(cx).max_point().row().0
+    });
+    let line_height = 150. / (rows - 203) as f32;
+    assert!((15. ..40.).contains(&line_height), "{line_height}");
+    // Only the heights are kept.
+    assert_eq!(views(&mut vault).len(), 0);
+    let kept = vault.cx.update(|_, cx| crate::frames_page::kept_pages(cx));
+    assert_eq!(kept, 0);
+    // Once is enough.
+    let mut frames = 0;
+    for _ in 0..4 {
+        frames = vault.cx.update(|window, cx| window.simulate_next_frame(cx));
+        draw_changes(&mut vault);
+        pass(&mut vault, 1_000);
+    }
+    assert_eq!(frames, 0);
 }
 
 #[gpui::test]

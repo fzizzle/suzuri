@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, anyhow};
 use editor::{
     Editor, EditorEvent,
     actions::{Copy, Cut, Paste},
@@ -30,11 +30,11 @@ use util::ResultExt as _;
 use workspace::notifications::DetachAndPromptErr as _;
 
 use super::{
-    block::{self, NoteDiagrams},
+    block::{self, NoteDiagrams, Way},
     diagram::Diagram,
-    drawing::{DiagramPainter, Surroundings, height_at, label_font},
+    drawing::{DiagramPainter, Surroundings, height_at},
     reading::drawing_as_written,
-    store::{DiagramState, ShownPage},
+    store::{DiagramState, ShownPage, load_page},
 };
 use crate::{note_editor, note_font, range_in_note};
 
@@ -142,6 +142,9 @@ pub(crate) struct DiagramView {
     /// The drawing and what is under it, where they were last painted.
     bounds: Bounds<Pixels>,
     drawing_height: Pixels,
+    /// Where the cursor was in its line when it stepped onto the diagram, as a
+    /// distance from the left side of the text.
+    column: Option<Pixels>,
     /// Take the keys and give them back. Only while it has the focus.
     holding: Option<[Subscription; 2]>,
     _blur: Subscription,
@@ -196,6 +199,7 @@ impl DiagramView {
             shown: None,
             bounds: Bounds::default(),
             drawing_height: Pixels::ZERO,
+            column: None,
             holding: None,
             _blur: blur,
         }
@@ -363,8 +367,19 @@ impl DiagramView {
 
     // --- Keys ---
 
+    pub(crate) fn step_onto(
+        &mut self,
+        column: Option<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.take_focus(window, cx);
+        self.column = column;
+    }
+
     pub(crate) fn take_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle, cx);
+        self.column = None;
         cx.notify();
         let Some(note) = note_editor(&self.editor, cx).upgrade() else {
             return;
@@ -419,22 +434,21 @@ impl DiagramView {
             "end" => self.step(isize::MAX, cx),
             "escape" => {
                 if !self.go_back_to_start(cx) {
-                    self.leave(true, window, cx);
+                    self.leave(Way::ToText, window, cx);
                 }
             }
-            "up" => self.leave(false, window, cx),
-            "down" => self.leave(true, window, cx),
+            "up" => self.leave(Way::Back, window, cx),
+            "down" => self.leave(Way::Onward, window, cx),
             "enter" if self.is_quiet_line(cx) => self.open(cx),
             _ => return edits || keystroke.key_char.is_some() || key.chars().count() == 1,
         }
         true
     }
 
-    /// Goes back to the text, or on to a diagram that is next.
-    fn leave(&mut self, onward: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn leave(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) {
         let (note, range) = range_in_note(&self.editor, self.range.clone(), cx);
         if let Some(note) = note.upgrade() {
-            block::leave(&note, &range, onward, window, cx);
+            block::leave(&note, &range, way, self.column, window, cx);
         }
     }
 
@@ -581,7 +595,9 @@ impl DiagramView {
             .ok()??;
         let fs = store.read(cx).fs().clone();
         Some(cx.background_spawn(async move {
-            let page = fs.load_bytes(&path).await?;
+            let page = load_page(&fs, &path)
+                .await
+                .map_err(|reason| anyhow!("{reason}"))?;
             drawing_as_written(&page, setting, &value)
         }))
     }
@@ -717,7 +733,12 @@ impl DiagramView {
             .corner_radii(px(dot_size / 2.)),
         );
         if !diagram.says_setting {
-            let mut font = label_font(&surroundings.font, window);
+            let mut font = self
+                .shown
+                .as_ref()
+                .and_then(|shown| shown.painter.label_font())
+                .unwrap_or(&surroundings.font)
+                .clone();
             font.features = gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]));
             let caption = diagram.caption(diagram.nearest(position));
             let run = TextRun {

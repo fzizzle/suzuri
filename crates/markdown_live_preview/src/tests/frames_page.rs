@@ -282,6 +282,136 @@ fn a_page_beyond_the_limits_is_refused() {
     assert!(refused("<circle cx=\"1e9\" r=\"1\"/>").contains("not a usable number"));
 }
 
+/// A page of two settings with the same drawing.
+fn page_with(svg: String) -> String {
+    page(json!({"values": [1, 2], "svgs": [svg, svg]}))
+}
+
+#[test]
+fn a_canvas_of_no_usable_size_is_refused() {
+    let on_canvas =
+        |width: &str, height: &str| page_with(format!("<svg viewBox=\"0 0 {width} {height}\"/>"));
+    for (width, height) in [
+        ("0", "100"),
+        ("-5", "5"),
+        ("1e-30", "100"),
+        ("100", "0.5"),
+        ("0.01", "10000"),
+        ("10", "1000"),
+        ("1000", "10"),
+        ("20000", "10000"),
+    ] {
+        let reason = refused_page(&on_canvas(width, height));
+        assert!(reason.contains("canvas"), "{width} by {height}: {reason}");
+    }
+    for (width, height) in [("1", "1"), ("10", "200"), ("10000", "500")] {
+        let diagram = read_diagram(on_canvas(width, height).as_bytes());
+        assert!(diagram.is_ok(), "{width} by {height}");
+    }
+}
+
+#[test]
+fn a_transform_does_not_lead_past_the_limits() {
+    let deep = |content: &str| {
+        let open = "<g transform=\"scale(100000)\">";
+        refused(&format!("{}{content}{}", open.repeat(4), "</g>".repeat(4)))
+    };
+    for content in [
+        "<circle r=\"100000\"/>",
+        "<circle r=\"10\" cx=\"1\"/>",
+        "<rect width=\"9\" height=\"9\"/>",
+        "<path d=\"M0 0A9 9 0 0 1 9 9\"/>",
+        "<path d=\"M0 0H0\" stroke=\"red\" stroke-width=\"9\"/>",
+        "<text x=\"9\" font-size=\"0\">a</text>",
+    ] {
+        let reason = deep(content);
+        assert!(reason.contains("too far"), "{content}: {reason}");
+    }
+}
+
+#[test]
+fn letters_larger_than_the_drawing_are_refused() {
+    for content in [
+        "<text font-size=\"10000\">M</text>",
+        "<text font-size=\"100\" transform=\"scale(100)\">M</text>",
+        // Each would do, but not all of them.
+        &"<text font-size=\"100\">MMMM</text>".repeat(11),
+    ] {
+        let reason = refused(content);
+        assert!(reason.contains("letters"), "{content}: {reason}");
+    }
+    let label = "<text font-size=\"100\">MMMM</text><text>and a line in the usual size</text>";
+    assert_eq!(still(label).shapes(0).count(), 2);
+}
+
+#[test]
+fn dashes_are_limited() {
+    let line = |dashes: &str| {
+        format!("<path d=\"M0 0H100\" stroke=\"red\" stroke-dasharray=\"{dashes}\"/>")
+    };
+    assert!(refused(&line(&"5 ".repeat(17))).contains("dash"));
+    assert_eq!(still(&line(&"5 ".repeat(16))).shapes(0).count(), 1);
+    // So many that their number does not fit into a number.
+    assert!(refused(&line("1e-40 1e-40")).contains("20000 numbers"));
+}
+
+#[test]
+fn a_label_or_a_value_is_no_more_than_a_line() {
+    let frames = |label: usize, unit: usize, value: usize| {
+        page(json!({
+            "label": "a".repeat(label), "unit": "b".repeat(unit),
+            "values": ["c", "d".repeat(value)], "svgs": [svg(PAPER), svg(PAPER)],
+        }))
+    };
+    assert!(read_diagram(frames(100, 100, 100).as_bytes()).is_ok());
+    for (label, unit, value) in [(101, 1, 1), (1, 101, 1), (1, 1, 101)] {
+        let reason = refused_page(&frames(label, unit, value));
+        assert!(reason.contains("too long"), "{reason}");
+    }
+}
+
+#[test]
+fn colors_are_limited() {
+    let shapes = |shape: &str| {
+        (0..1_001)
+            .map(|color| shape.replace("COLOR", &format!("#{color:06x}")))
+            .collect::<String>()
+    };
+    assert!(refused(&shapes("<circle r=\"1\" fill=\"COLOR\"/>")).contains("too many"));
+    // Those of shapes that are not there do not count.
+    let empty = still(&shapes("<path d=\"\" fill=\"COLOR\"/>"));
+    assert_eq!(empty.colors.len(), 0);
+}
+
+#[test]
+fn what_takes_long_to_read_is_refused_before() {
+    let attributes = (0..60)
+        .map(|index| format!(" aria-a{index}=\"1\""))
+        .collect::<String>();
+    assert!(refused(&format!("<g{attributes}/>")).contains("attributes"));
+
+    let namespaces = (0..101)
+        .map(|index| format!("<g xmlns:a{index}=\"b\"/>"))
+        .collect::<String>();
+    assert!(refused(&namespaces).contains("namespaces"));
+
+    let nested = "<title>".repeat(100) + &"</title>".repeat(100);
+    assert!(refused(&nested).contains("too deep"));
+
+    // Neither a comment nor what stands in quotes is an element.
+    let harmless = format!(
+        "<!-- <{0} --><title aria-label=\"{0}\">=<![CDATA[<{0}]]></title><g/>",
+        "g> ' xmlns:a=".repeat(200)
+    );
+    assert_eq!(still(&harmless).shapes(0).count(), 0);
+}
+
+#[test]
+fn the_reason_is_short() {
+    let reason = refused(&format!("<rect fill=\"{}\"/>", "x".repeat(10_000)));
+    assert!(reason.len() < 500, "{} bytes", reason.len());
+}
+
 #[test]
 fn what_is_not_drawn_here_is_refused() {
     for (content, expected) in [
@@ -341,7 +471,12 @@ fn what_is_not_drawn_here_is_refused() {
         svg("<text>&a;</text>")
     );
     let page = page(json!({"values": [1, 2], "svgs": [svg(PAPER), with_entity]}));
-    assert!(refused_page(&page).contains("cannot be read"));
+    assert!(!refused_page(&page).is_empty());
+    let own_entity = format!(
+        "<!DOCTYPE svg [<!ENTITY a \"b\">]>{}",
+        svg("<text>&a;</text>")
+    );
+    assert!(!refused_page(&page_with(own_entity)).is_empty());
 }
 
 #[test]
@@ -957,6 +1092,30 @@ fn a_diagram_can_be_painted(cx: &mut TestAppContext) {
             },
         )
     });
+}
+
+#[gpui::test]
+fn nothing_is_painted_outside_the_canvas(cx: &mut TestAppContext) {
+    let drawing =
+        format!("{PAPER}<rect x=\"-50\" y=\"-50\" width=\"900\" height=\"900\" fill=\"red\"/>");
+    let Note {
+        cx,
+        mut painter,
+        diagram,
+        surroundings,
+    } = note(still(&drawing), cx);
+    let place = bounds(20., 30., 200., 100.);
+    cx.draw(point(px(0.), px(0.)), size(px(300.), px(300.)), |_, _| {
+        gpui::canvas(
+            |_, _, _| {},
+            move |_, _, window, cx| {
+                painter.paint(&diagram, 0., place, &surroundings, window, cx);
+            },
+        )
+    });
+    let (quads, scale) = cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
+    assert_eq!(quads.len(), 1);
+    assert_eq!(quads[0].content_mask.bounds, place.scale(scale));
 }
 
 async fn store(cx: &mut TestAppContext) -> (Arc<FakeFs>, Entity<DiagramStore>) {

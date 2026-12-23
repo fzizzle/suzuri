@@ -284,6 +284,7 @@ pub(super) struct DiagramBuilder {
 /// More ways to paint than any drawing needs; looking for a known one takes
 /// longer with each.
 const MAX_PAINTS: usize = 1_000;
+const MAX_COLORS: usize = 1_000;
 
 impl DiagramBuilder {
     pub(super) fn begin_setting(&mut self) {
@@ -291,16 +292,17 @@ impl DiagramBuilder {
         self.settings.push(Setting { start, end: start });
     }
 
-    pub(super) fn color(&mut self, color: Color) -> u16 {
-        let index = self
-            .colors
-            .iter()
-            .position(|known| *known == color)
-            .unwrap_or_else(|| {
+    /// `None` if there are too many.
+    pub(super) fn color(&mut self, color: Color) -> Option<u16> {
+        let index = match self.colors.iter().position(|known| *known == color) {
+            Some(index) => index,
+            None if self.colors.len() < MAX_COLORS => {
                 self.colors.push(color);
                 self.colors.len() - 1
-            });
-        index as u16
+            }
+            None => return None,
+        };
+        Some(index as u16)
     }
 
     pub(super) fn color_at(&self, index: u16) -> Option<Color> {
