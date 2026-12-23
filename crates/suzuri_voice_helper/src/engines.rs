@@ -99,7 +99,7 @@ impl Installation {
     fn load_processor_code(&self) -> Result<()> {
         transcribe_cpp::init_backends_with(
             Some(self.0.join(LIBRARIES)),
-            BackendMask::for_backend(measured_backend()),
+            BackendMask::for_backend(Backend::Cpu),
         )
         .map_err(without_text)
         .context("loading the code for this processor")
@@ -122,20 +122,12 @@ fn without_text(error: transcribe_cpp::Error) -> anyhow::Error {
     anyhow!("{error}")
 }
 
-fn measured_backend() -> Backend {
-    match std::env::var("SUZURI_MEASURE").as_deref() {
-        Ok("metal") => Backend::Metal,
-        _ => Backend::Cpu,
-    }
-}
-
+/// On the processor on the Mac too. Measured on GitHub's M1, Metal took 21 s to
+/// load the first time and 1.7 s later, against 1.1 s, and 1.2 s for a sentence,
+/// against 0.5 s.
 fn load_model(path: &Path) -> Result<Model> {
-    load_model_on(path, Backend::Cpu)
-}
-
-fn load_model_on(path: &Path, backend: Backend) -> Result<Model> {
     let options = ModelOptions {
-        backend,
+        backend: Backend::Cpu,
         ..ModelOptions::default()
     };
     Model::load_with(path, &options).map_err(without_text)
@@ -175,7 +167,7 @@ impl SpeechRecogniser {
             n_threads: threads,
             ..SessionOptions::default()
         };
-        let session = load_model_on(model, measured_backend())
+        let session = load_model(model)
             .and_then(|model| model.session_with(&options).map_err(without_text))
             .context("loading the model that understands speech")?;
         Ok(Self(session))
