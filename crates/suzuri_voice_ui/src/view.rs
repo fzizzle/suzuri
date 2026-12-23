@@ -102,6 +102,8 @@ pub struct TalkView {
     field: Option<Field>,
     /// What was written and not sent.
     pub(crate) draft: String,
+    /// What was sent, until something of the answer has come.
+    sent: Option<String>,
     /// How often this was drawn on a note.
     #[cfg(test)]
     pub(crate) drawings: usize,
@@ -224,6 +226,32 @@ impl TalkView {
             });
         }
         cx.emit(UserRequest::Write(question));
+    }
+
+    pub(crate) fn question_is_sent(&mut self, question: &str) {
+        // The talk asks what is not answered yet once more, with this after it.
+        self.sent = Some(match self.sent.take() {
+            Some(before) => format!("{before} {question}"),
+            None => question.to_string(),
+        });
+    }
+
+    pub(crate) fn answer_has_begun(&mut self) {
+        self.sent = None;
+    }
+
+    /// What was sent gets no answer, and stands in the field when that opens.
+    pub(crate) fn give_question_back(&mut self, cx: &mut Context<Self>) {
+        if let Some(question) = self.sent.take()
+            && self.draft.is_empty()
+        {
+            self.draft = question;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn sent(&mut self) -> &mut Option<String> {
+        &mut self.sent
     }
 
     fn is_drawn_on(&self, note: &Entity<Editor>) -> bool {
@@ -483,6 +511,9 @@ impl TalkView {
         let is_answer = answer.is_some();
         self.answer_put_away = answer.or(self.answer_put_away.take());
         self.clear_strip(cx);
+        if !self.is_talking {
+            self.give_question_back(cx);
+        }
         self.are_words_put_away |= self.is_speaking;
         // Nothing sounds with a written answer, but the line lies there for it.
         if self.is_speaking || is_answer {

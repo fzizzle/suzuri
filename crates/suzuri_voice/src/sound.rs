@@ -38,6 +38,8 @@ pub type MicrophoneSink = Box<dyn FnMut(&[i16], bool) + Send>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SoundProblem {
     NoMicrophone,
+    /// Another program has it for itself.
+    MicrophoneBusy,
     MicrophoneRefused,
     NoSpeaker,
 }
@@ -57,7 +59,7 @@ pub enum SoundEvent {
     },
     NoSoundArriving,
     SoundArriving,
-    /// A loudspeaker is open after `Problem(NoSpeaker)`.
+    /// A loudspeaker is open and plays after `Problem(NoSpeaker)`.
     LoudspeakerBack,
     Problem(SoundProblem),
 }
@@ -213,10 +215,12 @@ impl Player {
 struct Timings {
     /// Not shorter, because every search makes ALSA print.
     retry: Duration,
-    /// How often it looks whether the microphone has called at all. With
-    /// PipeWire and no source, opening can work and nothing arrive.
+    /// How often it looks whether the device has called at all. With PipeWire
+    /// and no source or sink, opening can work and nothing arrive or leave.
     look: Duration,
     no_sound: Duration,
+    /// So long the voice waits for a loudspeaker that does not call.
+    not_playing: Duration,
 }
 
 impl Default for Timings {
@@ -225,6 +229,7 @@ impl Default for Timings {
             retry: Duration::from_secs(2),
             look: Duration::from_secs(1),
             no_sound: capture::NO_SOUND_AFTER,
+            not_playing: Duration::from_secs(3),
         }
     }
 }
@@ -292,7 +297,7 @@ struct Keeper {
     opened_at: Instant,
     try_at: Option<Instant>,
     told: Option<SoundProblem>,
-    microphone_called: Arc<AtomicBool>,
+    called: Arc<AtomicBool>,
     last_call: Instant,
     no_sound: Arc<AtomicBool>,
 }
@@ -309,7 +314,7 @@ impl Keeper {
             opened_at: now,
             try_at: None,
             told: None,
-            microphone_called: Arc::new(AtomicBool::new(false)),
+            called: Arc::new(AtomicBool::new(false)),
             last_call: now,
             no_sound: Arc::new(AtomicBool::new(false)),
         }
@@ -329,8 +334,9 @@ impl Keeper {
             if self.try_at.is_some_and(|try_at| try_at <= Instant::now()) {
                 self.open();
             }
-            if self.side == Side::Microphone {
-                self.look_at_the_microphone();
+            match self.side {
+                Side::Microphone => self.look_at_the_microphone(),
+                Side::Speaker => self.look_at_the_loudspeaker(),
             }
         }
     }
@@ -424,7 +430,7 @@ impl Keeper {
     fn hear(&mut self) -> Box<dyn FnOnce(Format) -> Hear> {
         self.no_sound = Arc::new(AtomicBool::new(false));
         let no_sound = self.no_sound.clone();
-        let called = self.microphone_called.clone();
+        let called = self.called.clone();
         let Shared {
             sink,
             echo,
@@ -459,20 +465,41 @@ impl Keeper {
             events,
             ..
         } = self.shared.clone();
+        let called = self.called.clone();
         Box::new(move |format| {
             let mut loudspeaker = Loudspeaker::new(format, playback, echo, own_voice, events);
-            Box::new(move |out, delay| loudspeaker.fill(out, delay, Instant::now()))
+            Box::new(move |out, delay| {
+                called.store(true, Ordering::Relaxed);
+                loudspeaker.fill(out, delay, Instant::now())
+            })
         })
     }
 
     fn look_at_the_microphone(&mut self) {
         let now = Instant::now();
-        if self.device.is_none() || self.microphone_called.swap(false, Ordering::Relaxed) {
+        if self.device.is_none() || self.called.swap(false, Ordering::Relaxed) {
             self.last_call = now;
         } else if now.saturating_duration_since(self.last_call) >= self.shared.timings.no_sound
             && !self.no_sound.swap(true, Ordering::Relaxed)
         {
             self.send(SoundEvent::NoSoundArriving);
+        }
+    }
+
+    fn look_at_the_loudspeaker(&mut self) {
+        let now = Instant::now();
+        if self.device.is_none() {
+            self.last_call = now;
+        } else if self.called.swap(false, Ordering::Relaxed) {
+            self.last_call = now;
+            if self.told.take().is_some() {
+                self.send(SoundEvent::LoudspeakerBack);
+            }
+        } else if !self.shared.playback.lock().has_to_play() {
+            self.last_call = now;
+        } else if now.saturating_duration_since(self.last_call) >= self.shared.timings.not_playing {
+            self.shared.own_voice.store(false, Ordering::Relaxed);
+            self.tell(SoundProblem::NoSpeaker);
         }
     }
 }
@@ -669,6 +696,7 @@ mod tests {
                 retry: Duration::from_millis(1),
                 look: Duration::from_millis(1),
                 no_sound: Duration::from_secs(60),
+                not_playing: Duration::from_secs(60),
             })
         }
 
@@ -969,6 +997,7 @@ mod tests {
             retry: Duration::ZERO,
             look: Duration::from_millis(1),
             no_sound: Duration::from_secs(60),
+            not_playing: Duration::from_secs(60),
         };
         let devices = FakeDevices::default();
         let mut talk = devices.start_with(timings);
@@ -999,6 +1028,7 @@ mod tests {
             retry: Duration::ZERO,
             look: Duration::from_millis(1),
             no_sound: Duration::from_secs(60),
+            not_playing: Duration::from_secs(60),
         };
         let devices = FakeDevices::default();
         let mut talk = devices.start_with(timings);
@@ -1046,12 +1076,40 @@ mod tests {
     }
 
     #[test]
+    fn test_a_loudspeaker_that_never_calls_is_none() {
+        let devices = FakeDevices::default();
+        let mut talk = devices.start_with(Timings {
+            retry: Duration::from_millis(1),
+            look: Duration::from_millis(1),
+            no_sound: Duration::from_secs(60),
+            not_playing: Duration::from_millis(5),
+        });
+        assert_eq!(talk.next_event(), SoundEvent::Listening);
+        devices.wait_until_both_are_open();
+        // Nothing has to be played, so nothing is known.
+        thread::sleep(Duration::from_millis(30));
+        assert_eq!(talk.events(), []);
+
+        talk.sound.player().play(1, 48_000, &tone(48_000, 0.1));
+        assert_eq!(
+            talk.next_event(),
+            SoundEvent::Problem(SoundProblem::NoSpeaker)
+        );
+        talk.sound.stop(1);
+        thread::sleep(Duration::from_millis(30));
+        assert_eq!(talk.events(), [], "it is told once");
+        devices.play(960);
+        assert_eq!(talk.next_event(), SoundEvent::LoudspeakerBack);
+    }
+
+    #[test]
     fn test_a_microphone_that_never_calls_is_no_sound() {
         let devices = FakeDevices::default();
         let mut talk = devices.start_with(Timings {
             retry: Duration::from_millis(1),
             look: Duration::from_millis(1),
             no_sound: Duration::from_millis(5),
+            not_playing: Duration::from_secs(60),
         });
         assert_eq!(talk.next_event(), SoundEvent::Listening);
         assert_eq!(talk.next_event(), SoundEvent::NoSoundArriving);

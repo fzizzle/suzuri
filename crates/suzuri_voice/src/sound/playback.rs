@@ -104,6 +104,10 @@ impl Playback {
         &mut self.pieces[index]
     }
 
+    pub fn has_to_play(&self) -> bool {
+        self.pieces.iter().any(|piece| !piece.ended)
+    }
+
     /// Fills the next stretch for the device, of which the first sample is
     /// heard after `delay`.
     pub fn fill(

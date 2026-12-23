@@ -224,7 +224,8 @@ mod tests {
             cx.update(|window, cx| window.focused(cx))
         };
         let without = next_part(cx);
-        tell(Condition::Talk(Notice::Offline), &desk, cx);
+        let offline = Notice::Offline { asks_later: true };
+        tell(Condition::Talk(offline), &desk, cx);
         assert!(next_part(cx) == without, "a notice with nothing to do");
         show_words(&desk, cx);
         assert!(next_part(cx) == without, "words");
@@ -418,7 +419,7 @@ mod tests {
         let changes: [(&str, Change); 4] = [
             ("the notice goes", |view, cx| view.show_notice(None, cx)),
             ("there is nothing to do", |view, cx| {
-                let condition = Condition::Talk(Notice::Offline);
+                let condition = Condition::Talk(Notice::Offline { asks_later: true });
                 view.show_notice(Some(notice(&condition, &ModelChoice::ClaudeByLength)), cx)
             }),
             ("words come", |view, cx| {

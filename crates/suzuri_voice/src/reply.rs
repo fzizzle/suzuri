@@ -48,7 +48,7 @@ pub struct At {
 }
 
 impl Piece {
-    fn spoken(&self) -> &str {
+    pub fn spoken(&self) -> &str {
         match self {
             Self::Words(words) => words,
             Self::Formula { spoken, .. } => spoken,

@@ -87,10 +87,8 @@ impl SystemDevices {
                     log::error!("{failure}");
                     *last_failure = Some(failure);
                 }
-                let refused = error
-                    .downcast_ref::<cpal::Error>()
-                    .is_some_and(|error| error.kind() == ErrorKind::PermissionDenied);
-                Err(side.problem(refused))
+                let cause = error.downcast_ref::<cpal::Error>().map(cpal::Error::kind);
+                Err(side.problem(cause))
             }
         }
     }
@@ -130,11 +128,14 @@ impl Side {
         }
     }
 
-    fn problem(self, refused: bool) -> SoundProblem {
-        match self {
-            Self::Microphone if refused => SoundProblem::MicrophoneRefused,
-            Self::Microphone => SoundProblem::NoMicrophone,
-            Self::Speaker => SoundProblem::NoSpeaker,
+    fn problem(self, cause: Option<ErrorKind>) -> SoundProblem {
+        match (self, cause) {
+            (Self::Microphone, Some(ErrorKind::PermissionDenied)) => {
+                SoundProblem::MicrophoneRefused
+            }
+            (Self::Microphone, Some(ErrorKind::DeviceBusy)) => SoundProblem::MicrophoneBusy,
+            (Self::Microphone, _) => SoundProblem::NoMicrophone,
+            (Self::Speaker, _) => SoundProblem::NoSpeaker,
         }
     }
 
@@ -142,7 +143,7 @@ impl Side {
     fn problem_after(self, error: ErrorKind) -> Option<SoundProblem> {
         match error {
             ErrorKind::Xrun | ErrorKind::DeviceChanged | ErrorKind::RealtimeDenied => None,
-            error => Some(self.problem(error == ErrorKind::PermissionDenied)),
+            error => Some(self.problem(Some(error))),
         }
     }
 }
@@ -418,6 +419,25 @@ mod tests {
         assert_eq!(
             Side::Microphone.problem_after(ErrorKind::PermissionDenied),
             Some(SoundProblem::MicrophoneRefused)
+        );
+    }
+
+    #[test]
+    fn test_a_microphone_that_another_program_has_is_busy() {
+        let mut devices = SystemDevices {
+            microphone: None,
+            speaker: None,
+            last_failures: [None, None],
+        };
+        let mut opened = |side| {
+            let error = anyhow::Error::from(cpal::Error::from(ErrorKind::DeviceBusy));
+            devices.opened(side, Err(error.context("no sound"))).err()
+        };
+        assert_eq!(opened(Side::Microphone), Some(SoundProblem::MicrophoneBusy));
+        assert_eq!(opened(Side::Speaker), Some(SoundProblem::NoSpeaker));
+        assert_eq!(
+            Side::Microphone.problem_after(ErrorKind::DeviceBusy),
+            Some(SoundProblem::MicrophoneBusy)
         );
     }
 

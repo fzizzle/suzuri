@@ -81,6 +81,9 @@ const ROUNDING: Pixels = px(0.5);
 pub struct Words {
     pub said: Vec<TextPart>,
     pub sentence: Vec<TextPart>,
+    /// The sentence with its formulas as they are spoken, for somebody who does not
+    /// see it.
+    pub spoken: String,
     /// LaTeX of what is written down besides.
     pub formulas: Vec<SharedString>,
     /// The sentence was interrupted.
@@ -92,6 +95,11 @@ pub struct Words {
 impl Words {
     pub(crate) fn is_empty(&self) -> bool {
         self.said.is_empty() && self.sentence.is_empty() && self.formulas.is_empty()
+    }
+
+    pub(crate) fn push(&mut self, part: TextPart, spoken: &str) {
+        self.sentence.push(part);
+        self.spoken.push_str(spoken);
     }
 
     /// Whether these are about the same question as those before them.
@@ -215,7 +223,7 @@ impl WordStrip {
             return None;
         }
         if words.cut && !words.sentence.is_empty() {
-            words.sentence.push(TextPart::Text(" —".into()));
+            words.push(TextPart::Text(" —".into()), " —");
         }
         let mut strip = Self {
             said: FormulaText::new(&words.said),
@@ -255,7 +263,7 @@ impl WordStrip {
 
     /// What is on the strip, for somebody who does not see it.
     pub(crate) fn read_aloud(&self) -> SharedString {
-        let mut text = plain(&self.words.sentence);
+        let mut text = self.words.spoken.clone();
         for formula in &self.words.formulas {
             if !text.is_empty() {
                 text.push(' ');
@@ -1001,6 +1009,7 @@ mod tests {
         Words {
             said: text(said),
             sentence: text(sentence),
+            spoken: sentence.to_string(),
             ..Words::default()
         }
     }
@@ -1541,14 +1550,15 @@ mod tests {
         let (desk, _, cx) = talk(cx).await;
         cx.simulate_accessibility_activation();
         let mut spoken = words("Why?", "It grows with ");
-        spoken.sentence.push(TextPart::Formula("L^3".into()));
+        spoken.push(TextPart::Formula("L^3".into()), "L cubed");
         show(spoken, &desk, cx);
         let nodes = cx
             .update(|window, _| window.debug_a11y_tree_json())
             .expect("there is a tree");
-        for part in ["Region", "Talk", "Why?", "It grows with L^3"] {
+        for part in ["Region", "Talk", "Why?", "It grows with L cubed"] {
             assert!(nodes.contains(part), "{part} is not in {nodes}");
         }
+        assert!(!nodes.contains("L^3"), "{nodes}");
     }
 
     #[gpui::test]
@@ -1659,6 +1669,10 @@ mod tests {
         })
     }
 
+    fn offline() -> Condition {
+        Condition::Talk(Notice::Offline { asks_later: true })
+    }
+
     fn started() -> Condition {
         Condition::Started(Summary {
             title: "Exercise 2".into(),
@@ -1757,7 +1771,7 @@ mod tests {
 
         // What is wrong stays until the talk says that it is over.
         look(LineLook::Listening, cx);
-        tell(Condition::Talk(Notice::Offline), &desk, cx);
+        tell(offline(), &desk, cx);
         look(LineLook::Hearing, cx);
         wait(60_000, cx);
         assert!(cx.debug_bounds(NOTICE).is_some());
@@ -1790,7 +1804,7 @@ mod tests {
         let (desk, _, cx) = talk(cx).await;
         tell(started(), &desk, cx);
         wait(3_000, cx);
-        tell(Condition::Talk(Notice::Offline), &desk, cx);
+        tell(offline(), &desk, cx);
         wait(20_000, cx);
         assert!(
             told(&desk, cx).is_some_and(|sentence| sentence.starts_with("No internet.")),
@@ -1802,7 +1816,7 @@ mod tests {
         assert_eq!(cx.debug_bounds(NOTICE), None);
         assert_eq!(shown(&desk, cx), 1.);
         finish(&desk, cx);
-        tell(Condition::Talk(Notice::Offline), &desk, cx);
+        tell(offline(), &desk, cx);
         assert_eq!(cx.debug_bounds(STRIP), None);
         wait(20_000, cx);
         assert!(cx.debug_bounds(NOTICE).is_some());

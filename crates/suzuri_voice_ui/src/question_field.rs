@@ -104,9 +104,17 @@ impl QuestionField {
             }),
             // There is one field in the whole app, and it can be opened anew in
             // another window. This one would keep the keyboard without being drawn.
-            cx.observe(&view, |this, view, cx| {
+            cx.observe_in(&view, window, |this, view, window, cx| {
                 if !view.read(cx).is_written_on(&this.note) {
                     cx.emit(DismissEvent);
+                }
+                // A question that got no answer comes back.
+                let draft = view.read(cx).draft.clone();
+                if !draft.is_empty() && this.input.read(cx).is_empty(cx) {
+                    this.input.update(cx, |input, cx| {
+                        input.set_text(draft, window, cx);
+                        input.move_to_end(&MoveToEnd, window, cx);
+                    });
                 }
             }),
             cx.observe_global::<SettingsStore>(|this, cx| {

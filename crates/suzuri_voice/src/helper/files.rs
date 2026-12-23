@@ -27,6 +27,9 @@ use util::ResultExt as _;
 const LIST: &str = include_str!("speech_files.json");
 /// The threads of the recogniser and of the voice, which never work together.
 const THREADS: u32 = 2;
+/// In bytes. A disk without this much room besides the files would soon keep no
+/// note either.
+const ROOM_TO_LEAVE: u64 = 100_000_000;
 const READ_AT_ONCE: usize = 64 * 1024;
 const REPORT_EVERY: Duration = Duration::from_millis(100);
 /// The client of the app has no limit for a server that says nothing.
@@ -90,7 +93,10 @@ pub struct Progress {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DownloadProblem {
     Offline,
-    NoSpace,
+    NoSpace {
+        /// What is still to be fetched.
+        bytes: u64,
+    },
     /// What came is not what the list promises, twice.
     Damaged {
         name: String,
@@ -104,7 +110,7 @@ pub enum DownloadProblem {
 impl From<io::Error> for DownloadProblem {
     fn from(error: io::Error) -> Self {
         match error.kind() {
-            ErrorKind::StorageFull | ErrorKind::QuotaExceeded => Self::NoSpace,
+            ErrorKind::StorageFull | ErrorKind::QuotaExceeded => Self::NoSpace { bytes: 0 },
             _ => Self::Disk(error.to_string()),
         }
     }
@@ -201,6 +207,11 @@ impl SpeechFiles {
         let executor_in_task = executor.clone();
         executor.spawn(async move {
             fs::create_dir_all(&files.folder)?;
+            let bytes = files.missing();
+            if bytes > 0 && room_in(&files.folder).is_some_and(|room| room < bytes + ROOM_TO_LEAVE)
+            {
+                return Err(DownloadProblem::NoSpace { bytes });
+            }
             let have = files
                 .list
                 .iter()
@@ -217,7 +228,8 @@ impl SpeechFiles {
             for (file, have) in files.list.iter().zip(have) {
                 download.others -= have;
                 if !files.is_there(file) {
-                    download.fetch(&files, file).await?;
+                    let fetched = download.fetch(&files, file).await;
+                    fetched.map_err(|problem| files.give_room_back(file, problem))?;
                 }
                 download.others += file.bytes;
             }
@@ -264,6 +276,22 @@ impl SpeechFiles {
         size_of(&self.path(file)) == Some(file.bytes)
     }
 
+    fn missing(&self) -> u64 {
+        let missing = |file: &SpeechFile| file.bytes - self.have(file);
+        self.list.iter().map(missing).sum()
+    }
+
+    /// On a full disk no note could be saved. So what has come of the file goes.
+    fn give_room_back(&self, file: &SpeechFile, problem: DownloadProblem) -> DownloadProblem {
+        if !matches!(problem, DownloadProblem::NoSpace { .. }) {
+            return problem;
+        }
+        fs::remove_file(self.part_path(file)).log_err();
+        DownloadProblem::NoSpace {
+            bytes: self.missing(),
+        }
+    }
+
     fn have(&self, file: &SpeechFile) -> u64 {
         if self.is_there(file) {
             file.bytes
@@ -273,6 +301,28 @@ impl SpeechFiles {
                 .min(file.bytes)
         }
     }
+}
+
+/// How much can still be written there, in bytes, if that can be known.
+#[cfg(unix)]
+fn room_in(folder: &Path) -> Option<u64> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt as _};
+
+    let folder = CString::new(folder.as_os_str().as_bytes()).ok()?;
+    // SAFETY: zeros are a valid `statvfs`, which holds only numbers.
+    let mut disk: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: both pointers are valid for the length of the call.
+    if unsafe { libc::statvfs(folder.as_ptr(), &mut disk) } != 0 {
+        return None;
+    }
+    // The numbers are not equally long everywhere.
+    #[allow(clippy::unnecessary_cast)]
+    Some(disk.f_bavail as u64 * disk.f_frsize as u64)
+}
+
+#[cfg(not(unix))]
+fn room_in(_: &Path) -> Option<u64> {
+    None
 }
 
 fn size_of(path: &Path) -> Option<u64> {
@@ -1014,11 +1064,38 @@ mod tests {
         );
     }
 
+    #[gpui::test]
+    async fn test_a_full_disk_is_known_before_and_not_filled(cx: &mut TestAppContext) {
+        let mut setup = Setup::new(2, Vec::new(), cx);
+        setup.write("file-0.part", &[1; 30]);
+        let offline = setup
+            .files
+            .give_room_back(&setup.files.list[0], DownloadProblem::Offline);
+        assert_eq!(offline, DownloadProblem::Offline);
+        assert_eq!(setup.files.missing(), 170);
+        let full = io::Error::from(ErrorKind::StorageFull).into();
+        assert_eq!(
+            setup.files.give_room_back(&setup.files.list[0], full),
+            DownloadProblem::NoSpace { bytes: 200 }
+        );
+        assert_eq!(setup.on_disk(), []);
+
+        let mut list = setup.files.list.to_vec();
+        list[1].bytes = 1 << 60;
+        let folder = setup.folder.path().join("speech");
+        setup.files = SpeechFiles::at(folder, list);
+        let (result, progress) = setup.download().await;
+        let bytes = 100 + (1 << 60);
+        assert_eq!(result, Err(DownloadProblem::NoSpace { bytes }));
+        assert_eq!((progress.len(), setup.ranges().len()), (0, 0));
+        assert_eq!(setup.on_disk(), []);
+    }
+
     #[test]
     fn test_a_full_disk_is_told_apart() {
         assert_eq!(
             DownloadProblem::from(io::Error::from(ErrorKind::StorageFull)),
-            DownloadProblem::NoSpace
+            DownloadProblem::NoSpace { bytes: 0 }
         );
         assert!(matches!(
             DownloadProblem::from(io::Error::from(ErrorKind::PermissionDenied)),

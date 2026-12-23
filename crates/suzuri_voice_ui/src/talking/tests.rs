@@ -22,7 +22,7 @@ use suzuri_voice::{
     },
     reply::{At, Piece, Sentence},
     store::{StoredTalk, TalksDb},
-    talk::{EndReason, Ending, Notice, Output, SentenceId, Show, State, Turn},
+    talk::{EndReason, Ending, Notice, Output, SentenceId, Show, State, Turn, WrittenAnswer},
 };
 use suzuri_voice_helper::protocol::Start;
 use util::path;
@@ -298,6 +298,13 @@ impl<'a> Desk<'a> {
         })
     }
 
+    /// What is in the field for a question when it opens.
+    fn draft(&mut self) -> String {
+        self.desk
+            .view
+            .read_with(self.cx, |view, _| view.draft.clone())
+    }
+
     fn is_talking(&mut self) -> bool {
         self.desk
             .view
@@ -565,7 +572,8 @@ async fn test_a_talk_goes_on_within_ten_minutes(cx: &mut TestAppContext) {
 async fn test_the_first_talk_says_what_is_sent_before_anything_is_opened(cx: &mut TestAppContext) {
     let mut desk = Desk::first(cx).await;
     desk.write("Why?");
-    let what_is_sent = "Claude gets your words, this note and the notes it links to.";
+    let what_is_sent =
+        "Claude gets your words, this note with its figures, and the notes it links to.";
     assert_eq!(desk.notice().as_deref(), Some(what_is_sent));
     assert_eq!(desk.sessions(), 0);
     assert!(!desk.is_talking());
@@ -625,6 +633,54 @@ async fn test_a_question_is_not_sent_unasked(cx: &mut TestAppContext) {
     assert_eq!(asked.len(), 1);
     assert!(!asked[0].1.contains("secret"), "{asked:?}");
     assert!(asked[0].1.ends_with("Why?"), "{asked:?}");
+}
+
+#[gpui::test]
+async fn test_a_question_that_is_not_answered_is_in_the_field_again(cx: &mut TestAppContext) {
+    let mut desk = Desk::first(cx).await;
+    desk.write("Why?");
+    assert_eq!(desk.draft(), "");
+    desk.press(NoticeAction::NotNow);
+    assert_eq!(desk.draft(), "Why?");
+    desk.wait_a_moment();
+    desk.write("Where to?");
+    desk.escape();
+    assert_eq!(desk.draft(), "Where to?");
+
+    desk.write("Where to?");
+    desk.press(NoticeAction::Agree);
+    desk.fail(Problem::Busy);
+    assert_eq!(desk.draft(), "Where to?");
+    desk.write("Where to?");
+    desk.answer("Into the air.\n");
+    assert_eq!(desk.draft(), "", "it was answered");
+
+    // Two that were written one after the other are asked as one.
+    desk.write("Why?");
+    desk.write("Does it stop?");
+    desk.fail(Problem::Limit { until: None });
+    assert_eq!(desk.draft(), "Why? Does it stop?");
+
+    // What the student has begun to write since comes first.
+    desk.write("And then?");
+    desk.desk
+        .update_view(desk.cx, |view, _, _| view.draft = "Or".into());
+    desk.ask_for(UserRequest::End);
+    assert_eq!(desk.draft(), "Or");
+    desk.write("And then?");
+    desk.ask_for(UserRequest::End);
+    assert_eq!(desk.draft(), "And then?");
+}
+
+#[gpui::test]
+async fn test_an_open_field_gets_the_question_back(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx).await;
+    desk.write("Why?");
+    desk.cx.dispatch_action(crate::WriteQuestion);
+    draw(desk.cx);
+    desk.fail(Problem::Busy);
+    desk.cx.simulate_input(" Really?");
+    assert_eq!(desk.draft(), "Why? Really?");
 }
 
 #[gpui::test]
@@ -756,7 +812,12 @@ async fn test_every_output_is_carried_out(cx: &mut TestAppContext) {
         Output::Show(Show::Cut(sentence.clone())),
         Output::Show(Show::Cut(Sentence::default())),
         Output::Show(Show::Notice(Notice::Busy)),
-        Output::Show(Show::Answer(vec![sentence.clone(), sentence.clone()])),
+        Output::Show(Show::BrokenOff(sentence.clone())),
+        Output::Show(Show::Answer(WrittenAnswer {
+            question: "And why?".into(),
+            sentences: vec![sentence.clone(), sentence.clone()],
+            broke_off: false,
+        })),
         Output::Show(Show::Nothing),
         Output::Keep(turn),
         Output::Quiet(true),
@@ -809,10 +870,17 @@ async fn test_every_output_is_carried_out(cx: &mut TestAppContext) {
                         assert_eq!(plain(&words.said), "Why?");
                         assert_eq!(sentence, Some(format!("{}{dash}", part.spoken())));
                     }
-                    Show::Answer(_) => {
+                    Show::BrokenOff(_) => {
+                        let text = "It leaves there. — The answer broke off. Ask again.";
+                        assert_eq!(sentence.as_deref(), Some(text));
+                        assert!(!words.expect("the part is shown").stays);
+                    }
+                    Show::Answer(answer) => {
                         let both = "It leaves there. It leaves there.";
                         assert_eq!(sentence.as_deref(), Some(both));
-                        assert!(words.expect("the answer is shown").stays);
+                        let words = words.expect("the answer is shown");
+                        assert_eq!(plain(&words.said), answer.question);
+                        assert!(words.stays);
                     }
                     Show::Notice(_) => {
                         let busy = "Claude is busy. Ask again in a moment.";
