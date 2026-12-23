@@ -176,6 +176,18 @@ jobs:
           key: study-linux-x86_64
           cache-on-failure: true
 
+      - name: Fetch the speech program of the job before
+        uses: actions/download-artifact@v7
+        with:
+          name: voice-prefix
+          path: ${{ runner.temp }}
+
+      - name: Unpack it for the tarball
+        run: |
+          mkdir "$RUNNER_TEMP/voice-prefix"
+          tar -xzf "$RUNNER_TEMP/voice-prefix.tar.gz" -C "$RUNNER_TEMP/voice-prefix"
+          echo "SUZURI_VOICE_PREFIX=$RUNNER_TEMP/voice-prefix" >> "$GITHUB_ENV"
+
       - name: Build tarball
         run: ./script/bundle-linux
 
@@ -190,6 +202,41 @@ jobs:
             echo "::error::The tarball bundles libstdc++ up to ${bundled:-nothing}, older than GLIBCXX_3.4.35; host GPU drivers would fail to load."
             exit 1
           fi
+
+      # The program has to find all it needs in the tarball, here and on a system
+      # with nothing else on it. The editor must not find any of that, because
+      # the graphics drivers it loads would too (#136).
+      - name: Check the speech program in the tarball
+        shell: bash
+        run: |
+          fail() {
+            echo "::error::$*"
+            exit 1
+          }
+          mkdir "$RUNNER_TEMP/unpacked"
+          tar -xzf target/release/suzuri-linux-x86_64.tar.gz -C "$RUNNER_TEMP/unpacked"
+          app="$RUNNER_TEMP/unpacked/suzuri.app"
+
+          "$app/libexec/suzuri-voice-helper" --check | tee check.json
+          jq -e '.engines == "speech"' check.json
+          docker run --rm --network none -v "$app:/suzuri.app:ro" ubuntu:22.04 \
+            /suzuri.app/libexec/suzuri-voice-helper --check | tee check.json
+          jq -e '.engines == "speech"' check.json
+
+          libraries='lib(piper|onnxruntime|transcribe|ggml)'
+          [ "$(ls "$app/lib/voice" | grep -oE "^$libraries" | sort -u | wc -l)" = 4 ] ||
+            fail "The libraries of the speech program are not all in lib/voice."
+          if find "$app" -path "$app/lib/voice" -prune -o -print | grep -E "/$libraries[^/]*$"; then
+            fail "These belong in lib/voice."
+          fi
+          ldd "$app/libexec/zed-editor" "$app/bin/suzuri" | tee needed.txt
+          if grep -E "$libraries|/lib/voice/" needed.txt; then
+            fail "The app itself needs libraries of the speech program."
+          fi
+
+          for notice in THIRD-PARTY.md piper.txt espeak-ng.txt open_jtalk.txt onnxruntime.txt transcribe.cpp.txt; do
+            [ -s "$app/share/suzuri-voice/licenses/$notice" ] || fail "The notice $notice is missing."
+          done
 
       - name: Record the checksum
         run: |

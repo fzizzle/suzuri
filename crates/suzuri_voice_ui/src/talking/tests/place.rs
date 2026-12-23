@@ -106,6 +106,20 @@ impl Desk<'_> {
         draw(self.cx);
     }
 
+    /// As one click in the project panel opens it.
+    async fn open_in_preview(&mut self, name: &str) -> Entity<Editor> {
+        let path = Path::new(path!("/notes")).join(name);
+        let open = self.update_workspace(|workspace, window, cx| {
+            let project = workspace.project().read(cx);
+            let path = project.project_path_for_absolute_path(&path, cx);
+            let path = path.expect("it is in the project");
+            workspace.open_path_preview(path, None, true, true, true, window, cx)
+        });
+        let item = open.await.expect("the file opens");
+        draw(self.cx);
+        item.downcast::<Editor>().expect("in an editor")
+    }
+
     async fn open_pdf(&mut self) -> TempDir {
         self.cx.update(|_, cx| pdf_viewer::init(cx));
         // The viewer reads the file from the disk itself.
@@ -164,6 +178,29 @@ async fn test_another_note_pauses_and_coming_back_resumes(cx: &mut TestAppContex
     assert_eq!((desk.programs(), desk.sessions()), (1, 1));
     assert_eq!(desk.devices().openings(), 3);
     desk.ask_aloud();
+}
+
+#[gpui::test]
+async fn test_a_talk_keeps_the_tab_it_starts_in(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    let pane = desk.active_pane();
+    let is_preview = |desk: &mut Desk, note: &Entity<Editor>| {
+        pane.read_with(desk.cx, |pane, _| {
+            pane.is_active_preview_item(note.entity_id())
+        })
+    };
+    desk.note = desk.open_in_preview("Note.md").await;
+    let note = desk.note.clone();
+    assert!(is_preview(&mut desk, &note));
+    desk.start_aloud();
+    assert!(!is_preview(&mut desk, &note));
+
+    let other = desk.open_in_preview("Other.md").await;
+    assert!(is_preview(&mut desk, &other), "no talk began there");
+    desk.is_paused();
+    desk.desk.open("Note.md", desk.cx).await;
+    desk.is_listening();
+    assert_eq!(drawn_on(&mut desk), Some(note));
 }
 
 #[gpui::test]

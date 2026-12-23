@@ -215,6 +215,16 @@ mkdir -p "${zed_dir}/lib"
 rm -rf "${zed_dir}/lib/*"
 cp $(find_libs) "${zed_dir}/lib"
 
+# SUZURI: begin. The speech program of the voice mode, its libraries and their
+# notices, built by script/build-voice-helper. Left out when that was not done,
+# and then Suzuri offers no speech. The libraries stay in lib/voice: whatever
+# is in lib itself is found first by the editor and by the graphics drivers it
+# loads (#136).
+if [[ -n "${SUZURI_VOICE_PREFIX:-}" ]]; then
+    cp -a "${SUZURI_VOICE_PREFIX}/." "${zed_dir}/"
+fi
+# SUZURI: end
+
 # Icons
 # SUZURI: Suzuri's icon under its own name, so an installed Zed's icon is never
 # shadowed; APP_ICON below must agree with the filename.

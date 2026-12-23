@@ -54,7 +54,9 @@ use util::ResultExt as _;
 pub use ask_again::AskMeLater;
 use before_edit::SourceForCommand;
 use callout_title::CalloutTitle;
-pub use formula_text::{FormulaText, TextPart, display_formula, set_layer_formulas};
+pub use formula_text::{
+    FormulaSizes, FormulaText, TextPart, display_formula, formula_sizes, set_layer_formulas,
+};
 pub use note_files::{LinkedFile, find_linked_file};
 pub use page::{
     Thing, ThingKind, bounds_of, thing_at, thing_containing, thing_nearest, thing_of_attention,

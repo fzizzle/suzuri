@@ -102,6 +102,9 @@ pub struct TalkView {
     field: Option<Field>,
     /// What was written and not sent.
     pub(crate) draft: String,
+    /// How often this was drawn on a note.
+    #[cfg(test)]
+    pub(crate) drawings: usize,
 }
 
 /// The field a question is written in.
@@ -836,6 +839,10 @@ impl TalkView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> LayerElements {
+        #[cfg(test)]
+        {
+            self.drawings += 1;
+        }
         let mut elements = LayerElements::default();
         if self.is_drawn_on(note) {
             let line = self.draw_line(page, note, window, cx);

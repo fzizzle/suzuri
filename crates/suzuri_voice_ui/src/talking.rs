@@ -454,6 +454,7 @@ impl Talking {
             log::warn!("The note to talk about is in no window");
             return;
         };
+        Self::keep_tab(note, cx);
         let text = note.read(cx).buffer().read(cx).snapshot(cx).text();
         let (row, earlier) = self.stored_talk(note, cx);
         let quiet = starts_quiet(note, cx);

@@ -40,7 +40,10 @@ use suzuri_voice_helper::{
 use tempfile::TempDir;
 
 use super::*;
-use crate::question_field::FIELD;
+use crate::{
+    question_field::FIELD,
+    timings::{THINKING_PASS, THINKING_PASSES},
+};
 
 const CHANNELS: usize = 2;
 /// 20 ms.
@@ -532,6 +535,25 @@ impl Desk<'_> {
         self.be_quiet_until(sentence, |desk| {
             desk.sentence().as_deref() == Some(sentence)
         });
+    }
+
+    /// How often the page is drawn in so many seconds in a quiet room, on a
+    /// screen with 50 frames a second.
+    fn drawings_in(&mut self, seconds: f32) -> usize {
+        const STEPS_IN_A_SECOND: f32 = 50.;
+        let devices = self.devices();
+        let drawings = |desk: &mut Self| desk.desk.view.read_with(desk.cx, |view, _| view.drawings);
+        let before = drawings(self);
+        for _ in 0..(seconds * STEPS_IN_A_SECOND) as usize {
+            devices.hear(&quiet_room());
+            self.cx
+                .executor()
+                .advance_clock(Duration::from_secs_f32(1. / STEPS_IN_A_SECOND));
+            self.cx.run_until_parked();
+            self.cx.update(|window, cx| window.simulate_next_frame(cx));
+            self.cx.run_until_parked();
+        }
+        drawings(self) - before
     }
 
     /// Whether anything of a talk still runs or is open.
@@ -1477,4 +1499,37 @@ async fn test_ending_closes_everything(cx: &mut TestAppContext) {
         assert_eq!(desk.programs(), ending + 1);
         assert_eq!(desk.devices().openings(), ending + 1);
     }
+}
+
+#[gpui::test]
+async fn test_the_page_is_drawn_only_while_something_on_it_moves(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    desk.start_aloud();
+    // What was read is told first.
+    desk.drawings_in(6.);
+    assert_eq!(desk.notice(), None);
+    assert_eq!(desk.talk_state(), Some(State::Listening));
+    assert_eq!(desk.drawings_in(60.), 0, "it listens in silence");
+
+    desk.ask_aloud();
+    assert_eq!(desk.talk_state(), Some(State::Thinking));
+    let passes = (THINKING_PASS * THINKING_PASSES).as_secs_f32();
+    let drawings = desk.drawings_in(passes);
+    let frames = (passes * 50.) as usize;
+    // The last one takes the bright piece off.
+    assert!(
+        (frames * 9 / 10..=frames + 1).contains(&drawings),
+        "{drawings} of {frames}"
+    );
+    desk.drawings_in(0.5);
+    assert_eq!(desk.drawings_in(15.), 0, "the line has come to rest");
+    assert_eq!(desk.talk_state(), Some(State::Thinking));
+
+    desk.answer("Because.\n");
+    desk.listen_until_shown("Because.");
+    desk.be_quiet_until("it was said", |desk| {
+        desk.talk_state() == Some(State::Listening)
+    });
+    desk.drawings_in(8.);
+    assert_eq!(desk.drawings_in(60.), 0, "it listens again");
 }

@@ -4,15 +4,21 @@
 
 use std::num::NonZeroU32;
 
+use gpui::App;
+use project::DisableAiSettings;
+use settings::Settings as _;
+
 use crate::{SettingField, SettingItem, SettingsPage, SettingsPageItem, USER};
 
-pub(crate) fn suzuri_page() -> SettingsPage {
+pub(crate) fn suzuri_page(cx: &App) -> SettingsPage {
+    let mut items = Vec::from(auto_sync_section());
+    // There is no voice then.
+    if !DisableAiSettings::get_global(cx).disable_ai {
+        items.extend(voice_section());
+    }
     SettingsPage {
         title: "Suzuri",
-        items: auto_sync_section()
-            .into_iter()
-            .chain(voice_section())
-            .collect(),
+        items: items.into(),
     }
 }
 
@@ -103,17 +109,35 @@ fn voice_section() -> [SettingsPageItem; 4] {
 
 #[cfg(test)]
 mod tests {
+    use gpui::{TestAppContext, UpdateGlobal as _};
+    use settings::SettingsStore;
+
     use super::*;
+
+    fn titles(cx: &App) -> Vec<&'static str> {
+        let page = suzuri_page(cx);
+        let titles = page.items.iter().map(|item| match item {
+            SettingsPageItem::SettingItem(item) => item.title,
+            SettingsPageItem::SectionHeader(title) => title,
+            _ => panic!("nothing else is on the page"),
+        });
+        titles.collect()
+    }
 
     /// The page finds a field and its default by this path, so a slip in it
     /// shows nothing.
-    #[test]
-    fn test_every_setting_on_the_page_has_a_default() {
-        let mut titles = Vec::new();
+    #[gpui::test]
+    fn test_every_setting_on_the_page_has_a_default(cx: &mut TestAppContext) {
         let defaults =
             settings::parse_json_with_comments::<serde_json::Value>(&settings::default_settings())
                 .expect("valid defaults");
-        for item in &suzuri_page().items {
+        let page = cx.update(|cx| {
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            suzuri_page(cx)
+        });
+        let mut settings = 0;
+        for item in &page.items {
             let SettingsPageItem::SettingItem(item) = item else {
                 continue;
             };
@@ -122,9 +146,22 @@ mod tests {
                 .split('.')
                 .try_fold(&defaults, |value, key| value.get(key));
             assert!(default.is_some(), "{path}");
-            titles.push(item.title);
+            settings += 1;
         }
-        assert!(titles.contains(&"Model"));
-        assert_eq!(titles.len(), 5);
+        assert_eq!(settings, 5);
+    }
+
+    #[gpui::test]
+    fn test_without_ai_the_page_says_nothing_of_the_voice(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            assert!(titles(cx).contains(&"Voice"));
+            SettingsStore::update_global(cx, |store, cx| {
+                let settings = store.set_user_settings(r#"{ "disable_ai": true }"#, cx);
+                settings.result().expect("valid settings");
+            });
+            assert_eq!(titles(cx), ["Auto Sync", "Sync Delay", "Pull Interval"]);
+        });
     }
 }

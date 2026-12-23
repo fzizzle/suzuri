@@ -43,6 +43,19 @@ impl Talking {
         })
     }
 
+    /// As editing the note does. The next note that a click opens would take the
+    /// place of a preview, and close the note instead of only leaving it.
+    pub(super) fn keep_tab(note: &Entity<Editor>, cx: &mut Context<Self>) {
+        let workspace = note.read(cx).workspace();
+        let pane = workspace.and_then(|workspace| workspace.read(cx).pane_for(note));
+        if let Some(pane) = pane {
+            pane.update(cx, |pane, cx| {
+                pane.unpreview_item_if_preview(note.entity_id());
+                cx.notify();
+            });
+        }
+    }
+
     pub(super) fn is_note_in_front(&self, cx: &mut Context<Self>) -> bool {
         let place = self.place_of_note(cx);
         matches!(place, Some(Place::InFront(_)))

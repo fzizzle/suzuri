@@ -116,6 +116,33 @@ pub fn display_formula(
     .into_any_element()
 }
 
+/// The sizes of formulas in shares of the font size, with `None` for each that
+/// is still LaTeX.
+#[derive(Debug, Default, PartialEq)]
+pub struct FormulaSizes(Vec<Option<[f32; 3]>>);
+
+/// Compare it with what it was before: as long as it is the same, text with
+/// these formulas in it needs no other room.
+pub fn formula_sizes(texts: &[&FormulaText], display: &[SharedString], cx: &App) -> FormulaSizes {
+    let Some(cache) = cx.try_global::<MathCache>() else {
+        return FormulaSizes::default();
+    };
+    let size = |key: &MathKey| match cache.entries.get(key) {
+        Some(MathEntry::Ready {
+            baseline_fraction,
+            width_em,
+            height_em,
+            ..
+        }) => Some([*baseline_fraction, *width_em, *height_em]),
+        _ => None,
+    };
+    let in_text = texts.iter().flat_map(|text| text.math_keys().map(size));
+    let display = display
+        .iter()
+        .filter_map(|latex| math_key(latex, MathStyle::Display));
+    FormulaSizes(in_text.chain(display.map(|key| size(&key))).collect())
+}
+
 /// Tells the note which formulas its layer shows, inside text and on lines of
 /// their own, so that they are typeset and kept. Replaces the last set. Call
 /// it when they change, and not from [`PageLayer::draw`](crate::PageLayer::draw).

@@ -18902,8 +18902,6 @@ dependencies = [
  "suzuri_voice_helper",
  "task",
  "tempfile",
- "unicode-normalization",
- "urlencoding",
  "util",
  "uuid",
  "which",

@@ -12,7 +12,8 @@ use gpui::{
     div, linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px, relative, size,
 };
 use markdown_live_preview::{
-    FormulaText, TextColumn, TextPart, display_formula, note_font, text_column,
+    FormulaSizes, FormulaText, TextColumn, TextPart, display_formula, formula_sizes, note_font,
+    text_column,
 };
 use ui::{ActiveTheme as _, h_flex, v_flex};
 use util::ResultExt as _;
@@ -115,6 +116,43 @@ pub(crate) struct WordStrip {
     /// on.
     tallest: Pixels,
     page_width: Pixels,
+    /// Measuring a long answer takes a while, and while the student speaks over
+    /// it the page is drawn thirty times a second.
+    layout: Option<(Surroundings, Layout)>,
+    /// How often these words were laid out.
+    #[cfg(test)]
+    times_laid_out: usize,
+}
+
+/// All that a layout depends on besides the words.
+#[derive(PartialEq)]
+struct Surroundings {
+    page: Size<Pixels>,
+    /// Of the column that the words stand in.
+    width: Pixels,
+    font: Font,
+    font_size: Pixels,
+    scale_factor: f32,
+    formulas: FormulaSizes,
+}
+
+/// Where the words and formulas go.
+struct Layout {
+    /// The formulas have a place of their own beside the text.
+    is_wide: bool,
+    most_height: Pixels,
+    text_width: Pixels,
+    sentence: Rows,
+    said: Rows,
+    /// The size of each formula and how much smaller it is drawn.
+    formulas: Vec<(Size<Pixels>, f32)>,
+    /// So many of the formulas stand beside or above the sentence.
+    fitting: usize,
+    /// The formulas from this one on are scrolled to after the sentence.
+    after_sentence: usize,
+    formulas_height: Pixels,
+    /// What the formulas take from the text above and below them.
+    between_text: Pixels,
 }
 
 #[derive(Clone, Copy)]
@@ -188,6 +226,9 @@ impl WordStrip {
             height: px(0.),
             tallest: px(0.),
             page_width: px(0.),
+            layout: None,
+            #[cfg(test)]
+            times_laid_out: 0,
         };
         if let Some(before) = before {
             strip.number = before.number + 1;
@@ -238,7 +279,19 @@ impl WordStrip {
             self.tallest = px(0.);
         }
         let column = text_column(page, soft_wrap, window, cx);
-        let (content, height) = self.content(page, column.width, window, cx);
+        let surroundings = self.surroundings(page_size, column.width, window, cx);
+        let layout = match self.layout.take() {
+            Some((before, layout)) if before == surroundings => layout,
+            _ => {
+                #[cfg(test)]
+                {
+                    self.times_laid_out += 1;
+                }
+                self.lay_out(&surroundings, window, cx)
+            }
+        };
+        let (content, height) = self.content(&surroundings, &layout, window, cx);
+        self.layout = Some((surroundings, layout));
         self.height = height;
         let texts = [
             (
@@ -253,53 +306,68 @@ impl WordStrip {
         strip(STRIP, texts, page, column, shown, None, content, cx).into_any_element()
     }
 
-    /// The words in this width, and how high they are. The sentence has its
-    /// rows first, then the formulas, then what was said. Whatever has to give
-    /// way does so by whole rows and whole formulas, as half a formula can be
-    /// read as another one.
-    fn content(
+    fn surroundings(
         &self,
-        page: &TextOverlayContext,
+        page: Size<Pixels>,
         width: Pixels,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (AnyElement, Pixels) {
-        let font_size = window.text_style().font_size.to_pixels(window.rem_size());
-        let colors = cx.theme().colors();
-        let (color, muted) = (colors.text, colors.text_muted);
-        let font = note_font(cx);
-        let stays = self.words.stays;
-        let sentence = Passage {
+        window: &Window,
+        cx: &App,
+    ) -> Surroundings {
+        let (texts, formulas) = self.formulas();
+        Surroundings {
+            page,
+            width,
+            font: note_font(cx),
+            font_size: window.text_style().font_size.to_pixels(window.rem_size()),
+            scale_factor: window.scale_factor(),
+            formulas: formula_sizes(&texts, formulas, cx),
+        }
+    }
+
+    fn sentence_passage(&self, around: &Surroundings, cx: &App) -> Passage<'_> {
+        Passage {
             text: &self.sentence,
             has_formulas: has_formulas(&self.words.sentence),
-            font: font.clone(),
-            font_size: font_size * SENTENCE_SIZE,
-            line: font_size * SENTENCE_LINE,
-            most_rows: if stays { ANSWER_LINES } else { SENTENCE_LINES },
-            color,
-        };
-        let said = Passage {
+            font: around.font.clone(),
+            font_size: around.font_size * SENTENCE_SIZE,
+            line: around.font_size * SENTENCE_LINE,
+            most_rows: if self.words.stays {
+                ANSWER_LINES
+            } else {
+                SENTENCE_LINES
+            },
+            color: cx.theme().colors().text,
+        }
+    }
+
+    fn said_passage(&self, around: &Surroundings, cx: &App) -> Passage<'_> {
+        Passage {
             text: &self.said,
             has_formulas: has_formulas(&self.words.said),
             font: Font {
                 style: FontStyle::Italic,
-                ..font
+                ..around.font.clone()
             },
-            font_size: font_size * SAID_SIZE,
-            line: font_size * SAID_LINE,
+            font_size: around.font_size * SAID_SIZE,
+            line: around.font_size * SAID_LINE,
             most_rows: SAID_LINES,
-            color: muted,
-        };
-        let most_height = (font_size * MOST_HEIGHT
-            + sentence.line * (sentence.most_rows - SENTENCE_LINES))
-            .min(page.text_bounds.size.height / 2.);
-        let is_wide = page.text_bounds.size.width > WIDE_PAGE;
+            color: cx.theme().colors().text_muted,
+        }
+    }
 
-        let formula = Formula {
-            font_size: font_size * FORMULA_SIZE,
-            line: sentence.line,
-            color,
-        };
+    /// Where everything goes. The sentence has its rows first, then the
+    /// formulas, then what was said. Whatever has to give way does so by whole
+    /// rows and whole formulas, as half a formula can be read as another one.
+    fn lay_out(&self, around: &Surroundings, window: &mut Window, cx: &mut App) -> Layout {
+        let width = around.width;
+        let sentence = self.sentence_passage(around, cx);
+        let said = self.said_passage(around, cx);
+        let most_height = (around.font_size * MOST_HEIGHT
+            + sentence.line * (sentence.most_rows - SENTENCE_LINES))
+            .min(around.page.height / 2.);
+        let is_wide = around.page.width > WIDE_PAGE;
+
+        let formula = Formula::new(around, cx);
         let formula_width = if is_wide { width / 2. } else { width };
         let sizes = self
             .words
@@ -345,22 +413,22 @@ impl WordStrip {
 
         // This is the only place where a written answer stands, so formulas
         // without room of their own are scrolled to, after its text.
-        let after_sentence = if stays { fitting } else { sizes.len() };
-        let after_sentence = self
-            .words
-            .formulas
-            .iter()
-            .zip(&sizes)
-            .skip(after_sentence)
-            .map(|(latex, size)| {
-                let scale = (text_width / size.width.max(px(1.))).min(1.);
-                (latex, *size, scale)
-            })
+        let after_sentence = if self.words.stays {
+            fitting
+        } else {
+            sizes.len()
+        };
+        let mut formulas = sizes
+            .into_iter()
+            .map(|size| (size, scale))
             .collect::<Vec<_>>();
-        if !after_sentence.is_empty() {
-            sentence_rows.whole += after_sentence
+        for (size, scale) in &mut formulas[after_sentence..] {
+            *scale = (text_width / size.width.max(px(1.))).min(1.);
+        }
+        if after_sentence < formulas.len() {
+            sentence_rows.whole += formulas[after_sentence..]
                 .iter()
-                .map(|(_, size, scale)| size.height * *scale + BETWEEN_FORMULAS)
+                .map(|(size, scale)| size.height * *scale + BETWEEN_FORMULAS)
                 .sum::<Pixels>();
             sentence_rows.shown = sentence_rows
                 .whole
@@ -368,8 +436,7 @@ impl WordStrip {
                 .min(most_height - least_said - between_text)
                 .max(sentence_rows.line);
         }
-        let has_sentence = sentence_rows.whole > px(0.);
-        let sentence_height = if has_sentence {
+        let sentence_height = if sentence_rows.whole > px(0.) {
             sentence_rows.shown + BETWEEN
         } else {
             px(0.)
@@ -380,6 +447,44 @@ impl WordStrip {
             window,
             cx,
         );
+        Layout {
+            is_wide,
+            most_height,
+            text_width,
+            sentence: sentence_rows,
+            said: said_rows,
+            formulas,
+            fitting,
+            after_sentence,
+            formulas_height,
+            between_text,
+        }
+    }
+
+    /// The words, and how high they are.
+    fn content(
+        &self,
+        around: &Surroundings,
+        layout: &Layout,
+        window: &Window,
+        cx: &App,
+    ) -> (AnyElement, Pixels) {
+        let Layout {
+            is_wide,
+            most_height,
+            text_width,
+            sentence: sentence_rows,
+            said: said_rows,
+            formulas_height,
+            between_text,
+            ..
+        } = layout;
+        let (is_wide, text_width, formulas_height) = (*is_wide, *text_width, *formulas_height);
+        let sentence = self.sentence_passage(around, cx);
+        let said = self.said_passage(around, cx);
+        let formula = Formula::new(around, cx);
+        let formulas = self.words.formulas.iter().zip(&layout.formulas);
+        let has_sentence = sentence_rows.whole > px(0.);
 
         let said_element = (!self.said.is_empty()).then(|| {
             div()
@@ -390,7 +495,8 @@ impl WordStrip {
                 .child(said.draw(said_rows.line, window, cx))
         });
         let sentence_element = has_sentence.then(|| {
-            let is_scrolled = stays && sentence_rows.whole > sentence_rows.shown + ROUNDING;
+            let is_scrolled =
+                self.words.stays && sentence_rows.whole > sentence_rows.shown + ROUNDING;
             div()
                 .id((SENTENCE, self.number))
                 .debug_selector(|| SENTENCE.into())
@@ -409,32 +515,33 @@ impl WordStrip {
                     div()
                         .debug_selector(|| SENTENCE_TEXT.into())
                         .child(sentence.draw(sentence_rows.line, window, cx))
-                        .children(after_sentence.into_iter().map(|(latex, size, scale)| {
-                            div()
-                                .flex()
-                                .justify_center()
-                                .pt(BETWEEN_FORMULAS)
-                                .child(formula.draw(latex, size, scale, window, cx))
-                        })),
+                        .children(formulas.clone().skip(layout.after_sentence).map(
+                            |(latex, (size, scale))| {
+                                div()
+                                    .flex()
+                                    .justify_center()
+                                    .pt(BETWEEN_FORMULAS)
+                                    .child(formula.draw(latex, *size, *scale, window, cx))
+                            },
+                        )),
                 )
         });
-        let formulas_element = (fitting > 0).then(|| {
-            v_flex()
-                .debug_selector(|| FORMULAS.into())
-                .flex_none()
-                .h(formulas_height)
-                .gap(BETWEEN_FORMULAS)
-                .children(
-                    self.words
-                        .formulas
-                        .iter()
-                        .zip(&sizes)
-                        .take(fitting)
-                        .map(|(latex, size)| formula.draw(latex, *size, scale, window, cx)),
-                )
-        });
+        let formulas_element =
+            (layout.fitting > 0).then(|| {
+                v_flex()
+                    .debug_selector(|| FORMULAS.into())
+                    .flex_none()
+                    .h(formulas_height)
+                    .gap(BETWEEN_FORMULAS)
+                    .children(formulas.take(layout.fitting).map(|(latex, (size, scale))| {
+                        formula.draw(latex, *size, *scale, window, cx)
+                    }))
+            });
 
-        let mut height = sentence_height + between_text;
+        let mut height = *between_text;
+        if has_sentence {
+            height += sentence_rows.shown + BETWEEN;
+        }
         if self.said.is_empty() {
             height -= BETWEEN.min(height);
         } else {
@@ -443,8 +550,8 @@ impl WordStrip {
         if is_wide {
             height = height.max(formulas_height);
         }
-        let height = height.max(self.tallest).min(most_height);
-        let content = div().flex().w(width).h(height).overflow_hidden();
+        let height = height.max(self.tallest).min(*most_height);
+        let content = div().flex().w(around.width).h(height).overflow_hidden();
         let content = if is_wide {
             content
                 .justify_between()
@@ -774,6 +881,14 @@ struct Formula {
 }
 
 impl Formula {
+    fn new(around: &Surroundings, cx: &App) -> Self {
+        Self {
+            font_size: around.font_size * FORMULA_SIZE,
+            line: around.font_size * SENTENCE_LINE,
+            color: cx.theme().colors().text,
+        }
+    }
+
     fn at_scale(&self, latex: &SharedString, scale: f32, window: &Window, cx: &App) -> Div {
         div()
             .flex_none()
@@ -1462,6 +1577,65 @@ mod tests {
         wait(6_000, cx);
         wait(220, cx);
         assert_eq!(cx.debug_bounds(STRIP), None);
+    }
+
+    #[gpui::test]
+    async fn test_a_written_answer_is_laid_out_only_when_it_changes(cx: &mut TestAppContext) {
+        let (desk, _, cx) = talk(cx).await;
+        set_user_settings(serde_json::json!({ "cursor_blink": false }), cx);
+        let answer = |rounds: usize| Words {
+            said: text("Why is it cubed?"),
+            sentence: (0..rounds)
+                .flat_map(|_| {
+                    [
+                        TextPart::Text("One length comes from the moment, and ".into()),
+                        TextPart::Formula(r"\frac{L}{E I}".into()),
+                        TextPart::Text(" from the bending. ".into()),
+                    ]
+                })
+                .collect(),
+            formulas: vec![DEFLECTION.into(), r"M = \frac{P L}{4}".into()],
+            stays: true,
+            ..Words::default()
+        };
+        let counts = |cx: &mut VisualTestContext| {
+            desk.view.read_with(cx, |view, _| {
+                let words = view.words.as_ref().expect("the answer stands there");
+                (view.drawings, words.times_laid_out)
+            })
+        };
+        // The student speaks, so the line is drawn again and again beside it.
+        let speak = |cx: &mut VisualTestContext| {
+            desk.update_view(cx, |view, _, cx| {
+                view.set_look(Some(LineLook::Hearing), cx);
+            });
+            for tick in 0..100 {
+                let level = if tick % 2 == 0 { 0.9 } else { 0.4 };
+                desk.view.update(cx, |view, cx| view.set_level(level, cx));
+                cx.executor().advance_clock(Duration::from_millis(33));
+                cx.run_until_parked();
+            }
+        };
+
+        show(answer(30), &desk, cx);
+        wait(1_000, cx);
+        assert_eq!(cx.debug_bounds("mdlp-layer-latex"), None, "it is typeset");
+        let (drawn_before, laid_out_before) = counts(cx);
+        speak(cx);
+        let (drawn, laid_out) = counts(cx);
+        assert!(drawn - drawn_before >= 90, "{}", drawn - drawn_before);
+        assert_eq!(laid_out, laid_out_before);
+
+        // Every other text and every other page is laid out once.
+        show(answer(31), &desk, cx);
+        assert_eq!(counts(cx).1, 1);
+        let height = bounds(STRIP, cx).size.height;
+        cx.simulate_resize(size(px(700.), px(800.)));
+        draw(cx);
+        assert_eq!(counts(cx).1, 2);
+        assert_ne!(bounds(STRIP, cx).size.height, height);
+        speak(cx);
+        assert_eq!(counts(cx).1, 2);
     }
 
     #[gpui::test]

@@ -37,7 +37,12 @@ The fork's own changes are small and additive:
 | Inline code in its own font (`markdown_preview.code_font_family`) within a line of prose: a highlight can name a font family, and soft wrap measures that text in it. `test_inline_code_is_drawn_and_wrapped_in_the_code_font` fails if a merge drops either half | `crates/gpui/src/style.rs` (`HighlightStyle::font_family`), `crates/editor/src/display_map/wrap_map.rs`, `crates/editor/src/display_map.rs` (`refresh_wrap_font_highlight`), `crates/editor/src/editor.rs`, `crates/terminal_view/src/terminal_element.rs` (one initializer) |
 | Native heading search reveal and Vim integration regressions | `crates/editor/src/editor.rs` (`selection_is_from_search`), `crates/vim/src/test.rs`, `crates/vim/src/test/native_markdown.rs`, `crates/vim/Cargo.toml` (test-only live-preview dependency) |
 | Optional plain block quote geometry | `crates/markdown/src/markdown.rs` (style overrides preserve shared renderer defaults) |
-| An element drawn over the top of an editor's text, moving none of it: the question kept in view while it is solved | `crates/editor/src/text_overlay.rs`, `crates/editor/src/editor.rs` (field and exports), `crates/editor/src/element.rs` (one call in `prepaint`, one in `paint`); the strip itself is `crates/markdown_live_preview/src/question_strip.rs` |
+| An element drawn over the top of an editor's text, moving none of it: the question kept in view while it is solved, and the line and the words of the voice mode. It is also told where each row of the text is drawn (`Editor::drawn_text`), which has to agree with `element.rs`; `test_the_text_is_where_the_editor_says` in `markdown_live_preview` fails if it does not | `crates/editor/src/text_overlay.rs` (`TextOverlay`, `DrawnText`), `crates/editor/src/editor.rs` (field and exports), `crates/editor/src/element.rs` (one call in `prepaint`, one in `paint`); the strip itself is `crates/markdown_live_preview/src/question_strip.rs` |
+| Voice mode: talking with Claude about the open note, aloud or in writing (see "Voice mode") | `crates/suzuri_voice/` (the talk, what Claude is sent, the sound), `crates/suzuri_voice_ui/` (what is drawn and the keys), `crates/suzuri_voice_helper/` (the speech program), `Cargo.toml` (three members, three paths), `crates/zed/Cargo.toml` (one dependency), `crates/zed/src/main.rs` (`init`, after `markdown_live_preview::init`), `crates/zed/src/zed/app_menus/document_menu.rs` (two entries) |
+| What the voice mode asks live preview: which paragraph, formula, row of a derivation or picture is where on the page (`page.rs`), where the sheet begins, which file a link leads to, and room for another crate to draw over a note (`page_layer.rs`). That crate goes through the layer because the editor has room for one overlay, and Escape has to reach the topmost thing first | `crates/markdown_live_preview/src/page.rs`, `page_layer.rs`, `formula_text.rs`, `sheet.rs` (`covered_from`), `note_files.rs` (`find_linked_file`), `question_strip.rs` (hands its strip to the layer), `markdown_live_preview.rs` (exports, fields of the addon, `page::placed_block` and `placed_ink` around drawn blocks) |
+| Where the rows of a drawn derivation are, so that the voice's line can lie beside one of them | `crates/math_render/src/row_places.rs`, `crates/math_render/src/cover_rows.rs` (`blank_rows_of_only_environment`), `crates/math_render/src/math_render.rs` (`RenderedMath::rows`) |
+| Settings of the voice mode (`voice.model`, `voice.quiet`, `voice.shift_twice`). Their section is not on the page while `disable_ai` is on | `crates/settings_content/src/settings_content.rs` (`VoiceSettingsContent`, its field, its name in `fallible_options`), `crates/settings/src/vscode_import.rs` (one line), `assets/settings/default.json`, `crates/settings_ui/src/suzuri_page.rs`, `crates/settings_ui/src/page_data.rs` (hands `cx` to that page) |
+| The speech program with its real engines, built on GitHub and put into the Linux tarball (see "Voice mode") | `script/build-voice-helper`, `script/fetch-speech-files`, `.cargo/voice-helper-config.toml`, `script/bundle-linux` (one block, which does nothing without `SUZURI_VOICE_PREFIX`), `.github/workflows/suzuri-study-linux.yml` |
 | Addons hear of an edit before the ranges it touches are worked out: the sheet lifts first, and for the length of the command the hidden comments and the drawn blocks it can reach are source again. The hook is told which editor action it is for; typing, Vim and edits made from code come without one. Vim's visual mode selects source in the same way, by a hook of its own, because it is no edit and leaves the sheet where it is. `test_transactions_do_not_reach_under_the_sheet`, `test_editing_beside_a_hidden_comment_leaves_it_alone`, `test_deleting_below_a_widget_leaves_it_alone` and, in vim, `test_lines_beside_a_widget_go_without_it`, `test_selecting_a_blank_line_leaves_the_widget_below` and `test_selecting_leaves_the_sheet_where_it_is` fail if a merge drops it | `crates/editor/src/editor.rs` (`Addon::before_edit`, `Editor::prepare_edit`, `start_transaction_at`; `Addon::before_selection`, `Editor::prepare_selection`), `crates/editor/src/element.rs` (`register_editing_action`, which stands in for `register_action` in the whole read-write block), `crates/editor/src/input.rs` (`replay_insert_event`), `crates/markdown_writing/src/markdown_writing.rs` (`register`, whose actions the editor does not know), `crates/vim/src/normal/delete.rs` and `crates/vim/src/visual.rs` (deleted lines end where the block ends that the motion took), `crates/vim/src/visual.rs`, `crates/vim/src/vim.rs` (`switch_mode`) and `crates/vim/src/normal/mark.rs` (`create_visual_marks`) for the calls of `prepare_selection`, `crates/markdown_live_preview/src/before_edit.rs`, `crates/markdown_live_preview/src/sheet.rs` |
 | The end of a row is the end of its line, not of what a concealment hides after it together with the line break: a comment on the last line, or the note under the sheet. `test_a_line_ends_before_the_comment_below_it` fails if a merge drops it. A selection that ends in hidden lines, or right where they end, keeps its place there, or its end would come before its start and crash the editor; `resolving_selections_keeps_endpoints_in_hidden_lines` and `test_a_match_at_the_end_of_hidden_lines_can_be_selected` fail if a merge drops that | `crates/editor/src/display_map/fold_map.rs` (`FoldPoint::to_inlay_point`, `FoldSnapshot::is_end_of_hidden_lines`, two helpers on `Transform`), `crates/editor/src/selections_collection.rs` (`resolve_selections_via_display_round_trip`) |
 | The start of a line is the start of its text, not of the comment or block id hidden above it, which is on the same row: for Home, Select Line, a step up, added cursors, the mouse and columns. Hidden lines at the start of a row stay a place of their own, which a step down or to the left gets to, and where a selection from above ends. `test_a_line_starts_after_the_comment_above_it`, `test_going_up_ends_after_the_comment_above_the_line`, `test_a_click_left_of_a_line_leaves_the_comment_above_it`, `test_words_and_lines_are_selected_past_a_hidden_comment` and `test_selecting_columns_leaves_the_comment_above_a_line` fail if a merge drops it | `crates/editor/src/display_map/fold_map.rs` (`FoldSnapshot::after_hidden_lines`), `crates/editor/src/display_map.rs` (`DisplaySnapshot::after_hidden_lines`, `prev_line_boundary`), and the places that call it: `crates/editor/src/movement.rs` (`up_by_rows`), `crates/editor/src/element.rs` (`point_for_position`), `crates/editor/src/selection.rs` (`before_hidden_lines` and its two calls, `select_columns`), `crates/editor/src/selections_collection.rs` (`build_columnar_selection`), `crates/editor/src/columnar_selection.rs` (`text_start`) |
@@ -206,7 +211,7 @@ merge chasing them:
 | 11 save-prompt tests in `workspace` and `zed`, plus `project_panel tests::undo::undo_create_dirty_file` | The fork's `autosave` default in `assets/settings/default.json`. Tests load the shipped defaults, so buffers save themselves and upstream's tests never see the prompt they wait for. Setting `"autosave": "off"` in that file makes all twelve pass. |
 | `project_panel project_panel_tests::test_focus_follows_mouse_into_blank_area`, `zed tests::test_open_paths_action` | The fork docks the project panel left (`project_panel.dock` in `assets/settings/default.json`, #146). The first test hovers where the right dock would be, and the second asserts the right dock is open. Setting that default back to `"right"` makes both pass (the second also needs `"autosave": "off"`). |
 | `client telemetry::tests::test_telemetry_flush_on_flush_interval`, `test_telemetry_flush_on_max_queue_size`, `test_report_remote_event_tags_origin` | The fork turns Zed's telemetry off (`telemetry.metrics` and `telemetry.diagnostics` in `assets/settings/default.json`), and these tests load the shipped defaults, so no event is ever queued. Setting `"metrics": true` there makes all three pass. |
-| `zed tests::test_action_namespaces` | The test pins the exact set of action namespaces, and the fork adds `pdf_viewer`, `typeset_preview`, `json_canvas`, `note_graph`, and `auto_sync`. |
+| `zed tests::test_action_namespaces` | The test pins the exact set of action namespaces, and the fork adds `pdf_viewer`, `typeset_preview`, `json_canvas`, `note_graph`, `auto_sync`, and `voice`. |
 | `collab db_tests::*_postgres` (14) | Need a local Postgres; CI provisions one. |
 
 Anything *else* that fails is worth investigating. Before blaming the merge, check whether
@@ -419,6 +424,50 @@ fire on every brace. The citation and heading shortcuts bind `cmd-alt-*` on macO
 `ctrl-alt-*` on Linux only. Also taken: `cmd-1`…`cmd-9` (pane switching) and
 `ctrl-1`…`ctrl-9` (tab switching), which is why headings use Google Docs'
 `cmd-alt` digits rather than Typora's `cmd` digits.
+
+## Voice mode
+
+Shift pressed twice in a note starts a talk with Claude about it, and so does
+Document → Talk About This Note. `disable_ai` leaves no trace of it.
+
+**Where what is.** Every rule of the conversation is in `suzuri_voice/src/talk.rs`,
+which has no window, no clock and no network: inputs go in, outputs come out.
+`suzuri_voice_ui/src/talking.rs` carries them out, and `apply.rs` is the only file that
+knows both the talk and the page. What the student reads is in `sentences.rs`, what
+Claude reads in `suzuri_voice/src/context.rs` and `instructions.md`.
+
+**Upstream APIs it stands on.** `Workspace::register_action_renderer` carries the
+commands and also the listeners for Shift (`ShiftWatch::watch_window` in `shift.rs`),
+since the keymap would wait a whole second for the second tap and not notice a click in
+between. `follow.rs` tells from the events of `Pane`, `Workspace` and `MultiWorkspace`
+whether the note is still in front; the microphone is closed when it is not, so an event
+that upstream drops there matters. `Pane::unpreview_item_if_preview` keeps the tab that
+a talk starts in.
+
+**It draws nothing while nothing moves.**
+`test_the_page_is_drawn_only_while_something_on_it_moves` counts the frames of a talk that
+listens in silence and of one that waits for Claude.
+
+**The speech program is a program of its own**, so that a crash of its libraries does not
+take the editor along. Its engines are behind the compiler flag
+`--cfg suzuri_speech` and not behind a cargo feature, because `script/clippy` passes
+`--all-features`: with a feature everybody would need CMake, Piper and ONNX Runtime. An
+ordinary build has stand-in engines and needs none of them. Only
+`script/build-voice-helper` sets the flag, through `.cargo/voice-helper-config.toml`. A
+bundle made without `SUZURI_VOICE_PREFIX`, as every release so far, has no speech program,
+and talks are in writing there. Its libraries belong in `lib/voice` and never in `lib`,
+where the editor and the graphics drivers would find them first (#136).
+
+**Tests that no ordinary run includes.**
+
+- The real Claude Code. Two of these cost about 0.10 dollars each:
+  `SUZURI_REAL_CLAUDE=1 cargo test -p suzuri_voice --lib claude_code::tests::real -- --ignored --nocapture --test-threads 1`.
+  Run them when `instructions.md` or the lines of Claude Code change, and read the answers.
+- The real engines, only on GitHub: the job `voice-helper` in
+  `.github/workflows/suzuri-study-linux.yml` runs the ignored tests of
+  `crates/suzuri_voice_helper/tests/speech.rs`. The job `linux` checks the program again
+  in the finished tarball. On `voice-part-1` it runs only for a push whose last commit
+  message holds `[app]`.
 
 ## Adding a setting
 
