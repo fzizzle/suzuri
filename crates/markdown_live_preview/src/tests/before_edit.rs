@@ -3,8 +3,9 @@ use editor::actions::{
     Backspace, Backtab, Copy, CopyAndTrim, Cut, CutToEndOfLine, Delete, DeleteLine,
     DeleteToBeginningOfLine, DeleteToEndOfLine, DeleteToNextSubwordEnd, DeleteToNextWordEnd,
     DeleteToPreviousSubwordStart, DeleteToPreviousWordStart, DuplicateLineDown, DuplicateLineUp,
-    Fold, HandleInput, JoinLines, KillRingCut, MoveLineDown, MoveLineUp, MoveToEndOfLine, Newline,
-    NewlineAbove, NewlineBelow, Paste, SelectLine, Tab, ToggleBlockComments, Transpose,
+    Fold, HandleInput, JoinLines, KillRingCut, MoveLineDown, MoveLineUp, MoveRight,
+    MoveToEndOfLine, Newline, NewlineAbove, NewlineBelow, Paste, SelectLine, SelectToEndOfLine,
+    Tab, ToggleBlockComments, Transpose,
 };
 use zed_actions::editor::MoveDown;
 
@@ -41,6 +42,15 @@ fn run(
     is_drawn: bool,
     cx: &mut EditorTestContext,
 ) -> (String, Option<String>) {
+    run_all(note, &[command], is_drawn, cx)
+}
+
+fn run_all(
+    note: &str,
+    commands: &[&dyn gpui::Action],
+    is_drawn: bool,
+    cx: &mut EditorTestContext,
+) -> (String, Option<String>) {
     cx.set_state("ˇ");
     cx.update_editor(|editor, _, cx| {
         let addon = editor
@@ -52,12 +62,14 @@ fn run(
     cx.write_to_clipboard(gpui::ClipboardItem::new_string("clip".into()));
     cx.set_state(note);
     cx.executor().run_until_parked();
-    if let Some(HandleInput(text)) = command.as_any().downcast_ref() {
-        cx.simulate_input(text);
-    } else {
-        cx.update(|window, cx| window.dispatch_action(command.boxed_clone(), cx));
+    for command in commands {
+        if let Some(HandleInput(text)) = command.as_any().downcast_ref() {
+            cx.simulate_input(text);
+        } else {
+            cx.update(|window, cx| window.dispatch_action(command.boxed_clone(), cx));
+        }
+        cx.executor().run_until_parked();
     }
-    cx.executor().run_until_parked();
     let copied = cx.read_from_clipboard().and_then(|item| item.text());
     (cx.buffer_text(), copied)
 }
@@ -569,4 +581,67 @@ async fn test_a_selected_line_is_formatted_and_copied_without_the_widget_below(
     cx.dispatch_action(markdown_writing::ToggleBold);
     cx.executor().run_until_parked();
     assert_eq!(cx.buffer_text(), "**one**\n![alt](pic.png)\n");
+}
+
+/// What is hidden with the line break before it is on the row of the line
+/// above, but it is not part of that line.
+#[gpui::test]
+async fn test_a_line_ends_before_the_comment_below_it(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    let to_end = &MoveToEndOfLine::default() as &dyn gpui::Action;
+    let select_to_end = &SelectToEndOfLine::default() as &dyn gpui::Action;
+    let typed = &HandleInput("x".into()) as &dyn gpui::Action;
+    let mut wrong = Vec::new();
+    for note in [
+        "aa\nbˇb\n%%secret%%",
+        "aa\nbbˇ\n%%secret%%",
+        "aa\nbˇb\n^name",
+        "aa\nbˇb\n%%one\n\ntwo%%",
+        "aa\nbˇb ^name\n%%secret%%",
+        "aa\nbˇb\n%%secret%%\n![[p.png]]\n",
+        "aa\nbˇb\n%%secret%%\n\n",
+    ] {
+        for commands in [
+            [to_end, typed],
+            [select_to_end, typed],
+            [select_to_end, &Backspace],
+            [select_to_end, &Copy],
+            [&SelectLine, typed],
+            [&SelectLine, &Backspace],
+        ] {
+            let expected = run_all(note, &commands, false, &mut cx);
+            let edited = run_all(note, &commands, true, &mut cx);
+            if edited != expected {
+                let names = commands.map(|command| command.name());
+                wrong.push(format!(
+                    "{names:?} in {note:?}: {edited:?} instead of {expected:?}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The cursor at the end of the line shows what is hidden after it, so the
+/// next step to the right is one the reader sees.
+#[gpui::test]
+async fn test_a_comment_hidden_with_the_line_above_can_be_reached(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    for (note, reached) in [
+        ("aa\nbˇb\n%%secret%%", "aa\nbb\nˇ%%secret%%"),
+        (
+            "aa\nbˇb\n%%secret%%\n![[p.png]]\n",
+            "aa\nbb\nˇ%%secret%%\n![[p.png]]\n",
+        ),
+    ] {
+        cx.set_state(note);
+        cx.executor().run_until_parked();
+        assert!(!cx.display_text().contains("secret"));
+        for _ in 0..2 {
+            cx.dispatch_action(MoveRight);
+            cx.executor().run_until_parked();
+        }
+        cx.assert_editor_state(reached);
+        assert!(cx.display_text().contains("%%secret%%"));
+    }
 }

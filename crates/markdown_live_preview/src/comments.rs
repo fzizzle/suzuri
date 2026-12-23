@@ -280,7 +280,11 @@ impl Extraction<'_> {
             } else {
                 lines.clone()
             };
-            self.hide(range.clone(), lines);
+            // Hidden with the line break before them, the lines are at the end
+            // of the row above. The cursor shows them there, or it could go no
+            // further to the right.
+            let reveal_span = range.start.min(lines.start)..lines.end;
+            self.hide(range.clone(), reveal_span);
             cuts.push(range);
         }
         cuts.sort_by_key(|cut| cut.start);

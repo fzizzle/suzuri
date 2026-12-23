@@ -129,10 +129,24 @@ impl FoldPoint {
 
     #[ztracing::instrument(skip_all)]
     pub fn to_inlay_point(self, snapshot: &FoldSnapshot) -> InlayPoint {
-        let (start, _, _) = snapshot
+        let (start, _, item) = snapshot
             .transforms
             .find::<Dimensions<FoldPoint, InlayPoint>, _>((), &self, Bias::Right);
         let overshoot = self.0 - start.0.0;
+        // SUZURI: begin. A concealment that hides whole lines with the line break before them ends
+        // the row of the line above. The end of that row is the end of that line, not of what is
+        // hidden: text typed there belongs on the line, and a selection up to there ends with it.
+        if overshoot.is_zero()
+            && item.is_none_or(|next| !next.is_fold() && next.starts_with_line_break())
+        {
+            let (start, _, item) = snapshot
+                .transforms
+                .find::<Dimensions<FoldPoint, InlayPoint>, _>((), &self, Bias::Left);
+            if item.is_some_and(|last| last.is_concealment() && last.starts_with_line_break()) {
+                return start.1;
+            }
+        }
+        // SUZURI: end
         InlayPoint(start.1.0 + overshoot)
     }
 
@@ -1469,6 +1483,18 @@ impl Transform {
     fn is_fold(&self) -> bool {
         self.placeholder.is_some()
     }
+
+    // SUZURI: begin. See `FoldPoint::to_inlay_point`.
+    fn is_concealment(&self) -> bool {
+        self.placeholder
+            .as_ref()
+            .is_some_and(|placeholder| placeholder.is_concealment)
+    }
+
+    fn starts_with_line_break(&self) -> bool {
+        self.summary.input.lines.row > 0 && self.summary.input.first_line_chars == 0
+    }
+    // SUZURI: end
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
