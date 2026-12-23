@@ -226,6 +226,9 @@ members = [
     "crates/suzuri_recovery",
     "crates/suzuri_sync",
     "crates/suzuri_update",
+    "crates/suzuri_voice",
+    "crates/suzuri_voice_helper",
+    "crates/suzuri_voice_ui",
     "crates/svg_preview",
     "crates/syntax_theme",
     "crates/system_specs",
@@ -521,6 +524,9 @@ suzuri_recent_files = { path = "crates/suzuri_recent_files" }
 suzuri_recovery = { path = "crates/suzuri_recovery" }
 suzuri_sync = { path = "crates/suzuri_sync" }
 suzuri_update = { path = "crates/suzuri_update" }
+suzuri_voice = { path = "crates/suzuri_voice" }
+suzuri_voice_helper = { path = "crates/suzuri_voice_helper" }
+suzuri_voice_ui = { path = "crates/suzuri_voice_ui" }
 svg_preview = { path = "crates/svg_preview" }
 syntax_theme = { path = "crates/syntax_theme" }
 system_specs = { path = "crates/system_specs" }

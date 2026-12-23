@@ -18870,6 +18870,97 @@ dependencies = [
 ]
 
 [[package]]
+name = "suzuri_voice"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "audio",
+ "base64 0.22.1",
+ "collections",
+ "cpal",
+ "db",
+ "futures 0.3.34",
+ "gpui",
+ "http_client",
+ "image",
+ "indoc",
+ "libc",
+ "libwebrtc",
+ "log",
+ "parking_lot",
+ "paths",
+ "pretty_assertions",
+ "pulldown-cmark 0.13.6",
+ "rand 0.9.4",
+ "serde",
+ "serde_json",
+ "settings",
+ "sha2 0.10.9",
+ "similar",
+ "smol",
+ "suzuri_voice_helper",
+ "task",
+ "tempfile",
+ "unicode-normalization",
+ "urlencoding",
+ "util",
+ "which",
+]
+
+[[package]]
+name = "suzuri_voice_helper"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "log",
+ "rand 0.9.4",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "suzuri_voice_ui"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "collections",
+ "command_palette_hooks",
+ "db",
+ "editor",
+ "fs",
+ "futures 0.3.34",
+ "gpui",
+ "http_client",
+ "image",
+ "indoc",
+ "language",
+ "log",
+ "markdown_live_preview",
+ "menu",
+ "multi_buffer",
+ "pdf_viewer",
+ "pretty_assertions",
+ "project",
+ "serde_json",
+ "settings",
+ "smol",
+ "suzuri_voice",
+ "suzuri_voice_helper",
+ "task",
+ "tempfile",
+ "text",
+ "theme",
+ "theme_settings",
+ "tree-sitter-md",
+ "ui",
+ "util",
+ "workspace",
+ "zlog",
+]
+
+[[package]]
 name = "sval"
 version = "2.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
