@@ -74,6 +74,14 @@ impl Capture {
         }
     }
 
+    /// Says in `flag` whether `NoSoundArriving` was sent last. Whoever sees
+    /// another reason for it sets the flag too, so that it is said once and
+    /// taken back once.
+    pub(super) fn saying_no_sound_in(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.no_sound = flag;
+        self
+    }
+
     /// Takes any number of samples, with the channels side by side.
     pub fn push(&mut self, samples: &[f32], now: Instant) {
         self.watch_for_zeros(samples);
