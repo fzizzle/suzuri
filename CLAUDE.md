@@ -428,7 +428,10 @@ fire on every brace. The citation and heading shortcuts bind `cmd-alt-*` on macO
 ## Voice mode
 
 Shift pressed twice in a note starts a talk with Claude about it, and so does
-Document → Talk About This Note. `disable_ai` leaves no trace of it.
+Document → Talk About This Note. With `disable_ai` on there are no commands, no listener
+for Shift and no section in the settings. The two entries of the Document menu stay and do
+nothing: macOS draws them grey, while the menu that Linux and Windows draw in the window
+does not ask whether an action is available.
 
 **Where what is.** Every rule of the conversation is in `suzuri_voice/src/talk.rs`,
 which has no window, no clock and no network: inputs go in, outputs come out.

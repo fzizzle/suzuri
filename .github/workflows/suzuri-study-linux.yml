@@ -203,9 +203,25 @@ jobs:
             exit 1
           fi
 
+      - name: Record the checksum
+        run: |
+          cd target/release
+          sha256sum suzuri-linux-x86_64.tar.gz | tee SHA256SUMS
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: suzuri-study-linux-x86_64
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            target/release/suzuri-linux-x86_64.tar.gz
+            target/release/SHA256SUMS
+
       # The program has to find all it needs in the tarball, here and on a system
       # with nothing else on it. The editor must not find any of that, because
-      # the graphics drivers it loads would too (#136).
+      # the graphics drivers it loads would too (#136). It comes after the upload:
+      # a failure here, or a container that cannot be fetched, is no reason to lose
+      # a tarball that took an hour to build.
       - name: Check the speech program in the tarball
         shell: bash
         run: |
@@ -237,17 +253,3 @@ jobs:
           for notice in THIRD-PARTY.md piper.txt espeak-ng.txt open_jtalk.txt onnxruntime.txt transcribe.cpp.txt; do
             [ -s "$app/share/suzuri-voice/licenses/$notice" ] || fail "The notice $notice is missing."
           done
-
-      - name: Record the checksum
-        run: |
-          cd target/release
-          sha256sum suzuri-linux-x86_64.tar.gz | tee SHA256SUMS
-
-      - uses: actions/upload-artifact@v6
-        with:
-          name: suzuri-study-linux-x86_64
-          retention-days: 14
-          if-no-files-found: error
-          path: |
-            target/release/suzuri-linux-x86_64.tar.gz
-            target/release/SHA256SUMS
