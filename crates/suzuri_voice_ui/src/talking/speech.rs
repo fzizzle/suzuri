@@ -47,6 +47,8 @@ pub(super) struct Speech {
     last_given: PieceId,
     /// When the speech program last ended by itself.
     ended_at: Option<Instant>,
+    /// How many sentences in a row the voice could not say.
+    failures_of_voice: usize,
     /// Looks at the files on the disk, or whether a call is over.
     pub(super) looks: Option<Task<()>>,
     /// The files were damaged or could not be fetched. When speech is wanted and
@@ -96,6 +98,7 @@ impl Speech {
             given: VecDeque::new(),
             last_given: 0,
             ended_at: None,
+            failures_of_voice: 0,
             looks: None,
             offers_files: false,
             next_input: None,
@@ -104,6 +107,11 @@ impl Speech {
 
     pub(super) fn microphone_is_open(&self) -> bool {
         self.sound.is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_program(&self) -> bool {
+        self.program.is_some()
     }
 
     /// How much of the sentence that sounds has been heard.
@@ -291,6 +299,7 @@ impl Talking {
             SoundEvent::NoSoundArriving => Input::Trouble(Trouble::NoSoundArriving),
             SoundEvent::Problem(problem) => Input::Trouble(match problem {
                 SoundProblem::NoMicrophone => Trouble::NoMicrophone,
+                SoundProblem::MicrophoneBusy => Trouble::MicrophoneBusy,
                 SoundProblem::MicrophoneRefused => Trouble::MicrophoneRefused,
                 SoundProblem::NoSpeaker => Trouble::NoSpeaker,
             }),
@@ -367,6 +376,12 @@ impl Talking {
                 language,
                 goes_on,
             } if round == round_now_is => {
+                if !text.is_empty()
+                    && let Some(running) = &mut self.running
+                {
+                    // Another program would begin in the language of before.
+                    running.speech.language = language;
+                }
                 let heard = Input::Heard {
                     text,
                     language,
@@ -380,15 +395,28 @@ impl Talking {
                     // The rest works, but nothing would ever be heard.
                     Component::Recogniser | Component::Activity => self.speech_has_stopped(cx),
                     // A piece that is not spoken ends without a sound, which has its
-                    // sentence shown.
-                    Component::Voice | Component::LanguageGuess => {}
+                    // sentence shown, but not for as long as it takes to read. One
+                    // sentence can be the fault of its words.
+                    Component::Voice => {
+                        if let Some(running) = &mut self.running {
+                            running.speech.failures_of_voice += 1;
+                            if running.speech.failures_of_voice > 1 {
+                                self.handle(Input::Trouble(Trouble::NoVoice), cx);
+                            }
+                        }
+                    }
+                    Component::LanguageGuess => {}
+                }
+            }
+            HelperEvent::Voice { .. } => {
+                if let Some(running) = &mut self.running {
+                    running.speech.failures_of_voice = 0;
                 }
             }
             HelperEvent::Gone { before_ready } => self.speech_program_ended(before_ready, cx),
             HelperEvent::Ready
             | HelperEvent::SpeechStarted
             | HelperEvent::Heard { .. }
-            | HelperEvent::Voice { .. }
             | HelperEvent::Spoken { .. } => {}
         }
         round_now(self).is_some()
@@ -527,7 +555,8 @@ async fn hand_over(
 ) {
     let mut player: Option<Player> = None;
     let mut round = 0;
-    let hand_over_one = |event, player: &Option<Player>, round| match (event, player) {
+    let mut has_voice_failed = false;
+    let mut hand_over_one = |event, player: &Option<Player>, round| match (event, player) {
         (
             HelperEvent::Voice {
                 piece,
@@ -535,11 +564,28 @@ async fn hand_over(
                 samples,
             },
             Some(player),
-        ) => player.play(piece, rate, &samples),
+        ) => {
+            player.play(piece, rate, &samples);
+            if std::mem::take(&mut has_voice_failed) {
+                let works_again = HelperEvent::Voice {
+                    piece,
+                    rate,
+                    samples: Vec::new(),
+                };
+                others.unbounded_send((round, works_again)).ok();
+            }
+        }
         (HelperEvent::Spoken { piece }, Some(player)) => player.finish(piece, SENTENCE_PAUSE),
         (HelperEvent::Voice { .. } | HelperEvent::Spoken { .. }, None) => {}
         // Fails only when the talk has let go of the program.
         (event, _) => {
+            has_voice_failed |= matches!(
+                event,
+                HelperEvent::Failed {
+                    component: Component::Voice,
+                    ..
+                }
+            );
             others.unbounded_send((round, event)).ok();
         }
     };

@@ -27,6 +27,7 @@ const RESTART: Duration = Duration::from_secs(60);
 const NOTICE: Duration = Duration::from_secs(6);
 /// The words of a clip have come by then. It lasts 60 s at most.
 const CLIP: Duration = Duration::from_secs(90);
+const NO_ANSWER: Problem = Problem::Other(String::new());
 
 /// New for every `Say`, also when a sentence is said again, because the speech
 /// program and the player refuse the ones they have dropped.
@@ -80,7 +81,7 @@ pub enum Input {
     SoundFinished(SentenceId),
     Trouble(Trouble),
     MicrophoneBack,
-    /// After `Trouble::NoSpeaker`.
+    /// After `Trouble::NoSpeaker` or `Trouble::NoVoice`.
     LoudspeakerBack,
     SpeechProgramRestarted,
     /// Speech can be used from now on, in a talk that began without it.
@@ -102,9 +103,12 @@ pub enum Input {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trouble {
     NoMicrophone,
+    MicrophoneBusy,
     MicrophoneRefused,
     NoSoundArriving,
     NoSpeaker,
+    /// The loudspeaker is there, and nothing comes from the speech program to say.
+    NoVoice,
     SpeechProgramStopped,
 }
 
@@ -141,18 +145,28 @@ pub enum Output {
 }
 
 /// Each one takes the place of what was shown before, and the last one counts. A
-/// written answer stays until the next question: when a notice has stood in its
-/// place, the answer is shown once more.
+/// written answer stays until the next question that is meant for Claude: when
+/// something else has stood in its place, the answer is shown once more.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Show {
     Question(String),
     Sentence(Sentence),
     /// The part of the sentence on screen that was heard.
     Cut(Sentence),
-    /// All of a written answer.
-    Answer(Vec<Sentence>),
+    /// The sentence that was heard last. No more will come of the answer.
+    BrokenOff(Sentence),
+    Answer(WrittenAnswer),
     Notice(Notice),
     Nothing,
+}
+
+/// All of it. The question goes with it, as another one may have come since.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WrittenAnswer {
+    pub question: String,
+    pub sentences: Vec<Sentence>,
+    /// No more will come of it.
+    pub broke_off: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -160,23 +174,32 @@ pub enum Notice {
     NotInstalled,
     SignIn,
     Unavailable(String),
-    Offline,
+    Offline {
+        /// A question waits, and is asked when the connection is back.
+        asks_later: bool,
+    },
     Busy,
     Limit {
         /// In seconds since the start of 1970.
         until: Option<i64>,
     },
+    /// To a question. Without one it is `NotReached`.
     NoAnswer,
+    NotReached,
     TooLong,
     ClaudeStopped,
+    ClaudeUnusable,
     NoMicrophone,
+    MicrophoneBusy,
     MicrophoneRefused,
     NoSoundArriving,
     NoSpeaker,
+    NoVoice,
     SpeechProgramStopped,
     NeedsSpeechFiles,
     Quiet,
     Speaking,
+    Listening(Language),
 }
 
 /// A question and what was heard or read of its answer.
@@ -203,6 +226,7 @@ pub enum EndReason {
     Silence,
     Away,
     ClaudeStopped,
+    ClaudeUnusable,
 }
 
 #[derive(Debug)]
@@ -237,15 +261,18 @@ pub struct Talk {
     page: Option<Show>,
     /// Since when `page` is this notice.
     notice_since: Option<Instant>,
-    /// The answer to the last question, if it was written.
-    written: Option<Vec<Sentence>>,
+    /// The last answer, if it was written. A question takes its place only when it
+    /// turns out to be meant for Claude.
+    written: Option<WrittenAnswer>,
     last_words_at: Instant,
     away_since: Option<Instant>,
     /// Why nothing is heard although the microphone is wanted.
     deaf: Option<Trouble>,
-    no_speaker: bool,
+    /// Why nothing is said aloud although that is wanted.
+    mute: Option<Trouble>,
     /// Questions can be asked. If not, a new session has to be opened first.
     session_is_open: bool,
+    session_has_answered: bool,
     /// Claude cannot be reached until the student has done something.
     stuck: Option<Notice>,
     /// What keeps Claude from answering, while it is tried again.
@@ -474,8 +501,9 @@ impl Talk {
             last_words_at: now,
             away_since: None,
             deaf: None,
-            no_speaker: false,
+            mute: None,
             session_is_open: true,
+            session_has_answered: false,
             stuck: None,
             connection: None,
             retry_at: None,
@@ -551,8 +579,8 @@ impl Talk {
                 }
             }
             Input::LoudspeakerBack => {
-                if mem::take(&mut self.no_speaker) {
-                    self.take_off(Notice::NoSpeaker, outputs);
+                if let Some(trouble) = self.mute.take() {
+                    self.take_off(trouble.notice(), outputs);
                 }
             }
             Input::SpeechProgramRestarted => {
@@ -644,7 +672,7 @@ impl Talk {
     }
 
     fn speaks(&self) -> bool {
-        self.speech && !self.quiet && !self.no_speaker
+        self.speech && !self.quiet && self.mute.is_none()
     }
 
     fn is_hearing(&self) -> bool {
@@ -698,8 +726,7 @@ impl Talk {
         }
         if self.gives_up_at().is_some_and(|at| now >= at) {
             outputs.push(Output::StopPartner);
-            let no_answer = Problem::Other(String::new());
-            let problem = self.connection.clone().unwrap_or(no_answer);
+            let problem = self.connection.clone().unwrap_or(NO_ANSWER);
             self.break_off(problem, now, outputs);
         }
         if self.tries_again_at().is_some_and(|at| now >= at) {
@@ -766,11 +793,11 @@ impl Talk {
         }
         // The page is cleared, and still it is known what has to come back.
         outputs.push(Output::Show(Show::Nothing));
-        let connection = self.connection.clone().map(Notice::from);
         let comes_back = matches!(
             &self.page,
             Some(Show::Notice(notice))
-                if self.stuck.as_ref() == Some(notice) || connection.as_ref() == Some(notice)
+                if self.stuck.as_ref() == Some(notice)
+                    || self.connection.as_ref().is_some_and(|problem| notice.is_of(problem))
         );
         if !comes_back {
             self.page = None;
@@ -797,7 +824,7 @@ impl Talk {
             // The loudspeaker closes with it. Both are opened anew, and tell anew
             // what is wrong.
             self.deaf = None;
-            self.no_speaker = false;
+            self.mute = None;
             outputs.push(Output::Microphone(microphone));
         }
     }
@@ -813,8 +840,8 @@ impl Talk {
         } else if !self.microphone {
             // It comes late, from devices that are closed.
             return;
-        } else if trouble == Trouble::NoSpeaker {
-            self.no_speaker = true;
+        } else if matches!(trouble, Trouble::NoSpeaker | Trouble::NoVoice) {
+            self.mute = Some(trouble);
             self.stop_sound(outputs);
         } else {
             self.deaf = Some(trouble);
@@ -824,7 +851,7 @@ impl Talk {
         }
         self.decide(now, outputs);
         // Afterwards, because an answer that is written from here on is shown now.
-        let is_of_no_matter = trouble == Trouble::NoSpeaker && self.quiet;
+        let is_of_no_matter = self.mute == Some(trouble) && self.quiet;
         if !self.ended && self.stuck.is_none() && !is_of_no_matter {
             self.notify(trouble.notice(), outputs);
         }
@@ -850,10 +877,8 @@ impl Talk {
             Notice::SpeechProgramStopped
         } else if !self.speech {
             Notice::NeedsSpeechFiles
-        } else if self.no_speaker {
-            Notice::NoSpeaker
         } else {
-            Notice::Speaking
+            self.mute.map_or(Notice::Speaking, Trouble::notice)
         };
         self.show(Show::Notice(notice), outputs);
     }
@@ -988,6 +1013,7 @@ impl Talk {
                     self.language = language;
                     outputs.push(Output::Listen(language));
                 }
+                self.notify(Notice::Listening(language), outputs);
                 self.go_on(now, outputs);
             }
         }
@@ -1036,7 +1062,9 @@ impl Talk {
             replaces,
             heard,
         };
-        self.written = None;
+        if question.typed {
+            self.written = None;
+        }
         // After `Keep`, which lets the words on the page leave after a while.
         self.show(Show::Question(question.text.clone()), outputs);
         self.answer = Some(Answer::new(question, said));
@@ -1066,6 +1094,7 @@ impl Talk {
             return;
         }
         outputs.push(Output::Open);
+        self.session_has_answered = false;
         if let Some(answer) = &mut self.answer {
             // The new session has not heard of the question before.
             answer.is_known = false;
@@ -1092,14 +1121,14 @@ impl Talk {
             self.show_unsent(outputs);
         } else if !is_kept {
             // Without a `Keep` nothing else would take the words off the page.
-            self.show(Show::Nothing, outputs);
+            self.clear_page(outputs);
         }
         if self.session_is_open {
             self.connection = None;
             self.retry_at = None;
         }
         if let Some(problem) = self.pending.take() {
-            self.meet(problem, now, outputs);
+            self.meet(problem, is_kept, now, outputs);
         }
     }
 
@@ -1176,7 +1205,7 @@ impl Talk {
                     }
                 }
                 self.connection = Some(problem.clone());
-                self.notify(problem.into(), outputs);
+                self.notify(Notice::of(problem, self.is_asked()), outputs);
             }
             PartnerEvent::Failed { turn, problem } => {
                 if turn.is_some() && !self.is_running(turn) {
@@ -1204,8 +1233,19 @@ impl Talk {
 
     fn connected(&mut self, outputs: &mut Vec<Output>) {
         if let Some(problem) = self.connection.take() {
-            self.take_off(problem.into(), outputs);
+            self.take_off_news_of(&problem, outputs);
         }
+    }
+
+    fn take_off_news_of(&mut self, problem: &Problem, outputs: &mut Vec<Output>) {
+        if matches!(&self.page, Some(Show::Notice(notice)) if notice.is_of(problem)) {
+            self.clear_page(outputs);
+        }
+    }
+
+    /// Whether the student waits for an answer.
+    pub fn is_asked(&self) -> bool {
+        self.answer.is_some() || !self.unsent.is_empty()
     }
 
     /// No more will come of the answer. What has come is still said.
@@ -1218,18 +1258,24 @@ impl Talk {
                 self.pending = Some(problem);
                 self.go_on(now, outputs);
             }
-            _ => self.meet(problem, now, outputs),
+            _ => self.meet(problem, false, now, outputs),
         }
     }
 
     /// Does what can be done about a problem. A question that waits is asked again
-    /// if that can help.
-    fn meet(&mut self, mut problem: Problem, now: Instant, outputs: &mut Vec<Output>) {
+    /// if that can help. When a part of the answer has come, no question waits, and
+    /// the page may say already that it broke off.
+    fn meet(
+        &mut self,
+        mut problem: Problem,
+        broke_off: bool,
+        now: Instant,
+        outputs: &mut Vec<Output>,
+    ) {
         if problem == Problem::Offline && self.answer.is_none() && self.session_is_open {
-            // A part of the answer has come, so no question is kept and none is
-            // asked again, as the notice would promise.
-            problem = Problem::Other(String::new());
+            problem = NO_ANSWER;
         }
+        let notice = Notice::of(problem.clone(), self.is_asked());
         let connection = self.connection.take();
         self.retry_at = None;
         match &problem {
@@ -1241,17 +1287,18 @@ impl Talk {
                     self.make_question(outputs);
                 }
                 self.session_is_open = false;
-                self.stuck = Some(problem.clone().into());
+                self.stuck = Some(notice.clone());
                 self.set_microphone(outputs);
             }
             Problem::Offline => {
                 self.connection = Some(Problem::Offline);
                 self.retry_at = Some(now + RETRY);
             }
-            Problem::Stopped if !self.stopped_twice => {
+            Problem::Stopped | Problem::TooLong if self.can_begin_anew(&problem) => {
                 if let Some(problem) = connection {
-                    self.take_off(problem.into(), outputs);
+                    self.take_off_news_of(&problem, outputs);
                 }
+                self.session_is_open = false;
                 self.open_session(outputs);
                 if self.is_hearing() {
                     // Whoever is speaking may well go on from the question.
@@ -1261,18 +1308,37 @@ impl Talk {
                 }
                 return;
             }
-            Problem::Stopped => {
-                self.notify(problem.into(), outputs);
-                self.end(EndReason::ClaudeStopped, now, outputs);
+            Problem::Stopped | Problem::Unusable => {
+                let reason = if problem == Problem::Stopped {
+                    EndReason::ClaudeStopped
+                } else {
+                    EndReason::ClaudeUnusable
+                };
+                self.notify(notice, outputs);
+                self.end(reason, now, outputs);
                 return;
             }
             Problem::Busy | Problem::Limit { .. } | Problem::TooLong | Problem::Other(_) => {
+                self.session_is_open &= problem != Problem::TooLong;
                 if let Some(answer) = self.answer.take() {
                     self.heard_before = answer.question.heard;
                 }
+                if broke_off && matches!(problem, Problem::TooLong | Problem::Other(_)) {
+                    return;
+                }
             }
         }
-        self.notify(problem.into(), outputs);
+        self.notify(notice, outputs);
+    }
+
+    /// Whether a new session can help. One that has answered was full of the talk,
+    /// and a new one is told only of the end of it.
+    fn can_begin_anew(&self, problem: &Problem) -> bool {
+        match problem {
+            Problem::Stopped => !self.stopped_twice,
+            Problem::TooLong => self.session_has_answered && self.answer.is_some(),
+            _ => false,
+        }
     }
 
     fn read(
@@ -1298,9 +1364,13 @@ impl Talk {
         for part in read(&mut answer.reply) {
             match part {
                 Part::NotForMe => answer.not_for_me = true,
-                Part::Sentence(sentence) => answer.sentences.push(sentence),
+                Part::Sentence(sentence) => {
+                    self.written = None;
+                    answer.sentences.push(sentence);
+                }
             }
         }
+        self.session_has_answered |= done;
         self.go_on(now, outputs);
     }
 
@@ -1325,31 +1395,39 @@ impl Talk {
         let Some(mut answer) = self.answer.take_if(|answer| answer.is_over()) else {
             return;
         };
+        let mut broke_off = false;
         if is_lost {
             answer.progress = Progress::Unasked;
             self.answer = Some(answer);
         } else if answer.not_for_me && !answer.question.typed {
-            self.show(Show::Nothing, outputs);
+            self.clear_page(outputs);
         } else if answer.sentences.is_empty() {
             self.show(Show::Notice(Notice::NoAnswer), outputs);
         } else {
+            broke_off = answer.progress != Progress::Complete;
             if answer.written {
                 let mut places = answer
                     .sentences
                     .iter()
                     .filter_map(|sentence| sentence.at.clone());
                 outputs.extend(places.next().map(Output::MoveLine));
-                self.written = Some(answer.sentences.clone());
-                self.show(Show::Answer(answer.sentences.clone()), outputs);
+                let written = WrittenAnswer {
+                    question: answer.question.text.clone(),
+                    sentences: answer.sentences.clone(),
+                    broke_off,
+                };
+                self.written = Some(written.clone());
+                self.show(Show::Answer(written), outputs);
+            } else if broke_off && let Some(last) = answer.sentences.last() {
+                self.show(Show::BrokenOff(last.clone()), outputs);
             }
-            let cut = answer.progress != Progress::Complete;
-            if cut {
+            if broke_off {
                 self.heard_before = Some(spoken_together(&answer.sentences));
             }
-            self.keep(answer.question, answer.sentences, cut, outputs);
+            self.keep(answer.question, answer.sentences, broke_off, outputs);
         }
         if let Some(problem) = self.pending.take() {
-            self.meet(problem, now, outputs);
+            self.meet(problem, broke_off, now, outputs);
         }
     }
 
@@ -1450,27 +1528,41 @@ impl Trouble {
     fn notice(self) -> Notice {
         match self {
             Self::NoMicrophone => Notice::NoMicrophone,
+            Self::MicrophoneBusy => Notice::MicrophoneBusy,
             Self::MicrophoneRefused => Notice::MicrophoneRefused,
             Self::NoSoundArriving => Notice::NoSoundArriving,
             Self::NoSpeaker => Notice::NoSpeaker,
+            Self::NoVoice => Notice::NoVoice,
             Self::SpeechProgramStopped => Notice::SpeechProgramStopped,
         }
     }
 }
 
-impl From<Problem> for Notice {
-    fn from(problem: Problem) -> Self {
+impl Notice {
+    /// `is_asked` when a question waits.
+    fn of(problem: Problem, is_asked: bool) -> Self {
         match problem {
             Problem::NotInstalled => Self::NotInstalled,
             Problem::SignedOut => Self::SignIn,
             Problem::Unavailable(message) => Self::Unavailable(message),
-            Problem::Offline => Self::Offline,
+            Problem::Offline => Self::Offline {
+                asks_later: is_asked,
+            },
             Problem::Busy => Self::Busy,
             Problem::Limit { until } => Self::Limit { until },
             Problem::TooLong => Self::TooLong,
             Problem::Stopped => Self::ClaudeStopped,
-            Problem::Other(_) => Self::NoAnswer,
+            Problem::Unusable => Self::ClaudeUnusable,
+            Problem::Other(_) if is_asked => Self::NoAnswer,
+            Problem::Other(_) => Self::NotReached,
         }
+    }
+
+    /// Also when it was told before there was a question.
+    fn is_of(&self, problem: &Problem) -> bool {
+        [true, false]
+            .into_iter()
+            .any(|is_asked| *self == Self::of(problem.clone(), is_asked))
     }
 }
 
@@ -1660,14 +1752,19 @@ mod tests {
             };
             if let Show::Notice(notice) = page {
                 let is_true = match notice {
-                    Notice::Offline => talk.connection == Some(Problem::Offline),
+                    Notice::Offline { .. } => talk.connection == Some(Problem::Offline),
                     Notice::NotInstalled | Notice::SignIn | Notice::Unavailable(_) => {
                         talk.stuck.as_ref() == Some(notice)
                     }
-                    Notice::NoMicrophone | Notice::MicrophoneRefused | Notice::NoSoundArriving => {
+                    Notice::NoMicrophone
+                    | Notice::MicrophoneBusy
+                    | Notice::MicrophoneRefused
+                    | Notice::NoSoundArriving => {
                         talk.deaf.map(Trouble::notice).as_ref() == Some(notice)
                     }
-                    Notice::NoSpeaker => talk.no_speaker,
+                    Notice::NoSpeaker | Notice::NoVoice => {
+                        talk.mute.map(Trouble::notice).as_ref() == Some(notice)
+                    }
                     Notice::SpeechProgramStopped | Notice::NeedsSpeechFiles => !talk.speech,
                     _ => true,
                 };
@@ -1924,7 +2021,15 @@ mod tests {
             Output::Show(Show::Question(question)) => format!("question: {question}"),
             Output::Show(Show::Sentence(sentence)) => format!("show: {}", one(sentence)),
             Output::Show(Show::Cut(sentence)) => format!("cut: {}", one(sentence)),
-            Output::Show(Show::Answer(sentences)) => format!("answer: {}", all(sentences)),
+            Output::Show(Show::Answer(answer)) => {
+                let kind = if answer.broke_off {
+                    "broke off"
+                } else {
+                    "answer"
+                };
+                format!("{kind}: {}", all(&answer.sentences))
+            }
+            Output::Show(Show::BrokenOff(sentence)) => format!("broke off: {}", one(sentence)),
             Output::Show(Show::Notice(notice)) => format!("notice: {notice:?}"),
             Output::Show(Show::Nothing) => "show nothing".to_string(),
             Output::Quiet(quiet) => format!("quiet {quiet}"),
@@ -2048,6 +2153,34 @@ mod tests {
             script.hear("What is the lid?"),
             ["question: What is the lid?", "ask 2: What is the lid?"]
         );
+    }
+
+    #[test]
+    fn muttering_leaves_a_written_answer_on_the_page() {
+        let mut script = Script::quiet();
+        script.hear("why?");
+        script.reply("One.\nTwo.");
+        script.hear("Six times four");
+        assert_eq!(script.reply("@none"), ["answer: One. / Two."]);
+        let Some(Show::Answer(answer)) = &script.talk.page else {
+            panic!("the answer stands there");
+        };
+        assert_eq!(answer.question, "why?");
+        // Also when it is stopped before Claude has said so.
+        script.hear("Six times four");
+        assert_eq!(
+            script.hear("stop"),
+            ["goes on", "stop claude", "answer: One. / Two."]
+        );
+
+        // Something that is for Claude takes its place.
+        script.hear("and now?");
+        script.reply("Three.");
+        script.hear("Six times four");
+        assert_eq!(script.reply("@none"), ["answer: Three."]);
+        script.type_in("Six times four");
+        assert_eq!(script.reply("@none"), ["notice: NoAnswer"]);
+        assert_eq!(script.wait(6), NOTHING);
     }
 
     #[test]
@@ -3143,7 +3276,7 @@ mod tests {
         for (text, last) in [
             ("Why is this? Stop.", "show nothing"),
             ("Why is that? Quiet!", "notice: Quiet"),
-            ("Why is this? In French.", "listen fr"),
+            ("Why is this? In French.", "notice: Listening(French)"),
             // Understood a little otherwise.
             ("Why is the? Stop.", "show nothing"),
             // More than a command was new.
@@ -3168,7 +3301,7 @@ mod tests {
                 script.on(went_on(text)).last().map(String::as_str),
                 Some(last)
             );
-            if last == "listen fr" {
+            if last.starts_with("notice: Listening") {
                 assert_eq!(script.text("So.\nTo"), ["say 1 in French: So."]);
             }
         }
@@ -3184,8 +3317,9 @@ mod tests {
         assert_eq!(script.on(heard("in")), ["question: in", "goes on"]);
         assert_eq!(
             script.on(went_on("in French")),
-            ["answer: One.", "listen fr"]
+            ["answer: One.", "listen fr", "notice: Listening(French)"]
         );
+        assert_eq!(script.wait(6), ["answer: One."]);
     }
 
     #[test]
@@ -3265,7 +3399,10 @@ mod tests {
     #[test]
     fn the_language_can_be_asked_for() {
         let mut script = Script::new();
-        assert_eq!(script.hear("Speak French."), ["listen fr"]);
+        assert_eq!(
+            script.hear("Speak French."),
+            ["listen fr", "notice: Listening(French)"]
+        );
         script.on(Input::SpeechStarted);
         assert_eq!(
             script.on(Input::Heard {
@@ -3273,9 +3410,9 @@ mod tests {
                 language: Language::French,
                 goes_on: false,
             }),
-            ["listen en"]
+            ["listen en", "notice: Listening(English)"]
         );
-        assert_eq!(script.hear("in English"), NOTHING);
+        assert_eq!(script.hear("in English"), NOTHING, "it stands there");
         script.hear("why?");
         // It does not stop the answer.
         script.text("Yes.\n");
@@ -3287,6 +3424,7 @@ mod tests {
                 "cut: ",
                 "goes on",
                 "listen fr",
+                "notice: Listening(French)",
                 "say 2 in French: Yes."
             ]
         );
@@ -3377,7 +3515,7 @@ mod tests {
         script.hear("why?");
         assert_eq!(
             script.on(failed(Some(1), Problem::Offline)),
-            ["notice: Offline"]
+            ["notice: Offline { asks_later: true }"]
         );
         assert_eq!(script.talk.state(), State::Listening);
         assert_eq!(script.wakes_in(), Some(5));
@@ -3404,8 +3542,8 @@ mod tests {
         assert_eq!(
             script.sound_all().split_off(3),
             [
+                "broke off: That is all.",
                 "keep (cut): why is this -> It is a cube. / The length counts. / That is all.",
-                "notice: NoAnswer",
             ]
         );
         assert_eq!(script.wakes_in(), Some(600));
@@ -3415,13 +3553,11 @@ mod tests {
         script.text("One.\n");
         assert_eq!(
             script.on(failed(Some(1), Problem::Offline)),
-            [
-                "answer: One.",
-                "keep (cut): why? -> One.",
-                "notice: NoAnswer"
-            ]
+            ["broke off: One.", "keep (cut): why? -> One."]
         );
-        assert_eq!(script.wait(6), ["answer: One."]);
+        assert_eq!(script.wait(6), NOTHING);
+        script.on(Input::Trouble(Trouble::NoSoundArriving));
+        assert_eq!(script.on(Input::MicrophoneBack), ["broke off: One."]);
     }
 
     #[test]
@@ -3439,14 +3575,14 @@ mod tests {
         assert_eq!(
             script.on(failed(Some(1), Problem::Limit { until: None })),
             [
-                "answer: One.",
+                "broke off: One.",
                 "keep (cut): why? -> One.",
                 "notice: Limit { until: None }"
             ]
         );
         assert_eq!(script.wakes_in(), Some(6));
         assert_eq!(script.wait(5), NOTHING);
-        assert_eq!(script.wait(1), ["answer: One."]);
+        assert_eq!(script.wait(1), ["broke off: One."]);
         assert_eq!(script.wakes_in(), Some(594));
 
         // A notice that is not true any more goes at once.
@@ -3502,7 +3638,7 @@ mod tests {
         let mut script = Script::new();
         assert_eq!(
             script.on(failed(None, Problem::Offline)),
-            ["notice: Offline"]
+            ["notice: Offline { asks_later: false }"]
         );
         assert_eq!(script.wait(5), ["open"]);
         assert_eq!(script.on(failed(None, Problem::Offline)), NOTHING);
@@ -3512,7 +3648,7 @@ mod tests {
         );
         assert_eq!(
             script.on(failed(None, Problem::Offline)),
-            ["notice: Offline"]
+            ["notice: Offline { asks_later: true }"]
         );
         assert_eq!(script.wait(5), ["open", "ask 2: why?"]);
         assert_eq!(
@@ -3527,6 +3663,12 @@ mod tests {
         assert_eq!(
             script.on(Input::Partner(PartnerEvent::Ready)),
             ["show nothing"]
+        );
+
+        // The network swallows everything.
+        assert_eq!(
+            script.on(failed(None, Problem::Other("No.".to_string()))),
+            ["notice: NotReached"]
         );
 
         // Claude Code starts, and then stops.
@@ -3556,7 +3698,7 @@ mod tests {
         );
         assert_eq!(
             script.on(failed(Some(2), Problem::Offline)),
-            ["notice: Offline"]
+            ["notice: Offline { asks_later: true }"]
         );
         assert_eq!(script.wait(5), ["ask 3: why is this cubed (replaces)"]);
 
@@ -3574,7 +3716,7 @@ mod tests {
         script.hear("why?");
         assert_eq!(
             script.on(waiting(Some(1), Problem::Offline)),
-            ["notice: Offline"]
+            ["notice: Offline { asks_later: true }"]
         );
         assert_eq!(script.wait(20), NOTHING);
         assert_eq!(script.on(waiting(Some(1), Problem::Offline)), NOTHING);
@@ -3697,7 +3839,11 @@ mod tests {
         assert_eq!(script.wait(100), NOTHING);
         assert_eq!(
             script.on(Input::NoteBack),
-            ["microphone true", "notice: Offline", "ask 2: why?"]
+            [
+                "microphone true",
+                "notice: Offline { asks_later: true }",
+                "ask 2: why?"
+            ]
         );
     }
 
@@ -3778,6 +3924,7 @@ mod tests {
                 "line at 4",
                 "show: The length counts.",
                 "show: That is all.",
+                "broke off: That is all.",
                 "keep (cut): why is this -> It is a cube. / The length counts. / That is all.",
                 "open",
             ]
@@ -3860,10 +4007,8 @@ mod tests {
         // What has come is said first.
         let mut script = asked_why();
         assert_eq!(script.wait(30), ["stop claude"]);
-        assert_eq!(
-            script.sound_all().last().map(String::as_str),
-            Some("notice: NoAnswer")
-        );
+        let lines = script.sound_all();
+        assert!(lines.contains(&"broke off: That is all.".to_string()));
         assert!(script.talk.turns().iter().all(|turn| turn.cut));
     }
 
@@ -3888,7 +4033,6 @@ mod tests {
                 Problem::Limit { until: Some(9) },
                 "notice: Limit { until: Some(9) }",
             ),
-            (Problem::TooLong, "notice: TooLong"),
             (Problem::Other("Oh.".to_string()), "notice: NoAnswer"),
         ] {
             let mut script = Script::new();
@@ -3909,9 +4053,55 @@ mod tests {
     }
 
     #[test]
+    fn a_full_session_is_followed_by_a_new_one() {
+        let too_long = |turn| failed(Some(turn), Problem::TooLong);
+        let mut script = Script::new();
+        script.hear("why?");
+        script.reply("Because.");
+        script.sound_all();
+        script.hear("and now?");
+        assert_eq!(script.on(too_long(2)), ["open", "ask 3: and now?"]);
+        // A note that is too long for a new one is too long.
+        assert_eq!(script.on(too_long(3)), ["notice: TooLong"]);
+        assert_eq!(
+            script.hear("and now?"),
+            ["question: and now?", "open", "ask 4: and now?"]
+        );
+        assert_eq!(script.reply("Two."), ["say 2: Two."]);
+
+        // When a part of the answer has come, the next question goes to a new one.
+        script.sound_all();
+        script.hear("and then?");
+        script.text("Three.\n");
+        script.on(too_long(5));
+        assert_eq!(
+            script.sound_all(),
+            [
+                "show: Three.",
+                "broke off: Three.",
+                "keep (cut): and then? -> Three."
+            ]
+        );
+        assert_eq!(
+            script.hear("why?"),
+            ["question: why?", "open", "ask 6: why? (heard: Three.)"]
+        );
+    }
+
+    #[test]
+    fn a_program_that_cannot_be_used_is_not_started_again() {
+        let mut script = Script::new();
+        assert_eq!(
+            script.on(failed(None, Problem::Unusable)),
+            ["notice: ClaudeUnusable", "end: ClaudeUnusable, 0"]
+        );
+    }
+
+    #[test]
     fn microphone_troubles() {
         for (trouble, notice) in [
             (Trouble::NoMicrophone, "notice: NoMicrophone"),
+            (Trouble::MicrophoneBusy, "notice: MicrophoneBusy"),
             (Trouble::MicrophoneRefused, "notice: MicrophoneRefused"),
             (Trouble::NoSoundArriving, "notice: NoSoundArriving"),
         ] {
@@ -4092,6 +4282,25 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_voice_that_fails_writes_until_the_sound_is_opened_anew() {
+        let mut script = asked_why();
+        script.done();
+        assert_eq!(
+            script.on(Input::Trouble(Trouble::NoVoice)).last(),
+            Some(&"notice: NoVoice".to_string())
+        );
+        script.on(Input::SetQuiet(true));
+        assert_eq!(
+            script.on(Input::SetQuiet(false)),
+            ["quiet false", "notice: NoVoice"]
+        );
+        script.on(Input::NoteLeft);
+        script.on(Input::NoteBack);
+        script.hear("and now?");
+        assert_eq!(script.reply("Two."), ["say 4: Two."]);
+    }
+
     /// One of everything that can happen, with ids that fit this moment.
     fn everything(script: &Script) -> Vec<Vec<Input>> {
         let turn = TurnId(script.talk.last_turn);
@@ -4133,9 +4342,11 @@ mod tests {
         }
         for trouble in [
             Trouble::NoMicrophone,
+            Trouble::MicrophoneBusy,
             Trouble::MicrophoneRefused,
             Trouble::NoSoundArriving,
             Trouble::NoSpeaker,
+            Trouble::NoVoice,
             Trouble::SpeechProgramStopped,
         ] {
             all.push(vec![Input::Trouble(trouble)]);
@@ -4149,6 +4360,7 @@ mod tests {
             Problem::Limit { until: None },
             Problem::TooLong,
             Problem::Stopped,
+            Problem::Unusable,
             Problem::Other("No.".to_string()),
         ] {
             all.push(vec![failed(None, problem.clone())]);

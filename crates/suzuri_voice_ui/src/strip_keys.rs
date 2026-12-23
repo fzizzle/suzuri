@@ -1,5 +1,6 @@
 //! The strip at the foot of the page by keyboard: F6 goes to it, arrows and Tab
-//! choose what can be done, Enter does it and Escape goes back.
+//! choose what can be done, Enter does it and Escape goes back. In a long written
+//! answer the arrows scroll.
 
 use editor::Editor;
 use gpui::{AnyWindowHandle, App, Context, Entity, FocusHandle, Keystroke, Subscription, Window};
@@ -7,8 +8,8 @@ use workspace::FocusNextPart;
 
 use crate::{TalkView, talk_view};
 
-/// One handle for each thing that can be done, by its place. The strip has the
-/// keyboard while one of them has the focus.
+/// One handle for each thing that can be done, by its place, or one for a written
+/// answer. The strip has the keyboard while one of them has the focus.
 #[derive(Default)]
 pub(crate) struct StripKeys {
     handles: Vec<FocusHandle>,
@@ -23,6 +24,10 @@ impl StripKeys {
 
     pub(crate) fn handle(&self, index: usize) -> Option<&FocusHandle> {
         self.handles.get(index)
+    }
+
+    pub(crate) fn focused(&self, window: &Window) -> Option<&FocusHandle> {
+        self.handle(self.chosen(window)?)
     }
 
     pub(crate) fn choose(&mut self, index: usize, window: &mut Window, cx: &mut App) {
@@ -102,6 +107,9 @@ pub(crate) fn intercept(keystroke: &Keystroke, window: &mut Window, cx: &mut App
         return;
     }
     view.update(cx, |view, cx| {
+        if !modifiers.shift && view.scroll_answer(&keystroke.key, cx) {
+            return;
+        }
         match (keystroke.key.as_str(), modifiers.shift) {
             ("right" | "down" | "tab", false) => view.choose_next_action(true, window, cx),
             ("left" | "up", false) | ("tab", true) => view.choose_next_action(false, window, cx),
@@ -126,7 +134,7 @@ mod tests {
         question_field::FIELD,
         sentences::{Condition, notice},
         tests::{TestDesk, draw},
-        words::{NOTICE, STRIP, Words},
+        words::{NOTICE, SENTENCE, SENTENCE_TEXT, STRIP, Words},
     };
 
     const NOTE: &str = "The load bends the beam.\n";
@@ -224,12 +232,63 @@ mod tests {
             cx.update(|window, cx| window.focused(cx))
         };
         let without = next_part(cx);
-        tell(Condition::Talk(Notice::Offline), &desk, cx);
+        let offline = Notice::Offline { asks_later: true };
+        tell(Condition::Talk(offline), &desk, cx);
         assert!(next_part(cx) == without, "a notice with nothing to do");
         show_words(&desk, cx);
         assert!(next_part(cx) == without, "words");
         desk.update_view(cx, |view, _, cx| view.close(cx));
         assert!(next_part(cx) == without, "no talk");
+    }
+
+    #[gpui::test]
+    async fn test_a_long_answer_is_scrolled_by_keyboard(cx: &mut TestAppContext) {
+        let (desk, note, cx) = talk(cx).await;
+        let answer = Words {
+            sentence: vec![markdown_live_preview::TextPart::Text(
+                "The load bends the beam and the beam resists. "
+                    .repeat(40)
+                    .into(),
+            )],
+            stays: true,
+            ..Words::default()
+        };
+        desk.update_view(cx, |view, _, cx| view.show_words(answer.clone(), cx));
+        wait(Duration::from_millis(160), cx);
+        let top = |cx: &mut VisualTestContext| {
+            let text = cx.debug_bounds(SENTENCE_TEXT);
+            text.expect("the answer is shown").top()
+        };
+        let shown = cx.debug_bounds(SENTENCE).expect("it is shown").size.height;
+        let start = top(cx);
+        press("f6", cx);
+        assert!(!is_in_note(&note, cx));
+        press("down", cx);
+        let row = start - top(cx);
+        assert!(row > gpui::px(10.), "{row}");
+        press("up up", cx);
+        assert_eq!(top(cx), start);
+        press("pagedown", cx);
+        assert!(start - top(cx) > row * 2.);
+        let seen_twice = shown - (start - top(cx));
+        assert!(seen_twice > row - gpui::px(1.), "the last row was faded");
+        press("pagedown pagedown pagedown pagedown pagedown", cx);
+        let end = top(cx);
+        press("down", cx);
+        assert_eq!(top(cx), end);
+        press("pageup", cx);
+        let read_to = top(cx);
+        assert!(read_to > end);
+        press("escape", cx);
+        assert!(is_in_note(&note, cx));
+        assert!(cx.debug_bounds(STRIP).is_some());
+
+        // Something that was not for Claude has stood in its place.
+        show_words(&desk, cx);
+        desk.update_view(cx, |view, _, cx| view.show_words(answer, cx));
+        wait(Duration::from_millis(160), cx);
+        assert_eq!(top(cx), read_to);
+        assert_eq!(note.read_with(cx, |note, cx| note.text(cx)), NOTE);
     }
 
     #[gpui::test]
@@ -418,7 +477,7 @@ mod tests {
         let changes: [(&str, Change); 4] = [
             ("the notice goes", |view, cx| view.show_notice(None, cx)),
             ("there is nothing to do", |view, cx| {
-                let condition = Condition::Talk(Notice::Offline);
+                let condition = Condition::Talk(Notice::Offline { asks_later: true });
                 view.show_notice(Some(notice(&condition, &ModelChoice::ClaudeByLength)), cx)
             }),
             ("words come", |view, cx| {

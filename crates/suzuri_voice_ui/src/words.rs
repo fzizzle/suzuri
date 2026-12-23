@@ -7,9 +7,10 @@ use std::time::{Duration, Instant};
 use editor::{SoftWrap, TextOverlayContext};
 use gpui::{
     AnyElement, App, AvailableSpace, Div, FocusHandle, Font, FontStyle, Hsla,
-    InteractiveElement as _, IntoElement as _, ParentElement as _, Pixels, Role, SharedString,
-    Size, Stateful, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, accesskit,
-    div, linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px, relative, size,
+    InteractiveElement as _, IntoElement as _, ParentElement as _, Pixels, Role, ScrollHandle,
+    SharedString, Size, Stateful, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
+    accesskit, div, linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, px,
+    relative, size,
 };
 use markdown_live_preview::{
     FormulaSizes, FormulaText, TextColumn, TextPart, display_formula, formula_sizes, note_font,
@@ -29,7 +30,9 @@ pub(crate) const STRIP: &str = "suzuri-voice-words";
 pub(crate) const SAID: &str = "suzuri-voice-said";
 pub(crate) const SENTENCE: &str = "suzuri-voice-sentence";
 /// All of the sentence, also what is scrolled out of sight.
-const SENTENCE_TEXT: &str = "suzuri-voice-sentence-text";
+pub(crate) const SENTENCE_TEXT: &str = "suzuri-voice-sentence-text";
+/// Where a written answer goes on out of sight.
+const MORE: &str = "suzuri-voice-more";
 pub(crate) const FORMULAS: &str = "suzuri-voice-formulas";
 pub(crate) const NOTICE: &str = "suzuri-voice-notice";
 const RULE_LINE: &str = "suzuri-voice-rule";
@@ -81,6 +84,9 @@ const ROUNDING: Pixels = px(0.5);
 pub struct Words {
     pub said: Vec<TextPart>,
     pub sentence: Vec<TextPart>,
+    /// The sentence with its formulas as they are spoken, for somebody who does not
+    /// see it.
+    pub spoken: String,
     /// LaTeX of what is written down besides.
     pub formulas: Vec<SharedString>,
     /// The sentence was interrupted.
@@ -92,6 +98,11 @@ pub struct Words {
 impl Words {
     pub(crate) fn is_empty(&self) -> bool {
         self.said.is_empty() && self.sentence.is_empty() && self.formulas.is_empty()
+    }
+
+    pub(crate) fn push(&mut self, part: TextPart, spoken: &str) {
+        self.sentence.push(part);
+        self.spoken.push_str(spoken);
     }
 
     /// Whether these are about the same question as those before them.
@@ -119,6 +130,8 @@ pub(crate) struct WordStrip {
     /// Measuring a long answer takes a while, and while the student speaks over
     /// it the page is drawn thirty times a second.
     layout: Option<(Surroundings, Layout)>,
+    /// How far a written answer is scrolled.
+    pub(crate) scroll: ScrollHandle,
     /// How often these words were laid out.
     #[cfg(test)]
     times_laid_out: usize,
@@ -215,7 +228,7 @@ impl WordStrip {
             return None;
         }
         if words.cut && !words.sentence.is_empty() {
-            words.sentence.push(TextPart::Text(" —".into()));
+            words.push(TextPart::Text(" —".into()), " —");
         }
         let mut strip = Self {
             said: FormulaText::new(&words.said),
@@ -227,6 +240,7 @@ impl WordStrip {
             tallest: px(0.),
             page_width: px(0.),
             layout: None,
+            scroll: ScrollHandle::new(),
             #[cfg(test)]
             times_laid_out: 0,
         };
@@ -248,6 +262,33 @@ impl WordStrip {
         self.words.stays
     }
 
+    /// Whether these are a written answer with more rows than there is room for.
+    pub(crate) fn can_scroll(&self) -> bool {
+        let layout = self.layout.as_ref();
+        layout.is_some_and(|(_, layout)| self.stays() && layout.sentence.are_cut())
+    }
+
+    /// Scrolls as this key says. Returns whether it says so.
+    pub(crate) fn scroll(&self, key: &str) -> bool {
+        let Some((_, Layout { sentence: rows, .. })) = &self.layout else {
+            return false;
+        };
+        // The last row is hardly to be read while there is more below.
+        let page = (rows.shown - rows.line).max(rows.line);
+        let down = match key {
+            "down" => rows.line,
+            "up" => -rows.line,
+            "pagedown" => page,
+            "pageup" => -page,
+            _ => return false,
+        };
+        let offset = self.scroll.offset();
+        let least = (rows.shown - rows.whole).min(px(0.));
+        let y = (offset.y - down).clamp(least, px(0.));
+        self.scroll.set_offset(point(offset.x, y));
+        true
+    }
+
     /// The text with formulas in it, and the formulas on lines of their own.
     pub(crate) fn formulas(&self) -> (Vec<&FormulaText>, &[SharedString]) {
         (vec![&self.said, &self.sentence], &self.words.formulas)
@@ -255,7 +296,7 @@ impl WordStrip {
 
     /// What is on the strip, for somebody who does not see it.
     pub(crate) fn read_aloud(&self) -> SharedString {
-        let mut text = plain(&self.words.sentence);
+        let mut text = self.words.spoken.clone();
         for formula in &self.words.formulas {
             if !text.is_empty() {
                 text.push(' ');
@@ -270,9 +311,10 @@ impl WordStrip {
         page: &TextOverlayContext,
         soft_wrap: SoftWrap,
         now: Instant,
+        focus: Option<&FocusHandle>,
         window: &mut Window,
         cx: &mut App,
-    ) -> AnyElement {
+    ) -> (AnyElement, Pixels) {
         let page_size = page.text_bounds.size;
         if self.page_width != page_size.width {
             self.page_width = page_size.width;
@@ -290,7 +332,7 @@ impl WordStrip {
                 self.lay_out(&surroundings, window, cx)
             }
         };
-        let (content, height) = self.content(&surroundings, &layout, window, cx);
+        let (content, height) = self.content(&surroundings, &layout, focus, window, cx);
         self.layout = Some((surroundings, layout));
         self.height = height;
         let texts = [
@@ -303,7 +345,10 @@ impl WordStrip {
             ("sentence", self.read_aloud(), accesskit::Live::Polite),
         ];
         let shown = self.fade.shown(now, cx);
-        strip(STRIP, texts, page, column, shown, None, content, cx).into_any_element()
+        // The rule shows that the keyboard is here.
+        let done = focus.map(|_| (1., cx.theme().colors().border_focused));
+        let strip = strip(STRIP, texts, page, column, shown, done, content, cx);
+        (strip.into_any_element(), hidden_by(height))
     }
 
     fn surroundings(
@@ -466,6 +511,7 @@ impl WordStrip {
         &self,
         around: &Surroundings,
         layout: &Layout,
+        focus: Option<&FocusHandle>,
         window: &Window,
         cx: &App,
     ) -> (AnyElement, Pixels) {
@@ -495,17 +541,18 @@ impl WordStrip {
                 .child(said.draw(said_rows.line, window, cx))
         });
         let sentence_element = has_sentence.then(|| {
-            let is_scrolled =
-                self.words.stays && sentence_rows.whole > sentence_rows.shown + ROUNDING;
-            div()
+            let is_scrolled = self.words.stays && sentence_rows.are_cut();
+            let left_below = sentence_rows.whole - sentence_rows.shown + self.scroll.offset().y;
+            let rows = div()
                 .id((SENTENCE, self.number))
                 .debug_selector(|| SENTENCE.into())
-                .flex_none()
-                .h(sentence_rows.shown)
+                .h_full()
+                .when_some(focus, |this, focus| this.track_focus(focus))
                 .map(|this| {
                     if is_scrolled {
                         // The note under it would go along otherwise.
                         this.overflow_y_scroll()
+                            .track_scroll(&self.scroll)
                             .on_scroll(|_, _, cx| cx.stop_propagation())
                     } else {
                         this.overflow_hidden()
@@ -524,7 +571,21 @@ impl WordStrip {
                                     .child(formula.draw(latex, *size, *scale, window, cx))
                             },
                         )),
-                )
+                );
+            div()
+                .flex_none()
+                .relative()
+                .h(sentence_rows.shown)
+                .child(rows)
+                // Whole rows would look like the end of the answer.
+                .when(is_scrolled && left_below > px(1.), |this| {
+                    this.child(
+                        fading_up(background(cx))
+                            .debug_selector(|| MORE.into())
+                            .bottom_0()
+                            .h(sentence_rows.line),
+                    )
+                })
         });
         let formulas_element =
             (layout.fitting > 0).then(|| {
@@ -578,6 +639,21 @@ impl WordStrip {
     }
 }
 
+/// How much of the page is hidden by a strip with content of this height. The row
+/// right above it is hardly to be read.
+fn hidden_by(content: Pixels) -> Pixels {
+    GRADIENT / 2. + RULE + ABOVE_CONTENT + content + BELOW_CONTENT
+}
+
+/// Lets what is under it be seen less and less towards its lower edge.
+fn fading_up(background: Hsla) -> Div {
+    div().absolute().left_0().right_0().bg(linear_gradient(
+        0.,
+        linear_color_stop(background, 0.),
+        linear_color_stop(background.opacity(0.), 1.),
+    ))
+}
+
 /// What everything at the foot of the page stands on. `texts` are for somebody
 /// who does not see it, and `done` is a part of the rule in another colour.
 fn strip(
@@ -615,19 +691,7 @@ fn strip(
         .pl(column.left - overhang)
         .bg(background)
         .block_mouse_except_scroll()
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .top(-GRADIENT)
-                .h(GRADIENT)
-                .bg(linear_gradient(
-                    0.,
-                    linear_color_stop(background, 0.),
-                    linear_color_stop(background.opacity(0.), 1.),
-                )),
-        )
+        .child(fading_up(background).top(-GRADIENT).h(GRADIENT))
         .child(
             div()
                 .debug_selector(|| RULE_LINE.into())
@@ -681,11 +745,50 @@ impl NoticeStrip {
         voice_color: Option<Hsla>,
         keys: &StripKeys,
         view: &WeakEntity<TalkView>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (AnyElement, Pixels) {
+        let column = text_column(page, soft_wrap, window, cx);
+        let content = |window: &Window, cx: &App| {
+            let most_height = page.text_bounds.size.height - ABOVE_CONTENT - BELOW_CONTENT - RULE;
+            let content = self.content(column.width, keys, view, window, cx);
+            content.max_h(most_height).into_any_element()
+        };
+        let height = div()
+            .font(note_font(cx))
+            .child(content(window, cx))
+            .into_any_element()
+            .layout_as_root(AvailableSpace::min_size(), window, cx)
+            .height;
+        // How far a download is would be read out ten times a second.
+        let texts = [
+            (
+                "sentence",
+                self.notice.sentence.clone(),
+                accesskit::Live::Polite,
+            ),
+            (
+                "detail",
+                self.notice.detail.clone().unwrap_or_default(),
+                accesskit::Live::Off,
+            ),
+        ];
+        let shown = self.fade.shown(now, cx);
+        let done = self.notice.progress.zip(voice_color);
+        let content = content(window, cx);
+        let strip = strip(NOTICE, texts, page, column, shown, done, content, cx);
+        (strip.into_any_element(), hidden_by(height))
+    }
+
+    fn content(
+        &self,
+        width: Pixels,
+        keys: &StripKeys,
+        view: &WeakEntity<TalkView>,
         window: &Window,
         cx: &App,
-    ) -> AnyElement {
+    ) -> Div {
         let font_size = window.text_style().font_size.to_pixels(window.rem_size());
-        let column = text_column(page, soft_wrap, window, cx);
         let colors = cx.theme().colors();
         let detail = self.notice.detail.clone();
         let has_keyboard = keys.chosen(window).is_some();
@@ -699,7 +802,7 @@ impl NoticeStrip {
                 .gap_x(BETWEEN_ACTIONS)
                 .text_size(font_size * SAID_SIZE)
                 .line_height(font_size * SAID_LINE)
-                .children(detail.clone().map(|detail| {
+                .children(detail.map(|detail| {
                     div()
                         .when(has_own_row, |this| this.w_full())
                         .text_color(colors.text_muted)
@@ -716,12 +819,11 @@ impl NoticeStrip {
                         }),
                 )
         });
-        let content = v_flex()
+        v_flex()
             // What is chosen has a border around it.
-            .w(column.width + AROUND_CHOSEN)
+            .w(width + AROUND_CHOSEN)
             .ml(-AROUND_CHOSEN)
             .pl(AROUND_CHOSEN)
-            .max_h(page.text_bounds.size.height - ABOVE_CONTENT - BELOW_CONTENT - RULE)
             .overflow_hidden()
             .child(
                 div()
@@ -731,19 +833,6 @@ impl NoticeStrip {
                     .child(self.notice.sentence.clone()),
             )
             .children(below)
-            .into_any_element();
-        // How far a download is would be read out ten times a second.
-        let texts = [
-            (
-                "sentence",
-                self.notice.sentence.clone(),
-                accesskit::Live::Polite,
-            ),
-            ("detail", detail.unwrap_or_default(), accesskit::Live::Off),
-        ];
-        let shown = self.fade.shown(now, cx);
-        let done = self.notice.progress.zip(voice_color);
-        strip(NOTICE, texts, page, column, shown, done, content, cx).into_any_element()
     }
 }
 
@@ -810,6 +899,12 @@ struct Rows {
     /// The height of all of it.
     whole: Pixels,
     shown: Pixels,
+}
+
+impl Rows {
+    fn are_cut(&self) -> bool {
+        self.whole > self.shown + ROUNDING
+    }
 }
 
 impl Passage<'_> {
@@ -974,7 +1069,7 @@ fn plain(parts: &[TextPart]) -> String {
 #[cfg(test)]
 mod tests {
     use editor::Editor;
-    use gpui::{Bounds, Entity, Point, TestAppContext, VisualTestContext, point, size};
+    use gpui::{Bounds, Entity, Point, TestAppContext, VisualTestContext};
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -1001,6 +1096,7 @@ mod tests {
         Words {
             said: text(said),
             sentence: text(sentence),
+            spoken: sentence.to_string(),
             ..Words::default()
         }
     }
@@ -1295,6 +1391,31 @@ mod tests {
         assert!(scrolled(cx) > 0.);
     }
 
+    #[gpui::test]
+    async fn test_a_long_written_answer_shows_that_it_goes_on(cx: &mut TestAppContext) {
+        let (desk, _, cx) = talk(cx).await;
+        let written = |sentence: &str| Words {
+            stays: true,
+            ..words("Why?", sentence)
+        };
+        show(written(&long_sentence().repeat(3)), &desk, cx);
+        wait(160, cx);
+        let answer = bounds(SENTENCE, cx);
+        let more = bounds(MORE, cx);
+        assert_eq!(more.bottom(), answer.bottom());
+        assert!(more.size.height < answer.size.height / 2.);
+        wheel(answer.center(), px(-60.), cx);
+        assert!(cx.debug_bounds(MORE).is_some());
+        wheel(answer.center(), px(-6000.), cx);
+        assert_eq!(cx.debug_bounds(MORE), None);
+
+        show(written("Because it bends."), &desk, cx);
+        assert_eq!(cx.debug_bounds(MORE), None);
+        // What is spoken is not scrolled.
+        show(words("Why?", &long_sentence().repeat(3)), &desk, cx);
+        assert_eq!(cx.debug_bounds(MORE), None);
+    }
+
     /// As many words as fill about this many rows at 700 px.
     fn rows_of_text(rows: usize) -> String {
         "The load bends the beam and the beam resists it with all of its height. ".repeat(rows)
@@ -1541,14 +1662,15 @@ mod tests {
         let (desk, _, cx) = talk(cx).await;
         cx.simulate_accessibility_activation();
         let mut spoken = words("Why?", "It grows with ");
-        spoken.sentence.push(TextPart::Formula("L^3".into()));
+        spoken.push(TextPart::Formula("L^3".into()), "L cubed");
         show(spoken, &desk, cx);
         let nodes = cx
             .update(|window, _| window.debug_a11y_tree_json())
             .expect("there is a tree");
-        for part in ["Region", "Talk", "Why?", "It grows with L^3"] {
+        for part in ["Region", "Talk", "Why?", "It grows with L cubed"] {
             assert!(nodes.contains(part), "{part} is not in {nodes}");
         }
+        assert!(!nodes.contains("L^3"), "{nodes}");
     }
 
     #[gpui::test]
@@ -1659,6 +1781,10 @@ mod tests {
         })
     }
 
+    fn offline() -> Condition {
+        Condition::Talk(Notice::Offline { asks_later: true })
+    }
+
     fn started() -> Condition {
         Condition::Started(Summary {
             title: "Exercise 2".into(),
@@ -1757,7 +1883,7 @@ mod tests {
 
         // What is wrong stays until the talk says that it is over.
         look(LineLook::Listening, cx);
-        tell(Condition::Talk(Notice::Offline), &desk, cx);
+        tell(offline(), &desk, cx);
         look(LineLook::Hearing, cx);
         wait(60_000, cx);
         assert!(cx.debug_bounds(NOTICE).is_some());
@@ -1790,7 +1916,7 @@ mod tests {
         let (desk, _, cx) = talk(cx).await;
         tell(started(), &desk, cx);
         wait(3_000, cx);
-        tell(Condition::Talk(Notice::Offline), &desk, cx);
+        tell(offline(), &desk, cx);
         wait(20_000, cx);
         assert!(
             told(&desk, cx).is_some_and(|sentence| sentence.starts_with("No internet.")),
@@ -1802,7 +1928,7 @@ mod tests {
         assert_eq!(cx.debug_bounds(NOTICE), None);
         assert_eq!(shown(&desk, cx), 1.);
         finish(&desk, cx);
-        tell(Condition::Talk(Notice::Offline), &desk, cx);
+        tell(offline(), &desk, cx);
         assert_eq!(cx.debug_bounds(STRIP), None);
         wait(20_000, cx);
         assert!(cx.debug_bounds(NOTICE).is_some());

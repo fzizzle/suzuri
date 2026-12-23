@@ -37,7 +37,6 @@ pub(crate) fn make_room(
     view: WeakEntity<TalkView>,
     window: &Window,
 ) -> AnyElement {
-    let font_size = window.text_style().font_size.to_pixels(window.rem_size());
     canvas(
         move |bounds, _, cx| {
             view.update(cx, |view, _| {
@@ -49,8 +48,13 @@ pub(crate) fn make_room(
     )
     .flex_none()
     .w_full()
-    .h(RULE + ABOVE_CONTENT + font_size * SAID_LINE + BELOW_CONTENT)
+    .h(height(window))
     .into_any_element()
+}
+
+pub(crate) fn height(window: &Window) -> Pixels {
+    let font_size = window.text_style().font_size.to_pixels(window.rem_size());
+    RULE + ABOVE_CONTENT + font_size * SAID_LINE + BELOW_CONTENT
 }
 
 /// Opens the field for a question about `note`, or closes the one that is open.
@@ -104,9 +108,17 @@ impl QuestionField {
             }),
             // There is one field in the whole app, and it can be opened anew in
             // another window. This one would keep the keyboard without being drawn.
-            cx.observe(&view, |this, view, cx| {
+            cx.observe_in(&view, window, |this, view, window, cx| {
                 if !view.read(cx).is_written_on(&this.note) {
                     cx.emit(DismissEvent);
+                }
+                // A question that got no answer comes back.
+                let draft = view.read(cx).draft.clone();
+                if !draft.is_empty() && this.input.read(cx).is_empty(cx) {
+                    this.input.update(cx, |input, cx| {
+                        input.set_text(draft, window, cx);
+                        input.move_to_end(&MoveToEnd, window, cx);
+                    });
                 }
             }),
             cx.observe_global::<SettingsStore>(|this, cx| {

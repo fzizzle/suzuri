@@ -3,6 +3,7 @@
 
 use gpui::{App, Entity, Task};
 use markdown_live_preview::TextPart;
+use settings::Settings as _;
 use suzuri_voice::{
     partner::ModelChoice,
     reply::{Piece, Sentence},
@@ -11,9 +12,9 @@ use suzuri_voice::{
 use util::ResultExt as _;
 
 use crate::{
-    TalkView, UserRequest,
+    TalkView, UserRequest, VoiceSettings,
     line::LineLook,
-    sentences::{Condition, notice},
+    sentences::{BROKE_OFF, Condition, notice},
     timings::NOTICE_STAYS,
     words::Words,
 };
@@ -21,13 +22,13 @@ use crate::{
 /// What a running talk has to do with a request, if anything.
 pub(crate) fn input_of(request: &UserRequest) -> Option<Input> {
     match request {
-        UserRequest::Write(question) => Some(Input::Typed(question.to_string())),
         UserRequest::StopSpeech => Some(Input::Hush),
         UserRequest::Quiet(quiet) => Some(Input::SetQuiet(*quiet)),
         UserRequest::Pause => Some(Input::NoteLeft),
         UserRequest::Resume => Some(Input::NoteBack),
         UserRequest::End => Some(Input::End),
         UserRequest::Start { .. }
+        | UserRequest::Write(_)
         | UserRequest::Agree
         | UserRequest::Download
         | UserRequest::StopDownload
@@ -90,6 +91,12 @@ impl Page {
     }
 
     pub(crate) fn show(&mut self, show: Show, cx: &mut App) {
+        if matches!(
+            show,
+            Show::Sentence(_) | Show::BrokenOff(_) | Show::Answer(_)
+        ) {
+            self.view.update(cx, |view, _| view.answer_has_begun());
+        }
         let words = match show {
             Show::Question(question) => {
                 self.show_question(question, cx);
@@ -107,16 +114,17 @@ impl Page {
                 });
                 return;
             }
-            Show::Sentence(sentence) => self.words_of(&[sentence]),
+            Show::Sentence(sentence) => words_of(&self.asked, &[sentence], false),
             Show::Cut(sentence) => Words {
                 cut: true,
-                ..self.words_of(&[sentence])
+                ..words_of(&self.asked, &[sentence], false)
             },
-            Show::Answer(sentences) => {
+            Show::BrokenOff(sentence) => words_of(&self.asked, &[sentence], true),
+            Show::Answer(answer) => {
                 self.has_written_answer = true;
                 Words {
                     stays: true,
-                    ..self.words_of(&sentences)
+                    ..words_of(&answer.question, &answer.sentences, answer.broke_off)
                 }
             }
         };
@@ -199,22 +207,6 @@ impl Page {
         }
     }
 
-    fn words_of(&self, sentences: &[Sentence]) -> Words {
-        let mut words = Words {
-            said: text(&self.asked),
-            ..Words::default()
-        };
-        for sentence in sentences.iter() {
-            if !words.sentence.is_empty() && !sentence.pieces.is_empty() {
-                words.sentence.push(TextPart::Text(" ".into()));
-            }
-            words.sentence.extend(sentence.pieces.iter().map(part));
-            let formula = sentence.write.as_ref();
-            words.formulas.extend(formula.map(|latex| latex.into()));
-        }
-        words
-    }
-
     /// Has the line say what the computer does. Without a microphone it is there
     /// only for what is being thought about or was answered, as it would seem to
     /// listen otherwise.
@@ -250,9 +242,43 @@ pub(crate) fn tell(
     view.update(cx, |view, cx| {
         // It would wait for the next note otherwise.
         if view.note().is_some() {
-            view.show_notice(Some(notice(condition, model)), cx);
+            let notice = notice(condition, model);
+            let has_shift_twice = VoiceSettings::get_global(cx).shift_twice;
+            let notice = if has_shift_twice {
+                notice
+            } else {
+                notice.without_shift_twice()
+            };
+            view.show_notice(Some(notice), cx);
         }
     });
+}
+
+fn words_of(question: &str, sentences: &[Sentence], broke_off: bool) -> Words {
+    let mut words = Words {
+        said: text(question),
+        ..Words::default()
+    };
+    for sentence in sentences {
+        if !words.sentence.is_empty() && !sentence.pieces.is_empty() {
+            words.push(TextPart::Text(" ".into()), " ");
+        }
+        for piece in &sentence.pieces {
+            words.push(part(piece), piece.spoken());
+        }
+        let formula = sentence.write.as_ref();
+        words.formulas.extend(formula.map(|latex| latex.into()));
+    }
+    if broke_off {
+        let dash = if words.sentence.is_empty() {
+            ""
+        } else {
+            " — "
+        };
+        let broke_off = format!("{dash}{BROKE_OFF}");
+        words.push(TextPart::Text(broke_off.clone().into()), &broke_off);
+    }
+    words
 }
 
 fn text(text: &str) -> Vec<TextPart> {

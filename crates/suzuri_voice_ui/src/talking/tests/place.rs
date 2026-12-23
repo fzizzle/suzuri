@@ -954,6 +954,7 @@ async fn test_a_question_is_not_lost_when_a_call_begins(cx: &mut TestAppContext)
     desk.everything_ends();
     desk.answer("No.\n");
     assert_eq!(desk.sentence().as_deref(), Some("No."));
+    assert_eq!(desk.draft(), "", "it was asked again by itself");
     call.set(false);
     desk.wait(5);
     assert_eq!(desk.devices().openings(), openings);
@@ -1172,6 +1173,29 @@ async fn test_signing_in_from_the_strip(cx: &mut TestAppContext) {
     desk.until("the devices are open", |desk| desk.devices().are_open());
     desk.answer("It leaves there.\n");
     desk.listen_until_shown("It leaves there.");
+}
+
+#[gpui::test]
+async fn test_signing_in_twice_takes_the_first_that_works(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx).await;
+    let (started, ends) = desk.have_terminal();
+    let pane = desk.active_pane();
+    desk.write("Why?");
+    desk.fail(Problem::SignedOut);
+    let first = desk.sign_in(&ends);
+    desk.close_tab(&pane).await;
+    // The page in the browser was closed by mistake.
+    let second = desk.sign_in(&ends);
+    desk.close_tab(&pane).await;
+    assert_eq!(started.borrow().len(), 2);
+
+    first.send(true).expect("somebody waits for it");
+    desk.wait_a_moment();
+    assert_eq!(desk.sessions(), 2);
+    assert!(desk.asked()[0].1.ends_with("Why?"));
+    second.send(true).expect("somebody waits for it");
+    desk.wait_a_moment();
+    assert_eq!((desk.sessions(), desk.asked().len()), (2, 1));
 }
 
 #[gpui::test]

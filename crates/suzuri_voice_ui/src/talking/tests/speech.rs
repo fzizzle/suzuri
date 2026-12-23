@@ -33,8 +33,9 @@ use suzuri_voice::{
     },
 };
 use suzuri_voice_helper::{
+    endpoint::Guess,
     protocol::{FromHelper, Reply, Start, encode_from_helper},
-    server::{self, Engines, Recogniser, Voice as SpeakingVoice},
+    server::{self, Engines, LanguageGuesser, Recogniser, Voice as SpeakingVoice},
     stand_in::stand_in_engines,
 };
 use tempfile::TempDir;
@@ -43,6 +44,7 @@ use super::*;
 use crate::{
     question_field::FIELD,
     timings::{THINKING_PASS, THINKING_PASSES},
+    words::NOTICE,
 };
 
 const CHANNELS: usize = 2;
@@ -69,6 +71,8 @@ struct Understanding {
     text: Option<&'static str>,
     /// The one it was told to hear last.
     language: Option<Language>,
+    /// What a long clip is taken for.
+    guess: Option<Language>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -200,9 +204,10 @@ fn engines(
     } else {
         Box::new(WatchedRecogniser {
             recogniser: engines.recogniser,
-            understanding,
+            understanding: understanding.clone(),
         })
     };
+    engines.guesser = Some(Box::new(Guesser(understanding)));
     let voices = engines.voices.into_iter();
     engines.voices = voices
         .map(|(language, voice)| (language, Box::new(BreakingVoice(voice)) as Box<_>))
@@ -224,6 +229,19 @@ impl Recogniser for WatchedRecogniser {
         let mut understanding = lock(&self.understanding);
         understanding.language = Some(language);
         Ok(understanding.text.map_or(text, str::to_string))
+    }
+}
+
+struct Guesser(Arc<Mutex<Understanding>>);
+
+impl LanguageGuesser for Guesser {
+    fn guess(&mut self, _: &[f32]) -> anyhow::Result<Guess> {
+        let guess = lock(&self.0).guess;
+        Ok(Guess {
+            language: guess.unwrap_or(Language::English),
+            probability: if guess.is_some() { 1. } else { 0. },
+            allowed_mass: 1.,
+        })
     }
 }
 
@@ -651,7 +669,9 @@ impl Server {
 const FETCHING: &str =
     "Fetching the speech files. Go on working, the line appears when it is ready.";
 const QUIET: &str = "Quiet: writing, not speaking.";
+const NO_VOICE: &str = "The voice does not work. The answers are written.";
 const STOPPED: &str = "The speech program stopped. You can still write your question.";
+const FILES_ARE_HERE: &str = "The speech files are here. Press Shift twice to talk.";
 const NEEDS_FILES: &str = "Talking needs speech files on this computer.";
 const NOT_FETCHED: &str = "The speech files could not be fetched.";
 
@@ -831,6 +851,56 @@ async fn test_a_voice_that_fails_does_not_hold_the_talk(cx: &mut TestAppContext)
     let stored = desk.stored("Cooling.md").expect("the turn is kept");
     assert_eq!(stored.turns[0].answer.len(), 2);
     assert_eq!(desk.programs(), 1);
+}
+
+#[gpui::test]
+async fn test_a_voice_that_always_fails_leaves_writing(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    desk.start_aloud();
+    desk.ask_aloud();
+    let (turn, _) = desk.asked().pop().expect("it was asked");
+    let text = format!("{NOT_SPOKEN}\n").repeat(4);
+    desk.event(PartnerEvent::Text { turn, text });
+    desk.be_quiet_until("it is said", |desk| {
+        desk.notice().as_deref() == Some(NO_VOICE)
+    });
+    desk.event(PartnerEvent::Done { turn });
+    assert!(desk.words().expect("the answer is written").stays);
+    assert_eq!(desk.sentence(), Some([NOT_SPOKEN; 4].join(" ")));
+
+    desk.ask_aloud();
+    desk.answer("It leaves there.\nThe air takes it.\n");
+    assert!(desk.words().expect("the answer is written").stays);
+}
+
+#[gpui::test]
+async fn test_a_new_speech_program_hears_the_language_that_was_heard(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    let understanding = desk.outside.borrow().speech.understanding.clone();
+    desk.start_aloud();
+    lock(&understanding).guess = Some(Language::French);
+    let mut steps = 0;
+    desk.speak_until("more than four seconds are said", |_| {
+        steps += 1;
+        steps > 250
+    });
+    desk.be_quiet_until("the question is asked", |desk| !desk.asked().is_empty());
+    assert_eq!(lock(&understanding).language, Some(Language::French));
+
+    desk.ask_for(UserRequest::Pause);
+    desk.until("the devices are closed", |desk| desk.devices().are_closed());
+    desk.end_program();
+    desk.until("it has ended", |desk| {
+        let driver = desk.driver();
+        driver.read_with(desk.cx, |driver, _| {
+            let running = driver.running.as_ref().expect("a talk is on");
+            !running.speech.has_program()
+        })
+    });
+    desk.ask_for(UserRequest::Resume);
+    desk.until("another one runs", |desk| desk.programs() == 2);
+    let start = desk.outside.borrow().speech.programs[1].start.clone();
+    assert_eq!(start.language, Language::French);
 }
 
 #[gpui::test]
@@ -1058,7 +1128,7 @@ async fn test_only_what_was_said_is_agreed_to(cx: &mut TestAppContext) {
     desk.start(StartedBy::Voice);
     assert_eq!(desk.notice().as_deref(), Some(FETCHING));
     server.send_all();
-    let notice = "qwen3:8b gets your words, this note and the notes it links to.";
+    let notice = "qwen3:8b gets your words, this note with its figures, and the notes it links to.";
     desk.until("it is said", |desk| {
         desk.notice().as_deref() == Some(notice)
     });
@@ -1144,10 +1214,33 @@ async fn test_a_download_that_ends_elsewhere_opens_nothing(cx: &mut TestAppConte
         FilesState::Ready
     );
 
+    // It is still to be read when the student is back.
+    desk.wait(60);
     desk.note = desk.desk.open("Cooling.md", desk.cx).await;
-    assert_eq!(desk.notice(), None);
+    assert_eq!(desk.notice().as_deref(), Some(FILES_ARE_HERE));
+    assert!(desk.cx.debug_bounds(NOTICE).is_some());
     desk.start_aloud();
     assert_eq!((desk.programs(), desk.sessions()), (1, 1));
+}
+
+#[gpui::test]
+async fn test_a_download_that_ends_after_the_talk_says_so(cx: &mut TestAppContext) {
+    let mut desk = Desk::first_aloud(cx).await;
+    let mut server = desk.serve_files();
+    desk.start(StartedBy::Voice);
+    desk.press(NoticeAction::Download);
+    desk.write("Why?");
+    desk.answer("Because.\n");
+    desk.ask_for(UserRequest::End);
+    desk.wait(9);
+    desk.wait_a_moment();
+    assert_eq!(desk.notice(), None);
+    server.send_all();
+    desk.until("it is said", |desk| {
+        desk.notice().as_deref() == Some(FILES_ARE_HERE)
+    });
+    assert!(!desk.is_talking());
+    assert_eq!(desk.devices().openings(), 0);
 }
 
 #[gpui::test]

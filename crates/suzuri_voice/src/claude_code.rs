@@ -14,7 +14,8 @@ use std::{
 use anyhow::{Context as _, Result};
 use base64::{Engine as _, prelude::BASE64_STANDARD};
 use futures::{
-    AsyncBufRead, AsyncBufReadExt as _, AsyncWriteExt as _, StreamExt as _, channel::mpsc,
+    AsyncBufRead, AsyncBufReadExt as _, AsyncWriteExt as _, StreamExt as _,
+    channel::{mpsc, oneshot},
     io::BufReader,
 };
 use gpui::{App, AppContext as _, BackgroundExecutor, ForegroundExecutor, Task};
@@ -30,6 +31,10 @@ use crate::{
     },
     program::{Pipes, Program},
 };
+
+/// Older ones do not know `client_composed`, and would read a file that a note
+/// only names.
+const OLDEST_VERSION: [u32; 3] = [2, 1, 248];
 
 pub const INSTALL_PAGE: &str = "https://code.claude.com/docs/en/setup";
 
@@ -82,6 +87,8 @@ pub fn sign_in_task(program: &Path) -> SpawnInTerminal {
             .into_iter()
             .collect(),
         use_new_terminal: true,
+        // The page in the browser may have been closed by mistake.
+        allow_concurrent_runs: true,
         hide: HideStrategy::OnSuccess,
         ..SpawnInTerminal::default()
     }
@@ -152,21 +159,24 @@ impl ClaudeCode {
         opening: Opening,
         cx: &mut App,
     ) -> Result<(Self, PartnerEvents)> {
-        let refused: Vec<OsString> = std::env::vars_os()
-            .map(|(name, _)| name)
-            .chain(command.get_envs().map(|(name, _)| name.to_owned()))
-            .filter(|name| !keeps_variable(&name.to_string_lossy()))
-            .collect();
-        for name in refused {
-            command.env_remove(name);
+        let mut asks_version = util::command::new_std_command(command.get_program());
+        asks_version.args(command.get_args()).arg("--version");
+        for (name, value) in command.get_envs() {
+            if let Some(value) = value {
+                asks_version.env(name, value);
+            }
         }
+        prepare(&mut asks_version, &folder);
+        let version = version_of(asks_version, cx)?;
+
+        prepare(&mut command, &folder);
         command
             .args(arguments(model, &opening.instructions))
-            .current_dir(&folder.path)
-            // `current_dir` does not set it, and it would tell our own folder.
-            .env("PWD", &folder.path)
             // Few, so that being offline is known soon.
             .env("CLAUDE_CODE_MAX_RETRIES", "2")
+            // The numbered note would go with it. A full session is told instead,
+            // and the talk begins a new one.
+            .env("DISABLE_AUTO_COMPACT", "1")
             .env(
                 "API_TIMEOUT_MS",
                 answer_wait(&opening).as_millis().to_string(),
@@ -193,7 +203,25 @@ impl ClaudeCode {
         session.write(opening_lines);
         let session = Rc::new(RefCell::new(session));
 
+        let (is_new_enough, may_write) = oneshot::channel();
+        let check = cx.spawn({
+            let session = Rc::downgrade(&session);
+            async move |_| {
+                let version = version.await;
+                if version.is_some_and(|version| version >= OLDEST_VERSION) {
+                    // The program may have ended meanwhile.
+                    is_new_enough.send(()).ok();
+                } else if let Some(session) = session.upgrade() {
+                    log::error!("Claude Code is too old, or did not tell its version: {version:?}");
+                    session.borrow_mut().end(Problem::Unusable);
+                }
+            }
+        });
         let write = cx.background_spawn(async move {
+            // Nothing of the note goes to a program that is too old.
+            if may_write.await.is_err() {
+                return;
+            }
             while let Some(mut line) = lines_to_write.next().await {
                 line.push('\n');
                 let written = async {
@@ -209,18 +237,22 @@ impl ClaudeCode {
         });
         let drain = cx.background_spawn(async move {
             let mut stderr = BufReader::new(stderr);
-            let mut is_first = true;
+            let mut last = None;
             while let Some(line) = next_line(&mut stderr).await {
                 match line {
-                    Ok(line) if is_first => log::debug!("Claude Code: {line}"),
-                    Ok(_) => {}
+                    Ok(line) => {
+                        if last.is_none() {
+                            log::debug!("Claude Code: {line}");
+                        }
+                        last = Some(line);
+                    }
                     Err(error) => {
                         log::debug!("Claude Code's errors cannot be read: {error}");
                         break;
                     }
                 }
-                is_first = false;
             }
+            last
         });
         let read = cx.spawn({
             // Weak, so that dropping the partner ends the program at once.
@@ -239,9 +271,18 @@ impl ClaudeCode {
                         }
                     }
                 }
-                if let Some(session) = session.upgrade() {
-                    session.borrow_mut().end();
+                let Some(session) = session.upgrade() else {
+                    return;
+                };
+                if session.borrow().wire.has_spoken {
+                    session.borrow_mut().end(Problem::Stopped);
+                    return;
                 }
+                // It ends with the program, and says why that could not run.
+                session.borrow().program.kill();
+                let reason = drain.await.unwrap_or_default();
+                log::error!("Claude Code ended before it said anything: {reason}");
+                session.borrow_mut().end(Problem::Unusable);
             }
         });
 
@@ -249,10 +290,56 @@ impl ClaudeCode {
             session,
             foreground: cx.foreground_executor().clone(),
             background: cx.background_executor().clone(),
-            _pipes: [write, drain, read],
+            _pipes: [check, write, read],
         };
         Ok((claude_code, received_events))
     }
+}
+
+/// Has the program run in the folder, and see only what it may see of our
+/// environment.
+fn prepare(command: &mut Command, folder: &Folder) {
+    let refused: Vec<OsString> = std::env::vars_os()
+        .map(|(name, _)| name)
+        .chain(command.get_envs().map(|(name, _)| name.to_owned()))
+        .filter(|name| !keeps_variable(&name.to_string_lossy()))
+        .collect();
+    for name in refused {
+        command.env_remove(name);
+    }
+    command
+        .current_dir(&folder.path)
+        // `current_dir` does not set it, and it would tell our own folder.
+        .env("PWD", &folder.path);
+}
+
+/// What the program says its version is, if it says one.
+fn version_of(command: Command, cx: &mut App) -> Result<Task<Option<[u32; 3]>>> {
+    let (program, pipes) = Program::start(command, cx)?;
+    Ok(cx.spawn(async move |_| {
+        // A warning would find nobody to read it, and end the program.
+        let _stderr = pipes.stderr;
+        let mut stdout = BufReader::new(pipes.stdout);
+        let mut version = None;
+        while version.is_none()
+            && let Some(line) = next_line(&mut stdout).await
+        {
+            version = version_in(&line.log_err()?);
+        }
+        drop(program);
+        version
+    }))
+}
+
+/// The first word like `2.1.248`.
+fn version_in(line: &str) -> Option<[u32; 3]> {
+    line.split_whitespace().find_map(|word| {
+        let mut numbers = word.splitn(3, '.').map(|number| {
+            let end = number.find(|character: char| !character.is_ascii_digit());
+            number.get(..end.unwrap_or(number.len()))?.parse().ok()
+        });
+        Some([numbers.next()??, numbers.next()??, numbers.next()??])
+    })
 }
 
 /// `lines()` would end for good at the first bytes that are not UTF-8.
@@ -284,7 +371,7 @@ impl Partner for ClaudeCode {
         session.giving_up = Some(self.foreground.spawn(async move {
             waited.await;
             if let Some(session) = stopping.upgrade() {
-                session.borrow_mut().end();
+                session.borrow_mut().end(Problem::Stopped);
             }
         }));
     }
@@ -308,9 +395,9 @@ impl Session {
         }
     }
 
-    fn end(&mut self) {
+    fn end(&mut self, problem: Problem) {
         self.program.kill();
-        if let Some(event) = self.wire.ended() {
+        if let Some(event) = self.wire.ended(problem) {
             self.events.unbounded_send(event).log_err();
         }
     }
@@ -428,6 +515,8 @@ fn keeps_variable(name: &str) -> bool {
 /// questions. So a question waits here for the result of the turn before it.
 #[derive(Debug, Default)]
 struct Wire {
+    /// A line of the program was understood.
+    has_spoken: bool,
     ready: bool,
     /// The opening failed or the program ended, and this has been told.
     over: bool,
@@ -510,6 +599,7 @@ impl Wire {
         let Ok(line) = serde_json::from_str::<Line>(line) else {
             return Default::default();
         };
+        self.has_spoken = true;
         match line {
             Line::StreamEvent {
                 event: StreamEvent::MessageStart,
@@ -605,7 +695,7 @@ impl Wire {
     }
 
     /// The program has ended. Told once.
-    fn ended(&mut self) -> Option<PartnerEvent> {
+    fn ended(&mut self, problem: Problem) -> Option<PartnerEvent> {
         self.running = None;
         self.waiting = None;
         if std::mem::replace(&mut self.over, true) {
@@ -613,7 +703,7 @@ impl Wire {
         }
         Some(PartnerEvent::Failed {
             turn: None,
-            problem: Problem::Stopped,
+            problem,
         })
     }
 
@@ -684,7 +774,7 @@ impl Wire {
 }
 
 /// `client_composed` keeps Claude Code from reading `@path` in a note as a
-/// request for that file. It needs version 2.1.248.
+/// request for that file. It needs `OLDEST_VERSION`.
 fn user_line(message: &Message) -> String {
     let content: Vec<_> = message
         .parts
@@ -724,7 +814,7 @@ fn problem_of(
     let text = text.trim();
     let lowercase = text.to_lowercase();
     let says = |words: &[&str]| words.iter().any(|words| lowercase.contains(words));
-    if status == Some(413) || says(&["prompt is too long"]) {
+    if status == Some(413) || says(&["prompt is too long", "context limit reached"]) {
         return Problem::TooLong;
     }
     if matches!(cause, Some("no_response" | "request_timeout")) {
@@ -1408,6 +1498,12 @@ mod tests {
                 Problem::TooLong,
             ),
             (
+                "invalid_request",
+                None,
+                "Context limit reached · /compact to continue",
+                Problem::TooLong,
+            ),
+            (
                 "model_not_found",
                 Some(404),
                 "This model may not exist.",
@@ -1453,7 +1549,7 @@ mod tests {
             (vec![failed], vec![])
         );
         assert!(wire.ask(TurnId(2), message("Why?")).is_empty());
-        assert_eq!(wire.ended(), None);
+        assert_eq!(wire.ended(Problem::Stopped), None);
     }
 
     #[test]
@@ -1463,8 +1559,8 @@ mod tests {
             turn: None,
             problem: Problem::Stopped,
         };
-        assert_eq!(wire.ended(), Some(failed));
-        assert_eq!(wire.ended(), None);
+        assert_eq!(wire.ended(Problem::Stopped), Some(failed));
+        assert_eq!(wire.ended(Problem::Stopped), None);
         assert!(wire.ask(TurnId(2), message("Why?")).is_empty());
         assert!(wire.stop().is_empty());
     }
@@ -1656,6 +1752,7 @@ mod tests {
         let task = sign_in_task(Path::new("/opt/bin/claude"));
         assert_eq!(task.command.as_deref(), Some("/opt/bin/claude"));
         assert_eq!(task.args, ["auth", "login"]);
+        assert!(task.use_new_terminal && task.allow_concurrent_runs);
         assert_eq!(
             task.env.get("ANTHROPIC_API_KEY").map(String::as_str),
             Some("")
@@ -1692,6 +1789,18 @@ mod tests {
         folder(None);
     }
 
+    #[test]
+    fn the_version_is_read() {
+        for (line, version) in [
+            ("2.1.248 (Claude Code)", Some([2, 1, 248])),
+            ("claude 10.20.30-beta.2", Some([10, 20, 30])),
+            ("2.1", None),
+            ("", None),
+        ] {
+            assert_eq!(version_in(line), version, "{line}");
+        }
+    }
+
     #[cfg(unix)]
     mod running {
         use super::*;
@@ -1721,12 +1830,22 @@ mod tests {
 
         /// A session in which a script stands in for Claude Code.
         fn stage(script: &str, cx: &mut TestAppContext) -> Stage {
+            stage_with(
+                "[ \"$1\" = --version ] && echo '2.1.248 (Claude Code)' && exit",
+                script,
+                cx,
+            )
+        }
+
+        /// `version` runs before the script, also when only that is asked.
+        fn stage_with(version: &str, script: &str, cx: &mut TestAppContext) -> Stage {
             cx.executor().allow_parking();
             let temporary = tempfile::tempdir().expect("a temporary folder");
             let (notes, file) = (
                 temporary.path().join("notes"),
                 temporary.path().join("claude"),
             );
+            let script = format!("{version}\n{script}");
             std::fs::write(&file, script).expect("the script is written");
             let folder = empty_folder(
                 Some(temporary.path().to_path_buf()),
@@ -1825,6 +1944,7 @@ mod tests {
             assert!(!noted.contains("CLAUDECODE"));
             assert!(has("CLAUDE_CONFIG_DIR=/config"));
             assert!(has("CLAUDE_CODE_MAX_RETRIES=2"));
+            assert!(has("DISABLE_AUTO_COMPACT=1"));
             assert!(has("API_TIMEOUT_MS=31000"));
             assert!(has(&folder));
         }
@@ -1842,6 +1962,31 @@ mod tests {
             stage.partner.ask(TurnId(2), message("Why?"));
             drop(stage.partner);
             assert_eq!(stage.events.next().await, None);
+        }
+
+        #[gpui::test]
+        async fn a_program_that_is_too_old_gets_nothing_of_the_note(cx: &mut TestAppContext) {
+            let unusable = Some(PartnerEvent::Failed {
+                turn: None,
+                problem: Problem::Unusable,
+            });
+            for version in ["echo '2.1.247 (Claude Code)'", "echo hello", "exit 3"] {
+                // It answers so late that the note would have been read by then.
+                let version = format!(
+                    "[ \"$1\" = --version ] && {{ until [ -s \"$NOTES\" ]; do sleep 0.01; done; \
+                     sleep 0.2; {version}; exit; }}"
+                );
+                let script = r#"echo started > "$NOTES"
+                    while read -r line; do echo "$line" >> "$NOTES"; done"#;
+                let mut stage = stage_with(&version, script, cx);
+                stage.partner.ask(TurnId(1), message("Why?"));
+                assert_eq!(stage.next().await, unusable, "{version}");
+                assert_eq!(stage.noted(), "started\n");
+            }
+
+            // One that does not know our arguments.
+            let mut stage = stage("echo \"error: unknown option '--effort'\" >&2; exit 1", cx);
+            assert_eq!(stage.next().await, unusable);
         }
 
         #[gpui::test]

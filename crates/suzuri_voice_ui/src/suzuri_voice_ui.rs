@@ -31,7 +31,9 @@ use project::DisableAiSettings;
 use settings::{RegisterSetting, Settings, SettingsStore, update_settings_file};
 use workspace::Workspace;
 
+use sentences::Condition;
 use shift::ShiftWatch;
+use suzuri_voice::{partner::ModelChoice, talk::Notice};
 use talking::{Outside, Talking};
 
 pub use view::{StartedBy, TalkView, UserRequest};
@@ -220,7 +222,9 @@ fn offer_commands(
             });
         }))
         .on_action(
-            cx.listener(|workspace, _: &ToggleQuiet, _window, cx| toggle_quiet(workspace, cx)),
+            cx.listener(|workspace, _: &ToggleQuiet, window, cx| {
+                toggle_quiet(workspace, window, cx)
+            }),
         )
     })
     .when(can_write, |div| {
@@ -243,7 +247,7 @@ fn update_talk_view(cx: &mut App, update: impl FnOnce(&mut TalkView, &mut Contex
     }
 }
 
-fn toggle_quiet(workspace: &Workspace, cx: &mut Context<Workspace>) {
+fn toggle_quiet(workspace: &Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let talking = cx
         .try_global::<Voice>()
         .and_then(|voice| voice.talking.as_ref());
@@ -251,9 +255,24 @@ fn toggle_quiet(workspace: &Workspace, cx: &mut Context<Workspace>) {
     let is_quiet = talking.and_then(|talking| talking.read(cx).is_quiet());
     let quiet = !is_quiet.unwrap_or(VoiceSettings::get_global(cx).quiet);
     remember_quiet(quiet, workspace.app_state().fs.clone(), cx);
+    let note = note_in_front(workspace, cx);
     update_talk_view(cx, |view, cx| {
         if view.is_talking() {
             cx.emit(UserRequest::Quiet(quiet));
+        } else if view.has_room_for_news()
+            && let Some(note) = note
+        {
+            if view.note().as_ref() != Some(&note) {
+                view.attach(&note, window, cx);
+            }
+            let model = ModelChoice::parse(&VoiceSettings::get_global(cx).model);
+            let now = if quiet {
+                Notice::Quiet
+            } else {
+                Notice::Speaking
+            };
+            let notice = sentences::notice(&Condition::Talk(now), &model);
+            view.show_notice(Some(notice), cx);
         }
     });
 }
