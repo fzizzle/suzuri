@@ -456,6 +456,17 @@ impl Wire {
         };
         match line {
             Line::StreamEvent {
+                event: StreamEvent::MessageStart,
+            } => {
+                let Some(running) = &mut self.running else {
+                    return Default::default();
+                };
+                // The answer before it broke off. Marks stand at the start of a line.
+                let broke_off = !std::mem::take(&mut running.streamed).is_empty();
+                let line_break = if broke_off { "\n" } else { "" };
+                (self.text(line_break.to_string()), Vec::new())
+            }
+            Line::StreamEvent {
                 event:
                     StreamEvent::ContentBlockDelta {
                         delta: Delta::TextDelta { text },
@@ -484,8 +495,13 @@ impl Wire {
                     return Default::default();
                 }
                 let streamed = std::mem::take(&mut running.streamed);
-                let rest = text.strip_prefix(&streamed).unwrap_or_default();
-                (self.text(rest.to_string()), Vec::new())
+                let rest = match text.strip_prefix(&streamed) {
+                    Some(rest) => rest.to_string(),
+                    None if streamed.contains(text.trim()) => String::new(),
+                    // The answer broke off and came again in other words.
+                    None => format!("\n{text}"),
+                };
+                (self.text(rest), Vec::new())
             }
             Line::System {
                 subtype,
@@ -677,6 +693,7 @@ enum Line {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum StreamEvent {
+    MessageStart,
     ContentBlockDelta {
         delta: Delta,
     },
@@ -992,6 +1009,42 @@ mod tests {
                     text(1, " cancel."),
                     text(1, "Both sides cancel."),
                 ],
+            ),
+        ] {
+            assert_eq!(read_all(&mut asked_wire(), lines), (events, vec![]));
+        }
+    }
+
+    #[test]
+    fn an_answer_that_begins_again_is_not_lost() {
+        let start = delta("Both sides");
+        let other = whole("@at 12\nThe two terms cancel.");
+        let (again, answer) = (delta("Both sides cancel."), whole("Both sides cancel."));
+        let (padded, spaces) = (delta("\nBoth sides cancel.\n"), whole("Both sides cancel."));
+        for (lines, events) in [
+            // Without streaming, in other words. A mark is only read at the start of a line.
+            (
+                vec![start.as_str(), &other, DONE],
+                vec![
+                    text(1, "Both sides"),
+                    text(1, "\n@at 12\nThe two terms cancel."),
+                    done(1),
+                ],
+            ),
+            // Streamed again from its beginning.
+            (
+                vec![MESSAGE_START, &start, MESSAGE_START, &again, &answer, DONE],
+                vec![
+                    text(1, "Both sides"),
+                    text(1, "\n"),
+                    text(1, "Both sides cancel."),
+                    done(1),
+                ],
+            ),
+            // The same answer is not given twice for the space around it.
+            (
+                vec![&padded, &spaces, DONE],
+                vec![text(1, "\nBoth sides cancel.\n"), done(1)],
             ),
         ] {
             assert_eq!(read_all(&mut asked_wire(), lines), (events, vec![]));
