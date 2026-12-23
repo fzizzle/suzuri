@@ -12680,6 +12680,10 @@ fn toggle_callout(
 ) {
     editor
         .update(cx, |editor, cx| {
+            if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+                // The title the reader clicked stays under the pointer.
+                addon.uncovered_piece = None;
+            }
             set_callout_collapsed(editor, range, !collapsed, cx);
         })
         .log_err();

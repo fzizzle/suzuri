@@ -969,3 +969,61 @@ async fn test_a_figure_that_loads_late_is_scrolled_into_view(cx: &mut TestAppCon
     assert!(height(cx) > absent + 5, "the figure was there already");
     assert!(below_the_page(cx) < 0.1, "{} rows", below_the_page(cx));
 }
+
+/// Only the piece itself growing is a reason to scroll.
+#[gpui::test]
+async fn test_opening_a_callout_above_the_piece_does_not_scroll(cx: &mut TestAppContext) {
+    let hints = "> - hint\n".repeat(40);
+    let note =
+        format!("start\n\n> [!tip]- Hint\n{hints}\none\n\ntwoˇ\n\nthree\n\nmore\n\nand more\n");
+    for pieces in [1, 3] {
+        let mut cx = open(&note, cx).await;
+        press(&mut cx, ToggleSheet);
+        for _ in 0..pieces {
+            press(&mut cx, MoveDown);
+            cx.cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        assert_eq!(sheet(&mut cx).is_some(), pieces == 1);
+        click_debug_element(&mut cx, "mdlp-callout-title-Hint");
+        for _ in 0..3 {
+            cx.cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            cx.executor().run_until_parked();
+        }
+        assert_eq!(callout_collapse_states(&mut cx), [false]);
+        let scrolled = cx.update_editor(|editor, _, cx| editor.scroll_position(cx).y);
+        assert_eq!(scrolled, 0., "after {pieces} pieces");
+    }
+}
+
+/// Coming back to where the cursor was is not uncovering the piece again.
+#[gpui::test]
+async fn test_a_piece_that_was_left_scrolls_nothing(cx: &mut TestAppContext) {
+    for leaves in [false, true] {
+        let mut cx = open("start\n\na\n\na\n\none\n\ntwoˇ\n\nthree", cx).await;
+        press(&mut cx, ToggleSheet);
+        press(&mut cx, MoveDown);
+        assert_eq!(sheet(&mut cx), None);
+        if leaves {
+            press(&mut cx, MoveUp);
+            press(&mut cx, MoveDown);
+        }
+        cx.update_editor(|editor, _, cx| {
+            editor.buffer().update(cx, |buffer, cx| {
+                let end = buffer.snapshot(cx).len();
+                buffer.edit([(end..end, "\n\nmore".repeat(40))], None, cx);
+            });
+        });
+        for _ in 0..3 {
+            cx.executor().run_until_parked();
+            cx.cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        }
+        let scrolled = cx.update_editor(|editor, _, cx| editor.scroll_position(cx).y);
+        assert_eq!(scrolled, 0., "{leaves}");
+    }
+}

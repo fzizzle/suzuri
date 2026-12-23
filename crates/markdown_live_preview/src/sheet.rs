@@ -60,7 +60,7 @@ impl LastPiece {
 /// and a figure until its file has been read.
 pub(crate) struct UncoveredPiece {
     cursor: Anchor,
-    page_bottom: f64,
+    height: f64,
     scroll_top: f64,
 }
 
@@ -328,6 +328,9 @@ pub(crate) fn lift_sheet(editor: &mut Editor, cx: &mut Context<Editor>) -> bool 
 
 /// Leaves neither a sheet nor a last piece that stays drawn.
 fn put_sheet_away(editor: &mut Editor, cx: &mut Context<Editor>) {
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.uncovered_piece = None;
+    }
     let is_away = editor
         .addon::<LivePreviewAddon>()
         .is_none_or(|addon| addon.sheet.is_none() && addon.last_piece.is_none());
@@ -432,6 +435,12 @@ fn follow_selections(editor: &mut Editor, window: &mut Window, cx: &mut Context<
         // Coming back to the last piece is not uncovering it.
         addon.last_piece = None;
     }
+    let cursor = editor.selections.newest_anchor().head();
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon
+            .uncovered_piece
+            .take_if(|piece| piece.cursor != cursor);
+    }
     let Some(sheet) = sheet(editor) else {
         return;
     };
@@ -506,14 +515,10 @@ fn scroll_to_piece(editor: &mut Editor, window: &mut Window, cx: &mut Context<Ed
         return;
     };
     let snapshot = editor.display_snapshot(cx);
-    let cursor_row = editor
-        .selections
-        .newest::<Point>(&snapshot)
-        .head()
-        .to_display_point(&snapshot)
-        .row();
-    let top = snapshot.visual_y_for_row(f64::from(cursor_row.0));
-    let bottom = page_bottom(&snapshot);
+    let Range {
+        start: top,
+        end: bottom,
+    } = piece_at_cursor(editor, &snapshot);
     let mut position = editor.scroll_position(cx);
     let scrolled = snapshot.visual_y_for_row(position.y);
     let target = scrolled.max(bottom - visible_rows).min(top);
@@ -523,7 +528,7 @@ fn scroll_to_piece(editor: &mut Editor, window: &mut Window, cx: &mut Context<Ed
     }
     let piece = UncoveredPiece {
         cursor: editor.selections.newest_anchor().head(),
-        page_bottom: bottom,
+        height: bottom - top,
         scroll_top: editor.scroll_position(cx).y,
     };
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
@@ -531,23 +536,34 @@ fn scroll_to_piece(editor: &mut Editor, window: &mut Window, cx: &mut Context<Ed
     }
 }
 
-fn page_bottom(snapshot: &DisplaySnapshot) -> f64 {
-    snapshot.visual_y_for_row(f64::from(snapshot.max_point().row().0) + 1.0)
+/// From the row of the cursor to the end of the page.
+fn piece_at_cursor(editor: &Editor, snapshot: &DisplaySnapshot) -> Range<f64> {
+    let row = editor
+        .selections
+        .newest::<Point>(snapshot)
+        .head()
+        .to_display_point(snapshot)
+        .row();
+    let bottom = snapshot.visual_y_for_row(f64::from(snapshot.max_point().row().0) + 1.0);
+    snapshot.visual_y_for_row(f64::from(row.0))..bottom
 }
 
-/// Scrolls again when the page has another height than it had when the piece
-/// was scrolled into view. Call it while a frame is drawn, once the widgets are
+/// Scrolls again when the piece has another height than it had when it was
+/// scrolled into view. What is above it can change as the reader likes, as
+/// when a callout there is opened. Call it while a frame is drawn, once the widgets are
 /// measured: nothing tells of a widget that gets another height there.
 pub(crate) fn keep_piece_in_view(editor: &Entity<Editor>, window: &mut Window, cx: &mut App) {
     editor.update(cx, |editor, cx| {
-        let page_bottom_then = editor
+        let height_then = editor
             .addon::<LivePreviewAddon>()
             .and_then(|addon| addon.uncovered_piece.as_ref())
             .filter(|piece| editor.selections.newest_anchor().head() == piece.cursor)
-            .map(|piece| piece.page_bottom);
-        if page_bottom_then
-            .is_some_and(|bottom| page_bottom(&editor.display_snapshot(cx)) != bottom)
-        {
+            .map(|piece| piece.height);
+        let Some(height_then) = height_then else {
+            return;
+        };
+        let piece = piece_at_cursor(editor, &editor.display_snapshot(cx));
+        if (piece.end - piece.start - height_then).abs() > 0.01 {
             cx.defer_in(window, scroll_to_piece);
         }
     });
