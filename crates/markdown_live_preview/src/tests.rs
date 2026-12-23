@@ -1735,6 +1735,12 @@ async fn test_a_moved_image_stays_selected(cx: &mut TestAppContext) {
 
 #[test]
 fn test_with_image_width_rewrites_alt() {
+    let with_image_width = |image: &str, width: u32| {
+        let old_width = image_width_range(image)?;
+        let mut image = image.to_string();
+        image.replace_range(old_width, &format!("|{width}"));
+        Some(image)
+    };
     assert_eq!(
         with_image_width("![alt](a.png)", 500).as_deref(),
         Some("![alt|500](a.png)")
@@ -1760,6 +1766,33 @@ fn test_with_image_width_rewrites_alt() {
         with_image_width("![a|b](a.png)", 500).as_deref(),
         Some("![a|b|500](a.png)")
     );
+}
+
+#[gpui::test]
+async fn test_resizing_an_image_leaves_a_comment_before_it_alone(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    for (note, resized) in [
+        (
+            "above\n\n%%old: ![draft](old.png)%% ![plot](plot.png)\n\nbelowˇ",
+            "above\n\n%%old: ![draft](old.png)%% ![plot|321](plot.png)\n\nbelow",
+        ),
+        (
+            "above\n\n  ![plot|200](plot.png) %%![b](b.png)%%\n\nbelowˇ",
+            "above\n\n  ![plot|321](plot.png) %%![b](b.png)%%\n\nbelow",
+        ),
+    ] {
+        cx.set_state(note);
+        cx.executor().run_until_parked();
+        cx.update_editor(|editor, _, cx| {
+            let addon = editor.addon::<LivePreviewAddon>().expect("live preview");
+            let image = addon.applied_blocks[0].range.clone();
+            resize_image_to_width(editor, &image, 321, cx);
+        });
+        cx.executor().run_until_parked();
+        assert_eq!(cx.buffer_text(), resized);
+    }
+}
+
 /// Such a quote was drawn inside itself without end.
 #[gpui::test]
 async fn test_a_quote_on_a_list_items_own_line_stays_text(cx: &mut TestAppContext) {

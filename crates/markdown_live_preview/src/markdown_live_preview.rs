@@ -7556,25 +7556,19 @@ impl gpui::Render for ImageDragPreview {
     }
 }
 
-/// Rewrites (or inserts) Obsidian's `|width` suffix in an image's alt text.
-fn with_image_width(image_markdown: &str, width: u32) -> Option<String> {
+/// Where Obsidian's `|width` suffix goes in the alt text of the first image,
+/// or the one that is there.
+fn image_width_range(image_markdown: &str) -> Option<Range<usize>> {
     let alt_start = image_markdown.find("![")? + 2;
     let alt_end = alt_start + image_markdown.get(alt_start..)?.find(']')?;
     let alt = image_markdown.get(alt_start..alt_end)?;
-    let base_alt = alt.rsplit_once('|').map_or(alt, |(base, suffix)| {
-        if suffix.chars().all(|c| c.is_ascii_digit() || c == 'x') && !suffix.is_empty() {
-            base
-        } else {
-            alt
-        }
-    });
-    Some(format!(
-        "{}{}|{}{}",
-        &image_markdown[..alt_start],
-        base_alt,
-        width,
-        &image_markdown[alt_end..]
-    ))
+    let width_start = alt
+        .rsplit_once('|')
+        .filter(|(_, suffix)| {
+            suffix.chars().all(|c| c.is_ascii_digit() || c == 'x') && !suffix.is_empty()
+        })
+        .map_or(alt_end, |(base, _)| alt_start + base.len());
+    Some(width_start..alt_end)
 }
 
 /// An Obsidian-style image widget: click to select, showing a border, a
@@ -7928,19 +7922,31 @@ fn resize_image_to_width(
         return;
     }
     let current: String = snapshot.text_for_range(start..end).collect();
-    let Some(updated) = with_image_width(current.trim(), width) else {
+    // A comment before the image can hold one too.
+    let hidden = editor
+        .addon::<LivePreviewAddon>()
+        .and_then(|addon| addon.markers.as_ref())
+        .map(|markers| markers.hidden_offsets(&snapshot))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|hidden| start.0 <= hidden.start && hidden.end <= end.0)
+        .map(|hidden| hidden.start - start.0..hidden.end - start.0)
+        .collect::<Vec<_>>();
+    let Some(old_width) = image_width_range(&comments::blank_ranges(&current, &hidden)) else {
         return;
     };
-    if updated == current.trim() {
+    let new_width = format!("|{width}");
+    if current[old_width.clone()] == new_width {
         return;
     }
+    let old_width = start + old_width.start..start + old_width.end;
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
         addon.last_resize_at = Some(std::time::Instant::now());
         // Keep the widget selected across the rewrite.
         addon.selected_image = Some(range.clone());
     }
     editor.buffer().update(cx, |multibuffer, cx| {
-        multibuffer.edit([(start..end, updated)], None, cx);
+        multibuffer.edit([(old_width, new_width)], None, cx);
     });
 }
 
