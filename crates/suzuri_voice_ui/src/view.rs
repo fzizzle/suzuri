@@ -266,6 +266,11 @@ impl TalkView {
         self.redraw(cx);
     }
 
+    #[cfg(test)]
+    pub(crate) fn look(&self) -> Option<LineLook> {
+        self.line.look()
+    }
+
     /// What the microphone hears, from 0 to 1, as often as it is known.
     pub fn set_level(&mut self, level: f32, cx: &mut Context<Self>) {
         if self.note.is_none() || self.line.look().is_none() {
@@ -569,6 +574,10 @@ impl TalkView {
         self.strip_leaves = None;
         self.typeset_words(cx);
         self.redraw(cx);
+        // The last thing to read has gone, and there is no talk that goes on.
+        if !self.is_talking {
+            self.detach(cx);
+        }
     }
 
     /// Has the note typeset the formulas of the words that are on it now.

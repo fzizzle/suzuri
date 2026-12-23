@@ -51,7 +51,7 @@ impl TestDesk {
             theme_settings::init(theme::LoadThemes::JustBase, cx);
             editor::init(cx);
             markdown_live_preview::init(cx);
-            crate::init(cx);
+            crate::init_page(cx);
         });
         let file_system = FakeFs::new(cx.executor());
         file_system
@@ -386,7 +386,7 @@ async fn test_quiet_is_remembered(cx: &mut TestAppContext) {
     assert_eq!(desk.requests(), [UserRequest::Quiet(false)]);
 }
 
-async fn stored_quiet(desk: &TestDesk, cx: &mut VisualTestContext) -> Option<bool> {
+pub(crate) async fn stored_quiet(desk: &TestDesk, cx: &mut VisualTestContext) -> Option<bool> {
     use fs::Fs as _;
     cx.run_until_parked();
     let text = desk

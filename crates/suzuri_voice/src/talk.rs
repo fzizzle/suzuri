@@ -21,8 +21,6 @@ const SILENCE: Duration = Duration::from_secs(600);
 const AWAY: Duration = Duration::from_secs(600);
 /// Without a connection it is tried again after this.
 const RETRY: Duration = Duration::from_secs(5);
-/// So long without any text of an answer, and none comes.
-const ANSWER: Duration = Duration::from_secs(30);
 /// Claude Code that stops twice within this is not started again.
 const RESTART: Duration = Duration::from_secs(60);
 /// So long a notice stands in the place of a written answer.
@@ -44,6 +42,9 @@ pub struct TalkOptions {
     pub speech: bool,
     /// The turns of a talk that goes on.
     pub earlier: Vec<Turn>,
+    /// So long without any text of an answer, and none comes. It depends on the
+    /// model: one on this computer can take long to read a note.
+    pub patience: Duration,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -210,6 +211,7 @@ pub struct Talk {
     ended: bool,
     /// The microphone and the voice are wanted and there.
     speech: bool,
+    patience: Duration,
     /// What was last given as `Output::Microphone`.
     microphone: bool,
     quiet: bool,
@@ -452,6 +454,7 @@ impl Talk {
             started: now,
             ended: false,
             speech: options.speech,
+            patience: options.patience,
             microphone: options.speech,
             quiet: options.quiet,
             language: options.language,
@@ -665,7 +668,7 @@ impl Talk {
     fn gives_up_at(&self) -> Option<Instant> {
         match self.answer.as_ref()?.progress {
             // Whoever is speaking may well go on from the question.
-            Progress::Running { since } if !self.is_hearing() => Some(since + ANSWER),
+            Progress::Running { since } if !self.is_hearing() => Some(since + self.patience),
             _ => None,
         }
     }
@@ -1862,6 +1865,7 @@ mod tests {
             quiet: false,
             speech: true,
             earlier: Vec::new(),
+            patience: Duration::from_secs(30),
         }
     }
 
@@ -3861,6 +3865,19 @@ mod tests {
             Some("notice: NoAnswer")
         );
         assert!(script.talk.turns().iter().all(|turn| turn.cut));
+    }
+
+    #[test]
+    fn a_slow_model_is_given_more_time() {
+        let (mut script, _) = Script::start(TalkOptions {
+            patience: Duration::from_secs(120),
+            ..options()
+        });
+        script.hear("why?");
+        assert_eq!(script.wait(119), NOTHING);
+        script.text("Beca");
+        assert_eq!(script.wait(119), NOTHING);
+        assert_eq!(script.wait(1), ["stop claude", "notice: NoAnswer"]);
     }
 
     #[test]

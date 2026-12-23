@@ -20,8 +20,6 @@ pub(crate) const DELETE_ALL_ANSWERS: [&str; 2] = ["Delete", "Cancel"];
 
 pub(crate) const WRITE_YOUR_QUESTION: &str = "Write your question";
 
-const CLAUDE_STOPPED: &str = "Claude Code stopped. Press Shift twice to start again.";
-
 /// A longer list of notes ends in how many more there are.
 const NAMED_NOTES: usize = 3;
 const MEGABYTE: u64 = 1_000_000;
@@ -113,14 +111,15 @@ impl StripNotice {
     }
 }
 
-pub fn notice(condition: &Condition) -> StripNotice {
+/// `model` is the one that answers in this talk.
+pub fn notice(condition: &Condition, model: &ModelChoice) -> StripNotice {
     match condition {
-        Condition::Talk(notice) => talk_notice(notice),
+        Condition::Talk(notice) => talk_notice(notice, model),
         Condition::Started(summary) => StripNotice::new(started(summary)).leave_after(START_STAYS),
         Condition::Ended(ending) => {
             let sentence = match ending.reason {
                 // It would take the place of the reason otherwise.
-                EndReason::ClaudeStopped => CLAUDE_STOPPED.to_string(),
+                EndReason::ClaudeStopped => stopped(model),
                 EndReason::Asked | EndReason::Silence | EndReason::Away => ended(ending),
             };
             StripNotice::new(sentence).leave_after(ENDING_STAYS)
@@ -165,27 +164,31 @@ pub fn notice(condition: &Condition) -> StripNotice {
 
 /// The talk knows when a notice is not true any more, so only those leave by
 /// themselves that are true for a moment or that nothing can be done about.
-fn talk_notice(notice: &talk::Notice) -> StripNotice {
+fn talk_notice(notice: &talk::Notice, model: &ModelChoice) -> StripNotice {
+    let name = name_of(model);
     match notice {
         talk::Notice::NotInstalled => {
             StripNotice::new("Talking needs Claude Code on this computer.")
                 .offer([NoticeAction::InstallClaudeCode])
         }
-        talk::Notice::SignIn => StripNotice::new("Sign in to Claude to talk about this page.")
-            .offer([NoticeAction::SignIn, NoticeAction::NotNow]),
+        talk::Notice::SignIn => {
+            StripNotice::new(format!("Sign in to {name} to talk about this page."))
+                .offer([NoticeAction::SignIn, NoticeAction::NotNow])
+        }
         talk::Notice::Unavailable(reason) => {
-            log::warn!("Claude cannot be reached: {reason}");
-            StripNotice::new("Claude cannot be reached with this account or model.")
+            log::warn!("{name} cannot be reached: {reason}");
+            StripNotice::new(format!(
+                "{name} cannot be reached with this account or model."
+            ))
         }
         talk::Notice::Offline => StripNotice::new(
             "No internet. Your question is kept, and asked when you are back online.",
         ),
-        talk::Notice::Busy => {
-            StripNotice::new("Claude is busy. Ask again in a moment.").leave_after(NOTICE_STAYS)
-        }
+        talk::Notice::Busy => StripNotice::new(format!("{name} is busy. Ask again in a moment."))
+            .leave_after(NOTICE_STAYS),
         talk::Notice::Limit { until } => {
             let until = until.and_then(|until| Local.timestamp_opt(until, 0).single());
-            StripNotice::new(limit(until, Local::now())).leave_after(NOTICE_STAYS)
+            StripNotice::new(limit(name, until, Local::now())).leave_after(NOTICE_STAYS)
         }
         talk::Notice::NoAnswer => {
             StripNotice::new("No answer came. Ask again.").leave_after(NOTICE_STAYS)
@@ -193,7 +196,7 @@ fn talk_notice(notice: &talk::Notice) -> StripNotice {
         talk::Notice::TooLong => {
             StripNotice::new("This note is too long to talk about.").leave_after(NOTICE_STAYS)
         }
-        talk::Notice::ClaudeStopped => StripNotice::new(CLAUDE_STOPPED).leave_after(NOTICE_STAYS),
+        talk::Notice::ClaudeStopped => StripNotice::new(stopped(model)).leave_after(NOTICE_STAYS),
         talk::Notice::NoMicrophone => {
             StripNotice::new("No microphone found.").offer([NoticeAction::WriteInstead])
         }
@@ -223,6 +226,22 @@ fn talk_notice(notice: &talk::Notice) -> StripNotice {
         }
         talk::Notice::Speaking => StripNotice::new("Speaking again.").leave_after(NOTICE_STAYS),
     }
+}
+
+/// What the student knows the model by.
+fn name_of(model: &ModelChoice) -> &str {
+    match model {
+        ModelChoice::ClaudeByLength | ModelChoice::Claude(_) => "Claude",
+        ModelChoice::App { model, .. } => model,
+    }
+}
+
+fn stopped(model: &ModelChoice) -> String {
+    let name = match model {
+        ModelChoice::ClaudeByLength | ModelChoice::Claude(_) => "Claude Code",
+        ModelChoice::App { model, .. } => model,
+    };
+    format!("{name} stopped. Press Shift twice to start again.")
 }
 
 fn what_is_sent(to: &str) -> String {
@@ -297,11 +316,12 @@ fn megabytes(bytes: u64) -> u64 {
 
 /// A plan can have a limit for the week, which ends on another day.
 fn limit<Zone: TimeZone<Offset: Display>>(
+    name: &str,
     until: Option<DateTime<Zone>>,
     now: DateTime<Zone>,
 ) -> String {
     let Some(until) = until.filter(|until| *until > now) else {
-        return "Your Claude plan is used up for now.".to_string();
+        return format!("Your {name} plan is used up for now.");
     };
     let format = if until.date_naive() == now.date_naive() {
         "%H:%M"
@@ -309,7 +329,7 @@ fn limit<Zone: TimeZone<Offset: Display>>(
         "%A, %H:%M"
     };
     format!(
-        "Your Claude plan is used up until {}.",
+        "Your {name} plan is used up until {}.",
         until.format(format)
     )
 }
@@ -328,10 +348,8 @@ pub struct Readiness {
 
 /// What has to be said or done first. With `None` the talk can start.
 pub fn next_step(readiness: &Readiness) -> Option<Condition> {
-    let (needs_claude_code, to) = match &readiness.model {
-        ModelChoice::ClaudeByLength | ModelChoice::Claude(_) => (true, "Claude".to_string()),
-        ModelChoice::App { model, .. } => (false, model.clone()),
-    };
+    let needs_claude_code = !matches!(readiness.model, ModelChoice::App { .. });
+    let to = name_of(&readiness.model).to_string();
     if needs_claude_code && !readiness.claude_code {
         return Some(Condition::Talk(talk::Notice::NotInstalled));
     }
@@ -357,6 +375,8 @@ mod tests {
     use suzuri_voice::talk::Notice;
 
     use super::*;
+
+    const CLAUDE: ModelChoice = ModelChoice::ClaudeByLength;
 
     fn summary(title: &str, pictures: usize, notes: &[&str]) -> Condition {
         Condition::Started(Summary {
@@ -526,7 +546,7 @@ mod tests {
             ),
         ];
         for (condition, sentence, detail, actions) in cases {
-            let notice = notice(&condition);
+            let notice = notice(&condition, &CLAUDE);
             assert_eq!(notice.sentence, sentence);
             assert_eq!(notice.detail.map(String::from), detail, "{sentence}");
             let labels = notice.actions.iter().map(|action| action.label());
@@ -576,10 +596,48 @@ mod tests {
             Notice::Speaking,
         ] {
             let waits = waits_for_the_talk(&talk_notice);
-            let shown = notice(&Condition::Talk(talk_notice));
+            let shown = notice(&Condition::Talk(talk_notice), &CLAUDE);
             assert!(shown.sentence.ends_with('.'), "{shown:?}");
             assert!(!shown.sentence.contains("raw"), "{shown:?}");
             assert_eq!(shown.leaves_after.is_none(), waits, "{shown:?}");
+        }
+    }
+
+    #[test]
+    fn another_model_is_not_called_claude() {
+        let model = ModelChoice::parse("ollama/qwen3:8b");
+        let stopped = Ending {
+            reason: EndReason::ClaudeStopped,
+            questions: 1,
+            lasted: Duration::from_secs(60),
+        };
+        for (condition, sentence) in [
+            (
+                Condition::Talk(Notice::Busy),
+                "qwen3:8b is busy. Ask again in a moment.",
+            ),
+            (
+                Condition::Talk(Notice::Unavailable("a long message".into())),
+                "qwen3:8b cannot be reached with this account or model.",
+            ),
+            (
+                Condition::Talk(Notice::SignIn),
+                "Sign in to qwen3:8b to talk about this page.",
+            ),
+            (
+                Condition::Talk(Notice::Limit { until: None }),
+                "Your qwen3:8b plan is used up for now.",
+            ),
+            (
+                Condition::Talk(Notice::ClaudeStopped),
+                "qwen3:8b stopped. Press Shift twice to start again.",
+            ),
+            (
+                Condition::Ended(stopped),
+                "qwen3:8b stopped. Press Shift twice to start again.",
+            ),
+        ] {
+            assert_eq!(notice(&condition, &model).sentence, sentence);
         }
     }
 
@@ -605,7 +663,7 @@ mod tests {
             ),
             (summary(" ", 0, &[]), "I have this note open."),
         ] {
-            let notice = notice(&condition);
+            let notice = notice(&condition, &CLAUDE);
             assert_eq!(
                 notice.sentence,
                 format!("{sentence} What are you looking at?")
@@ -625,16 +683,17 @@ mod tests {
             (12, 720, "Twelve questions in twelve minutes."),
             (13, 3_900, "13 questions in 65 minutes."),
         ] {
-            let notice = notice(&ended(questions, seconds));
+            let notice = notice(&ended(questions, seconds), &CLAUDE);
             assert_eq!(notice.sentence, sentence);
             assert_eq!(notice.actions, []);
             assert_eq!(notice.leaves_after, Some(Duration::from_secs(8)));
         }
-        let stopped = notice(&Condition::Ended(Ending {
+        let ending = Ending {
             reason: EndReason::ClaudeStopped,
             questions: 6,
             lasted: Duration::from_secs(300),
-        }));
+        };
+        let stopped = notice(&Condition::Ended(ending), &CLAUDE);
         assert_eq!(
             stopped.sentence,
             "Claude Code stopped. Press Shift twice to start again."
@@ -660,13 +719,13 @@ mod tests {
             (until(0, -1), "Your Claude plan is used up for now."),
             (None, "Your Claude plan is used up for now."),
         ] {
-            assert_eq!(limit(until, now), sentence);
+            assert_eq!(limit("Claude", until, now), sentence);
         }
     }
 
     #[test]
     fn sizes_are_said_in_megabytes() {
-        let downloading = |done, total| notice(&Condition::Downloading { done, total });
+        let downloading = |done, total| notice(&Condition::Downloading { done, total }, &CLAUDE);
         for (done, total, detail, progress) in [
             (0, 460_000_000, "0 of 460 MB", 0.),
             (230_000_000, 460_000_000, "230 of 460 MB", 0.5),
@@ -682,7 +741,7 @@ mod tests {
         }
         let missing = |bytes| {
             let to = "Claude".into();
-            notice(&Condition::SpeechFilesMissing { bytes, to }).sentence
+            notice(&Condition::SpeechFilesMissing { bytes, to }, &CLAUDE).sentence
         };
         assert!(missing(400).contains(": 1 MB, once."));
         assert!(missing(489_121_276).contains(": 489 MB, once."));
@@ -756,12 +815,14 @@ mod tests {
         };
         let step = next_step(&readiness).expect("it has to be said");
         assert_eq!(
-            notice(&step).sentence,
+            notice(&step, &readiness.model).sentence,
             "qwen3:8b gets your words, this note and the notes it links to."
         );
         readiness.wants_speech = true;
         let step = next_step(&readiness).expect("the files are missing");
-        let detail = notice(&step).detail.expect("what is sent");
+        let detail = notice(&step, &readiness.model)
+            .detail
+            .expect("what is sent");
         assert!(detail.contains("qwen3:8b gets your words"), "{detail}");
         assert!(!detail.contains("Claude"), "{detail}");
 

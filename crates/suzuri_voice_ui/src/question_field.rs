@@ -221,6 +221,7 @@ mod tests {
     use gpui::{Modifiers, TestAppContext, VisualTestContext, point, px, size};
     use pretty_assertions::assert_eq;
     use project::Project;
+    use suzuri_voice::partner::ModelChoice;
     use workspace::{MultiWorkspace, OpenOptions};
 
     use super::*;
@@ -541,7 +542,7 @@ mod tests {
         desk.update_view(cx, |view, _, cx| {
             view.set_look(Some(LineLook::CannotHear), cx);
             let condition = Condition::Talk(suzuri_voice::talk::Notice::NoMicrophone);
-            view.show_notice(Some(notice(&condition)), cx);
+            view.show_notice(Some(notice(&condition, &ModelChoice::ClaudeByLength)), cx);
         });
         let place = cx.debug_bounds("Write instead").expect("it is offered");
         cx.simulate_click(place.center(), Modifiers::none());

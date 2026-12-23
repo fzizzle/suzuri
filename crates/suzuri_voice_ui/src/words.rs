@@ -866,6 +866,7 @@ mod tests {
     use suzuri_voice::{
         claude_code::INSTALL_PAGE,
         context::Summary,
+        partner::ModelChoice,
         talk::{EndReason, Ending, Notice},
     };
 
@@ -1473,7 +1474,7 @@ mod tests {
     }
 
     fn tell(condition: Condition, desk: &TestDesk, cx: &mut VisualTestContext) {
-        let notice = notice(&condition);
+        let notice = notice(&condition, &ModelChoice::ClaudeByLength);
         desk.update_view(cx, |view, _, cx| view.show_notice(Some(notice), cx));
     }
 

@@ -118,7 +118,7 @@ mod tests {
 
     use gpui::{Focusable as _, Modifiers, TestAppContext, VisualTestContext};
     use pretty_assertions::assert_eq;
-    use suzuri_voice::talk::Notice;
+    use suzuri_voice::{partner::ModelChoice, talk::Notice};
 
     use super::*;
     use crate::{
@@ -147,7 +147,7 @@ mod tests {
     }
 
     fn tell(condition: Condition, desk: &TestDesk, cx: &mut VisualTestContext) {
-        let notice = notice(&condition);
+        let notice = notice(&condition, &ModelChoice::ClaudeByLength);
         desk.update_view(cx, |view, _, cx| view.show_notice(Some(notice), cx));
     }
 
@@ -419,7 +419,7 @@ mod tests {
             ("the notice goes", |view, cx| view.show_notice(None, cx)),
             ("there is nothing to do", |view, cx| {
                 let condition = Condition::Talk(Notice::Offline);
-                view.show_notice(Some(notice(&condition)), cx)
+                view.show_notice(Some(notice(&condition, &ModelChoice::ClaudeByLength)), cx)
             }),
             ("words come", |view, cx| {
                 let words = Words {

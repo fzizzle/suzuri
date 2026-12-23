@@ -17,8 +17,11 @@ pub mod words;
 #[cfg(test)]
 mod tests;
 
+use std::{rc::Rc, sync::Arc};
+
 use command_palette_hooks::CommandPaletteFilter;
 use editor::Editor;
+use fs::Fs;
 use gpui::{
     App, AppContext as _, Context, Div, Entity, Global, InteractiveElement as _, PromptLevel,
     Subscription, Window, actions, prelude::FluentBuilder as _,
@@ -29,6 +32,7 @@ use settings::{RegisterSetting, Settings, SettingsStore, update_settings_file};
 use workspace::Workspace;
 
 use shift::ShiftWatch;
+use talking::{Outside, Talking};
 
 pub use view::{StartedBy, TalkView, UserRequest};
 
@@ -73,6 +77,7 @@ impl Settings for VoiceSettings {
 
 struct Voice {
     view: Entity<TalkView>,
+    talking: Option<Entity<Talking>>,
     /// What was last acted on, `None` before the first time.
     is_enabled: Option<bool>,
     shift: Option<(ShiftWatch, Subscription)>,
@@ -87,10 +92,16 @@ pub fn is_enabled(cx: &App) -> bool {
 
 /// Call it after live preview and the command list are set up.
 pub fn init(cx: &mut App) {
+    init_page(cx);
+    run_talks(Rc::new(talking::System), cx);
+}
+
+/// All but what runs the talks, for which a test can stand in.
+fn init_page(cx: &mut App) {
     let view = cx.new(|_| TalkView::default());
-    // What runs the talk belongs here: it listens to the view's requests.
     cx.set_global(Voice {
         view,
+        talking: None,
         is_enabled: None,
         shift: None,
     });
@@ -100,6 +111,13 @@ pub fn init(cx: &mut App) {
         workspace.register_action_renderer(offer_commands);
     })
     .detach();
+}
+
+fn run_talks(outside: Rc<dyn Outside>, cx: &mut App) {
+    if let Some(view) = talk_view(cx) {
+        let talking = cx.new(|cx| Talking::new(outside, view, cx));
+        cx.global_mut::<Voice>().talking = Some(talking);
+    }
 }
 
 pub(crate) fn talk_view(cx: &App) -> Option<Entity<TalkView>> {
@@ -224,13 +242,17 @@ fn update_talk_view(cx: &mut App, update: impl FnOnce(&mut TalkView, &mut Contex
 
 fn toggle_quiet(workspace: &Workspace, cx: &mut Context<Workspace>) {
     let quiet = !VoiceSettings::get_global(cx).quiet;
-    update_settings_file(workspace.app_state().fs.clone(), cx, move |content, _| {
-        content.voice.get_or_insert_default().quiet = Some(quiet);
-    });
+    remember_quiet(quiet, workspace.app_state().fs.clone(), cx);
     update_talk_view(cx, |view, cx| {
         if view.is_talking() {
             cx.emit(UserRequest::Quiet(quiet));
         }
+    });
+}
+
+fn remember_quiet(quiet: bool, fs: Arc<dyn Fs>, cx: &App) {
+    update_settings_file(fs, cx, move |content, _| {
+        content.voice.get_or_insert_default().quiet = Some(quiet);
     });
 }
 
@@ -250,5 +272,11 @@ fn ask_to_delete_all_talks(window: &mut Window, cx: &mut Context<Workspace>) {
     .detach();
 }
 
-/// Nothing stores a talk yet. What runs the talk deletes them here.
-fn delete_all_talks(_cx: &mut App) {}
+fn delete_all_talks(cx: &mut App) {
+    let talking = cx
+        .try_global::<Voice>()
+        .and_then(|voice| voice.talking.clone());
+    if let Some(talking) = talking {
+        talking.update(cx, |talking, cx| talking.delete_all_talks(cx));
+    }
+}
