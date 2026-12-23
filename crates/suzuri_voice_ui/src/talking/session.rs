@@ -28,6 +28,8 @@ pub(super) struct Session {
     partner: Option<Box<dyn Partner>>,
     /// It came before the partner was there.
     waiting: Option<(TurnId, Question)>,
+    /// What the partner was asked, until something comes of it or it is given up.
+    on_its_way: Option<Question>,
     was_asked: bool,
     /// The newest turn, until something of its answer has come.
     unanswered: Option<TurnId>,
@@ -38,6 +40,12 @@ pub(super) struct Session {
 impl Session {
     fn is_on(&self, number: usize) -> bool {
         self.number == number && self.partner.is_some()
+    }
+
+    /// The question that would be lost if the session ended now.
+    pub(super) fn take_unanswered(&mut self) -> Option<Question> {
+        let waiting = self.waiting.take().map(|(_, question)| question);
+        waiting.or(self.on_its_way.take())
     }
 }
 
@@ -124,13 +132,14 @@ impl Talking {
         let now = note.update(cx, |note, cx| note_view(note, beside, cx));
         let message = context.question(&now.text, &now.situation, &question);
         partner.ask(turn, message);
+        session.on_its_way = Some(question);
         session.was_asked = true;
         session.unanswered = Some(turn);
     }
 
     pub(super) fn stop_partner(&mut self) {
         if let Some(running) = &mut self.running {
-            running.session.waiting = None;
+            running.session.take_unanswered();
             if let Some(partner) = &mut running.session.partner {
                 partner.stop();
             }
@@ -144,17 +153,26 @@ impl Talking {
         let Some(session) = session.filter(|session| session.is_on(number)) else {
             return false;
         };
+        let own_turn = session.unanswered;
         match &event {
             PartnerEvent::Text { turn, .. } | PartnerEvent::Done { turn } => {
-                if session.unanswered == Some(*turn)
+                if own_turn == Some(*turn)
                     && let Some(context) = &mut session.context
                 {
                     session.unanswered = None;
+                    session.on_its_way = None;
                     context.arrived();
                 }
             }
+            // If the talk asks it again, it comes here once more.
+            PartnerEvent::Failed { turn, .. } if turn.is_some() && *turn == own_turn => {
+                session.on_its_way = None;
+            }
             // The session is gone, and its program would only wait.
-            PartnerEvent::Failed { turn: None, .. } => session.partner = None,
+            PartnerEvent::Failed { turn: None, .. } => {
+                session.partner = None;
+                session.on_its_way = None;
+            }
             PartnerEvent::Ready
             | PartnerEvent::Waiting { .. }
             | PartnerEvent::Failed { turn: Some(_), .. } => {}

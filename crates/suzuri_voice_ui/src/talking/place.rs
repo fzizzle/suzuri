@@ -4,18 +4,20 @@
 use std::time::Duration;
 
 use editor::Editor;
-use gpui::{Context, Entity, Subscription, Task};
-use suzuri_voice::talk::{Input, State};
+use gpui::{App, Context, Entity, Subscription, Task};
+use suzuri_voice::{
+    partner::ModelChoice,
+    talk::{Input, State},
+};
 use util::ResultExt as _;
 
 use super::Talking;
 use crate::{
     StartedBy, UserRequest,
-    follow::{Followed, Following, Place, call_is_running, place_of_note},
+    follow::{Following, Place, PlaceMayHaveChanged, call_is_running, place_of_note},
     sentences::{Condition, notice},
 };
 
-/// Nothing tells that a call has begun, and not every end of one is told.
 const CALL_EVERY: Duration = Duration::from_secs(1);
 
 /// Dropping it lets go of everything that watches the note.
@@ -32,9 +34,8 @@ impl Talking {
         cx: &mut Context<Self>,
     ) -> Option<FollowedNote> {
         let following = Following::new(note, cx)?;
-        let events = cx.subscribe(&following, |this, _, event, cx| match event {
-            Followed::PlaceMayHaveChanged => this.look_for_note(cx),
-            Followed::ComputerWoke => this.computer_woke(cx),
+        let events = cx.subscribe(&following, |this, _, _: &PlaceMayHaveChanged, cx| {
+            this.look_for_note(cx)
         });
         Some(FollowedNote {
             following,
@@ -103,69 +104,92 @@ impl Talking {
     }
 
     /// How long it slept is not known, and somebody else may sit before it now. If
-    /// they ask for it soon, the talk goes on from where it was.
+    /// they ask for it soon, the talk goes on from where it was. What still waits to
+    /// open the microphone is given up too, as a call can be lost in sleep.
     pub(super) fn computer_woke(&mut self, cx: &mut Context<Self>) {
         let running = self.running.as_ref();
         if running.is_some_and(|running| running.speech.is_on) {
             self.handle(Input::End, cx);
         }
+        // Any other notice needs an answer or says what is going on.
+        if self.is_call_said(cx) || !self.is_asking(cx) {
+            self.wanted = None;
+        }
+        if let Some(running) = &mut self.running {
+            running.speech.looks = None;
+        }
+        self.take_call_off(cx);
     }
 
     // Two cannot listen at once, and a call comes first.
 
     fn make_room_for_call(&mut self, note: &Entity<Editor>, cx: &mut Context<Self>) {
+        let running = self.running.as_mut();
+        let question = running.and_then(|running| running.session.take_unanswered());
         self.handle(Input::End, cx);
-        // It says why, and begins again after the call.
-        self.want(note, StartedBy::Voice, Vec::new(), cx);
+        let by = match &question {
+            // This needs no microphone, and is answered beside the call.
+            Some(question) if question.typed => StartedBy::Writing,
+            // It says why, and begins again after the call.
+            _ => StartedBy::Voice,
+        };
+        let questions = question.into_iter().map(|question| question.text.into());
+        self.want(note, by, questions.collect(), cx);
     }
 
     /// The talk that is wanted has to wait.
     pub(super) fn start_after_call(&mut self, cx: &mut Context<Self>) {
-        let starts = wait_for_call(false, Self::start_if_still_asked, cx);
+        let starts = |this: &mut Self, cx: &mut Context<Self>| {
+            if this.take_call_off(cx) {
+                this.start_when_ready(cx);
+            } else {
+                this.wanted = None;
+            }
+        };
+        let starts = wait_until(Self::is_call_over, starts, cx);
         if let Some(wanted) = &mut self.wanted {
             wanted.looks = Some(starts);
         }
     }
 
-    fn start_if_still_asked(&mut self, cx: &mut Context<Self>) {
-        // The student may have put it away with the notice.
-        let is_still_asked = self.is_asking(cx);
-        self.take_call_off(cx);
-        if is_still_asked {
-            self.start_when_ready(cx);
-        } else {
-            self.wanted = None;
-        }
+    /// Whether nothing has to wait for the end of a call any more. When the notice
+    /// has gone, the student has put it away or done something else, and nothing
+    /// would tell that the microphone is about to open.
+    pub(super) fn is_call_over(&self, cx: &App) -> bool {
+        !call_is_running(cx) || !self.is_call_said(cx)
     }
 
-    pub(super) fn take_call_off(&self, cx: &mut Context<Self>) {
-        let running = self.running.as_ref().map(|running| &running.model);
-        let model = running.or(self.wanted.as_ref().map(|wanted| &wanted.model));
-        let Some(call) = model.map(|model| notice(&Condition::CallRunning, model)) else {
-            return;
-        };
-        self.view.update(cx, |view, cx| {
-            if view
-                .notice
-                .as_ref()
-                .is_some_and(|strip| strip.notice == call)
-            {
-                view.show_notice(None, cx);
-            }
-        });
+    fn is_call_said(&self, cx: &App) -> bool {
+        // It does not name the model.
+        let call = notice(&Condition::CallRunning, &ModelChoice::ClaudeByLength);
+        let strip = self.view.read(cx).notice.as_ref();
+        strip.is_some_and(|strip| strip.notice == call && !strip.fade.is_leaving())
+    }
+
+    /// Returns whether it was still said.
+    pub(super) fn take_call_off(&mut self, cx: &mut Context<Self>) -> bool {
+        let is_said = self.is_call_said(cx);
+        if is_said {
+            self.view.update(cx, |view, cx| view.show_notice(None, cx));
+        }
+        if let Some(running) = &mut self.running {
+            running.page.bring_answer_back(cx);
+        }
+        is_said
     }
 }
 
-/// Does something when a call has begun, or when none is running any more.
-pub(super) fn wait_for_call(
-    is_to_run: bool,
+/// Nothing tells that a call has begun, and not every end of one is told, so this
+/// looks again and again.
+pub(super) fn wait_until(
+    happens: impl Fn(&Talking, &App) -> bool + 'static,
     then: impl FnOnce(&mut Talking, &mut Context<Talking>) + 'static,
     cx: &mut Context<Talking>,
 ) -> Task<()> {
     cx.spawn(async move |this, cx| {
         loop {
             cx.background_executor().timer(CALL_EVERY).await;
-            match this.read_with(cx, |_, cx| call_is_running(cx) == is_to_run) {
+            match this.read_with(cx, |this, cx| happens(this, cx)) {
                 Ok(true) => break,
                 Ok(false) => {}
                 Err(_) => return,

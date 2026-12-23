@@ -523,23 +523,41 @@ async fn test_the_microphone_is_closed_while_away(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn test_a_talk_aloud_does_not_outlast_sleep(cx: &mut TestAppContext) {
     let mut desk = Desk::aloud(cx).await;
-    let wake = |desk: &mut Desk| {
-        let driver = desk.driver();
-        driver.update(desk.cx, |driver, cx| driver.computer_woke(cx));
-        draw(desk.cx);
-    };
     desk.start_aloud();
-    wake(&mut desk);
+    desk.wake();
     desk.has_ended();
 
     desk.write("Why?");
     desk.answer("Because.\n");
-    wake(&mut desk);
+    desk.wake();
     assert_eq!(
         desk.sentence().as_deref(),
         Some("Because."),
         "nothing is heard"
     );
+}
+
+/// A call can be lost in sleep, and somebody else may open the computer.
+#[gpui::test]
+async fn test_waiting_for_a_call_does_not_outlast_sleep(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    let call = desk.have_calls();
+    for is_in_writing in [false, true] {
+        if is_in_writing {
+            desk.write("Why?");
+            desk.answer("Because.\n");
+        }
+        call.set(true);
+        desk.start(StartedBy::Voice);
+        desk.call_is_said();
+        desk.wake();
+        call.set(false);
+        desk.wait(1);
+        desk.wait_a_moment();
+        assert_eq!(desk.programs(), 0);
+        assert_eq!((desk.notice(), desk.is_talking()), (None, is_in_writing));
+    }
+    assert_eq!(desk.sentence().as_deref(), Some("Because."));
 }
 
 #[gpui::test]
@@ -738,6 +756,13 @@ impl Desk<'_> {
         call
     }
 
+    /// The computer was asleep.
+    fn wake(&mut self) {
+        let driver = self.driver();
+        driver.update(self.cx, |driver, cx| driver.computer_woke(cx));
+        draw(self.cx);
+    }
+
     fn call_is_said(&mut self) {
         self.until("the call is said", |desk| {
             desk.notice().as_deref() == Some(CALL)
@@ -813,6 +838,91 @@ async fn test_a_call_that_starts_ends_the_talk(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_a_call_is_said_beside_a_pdf_too(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    let call = desk.have_calls();
+    desk.start_aloud();
+    let own = desk.active_pane();
+    let beside = desk.split();
+    let _folder = desk.open_pdf().await;
+    desk.is_listening();
+    call.set(true);
+    desk.wait(1);
+    desk.has_ended();
+    desk.call_is_said();
+    call.set(false);
+    desk.wait(1);
+    desk.is_listening();
+
+    // The student goes to the exercises while the call is on.
+    desk.ask_for(UserRequest::End);
+    desk.go_to(&own);
+    call.set(true);
+    desk.start(StartedBy::Voice);
+    desk.call_is_said();
+    desk.go_to(&beside);
+    call.set(false);
+    desk.wait(1);
+    desk.is_listening();
+}
+
+#[gpui::test]
+async fn test_a_question_is_not_lost_when_a_call_begins(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    let call = desk.have_calls();
+    desk.start_aloud();
+    desk.ask_aloud();
+    let question = desk.last_question();
+    call.set(true);
+    desk.wait(1);
+    desk.has_ended();
+    desk.call_is_said();
+    assert_eq!(desk.sessions(), 1);
+    call.set(false);
+    desk.wait(1);
+    desk.until("it is asked again", |desk| desk.sessions() == 2);
+    let asked = desk.asked();
+    assert!(asked[0].1.ends_with(&question), "{asked:?}");
+    desk.answer("It leaves there.\n");
+    desk.listen_until_shown("It leaves there.");
+
+    // What was answered or given up is not asked once more.
+    desk.be_quiet_until("the turn is over", |desk| {
+        look(desk) == Some(LineLook::Listening)
+    });
+    call.set(true);
+    desk.wait(1);
+    desk.has_ended();
+    call.set(false);
+    desk.wait(1);
+    desk.is_listening();
+    assert_eq!(desk.asked().len(), 0);
+    desk.write("Why?");
+    desk.fail(Problem::Busy);
+    call.set(true);
+    desk.wait(1);
+    desk.has_ended();
+    call.set(false);
+    desk.wait(1);
+    desk.is_listening();
+    assert_eq!(desk.asked().len(), 0);
+
+    // A written one is not kept waiting by a call.
+    desk.write("Does it stop?");
+    let openings = desk.devices().openings();
+    call.set(true);
+    desk.wait(1);
+    let asked = desk.asked();
+    assert!(asked[0].1.ends_with("Does it stop?"), "{asked:?}");
+    desk.everything_ends();
+    desk.answer("No.\n");
+    assert_eq!(desk.sentence().as_deref(), Some("No."));
+    call.set(false);
+    desk.wait(5);
+    assert_eq!(desk.devices().openings(), openings);
+}
+
+#[gpui::test]
 async fn test_a_written_talk_goes_on_beside_a_call(cx: &mut TestAppContext) {
     let mut desk = Desk::aloud(cx).await;
     let call = desk.have_calls();
@@ -825,10 +935,63 @@ async fn test_a_written_talk_goes_on_beside_a_call(cx: &mut TestAppContext) {
     desk.call_is_said();
     assert!(desk.is_talking());
     assert_eq!((desk.programs(), desk.devices().openings()), (0, 0));
+    // The answer does not take the place of what is still promised.
+    desk.wait(60);
+    assert_eq!(desk.notice().as_deref(), Some(CALL));
     call.set(false);
     desk.wait(1);
     desk.is_listening();
+    assert_eq!(desk.sentence().as_deref(), Some("Because."));
     assert_eq!(desk.sessions(), 1);
+
+    // The student asks again before it is noticed that the call is over.
+    desk.ask_for(UserRequest::End);
+    call.set(true);
+    desk.write("Why?");
+    desk.answer("Because.\n");
+    desk.start(StartedBy::Voice);
+    desk.call_is_said();
+    call.set(false);
+    desk.start(StartedBy::Voice);
+    desk.is_listening();
+    assert_eq!(desk.notice(), None);
+    assert_eq!(desk.sentence().as_deref(), Some("Because."));
+}
+
+#[gpui::test]
+async fn test_speech_in_a_written_talk_waits_only_while_it_is_said(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    let call = desk.have_calls();
+    desk.write("Why?");
+    desk.answer("Because.\n");
+    for how in ["Escape", "a question", "another note"] {
+        call.set(true);
+        desk.start(StartedBy::Voice);
+        desk.call_is_said();
+        match how {
+            "Escape" => {
+                desk.escape();
+                desk.wait(1);
+                assert_eq!(desk.sentence().as_deref(), Some("Because."));
+            }
+            "a question" => {
+                desk.write("Does it stop?");
+                desk.answer("No.\n");
+            }
+            _ => {
+                desk.desk.open("Other.md", desk.cx).await;
+                desk.wait_a_moment();
+                desk.desk.open("Cooling.md", desk.cx).await;
+            }
+        }
+        assert_eq!(desk.notice(), None, "{how}");
+        desk.wait(60);
+        call.set(false);
+        desk.wait(1);
+        desk.wait_a_moment();
+        assert_eq!(desk.programs(), 0, "{how}");
+        assert!(desk.is_talking() && desk.sentence().is_some(), "{how}");
+    }
 }
 
 #[gpui::test]
@@ -841,9 +1004,15 @@ async fn test_a_call_keeps_the_microphone_closed_after_signing_in(cx: &mut TestA
     desk.until("the devices are closed", |desk| desk.devices().are_closed());
     let openings = desk.devices().openings();
     call.set(true);
+    // It is answered in writing, which a call does not keep anybody from.
     desk.write("Does it stop?");
-    desk.call_is_said();
-    desk.has_ended();
+    assert_eq!(desk.sessions(), 2);
+    let asked = desk.asked();
+    assert!(asked[0].1.ends_with("Does it stop?"), "{asked:?}");
+    desk.answer("No.\n");
+    assert_eq!(desk.sentence().as_deref(), Some("No."));
+    call.set(false);
+    desk.wait(5);
     assert_eq!(desk.devices().openings(), openings);
 }
 

@@ -22,10 +22,7 @@ pub(crate) struct Following {
     _subscriptions: Vec<Subscription>,
 }
 
-pub(crate) enum Followed {
-    PlaceMayHaveChanged,
-    ComputerWoke,
-}
+pub(crate) struct PlaceMayHaveChanged;
 
 /// The editor in it is the one with the note that the talk belongs on.
 pub(crate) enum Place {
@@ -35,7 +32,7 @@ pub(crate) enum Place {
     Gone,
 }
 
-impl EventEmitter<Followed> for Following {}
+impl EventEmitter<PlaceMayHaveChanged> for Following {}
 
 impl Following {
     /// `None` for a note that is in no window.
@@ -48,7 +45,7 @@ impl Following {
             let window_handle = window.window_handle();
             Some(cx.new(|cx| {
                 let this = cx.weak_entity();
-                let mut subscriptions = vec![
+                let subscriptions = vec![
                     cx.observe_window_activation(window, |_, _, cx| Self::changed(cx)),
                     cx.observe_window_visibility(window, |_, _, _, cx| Self::changed(cx)),
                     cx.on_window_closed(move |cx, closed| {
@@ -77,11 +74,6 @@ impl Following {
                         }
                     }),
                 ];
-                let this = cx.weak_entity();
-                subscriptions.push(cx.on_system_wake(move |cx| {
-                    this.update(cx, |_, cx| cx.emit(Followed::ComputerWoke))
-                        .ok();
-                }));
                 let mut following = Self {
                     note: note.downgrade(),
                     buffer,
@@ -106,7 +98,7 @@ impl Following {
     }
 
     fn changed(cx: &mut Context<Self>) {
-        cx.emit(Followed::PlaceMayHaveChanged);
+        cx.emit(PlaceMayHaveChanged);
     }
 }
 
@@ -198,12 +190,17 @@ pub(crate) fn is_same_note(note: &Entity<Editor>, other: &Entity<Editor>, cx: &A
 }
 
 /// The editor with this note that the student has before them, if a talk aloud can
-/// begin there. Much can have changed since they asked for it.
+/// begin there, also beside a PDF. Much can have changed since they asked for it.
 pub(crate) fn note_to_start_with(note: &Entity<Editor>, cx: &mut App) -> Option<Entity<Editor>> {
     let front = cx.with_window(note.entity_id(), |window, cx| {
         let is_seen = is_enabled(cx) && window.is_window_active() && window.is_visible();
         let workspace = Workspace::for_window(window, cx).filter(|_| is_seen)?;
-        note_in_front(workspace.read(cx), cx).filter(|front| is_same_note(front, note, cx))
+        let workspace = workspace.read(cx);
+        let has_note = |editor: &Entity<Editor>| is_same_note(editor, note, cx);
+        note_in_front(workspace, cx)
+            .filter(has_note)
+            .or_else(|| editor_in_front(workspace, Some(note), has_note, cx))
+            .filter(|front| can_be_talked_about(front, cx))
     });
     front.flatten()
 }

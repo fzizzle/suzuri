@@ -145,6 +145,7 @@ pub(crate) struct Talking {
     writing: Option<Task<()>>,
     _requests: Subscription,
     _quits: Subscription,
+    _wakes: Subscription,
 }
 
 struct WantedTalk {
@@ -185,6 +186,10 @@ impl Talking {
         cx: &mut Context<Self>,
     ) -> Self {
         let requests = cx.subscribe(&view, |this, _, request, cx| this.requested(request, cx));
+        let this = cx.weak_entity();
+        let wakes = cx.on_system_wake(move |cx| {
+            this.update(cx, |this, cx| this.computer_woke(cx)).log_err();
+        });
         Self {
             view,
             outside,
@@ -197,6 +202,7 @@ impl Talking {
             writing: None,
             _requests: requests,
             _quits: cx.on_app_quit(Self::quit),
+            _wakes: wakes,
         }
     }
 

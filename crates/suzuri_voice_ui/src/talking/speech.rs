@@ -24,7 +24,7 @@ use suzuri_voice::{
 use suzuri_voice_helper::protocol::{Component, PieceId};
 use util::ResultExt as _;
 
-use super::{Talking, open_question_field, place::wait_for_call};
+use super::{Talking, open_question_field, place::wait_until};
 use crate::{follow::call_is_running, sentences::Condition};
 
 const SENTENCE_PAUSE: Duration = Duration::from_millis(150);
@@ -48,7 +48,7 @@ pub(super) struct Speech {
     /// When the speech program last ended by itself.
     ended_at: Option<Instant>,
     /// Looks at the files on the disk, or whether a call is over.
-    looks: Option<Task<()>>,
+    pub(super) looks: Option<Task<()>>,
     /// The files were damaged or could not be fetched. When speech is wanted and
     /// they are missing they are offered again, as the notice that did so has gone.
     pub(super) offers_files: bool,
@@ -249,7 +249,7 @@ impl Talking {
                 }
             }
         });
-        let makes_room = wait_for_call(true, Self::look_for_note, cx);
+        let makes_room = wait_until(|_, cx| call_is_running(cx), Self::look_for_note, cx);
         speech.sound = Some(OpenSound {
             number,
             sound,
@@ -458,16 +458,21 @@ impl Talking {
     /// Goes on aloud with a talk that is in writing, if it can.
     pub(super) fn turn_speech_on(&mut self, otherwise: WithoutFiles, cx: &mut Context<Self>) {
         let is_possible = self.outside.speech_program().is_some() && self.download.is_none();
+        if !call_is_running(cx) {
+            // It is asked for again before the end of the call was noticed.
+            self.take_call_off(cx);
+        }
         let Some(running) = &mut self.running else {
             return;
         };
         if call_is_running(cx) {
             running.page.tell_meanwhile(&Condition::CallRunning, cx);
-            let turns_on = move |this: &mut Self, cx: &mut Context<Self>| {
-                this.take_call_off(cx);
-                this.turn_speech_on(otherwise, cx);
+            let goes_on = move |this: &mut Self, cx: &mut Context<Self>| {
+                if this.take_call_off(cx) {
+                    this.turn_speech_on(otherwise, cx);
+                }
             };
-            running.speech.looks = Some(wait_for_call(false, turns_on, cx));
+            running.speech.looks = Some(wait_until(Self::is_call_over, goes_on, cx));
             return;
         }
         if !is_possible {
