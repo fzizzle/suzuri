@@ -4,6 +4,8 @@
 
 #[cfg(suzuri_speech)]
 mod engines;
+#[cfg(target_os = "macos")]
+mod parent;
 
 use std::io::Write;
 
@@ -45,6 +47,10 @@ fn serve() -> Result<()> {
         }
         std::process::abort();
     }));
+    #[cfg(target_os = "macos")]
+    if let Err(error) = parent::end_with_it() {
+        log::warn!("only the end of the input will end the program: {error:#}");
+    }
     let messages = take_standard_output()?;
     server::run(std::io::stdin().lock(), messages, load_engines)
 }

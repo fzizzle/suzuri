@@ -1,7 +1,11 @@
 //! Links the program with the speech libraries. An ordinary build has stand-in
 //! engines and needs none of this.
 
-use std::{env, error::Error, path::PathBuf};
+use std::{
+    env,
+    error::Error,
+    path::{Path, PathBuf},
+};
 
 fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo::rerun-if-changed=build.rs");
@@ -17,8 +21,18 @@ fn main() -> Result<(), Box<dyn Error>> {
         .map(PathBuf::from)
         .ok_or("transcribe-cpp does not tell where its libraries are")?;
     println!("cargo::rustc-link-search=native={}", piper.display());
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        // Also used for the libraries of the libraries.
+        println!("cargo::rustc-link-arg-bins=-Wl,-rpath,@executable_path/../Frameworks");
+    } else {
+        search_as_on_linux(&[&piper, &transcribe]);
+    }
+    Ok(())
+}
+
+fn search_as_on_linux(libraries: &[&Path]) {
     // For the linker, which looks for the libraries of the libraries.
-    for directory in [&piper, &transcribe] {
+    for directory in libraries {
         println!(
             "cargo::rustc-link-arg-bins=-Wl,-rpath-link,{}",
             directory.display()
@@ -29,5 +43,4 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!(
         "cargo::rustc-link-arg-bins=-Wl,--disable-new-dtags,-rpath,$ORIGIN/../lib/voice:$ORIGIN/../lib"
     );
-    Ok(())
 }

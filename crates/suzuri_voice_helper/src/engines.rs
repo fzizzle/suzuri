@@ -31,6 +31,18 @@ pub const NAME: &str = "speech";
 const TRANSCRIPT_STYLE: TranscriptStyle = TranscriptStyle::Verbatim;
 /// Without one of these espeak-ng ends the whole program.
 const ESPEAK_FILES: [&str; 4] = ["phontab", "phonindex", "phondata", "intonations"];
+/// Where the parts are in the folder around the program's own one. On the Mac
+/// that is `Contents` of the app, which has a fixed place for libraries.
+const LIBRARIES: &str = if cfg!(target_os = "macos") {
+    "Frameworks"
+} else {
+    "lib/voice"
+};
+const DATA: &str = if cfg!(target_os = "macos") {
+    "Resources/suzuri-voice"
+} else {
+    "share/suzuri-voice"
+};
 
 pub fn speech_engines(start: &Start) -> Result<Engines> {
     transcribe_cpp::init_logging();
@@ -66,12 +78,15 @@ pub fn check() -> Result<()> {
     Ok(())
 }
 
-/// The folder that holds the program in `libexec` and what belongs to it.
+/// The folder around the program's own one, with all that belongs to it.
 struct Installation(PathBuf);
 
 impl Installation {
     fn find() -> Result<Self> {
-        let program = std::env::current_exe().context("looking for the program's own folder")?;
+        // The Mac tells the path as it was typed, which can be `./program`.
+        let program = std::env::current_exe()
+            .and_then(|program| program.canonicalize())
+            .context("looking for the program's own folder")?;
         let folder = program
             .parent()
             .and_then(Path::parent)
@@ -83,7 +98,7 @@ impl Installation {
     /// the best one is chosen here. Must come before any model.
     fn load_processor_code(&self) -> Result<()> {
         transcribe_cpp::init_backends_with(
-            Some(self.0.join("lib/voice")),
+            Some(self.0.join(LIBRARIES)),
             BackendMask::for_backend(Backend::Cpu),
         )
         .map_err(without_text)
@@ -91,7 +106,7 @@ impl Installation {
     }
 
     fn espeak_data(&self) -> Result<PathBuf> {
-        let folder = self.0.join("share/suzuri-voice/espeak-ng-data");
+        let folder = self.0.join(DATA).join("espeak-ng-data");
         for name in ESPEAK_FILES {
             ensure!(
                 folder.join(name).is_file(),

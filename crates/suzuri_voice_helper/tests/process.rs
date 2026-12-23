@@ -88,15 +88,7 @@ impl Program {
             messages,
             error_lines,
         };
-        program.send(ToHelper::Request(Request::Start(Start {
-            recogniser: recogniser.into(),
-            activity: PathBuf::new(),
-            language_guess: None,
-            voices: Vec::new(),
-            language: Language::English,
-            endpoint: EndpointConfig::default(),
-            threads: 2,
-        })));
+        program.send(start_message(recogniser));
         assert!(matches!(
             program.message(),
             FromHelper::Reply(Reply::Ready { engines, .. }) if engines == "stand-in"
@@ -128,6 +120,18 @@ impl Program {
     }
 }
 
+fn start_message(recogniser: &str) -> ToHelper {
+    ToHelper::Request(Request::Start(Start {
+        recogniser: recogniser.into(),
+        activity: PathBuf::new(),
+        language_guess: None,
+        voices: Vec::new(),
+        language: Language::English,
+        endpoint: EndpointConfig::default(),
+        threads: 2,
+    }))
+}
+
 fn exit_status(child: &mut Child) -> ExitStatus {
     let began = Instant::now();
     loop {
@@ -155,6 +159,62 @@ fn test_quits_while_busy() {
         "recognition has begun"
     );
     assert_eq!(program.status_after_closing().code(), Some(0));
+}
+
+/// A shell stands for the app. What keeps the input open stands for another
+/// program that was started at the same moment and got a copy of it.
+#[cfg(target_os = "macos")]
+#[test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "no executor runs here that a child could block"
+)]
+fn test_ends_with_the_app_while_its_input_is_open() {
+    use std::{fs, path::Path};
+
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("app-{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    let input = folder.join("input");
+    assert!(
+        Command::new("/usr/bin/mkfifo")
+            .arg(&input)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut app = Command::new("/bin/sh")
+        .args(["-c", r#""$0" < "$1" & echo $!; read -r line"#])
+        .arg(env!("CARGO_BIN_EXE_suzuri-voice-helper"))
+        .arg(&input)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut kept_open = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&input)
+        .unwrap();
+    kept_open
+        .write_all(&encode_to_helper(&start_message("")).unwrap())
+        .unwrap();
+    let mut output = BufReader::new(app.stdout.take().unwrap());
+    let mut line = String::new();
+    output.read_line(&mut line).unwrap();
+    let program: i32 = line.trim().parse().unwrap();
+    // Its first message, so that it has begun.
+    output.read_exact(&mut [0]).unwrap();
+
+    app.kill().unwrap();
+    app.wait().unwrap();
+    let began = Instant::now();
+    // SAFETY: signal 0 only asks whether the process exists.
+    while unsafe { libc::kill(program, 0) } == 0 {
+        assert!(began.elapsed() < PATIENCE, "the program goes on");
+        thread::sleep(Duration::from_millis(5));
+    }
+    drop(kept_open);
+    fs::remove_dir_all(&folder).unwrap();
 }
 
 #[test]

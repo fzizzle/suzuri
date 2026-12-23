@@ -5,7 +5,6 @@
 
 use std::{
     f64::consts::PI,
-    fs,
     io::{Read as _, Write as _},
     path::PathBuf,
     process::{Child, ChildStdin, Command, Stdio},
@@ -25,7 +24,7 @@ use suzuri_voice_helper::protocol::{
 const PATIENCE: Duration = Duration::from_secs(600);
 /// So long after all sound was sent, nothing more can come.
 const NOTHING_MORE: Duration = Duration::from_secs(2);
-const MOST_MEMORY_KILOBYTES: u64 = 1_500_000;
+const MOST_MEMORY_MEGABYTES: u64 = 1_500;
 /// The share of the words that has to be understood.
 const WELL_UNDERSTOOD: f32 = 0.8;
 /// Enough to tell one short sentence from another. In so few words, two that are
@@ -262,15 +261,60 @@ impl Program {
             }
         }
     }
+}
 
-    /// A line of `/proc/<process>/status`, as a number.
-    fn status(&self, name: &str) -> u64 {
-        let status = fs::read_to_string(format!("/proc/{}/status", self.child.id())).unwrap();
+struct Usage {
+    megabytes: u64,
+    most_megabytes: u64,
+    threads: u64,
+}
+
+#[cfg(target_os = "linux")]
+fn usage_of(process: u32) -> Usage {
+    let status = std::fs::read_to_string(format!("/proc/{process}/status")).unwrap();
+    let number = |name: &str| -> u64 {
         let line = status
             .lines()
             .find_map(|line| line.strip_prefix(name)?.strip_prefix(':'))
             .unwrap();
         line.split_whitespace().next().unwrap().parse().unwrap()
+    };
+    Usage {
+        megabytes: number("VmRSS") / 1_000,
+        most_megabytes: number("VmHWM") / 1_000,
+        threads: number("Threads"),
+    }
+}
+
+/// What Activity Monitor shows as memory.
+#[cfg(target_os = "macos")]
+fn usage_of(process: u32) -> Usage {
+    use std::mem::{MaybeUninit, size_of};
+
+    let process = i32::try_from(process).unwrap();
+    let mut usage = MaybeUninit::<libc::rusage_info_v4>::zeroed();
+    let mut task = MaybeUninit::<libc::proc_taskinfo>::zeroed();
+    let task_size = i32::try_from(size_of::<libc::proc_taskinfo>()).unwrap();
+    // SAFETY: each call gets a buffer of the kind that its constant names. Both
+    // hold numbers only, for which zeros are good values too.
+    let (usage, task) = unsafe {
+        let status =
+            libc::proc_pid_rusage(process, libc::RUSAGE_INFO_V4, usage.as_mut_ptr().cast());
+        assert_eq!(status, 0);
+        let size = libc::proc_pidinfo(
+            process,
+            libc::PROC_PIDTASKINFO,
+            0,
+            task.as_mut_ptr().cast(),
+            task_size,
+        );
+        assert_eq!(size, task_size);
+        (usage.assume_init(), task.assume_init())
+    };
+    Usage {
+        megabytes: usage.ri_phys_footprint / 1_000_000,
+        most_megabytes: usage.ri_lifetime_max_phys_footprint / 1_000_000,
+        threads: u64::try_from(task.pti_threadnum).unwrap(),
     }
 }
 
@@ -430,14 +474,17 @@ fn test_resamples() {
     );
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 #[test]
 #[allow(
     clippy::disallowed_methods,
     reason = "no executor runs here that a child could block"
 )]
 fn test_the_build_script_replaces_only_its_own_piper() {
-    use std::{env, os::unix::fs::PermissionsExt as _, path::Path};
+    use std::{env, fs, os::unix::fs::PermissionsExt as _, path::Path};
 
     const REFUSAL: &str = "was not made by this script";
 
@@ -582,12 +629,10 @@ fn test_uses_little() {
             heard[0].recognise_ms
         );
     }
-    let most = program.status("VmHWM");
+    let usage = usage_of(program.child.id());
     println!(
         "memory {} MB, at most {} MB, {} threads",
-        program.status("VmRSS") / 1_000,
-        most / 1_000,
-        program.status("Threads")
+        usage.megabytes, usage.most_megabytes, usage.threads
     );
-    assert!(most < MOST_MEMORY_KILOBYTES);
+    assert!(usage.most_megabytes < MOST_MEMORY_MEGABYTES);
 }

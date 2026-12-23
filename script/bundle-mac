@@ -244,6 +244,16 @@ function sign_app_binaries() {
     rm -rf "${app_path}/Contents/Frameworks"
     mkdir -p "${app_path}/Contents/Frameworks"
 
+    # SUZURI: begin. The speech program of the voice mode, its libraries and
+    # their notices, built by script/build-voice-helper. Left out when that was
+    # not done, and then Suzuri offers no speech.
+    voice_files=()
+    if [[ -n "${SUZURI_VOICE_PREFIX:-}" ]]; then
+        cp -R "${SUZURI_VOICE_PREFIX}/." "${app_path}/Contents/"
+        voice_files=("${app_path}"/Contents/Frameworks/* "${app_path}/Contents/MacOS/suzuri-voice-helper")
+    fi
+    # SUZURI: end
+
     echo "Downloading git binary"
     download_git "${target_triple}" "${app_path}/Contents/MacOS/git"
 
@@ -253,6 +263,12 @@ function sign_app_binaries() {
     if [[ $can_code_sign = true ]]; then
         echo "Code signing binaries"
         # sequence of codesign commands modeled after this example: https://developer.apple.com/forums/thread/701514
+        # SUZURI: the hardened runtime loads the libraries because they have the
+        # same team. The program needs no entitlement: the app opens the
+        # microphone and hands it the sound.
+        for voice_file in ${voice_files[@]+"${voice_files[@]}"}; do
+            /usr/bin/codesign --force --timestamp --options runtime --sign "$IDENTITY" "$voice_file" -v
+        done
         /usr/bin/codesign --deep --force --timestamp --options runtime --sign "$IDENTITY" "${app_path}/Contents/MacOS/cli" -v
         /usr/bin/codesign --deep --force --timestamp --options runtime --sign "$IDENTITY" "${app_path}/Contents/MacOS/git" -v
         /usr/bin/codesign --deep --force --timestamp --options runtime --entitlements crates/zed/resources/zed.entitlements --sign "$IDENTITY" "${app_path}/Contents/MacOS/zed" -v
