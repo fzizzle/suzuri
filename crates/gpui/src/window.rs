@@ -7029,6 +7029,12 @@ impl Window {
         }
     }
 
+    // SUZURI: An input method writes text without a key event. A modifier that was held for that
+    // is no tap by itself, or two capitals would count as Shift twice, which starts a talk.
+    pub(crate) fn saw_text_input(&mut self) {
+        self.pending_modifier.saw_other_input = true;
+    }
+
     fn dispatch_key_event(&mut self, event: &dyn Any, cx: &mut App) {
         if self.invalidator.is_dirty() {
             self.draw(cx).clear(cx);
