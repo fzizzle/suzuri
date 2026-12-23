@@ -35,7 +35,7 @@ pub(crate) enum DiagramState {
 /// before it is read again.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum PageShape {
-    Diagram { canvas: Canvas, has_caption: bool },
+    Diagram { canvas: Canvas, has_slider: bool },
     Unusable,
 }
 
@@ -213,7 +213,7 @@ async fn follow(
         let shape = match &read {
             Ok(diagram) => PageShape::Diagram {
                 canvas: diagram.canvas,
-                has_caption: !diagram.says_setting,
+                has_slider: diagram.setting_count() > 1,
             },
             Err(_) => PageShape::Unusable,
         };

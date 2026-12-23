@@ -1,5 +1,5 @@
-//! A diagram where it stands in a note: the drawing, the line under it with a
-//! dot, and what the mouse and the keys do to them. Or the quiet line that
+//! A diagram where it stands in a note: the drawing, the row under it with the
+//! slider, and what the mouse and the keys do to them. Or the quiet line that
 //! stands for a page without drawings to move through.
 //!
 //! Which setting is chosen is known only here. It is never written to the note,
@@ -20,11 +20,9 @@ use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, Entity, EntityId, FocusHandle,
     Focusable as _, Hitbox, HitboxBehavior, Image, ImageFormat, Keystroke, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Point, SharedString, Subscription, SvgRenderer,
-    Task, TextAlign, TextRun, WeakEntity, Window, canvas, fill, point, px, size,
+    Task, WeakEntity, Window, canvas, point, px, size,
 };
 use multi_buffer::Anchor;
-use settings::Settings as _;
-use theme_settings::ThemeSettings;
 use ui::{ContextMenu, prelude::*};
 use util::ResultExt as _;
 use workspace::notifications::DetachAndPromptErr as _;
@@ -32,33 +30,17 @@ use workspace::notifications::DetachAndPromptErr as _;
 use super::{
     block::{self, NoteDiagrams},
     diagram::Diagram,
-    drawing::{DiagramPainter, Surroundings, height_at, label_font},
+    drawing::{DiagramPainter, Surroundings, height_at},
+    playing::Playing,
     reading::drawing_as_written,
+    slider::{Part, ROW_HEIGHT, RowState, SliderRow},
     store::{DiagramState, ShownPage},
 };
 use crate::{note_editor, note_font, range_in_note};
 
-/// What the line and its dot add to the height of a drawing, and what the
-/// label and the value under the dot add to that.
-pub(crate) const SLIDER_HEIGHT: f32 = 30.;
-pub(crate) const CAPTION_HEIGHT: f32 = 20.;
-
-const LINE_TOP: f32 = 14.;
-const TICK_TOP: f32 = 10.;
-const TICK_HEIGHT: f32 = 9.;
-const DOT_SIZE: f32 = 9.;
-const FOCUSED_DOT_SIZE: f32 = 11.;
-/// The dot stays above the line at both ends, where it would otherwise be cut
-/// off at the edge of a callout.
-const INSET: f32 = FOCUSED_DOT_SIZE / 2.;
-const CAPTION_TOP: f32 = 26.;
-const CAPTION_LINE_HEIGHT: f32 = 24.;
-/// Of the note's font.
-const CAPTION_SCALE: f32 = 16. / 21.;
-
 /// A hand that shakes while it presses is not dragging yet.
 const DRAG_THRESHOLD: f32 = 4.;
-const GLIDE: Duration = Duration::from_millis(120);
+pub(super) const GLIDE: Duration = Duration::from_millis(120);
 const GLIDE_TO_START: Duration = Duration::from_millis(260);
 const LONG_STEP: isize = 10;
 
@@ -71,7 +53,7 @@ pub(crate) enum PageTarget {
 
 /// The place on the slider, which can be on its way to another.
 #[derive(Clone, Copy)]
-struct Motion {
+pub(super) struct Motion {
     from: f32,
     to: f32,
     began: Instant,
@@ -79,7 +61,7 @@ struct Motion {
 }
 
 impl Motion {
-    fn resting(position: f32, now: Instant) -> Self {
+    pub(super) fn resting(position: f32, now: Instant) -> Self {
         Self {
             from: position,
             to: position,
@@ -110,7 +92,7 @@ struct Chosen {
 
 struct Drag {
     /// Where the pointer went down on the picture, and the place on the slider
-    /// it was at. `None` on the line, where the dot is under the pointer.
+    /// it was at. `None` on the slider, where the dot is under the pointer.
     picture: Option<(Pixels, f32)>,
     /// The pointer has moved far enough.
     is_live: bool,
@@ -120,6 +102,7 @@ struct Drag {
 struct Shown {
     page: ShownPage,
     painter: DiagramPainter,
+    slider: SliderRow,
     /// The element that ends this once it is not drawn anymore.
     element: EntityId,
     _changes: Subscription,
@@ -129,19 +112,19 @@ pub(crate) struct DiagramView {
     target: PageTarget,
     /// The page is shown instead of the picture beside it.
     replaces_picture: bool,
-    diagrams: WeakEntity<NoteDiagrams>,
+    pub(super) diagrams: WeakEntity<NoteDiagrams>,
     /// The editor that draws it, which may be that of a callout, and its lines
     /// there.
     editor: WeakEntity<Editor>,
     range: Range<Anchor>,
     focus_handle: FocusHandle,
     chosen: Option<Chosen>,
-    motion: Motion,
+    pub(super) motion: Motion,
+    pub(super) playing: Option<Playing>,
     drag: Option<Drag>,
     shown: Option<Shown>,
-    /// The drawing and what is under it, where they were last painted.
-    bounds: Bounds<Pixels>,
-    drawing_height: Pixels,
+    /// How wide the drawing was when it was last painted.
+    width: Pixels,
     /// Take the keys and give them back. Only while it has the focus.
     holding: Option<[Subscription; 2]>,
     _blur: Subscription,
@@ -158,6 +141,9 @@ impl InSight {
             view.update(cx, |view, _| {
                 if view.shown.as_ref().map(|shown| shown.element) == Some(element) {
                     view.shown = None;
+                    if let Some(playing) = &mut view.playing {
+                        playing.wait();
+                    }
                 }
             })
             // The note was closed.
@@ -192,10 +178,10 @@ impl DiagramView {
             focus_handle,
             chosen: None,
             motion: Motion::resting(0., cx.background_executor().now()),
+            playing: None,
             drag: None,
             shown: None,
-            bounds: Bounds::default(),
-            drawing_height: Pixels::ZERO,
+            width: Pixels::ZERO,
             holding: None,
             _blur: blur,
         }
@@ -229,6 +215,7 @@ impl DiagramView {
         self.shown = Some(Shown {
             page,
             painter: DiagramPainter::default(),
+            slider: SliderRow::default(),
             element,
             _changes: changes,
         });
@@ -256,7 +243,7 @@ impl DiagramView {
             .ok();
     }
 
-    fn diagram<'a>(&self, cx: &'a App) -> Option<&'a std::sync::Arc<Diagram>> {
+    pub(super) fn diagram<'a>(&self, cx: &'a App) -> Option<&'a std::sync::Arc<Diagram>> {
         match self.shown.as_ref()?.page.page().read(cx).state() {
             DiagramState::Ready(diagram) => Some(diagram),
             DiagramState::Reading | DiagramState::Unusable => None,
@@ -278,35 +265,51 @@ impl DiagramView {
             Some(Chosen { setting, ..chosen })
         });
         self.drag = None;
-        let position = self.setting(&diagram) as f32;
+        if diagram.setting_count() < 2 {
+            self.playing = None;
+        }
+        let setting = self.setting(&diagram);
+        let position = match &mut self.playing {
+            Some(playing) => playing.settle(setting),
+            None => setting as f32,
+        };
         self.motion = Motion::resting(position, cx.background_executor().now());
     }
 
-    fn setting(&self, diagram: &Diagram) -> usize {
+    pub(super) fn setting(&self, diagram: &Diagram) -> usize {
         self.chosen
             .as_ref()
             .map_or(diagram.start, |chosen| chosen.setting)
     }
 
-    fn position(&self, cx: &App) -> f32 {
+    pub(super) fn position(&self, cx: &App) -> f32 {
         self.motion.position(cx.background_executor().now())
     }
 
-    fn choose(&mut self, setting: usize, diagram: &Diagram) {
+    pub(super) fn choose(&mut self, setting: usize, diagram: &Diagram) {
         self.chosen = (setting != diagram.start).then(|| Chosen {
             setting,
             value: diagram.values.get(setting).cloned().unwrap_or_default(),
         });
     }
 
-    fn glide_to(&mut self, setting: usize, duration: Duration, cx: &mut Context<Self>) {
+    pub(super) fn glide_to(&mut self, setting: usize, duration: Duration, cx: &mut Context<Self>) {
+        self.glide_to_place(setting as f32, duration, cx);
+    }
+
+    fn glide_to_place(&mut self, to: f32, duration: Duration, cx: &mut Context<Self>) {
         let Some(diagram) = self.diagram(cx).cloned() else {
             return;
         };
+        let setting = diagram.nearest(to);
         self.choose(setting, &diagram);
+        let to = if cx.reduce_motion() {
+            setting as f32
+        } else {
+            to
+        };
         let now = cx.background_executor().now();
         let from = self.motion.position(now);
-        let to = setting as f32;
         self.motion = if from == to || cx.reduce_motion() {
             Motion::resting(to, now)
         } else {
@@ -340,6 +343,7 @@ impl DiagramView {
     }
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        self.stop_playing(cx);
         let Some(diagram) = self.diagram(cx) else {
             return;
         };
@@ -350,6 +354,7 @@ impl DiagramView {
 
     /// Returns false if it is there already.
     fn go_back_to_start(&mut self, cx: &mut Context<Self>) -> bool {
+        self.stop_playing(cx);
         let Some(diagram) = self.diagram(cx) else {
             return false;
         };
@@ -417,6 +422,8 @@ impl DiagramView {
             "right" => self.step(steps, cx),
             "home" => self.step(isize::MIN, cx),
             "end" => self.step(isize::MAX, cx),
+            "space" => self.toggle_playing(window, cx),
+            "escape" if self.playing.is_some() => self.stop_playing(cx),
             "escape" => {
                 if !self.go_back_to_start(cx) {
                     self.leave(true, window, cx);
@@ -473,19 +480,37 @@ impl DiagramView {
             _ => return,
         }
         self.take_focus(window, cx);
+        let part = self
+            .shown
+            .as_ref()
+            .map(|shown| shown.slider.part_at(event.position));
+        if part == Some(Part::Mark) {
+            self.toggle_playing(window, cx);
+            return;
+        }
         if event.click_count > 1 {
             self.go_back_to_start(cx);
             return;
         }
-        let is_on_line = event.position.y >= self.bounds.top() + self.drawing_height;
-        let picture = (!is_on_line).then(|| (event.position.x, self.position(cx)));
-        self.drag = Some(Drag {
-            picture,
-            is_live: false,
-        });
-        if is_on_line && let Some(diagram) = self.diagram(cx) {
-            let setting = diagram.nearest(self.position_under(event.position.x, diagram));
-            self.glide_to(setting, GLIDE, cx);
+        match part {
+            Some(Part::Picture) => {
+                self.drag = Some(Drag {
+                    picture: Some((event.position.x, self.position(cx))),
+                    is_live: false,
+                });
+                self.stop_playing(cx);
+            }
+            Some(Part::Track) => {
+                self.stop_playing(cx);
+                self.drag = Some(Drag {
+                    picture: None,
+                    is_live: true,
+                });
+                if let Some(position) = self.position_under(event.position.x, cx) {
+                    self.glide_to_place(position, GLIDE, cx);
+                }
+            }
+            Some(Part::Mark | Part::Text) | None => {}
         }
     }
 
@@ -505,18 +530,17 @@ impl DiagramView {
         if !drag.is_live {
             return;
         }
-        let picture = drag.picture;
-        let Some(diagram) = self.diagram(cx) else {
-            return;
-        };
-        let position = match picture {
+        let position = match drag.picture {
             Some((from, position)) => {
-                let width = self.bounds.size.width.max(px(1.));
-                position + (x - from) / width * last_setting(diagram)
+                let part = (x - from) / self.width.max(px(1.));
+                self.diagram(cx)
+                    .map(|diagram| position + part * last_setting(diagram))
             }
-            None => self.position_under(x, diagram),
+            None => self.position_under(x, cx),
         };
-        self.follow_to(position, cx);
+        if let Some(position) = position {
+            self.follow_to(position, cx);
+        }
     }
 
     /// Comes to rest on a real setting.
@@ -529,10 +553,16 @@ impl DiagramView {
     }
 
     /// The place on the slider that has this horizontal position on the screen.
-    fn position_under(&self, x: Pixels, diagram: &Diagram) -> f32 {
-        let way = f32::from(self.bounds.size.width) - 2. * INSET;
-        let from_start = f32::from(x - self.bounds.left()) - INSET;
-        (from_start / way.max(1.)).clamp(0., 1.) * last_setting(diagram)
+    fn position_under(&self, x: Pixels, cx: &App) -> Option<f32> {
+        let slider = &self.shown.as_ref()?.slider;
+        Some(slider.position_under(x, self.diagram(cx)?))
+    }
+
+    fn looks_different_under(&self, pointer: Point<Pixels>, is_hovered: bool) -> bool {
+        self.shown.as_ref().is_some_and(|shown| {
+            let part = is_hovered.then(|| shown.slider.part_at(pointer));
+            part != shown.slider.under_pointer
+        })
     }
 
     // --- The page itself ---
@@ -654,28 +684,23 @@ impl DiagramView {
         let Some(diagram) = self.diagram(cx).cloned() else {
             return;
         };
+        let is_seen = window.content_mask().bounds.intersects(&bounds);
+        self.play_on(&diagram, is_seen, window, cx);
         let now = cx.background_executor().now();
         let position = self.motion.position(now);
         let origin = window.pixel_snap_point(bounds.origin);
         let width = bounds.size.width;
         let height = height_at(&diagram, width);
-        self.bounds = bounds;
-        self.drawing_height = height;
+        self.width = width;
 
-        let colors = cx.theme().colors();
         let is_focused = self.focus_handle.is_focused(window);
-        let (dot_color, line_color, caption_color, dot_size) = if is_focused {
-            let accent = colors.text_accent;
-            (accent, accent, colors.text, FOCUSED_DOT_SIZE)
-        } else {
-            let muted = colors.text_muted;
-            (muted, muted.opacity(0.4), muted, DOT_SIZE)
-        };
+        let colors = cx.theme().colors();
         let surroundings = Surroundings {
             background: colors.editor_background,
             text: colors.text,
             font: note_font(cx),
         };
+        let mut cursor = CursorStyle::Arrow;
         if let Some(shown) = &mut self.shown {
             shown.painter.paint(
                 &diagram,
@@ -685,76 +710,46 @@ impl DiagramView {
                 window,
                 cx,
             );
-        }
-
-        let top = window
-            .pixel_snap_point(point(origin.x, origin.y + height))
-            .y;
-        let across = |position: f32| {
-            let way = width - px(2. * INSET);
-            origin.x + px(INSET) + way * (position / last_setting(&diagram).max(1.))
-        };
-        window.paint_quad(fill(
-            Bounds::new(point(origin.x, top + px(LINE_TOP)), size(width, px(1.))),
-            line_color,
-        ));
-        if self.chosen.is_some() || position != diagram.start as f32 {
-            let tick = window.pixel_snap_point(point(
-                across(diagram.start as f32) - px(0.5),
-                top + px(TICK_TOP),
-            ));
-            window.paint_quad(fill(
-                Bounds::new(tick, size(px(1.), px(TICK_HEIGHT))),
-                dot_color,
-            ));
-        }
-        let dot = point(across(position), top + px(LINE_TOP + 0.5));
-        window.paint_quad(
-            fill(
-                Bounds::centered_at(dot, size(px(dot_size), px(dot_size))),
-                dot_color,
-            )
-            .corner_radii(px(dot_size / 2.)),
-        );
-        if !diagram.says_setting {
-            let mut font = label_font(&surroundings.font, window);
-            font.features = gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]));
-            let caption = diagram.caption(diagram.nearest(position));
-            let run = TextRun {
-                len: caption.len(),
-                font,
-                color: caption_color,
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            let font_size = ThemeSettings::get_global(cx).buffer_font_size(cx) * CAPTION_SCALE;
-            let line = window
-                .text_system()
-                .shape_line(caption, font_size, &[run], None);
-            let left = (dot.x - line.width / 2.)
-                .min(origin.x + width - line.width)
-                .max(origin.x);
-            line.paint(
-                point(left, top + px(CAPTION_TOP)),
-                px(CAPTION_LINE_HEIGHT),
-                TextAlign::Left,
-                None,
-                window,
-                cx,
-            )
-            .log_err();
+            let pointer = window.mouse_position();
+            shown.slider.under_pointer = hitbox
+                .is_hovered(window)
+                .then(|| shown.slider.part_at(pointer));
+            if diagram.setting_count() < 2 {
+                shown.slider.leave_out();
+            } else {
+                let state = RowState {
+                    position,
+                    has_left_start: self.chosen.is_some() || position != diagram.start as f32,
+                    is_playing: self.playing.is_some(),
+                    is_held: self.drag.as_ref().is_some_and(|drag| drag.is_live),
+                    shows_focus: is_focused && window.last_input_was_keyboard(),
+                };
+                let row = Bounds::new(
+                    point(origin.x, origin.y + height),
+                    size(width, px(ROW_HEIGHT)),
+                );
+                shown
+                    .slider
+                    .paint(&diagram, row, state, &surroundings.font, window, cx);
+                cursor = match shown.slider.under_pointer {
+                    _ if self.drag.is_some() => CursorStyle::ResizeLeftRight,
+                    Some(Part::Mark | Part::Track) => CursorStyle::PointingHand,
+                    Some(Part::Text) => CursorStyle::Arrow,
+                    Some(Part::Picture) | None => CursorStyle::ResizeLeftRight,
+                };
+            }
         }
 
         if !self.motion.is_over(now) {
             window.request_animation_frame();
         }
-        window.set_cursor_style(CursorStyle::ResizeLeftRight, hitbox);
+        window.set_cursor_style(cursor, hitbox);
     }
 
     fn listen(view: &Entity<Self>, hitbox: Hitbox, window: &mut Window) {
         window.on_mouse_event({
             let view = view.clone();
+            let hitbox = hitbox.clone();
             move |event: &MouseDownEvent, phase, window, cx| {
                 if phase == DispatchPhase::Bubble && hitbox.is_hovered(window) {
                     view.update(cx, |view, cx| view.mouse_down(event, window, cx));
@@ -765,8 +760,18 @@ impl DiagramView {
         // diagram by now.
         window.on_mouse_event({
             let view = view.clone();
-            move |event: &MouseMoveEvent, phase, _, cx| {
-                if phase == DispatchPhase::Capture && view.read(cx).drag.is_some() {
+            move |event: &MouseMoveEvent, phase, window, cx| {
+                if phase != DispatchPhase::Capture {
+                    return;
+                }
+                let is_hovered = hitbox.is_hovered(window);
+                if view
+                    .read(cx)
+                    .looks_different_under(event.position, is_hovered)
+                {
+                    view.update(cx, |_, cx| cx.notify());
+                }
+                if view.read(cx).drag.is_some() {
                     view.update(cx, |view, cx| view.mouse_move(event, cx));
                 }
             }
@@ -842,7 +847,7 @@ impl Render for DiagramView {
     }
 }
 
-fn last_setting(diagram: &Diagram) -> f32 {
+pub(super) fn last_setting(diagram: &Diagram) -> f32 {
     diagram.setting_count().saturating_sub(1) as f32
 }
 
@@ -889,6 +894,10 @@ impl DiagramView {
     pub(crate) fn place(&self, cx: &App) -> Option<(usize, f32)> {
         let diagram = self.diagram(cx)?;
         Some((self.setting(diagram), self.position(cx)))
+    }
+
+    pub(crate) fn track(&self) -> Option<Bounds<Pixels>> {
+        Some(self.shown.as_ref()?.slider.track())
     }
 
     pub(crate) fn is_focused(&self, window: &Window) -> bool {

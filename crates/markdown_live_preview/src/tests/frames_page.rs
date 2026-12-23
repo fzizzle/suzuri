@@ -129,7 +129,6 @@ fn a_good_page_is_read() {
     assert_eq!(diagram.start, 1);
     assert_eq!(diagram.values.join(", "), "0 m, 1.5 m, 3 m");
     assert_eq!(diagram.caption(1), "a = 1.5 m");
-    assert!(diagram.says_setting);
     assert_eq!(diagram.setting_with_value("3 m"), Some(2));
     assert_eq!(diagram.setting_with_value("4 m"), None);
     assert_eq!(diagram.paper, Color(0xfafafa));
@@ -223,7 +222,7 @@ fn data_that_does_not_fit_is_refused() {
         (json!({"values": [1, 2], "svgs": two, "start": 2}), "starts"),
         (json!({"values": [1], "svgs": two}), "1 values"),
         (json!({"values": [1, 2]}), "no drawings"),
-        (json!({"values": [1], "svgs": [svg(PAPER)]}), "two settings"),
+        (json!({"values": [], "svgs": []}), "no settings"),
         (json!({"values": [1, 2], "svgs": "no"}), "cannot be read"),
         (
             json!({"values": [1, 2], "svgs": ["<svg", "x"]}),
@@ -565,46 +564,18 @@ fn a_caption_reads_as_an_equation_or_in_words() {
             "label": label, "values": [0.5, 1], "unit": "m", "svgs": [svg(PAPER), svg(PAPER)],
         }));
         let diagram = read_diagram(page.as_bytes()).expect("the page has a diagram");
-        diagram.caption(0).to_string()
+        (
+            diagram.caption(0).to_string(),
+            diagram.short_label().to_string(),
+        )
     };
-    assert_eq!(caption("α"), "α = 0.5 m");
-    assert_eq!(caption("a/b ="), "a/b = 0.5 m");
-    assert_eq!(caption("Outlet height"), "Outlet height 0.5 m");
-    assert_eq!(caption(""), "0.5 m");
-}
-
-#[test]
-fn a_setting_is_said_only_if_every_drawing_says_it() {
-    let says = |first: &str, second: &str| {
-        let page = page(json!({
-            "label": "φ", "values": [-1.2, 12], "unit": "m",
-            "svgs": [svg(first), svg(second)],
-        }));
-        let diagram = read_diagram(page.as_bytes()).expect("the page has a diagram");
-        diagram.says_setting
-    };
-    let second = "<text>turned by φ = 12 m</text>";
-    assert!(says("<text>φ = \u{2212}1.2 m</text>", second));
-    assert!(says(
-        "<text>φ = \u{2212}1.200 m</text>",
-        "<text>φ = 12.0 m</text>"
-    ));
-    assert!(says("<text>φ=-1.2\u{a0}m, at most</text>", second));
-    assert!(says(
-        "<text>φ<tspan> = \u{2212}1.2 m</tspan></text>",
-        second
-    ));
-    for other in [
-        "",
-        "<text>φ = \u{2212}1.25 m</text>",
-        "<text>φ = \u{2212}1.205 m</text>",
-        "<text>φ = \u{2212}12 m</text>",
-        "<text>φ = \u{2212}1.2 mm</text>",
-        "<text>2φ = \u{2212}1.2 m</text>",
-        "<text>φ</text><text>= \u{2212}1.2 m</text>",
-        "<desc>φ = \u{2212}1.2 m</desc>",
+    for (label, expected, short) in [
+        ("α", "α = 0.5 m", "α"),
+        ("a/b =", "a/b = 0.5 m", "a/b"),
+        ("Outlet height", "Outlet height 0.5 m", "Outlet height"),
+        ("", "0.5 m", ""),
     ] {
-        assert!(!says(other, second), "{other}");
+        assert_eq!(caption(label), (expected.to_string(), short.to_string()));
     }
 }
 

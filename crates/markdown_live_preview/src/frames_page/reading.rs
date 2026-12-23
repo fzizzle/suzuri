@@ -4,7 +4,7 @@
 //! may only hold what is drawn here; one that asks for anything else is refused
 //! as a whole, rather than shown with a part missing.
 
-use std::{borrow::Cow, fmt, ops::Range};
+use std::{borrow::Cow, fmt};
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use gpui::SharedString;
@@ -14,7 +14,7 @@ use usvg::roxmltree::{Document, Node, NodeType, ParsingOptions};
 use super::{
     diagram::{
         Anchor, Canvas, Cap, Color, Diagram, DiagramBuilder, Ink, Join, Kind, Lettering, Paint,
-        Stroke, equation_label,
+        Stroke,
     },
     geometry::{
         Arc, Command, Outline, OutlineBuilder, Place, Transform, parse_number, parse_numbers,
@@ -201,7 +201,7 @@ fn read_frames(json: &[u8]) -> Result<Diagram> {
     let mut frames: Frames = serde_json::from_str(json).context("the data cannot be read")?;
     let drawings = Drawings::new(&mut frames)?;
     let count = drawings.count();
-    ensure!(count >= 2, "there are fewer than two settings");
+    ensure!(count > 0, "there are no settings");
     ensure!(
         count <= MAX_SETTINGS,
         "there are {count} settings, more than {MAX_SETTINGS}"
@@ -221,9 +221,8 @@ fn read_frames(json: &[u8]) -> Result<Diagram> {
     let mut builder = DiagramBuilder::default();
     let mut canvas = None;
     let mut paper = None;
-    let mut says_setting = true;
     let mut joined = String::new();
-    for (index, value) in values.iter().enumerate() {
+    for index in 0..values.len() {
         let name = || format!("in setting {}", index + 1);
         let svg = drawings.get(index, &mut joined).with_context(name)?;
         let options = ParsingOptions {
@@ -242,21 +241,18 @@ fn read_frames(json: &[u8]) -> Result<Diagram> {
             paper: &mut paper,
             shape_count: 0,
             number_count: 0,
-            labels: Vec::new(),
         };
         ensure!(
             *canvas.get_or_insert(reader.canvas) == reader.canvas,
             "the drawings are not all on the same canvas"
         );
         reader.read(&document).with_context(name)?;
-        says_setting &= reader.labels.iter().any(|text| says(text, &label, value));
     }
     let canvas = canvas.context("there are no drawings")?;
     Ok(builder.finish(
         label,
         values,
         frames.start,
-        says_setting,
         canvas,
         // A drawing without a sheet of its own is meant for a white page.
         paper.unwrap_or(Color(0xffffff)),
@@ -380,86 +376,6 @@ fn shown_number(number: f64, largest: f64) -> String {
     // 0.1 + 0.2 is not 0.3.
     let rounded = format!("{number:.11e}").parse::<f64>().unwrap_or(number);
     format!("{rounded}").replace('-', "\u{2212}")
-}
-
-/// Whether a text in a drawing says `label = value`, however it is spaced and
-/// however many decimals it writes: 1.20 is 1.2.
-fn says(text: &str, label: &str, value: &str) -> bool {
-    let label = equation_label(label).unwrap_or(label);
-    if label.is_empty() {
-        return false;
-    }
-    let wanted = letters(&format!("{label}={value}"));
-    let letters = letters(text);
-    letters.windows(wanted.len()).any(|window| {
-        let is_there = window
-            .iter()
-            .zip(&wanted)
-            .all(|(letter, wanted)| letter.character == wanted.character);
-        let (Some(first), Some(last)) = (window.first(), window.last()) else {
-            return false;
-        };
-        // Not the end of a longer symbol, such as 2φ, nor the beginning of a
-        // longer number or unit.
-        let mut after = text[last.range.end..].chars();
-        let ends = match after.next() {
-            Some('.' | ',') => !after.next().is_some_and(|next| next.is_ascii_digit()),
-            Some(next) => !next.is_alphanumeric(),
-            None => true,
-        };
-        is_there && ends && !text[..first.range.start].ends_with(char::is_alphanumeric)
-    })
-}
-
-struct Letter {
-    character: char,
-    range: Range<usize>,
-}
-
-/// The letters of a text without white space, and without the noughts that end
-/// a decimal number.
-fn letters(text: &str) -> Vec<Letter> {
-    let mut letters: Vec<Letter> = Vec::new();
-    // Where the decimals begin that the letters end in, their point included.
-    let mut decimals = None;
-    let end_number = |letters: &mut Vec<Letter>, decimals: &mut Option<usize>| {
-        let Some(start) = decimals.take() else {
-            return;
-        };
-        while letters.len() > start
-            && let Some(letter) = letters.pop_if(|letter| matches!(letter.character, '0' | '.'))
-        {
-            if let Some(previous) = letters.last_mut() {
-                previous.range.end = letter.range.end;
-            }
-            if letter.character == '.' {
-                break;
-            }
-        }
-    };
-    for (index, character) in text.char_indices() {
-        let is_digit = character.is_ascii_digit();
-        if !is_digit {
-            end_number(&mut letters, &mut decimals);
-        }
-        if character.is_whitespace() {
-            continue;
-        }
-        if character == '.'
-            && letters
-                .last()
-                .is_some_and(|letter| letter.character.is_ascii_digit())
-            && text[index + 1..].starts_with(|next: char| next.is_ascii_digit())
-        {
-            decimals = Some(letters.len());
-        }
-        letters.push(Letter {
-            character: if character == '-' { MINUS } else { character },
-            range: index..index + character.len_utf8(),
-        });
-    }
-    end_number(&mut letters, &mut decimals);
-    letters
 }
 
 fn collapse_spaces(text: &str) -> String {
@@ -705,8 +621,6 @@ struct DrawingReader<'a> {
     paper: &'a mut Option<Color>,
     shape_count: usize,
     number_count: usize,
-    /// What the texts of this drawing say.
-    labels: Vec<String>,
 }
 
 /// Attributes of one element that say where it is.
@@ -1042,7 +956,6 @@ impl DrawingReader<'_> {
             is_last = is_last && piece.text.is_empty() || piece.at.is_some();
         }
 
-        let mut label = String::new();
         let mut left_at: Option<(f32, f32)> = None;
         let mut left_moved = (0., 0.);
         for piece in pieces {
@@ -1083,9 +996,6 @@ impl DrawingReader<'_> {
             };
             let numbers = match at {
                 Some((x, y)) => {
-                    if !label.is_empty() {
-                        self.labels.push(std::mem::take(&mut label));
-                    }
                     let at = style.transform.apply(place(x, y));
                     [at.x, at.y]
                 }
@@ -1095,7 +1005,6 @@ impl DrawingReader<'_> {
                 numbers.iter().all(|number| number.is_finite()),
                 "a transform that leads nowhere"
             );
-            label.push_str(&piece.text);
             let text = self.builder.text(piece.text);
             let kind = if at.is_some() {
                 Kind::Text(text)
@@ -1103,9 +1012,6 @@ impl DrawingReader<'_> {
                 Kind::MoreText(text)
             };
             self.add(kind, paint, &numbers)?;
-        }
-        if !label.is_empty() {
-            self.labels.push(label);
         }
         Ok(())
     }

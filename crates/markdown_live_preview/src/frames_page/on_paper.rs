@@ -1,5 +1,5 @@
 //! A page as it goes into an exported document: the drawing it starts with, on
-//! white paper, and without the line under it.
+//! white paper, and without the row under it.
 
 use std::path::Path;
 

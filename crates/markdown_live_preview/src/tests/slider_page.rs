@@ -9,11 +9,12 @@ use gpui::{
 use serde_json::json;
 use std::time::Duration;
 
-const LINE: f32 = 100. + 14.5;
+/// How far down the slider is under a drawing of `five`.
+pub(super) const TRACK: f32 = 100. + 18.;
 
 /// Five settings on a canvas of 200 by 100, which start at the third. Nothing
 /// in the drawings says which one it is.
-fn five(label: &str) -> String {
+pub(super) fn five(label: &str) -> String {
     let svgs = (0..5)
         .map(|setting| {
             svg(&format!(
@@ -27,7 +28,11 @@ fn five(label: &str) -> String {
     }))
 }
 
-async fn open<'a>(cx: &'a mut TestAppContext, note: &str, files: &[(&str, &str)]) -> Vault<'a> {
+pub(super) async fn open<'a>(
+    cx: &'a mut TestAppContext,
+    note: &str,
+    files: &[(&str, &str)],
+) -> Vault<'a> {
     let files = [("Note.md", note)]
         .into_iter()
         .chain(files.iter().copied())
@@ -38,7 +43,7 @@ async fn open<'a>(cx: &'a mut TestAppContext, note: &str, files: &[(&str, &str)]
     vault
 }
 
-fn draw(vault: &mut Vault) {
+pub(super) fn draw(vault: &mut Vault) {
     vault.cx.update(|window, cx| {
         window.refresh();
         window.draw(cx).clear(cx);
@@ -47,12 +52,12 @@ fn draw(vault: &mut Vault) {
 }
 
 /// Draws only what has changed, as the screen does.
-fn draw_changes(vault: &mut Vault) {
+pub(super) fn draw_changes(vault: &mut Vault) {
     vault.cx.update(|window, cx| window.draw(cx).clear(cx));
     vault.cx.run_until_parked();
 }
 
-fn pass(vault: &mut Vault, milliseconds: u64) {
+pub(super) fn pass(vault: &mut Vault, milliseconds: u64) {
     vault
         .cx
         .executor()
@@ -61,7 +66,7 @@ fn pass(vault: &mut Vault, milliseconds: u64) {
 }
 
 #[track_caller]
-fn bounds(vault: &mut Vault, selector: &'static str) -> Bounds<Pixels> {
+pub(super) fn bounds(vault: &mut Vault, selector: &'static str) -> Bounds<Pixels> {
     vault
         .cx
         .debug_bounds(selector)
@@ -78,35 +83,42 @@ fn views_of(editor: &Entity<Editor>, vault: &mut Vault) -> Vec<Entity<DiagramVie
     })
 }
 
-fn views(vault: &mut Vault) -> Vec<Entity<DiagramView>> {
+pub(super) fn views(vault: &mut Vault) -> Vec<Entity<DiagramView>> {
     let editor = vault.editor.clone();
     views_of(&editor, vault)
+}
+
+#[track_caller]
+pub(super) fn track(vault: &mut Vault, index: usize) -> Bounds<Pixels> {
+    let view = views(vault)[index].clone();
+    view.read_with(vault.cx, |view, _| view.track())
+        .expect("the page has a slider")
 }
 
 /// The chosen setting and the place on the slider of the note's `index`th
 /// diagram.
 #[track_caller]
-fn place(vault: &mut Vault, index: usize) -> (usize, f32) {
+pub(super) fn place(vault: &mut Vault, index: usize) -> (usize, f32) {
     let view = views(vault)[index].clone();
     view.read_with(vault.cx, |view, cx| view.place(cx))
         .expect("the page has a diagram")
 }
 
-fn is_focused(vault: &mut Vault, index: usize) -> bool {
+pub(super) fn is_focused(vault: &mut Vault, index: usize) -> bool {
     let view = views(vault)[index].clone();
     vault
         .cx
         .update(|window, cx| view.read(cx).is_focused(window))
 }
 
-fn note_has_focus(vault: &mut Vault) -> bool {
+pub(super) fn note_has_focus(vault: &mut Vault) -> bool {
     let editor = vault.editor.clone();
     vault
         .cx
         .update(|window, cx| editor.focus_handle(cx).is_focused(window))
 }
 
-fn put_cursor(vault: &mut Vault, position: Point) {
+pub(super) fn put_cursor(vault: &mut Vault, position: Point) {
     vault.editor.update_in(vault.cx, |editor, window, cx| {
         window.focus(&editor.focus_handle(cx), cx);
         editor.change_selections(Default::default(), window, cx, |selections| {
@@ -124,7 +136,7 @@ fn cursor(vault: &mut Vault) -> Point {
     })
 }
 
-fn text(vault: &mut Vault) -> String {
+pub(super) fn text(vault: &mut Vault) -> String {
     vault
         .editor
         .read_with(vault.cx, |editor, cx| editor.text(cx))
@@ -136,17 +148,17 @@ fn shown_text(vault: &mut Vault) -> String {
         .update(vault.cx, |editor, cx| editor.display_text(cx))
 }
 
-fn press(vault: &mut Vault, keys: &str) {
+pub(super) fn press(vault: &mut Vault, keys: &str) {
     vault.cx.simulate_keystrokes(keys);
     draw(vault);
 }
 
-fn step(vault: &mut Vault, action: impl Action) {
+pub(super) fn step(vault: &mut Vault, action: impl Action) {
     vault.cx.dispatch_action(action);
     draw(vault);
 }
 
-fn click(vault: &mut Vault, position: ScreenPoint<Pixels>) {
+pub(super) fn click(vault: &mut Vault, position: ScreenPoint<Pixels>) {
     vault.cx.simulate_click(position, Modifiers::default());
     draw(vault);
 }
@@ -263,13 +275,13 @@ async fn test_every_line_that_names_a_page_shows_it(cx: &mut TestAppContext) {
     for index in 0..4 {
         assert_eq!(place(&mut vault, index), (2, 2.));
     }
-    // The drawing, the line and what the value under it adds.
-    let full = size(px(200.), px(150.));
+    // The drawing and the row under it.
+    let full = size(px(200.), px(136.));
     assert_eq!(bounds(&mut vault, "mdlp-page-by%20name").size, full);
     assert_eq!(bounds(&mut vault, "mdlp-page-link").size, full);
     assert_eq!(
         bounds(&mut vault, "mdlp-page-wiki").size,
-        size(px(100.), px(100.))
+        size(px(100.), px(86.))
     );
 
     let kinds = vault.editor.update(vault.cx, |editor, cx| {
@@ -370,18 +382,22 @@ async fn test_a_drag_moves_through_the_settings(cx: &mut TestAppContext) {
     vault.cx.simulate_mouse_move(at(10., 40.), None, none);
     assert_eq!(place(&mut vault, 0), (3, 3.), "nothing is held anymore");
 
-    // On the line the dot comes to the pointer, and follows it.
+    // On the slider the dot comes to the pointer, and follows it.
+    let track = track(&mut vault, 0);
+    let along = |part: f32| track.origin + gpui::point(track.size.width * part, px(2.));
     vault
         .cx
-        .simulate_mouse_down(at(3., LINE), MouseButton::Left, none);
+        .simulate_mouse_down(along(0.2), MouseButton::Left, none);
     pass(&mut vault, 120);
-    assert_eq!(place(&mut vault, 0), (0, 0.));
-    vault.cx.simulate_mouse_move(at(100., LINE), left, none);
+    let (setting, position) = place(&mut vault, 0);
+    assert_eq!(setting, 1);
+    assert!((position - 0.8).abs() < 1e-3, "{position}");
+    vault.cx.simulate_mouse_move(along(0.5), left, none);
     assert_eq!(place(&mut vault, 0), (2, 2.));
-    vault.cx.simulate_mouse_move(at(900., LINE), left, none);
+    vault.cx.simulate_mouse_move(at(900., TRACK), left, none);
     vault
         .cx
-        .simulate_mouse_up(at(900., LINE), MouseButton::Left, none);
+        .simulate_mouse_up(at(900., TRACK), MouseButton::Left, none);
     assert_eq!(place(&mut vault, 0), (4, 4.));
 
     // A button let go of outside the window.
@@ -411,9 +427,9 @@ async fn test_a_double_click_goes_back_to_the_start(cx: &mut TestAppContext) {
     press(&mut vault, "right right");
     pass(&mut vault, 120);
     assert_eq!(place(&mut vault, 0), (4, 4.));
-    for y in [40., LINE] {
+    for y in [40., TRACK] {
         for click_count in [1, 2] {
-            let position = diagram.origin + gpui::point(px(10.), px(y));
+            let position = diagram.origin + gpui::point(px(40.), px(y));
             vault.cx.simulate_event(MouseDownEvent {
                 position,
                 modifiers: Modifiers::default(),
@@ -816,7 +832,7 @@ async fn test_a_diagram_in_a_callout_and_in_a_list(cx: &mut TestAppContext) {
     };
     toggle(&mut vault);
     let diagram = bounds(&mut vault, "mdlp-page-x");
-    assert_eq!(diagram.size, size(px(200.), px(150.)));
+    assert_eq!(diagram.size, size(px(200.), px(136.)));
     assert!(in_list.left() > diagram.left() - px(40.));
 
     click(&mut vault, diagram.center());
@@ -975,7 +991,7 @@ async fn test_a_known_page_has_its_height_at_once(cx: &mut TestAppContext) {
     };
     let first = vault.editor.clone();
     let expected = rows(&first, &mut vault);
-    let line_height = 150. / (expected - 2) as f32;
+    let line_height = 136. / (expected - 2) as f32;
     assert!((15. ..40.).contains(&line_height), "{line_height}");
     let path = vault.folder.join("Second.md");
     let second = vault
