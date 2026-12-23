@@ -4,7 +4,11 @@
 //! brings up to date in each `recompute`, so that asking [`is_reading`] needs neither the window
 //! nor another entity. The body of a callout is told by the note it is drawn in.
 
+pub(crate) mod callout;
+pub(crate) mod marks;
 pub mod measures;
+pub(crate) mod page;
+pub(crate) mod table;
 
 use collections::HashSet;
 use editor::Editor;
@@ -100,6 +104,7 @@ pub(crate) struct NoteReading {
     /// Whether the note was opened empty in a window that reads. There is nothing to read in it, so
     /// it is there to be written. `None` until there is a note.
     opened_to_write: Option<bool>,
+    page: page::PageState,
 }
 
 impl NoteReading {
@@ -226,6 +231,7 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
 /// on such a change goes here; what is drawn differently asks [`is_reading`].
 fn changed(editor: &mut Editor, reading: bool, cx: &mut Context<Editor>) {
     editor.set_show_local_cursors(!reading, cx);
+    page::changed(editor, reading, cx);
     tell_bodies(editor, reading, cx);
 }
 

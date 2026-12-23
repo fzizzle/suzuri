@@ -11,12 +11,16 @@ use super::ReadingSettings;
 const MEASURED_AT: f32 = 16.0;
 
 pub const HEADING_WEIGHT: FontWeight = FontWeight::BOLD;
+pub const TABLE_HEADER_WEIGHT: FontWeight = FontWeight::SEMIBOLD;
 pub const CALLOUT_TITLE_WEIGHT: FontWeight = FontWeight::SEMIBOLD;
 /// How much of its kind's colour fills a callout.
 pub const CALLOUT_FILL: f32 = 0.1;
 /// The size of a formula beside the text around it, in place of `MATH_FONT_SCALE`. The capitals
 /// are as high as those of the text at this size.
 pub const FORMULA_SCALE: f32 = 1.0;
+
+/// The size of a block of code beside the text around it.
+pub const CODE_SCALE: f32 = 0.875;
 
 /// The family notes are read in.
 pub fn font_family(cx: &App) -> SharedString {
@@ -40,6 +44,14 @@ impl Measures {
         let theme = ThemeSettings::get_global(cx);
         let zoom = theme.buffer_font_size(cx) / theme.buffer_font_size_settings();
         Self::at_zoom(super::settings(cx), zoom)
+    }
+
+    /// With text of `text_size`, as an editor draws it.
+    pub fn at_size(text_size: Pixels, cx: &App) -> Self {
+        Self {
+            text_size,
+            ..Self::new(cx)
+        }
     }
 
     fn at_zoom(settings: &ReadingSettings, zoom: f32) -> Self {
@@ -128,6 +140,21 @@ impl Measures {
         self.scaled(16.0)
     }
 
+    /// What the line a formula stands on is taller by, above and below the formula.
+    pub fn beside_formula(&self) -> (Pixels, Pixels) {
+        (self.scaled(5.6), self.scaled(5.2))
+    }
+
+    /// Above and below a line across the page.
+    pub fn around_rule(&self) -> Pixels {
+        self.scaled(32.0)
+    }
+
+    /// Above and below a table, beyond the room its neighbours have.
+    pub fn beside_table(&self) -> Pixels {
+        self.scaled(16.0)
+    }
+
     pub fn callout_corner(&self) -> Pixels {
         self.scaled(4.0)
     }
@@ -137,13 +164,54 @@ impl Measures {
         self.scaled(24.0)
     }
 
-    /// How far the text of a list item stands in.
-    pub fn list_indent(&self) -> Pixels {
-        self.scaled(28.0)
+    /// From the top edge of a callout to its title, and from its text to the bottom edge.
+    pub fn callout_edge(&self) -> Pixels {
+        self.scaled(12.0)
+    }
+
+    pub fn callout_icon(&self) -> Pixels {
+        self.scaled(16.0)
+    }
+
+    pub fn callout_icon_to_title(&self) -> Pixels {
+        self.scaled(4.0)
+    }
+
+    /// The height of a line in a callout's title and in a table, as a multiple of the text size.
+    pub fn tight_line_height(&self) -> f32 {
+        1.3
+    }
+
+    /// How far the text of a list item stands in that is in `depth` items, counting itself.
+    pub fn list_indent(&self, depth: usize) -> Pixels {
+        self.scaled(30.0) + self.scaled(36.0) * depth.saturating_sub(1) as f32
     }
 
     pub fn between_list_items(&self) -> Pixels {
-        self.scaled(4.0)
+        self.scaled(2.5)
+    }
+
+    /// Across.
+    pub fn bullet(&self) -> Pixels {
+        self.scaled(4.8)
+    }
+
+    pub fn bullet_to_text(&self) -> Pixels {
+        self.scaled(11.3)
+    }
+
+    pub fn task_box_to_text(&self) -> Pixels {
+        self.scaled(9.3)
+    }
+
+    /// Between the lines of a table and what is in its cells, from the side and from above.
+    pub fn cell_padding(&self) -> (Pixels, Pixels) {
+        (self.scaled(8.0), self.scaled(4.0))
+    }
+
+    /// Of a column of a table, with its padding.
+    pub fn least_table_column(&self) -> Pixels {
+        self.scaled(54.0)
     }
 
     pub fn task_box(&self) -> Pixels {

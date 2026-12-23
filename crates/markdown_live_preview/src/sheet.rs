@@ -80,6 +80,10 @@ impl Sheet {
         position.to_offset(snapshot) >= self.from.to_offset(snapshot)
     }
 
+    pub(crate) fn first_covered(&self, snapshot: &MultiBufferSnapshot) -> usize {
+        self.from.to_offset(snapshot).0
+    }
+
     /// Replaces what a pass would conceal under the sheet with the sheet.
     pub(crate) fn cover(
         &self,

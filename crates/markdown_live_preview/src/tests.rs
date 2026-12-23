@@ -21,6 +21,7 @@ mod number_check;
 mod pdf_page;
 mod question_strip;
 mod reading;
+mod reading_page;
 mod row_start;
 mod sections;
 mod sheet;
@@ -114,7 +115,7 @@ async fn test_heading_defaults_match_markdown_preview(cx: &mut TestAppContext) {
             .heading_level_styles
             .as_ref()
             .expect("preview heading styles");
-        let rendered = block_markdown_style(window, cx);
+        let rendered = block_markdown_style(Look::Writing, window, cx);
         let rendered_levels = rendered
             .heading_level_styles
             .as_ref()
@@ -974,7 +975,7 @@ async fn test_settings_changes_toggle_live_preview_without_reopening(cx: &mut Te
     assert_ne!(cx.display_text(), cx.buffer_text());
 
     cx.cx.update(|window, cx| {
-        let style = block_markdown_style(window, cx);
+        let style = block_markdown_style(Look::Writing, window, cx);
         let buffer_font_family = theme_settings::ThemeSettings::get_global(cx)
             .buffer_font
             .family
@@ -1028,7 +1029,7 @@ async fn test_font_family_applies_only_while_rendering(cx: &mut TestAppContext) 
         SharedString::from("Avenir Next")
     );
     cx.cx.update(|window, cx| {
-        let style = block_markdown_style(window, cx);
+        let style = block_markdown_style(Look::Writing, window, cx);
         assert_eq!(
             style.base_text_style.font_family,
             SharedString::from("Avenir Next")
@@ -8174,7 +8175,7 @@ async fn test_block_prose_uses_editor_typography(cx: &mut TestAppContext) {
                 content.theme.buffer_line_height = Some(settings::BufferLineHeight::Custom(1.4));
             });
         });
-        let style = block_markdown_style(window, cx);
+        let style = block_markdown_style(Look::Writing, window, cx);
         assert_eq!(style.base_text_style.font_size, gpui::px(21.0).into());
         assert_eq!(style.base_text_style.font_weight, FontWeight::SEMIBOLD);
         assert_eq!(style.base_text_style.line_height, gpui::relative(1.4));
@@ -8642,7 +8643,7 @@ async fn test_quote_border_color_theme_roles(cx: &mut TestAppContext) {
                 Some(Accent) => colors.text_accent,
             };
             assert_eq!(
-                block_markdown_style(window, cx).block_quote_border_color,
+                block_markdown_style(Look::Writing, window, cx).block_quote_border_color,
                 expected
             );
         });
@@ -8668,7 +8669,7 @@ async fn test_quote_geometry_settings(cx: &mut TestAppContext) {
                     quote.block_quote_paragraph_spacing = value;
                 });
             });
-            let style = block_markdown_style(window, cx);
+            let style = block_markdown_style(Look::Writing, window, cx);
             assert_eq!(style.block_quote_border_width, expected.map(gpui::px));
             assert_eq!(style.block_quote_gap, expected.map(gpui::px));
             assert_eq!(
@@ -10210,7 +10211,7 @@ fn test_inline_code_is_drawn_and_wrapped_in_the_code_font() {
         });
 
         cx.cx.update(|window, cx| {
-            let style = block_markdown_style(window, cx);
+            let style = block_markdown_style(Look::Writing, window, cx);
             let wide = Some(SharedString::from(WIDE_CODE_FONT));
             assert_eq!(style.inline_code.font_family, wide);
             assert_eq!(style.code_block.text.font_family, wide);

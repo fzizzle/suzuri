@@ -23,8 +23,6 @@ use gpui::{
     Task, TextAlign, TextRun, WeakEntity, Window, canvas, fill, point, px, size,
 };
 use multi_buffer::Anchor;
-use settings::Settings as _;
-use theme_settings::ThemeSettings;
 use ui::{ContextMenu, prelude::*};
 use util::ResultExt as _;
 use workspace::notifications::DetachAndPromptErr as _;
@@ -36,7 +34,7 @@ use super::{
     reading::drawing_as_written,
     store::{DiagramState, ShownPage},
 };
-use crate::{note_editor, note_font, range_in_note};
+use crate::{note_editor, range_in_note, reading::page::Look};
 
 /// What the line and its dot add to the height of a drawing, and what the
 /// label and the value under the dot add to that.
@@ -671,10 +669,11 @@ impl DiagramView {
             let muted = colors.text_muted;
             (muted, muted.opacity(0.4), muted, DOT_SIZE)
         };
+        let look = Look::of_weak(&self.editor, cx);
         let surroundings = Surroundings {
             background: colors.editor_background,
             text: colors.text,
-            font: note_font(cx),
+            font: look.font(cx),
         };
         if let Some(shown) = &mut self.shown {
             shown.painter.paint(
@@ -728,7 +727,7 @@ impl DiagramView {
                 underline: None,
                 strikethrough: None,
             };
-            let font_size = ThemeSettings::get_global(cx).buffer_font_size(cx) * CAPTION_SCALE;
+            let font_size = look.text_size(cx) * CAPTION_SCALE;
             let line = window
                 .text_system()
                 .shape_line(caption, font_size, &[run], None);
