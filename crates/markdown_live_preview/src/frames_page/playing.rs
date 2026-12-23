@@ -11,6 +11,7 @@ use gpui::{Context, Subscription, Task, Window};
 
 use super::{
     diagram::Diagram,
+    speed::Speed,
     view::{DiagramView, GLIDE, Motion, last_setting},
 };
 
@@ -31,6 +32,8 @@ pub(super) struct Playing {
     is_onward: bool,
     /// Seconds left before it turns around.
     rest: f32,
+    /// Since it was last moved.
+    speed: Speed,
     /// When it was last moved, unless it waits.
     moved_at: Option<Instant>,
     /// For how many seconds from then nothing changes.
@@ -40,11 +43,12 @@ pub(super) struct Playing {
 }
 
 impl Playing {
-    fn new(position: f32, diagram: &Diagram, activation: Subscription) -> Self {
+    fn new(position: f32, diagram: &Diagram, speed: Speed, activation: Subscription) -> Self {
         Self {
             position,
             is_onward: position < last_setting(diagram),
             rest: 0.,
+            speed,
             moved_at: None,
             still_for: 0.,
             next_change: None,
@@ -68,7 +72,7 @@ impl Playing {
 
     fn advance(&mut self, now: Instant, diagram: &Diagram) {
         let last = last_setting(diagram);
-        let speed = speed(diagram);
+        let pace = self.pace(diagram);
         let mut left = self.moved_at.replace(now).map_or(0., |before| {
             let gap = now.duration_since(before).as_secs_f32();
             gap.min(self.still_for + LONGEST_GAP)
@@ -80,9 +84,9 @@ impl Playing {
                 left -= rested;
                 continue;
             }
-            let time_to_end = self.way_to_end(last) / speed;
+            let time_to_end = self.way_to_end(last) / pace;
             if left < time_to_end {
-                let way = speed * left;
+                let way = pace * left;
                 self.position += if self.is_onward { way } else { -way };
                 return;
             }
@@ -116,13 +120,17 @@ impl Playing {
             };
             let way = to_next.min(self.way_to_end(last_setting(diagram)));
             // Right between two settings it is still on the one it came from.
-            way.max(0.) / speed(diagram) + 0.001
+            way.max(0.) / self.pace(diagram) + 0.001
         })
+    }
+
+    /// In settings for each second.
+    fn pace(&self, diagram: &Diagram) -> f32 {
+        ordinary_pace(diagram) * self.speed.factor()
     }
 }
 
-/// In settings for each second.
-fn speed(diagram: &Diagram) -> f32 {
+fn ordinary_pace(diagram: &Diagram) -> f32 {
     let count = diagram.setting_count();
     let one_way = if count < MANY_SETTINGS {
         (FOR_EACH_SETTING * count as f32).max(SHORTEST_WAY)
@@ -146,7 +154,8 @@ impl DiagramView {
             return;
         }
         let activation = cx.observe_window_activation(window, |_, _, cx| cx.notify());
-        self.playing = Some(Playing::new(self.position(cx), &diagram, activation));
+        let speed = self.speed(cx);
+        self.playing = Some(Playing::new(self.position(cx), &diagram, speed, activation));
         // Or it would play under a hand that still holds it and moves nothing.
         self.drag = None;
         cx.notify();
@@ -186,6 +195,7 @@ impl DiagramView {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        let speed = self.speed(cx);
         let Some(playing) = &mut self.playing else {
             return;
         };
@@ -196,6 +206,7 @@ impl DiagramView {
         let now = cx.background_executor().now();
         let only_real_settings = cx.reduce_motion();
         playing.advance(now, diagram);
+        playing.speed = speed;
         let setting = diagram.nearest(playing.position);
         let position = if only_real_settings {
             setting as f32

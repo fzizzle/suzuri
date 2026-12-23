@@ -17,6 +17,7 @@ mod on_paper;
 mod playing;
 mod reading;
 mod slider;
+mod speed;
 mod store;
 mod view;
 
@@ -36,6 +37,7 @@ pub(crate) use {
     glide::{Between, shapes_at},
     lines::PageSource,
     reading::{Unusable, drawing_as_written, read_diagram},
+    speed::Speed,
     store::{DiagramState, DiagramStore, ShownPage, has_store, kept_pages},
     view::DiagramView,
 };

@@ -26,6 +26,7 @@ mod row_start;
 mod sections;
 mod sheet;
 mod slider_page;
+mod speed_page;
 mod still_page;
 
 fn init_test(cx: &mut TestAppContext) {

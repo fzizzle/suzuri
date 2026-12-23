@@ -34,6 +34,7 @@ use super::{
     playing::Playing,
     reading::drawing_as_written,
     slider::{Part, ROW_HEIGHT, RowState, SliderRow},
+    speed::Speeds,
     store::{DiagramState, ShownPage, load_page},
 };
 use crate::{note_editor, note_font, range_in_note};
@@ -99,10 +100,10 @@ pub(super) struct Drag {
 }
 
 /// What a diagram needs only while it is in sight.
-struct Shown {
+pub(super) struct Shown {
     page: ShownPage,
     painter: DiagramPainter,
-    slider: SliderRow,
+    pub(super) slider: SliderRow,
     /// The element that ends this once it is not drawn anymore.
     element: EntityId,
     _changes: Subscription,
@@ -115,14 +116,15 @@ pub(crate) struct DiagramView {
     pub(super) diagrams: WeakEntity<NoteDiagrams>,
     /// The editor that draws it, which may be that of a callout, and its lines
     /// there.
-    editor: WeakEntity<Editor>,
+    pub(super) editor: WeakEntity<Editor>,
     range: Range<Anchor>,
-    focus_handle: FocusHandle,
+    pub(super) focus_handle: FocusHandle,
     chosen: Option<Chosen>,
     pub(super) motion: Motion,
     pub(super) playing: Option<Playing>,
+    pub(super) speeds: Speeds,
     pub(super) drag: Option<Drag>,
-    shown: Option<Shown>,
+    pub(super) shown: Option<Shown>,
     /// How wide the drawing was when it was last painted.
     width: Pixels,
     /// Where the cursor was in its line when it stepped onto the diagram, as a
@@ -196,6 +198,7 @@ impl DiagramView {
             chosen: None,
             motion: Motion::resting(0., cx.background_executor().now()),
             playing: None,
+            speeds: Speeds::default(),
             drag: None,
             shown: None,
             width: Pixels::ZERO,
@@ -442,6 +445,9 @@ impl DiagramView {
         if !self.focus_handle.is_focused(window) {
             return false;
         }
+        if self.press_speed_key(keystroke, cx) {
+            return true;
+        }
         let modifiers = keystroke.modifiers;
         let key = keystroke.key.as_str();
         // It would edit the note at a cursor nobody is looking at.
@@ -528,6 +534,14 @@ impl DiagramView {
             self.toggle_playing(window, cx);
             return;
         }
+        if part == Some(Part::Speed) {
+            let below = self
+                .shown
+                .as_ref()
+                .and_then(|shown| shown.slider.below_speed());
+            self.open_speed_menu(below.unwrap_or(event.position), window, cx);
+            return;
+        }
         if event.click_count > 1 {
             self.go_back_to_start(cx);
             return;
@@ -550,7 +564,7 @@ impl DiagramView {
                     self.glide_to_place(position, GLIDE, cx);
                 }
             }
-            Some(Part::Mark | Part::Text) | None => {}
+            Some(Part::Mark | Part::Text | Part::Speed) | None => {}
         }
     }
 
@@ -628,17 +642,20 @@ impl DiagramView {
                 this.update(cx, |this, cx| act(this, window, cx)).log_err();
             }
         };
+        let speeds = self
+            .diagram(cx)
+            .is_some_and(|diagram| diagram.setting_count() > 1)
+            .then(|| self.speed_entries(cx));
         let menu = ContextMenu::build(window, cx, |menu, _, _| {
             menu.entry("Copy Picture", None, entry(Self::copy_picture))
                 .entry("Save Picture As…", None, entry(Self::save_picture))
                 .entry("Open in Browser", None, entry(|this, _, cx| this.open(cx)))
+                .when_some(speeds, |menu, speeds| {
+                    menu.separator()
+                        .submenu("Speed", move |menu, _, _| speeds(menu))
+                })
         });
-        note_editor(&self.editor, cx)
-            .update(cx, |editor, cx| {
-                editor.deploy_mouse_context_menu(position, menu, window, cx);
-                cx.notify();
-            })
-            .log_err();
+        self.show_menu(menu, position, window, cx);
     }
 
     /// The chosen setting as SVG, from the file. What is kept of the page is
@@ -749,6 +766,7 @@ impl DiagramView {
             font: note_font(cx),
         };
         let mut cursor = CursorStyle::Arrow;
+        let speed = self.speed(cx);
         if let Some(shown) = &mut self.shown {
             shown.painter.paint(
                 &diagram,
@@ -771,6 +789,8 @@ impl DiagramView {
                     is_playing: self.playing.is_some(),
                     is_held: self.drag.as_ref().is_some_and(|drag| drag.is_live),
                     shows_focus: is_focused && window.last_input_was_keyboard(),
+                    speed,
+                    calls_for_speed: is_focused || self.speeds.is_menu_open(),
                 };
                 let row = Bounds::new(
                     point(origin.x, origin.y + height),
@@ -780,7 +800,7 @@ impl DiagramView {
                 shown.slider.paint(&diagram, row, state, font, window, cx);
                 cursor = match shown.slider.under_pointer {
                     _ if self.drag.is_some() => CursorStyle::ResizeLeftRight,
-                    Some(Part::Mark | Part::Track) => CursorStyle::PointingHand,
+                    Some(Part::Mark | Part::Track | Part::Speed) => CursorStyle::PointingHand,
                     Some(Part::Text) => CursorStyle::Arrow,
                     Some(Part::Picture) | None => CursorStyle::ResizeLeftRight,
                 };
