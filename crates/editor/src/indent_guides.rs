@@ -45,7 +45,9 @@ impl Editor {
             }
         });
 
-        if !show_indent_guides {
+        if !show_indent_guides || self.is_page()
+        /* SUZURI */
+        {
             return None;
         }
 

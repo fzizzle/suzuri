@@ -966,7 +966,9 @@ impl EditorElement {
             if editor.show_local_selections {
                 let mut layouts = Vec::new();
                 let newest = editor.selections.newest(&snapshot.display_snapshot);
+                let hidden_cursors = editor.cursors_hidden_on_page(); // SUZURI
                 for selection in local_selections.iter().cloned() {
+                    let selection_id = selection.id;
                     let is_empty = selection.start == selection.end;
                     let is_newest = selection == newest;
 
@@ -992,11 +994,14 @@ impl EditorElement {
                             .or_insert_with(LineHighlightSpec::default);
                         contains_non_empty_selection.selection |= !is_empty;
                     }
-                    layouts.push(layout);
+                    if !hidden_cursors.contains(&selection_id) {
+                        layouts.push(layout);
+                    }
                 }
 
                 let mut player = editor.current_user_player_color(cx);
-                if !editor.is_focused(window) {
+                // SUZURI: Part of a page can be an editor of its own that never has the focus.
+                if !editor.is_focused(window) && !editor.is_page() {
                     const UNFOCUS_EDITOR_SELECTION_OPACITY: f32 = 0.5;
                     player.selection = player.selection.opacity(UNFOCUS_EDITOR_SELECTION_OPACITY);
                 }
@@ -6161,10 +6166,11 @@ impl EditorElement {
                 ) {
                     window
                         .set_cursor_style(CursorStyle::DragCopy, &layout.position_map.text_hitbox);
-                } else if editor
-                    .hovered_link_state
-                    .as_ref()
-                    .is_some_and(|hovered_link_state| !hovered_link_state.links.is_empty())
+                } else if editor.is_over_page_link // SUZURI
+                    || editor
+                        .hovered_link_state
+                        .as_ref()
+                        .is_some_and(|hovered_link_state| !hovered_link_state.links.is_empty())
                 {
                     window.set_cursor_style(
                         CursorStyle::PointingHand,

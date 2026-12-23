@@ -239,6 +239,13 @@ impl EditorElement {
             cx.notify();
         }
 
+        // SUZURI
+        editor.hover_page_link(
+            point_for_position.as_valid().filter(|_| text_hovered),
+            &position_map.snapshot,
+            cx,
+        );
+
         // Don't trigger hover popover if mouse is hovering over context menu
         if text_hovered {
             let hint_glyph = position_map.inlay_hint_glyph_for_position(event.position);
@@ -659,6 +666,8 @@ impl EditorElement {
             .enabled
             && click_count == 1
             && !modifiers.shift
+            && !editor.is_page()
+        // SUZURI
         {
             let newest_anchor = editor.selections.newest_anchor();
             let snapshot = editor.snapshot(window, cx);
@@ -999,6 +1008,18 @@ impl EditorElement {
                 )
             {
                 editor.selection_drag_state = SelectionDragState::None;
+                cx.stop_propagation();
+                return;
+            }
+
+            // SUZURI: A page opens a link in its text without a modifier.
+            if let ClickEvent::Mouse(mouse_event) = event
+                && mouse_event.down.button == MouseButton::Left
+                && mouse_event.up.click_count == 1
+                && !mouse_event.up.modifiers.modified()
+                && let Some(position) = point.as_valid()
+                && editor.open_page_link(position, &position_map.snapshot, window, cx)
+            {
                 cx.stop_propagation();
                 return;
             }

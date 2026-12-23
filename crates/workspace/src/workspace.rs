@@ -3010,6 +3010,7 @@ impl Workspace {
 
     pub fn status_bar_visible(&self, cx: &App) -> bool {
         StatusBarSettings::get_global(cx).show
+            && !self.active_item(cx).is_some_and(|item| item.is_page(cx)) // SUZURI
     }
 
     pub fn multi_workspace(&self) -> Option<&WeakEntity<MultiWorkspace>> {
