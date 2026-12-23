@@ -423,6 +423,9 @@ pub struct SettingsContent {
     /// The settings for syncing a project with its git remote automatically.
     pub auto_sync: Option<AutoSyncSettingsContent>,
 
+    /// The settings for talking with Claude about the open note.
+    pub voice: Option<VoiceSettingsContent>, // SUZURI
+
     /// The settings for live Typst and LaTeX preview.
     pub typeset_preview: Option<TypesetPreviewSettingsContent>,
 
@@ -594,6 +597,7 @@ fallible_options::flattened_deserialize!(SettingsContent {
         git,
         // SUZURI: begin. The fork's own settings sections must be listed here too.
         markdown_live_preview, typeset_preview, citations, markdown_export, auto_sync,
+        voice,
         // SUZURI: end
         global_lsp_settings, image_viewer, markdown_preview, repl, helix_mode, hide_mouse,
         journal, log, line_indicator_format, language_models, copilot, outline_panel, project_panel,
@@ -1702,6 +1706,30 @@ pub struct AutoSyncSettingsContent {
     /// Default: 5
     pub pull_interval_minutes: Option<std::num::NonZeroU32>,
 }
+
+// SUZURI: begin. Voice mode.
+/// The settings for talking with Claude about the open note.
+#[with_fallible_options]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, MergeFrom, Default, PartialEq)]
+pub struct VoiceSettingsContent {
+    /// The model that answers. "auto" takes Claude Opus, and Claude Sonnet
+    /// when the note and what goes with it are long. A Claude model such as
+    /// "sonnet" is used for every note. "provider/model" names a model that
+    /// is set up in Suzuri, for example "ollama/qwen3:8b".
+    ///
+    /// Default: "auto"
+    pub model: Option<String>,
+    /// Whether answers are written on the page instead of spoken.
+    ///
+    /// Default: false
+    pub quiet: Option<bool>,
+    /// Whether pressing Shift twice starts and ends a talk. Pressing it once
+    /// stops a sentence that is being spoken, whatever this says.
+    ///
+    /// Default: true
+    pub shift_twice: Option<bool>,
+}
+// SUZURI: end
 
 /// The settings for live Typst and LaTeX preview.
 #[with_fallible_options]

@@ -1,3 +1,6 @@
+//! Talking with Claude about the note that is open: the commands, the keys and
+//! what is drawn on the page.
+
 pub mod apply;
 pub mod follow;
 pub mod gather;
@@ -10,3 +13,217 @@ pub mod talking;
 pub mod timings;
 pub mod view;
 pub mod words;
+
+#[cfg(test)]
+mod tests;
+
+use command_palette_hooks::CommandPaletteFilter;
+use editor::Editor;
+use gpui::{
+    App, AppContext as _, Context, Div, Entity, Global, InteractiveElement as _, PromptLevel,
+    Window, actions, prelude::FluentBuilder as _,
+};
+use markdown_live_preview::is_live_preview_enabled;
+use project::DisableAiSettings;
+use settings::{RegisterSetting, Settings, SettingsStore, update_settings_file};
+use workspace::Workspace;
+
+pub use view::{StartedBy, TalkView, UserRequest};
+
+actions!(
+    voice,
+    [
+        /// Starts talking with Claude about this note, or ends the talk.
+        ToggleTalking,
+        /// Asks Claude about this note in writing.
+        WriteQuestion,
+        /// Has answers written instead of spoken, or spoken again.
+        ToggleQuiet,
+        /// Stops the sentence that is being spoken. The talk goes on.
+        StopSpeaking,
+        /// Deletes every stored talk.
+        DeleteAllTalks,
+    ]
+);
+
+const NAMESPACE: &str = "voice";
+const MARKDOWN: &str = "Markdown";
+
+/// Settings for talking about a note.
+#[derive(Clone, Debug, PartialEq, RegisterSetting)]
+pub struct VoiceSettings {
+    /// Read with `ModelChoice::parse`.
+    pub model: String,
+    pub quiet: bool,
+    pub shift_twice: bool,
+}
+
+impl Settings for VoiceSettings {
+    fn from_settings(content: &settings::SettingsContent) -> Self {
+        let content = content.voice.clone().unwrap_or_default();
+        Self {
+            model: content.model.unwrap_or_else(|| "auto".into()),
+            quiet: content.quiet.unwrap_or(false),
+            shift_twice: content.shift_twice.unwrap_or(true),
+        }
+    }
+}
+
+struct Voice {
+    view: Entity<TalkView>,
+    /// What was last acted on, `None` before the first time.
+    is_enabled: Option<bool>,
+}
+
+impl Global for Voice {}
+
+/// Whether there is a voice at all: with AI switched off there is none.
+pub fn is_enabled(cx: &App) -> bool {
+    !DisableAiSettings::get_global(cx).disable_ai
+}
+
+/// Call it after live preview and the command list are set up.
+pub fn init(cx: &mut App) {
+    let view = cx.new(|_| TalkView::default());
+    // What runs the talk belongs here: it listens to the view's requests.
+    cx.set_global(Voice {
+        view,
+        is_enabled: None,
+    });
+    follow_settings(cx);
+    cx.observe_global::<SettingsStore>(follow_settings).detach();
+    cx.observe_new(|workspace: &mut Workspace, _window, _cx| {
+        workspace.register_action_renderer(offer_commands);
+    })
+    .detach();
+}
+
+pub(crate) fn talk_view(cx: &App) -> Option<Entity<TalkView>> {
+    cx.try_global::<Voice>().map(|voice| voice.view.clone())
+}
+
+fn follow_settings(cx: &mut App) {
+    let Some(view) = talk_view(cx) else {
+        return;
+    };
+    let is_enabled = is_enabled(cx);
+    let note = view.read(cx).note();
+    if !is_enabled || note.is_some_and(|note| is_kept_from_ai(&note, cx)) {
+        view.update(cx, |view, cx| view.close(cx));
+    }
+    if cx.global::<Voice>().is_enabled == Some(is_enabled) {
+        return;
+    }
+    cx.global_mut::<Voice>().is_enabled = Some(is_enabled);
+    CommandPaletteFilter::update_global(cx, |filter, _| {
+        if is_enabled {
+            filter.show_namespace(NAMESPACE);
+        } else {
+            filter.hide_namespace(NAMESPACE);
+        }
+    });
+    cx.refresh_windows();
+}
+
+/// Whether the project a note belongs to has AI switched off.
+fn is_kept_from_ai(note: &Entity<Editor>, cx: &App) -> bool {
+    let buffer = note.read(cx).buffer().read(cx).as_singleton();
+    DisableAiSettings::is_ai_disabled_for_buffer(buffer.as_ref(), cx)
+}
+
+/// The note in front, if it can be talked about. Runs on every render, so it
+/// looks at nothing that grows with the note.
+pub(crate) fn note_in_front(workspace: &Workspace, cx: &App) -> Option<Entity<Editor>> {
+    let note = workspace.active_item_as::<Editor>(cx)?;
+    let editor = note.read(cx);
+    let buffer = editor.buffer().read(cx).as_singleton()?;
+    let language = buffer.read(cx).language()?;
+    (language.name() == MARKDOWN
+        && is_live_preview_enabled(editor, cx)
+        && !is_kept_from_ai(&note, cx))
+    .then_some(note)
+}
+
+/// Each command only while it can do something, so that its menu item is grey
+/// otherwise.
+fn offer_commands(
+    div: Div,
+    workspace: &Workspace,
+    _window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Div {
+    let Some(view) = talk_view(cx).filter(|_| is_enabled(cx)) else {
+        return div;
+    };
+    let has_note = note_in_front(workspace, cx).is_some();
+    let view = view.read(cx);
+    let (is_talking, is_speaking) = (view.is_talking(), view.is_speaking());
+    div.on_action(
+        cx.listener(|_, _: &DeleteAllTalks, window, cx| ask_to_delete_all_talks(window, cx)),
+    )
+    .when(has_note || is_talking, |div| {
+        div.on_action(cx.listener(|workspace, _: &ToggleTalking, _window, cx| {
+            let note = note_in_front(workspace, cx);
+            update_talk_view(cx, |view, cx| {
+                view.toggle(note, cx);
+            });
+        }))
+        .on_action(
+            cx.listener(|workspace, _: &ToggleQuiet, _window, cx| toggle_quiet(workspace, cx)),
+        )
+    })
+    .when(has_note && !is_talking, |div| {
+        div.on_action(cx.listener(|workspace, _: &WriteQuestion, _window, cx| {
+            if let Some(note) = note_in_front(workspace, cx) {
+                update_talk_view(cx, |_, cx| {
+                    cx.emit(UserRequest::Start {
+                        note,
+                        by: StartedBy::Writing,
+                    })
+                });
+            }
+        }))
+    })
+    .when(is_speaking, |div| {
+        div.on_action(cx.listener(|_, _: &StopSpeaking, _window, cx| {
+            update_talk_view(cx, |_, cx| cx.emit(UserRequest::StopSpeech));
+        }))
+    })
+}
+
+fn update_talk_view(cx: &mut App, update: impl FnOnce(&mut TalkView, &mut Context<TalkView>)) {
+    if let Some(view) = talk_view(cx) {
+        view.update(cx, update);
+    }
+}
+
+fn toggle_quiet(workspace: &Workspace, cx: &mut Context<Workspace>) {
+    let quiet = !VoiceSettings::get_global(cx).quiet;
+    update_settings_file(workspace.app_state().fs.clone(), cx, move |content, _| {
+        content.voice.get_or_insert_default().quiet = Some(quiet);
+    });
+    update_talk_view(cx, |view, cx| {
+        if view.is_talking() {
+            cx.emit(UserRequest::Quiet(quiet));
+        }
+    });
+}
+
+fn ask_to_delete_all_talks(window: &mut Window, cx: &mut Context<Workspace>) {
+    let answer = window.prompt(
+        PromptLevel::Warning,
+        "Delete every stored talk?",
+        Some("This cannot be undone."),
+        &["Delete", "Cancel"],
+        cx,
+    );
+    cx.spawn(async move |_, cx| {
+        if answer.await == Ok(0) {
+            cx.update(delete_all_talks);
+        }
+    })
+    .detach();
+}
+
+/// Nothing stores a talk yet. What runs the talk deletes them here.
+fn delete_all_talks(_cx: &mut App) {}

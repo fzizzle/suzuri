@@ -24332,6 +24332,7 @@ dependencies = [
  "suzuri_recovery",
  "suzuri_sync",
  "suzuri_update",
+ "suzuri_voice_ui",
  "svg_preview",
  "sysinfo 0.39.6",
  "system_specs",
