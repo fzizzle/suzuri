@@ -147,6 +147,8 @@ impl DiagramView {
         }
         let activation = cx.observe_window_activation(window, |_, _, cx| cx.notify());
         self.playing = Some(Playing::new(self.position(cx), &diagram, activation));
+        // Or it would play under a hand that still holds it and moves nothing.
+        self.drag = None;
         cx.notify();
 
         let this = cx.weak_entity();

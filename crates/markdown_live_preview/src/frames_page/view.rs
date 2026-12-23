@@ -90,7 +90,7 @@ struct Chosen {
     value: SharedString,
 }
 
-struct Drag {
+pub(super) struct Drag {
     /// Where the pointer went down on the picture, and the place on the slider
     /// it was at. `None` on the slider, where the dot is under the pointer.
     picture: Option<(Pixels, f32)>,
@@ -121,13 +121,15 @@ pub(crate) struct DiagramView {
     chosen: Option<Chosen>,
     pub(super) motion: Motion,
     pub(super) playing: Option<Playing>,
-    drag: Option<Drag>,
+    pub(super) drag: Option<Drag>,
     shown: Option<Shown>,
     /// How wide the drawing was when it was last painted.
     width: Pixels,
     /// Take the keys and give them back. Only while it has the focus.
     holding: Option<[Subscription; 2]>,
-    _blur: Subscription,
+    /// The reader has gone back to the text from here.
+    is_left: bool,
+    _focus: [Subscription; 2],
 }
 
 /// Lives as long as the element it was made for is drawn.
@@ -169,6 +171,18 @@ impl DiagramView {
             this.holding = None;
             cx.notify();
         });
+        // A window that is active again gives the focus back, and so does the
+        // editor after a dialog. The editor may still do so when the reader has
+        // gone on to the text since.
+        let focus = cx.on_focus(&focus_handle, window, |this, window, cx| {
+            if this.is_left {
+                if let Some(note) = note_editor(&this.editor, cx).upgrade() {
+                    window.focus(&note.focus_handle(cx), cx);
+                }
+            } else if this.holding.is_none() {
+                this.hold_keys(window, cx);
+            }
+        });
         Self {
             target,
             replaces_picture,
@@ -183,7 +197,8 @@ impl DiagramView {
             shown: None,
             width: Pixels::ZERO,
             holding: None,
-            _blur: blur,
+            is_left: false,
+            _focus: [focus, blur],
         }
     }
 
@@ -369,8 +384,13 @@ impl DiagramView {
     // --- Keys ---
 
     pub(crate) fn take_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.is_left = false;
         window.focus(&self.focus_handle, cx);
+        self.hold_keys(window, cx);
         cx.notify();
+    }
+
+    fn hold_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(note) = note_editor(&self.editor, cx).upgrade() else {
             return;
         };
@@ -390,6 +410,7 @@ impl DiagramView {
             if matches!(event, EditorEvent::SelectionsChanged { local: true })
                 && this.focus_handle.is_focused(window)
             {
+                this.is_left = true;
                 window.focus(&note.focus_handle(cx), cx);
             }
         });
@@ -439,6 +460,7 @@ impl DiagramView {
 
     /// Goes back to the text, or on to a diagram that is next.
     fn leave(&mut self, onward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.is_left = true;
         let (note, range) = range_in_note(&self.editor, self.range.clone(), cx);
         if let Some(note) = note.upgrade() {
             block::leave(&note, &range, onward, window, cx);
@@ -460,7 +482,11 @@ impl DiagramView {
         }
         let this = cx.weak_entity();
         window.defer(cx, move |window, cx| {
-            let has_focus = this.read_with(cx, |this, _| this.focus_handle.is_focused(window));
+            let has_focus = this.update(cx, |this, _| {
+                let has_focus = this.focus_handle.is_focused(window);
+                this.is_left |= has_focus;
+                has_focus
+            });
             if has_focus.unwrap_or(false) {
                 window.focus(&note.focus_handle(cx), cx);
             }
@@ -515,6 +541,7 @@ impl DiagramView {
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let stands_at = self.position(cx);
         let Some(drag) = &mut self.drag else {
             return;
         };
@@ -524,11 +551,16 @@ impl DiagramView {
         }
         cx.stop_propagation();
         let x = event.position.x;
-        drag.is_live |= drag
-            .picture
-            .is_none_or(|(from, _)| f32::from(x - from).abs() >= DRAG_THRESHOLD);
-        if !drag.is_live {
-            return;
+        if !drag.is_live
+            && let Some((from, position)) = &mut drag.picture
+        {
+            if f32::from(x - *from).abs() < DRAG_THRESHOLD {
+                return;
+            }
+            // The press may have stopped it between two settings, and since
+            // then it has come to rest.
+            *position = stands_at;
+            drag.is_live = true;
         }
         let position = match drag.picture {
             Some((from, position)) => {

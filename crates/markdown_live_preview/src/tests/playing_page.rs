@@ -167,6 +167,30 @@ async fn test_what_stops_a_diagram_and_what_does_not(cx: &mut TestAppContext) {
     frame(&mut vault, 120);
     assert_eq!(place(&mut vault, 0), (1, 1.));
 
+    // Also when it has come to rest under the hand meanwhile.
+    play_on(&mut vault);
+    vault
+        .cx
+        .simulate_mouse_down(picture, MouseButton::Left, none);
+    frame(&mut vault, 120);
+    assert_at(&mut vault, 1.);
+    vault
+        .cx
+        .simulate_mouse_move(moved, Some(MouseButton::Left), none);
+    assert_at(&mut vault, 1.4);
+
+    // Started while it is held, it plays, and the hand has let go of it.
+    vault.cx.simulate_keystrokes("space");
+    draw_changes(&mut vault);
+    frames(&mut vault, 1);
+    vault
+        .cx
+        .simulate_mouse_move(picture, Some(MouseButton::Left), none);
+    assert_at(&mut vault, 1.5);
+    vault.cx.simulate_mouse_up(picture, MouseButton::Left, none);
+    frames(&mut vault, 1);
+    assert_at(&mut vault, 1.6);
+
     play_on(&mut vault);
     let track = track(&mut vault, 0);
     click(&mut vault, track.center());
@@ -209,6 +233,37 @@ async fn test_a_playing_diagram_waits_for_its_window(cx: &mut TestAppContext) {
     draw_changes(&mut vault);
     frames(&mut vault, 1);
     assert_at(&mut vault, 2.8);
+
+    // The keys are still those of the diagram.
+    assert!(is_focused(&mut vault, 0));
+    press(&mut vault, "space");
+    assert!(!is_playing(&mut vault, 0));
+    press(&mut vault, "backspace");
+    assert_eq!(text(&mut vault), NOTE);
+
+    // As they are when the editor gives it back the focus, which it does after
+    // a dialog and when the note's tab is shown again.
+    let note = vault.editor.clone();
+    vault
+        .cx
+        .update(|window, cx| window.focus(&note.focus_handle(cx), cx));
+    draw(&mut vault);
+    draw(&mut vault);
+    press(&mut vault, "space");
+    assert!(is_playing(&mut vault, 0));
+
+    // But not anymore when the reader has gone back to the text.
+    vault.cx.deactivate_window();
+    draw(&mut vault);
+    vault.cx.update(|window, _| window.activate_window());
+    vault.cx.run_until_parked();
+    draw(&mut vault);
+    press(&mut vault, "space escape escape");
+    draw(&mut vault);
+    draw(&mut vault);
+    assert!(note_has_focus(&mut vault));
+    vault.cx.simulate_input("!");
+    assert_eq!(text(&mut vault), "Intro\n\n![[x.html]]\n!\nEnd\n");
 }
 
 #[gpui::test]
@@ -346,4 +401,29 @@ async fn test_a_page_changed_on_disk_plays_on(cx: &mut TestAppContext) {
     vault.write("x.html", "<p>An ordinary page</p>").await;
     frames(&mut vault, 40);
     assert_eq!(frame(&mut vault, 50), 0);
+}
+
+#[gpui::test]
+async fn test_the_slider_keeps_its_length(cx: &mut TestAppContext) {
+    let svgs = vec![svg(""); 3];
+    let long = page(json!({
+        "label": "Height =", "values": [1, 22, 333333], "start": 0, "unit": "m", "svgs": svgs,
+    }));
+    let note = "![[x.html]]\n\n![[y.html|60]]\n\nEnd\n";
+    let mut vault = open(cx, note, &[("x.html", &long), ("y.html", &long)]).await;
+    let diagram = bounds(&mut vault, "mdlp-page-x");
+    let at_start = track(&mut vault, 0);
+    assert!(at_start.size.width >= px(32.), "{at_start:?}");
+    assert!(at_start.right() < diagram.right() - px(40.), "{at_start:?}");
+    click(&mut vault, at_start.center());
+    press(&mut vault, "end");
+    frame(&mut vault, 120);
+    assert_eq!(place(&mut vault, 0), (2, 2.));
+    assert_eq!(track(&mut vault, 0), at_start);
+
+    // Where the text does not fit there is still something to hold.
+    let narrow = bounds(&mut vault, "mdlp-page-y");
+    let track = track(&mut vault, 1);
+    assert!(track.size.width > px(0.));
+    assert!(track.right() < narrow.right());
 }
