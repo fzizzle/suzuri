@@ -15,6 +15,7 @@ mod ask_again;
 mod before_edit;
 mod callout_title;
 mod comments;
+mod mouse_before_paint;
 mod note_files;
 mod number_check;
 mod pdf_page;
