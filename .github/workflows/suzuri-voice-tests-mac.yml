@@ -41,6 +41,8 @@ jobs:
         with:
           tool: nextest
       - run: cargo nextest run --locked --no-fail-fast -p suzuri_voice
-      - run: cargo nextest run --locked --no-fail-fast -p suzuri_voice_ui
+      - if: ${{ !cancelled() }}
+        run: cargo nextest run --locked --no-fail-fast -p suzuri_voice_ui
       # Parts of it are compiled for the Mac only.
-      - run: cargo clippy --locked -p suzuri_voice --all-targets -- -D warnings
+      - if: ${{ !cancelled() }}
+        run: cargo clippy --locked -p suzuri_voice --all-targets -- -D warnings
