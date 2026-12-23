@@ -2615,6 +2615,152 @@ mod tests {
         }
     }
 
+    // SUZURI: Lines hidden with the line break before them, among folds, inlays and edits. See
+    // `FoldPoint::to_inlay_point`.
+    #[gpui::test(iterations = 100)]
+    fn test_random_hidden_lines(cx: &mut gpui::App, mut rng: StdRng) {
+        init_test(cx);
+        let operations = env::var("OPERATIONS")
+            .map(|i| i.parse().expect("invalid `OPERATIONS` variable"))
+            .unwrap_or(10);
+
+        let buffer = if rng.random() {
+            let len = rng.random_range(0..60);
+            let text = RandomCharIter::new(&mut rng).take(len).collect::<String>();
+            MultiBuffer::build_simple(&text, cx)
+        } else {
+            MultiBuffer::build_random(&mut rng, cx)
+        };
+        let mut buffer_snapshot = buffer.read(cx).snapshot(cx);
+        let (mut inlay_map, mut inlay_snapshot) = InlayMap::new(buffer_snapshot.clone());
+        let mut map = FoldMap::new(inlay_snapshot.clone()).0;
+        let mut next_inlay_id = 0;
+        for _ in 0..operations {
+            let mut inlay_edits = Vec::new();
+            match rng.random_range(0..=100) {
+                0..=19 => {
+                    map.randomly_mutate(&mut rng);
+                }
+                20..=39 => {
+                    (inlay_snapshot, inlay_edits) =
+                        inlay_map.randomly_mutate(&mut next_inlay_id, &mut rng);
+                }
+                40..=59 => {
+                    let subscription = buffer.update(cx, |buffer, _| buffer.subscribe());
+                    let edit_count = rng.random_range(1..=5);
+                    buffer.update(cx, |buffer, cx| {
+                        buffer.randomly_mutate(&mut rng, edit_count, cx)
+                    });
+                    buffer_snapshot = buffer.read(cx).snapshot(cx);
+                    (inlay_snapshot, inlay_edits) = inlay_map
+                        .sync(buffer_snapshot.clone(), subscription.consume().into_inner());
+                }
+                _ => {
+                    let mut concealments = Vec::new();
+                    let mut offset = 0;
+                    let text = buffer_snapshot.text();
+                    for line in text.split_inclusive('\n') {
+                        let range = offset..offset + line.trim_end_matches('\n').len();
+                        offset += line.len();
+                        // What hides a line takes the line break before it, the one after it, or
+                        // neither.
+                        let range = match rng.random_range(0..6) {
+                            0..=2 => range.start.saturating_sub(1)..range.end,
+                            3 => range.start..offset,
+                            4 => range,
+                            _ => continue,
+                        };
+                        concealments.push(Concealment {
+                            range: buffer_snapshot.anchor_after(MultiBufferOffset(range.start))
+                                ..buffer_snapshot.anchor_before(MultiBufferOffset(range.end)),
+                            placeholder: FoldPlaceholder {
+                                merge_adjacent: false,
+                                ..FoldPlaceholder::test()
+                            },
+                            content_key: 0,
+                        });
+                    }
+                    concealments.dedup_by(|next, previous| {
+                        next.range.start.to_offset(&buffer_snapshot)
+                            < previous.range.end.to_offset(&buffer_snapshot)
+                    });
+                    let (mut writer, _, _) = map.write(inlay_snapshot.clone(), Vec::new());
+                    writer.set_concealments(TypeId::of::<Concealment>(), concealments);
+                }
+            }
+            let (snapshot, _) = map.read(inlay_snapshot.clone(), inlay_edits);
+
+            let text = snapshot.text();
+            let inlay_text = inlay_snapshot.text();
+            let mut fold_point = FoldPoint::new(0, 0);
+            let mut last_inlay_point = InlayPoint::default();
+            for (index, c) in text.char_indices().chain([(text.len(), '\n')]) {
+                let fold_offset = FoldOffset(MultiBufferOffset(index));
+                assert_eq!(fold_point.to_offset(&snapshot), fold_offset);
+                assert_eq!(fold_offset.to_point(&snapshot), fold_point);
+                let inlay_point = fold_point.to_inlay_point(&snapshot);
+                assert!(
+                    inlay_point >= last_inlay_point,
+                    "{fold_point:?} in {text:?}"
+                );
+                last_inlay_point = inlay_point;
+                let inlay_offset = inlay_snapshot.to_offset(inlay_point);
+                if c == '\n'
+                    && let Some(column) = fold_point.column().checked_sub("⋯".len() as u32)
+                    && let hidden = FoldPoint::new(fold_point.row(), column)
+                    && snapshot.placeholder_range_at(hidden) == Some(hidden..fold_point)
+                {
+                    let start = inlay_snapshot.to_offset(hidden.to_inlay_point(&snapshot));
+                    let is_concealed =
+                        snapshot.is_offset_concealed(inlay_snapshot.to_buffer_offset(start));
+                    if is_concealed && inlay_text[start.0.0..].starts_with('\n') {
+                        assert_eq!(inlay_offset, start, "the end of {:?}", fold_point.row());
+                    }
+                }
+                // Where the point goes back to is no other place to the reader.
+                let back = snapshot.to_fold_point(inlay_point, Right);
+                assert_eq!(back.to_inlay_point(&snapshot), inlay_point);
+                if back != fold_point {
+                    assert_eq!(&text[back.to_offset(&snapshot).0.0..index], "⋯");
+                    assert_eq!(c, '\n', "{fold_point:?} in {text:?}");
+                    assert!(inlay_text[inlay_offset.0.0..].starts_with('\n'));
+                } else {
+                    assert_eq!(inlay_offset, fold_offset.to_inlay_offset(&snapshot));
+                }
+                if c == '\n' {
+                    fold_point = FoldPoint::new(fold_point.row() + 1, 0);
+                } else {
+                    *fold_point.column_mut() += c.len_utf8() as u32;
+                }
+            }
+
+            let mut last = [FoldPoint::default(); 2];
+            for (index, _) in inlay_text.char_indices().chain([(inlay_text.len(), ' ')]) {
+                let inlay_point = inlay_snapshot.to_point(InlayOffset(MultiBufferOffset(index)));
+                for (last, bias) in last.iter_mut().zip([Left, Right]) {
+                    let fold_point = snapshot.to_fold_point(inlay_point, bias);
+                    assert!(fold_point >= *last);
+                    assert!(bias == Right || fold_point.to_inlay_point(&snapshot) <= inlay_point);
+                    *last = fold_point;
+                }
+            }
+
+            for row in 0..=snapshot.max_point().row() {
+                let mut last = InlayPoint::default();
+                for column in 0..=snapshot.line_len(row) + 1 {
+                    let point = FoldPoint::new(row, column);
+                    let [left, right] = [Left, Right].map(|bias| {
+                        let clipped = snapshot.clip_point(point, bias);
+                        assert_eq!(snapshot.clip_point(clipped, bias), clipped);
+                        clipped.to_inlay_point(&snapshot)
+                    });
+                    assert!(last <= left && left <= right, "{point:?} in {text:?}");
+                    last = left;
+                }
+            }
+        }
+    }
+
     #[gpui::test]
     fn test_buffer_rows(cx: &mut gpui::App) {
         let text = sample_text(6, 6, 'a') + "\n";
