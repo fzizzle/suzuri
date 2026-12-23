@@ -157,10 +157,11 @@ impl TalkView {
 
     /// What the microphone hears, from 0 to 1, as often as it is known.
     pub fn set_level(&mut self, level: f32, cx: &mut Context<Self>) {
-        if self.note.is_none() || self.line.look().is_none() || cx.reduce_motion() {
+        if self.note.is_none() || self.line.look().is_none() {
             return;
         }
-        self.line.set_level(level);
+        self.line
+            .set_level(if cx.reduce_motion() { 0. } else { level });
         if self.follows_level.is_some() || !self.line.follows_level() {
             return;
         }
@@ -168,6 +169,10 @@ impl TalkView {
             loop {
                 cx.background_executor().timer(LEVEL_EVERY).await;
                 let goes_on = view.update(cx, |view, cx| {
+                    // It may have been switched on since the last level.
+                    if cx.reduce_motion() {
+                        view.line.set_level(0.);
+                    }
                     view.line.step_level();
                     view.redraw(cx);
                     let goes_on = view.line.follows_level();
@@ -191,11 +196,16 @@ impl TalkView {
 
     /// What the student means by "this", which is what the line lies beside.
     pub fn this(&self, cx: &mut App) -> Option<Thing> {
-        let is_shown = self.line.look().is_some() && !self.subject.is_stale;
-        if is_shown && self.subject.beside.is_some() {
-            return self.subject.beside.clone();
+        let note = self.note()?;
+        if self.line.look().is_some()
+            && !self.subject.is_stale
+            && let Some(beside) = &self.subject.beside
+            // Until the page has settled it can be scrolled away.
+            && bounds_of(&note, beside, cx).is_some()
+        {
+            return Some(beside.clone());
         }
-        self.find_subject(&self.note()?, cx)
+        self.find_subject(&note, cx)
     }
 
     /// Shows these words in place of the ones before them.
@@ -954,6 +964,12 @@ mod tests {
         };
         let first = beside(cx);
         scroll_to(60., &note, cx);
+        // Nobody means a thing that is out of their sight.
+        let meant = this(&desk, cx).expect("there is something to talk about");
+        cx.read(|cx| {
+            assert!(!meant.is_same(&first, &text_of(&note, cx)));
+            assert!(bounds_of(&note, &meant, cx).is_some());
+        });
         wait(Duration::from_millis(249), cx);
         assert!(cx.read(|cx| beside_is(&desk, &first, &note, cx)));
         assert_eq!(line(&desk, cx), None, "it went out of sight with the text");
@@ -1013,6 +1029,31 @@ mod tests {
         assert_eq!(line(&desk, cx), None);
         frames(cx);
         assert_eq!(frames(cx), 0);
+    }
+
+    #[gpui::test]
+    async fn test_reduced_motion_switched_on_while_the_line_bends(cx: &mut TestAppContext) {
+        let (desk, _, cx) = listen(&long_note(), cx).await;
+        for level_afterwards in [Some(0.6), Some(0.), None] {
+            cx.update(|_, cx| cx.set_reduce_motion(false));
+            look(LineLook::Hearing, &desk, cx);
+            desk.update_view(cx, |view, _, cx| view.set_level(0.6, cx));
+            wait(LEVEL_EVERY * 10, cx);
+            assert!(cx.read(|cx| desk.view.read(cx).follows_level.is_some()));
+
+            cx.update(|_, cx| cx.set_reduce_motion(true));
+            if let Some(level) = level_afterwards {
+                desk.update_view(cx, |view, _, cx| view.set_level(level, cx));
+            }
+            look(LineLook::Listening, &desk, cx);
+            wait(Duration::from_secs(1), cx);
+            assert!(
+                cx.read(|cx| desk.view.read(cx).follows_level.is_none()),
+                "after {level_afterwards:?}"
+            );
+            frames(cx);
+            assert_eq!(frames(cx), 0);
+        }
     }
 
     fn places(note: &Entity<Editor>, cx: &mut VisualTestContext) -> Vec<Bounds<Pixels>> {
