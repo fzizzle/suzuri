@@ -11079,6 +11079,7 @@ dependencies = [
  "gpui",
  "http_client",
  "log",
+ "markdown_live_preview",
  "paths",
  "project",
  "pulldown-cmark 0.13.6",

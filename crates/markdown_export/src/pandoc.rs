@@ -18,6 +18,8 @@ use anyhow::{Context as _, Result, bail};
 use github_releases::AssetKind;
 use typeset_preview::Downloader;
 
+use crate::preprocess::{Drawing, escape_text};
+
 /// The pinned Pandoc release, bumped deliberately rather than tracking latest.
 const PANDOC_TAG: &str = "3.11";
 const PANDOC_REPOSITORY: &str = "jgm/pandoc";
@@ -89,6 +91,8 @@ pub struct Conversion {
     pub format: Format,
     /// Markdown already rewritten into Pandoc's dialect.
     pub source: String,
+    /// Pages whose drawing goes where `source` has an image for it.
+    pub drawings: Vec<Drawing>,
     pub output: PathBuf,
     /// The note's own folder: the working directory for the run, so relative
     /// image paths resolve the way they do in the preview.
@@ -273,7 +277,19 @@ const READER: &str = "markdown+mark+hard_line_breaks+autolink_bare_uris\
 pub async fn convert(conversion: Conversion, tools: Tools) -> Result<()> {
     let staging = tempfile::tempdir().context("creating a temporary directory for the export")?;
     let input = staging.path().join("document.md");
-    std::fs::write(&input, &conversion.source).context("writing the document to convert")?;
+    let source = stage_drawings(
+        &conversion.source,
+        &conversion.drawings,
+        &conversion.resource_directory,
+        staging.path(),
+    )?;
+    std::fs::write(&input, source).context("writing the document to convert")?;
+    let resource_path = if conversion.drawings.is_empty() {
+        conversion.resource_directory.clone().into_os_string()
+    } else {
+        std::env::join_paths([conversion.resource_directory.as_path(), staging.path()])
+            .context("looking for pictures in the note's folder")?
+    };
 
     let csl_path = match &conversion.csl {
         Some(CslInput::Xml(xml)) => {
@@ -292,7 +308,7 @@ pub async fn convert(conversion: Conversion, tools: Tools) -> Result<()> {
         .arg("--output")
         .arg(&conversion.output)
         .arg("--resource-path")
-        .arg(&conversion.resource_directory)
+        .arg(resource_path)
         .current_dir(&conversion.resource_directory);
 
     if let Some(writer) = conversion.format.writer() {
@@ -347,6 +363,30 @@ pub async fn convert(conversion: Conversion, tools: Tools) -> Result<()> {
         return Ok(());
     }
     bail!("{}", failure_message(&output.stderr, &output.stdout));
+}
+
+/// Writes the drawings the document shows to the staging folder. A page that
+/// has none leaves its name in the text, as it does in the preview.
+fn stage_drawings(
+    source: &str,
+    drawings: &[Drawing],
+    note_directory: &Path,
+    staging: &Path,
+) -> Result<String> {
+    let mut source = source.to_string();
+    for drawing in drawings {
+        let directory = drawing.directory.as_deref().unwrap_or(note_directory);
+        match drawing.page.first_drawing(directory) {
+            Ok(svg) => std::fs::write(staging.join(&drawing.file_name), svg)
+                .context("writing a drawing of the document")?,
+            Err(reason) => {
+                log::info!("exporting only the name of a page: {reason:#}");
+                let name = escape_text(&drawing.page.file_name());
+                source = source.replacen(&drawing.image, &name, 1);
+            }
+        }
+    }
+    Ok(source)
 }
 
 /// The PATH with `directory` in front, so Pandoc finds a provisioned engine by
@@ -428,6 +468,61 @@ fn number_after(text: &str, prefix: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn exported(note: &str, directory: &Path) -> (String, tempfile::TempDir) {
+        struct EmptyVault;
+        impl crate::preprocess::Vault for EmptyVault {
+            fn resolve(&self, _: &str, _: Option<&Path>) -> Option<PathBuf> {
+                None
+            }
+
+            fn read(&self, _: &Path) -> Option<String> {
+                None
+            }
+        }
+        let output =
+            crate::preprocess::preprocess(note, Some(directory), &EmptyVault, &Default::default());
+        let staging = tempfile::tempdir().expect("a staging folder");
+        let source = stage_drawings(&output.text, &output.drawings, directory, staging.path())
+            .expect("the drawings are written");
+        (source, staging)
+    }
+
+    #[test]
+    fn a_page_is_exported_as_the_drawing_it_starts_with() {
+        let vault = tempfile::tempdir().expect("a vault");
+        std::fs::create_dir(vault.path().join(".obsidian")).expect("marked as one");
+        let week = vault.path().join("week");
+        std::fs::create_dir(&week).expect("a folder in it");
+        let drawing = |color: &str| {
+            format!(
+                "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 10'>\
+                 <rect width='20' height='10' fill='#fafafa'/>\
+                 <circle cx='5' cy='5' r='2' fill='{color}'/></svg>"
+            )
+        };
+        let page = format!(
+            "<script id=\"frames\" type=\"application/json\">\
+             {{\"label\": \"a\", \"values\": [0, 1], \"start\": 1, \"svgs\": [\"{}\", \"{}\"]}}</script>",
+            drawing("#112233"),
+            drawing("#445566"),
+        );
+        std::fs::write(vault.path().join("a page.html"), page).expect("the page is written");
+        std::fs::write(week.join("old_page.html"), "<p>nothing</p>").expect("written too");
+
+        let (source, staging) = exported(
+            "<iframe src=\"file:///elsewhere/a%20page.html\"></iframe>\n\n![[old_page.html]]\n\n\
+             ![](gone.html)\n",
+            &week,
+        );
+        assert_eq!(
+            source,
+            "![](suzuri-drawing-1.svg)\n\nold\\_page.html\n\ngone.html\n"
+        );
+        let written = std::fs::read_to_string(staging.path().join("suzuri-drawing-1.svg"))
+            .expect("the drawing is there");
+        assert_eq!(written, drawing("#445566").replace("#fafafa", "#ffffff"));
+    }
 
     #[test]
     fn every_format_has_a_distinct_extension() {
@@ -511,6 +606,7 @@ mod tests {
         let csl = citations::style_xml("ieee").expect("IEEE is a bundled style");
         let conversion = Conversion {
             format: Format::Html,
+            drawings: Vec::new(),
             source: "Shown here [@vaswani2017attention].\n\n## References\n".to_string(),
             output: output.clone(),
             resource_directory: directory.path().to_path_buf(),
@@ -589,6 +685,7 @@ mod tests {
         let output = directory.path().join("out.html");
         let conversion = Conversion {
             format: Format::Html,
+            drawings: Vec::new(),
             source: processed.text,
             output: output.clone(),
             resource_directory: directory.path().to_path_buf(),
@@ -692,6 +789,7 @@ mod tests {
         let output = directory.path().join("out.html");
         let conversion = Conversion {
             format: Format::Html,
+            drawings: Vec::new(),
             source: processed.text,
             output: output.clone(),
             resource_directory: directory.path().to_path_buf(),
@@ -774,6 +872,7 @@ mod tests {
         let output = directory.path().join("paper.pdf");
         let conversion = Conversion {
             format: Format::Pdf,
+            drawings: Vec::new(),
             source: "# A Paper\n\nWith a sentence, $x^2$ of math, and a figure:\n\n\
                      ![](figure.svg){width=40}\n"
                 .to_string(),
