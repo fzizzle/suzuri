@@ -352,6 +352,63 @@ mod tests {
         let failed = suzuri_voice::helper::files::DownloadProblem::Offline;
         tell(Condition::DownloadFailed(failed), &desk, cx);
         assert!(cx.debug_bounds(NOTICE).is_some());
+
+        let place = cx.debug_bounds("Download").expect("it is offered").center();
+        cx.simulate_click(place, Modifiers::none());
+        tell(downloading(12), &desk, cx);
+        assert!(cx.debug_bounds("Stop").is_some(), "it was asked for anew");
+    }
+
+    #[gpui::test]
+    async fn test_a_written_answer_put_away_stays_away(cx: &mut TestAppContext) {
+        let (desk, _, cx) = talk(cx).await;
+        let written = |sentence: &str, stays| Words {
+            sentence: vec![markdown_live_preview::TextPart::Text(
+                sentence.to_string().into(),
+            )],
+            stays,
+            ..Words::default()
+        };
+        let show = |words: Words, cx: &mut VisualTestContext| {
+            desk.update_view(cx, |view, _, cx| view.show_words(words, cx));
+        };
+        let answer = written("It bends.", true);
+        show(answer.clone(), cx);
+        press("escape", cx);
+        wait(Duration::from_millis(220), cx);
+
+        // The talk shows it again after the student was elsewhere.
+        desk.update_view(cx, |view, _, cx| view.clear_words(cx));
+        show(Words::default(), cx);
+        show(answer.clone(), cx);
+        assert_eq!(cx.debug_bounds(STRIP), None);
+
+        // Or in the place of a notice, which is not true any more.
+        for condition in [Notice::NoSoundArriving, Notice::Quiet] {
+            tell(Condition::Talk(condition), &desk, cx);
+            assert!(cx.debug_bounds(NOTICE).is_some());
+            show(answer.clone(), cx);
+            wait(Duration::from_millis(220), cx);
+            assert_eq!(cx.debug_bounds(NOTICE), None);
+            assert_eq!(cx.debug_bounds(STRIP), None);
+        }
+
+        // The download goes on, whatever became of the answer.
+        let downloading = Condition::Downloading {
+            done: 10,
+            total: 460,
+        };
+        tell(downloading, &desk, cx);
+        show(answer.clone(), cx);
+        wait(Duration::from_millis(220), cx);
+        assert!(cx.debug_bounds(NOTICE).is_some());
+
+        // The same can be the answer to another question.
+        show(written("Why?", false), cx);
+        assert!(cx.debug_bounds(STRIP).is_some());
+        show(answer, cx);
+        wait(Duration::from_secs(20), cx);
+        assert!(cx.debug_bounds(STRIP).is_some());
     }
 
     #[gpui::test]

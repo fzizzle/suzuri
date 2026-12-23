@@ -89,7 +89,7 @@ pub struct Words {
 }
 
 impl Words {
-    fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.said.is_empty() && self.sentence.is_empty() && self.formulas.is_empty()
     }
 
@@ -197,6 +197,10 @@ impl WordStrip {
             }
         }
         Some(strip)
+    }
+
+    pub(crate) fn words(&self) -> &Words {
+        &self.words
     }
 
     pub(crate) fn stays(&self) -> bool {
@@ -1635,29 +1639,26 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_news_of_the_download_gives_way(cx: &mut TestAppContext) {
+    async fn test_news_of_the_download_gives_way_and_comes_back(cx: &mut TestAppContext) {
         let (desk, _, cx) = talk(cx).await;
         tell(downloading(100), &desk, cx);
         show(words("Why?", "Because it bends."), &desk, cx);
         tell(downloading(101), &desk, cx);
         assert_eq!(sentence(&desk, cx).as_deref(), Some("Because it bends."));
+        assert_eq!(cx.debug_bounds(NOTICE), None);
         desk.update_view(cx, |view, _, cx| view.clear_words(cx));
         wait(220, cx);
         tell(downloading(102), &desk, cx);
-        assert_eq!(cx.debug_bounds(NOTICE), None);
+        assert!(cx.debug_bounds(RULE_DONE).is_some());
 
-        let failed = suzuri_voice::helper::files::DownloadProblem::Offline;
-        tell(Condition::DownloadFailed(failed), &desk, cx);
-        assert!(cx.debug_bounds(NOTICE).is_some());
-        click("Download", cx);
-        tell(downloading(102), &desk, cx);
-        assert!(
-            cx.debug_bounds(RULE_DONE).is_some(),
-            "it was asked for anew"
-        );
         tell(Condition::Talk(Notice::Quiet), &desk, cx);
         tell(downloading(103), &desk, cx);
         assert_eq!(cx.debug_bounds(RULE_DONE), None);
+        wait(6_000, cx);
+        wait(220, cx);
+        tell(downloading(104), &desk, cx);
+        click("Stop", cx);
+        assert_eq!(desk.requests(), [UserRequest::StopDownload]);
     }
 
     #[gpui::test]

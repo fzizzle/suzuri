@@ -73,7 +73,7 @@ pub(crate) struct QuestionField {
     note: Entity<Editor>,
     view: Entity<TalkView>,
     input: Entity<Editor>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 impl QuestionField {
@@ -100,6 +100,13 @@ impl QuestionField {
                 if matches!(event, EditorEvent::BufferEdited) {
                     let draft = input.read(cx).text(cx);
                     this.view.update(cx, |view, _| view.draft = draft);
+                }
+            }),
+            // There is one field in the whole app, and it can be opened anew in
+            // another window. This one would keep the keyboard without being drawn.
+            cx.observe(&view, |this, view, cx| {
+                if !view.read(cx).is_written_on(&this.note) {
+                    cx.emit(DismissEvent);
                 }
             }),
             cx.observe_global::<SettingsStore>(|this, cx| {
@@ -209,8 +216,12 @@ impl Render for QuestionField {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use gpui::{Modifiers, TestAppContext, VisualTestContext, point, px, size};
     use pretty_assertions::assert_eq;
+    use project::Project;
+    use workspace::{MultiWorkspace, OpenOptions};
 
     use super::*;
     use crate::{
@@ -430,6 +441,45 @@ mod tests {
             window.draw(cx).clear(cx);
             assert_eq!(window.simulate_next_frame(cx), 0);
         });
+    }
+
+    #[gpui::test]
+    async fn test_a_field_in_another_window_takes_the_place_of_this_one(cx: &mut TestAppContext) {
+        let (desk, note, cx) = desk(cx).await;
+        let folder = Path::new(util::path!("/notes"));
+        let project = Project::test(desk.file_system.clone(), [folder], cx).await;
+        project.read_with(cx, |project, _| {
+            project.languages().add(language::markdown_lang())
+        });
+        let (root, other_window) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let other_window = &mut other_window.clone();
+        let workspace = root.read_with(other_window, |root, _| root.workspace().clone());
+        workspace
+            .update_in(other_window, |workspace, window, cx| {
+                let path = folder.join("Made up.md");
+                workspace.open_abs_path(path, OpenOptions::default(), window, cx)
+            })
+            .await
+            .expect("the file opens");
+        draw(other_window);
+
+        open_field(cx);
+        cx.simulate_input("Why");
+        open_field(other_window);
+        draw(cx);
+        assert_eq!(text_in_field(&desk, cx), None);
+        assert_eq!(cx.debug_bounds(FIELD), None);
+        let is_focused = cx.update(|window, cx| note.focus_handle(cx).is_focused(window));
+        assert!(is_focused, "the keyboard is in the note again");
+
+        other_window.simulate_input(" is it?");
+        press("enter", other_window);
+        assert_eq!(other_window.debug_bounds(FIELD), None);
+        assert!(desk.requests().contains(&write("Why is it?")));
+        open_field(cx);
+        cx.simulate_input("And");
+        assert_eq!(text_in_field(&desk, cx).as_deref(), Some("And"));
     }
 
     #[gpui::test]

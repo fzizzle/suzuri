@@ -83,12 +83,16 @@ pub struct TalkView {
     pub(crate) notice: Option<NoticeStrip>,
     /// Takes the words or the notice away after a while.
     strip_leaves: Option<Task<()>>,
-    /// The student put the news of the download away, or something else took its
-    /// place. It does not come back with every megabyte.
+    /// The student put the news of the download away. It does not come back with
+    /// every megabyte.
     is_download_hidden: bool,
     /// The student put the words away with Escape. A sentence that is cut because
     /// of that does not bring them back.
     are_words_put_away: bool,
+    /// The written answer that the student put away with Escape. The talk still
+    /// counts it as what stands there, and shows it again after a notice or when
+    /// the student comes back to the note.
+    answer_put_away: Option<Words>,
     keys: StripKeys,
     /// Lets the note give the keyboard to the strip.
     next_part: Option<Subscription>,
@@ -164,6 +168,8 @@ impl TalkView {
     pub(crate) fn open_field(&mut self, note: &Entity<Editor>, cx: &mut Context<Self>) {
         if let Some(before) = self.field.as_ref().and_then(|field| field.note.upgrade()) {
             self.close_field(&before, cx);
+            // What drew the field before has to close.
+            cx.notify();
         }
         self.field = Some(Field {
             note: note.downgrade(),
@@ -219,7 +225,7 @@ impl TalkView {
         own_note.is_some_and(|own_note| own_note.entity_id() == note.entity_id())
     }
 
-    fn is_written_on(&self, note: &Entity<Editor>) -> bool {
+    pub(crate) fn is_written_on(&self, note: &Entity<Editor>) -> bool {
         let field = self.field.as_ref();
         field.is_some_and(|field| field.note.entity_id() == note.entity_id())
     }
@@ -319,13 +325,22 @@ impl TalkView {
         if std::mem::take(&mut self.are_words_put_away) && words.cut {
             return;
         }
+        if self.answer_put_away.as_ref() == Some(&words) {
+            // The answer would have taken the place of this.
+            if !self.has_news_of_download() {
+                self.clear_notice(cx);
+            }
+            return;
+        }
+        if !words.is_empty() {
+            self.answer_put_away = None;
+        }
         let fade = Fade::in_place_of(self.strip_fade().copied(), cx.background_executor().now());
         let words = WordStrip::new(words, self.words.take(), fade);
         if words.is_none() && self.notice.is_some() {
             return;
         }
         self.strip_leaves = None;
-        self.hide_download();
         self.give_keyboard_back(cx);
         self.notice = None;
         self.words = words;
@@ -350,16 +365,18 @@ impl TalkView {
     }
 
     /// Shows a notice in place of what was at the foot of the page, or takes the
-    /// one that is there away.
+    /// one that is there away. News of the download waits until there is room.
     pub fn show_notice(&mut self, notice: Option<StripNotice>, cx: &mut Context<Self>) {
         let Some(notice) = notice else {
             self.clear_notice(cx);
             return;
         };
-        if notice.progress.is_none() {
-            self.hide_download();
-        } else if self.is_download_hidden {
-            return;
+        if notice.progress.is_some() {
+            let is_taken = !self.has_news_of_download()
+                && self.strip_fade().is_some_and(|fade| !fade.is_leaving());
+            if is_taken || self.is_download_hidden {
+                return;
+            }
         }
         let fade = Fade::in_place_of(self.strip_fade().copied(), cx.background_executor().now());
         if self.words.take().is_some() {
@@ -381,12 +398,10 @@ impl TalkView {
         }
     }
 
-    fn hide_download(&mut self) {
-        let is_shown = self
-            .notice
+    fn has_news_of_download(&self) -> bool {
+        self.notice
             .as_ref()
-            .is_some_and(|strip| strip.notice.progress.is_some());
-        self.is_download_hidden |= is_shown;
+            .is_some_and(|strip| strip.notice.progress.is_some())
     }
 
     /// The student chose something that can be done about the notice.
@@ -446,7 +461,10 @@ impl TalkView {
         if self.note.is_none() || self.strip_fade().is_none_or(|fade| fade.is_leaving()) {
             return false;
         }
-        self.hide_download();
+        self.is_download_hidden |= self.has_news_of_download();
+        if let Some(strip) = self.words.as_ref().filter(|strip| strip.stays()) {
+            self.answer_put_away = Some(strip.words().clone());
+        }
         self.clear_strip(cx);
         if self.is_speaking {
             self.are_words_put_away = true;
@@ -623,6 +641,7 @@ impl TalkView {
         self.set_look(None, cx);
         self.empty_strip(cx);
         self.is_download_hidden = false;
+        self.answer_put_away = None;
         self.detach(cx);
     }
 
