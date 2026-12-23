@@ -42,21 +42,21 @@ const BETWEEN_FORMULAS: Pixels = px(8.);
 /// Above and below formulas that have text on both sides.
 const AROUND_FORMULAS: Pixels = px(4.);
 
-const RULE: Pixels = px(1.);
+pub(crate) const RULE: Pixels = px(1.);
 /// How far the rule sticks out on the left.
-const RULE_OVERHANG: Pixels = px(5.);
+pub(crate) const RULE_OVERHANG: Pixels = px(5.);
 const RULE_DONE_HEIGHT: Pixels = px(2.);
 const GRADIENT: Pixels = px(40.);
-const ABOVE_CONTENT: Pixels = px(14.);
-const BELOW_CONTENT: Pixels = px(20.);
+pub(crate) const ABOVE_CONTENT: Pixels = px(14.);
+pub(crate) const BELOW_CONTENT: Pixels = px(20.);
 /// Between a notice and what can be done about it.
 const ABOVE_ACTIONS: Pixels = px(6.);
 const BETWEEN_ACTIONS: Pixels = px(26.);
 const RISE: Pixels = px(6.);
 
 // All in shares of the note's font size.
-const SAID_SIZE: f32 = 0.9;
-const SAID_LINE: f32 = 1.43;
+pub(crate) const SAID_SIZE: f32 = 0.9;
+pub(crate) const SAID_LINE: f32 = 1.43;
 const SENTENCE_SIZE: f32 = 1.1;
 const SENTENCE_LINE: f32 = 1.62;
 /// Formulas are drawn at 1.21 of the text around them, which makes 1.29.
@@ -479,11 +479,7 @@ fn strip(
 ) -> Stateful<Div> {
     let overhang = RULE_OVERHANG.min(column.left);
     let colors = cx.theme().colors();
-    // A see-through theme must not let the page show through the strip.
-    let background = Hsla {
-        a: 1.,
-        ..colors.editor_background
-    };
+    let background = background(cx);
     div()
         .id(name)
         .debug_selector(|| name.into())
@@ -542,6 +538,14 @@ fn strip(
                 }))
                 .child(content),
         )
+}
+
+/// A see-through theme must not let the page show through the strip.
+pub(crate) fn background(cx: &App) -> Hsla {
+    Hsla {
+        a: 1.,
+        ..cx.theme().colors().editor_background
+    }
 }
 
 /// A notice with what drawing it needs.
@@ -634,8 +638,9 @@ fn draw_action(action: NoticeAction, color: Hsla, view: &WeakEntity<TalkView>) -
         .underline()
         .text_decoration_color(color.opacity(0.45))
         .hover(|style| style.underline().text_decoration_color(color))
-        .on_click(move |_, _, cx| {
-            view.update(cx, |view, cx| view.press(action, cx)).log_err();
+        .on_click(move |_, window, cx| {
+            view.update(cx, |view, cx| view.press(action, window, cx))
+                .log_err();
         })
         .child(action.label())
 }
@@ -824,10 +829,10 @@ mod tests {
     };
 
     use crate::{
-        StartedBy, UserRequest,
+        UserRequest,
         line::LineLook,
         sentences::{Condition, notice},
-        tests::{TestDesk, draw, set_user_settings, start},
+        tests::{TestDesk, draw, set_user_settings},
         timings::WORDS_STAY,
     };
 
@@ -1620,7 +1625,7 @@ mod tests {
 
     #[gpui::test]
     async fn test_an_action_sends_its_request(cx: &mut TestAppContext) {
-        let (desk, note, cx) = talk(cx).await;
+        let (desk, _, cx) = talk(cx).await;
         for (condition, action, request, leaves) in [
             (files_missing(), "Download", UserRequest::Download, true),
             (files_missing(), "Not now", UserRequest::End, true),
@@ -1637,12 +1642,6 @@ mod tests {
                 Condition::Talk(Notice::SignIn),
                 "Sign in",
                 UserRequest::SignIn,
-                false,
-            ),
-            (
-                Condition::Talk(Notice::NoMicrophone),
-                "Write instead",
-                start(&note, StartedBy::Writing),
                 false,
             ),
         ] {

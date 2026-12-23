@@ -155,6 +155,20 @@ pub(crate) fn note_in_front(workspace: &Workspace, cx: &App) -> Option<Entity<Ed
     .then_some(note)
 }
 
+/// The note in front, or the one of the talk beside something else.
+fn note_to_write_about(workspace: &Workspace, cx: &App) -> Option<Entity<Editor>> {
+    note_in_front(workspace, cx).or_else(|| {
+        let view = talk_view(cx)?;
+        let view = view.read(cx);
+        let note = view.note().filter(|_| view.is_talking())?;
+        let is_in_view = workspace.panes().iter().any(|pane| {
+            let item = pane.read(cx).active_item();
+            item.is_some_and(|item| item.item_id() == note.entity_id())
+        });
+        is_in_view.then_some(note)
+    })
+}
+
 /// Each command only while it can do something, so that its menu item is grey
 /// otherwise.
 fn offer_commands(
@@ -171,6 +185,7 @@ fn offer_commands(
         None => div,
     };
     let has_note = note_in_front(workspace, cx).is_some();
+    let can_write = note_to_write_about(workspace, cx).is_some();
     let view = voice.view.read(cx);
     let (is_talking, is_speaking) = (view.is_talking(), view.is_speaking());
     div.on_action(
@@ -187,15 +202,10 @@ fn offer_commands(
             cx.listener(|workspace, _: &ToggleQuiet, _window, cx| toggle_quiet(workspace, cx)),
         )
     })
-    .when(has_note && !is_talking, |div| {
-        div.on_action(cx.listener(|workspace, _: &WriteQuestion, _window, cx| {
-            if let Some(note) = note_in_front(workspace, cx) {
-                update_talk_view(cx, |_, cx| {
-                    cx.emit(UserRequest::Start {
-                        note,
-                        by: StartedBy::Writing,
-                    })
-                });
+    .when(can_write, |div| {
+        div.on_action(cx.listener(|workspace, _: &WriteQuestion, window, cx| {
+            if let Some(note) = note_to_write_about(workspace, cx) {
+                question_field::open(note, workspace, window, cx);
             }
         }))
     })

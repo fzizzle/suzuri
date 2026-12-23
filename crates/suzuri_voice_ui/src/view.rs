@@ -12,15 +12,16 @@ use gpui::{
 };
 use markdown_live_preview::{
     LayerElements, PageLayer, Thing, ThingKind, bounds_of, set_layer_formulas, set_page_layer,
-    thing_at, thing_containing, thing_nearest, thing_of_attention,
+    text_column, thing_at, thing_containing, thing_nearest, thing_of_attention,
 };
 use multi_buffer::{MultiBufferSnapshot, ToOffset as _};
 use suzuri_voice::claude_code::INSTALL_PAGE;
-use ui::ActiveTheme as _;
+use ui::{ActiveTheme as _, v_flex};
 use util::ResultExt as _;
 
 use crate::{
     line::{Line, LineDrawing, LineLook, LinePlace},
+    question_field::{self, FieldPlace},
     sentences::{NoticeAction, StripNotice},
     timings::{LEVEL_EVERY, SCROLL_SETTLES, WORDS_LEAVE, WORDS_STAY},
     words::{Fade, NoticeStrip, WordStrip, Words},
@@ -84,6 +85,15 @@ pub struct TalkView {
     /// The student put the news of the download away, or something else took its
     /// place. It does not come back with every megabyte.
     is_download_hidden: bool,
+    field: Option<Field>,
+    /// What was written and not sent.
+    pub(crate) draft: String,
+}
+
+/// The field a question is written in.
+struct Field {
+    note: WeakEntity<Editor>,
+    place: Option<FieldPlace>,
 }
 
 /// What is being talked about, which the line lies beside.
@@ -109,10 +119,7 @@ impl TalkView {
         self.window = Some(window.window_handle().window_id());
         self.note_events = Some(cx.subscribe(note, Self::note_event));
         self.subject.is_stale = true;
-        let layer = TalkLayer(cx.weak_entity());
-        note.update(cx, |note, cx| {
-            set_page_layer(note, Some(Rc::new(layer)), cx)
-        });
+        self.hang_layer(note, true, cx);
         self.typeset_words(cx);
         cx.notify();
     }
@@ -128,9 +135,82 @@ impl TalkView {
         self.subject = Subject::default();
         self.line.forget_page();
         if let Some(note) = note.upgrade() {
-            note.update(cx, |note, cx| set_page_layer(note, None, cx));
+            self.hang_layer(&note, false, cx);
+            if self.is_written_on(&note) {
+                self.hang_layer(&note, true, cx);
+            }
         }
         cx.notify();
+    }
+
+    fn hang_layer(&self, note: &Entity<Editor>, is_needed: bool, cx: &mut Context<Self>) {
+        let layer = is_needed.then(|| Rc::new(TalkLayer(cx.weak_entity())) as Rc<dyn PageLayer>);
+        note.update(cx, |note, cx| set_page_layer(note, layer, cx));
+    }
+
+    /// Makes room for the field at the foot of this note, with or without a talk
+    /// about it.
+    pub(crate) fn open_field(&mut self, note: &Entity<Editor>, cx: &mut Context<Self>) {
+        if let Some(before) = self.field.as_ref().and_then(|field| field.note.upgrade()) {
+            self.close_field(&before, cx);
+        }
+        self.field = Some(Field {
+            note: note.downgrade(),
+            place: None,
+        });
+        if !self.is_drawn_on(note) {
+            self.hang_layer(note, true, cx);
+        }
+        note.update(cx, |_, cx| cx.notify());
+    }
+
+    pub(crate) fn close_field(&mut self, note: &Entity<Editor>, cx: &mut Context<Self>) {
+        if !self.is_written_on(note) {
+            return;
+        }
+        self.field = None;
+        if !self.is_drawn_on(note) {
+            self.hang_layer(note, false, cx);
+        }
+        note.update(cx, |_, cx| cx.notify());
+    }
+
+    pub(crate) fn field_is_at(&mut self, place: FieldPlace) {
+        if let Some(field) = &mut self.field {
+            field.place = Some(place);
+        }
+    }
+
+    pub(crate) fn place_of_field(&self) -> Option<FieldPlace> {
+        self.field.as_ref()?.place
+    }
+
+    /// Asks a question about `note`, in a talk that is started for it if there is
+    /// none.
+    pub(crate) fn write(
+        &mut self,
+        note: &Entity<Editor>,
+        question: SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        self.draft.clear();
+        if !self.is_about(note, cx) {
+            cx.emit(UserRequest::Start {
+                note: note.clone(),
+                by: StartedBy::Writing,
+            });
+        }
+        cx.emit(UserRequest::Write(question));
+    }
+
+    fn is_drawn_on(&self, note: &Entity<Editor>) -> bool {
+        let own_note = self.note.as_ref();
+        own_note.is_some_and(|own_note| own_note.entity_id() == note.entity_id())
+    }
+
+    fn is_written_on(&self, note: &Entity<Editor>) -> bool {
+        let field = self.field.as_ref();
+        field.is_some_and(|field| field.note.entity_id() == note.entity_id())
     }
 
     /// Whether a talk is on, as whoever runs it says.
@@ -293,7 +373,12 @@ impl TalkView {
     }
 
     /// The student chose something that can be done about the notice.
-    pub(crate) fn press(&mut self, action: NoticeAction, cx: &mut Context<Self>) {
+    pub(crate) fn press(
+        &mut self,
+        action: NoticeAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self
             .notice
             .as_ref()
@@ -312,10 +397,14 @@ impl TalkView {
                 return;
             }
             NoticeAction::WriteInstead => {
-                if let Some(note) = self.note() {
-                    cx.emit(UserRequest::Start {
-                        note,
-                        by: StartedBy::Writing,
+                if let Some(note) = self.note()
+                    && let Some(workspace) = note.read(cx).workspace()
+                {
+                    // The field reads this view.
+                    window.defer(cx, move |window, cx| {
+                        workspace.update(cx, |workspace, cx| {
+                            question_field::open(note, workspace, window, cx)
+                        });
                     });
                 }
                 return;
@@ -610,11 +699,22 @@ impl TalkView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> LayerElements {
-        let line = self.draw_line(page, note, window, cx);
-        LayerElements {
-            over_page: Some(self.over_page(line, page, note, cx)),
-            foot: self.draw_strip(page, note, window, cx),
+        let mut elements = LayerElements::default();
+        if self.is_drawn_on(note) {
+            let line = self.draw_line(page, note, window, cx);
+            elements.over_page = Some(self.over_page(line, page, note, cx));
+            elements.foot = self.draw_strip(page, note, window, cx);
         }
+        if self.is_written_on(note) {
+            let soft_wrap = note.read(cx).soft_wrap_mode(cx);
+            let column = text_column(page, soft_wrap, window, cx);
+            let room = question_field::make_room(column, cx.weak_entity(), window);
+            elements.foot = Some(match elements.foot {
+                Some(strip) => v_flex().child(strip).child(room).into_any_element(),
+                None => room,
+            });
+        }
+        elements
     }
 
     fn draw_strip(

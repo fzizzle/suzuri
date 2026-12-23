@@ -274,7 +274,23 @@ async fn test_commands_are_offered_only_in_a_note(cx: &mut TestAppContext) {
     desk.start(&note, cx);
     assert!(is_offered(&ToggleTalking, cx), "a talk ends from anywhere");
     assert!(is_offered(&ToggleQuiet, cx));
-    assert!(!is_offered(&WriteQuestion, cx));
+    assert!(
+        !is_offered(&WriteQuestion, cx),
+        "there is no place to write"
+    );
+
+    desk.open("Note.md", cx).await;
+    assert!(is_offered(&WriteQuestion, cx), "also in a talk");
+    let beside = desk.workspace.update_in(cx, |workspace, window, cx| {
+        let pane = workspace.active_pane().clone();
+        workspace.split_pane(pane, workspace::SplitDirection::Right, window, cx)
+    });
+    desk.open("code.rs", cx).await;
+    let active_pane = desk
+        .workspace
+        .read_with(cx, |workspace, _| workspace.active_pane().clone());
+    assert_eq!(active_pane, beside);
+    assert!(is_offered(&WriteQuestion, cx), "the note is beside it");
 }
 
 #[gpui::test]
@@ -337,10 +353,6 @@ async fn test_a_command_reaches_the_talk(cx: &mut TestAppContext) {
     desk.start(&note, cx);
     cx.dispatch_action(ToggleTalking);
     assert_eq!(desk.requests(), [UserRequest::End]);
-
-    desk.update_view(cx, |view, _, cx| view.set_talking(false, cx));
-    cx.dispatch_action(WriteQuestion);
-    assert_eq!(desk.requests(), [start(&note, StartedBy::Writing)]);
 }
 
 #[gpui::test]

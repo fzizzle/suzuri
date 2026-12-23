@@ -18,6 +18,8 @@ pub(crate) const DELETE_ALL_QUESTION: &str = "Delete every stored talk?";
 pub(crate) const DELETE_ALL_DETAIL: &str = "This cannot be undone.";
 pub(crate) const DELETE_ALL_ANSWERS: [&str; 2] = ["Delete", "Cancel"];
 
+pub(crate) const WRITE_YOUR_QUESTION: &str = "Write your question";
+
 const CLAUDE_STOPPED: &str = "Claude Code stopped. Press Shift twice to start again.";
 
 /// A longer list of notes ends in how many more there are.
