@@ -94,7 +94,7 @@ pub struct Progress {
 pub enum DownloadProblem {
     Offline,
     NoSpace {
-        /// What is still to be fetched.
+        /// How much room is needed, with `ROOM_TO_LEAVE`.
         bytes: u64,
     },
     /// What came is not what the list promises, twice.
@@ -207,9 +207,8 @@ impl SpeechFiles {
         let executor_in_task = executor.clone();
         executor.spawn(async move {
             fs::create_dir_all(&files.folder)?;
-            let bytes = files.missing();
-            if bytes > 0 && room_in(&files.folder).is_some_and(|room| room < bytes + ROOM_TO_LEAVE)
-            {
+            let bytes = files.missing() + ROOM_TO_LEAVE;
+            if bytes > ROOM_TO_LEAVE && room_in(&files.folder).is_some_and(|room| room < bytes) {
                 return Err(DownloadProblem::NoSpace { bytes });
             }
             let have = files
@@ -288,7 +287,7 @@ impl SpeechFiles {
         }
         fs::remove_file(self.part_path(file)).log_err();
         DownloadProblem::NoSpace {
-            bytes: self.missing(),
+            bytes: self.missing() + ROOM_TO_LEAVE,
         }
     }
 
@@ -1076,7 +1075,9 @@ mod tests {
         let full = io::Error::from(ErrorKind::StorageFull).into();
         assert_eq!(
             setup.files.give_room_back(&setup.files.list[0], full),
-            DownloadProblem::NoSpace { bytes: 200 }
+            DownloadProblem::NoSpace {
+                bytes: 200 + ROOM_TO_LEAVE
+            }
         );
         assert_eq!(setup.on_disk(), []);
 
@@ -1085,7 +1086,7 @@ mod tests {
         let folder = setup.folder.path().join("speech");
         setup.files = SpeechFiles::at(folder, list);
         let (result, progress) = setup.download().await;
-        let bytes = 100 + (1 << 60);
+        let bytes = 100 + (1 << 60) + ROOM_TO_LEAVE;
         assert_eq!(result, Err(DownloadProblem::NoSpace { bytes }));
         assert_eq!((progress.len(), setup.ranges().len()), (0, 0));
         assert_eq!(setup.on_disk(), []);

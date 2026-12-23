@@ -131,7 +131,7 @@ pub(crate) struct WordStrip {
     /// it the page is drawn thirty times a second.
     layout: Option<(Surroundings, Layout)>,
     /// How far a written answer is scrolled.
-    scroll: ScrollHandle,
+    pub(crate) scroll: ScrollHandle,
     /// How often these words were laid out.
     #[cfg(test)]
     times_laid_out: usize,
@@ -273,11 +273,13 @@ impl WordStrip {
         let Some((_, Layout { sentence: rows, .. })) = &self.layout else {
             return false;
         };
+        // The last row is hardly to be read while there is more below.
+        let page = (rows.shown - rows.line).max(rows.line);
         let down = match key {
             "down" => rows.line,
             "up" => -rows.line,
-            "pagedown" => rows.shown,
-            "pageup" => -rows.shown,
+            "pagedown" => page,
+            "pageup" => -page,
             _ => return false,
         };
         let offset = self.scroll.offset();

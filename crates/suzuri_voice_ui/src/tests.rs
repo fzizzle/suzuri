@@ -388,6 +388,12 @@ async fn test_quiet_is_remembered(cx: &mut TestAppContext) {
     };
     let quiet = "Quiet: writing, not speaking.";
     assert_eq!(notice(cx).as_deref(), Some(quiet));
+    cx.dispatch_action(ToggleQuiet);
+    assert_eq!(stored_quiet(&desk, cx).await, Some(false));
+    assert_eq!(notice(cx).as_deref(), Some("Speaking again."));
+    cx.dispatch_action(ToggleQuiet);
+    assert_eq!(stored_quiet(&desk, cx).await, Some(true));
+    assert_eq!(notice(cx).as_deref(), Some(quiet));
     cx.executor().advance_clock(NOTICE_STAYS);
     draw(cx);
     cx.executor().advance_clock(WORDS_LEAVE);

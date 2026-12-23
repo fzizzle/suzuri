@@ -7,8 +7,8 @@ use editor::{Editor, EditorEvent, TextOverlayContext};
 use gpui::{
     AnyElement, AnyWindowHandle, App, Bounds, Context, DispatchPhase, Entity, EventEmitter,
     Focusable as _, HitboxBehavior, Hsla, InteractiveElement as _, IntoElement as _, MouseButton,
-    MouseDownEvent, ParentElement as _, Pixels, Point, SharedString, Styled as _, Subscription,
-    Task, WeakEntity, Window, canvas, div, point, px, size,
+    MouseDownEvent, ParentElement as _, Pixels, Point, ScrollHandle, SharedString, Styled as _,
+    Subscription, Task, WeakEntity, Window, canvas, div, point, px, size,
 };
 use markdown_live_preview::{
     LayerElements, PageLayer, Thing, ThingKind, bounds_of, set_layer_formulas, set_page_layer,
@@ -84,6 +84,9 @@ pub struct TalkView {
     /// There are never words and a notice at the same time.
     pub(crate) words: Option<WordStrip>,
     pub(crate) notice: Option<NoticeStrip>,
+    /// The last written answer, and how far it is scrolled. It is read on from there
+    /// when something else has stood in its place.
+    last_answer: Option<(Words, ScrollHandle)>,
     /// Takes the words or the notice away after a while.
     strip_leaves: Option<Task<()>>,
     /// The cursor was moved, or something was written, since the strip was drawn.
@@ -385,9 +388,17 @@ impl TalkView {
             self.answer_put_away = None;
         }
         let fade = Fade::in_place_of(self.strip_fade().copied(), cx.background_executor().now());
-        let words = WordStrip::new(words, self.words.take(), fade);
+        let mut words = WordStrip::new(words, self.words.take(), fade);
         if words.is_none() && self.notice.is_some() {
             return;
+        }
+        if let Some(answer) = words.as_mut().filter(|words| words.stays()) {
+            match &self.last_answer {
+                Some((before, scroll)) if before == answer.words() => {
+                    answer.scroll = scroll.clone();
+                }
+                _ => self.last_answer = Some((answer.words().clone(), answer.scroll.clone())),
+            }
         }
         self.strip_leaves = None;
         self.give_keyboard_back(cx);
@@ -471,6 +482,15 @@ impl TalkView {
         }
     }
 
+    /// Whether nothing is on a page but a notice that leaves by itself.
+    pub(crate) fn has_room_for_news(&self) -> bool {
+        self.note().is_none()
+            || self
+                .notice
+                .as_ref()
+                .is_some_and(|strip| strip.notice.leaves_after.is_some())
+    }
+
     fn has_news_of_download(&self) -> bool {
         self.notice
             .as_ref()
@@ -532,6 +552,10 @@ impl TalkView {
     /// something.
     fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
         if self.note.is_none() || self.strip_fade().is_none_or(|fade| fade.is_leaving()) {
+            return false;
+        }
+        // What cannot be seen is not what the key is for, unless it sounds.
+        if self.gives_way && !self.is_speaking {
             return false;
         }
         self.is_download_hidden |= self.has_news_of_download();
@@ -747,6 +771,7 @@ impl TalkView {
         self.empty_strip(cx);
         self.is_download_hidden = false;
         self.answer_put_away = None;
+        self.last_answer = None;
         self.detach(cx);
     }
 
@@ -1539,6 +1564,8 @@ mod tests {
             note.update(cx, |note, cx| note.scroll_position(cx)),
             scrolled
         );
+        // Escape is not meant for what cannot be seen.
+        assert!(!desk.view.update(cx, |view, cx| view.dismiss(cx)));
         put_cursor("Paragraph 0.", &note, cx);
         assert!(strip(cx).is_some(), "it is there again");
 

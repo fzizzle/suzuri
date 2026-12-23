@@ -259,10 +259,12 @@ fn toggle_quiet(workspace: &Workspace, window: &mut Window, cx: &mut Context<Wor
     update_talk_view(cx, |view, cx| {
         if view.is_talking() {
             cx.emit(UserRequest::Quiet(quiet));
-        } else if view.note().is_none()
+        } else if view.has_room_for_news()
             && let Some(note) = note
         {
-            view.attach(&note, window, cx);
+            if view.note().as_ref() != Some(&note) {
+                view.attach(&note, window, cx);
+            }
             let model = ModelChoice::parse(&VoiceSettings::get_global(cx).model);
             let now = if quiet {
                 Notice::Quiet

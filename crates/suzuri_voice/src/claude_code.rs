@@ -1971,13 +1971,17 @@ mod tests {
                 problem: Problem::Unusable,
             });
             for version in ["echo '2.1.247 (Claude Code)'", "echo hello", "exit 3"] {
-                let version = format!("[ \"$1\" = --version ] && {{ {version}; exit; }}");
-                let script = r#"echo started > "$NOTES"; read -r line && echo "$line" >> "$NOTES""#;
+                // It answers so late that the note would have been read by then.
+                let version = format!(
+                    "[ \"$1\" = --version ] && {{ until [ -s \"$NOTES\" ]; do sleep 0.01; done; \
+                     sleep 0.2; {version}; exit; }}"
+                );
+                let script = r#"echo started > "$NOTES"
+                    while read -r line; do echo "$line" >> "$NOTES"; done"#;
                 let mut stage = stage_with(&version, script, cx);
                 stage.partner.ask(TurnId(1), message("Why?"));
                 assert_eq!(stage.next().await, unusable, "{version}");
-                let noted = std::fs::read_to_string(&stage.notes).unwrap_or_default();
-                assert!(!noted.contains("# Beams"), "{noted}");
+                assert_eq!(stage.noted(), "started\n");
             }
 
             // One that does not know our arguments.

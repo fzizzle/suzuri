@@ -134,7 +134,7 @@ mod tests {
         question_field::FIELD,
         sentences::{Condition, notice},
         tests::{TestDesk, draw},
-        words::{NOTICE, SENTENCE_TEXT, STRIP, Words},
+        words::{NOTICE, SENTENCE, SENTENCE_TEXT, STRIP, Words},
     };
 
     const NOTE: &str = "The load bends the beam.\n";
@@ -253,12 +253,13 @@ mod tests {
             stays: true,
             ..Words::default()
         };
-        desk.update_view(cx, |view, _, cx| view.show_words(answer, cx));
+        desk.update_view(cx, |view, _, cx| view.show_words(answer.clone(), cx));
         wait(Duration::from_millis(160), cx);
         let top = |cx: &mut VisualTestContext| {
             let text = cx.debug_bounds(SENTENCE_TEXT);
             text.expect("the answer is shown").top()
         };
+        let shown = cx.debug_bounds(SENTENCE).expect("it is shown").size.height;
         let start = top(cx);
         press("f6", cx);
         assert!(!is_in_note(&note, cx));
@@ -269,15 +270,24 @@ mod tests {
         assert_eq!(top(cx), start);
         press("pagedown", cx);
         assert!(start - top(cx) > row * 2.);
+        let seen_twice = shown - (start - top(cx));
+        assert!(seen_twice > row - gpui::px(1.), "the last row was faded");
         press("pagedown pagedown pagedown pagedown pagedown", cx);
         let end = top(cx);
         press("down", cx);
         assert_eq!(top(cx), end);
         press("pageup", cx);
-        assert!(top(cx) > end);
+        let read_to = top(cx);
+        assert!(read_to > end);
         press("escape", cx);
         assert!(is_in_note(&note, cx));
         assert!(cx.debug_bounds(STRIP).is_some());
+
+        // Something that was not for Claude has stood in its place.
+        show_words(&desk, cx);
+        desk.update_view(cx, |view, _, cx| view.show_words(answer, cx));
+        wait(Duration::from_millis(160), cx);
+        assert_eq!(top(cx), read_to);
         assert_eq!(note.read_with(cx, |note, cx| note.text(cx)), NOTE);
     }
 
