@@ -12,8 +12,10 @@ use suzuri_voice::{
 };
 use util::ResultExt as _;
 
-use super::{Talking, speech::is_in_front};
-use crate::{VoiceSettings, apply::tell, is_enabled, sentences::Condition};
+use super::{Talking, speech::WithoutFiles};
+use crate::{
+    VoiceSettings, apply::tell, follow::call_is_running, is_enabled, sentences::Condition,
+};
 
 /// The one download. Dropping it stops the download, and nothing more is reported.
 pub(super) struct Download {
@@ -87,9 +89,10 @@ impl Talking {
         self.take_news_off(cx);
         if let Some(running) = &self.running {
             let is_away = running.talk.state() == State::Away;
-            let note = running.note.upgrade();
-            // While it is away the talk opens nothing before the student is back.
-            if is_away || note.is_some_and(|note| is_in_front(&note, cx)) {
+            if call_is_running(cx) {
+                self.turn_speech_on(WithoutFiles::SaySo, cx);
+            } else if is_away || self.is_note_in_front(cx) {
+                // While it is away the talk opens nothing before the student is back.
                 self.handle(Input::SpeechReady, cx);
             }
         } else {

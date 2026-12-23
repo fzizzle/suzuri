@@ -2,7 +2,7 @@
 //! what happens, and what it answers is carried out. In this order: what the
 //! student asks for, how a talk begins, the outputs one by one, and what is kept.
 //! The session with the model is in `session`, listening and speaking in `speech`,
-//! and the files that both need in `download`.
+//! the files that both need in `download`, and following the note in `place`.
 
 use std::{
     path::{Path, PathBuf},
@@ -39,19 +39,22 @@ use util::ResultExt as _;
 use crate::{
     StartedBy, TalkView, UserRequest, VoiceSettings,
     apply::{Page, input_of, tell},
+    follow::{call_is_running, note_to_start_with},
     question_field, remember_quiet,
     sentences::{Condition, Readiness, next_step},
 };
 
 mod download;
+mod place;
 mod session;
 mod speech;
 #[cfg(test)]
 mod tests;
 
 use download::Download;
+use place::FollowedNote;
 use session::Session;
-use speech::{Speech, WithoutFiles, can_be_talked_about};
+use speech::{Speech, WithoutFiles};
 
 /// So long Claude is given for the next piece of an answer.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -141,6 +144,7 @@ pub(crate) struct Talking {
     /// being stored would outlive the deletion of all talks.
     writing: Option<Task<()>>,
     _requests: Subscription,
+    _quits: Subscription,
 }
 
 struct WantedTalk {
@@ -151,15 +155,19 @@ struct WantedTalk {
     questions: Vec<SharedString>,
     /// The notice on the page says what is sent.
     is_told_what_is_sent: bool,
-    /// Looks at the speech files on the disk.
+    /// Looks at the speech files on the disk, or whether a call is over.
     looks: Option<Task<()>>,
 }
 
 /// All of a talk that is on. When it is dropped, nothing of it goes on.
 struct RunningTalk {
     talk: Talk,
+    /// The editor that the talk is drawn in, one of those with the note.
     note: WeakEntity<Editor>,
+    followed: FollowedNote,
     model: ModelChoice,
+    /// Answers are written and not spoken.
+    quiet: bool,
     page: Page,
     session: Session,
     speech: Speech,
@@ -168,7 +176,6 @@ struct RunningTalk {
     /// Wakes the talk at `Talk::next_wake`.
     timer: Option<(Instant, Task<()>)>,
     signing_in: Option<Task<()>>,
-    _note_closes: Subscription,
 }
 
 impl Talking {
@@ -189,6 +196,7 @@ impl Talking {
             last_talk_id: 0,
             writing: None,
             _requests: requests,
+            _quits: cx.on_app_quit(Self::quit),
         }
     }
 
@@ -232,8 +240,7 @@ impl Talking {
             return;
         }
         // What the student has put away with the notice is not sent later on.
-        let still_asks = self.view.read(cx).notice.as_ref();
-        let still_asks = still_asks.is_some_and(|notice| !notice.fade.is_leaving());
+        let still_asks = self.is_asking(cx);
         let questions = self
             .wanted
             .take()
@@ -242,6 +249,22 @@ impl Talking {
 
         self.handle(Input::End, cx);
         self.view.update(cx, |view, cx| view.close(cx));
+        self.want(note, by, questions, cx);
+    }
+
+    /// Whether a notice stands on the page that the student has to answer first.
+    fn is_asking(&self, cx: &App) -> bool {
+        let notice = self.view.read(cx).notice.as_ref();
+        notice.is_some_and(|notice| !notice.fade.is_leaving())
+    }
+
+    fn want(
+        &mut self,
+        note: &Entity<Editor>,
+        by: StartedBy,
+        questions: Vec<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
         self.wanted = Some(WantedTalk {
             note: note.downgrade(),
             by,
@@ -335,18 +358,20 @@ impl Talking {
         let Some(wanted) = &self.wanted else {
             return;
         };
-        let note = wanted.note.upgrade();
         let wants_speech = wanted.by == StartedBy::Voice;
-        // It can take long until the files are there, and the student goes on
-        // working meanwhile.
-        let note = note.filter(|note| !wants_speech || can_be_talked_about(note, cx));
+        let note = wanted.note.upgrade().and_then(|note| match wanted.by {
+            StartedBy::Writing => Some(note),
+            // It can take long until the files are there, and the student goes on
+            // working meanwhile.
+            StartedBy::Voice => note_to_start_with(&note, cx),
+        });
         let Some(note) = note else {
             self.wanted = None;
             return;
         };
         let speech_program = self.outside.speech_program().is_some();
         let can_speak = speech_program && speech_files == FilesState::Ready;
-        let is_in_writing = wants_speech && !can_speak && VoiceSettings::get_global(cx).quiet;
+        let is_in_writing = wants_speech && !can_speak && starts_quiet(&note, cx);
         let readiness = Readiness {
             model: wanted.model.clone(),
             claude_code: self.outside.claude_is_there(),
@@ -378,6 +403,10 @@ impl Talking {
                     );
                 }
                 tell(&self.view, &condition, &readiness.model, cx);
+            }
+            None if wants_speech && call_is_running(cx) => {
+                tell(&self.view, &Condition::CallRunning, &readiness.model, cx);
+                self.start_after_call(cx);
             }
             None => {
                 if let Some(wanted) = self.wanted.take() {
@@ -415,9 +444,13 @@ impl Talking {
         speech: bool,
         cx: &mut Context<Self>,
     ) {
+        let Some(followed) = self.follow(note, cx) else {
+            log::warn!("The note to talk about is in no window");
+            return;
+        };
         let text = note.read(cx).buffer().read(cx).snapshot(cx).text();
         let (row, earlier) = self.stored_talk(note, cx);
-        let quiet = VoiceSettings::get_global(cx).quiet;
+        let quiet = starts_quiet(note, cx);
         let options = TalkOptions {
             language: note_language(&scan(&text)).unwrap_or(Language::English),
             quiet,
@@ -432,6 +465,8 @@ impl Talking {
         self.running = Some(RunningTalk {
             talk,
             note: note.downgrade(),
+            followed,
+            quiet,
             page: Page::new(self.view.clone(), model.clone()),
             model,
             session: Session::default(),
@@ -439,7 +474,6 @@ impl Talking {
             row,
             timer: None,
             signing_in: None,
-            _note_closes: cx.observe_release(note, |this, _, cx| this.handle(Input::End, cx)),
         });
         self.view.update(cx, |view, cx| view.set_talking(true, cx));
         self.carry_out_all(outputs, cx);
@@ -449,6 +483,26 @@ impl Talking {
         {
             // The talk says so only when it changes.
             running.page.tell(&Condition::Talk(Notice::Quiet), cx);
+        }
+        self.look_for_note(cx);
+    }
+
+    /// `None` without a talk.
+    pub(crate) fn is_quiet(&self) -> Option<bool> {
+        self.running.as_ref().map(|running| running.quiet)
+    }
+
+    /// Not everything that an entity holds is dropped when the app quits. What was
+    /// said last is still kept.
+    fn quit(&mut self, cx: &mut Context<Self>) -> impl Future<Output = ()> + use<> {
+        self.wanted = None;
+        self.download = None;
+        self.handle(Input::End, cx);
+        let writing = self.writing.take();
+        async move {
+            if let Some(writing) = writing {
+                writing.await;
+            }
         }
     }
 
@@ -543,6 +597,9 @@ impl Talking {
         let state = running.talk.state();
         let microphone_is_open = running.speech.microphone_is_open();
         running.page.follow(state, microphone_is_open, cx);
+        let is_in_writing = !running.speech.is_on;
+        self.view
+            .update(cx, |view, _| view.set_in_writing(is_in_writing));
         if state == State::Stuck {
             // It opens another one when the student has done something. This one
             // would leave its program waiting until then.
@@ -605,8 +662,12 @@ impl Talking {
         }
     }
 
-    fn remember_quiet(&self, quiet: bool, cx: &mut Context<Self>) {
-        let note = self.running.as_ref().and_then(|talk| talk.note.upgrade());
+    fn remember_quiet(&mut self, quiet: bool, cx: &mut Context<Self>) {
+        let Some(running) = &mut self.running else {
+            return;
+        };
+        running.quiet = quiet;
+        let note = running.note.upgrade();
         let project = note.and_then(|note| note.read(cx).project().cloned());
         if let Some(project) = project {
             remember_quiet(quiet, project.read(cx).fs().clone(), cx);
@@ -624,6 +685,7 @@ impl Talking {
             view.set_look(None, cx);
             view.set_speaking(false, cx);
             view.set_talking(false, cx);
+            view.set_in_writing(false);
             if view.note().is_none() {
                 // The note has gone, or may not be talked about any more.
                 view.close(cx);
@@ -652,22 +714,42 @@ impl Talking {
             };
             return (Some(row), talk.turns);
         }
+        (Some(self.new_row(abs_path)), Vec::new())
+    }
+
+    fn new_row(&mut self, abs_path: String) -> TalkRow {
+        let now = self.outside.unix_seconds();
         // Two talks can begin within a second.
         self.last_talk_id = (now * 1000).max(self.last_talk_id + 1);
-        let row = TalkRow {
+        TalkRow {
             id: self.last_talk_id,
             abs_path,
             began_at: now,
-        };
-        (Some(row), Vec::new())
+        }
+    }
+
+    /// The note may have been saved for the first time or renamed since the last
+    /// turn. What is kept from then on is found with the file that it is in now.
+    fn row_now(&mut self, cx: &App) -> Option<TalkRow> {
+        let running = self.running.as_ref()?;
+        let row = running.row.clone();
+        // A closed note has no path any more, and still its last turn is kept.
+        let path = running.note.upgrade().and_then(|note| path_of(&note, cx));
+        let is_known = |path: &String| row.as_ref().is_some_and(|row| row.abs_path == *path);
+        match path.filter(|path| !is_known(path)) {
+            Some(path) => Some(self.new_row(path)),
+            None => row,
+        }
     }
 
     fn keep(&mut self, turn: Turn, cx: &mut Context<Self>) {
+        let row = self.row_now(cx);
         let Some(running) = &mut self.running else {
             return;
         };
+        running.row = row.clone();
         running.page.turn_is_over(cx);
-        if let Some(row) = running.row.clone()
+        if let Some(row) = row
             && let Some(database) = TalksDb::try_global(cx)
         {
             let now = self.outside.unix_seconds();
@@ -677,11 +759,12 @@ impl Talking {
 
     fn write_down(
         &mut self,
-        write: impl Future<Output = Result<()>> + 'static,
+        write: impl Future<Output = Result<()>> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
         let before = self.writing.take();
-        self.writing = Some(cx.spawn(async move |_, _| {
+        // Nothing runs on the foreground thread while the app waits to quit.
+        self.writing = Some(cx.background_spawn(async move {
             if let Some(before) = before {
                 before.await;
             }
@@ -702,6 +785,14 @@ fn open_question_field(note: &Entity<Editor>, view: &Entity<TalkView>, cx: &mut 
             });
         }
     });
+}
+
+/// A screen reader speaks already.
+fn starts_quiet(note: &Entity<Editor>, cx: &mut App) -> bool {
+    VoiceSettings::get_global(cx).quiet
+        || cx
+            .with_window(note.entity_id(), |window, _| window.is_a11y_active())
+            .unwrap_or(false)
 }
 
 /// Who gets the note. Another model of the same provider is no news.

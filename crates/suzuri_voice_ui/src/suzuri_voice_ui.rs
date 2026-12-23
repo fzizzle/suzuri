@@ -164,13 +164,16 @@ fn is_kept_from_ai(note: &Entity<Editor>, cx: &App) -> bool {
 /// looks at nothing that grows with the note.
 pub(crate) fn note_in_front(workspace: &Workspace, cx: &App) -> Option<Entity<Editor>> {
     let note = workspace.active_item_as::<Editor>(cx)?;
+    can_be_talked_about(&note, cx).then_some(note)
+}
+
+fn can_be_talked_about(note: &Entity<Editor>, cx: &App) -> bool {
     let editor = note.read(cx);
-    let buffer = editor.buffer().read(cx).as_singleton()?;
-    let language = buffer.read(cx).language()?;
-    (language.name() == MARKDOWN
+    let buffer = editor.buffer().read(cx).as_singleton();
+    let language = buffer.and_then(|buffer| buffer.read(cx).language().cloned());
+    language.is_some_and(|language| language.name() == MARKDOWN)
         && is_live_preview_enabled(editor, cx)
-        && !is_kept_from_ai(&note, cx))
-    .then_some(note)
+        && !is_kept_from_ai(note, cx)
 }
 
 /// The note in front, or the one of the talk beside something else.
@@ -241,7 +244,12 @@ fn update_talk_view(cx: &mut App, update: impl FnOnce(&mut TalkView, &mut Contex
 }
 
 fn toggle_quiet(workspace: &Workspace, cx: &mut Context<Workspace>) {
-    let quiet = !VoiceSettings::get_global(cx).quiet;
+    let talking = cx
+        .try_global::<Voice>()
+        .and_then(|voice| voice.talking.as_ref());
+    // A talk can have begun otherwise than the settings say.
+    let is_quiet = talking.and_then(|talking| talking.read(cx).is_quiet());
+    let quiet = !is_quiet.unwrap_or(VoiceSettings::get_global(cx).quiet);
     remember_quiet(quiet, workspace.app_state().fs.clone(), cx);
     update_talk_view(cx, |view, cx| {
         if view.is_talking() {

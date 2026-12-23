@@ -6,7 +6,7 @@ use gpui::{AppContext as _, Context, Task};
 use multi_buffer::ToPoint as _;
 use suzuri_voice::{
     context::TalkContext,
-    partner::{Opening, Partner, PartnerEvent, PartnerEvents, Question, TurnId},
+    partner::{Opening, Partner, PartnerEvent, PartnerEvents, Problem, Question, TurnId},
     talk::{Input, State, earlier_text},
 };
 use util::ResultExt as _;
@@ -159,7 +159,22 @@ impl Talking {
             | PartnerEvent::Waiting { .. }
             | PartnerEvent::Failed { turn: Some(_), .. } => {}
         }
+        let has_no_access = matches!(
+            &event,
+            PartnerEvent::Failed {
+                turn,
+                problem: Problem::NotInstalled | Problem::SignedOut | Problem::Unavailable(_),
+            } if turn.is_some() && *turn == session.unanswered
+        );
         self.handle(Input::Partner(event), cx);
+        if has_no_access
+            && let Some(running) = &mut self.running
+            && running.talk.state() == State::Away
+        {
+            // It is of no more use, which `State::Stuck` tells only once the student
+            // is back at the note.
+            running.session = Session::default();
+        }
         let running = self.running.as_ref();
         running.is_some_and(|running| running.session.is_on(number))
     }

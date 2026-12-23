@@ -9,14 +9,12 @@ use std::{
 };
 
 use anyhow::Context as _;
-use editor::Editor;
 use futures::{
     StreamExt as _,
     channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded},
     select_biased,
 };
-use gpui::{App, AppContext as _, Context, Entity, Task};
-use pdf_viewer::PdfViewer;
+use gpui::{AppContext as _, Context, Task};
 use suzuri_voice::{
     helper::{Helper, HelperEvent, HelperEvents, files::FilesState},
     language::Language,
@@ -25,10 +23,9 @@ use suzuri_voice::{
 };
 use suzuri_voice_helper::protocol::{Component, PieceId};
 use util::ResultExt as _;
-use workspace::Workspace;
 
-use super::{Talking, open_question_field};
-use crate::{is_enabled, note_in_front, sentences::Condition};
+use super::{Talking, open_question_field, place::wait_for_call};
+use crate::{follow::call_is_running, sentences::Condition};
 
 const SENTENCE_PAUSE: Duration = Duration::from_millis(150);
 /// A speech program that ends twice within this is not started again.
@@ -50,7 +47,7 @@ pub(super) struct Speech {
     last_given: PieceId,
     /// When the speech program last ended by itself.
     ended_at: Option<Instant>,
-    /// Looks at the files on the disk.
+    /// Looks at the files on the disk, or whether a call is over.
     looks: Option<Task<()>>,
     /// The files were damaged or could not be fetched. When speech is wanted and
     /// they are missing they are offered again, as the notice that did so has gone.
@@ -66,6 +63,8 @@ struct OpenSound {
     /// looks here itself, so that nothing has to wait for it.
     new_sink: mpsc::Sender<MicrophoneSink>,
     _events: Task<()>,
+    /// Closes it when a call begins.
+    _makes_room: Task<()>,
 }
 
 struct SpeechProgram {
@@ -211,12 +210,20 @@ impl Talking {
 
     /// The only place where a microphone is opened.
     fn open_sound(&mut self, cx: &mut Context<Self>) {
+        let is_in_front = self.is_note_in_front(cx);
+        let has_call = call_is_running(cx);
         let Some(running) = &mut self.running else {
             return;
         };
-        let note = running.note.upgrade();
-        if !note.is_some_and(|note| is_in_front(&note, cx)) {
+        if !is_in_front || has_call {
             running.speech.next_input = Some(Input::NoteLeft);
+            if has_call {
+                // Which ends the talk and says why.
+                let this = cx.weak_entity();
+                cx.defer(move |cx| {
+                    this.update(cx, |this, cx| this.look_for_note(cx)).log_err();
+                });
+            }
             return;
         }
         let has_program = running.speech.program.is_some() || self.start_speech_program(cx);
@@ -242,11 +249,13 @@ impl Talking {
                 }
             }
         });
+        let makes_room = wait_for_call(true, Self::look_for_note, cx);
         speech.sound = Some(OpenSound {
             number,
             sound,
             new_sink,
             _events: events,
+            _makes_room: makes_room,
         });
         speech.connect();
     }
@@ -452,6 +461,15 @@ impl Talking {
         let Some(running) = &mut self.running else {
             return;
         };
+        if call_is_running(cx) {
+            running.page.tell_meanwhile(&Condition::CallRunning, cx);
+            let turns_on = move |this: &mut Self, cx: &mut Context<Self>| {
+                this.take_call_off(cx);
+                this.turn_speech_on(otherwise, cx);
+            };
+            running.speech.looks = Some(wait_for_call(false, turns_on, cx));
+            return;
+        }
         if !is_possible {
             running.speech.looks = None;
             self.speech_is_missing(otherwise, cx);
@@ -557,46 +575,6 @@ fn passes_on_to(new_sinks: mpsc::Receiver<MicrophoneSink>) -> MicrophoneSink {
             sink(samples, own_voice);
         }
     })
-}
-
-/// Whether the student has this note before them. A PDF that they read beside it
-/// belongs to the talk.
-pub(super) fn is_in_front(note: &Entity<Editor>, cx: &mut App) -> bool {
-    in_active_window(note, cx, |workspace, cx| {
-        let Some(active) = workspace.active_item(cx) else {
-            return false;
-        };
-        if let Some(editor) = active.downcast::<Editor>() {
-            let buffer = |note: &Entity<Editor>| note.read(cx).buffer().read(cx).as_singleton();
-            return editor == *note || buffer(&editor) == buffer(note);
-        }
-        active.downcast::<PdfViewer>().is_some()
-            && workspace.panes().iter().any(|pane| {
-                let item = pane.read(cx).active_item();
-                item.is_some_and(|item| item.item_id() == note.entity_id())
-            })
-    })
-}
-
-/// Whether a talk aloud can begin about this note. Much can have changed since the
-/// student asked for it.
-pub(super) fn can_be_talked_about(note: &Entity<Editor>, cx: &mut App) -> bool {
-    in_active_window(note, cx, |workspace, cx| {
-        is_enabled(cx) && note_in_front(workspace, cx).as_ref() == Some(note)
-    })
-}
-
-/// `false` when the student is in another window or another app.
-fn in_active_window(
-    note: &Entity<Editor>,
-    cx: &mut App,
-    look: impl FnOnce(&Workspace, &App) -> bool,
-) -> bool {
-    let is_so = cx.with_window(note.entity_id(), |window, cx| {
-        let workspace = Workspace::for_window(window, cx);
-        window.is_window_active() && workspace.is_some_and(|workspace| look(workspace.read(cx), cx))
-    });
-    is_so.unwrap_or(false)
 }
 
 #[cfg(test)]

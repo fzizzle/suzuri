@@ -20,6 +20,7 @@ use ui::{ActiveTheme as _, v_flex};
 use util::ResultExt as _;
 
 use crate::{
+    follow::is_same_note,
     line::{Line, LineDrawing, LineLook, LinePlace},
     question_field::{self, FieldPlace},
     sentences::{NoticeAction, StripNotice},
@@ -71,6 +72,8 @@ pub struct TalkView {
     window: Option<AnyWindowHandle>,
     note_events: Option<Subscription>,
     is_talking: bool,
+    /// Nothing is heard or spoken in the talk that is on.
+    is_in_writing: bool,
     is_speaking: bool,
     line: Line,
     /// Moves the line along with the microphone, only while it bends.
@@ -236,6 +239,11 @@ impl TalkView {
             self.is_talking = is_talking;
             self.offers_changed(cx);
         }
+    }
+
+    /// Whether speech can still be asked for in the talk that is on.
+    pub(crate) fn set_in_writing(&mut self, is_in_writing: bool) {
+        self.is_in_writing = is_in_writing;
     }
 
     pub fn set_speaking(&mut self, is_speaking: bool, cx: &mut Context<Self>) {
@@ -626,21 +634,22 @@ impl TalkView {
         let Some(own_note) = &self.note else {
             return self.is_talking;
         };
-        let buffer = |note: &Entity<Editor>| note.read(cx).buffer().read(cx).as_singleton();
-        self.is_talking
-            && own_note
-                .upgrade()
-                .is_some_and(|own_note| own_note == *note || buffer(&own_note) == buffer(note))
+        let own_note = own_note.upgrade();
+        self.is_talking && own_note.is_some_and(|own_note| is_same_note(&own_note, note, cx))
     }
 
     /// Starts a talk about `note`, the note in front, or ends the one that is
-    /// on. Does nothing with neither. Returns whether it did something.
+    /// on. One in writing goes on aloud first, unless a question is being written.
+    /// Does nothing with neither. Returns whether it did something.
     pub(crate) fn toggle(&mut self, note: Option<Entity<Editor>>, cx: &mut Context<Self>) -> bool {
+        let goes_on_aloud = self.is_in_writing && self.field.is_none();
         match note {
-            Some(note) if !self.is_about(&note, cx) => cx.emit(UserRequest::Start {
-                note,
-                by: StartedBy::Voice,
-            }),
+            Some(note) if goes_on_aloud || !self.is_about(&note, cx) => {
+                cx.emit(UserRequest::Start {
+                    note,
+                    by: StartedBy::Voice,
+                })
+            }
             _ if self.is_talking => cx.emit(UserRequest::End),
             _ => return false,
         }
@@ -654,6 +663,7 @@ impl TalkView {
         }
         self.set_speaking(false, cx);
         self.set_talking(false, cx);
+        self.set_in_writing(false);
         self.set_look(None, cx);
         self.empty_strip(cx);
         self.is_download_hidden = false;
