@@ -1,0 +1,104 @@
+# The study tools branch as a native app for Apple Silicon, for trying it out.
+# It publishes nothing: the disk image is an artifact of the run, signed ad hoc
+# and not notarized.
+name: Suzuri study tools for Apple Silicon
+on:
+  push:
+    branches: [study-tools]
+permissions:
+  contents: read
+concurrency:
+  group: suzuri-study-mac
+  cancel-in-progress: true
+jobs:
+  mac:
+    if: github.repository == 'fzizzle/suzuri'
+    runs-on: macos-15
+    timeout-minutes: 180
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG: "false"
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      CARGO_INCREMENTAL: "0"
+      ZED_UPDATE_EXPLANATION: "Custom Suzuri build"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 20
+      - name: Select Xcode 26
+        run: |
+          xcode="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)"
+          [ -n "$xcode" ] || { echo "no Xcode 26 on this runner image"; exit 1; }
+          sudo xcode-select -s "$xcode"
+          echo "using $xcode, macOS SDK $(xcrun --sdk macosx --show-sdk-version)"
+
+      # Hosted macOS images leave roughly 40G free. The unused Xcode versions
+      # are the cheapest space to reclaim, and need nobody to wait for them.
+      - name: Free disk space
+        run: |
+          df -h /
+          selected="$(cd "$(xcode-select -p)/../.." && pwd -P)"
+          [ -n "$selected" ] || { echo "could not resolve the selected Xcode"; exit 1; }
+          echo "keeping $selected"
+          for xcode in /Applications/Xcode*.app; do
+            if [ "$(cd "$xcode" && pwd -P)" != "$selected" ]; then
+              sudo mv "$xcode" "/tmp/unused-$(basename "$xcode")"
+            fi
+          done
+          nohup sudo rm -rf /tmp/unused-Xcode* > /dev/null 2>&1 &
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: study-mac-quick
+          workspaces: . -> target
+          cache-on-failure: true
+
+      # A test build that is there soon: no list of licences, no server for
+      # remote work, and the app and its command line tool in one go. The script
+      # is changed here only, so that it stays as upstream has it.
+      - name: Build native ad-hoc signed app
+        run: |
+          test "$(uname -m)" = arm64
+          cp assets/themes/LICENSES assets/licenses.md
+          python3 - <<'END'
+          import re
+          path = "script/bundle-mac"
+          text = open(path).read()
+          def change(old, new):
+              global text
+              assert text.count(old) == 1, old
+              text = text.replace(old, new)
+          change("\nscript/generate-licenses\n", "\n")
+          change("--package zed --bin zed --target $target_triple -- -C 'link-arg=-Wl,-unexported_symbol,__R*'", "--package zed --package cli --target $target_triple")
+          change("cargo --config .cargo/bundle-config.toml rustc ${build_flag}", "cargo --config .cargo/bundle-config.toml build ${build_flag}")
+          change("    cargo --config .cargo/bundle-config.toml build ${build_flag} --package cli --target $target_triple\n", "")
+          change("cargo --config .cargo/bundle-config.toml build ${build_flag} ${remote_server_features} --package remote_server --target $target_triple\n", "")
+          open(path, "w").write(text)
+          END
+          grep -n "remote_server" script/bundle-mac || true
+          ./script/bundle-mac aarch64-apple-darwin
+      - name: Verify architecture, signatures and disk image
+        run: |
+          cd target/aarch64-apple-darwin/release
+          app=dmg/Suzuri.app
+          for bin in zed cli git; do
+            lipo "$app/Contents/MacOS/$bin" -verify_arch arm64
+          done
+          codesign --verify --deep --strict --verbose=2 "$app"
+          hdiutil verify Zed-aarch64.dmg
+          mv Zed-aarch64.dmg Suzuri-Study.dmg
+          shasum -a 256 Suzuri-Study.dmg > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Suzuri-Study-arm64
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            target/aarch64-apple-darwin/release/Suzuri-Study.dmg
+            target/aarch64-apple-darwin/release/SHA256SUMS
+      - if: always()
+        run: df -h /
