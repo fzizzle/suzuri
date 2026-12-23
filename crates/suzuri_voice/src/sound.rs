@@ -69,13 +69,15 @@ pub struct Position {
 }
 
 /// The microphone and the loudspeaker of one talk. Both are closed when it is
-/// dropped.
+/// dropped, and nothing is heard from that moment on.
 ///
-/// A thread of its own opens the devices, because that can take long, and
-/// keeps them, because a stream is best left on the thread that made it.
+/// Each has a thread of its own that opens it, because that can take long, and
+/// keeps it, because a stream is best left on the thread that made it. With one
+/// thread for both, the microphone would stay open while a loudspeaker is slow.
 pub struct Sound {
     player: Player,
-    messages: mpsc::Sender<Message>,
+    closed: Arc<Mutex<bool>>,
+    keepers: [mpsc::Sender<Message>; 2],
 }
 
 impl Sound {
@@ -94,43 +96,34 @@ impl Sound {
         timings: Timings,
     ) -> (Self, UnboundedReceiver<SoundEvent>) {
         let (event_sender, events) = unbounded();
-        let (messages, received) = mpsc::channel();
-        let playback = Arc::new(Mutex::new(Playback::default()));
+        let microphone = mpsc::channel();
+        let speaker = mpsc::channel();
+        let shared = Shared {
+            devices: Arc::new(Mutex::new(devices)),
+            sink: Arc::new(Mutex::new(sink)),
+            playback: Arc::new(Mutex::new(Playback::default())),
+            echo: Echo::default(),
+            own_voice: Arc::new(AtomicBool::new(false)),
+            closed: Arc::new(Mutex::new(false)),
+            events: event_sender,
+            timings,
+        };
         let sound = Self {
             player: Player {
-                playback: playback.clone(),
+                playback: shared.playback.clone(),
                 resampling: Arc::new(Mutex::new(None)),
             },
-            messages: messages.clone(),
+            closed: shared.closed.clone(),
+            keepers: [microphone.0.clone(), speaker.0.clone()],
         };
 
-        let thread = thread::Builder::new().name("VoiceSound".into()).spawn({
-            let events = event_sender.clone();
-            move || {
-                Keeper {
-                    devices,
-                    sink: Arc::new(Mutex::new(sink)),
-                    playback,
-                    echo: Echo::default(),
-                    own_voice: Arc::new(AtomicBool::new(false)),
-                    events,
-                    messages,
-                    timings,
-                    microphone: Opened::default(),
-                    speaker: Opened::default(),
-                    microphone_called: Arc::new(AtomicBool::new(false)),
-                    last_call: Instant::now(),
-                    no_sound: Arc::new(AtomicBool::new(false)),
-                }
-                .run(received)
-            }
-        });
-        if let Err(error) = thread {
-            log::error!("Could not start the thread for the sound: {error}");
-            event_sender
-                .unbounded_send(SoundEvent::Problem(SoundProblem::NoMicrophone))
-                .ok();
-        }
+        // Only one device opens at a time, and without a loudspeaker a talk
+        // can still go on, so the microphone comes first.
+        let then = {
+            let shared = shared.clone();
+            move || shared.keep(Side::Speaker, speaker, || {})
+        };
+        shared.keep(Side::Microphone, microphone, then);
         (sound, events)
     }
 
@@ -152,10 +145,13 @@ impl Sound {
 
 impl Drop for Sound {
     fn drop(&mut self) {
+        *self.closed.lock() = true;
         // A player may live on in a task that still hands over sound.
         self.stop(PieceId::MAX);
-        // Fails only when the thread is gone, and then all is closed.
-        self.messages.send(Message::Close).ok();
+        for keeper in &self.keepers {
+            // Fails only when the thread is gone, and then its device is closed.
+            keeper.send(Message::Close).ok();
+        }
     }
 }
 
@@ -233,11 +229,7 @@ impl Default for Timings {
 
 enum Message {
     Close,
-    Lost {
-        side: Side,
-        opening: u64,
-        problem: SoundProblem,
-    },
+    Lost { opening: u64, problem: SoundProblem },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -246,175 +238,180 @@ enum Side {
     Speaker,
 }
 
-struct Opened {
-    device: Option<Box<dyn Any>>,
-    /// Counts the attempts, so that the end of an earlier device is not taken
-    /// for the end of this one.
-    opening: u64,
-    opened_at: Option<Instant>,
-    try_at: Option<Instant>,
-    told: Option<SoundProblem>,
-}
-
-impl Default for Opened {
-    fn default() -> Self {
-        Self {
-            device: None,
-            opening: 0,
-            opened_at: None,
-            try_at: Some(Instant::now()),
-            told: None,
-        }
-    }
-}
-
-struct Keeper {
-    devices: Box<dyn Devices>,
+/// What the threads of the two devices have in common.
+#[derive(Clone)]
+struct Shared {
+    devices: Arc<Mutex<Box<dyn Devices>>>,
     sink: Arc<Mutex<MicrophoneSink>>,
     playback: Arc<Mutex<Playback>>,
     echo: Echo,
     own_voice: Arc<AtomicBool>,
+    closed: Arc<Mutex<bool>>,
     events: UnboundedSender<SoundEvent>,
-    messages: mpsc::Sender<Message>,
     timings: Timings,
-    microphone: Opened,
-    speaker: Opened,
+}
+
+impl Shared {
+    /// Starts the thread of one device. `then` runs after the first try to
+    /// open it.
+    fn keep(
+        self,
+        side: Side,
+        (messages, received): (mpsc::Sender<Message>, mpsc::Receiver<Message>),
+        then: impl FnOnce() + Send + 'static,
+    ) {
+        let events = self.events.clone();
+        let (name, problem) = match side {
+            Side::Microphone => ("VoiceMicrophone", SoundProblem::NoMicrophone),
+            Side::Speaker => ("VoiceSpeaker", SoundProblem::NoSpeaker),
+        };
+        let thread = thread::Builder::new().name(name.into()).spawn(move || {
+            let mut keeper = Keeper::new(self, side, messages);
+            keeper.open();
+            then();
+            keeper.run(received);
+        });
+        if let Err(error) = thread {
+            log::error!("Could not start the thread {name}: {error}");
+            events.unbounded_send(SoundEvent::Problem(problem)).ok();
+        }
+    }
+}
+
+/// Keeps one device open.
+struct Keeper {
+    shared: Shared,
+    side: Side,
+    messages: mpsc::Sender<Message>,
+    device: Option<Box<dyn Any>>,
+    /// Counts the attempts, so that the end of an earlier device is not taken
+    /// for the end of this one.
+    opening: u64,
+    opened_at: Instant,
+    try_at: Option<Instant>,
+    told: Option<SoundProblem>,
     microphone_called: Arc<AtomicBool>,
     last_call: Instant,
     no_sound: Arc<AtomicBool>,
 }
 
 impl Keeper {
+    fn new(shared: Shared, side: Side, messages: mpsc::Sender<Message>) -> Self {
+        let now = Instant::now();
+        Self {
+            shared,
+            side,
+            messages,
+            device: None,
+            opening: 0,
+            opened_at: now,
+            try_at: None,
+            told: None,
+            microphone_called: Arc::new(AtomicBool::new(false)),
+            last_call: now,
+            no_sound: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
     fn run(mut self, received: mpsc::Receiver<Message>) {
         loop {
-            for side in [Side::Microphone, Side::Speaker] {
-                let try_at = self.opened(side).try_at;
-                if try_at.is_some_and(|try_at| try_at <= Instant::now()) {
-                    self.open(side);
-                }
-                // The end may have come while this device was opening.
-                while let Ok(message) = received.try_recv() {
-                    if !self.handle(message) {
-                        return;
-                    }
-                }
-            }
-            self.look_at_the_microphone();
-
-            let now = Instant::now();
-            let wait = [self.microphone.try_at, self.speaker.try_at]
-                .into_iter()
-                .flatten()
-                .map(|try_at| try_at.saturating_duration_since(now))
-                .fold(self.timings.look, Duration::min);
+            let look = self.shared.timings.look;
+            let wait = self.try_at.map_or(look, |try_at| {
+                try_at.saturating_duration_since(Instant::now()).min(look)
+            });
             match received.recv_timeout(wait) {
-                Ok(message) => {
-                    if !self.handle(message) {
-                        return;
-                    }
-                }
+                Ok(Message::Close) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                Ok(Message::Lost { opening, problem }) => self.lose(opening, problem),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            }
+            if self.try_at.is_some_and(|try_at| try_at <= Instant::now()) {
+                self.open();
+            }
+            if self.side == Side::Microphone {
+                self.look_at_the_microphone();
             }
         }
     }
 
-    /// Whether to go on.
-    fn handle(&mut self, message: Message) -> bool {
-        match message {
-            Message::Close => return false,
-            Message::Lost {
-                side,
-                opening,
-                problem,
-            } => {
-                let retry = self.timings.retry;
-                let opened = self.opened(side);
-                if opened.opening != opening || opened.device.is_none() {
-                    return true;
-                }
-                opened.device = None;
-                // At once, unless the device goes away as fast as it comes.
-                let now = Instant::now();
-                let lasted = opened.opened_at.map(|at| now.saturating_duration_since(at));
-                opened.try_at = Some(match lasted {
-                    Some(lasted) if lasted < retry => now + retry,
-                    _ => now,
-                });
-                if side == Side::Speaker {
-                    self.own_voice.store(false, Ordering::Relaxed);
-                }
-                self.tell(side, problem);
-            }
+    fn lose(&mut self, opening: u64, problem: SoundProblem) {
+        if self.opening != opening || self.device.is_none() {
+            return;
         }
-        true
-    }
-
-    fn open(&mut self, side: Side) {
-        let opened = self.opened(side);
-        opened.opening += 1;
-        opened.try_at = None;
-        let opening = opened.opening;
-        let lost = self.lost(side, opening);
-        let result = match side {
+        self.device = None;
+        // At once, unless the device goes away as fast as it comes.
+        let now = Instant::now();
+        let retry = self.shared.timings.retry;
+        let at_once = now.saturating_duration_since(self.opened_at) >= retry;
+        self.try_at = Some(if at_once { now } else { now + retry });
+        match self.side {
             Side::Microphone => {
-                let hear = self.hear();
-                self.devices.microphone(hear, lost)
+                // The next one sends no level before it hears something.
+                self.send(SoundEvent::Level(0.0));
+                self.tell(problem);
             }
             Side::Speaker => {
-                let speak = self.speak();
-                self.devices.speaker(speak, lost)
+                self.shared.own_voice.store(false, Ordering::Relaxed);
+                // Mostly another one takes over at once, and no event could
+                // take the problem back. If none does, opening tells it.
+                if !at_once {
+                    self.tell(problem);
+                }
             }
+        }
+    }
+
+    fn open(&mut self) {
+        self.try_at = None;
+        self.opening += 1;
+        let devices = self.shared.devices.clone();
+        let mut devices = devices.lock();
+        // The end may have come while the other device was opening.
+        if *self.shared.closed.lock() {
+            return;
+        }
+        let lost = self.lost();
+        let result = match self.side {
+            Side::Microphone => devices.microphone(self.hear(), lost),
+            Side::Speaker => devices.speaker(self.speak(), lost),
         };
+        drop(devices);
 
         let now = Instant::now();
-        let retry = self.timings.retry;
-        let opened = self.opened(side);
         match result {
             Ok(device) => {
-                opened.device = Some(device);
-                opened.opened_at = Some(now);
-                opened.told = None;
-                if side == Side::Microphone {
+                self.device = Some(device);
+                self.opened_at = now;
+                self.told = None;
+                if self.side == Side::Microphone {
                     self.last_call = now;
-                    self.events.unbounded_send(SoundEvent::Listening).ok();
+                    self.send(SoundEvent::Listening);
                 }
             }
             Err(problem) => {
-                opened.try_at = Some(now + retry);
-                self.tell(side, problem);
+                self.try_at = Some(now + self.shared.timings.retry);
+                self.tell(problem);
             }
         }
     }
 
-    fn opened(&mut self, side: Side) -> &mut Opened {
-        match side {
-            Side::Microphone => &mut self.microphone,
-            Side::Speaker => &mut self.speaker,
+    fn send(&self, event: SoundEvent) {
+        // Fails only when nobody listens any more.
+        self.shared.events.unbounded_send(event).ok();
+    }
+
+    fn tell(&mut self, problem: SoundProblem) {
+        if self.told != Some(problem) {
+            self.told = Some(problem);
+            self.send(SoundEvent::Problem(problem));
         }
     }
 
-    fn tell(&mut self, side: Side, problem: SoundProblem) {
-        let told = &mut self.opened(side).told;
-        if *told != Some(problem) {
-            *told = Some(problem);
-            self.events
-                .unbounded_send(SoundEvent::Problem(problem))
-                .ok();
-        }
-    }
-
-    fn lost(&self, side: Side, opening: u64) -> Lost {
+    fn lost(&self) -> Lost {
         let messages = self.messages.clone();
+        let opening = self.opening;
         Box::new(move |problem| {
             // Fails only when the thread has closed the device already.
-            messages
-                .send(Message::Lost {
-                    side,
-                    opening,
-                    problem,
-                })
-                .ok();
+            messages.send(Message::Lost { opening, problem }).ok();
         })
     }
 
@@ -422,16 +419,26 @@ impl Keeper {
         self.no_sound = Arc::new(AtomicBool::new(false));
         let no_sound = self.no_sound.clone();
         let called = self.microphone_called.clone();
-        let echo = self.echo.clone();
-        let own_voice = self.own_voice.clone();
-        let events = self.events.clone();
-        let sink = self.sink.clone();
+        let Shared {
+            sink,
+            echo,
+            own_voice,
+            closed,
+            events,
+            ..
+        } = self.shared.clone();
         Box::new(move |format| {
             let sink: MicrophoneSink =
                 Box::new(move |samples, own_voice| (sink.lock())(samples, own_voice));
             let mut capture =
                 Capture::new(format, echo, own_voice, sink, events).saying_no_sound_in(no_sound);
             Box::new(move |samples| {
+                // Locked to the end, so that nothing is on its way any more
+                // when dropping the Sound returns.
+                let closed = closed.lock();
+                if *closed {
+                    return;
+                }
                 called.store(true, Ordering::Relaxed);
                 capture.push(samples, Instant::now());
             })
@@ -439,10 +446,13 @@ impl Keeper {
     }
 
     fn speak(&self) -> Box<dyn FnOnce(Format) -> Speak> {
-        let playback = self.playback.clone();
-        let echo = self.echo.clone();
-        let own_voice = self.own_voice.clone();
-        let events = self.events.clone();
+        let Shared {
+            playback,
+            echo,
+            own_voice,
+            events,
+            ..
+        } = self.shared.clone();
         Box::new(move |format| {
             let mut loudspeaker = Loudspeaker::new(format, playback, echo, own_voice, events);
             Box::new(move |out, delay| loudspeaker.fill(out, delay, Instant::now()))
@@ -451,13 +461,12 @@ impl Keeper {
 
     fn look_at_the_microphone(&mut self) {
         let now = Instant::now();
-        if self.microphone.device.is_none() || self.microphone_called.swap(false, Ordering::Relaxed)
-        {
+        if self.device.is_none() || self.microphone_called.swap(false, Ordering::Relaxed) {
             self.last_call = now;
-        } else if now.saturating_duration_since(self.last_call) >= self.timings.no_sound
+        } else if now.saturating_duration_since(self.last_call) >= self.shared.timings.no_sound
             && !self.no_sound.swap(true, Ordering::Relaxed)
         {
-            self.events.unbounded_send(SoundEvent::NoSoundArriving).ok();
+            self.send(SoundEvent::NoSoundArriving);
         }
     }
 }
@@ -559,8 +568,10 @@ mod tests {
     struct FakeState {
         microphone: Mutex<FakeDevice<Hear>>,
         speaker: Mutex<FakeDevice<Speak>>,
-        /// Opening waits for this.
+        /// Opening the microphone waits for this.
         gate: Mutex<()>,
+        /// Opening the loudspeaker waits for this.
+        speaker_gate: Mutex<()>,
         open: AtomicUsize,
     }
 
@@ -634,6 +645,7 @@ mod tests {
             make: Box<dyn FnOnce(Format) -> Speak>,
             lost: Lost,
         ) -> Result<Box<dyn Any>, SoundProblem> {
+            drop(self.0.speaker_gate.lock());
             self.0.speaker.lock().open(make, lost)?;
             Ok(Open::new(&self.0))
         }
@@ -685,9 +697,19 @@ mod tests {
         }
     }
 
+    impl<Callback> FakeDevice<Callback> {
+        fn lose(&mut self, problem: SoundProblem) {
+            (self.lost.as_mut().expect("not open"))(problem);
+        }
+    }
+
     impl Talk {
         fn next_event(&mut self) -> SoundEvent {
             wait_for(|| self.events.try_recv().ok())
+        }
+
+        fn events(&mut self) -> Vec<SoundEvent> {
+            std::iter::from_fn(|| self.events.try_recv().ok()).collect()
         }
     }
 
@@ -847,6 +869,37 @@ mod tests {
     }
 
     #[test]
+    fn test_closing_while_the_loudspeaker_opens() {
+        let devices = FakeDevices::default();
+        let gate = devices.0.speaker_gate.lock();
+        let mut talk = devices.start();
+        assert_eq!(talk.next_event(), SoundEvent::Listening);
+        let student = tone(48_000, 0.2)
+            .into_iter()
+            .map(|sample| sample as f32 / 32_768.0)
+            .collect::<Vec<_>>();
+        devices.hear(&student);
+        assert!(!talk.heard.lock().is_empty());
+        assert!(!talk.events().is_empty());
+        talk.heard.lock().clear();
+
+        let Talk {
+            sound,
+            mut events,
+            heard,
+        } = talk;
+        drop(sound);
+        devices.hear(&student);
+        assert!(heard.lock().is_empty());
+        assert!(events.try_recv().is_err());
+        // The loudspeaker is still opening, and the microphone closes.
+        wait_for(|| (devices.0.open.load(Ordering::SeqCst) == 0).then_some(()));
+
+        drop(gate);
+        wait_for(|| (Arc::strong_count(&devices.0) == 1).then_some(()));
+    }
+
+    #[test]
     fn test_a_microphone_that_comes_back() {
         let devices = FakeDevices::default();
         devices.0.microphone.lock().failures =
@@ -875,6 +928,7 @@ mod tests {
             .take()
             .expect("no microphone");
         lost(SoundProblem::NoMicrophone);
+        assert_eq!(talk.next_event(), SoundEvent::Level(0.0));
         assert_eq!(
             talk.next_event(),
             SoundEvent::Problem(SoundProblem::NoMicrophone)
@@ -904,6 +958,72 @@ mod tests {
     }
 
     #[test]
+    fn test_another_loudspeaker_takes_over() {
+        let timings = Timings {
+            retry: Duration::ZERO,
+            look: Duration::from_millis(1),
+            no_sound: Duration::from_secs(60),
+        };
+        let devices = FakeDevices::default();
+        let mut talk = devices.start_with(timings);
+        assert_eq!(talk.next_event(), SoundEvent::Listening);
+        devices.wait_until_both_are_open();
+        let player = talk.sound.player();
+        player.play(1, 48_000, &tone(48_000, 1.0));
+        player.finish(1, Duration::ZERO);
+        assert!(devices.play(48_000).iter().any(|sample| *sample != 0.0));
+
+        devices.0.speaker.lock().lose(SoundProblem::NoSpeaker);
+        wait_for(|| (devices.0.speaker.lock().openings == 2).then_some(()));
+        for _ in 0..10 {
+            devices.play(9_600);
+        }
+        assert_eq!(
+            talk.events(),
+            [
+                SoundEvent::PieceStarted { piece: 1 },
+                SoundEvent::PieceEnded { piece: 1 }
+            ]
+        );
+    }
+
+    #[test]
+    fn test_a_loudspeaker_that_stays_away_is_told_once() {
+        let mut timings = Timings {
+            retry: Duration::ZERO,
+            look: Duration::from_millis(1),
+            no_sound: Duration::from_secs(60),
+        };
+        let devices = FakeDevices::default();
+        let mut talk = devices.start_with(timings);
+        assert_eq!(talk.next_event(), SoundEvent::Listening);
+        devices.wait_until_both_are_open();
+        {
+            let mut speaker = devices.0.speaker.lock();
+            speaker.failures = [SoundProblem::NoSpeaker, SoundProblem::NoSpeaker].into();
+            speaker.lose(SoundProblem::NoSpeaker);
+        }
+        wait_for(|| (devices.0.speaker.lock().openings == 4).then_some(()));
+        assert_eq!(
+            talk.events(),
+            [SoundEvent::Problem(SoundProblem::NoSpeaker)]
+        );
+
+        // Lost as soon as it was open, so the next try has to wait.
+        timings.retry = Duration::from_secs(60);
+        let devices = FakeDevices::default();
+        let mut talk = devices.start_with(timings);
+        assert_eq!(talk.next_event(), SoundEvent::Listening);
+        devices.wait_until_both_are_open();
+        devices.0.speaker.lock().lose(SoundProblem::NoSpeaker);
+        assert_eq!(
+            talk.next_event(),
+            SoundEvent::Problem(SoundProblem::NoSpeaker)
+        );
+        assert_eq!(devices.0.speaker.lock().openings, 1);
+    }
+
+    #[test]
     fn test_a_microphone_that_never_calls_is_no_sound() {
         let devices = FakeDevices::default();
         let mut talk = devices.start_with(Timings {
@@ -915,5 +1035,40 @@ mod tests {
         assert_eq!(talk.next_event(), SoundEvent::NoSoundArriving);
         devices.hear(&[0.1; 960]);
         assert_eq!(talk.next_event(), SoundEvent::SoundArriving);
+    }
+
+    #[cfg(not(any(all(target_os = "windows", target_env = "gnu"), target_os = "freebsd")))]
+    #[test]
+    fn test_our_own_voice_is_taken_out_of_the_microphone() {
+        const STEP: usize = 2 * PLAYBACK_FRAME;
+        let voice = echo::tests::speech(8)
+            .into_iter()
+            .map(capture::to_i16)
+            .collect::<Vec<_>>();
+        // The microphone hears the loudspeaker 80 ms later.
+        let mut in_the_room = vec![0.0; 8 * STEP];
+        let [played, not_played] = [true, false].map(|play| {
+            let devices = FakeDevices::default();
+            let talk = devices.start();
+            devices.wait_until_both_are_open();
+            if play {
+                talk.sound.player().play(1, RATE, &voice);
+            }
+            for step in 0..800 {
+                let out = devices.play(STEP);
+                if play {
+                    in_the_room.extend(out);
+                }
+                let heard = in_the_room[step * STEP..][..STEP]
+                    .iter()
+                    .map(|sample| sample / 3.0)
+                    .collect::<Vec<_>>();
+                devices.hear(&heard);
+            }
+            let heard = talk.heard.lock();
+            echo::tests::power(&heard[3 * RATE as usize..])
+        });
+        let gain = 10.0 * (not_played / played.max(1.0)).log10();
+        assert!(gain >= 10.0, "only {gain} dB");
     }
 }

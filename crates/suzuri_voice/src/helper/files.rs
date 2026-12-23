@@ -201,19 +201,25 @@ impl SpeechFiles {
         let executor_in_task = executor.clone();
         executor.spawn(async move {
             fs::create_dir_all(&files.folder)?;
+            let have = files
+                .list
+                .iter()
+                .map(|file| files.have(file))
+                .collect::<Vec<_>>();
             let mut download = Download {
                 http,
                 executor: executor_in_task,
                 progress,
-                finished: 0,
+                others: have.iter().sum(),
                 of: files.size(),
                 reported: None,
             };
-            for file in files.list.iter() {
+            for (file, have) in files.list.iter().zip(have) {
+                download.others -= have;
                 if !files.is_there(file) {
                     download.fetch(&files, file).await?;
                 }
-                download.finished += file.bytes;
+                download.others += file.bytes;
             }
             download.report_now(0);
             Ok(())
@@ -301,8 +307,8 @@ struct Download {
     http: Arc<dyn HttpClient>,
     executor: BackgroundExecutor,
     progress: UnboundedSender<Progress>,
-    /// The bytes of the files that are done.
-    finished: u64,
+    /// How much there is of all files but the one on its way.
+    others: u64,
     of: u64,
     reported: Option<Instant>,
 }
@@ -516,7 +522,7 @@ impl Download {
         // Nobody may be looking any more. The download goes on.
         self.progress
             .unbounded_send(Progress {
-                done: self.finished + part,
+                done: self.others + part,
                 of: self.of,
             })
             .ok();
@@ -846,6 +852,24 @@ mod tests {
         assert_eq!(setup.ranges(), [from(40)]);
         assert_eq!(progress.first(), Some(&Progress { done: 40, of: 100 }));
         assert_eq!(progress.last(), Some(&Progress { done: 100, of: 100 }));
+    }
+
+    #[gpui::test]
+    async fn test_progress_starts_from_all_that_is_there(cx: &mut TestAppContext) {
+        let setup = Setup::new(4, Vec::new(), cx);
+        setup.write("file-1", &setup.contents[1]);
+        setup.write("file-2.part", &setup.contents[2][..40]);
+        setup.write("file-3", &setup.contents[3]);
+        assert_eq!(
+            setup.files.state(),
+            FilesState::Missing { have: 240, of: 400 }
+        );
+        let (result, progress) = setup.download().await;
+        assert_eq!(result, Ok(()));
+        setup.assert_complete();
+        assert_eq!(progress.first(), Some(&Progress { done: 240, of: 400 }));
+        assert!(progress.is_sorted_by_key(|progress| progress.done));
+        assert_eq!(progress.last(), Some(&Progress { done: 400, of: 400 }));
     }
 
     #[gpui::test]

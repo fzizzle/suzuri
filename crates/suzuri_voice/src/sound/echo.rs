@@ -97,7 +97,7 @@ mod implementation {
     test,
     not(any(all(target_os = "windows", target_env = "gnu"), target_os = "freebsd"))
 ))]
-mod tests {
+pub(super) mod tests {
     use std::f32::consts::PI;
 
     use rand::{Rng as _, SeedableRng as _, rngs::StdRng};
@@ -106,7 +106,7 @@ mod tests {
     use super::*;
 
     /// Syllables of a buzzing voice with some breath, and pauses between words.
-    fn speech(seconds: usize) -> Vec<f32> {
+    pub fn speech(seconds: usize) -> Vec<f32> {
         let mut random = StdRng::seed_from_u64(7);
         let mut turn = 0.0;
         (0..seconds * RATE as usize)
@@ -134,7 +134,7 @@ mod tests {
         })
     }
 
-    fn power(samples: &[i16]) -> f32 {
+    pub fn power(samples: &[i16]) -> f32 {
         samples
             .iter()
             .map(|sample| (*sample as f32).powi(2))
