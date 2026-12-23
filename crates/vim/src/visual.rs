@@ -178,6 +178,8 @@ pub fn register(editor: &mut Editor, cx: &mut Context<Vim>) {
         }
 
         vim.update_editor(cx, |_, editor, cx| {
+            // SUZURI: As in `visual_motion`.
+            editor.prepare_selection(cx);
             editor.set_clip_at_line_ends(false, cx);
             editor.change_selections(Default::default(), window, cx, |s| {
                 let map = s.display_snapshot();
@@ -219,6 +221,8 @@ impl Vim {
         cx: &mut Context<Self>,
     ) {
         self.update_editor(cx, |vim, editor, cx| {
+            // SUZURI: The motion goes over the source, past what is drawn in its place.
+            editor.prepare_selection(cx);
             let text_layout_details = editor.text_layout_details(window, cx);
             if vim.mode == Mode::VisualBlock
                 && !matches!(
@@ -441,6 +445,8 @@ impl Vim {
             }
 
             self.update_editor(cx, |_, editor, cx| {
+                // SUZURI: As in `visual_motion`.
+                editor.prepare_selection(cx);
                 editor.change_selections(Default::default(), window, cx, |s| {
                     s.move_with(&mut |map, selection| {
                         let mut mut_selection = *selection;
@@ -598,6 +604,8 @@ impl Vim {
 
     pub fn other_end(&mut self, _: &OtherEnd, window: &mut Window, cx: &mut Context<Self>) {
         self.update_editor(cx, |_, editor, cx| {
+            // SUZURI: As in `visual_motion`.
+            editor.prepare_selection(cx);
             editor.change_selections(Default::default(), window, cx, |s| {
                 s.move_with(&mut |_, selection| {
                     selection.reversed = !selection.reversed;
@@ -614,6 +622,8 @@ impl Vim {
     ) {
         let mode = self.mode;
         self.update_editor(cx, |_, editor, cx| {
+            // SUZURI: As in `visual_motion`.
+            editor.prepare_selection(cx);
             editor.change_selections(Default::default(), window, cx, |s| {
                 s.move_with(&mut |_, selection| {
                     selection.reversed = !selection.reversed;

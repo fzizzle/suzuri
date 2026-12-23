@@ -571,3 +571,233 @@ async fn test_a_motion_past_a_hidden_comment_leaves_it(cx: &mut gpui::TestAppCon
     )
     .await;
 }
+
+/// The note after `keys`, and what a paste would write.
+fn edited(
+    state: &str,
+    keys: &str,
+    is_drawn: bool,
+    cx: &mut VimTestContext,
+) -> (String, Option<String>) {
+    cx.update_global(|store: &mut settings::SettingsStore, cx| {
+        store.update_user_settings(cx, |settings| {
+            settings
+                .markdown_live_preview
+                .get_or_insert_default()
+                .enabled = Some(is_drawn);
+        });
+    });
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("clip".into()));
+    cx.set_state(state, Mode::Normal);
+    cx.executor().run_until_parked();
+    cx.simulate_keystrokes(keys);
+    cx.executor().run_until_parked();
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    (cx.buffer_text(), copied)
+}
+
+/// All of `keys` do to all of `states` what they do with the preview off.
+async fn assert_edits_match_the_source(
+    states: &[impl AsRef<str>],
+    keys: &[&str],
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut cx = markdown_context(cx, "ˇ").await;
+    let mut wrong = Vec::new();
+    for state in states {
+        let state = state.as_ref();
+        for keys in keys {
+            let expected = edited(state, keys, false, &mut cx);
+            let edited = edited(state, keys, true, &mut cx);
+            if edited != expected {
+                wrong.push(format!("{keys} in {state:?}: {edited:?}, not {expected:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+const WIDGETS: [&str; 5] = [
+    "![[p1.png]]",
+    "| a | b |\n| - | - |\n| 1 | 2 |",
+    "> [!note] t 1\n> more",
+    "```\ncode 1\n```",
+    "$$\nx 1\n$$",
+];
+
+/// On a blank line the character under the cursor is the line break, and all
+/// of the widget below is where it ends.
+#[gpui::test]
+async fn test_selecting_a_blank_line_leaves_the_widget_below(cx: &mut gpui::TestAppContext) {
+    let states = WIDGETS[..3]
+        .iter()
+        .map(|widget| format!("a\nˇ\n{widget}\n\nend"))
+        .collect::<Vec<_>>();
+    assert_edits_match_the_source(
+        &states,
+        &[
+            "shift-v d",
+            "shift-v y",
+            "shift-v p",
+            "shift-v >",
+            "shift-v ctrl-a",
+            "shift-v shift-u",
+            "shift-v k d",
+            "v d",
+            "v y",
+            "v ~",
+        ],
+        cx,
+    )
+    .await;
+}
+
+/// These work out what they change before they open a transaction.
+#[gpui::test]
+async fn test_selecting_a_line_break_leaves_the_widget_below(cx: &mut gpui::TestAppContext) {
+    let states = WIDGETS[..3]
+        .iter()
+        .map(|widget| format!("wˇord 1\n{widget}\n\nend"))
+        .collect::<Vec<_>>();
+    assert_edits_match_the_source(
+        &states,
+        &[
+            "v $ ~",
+            "v $ shift-u",
+            "v $ g ?",
+            "v $ ctrl-a",
+            "v $ y",
+            "v $ d",
+        ],
+        cx,
+    )
+    .await;
+}
+
+/// A character selected is one of the source, whatever is drawn there.
+#[gpui::test]
+async fn test_selecting_in_a_widget_on_the_last_line(cx: &mut gpui::TestAppContext) {
+    assert_edits_match_the_source(
+        &["a\nˇ![[p.png]]", "a\n\nˇ| a |\n| - |\n| b |"],
+        &[
+            "v d",
+            "v y",
+            "v ~",
+            "v l d",
+            "v j k d",
+            "v o l d",
+            "v $ ~",
+            "v $ d",
+            "v escape g v d",
+        ],
+        cx,
+    )
+    .await;
+}
+
+/// To the reader a table that is drawn is one row, and `d d` takes all of it.
+/// So does a selection of lines, which goes on below it with the next `j`.
+#[gpui::test]
+async fn test_a_line_selection_takes_a_drawn_table_whole(cx: &mut gpui::TestAppContext) {
+    const ABOVE: &str = "aa\noˇne\n| a |\n| - |\n| 1 |\n\nafter\nend\n";
+    const ON: &str = "aa\none\nˇ| a |\n| - |\n| 1 |\n\nafter\nend\n";
+    const BELOW: &str = "aa\none\n| a |\n| - |\n| 1 |\nˇ\nafter\nend\n";
+    assert_edits(
+        &[
+            (
+                ABOVE,
+                "shift-v d",
+                "aa\n| a |\n| - |\n| 1 |\n\nafter\nend\n",
+            ),
+            (ABOVE, "shift-v j d", "aa\n\nafter\nend\n"),
+            (ABOVE, "shift-v j j d", "aa\nafter\nend\n"),
+            (
+                ABOVE,
+                "shift-v j k d",
+                "aa\n| a |\n| - |\n| 1 |\n\nafter\nend\n",
+            ),
+            (ON, "shift-v d", "aa\none\n\nafter\nend\n"),
+            (ON, "shift-v j d", "aa\none\nafter\nend\n"),
+            (ON, "shift-v k d", "aa\n\nafter\nend\n"),
+            (BELOW, "shift-v k d", "aa\none\nafter\nend\n"),
+            (BELOW, "shift-v k k d", "aa\nafter\nend\n"),
+        ],
+        cx,
+    )
+    .await;
+}
+
+/// Selecting and copying are no edits, so what the sheet covers stays covered.
+#[gpui::test]
+async fn test_selecting_leaves_the_sheet_where_it_is(cx: &mut gpui::TestAppContext) {
+    const NOTE: &str = "one\n%%secret%%\ntˇwo\n\nthree\n%%more%%\n\nfour";
+    let mut cx = markdown_context(cx, NOTE).await;
+    cx.dispatch_action(markdown_live_preview::ToggleSheet);
+    cx.executor().run_until_parked();
+    assert_eq!(cx.display_text(), "one\ntwo");
+    for (keys, copied) in [
+        ("v", None),
+        ("$", None),
+        ("escape", None),
+        ("shift-v", None),
+        ("y", Some("two\n")),
+        // The page ends with this line.
+        ("v $ y", Some("two")),
+    ] {
+        cx.simulate_keystrokes(keys);
+        cx.executor().run_until_parked();
+        assert_eq!(cx.display_text(), "one\ntwo", "after {keys}");
+        if let Some(copied) = copied {
+            let text = cx.read_from_clipboard().and_then(|item| item.text());
+            assert_eq!(text.as_deref(), Some(copied), "after {keys}");
+        }
+    }
+    // The sheet lifts for an edit, and the comment is source all the same.
+    cx.simulate_keystrokes("shift-v d");
+    cx.executor().run_until_parked();
+    assert_eq!(
+        cx.buffer_text(),
+        "one\n%%secret%%\n\nthree\n%%more%%\n\nfour"
+    );
+}
+
+/// All the lines of a widget are one row, and the block has to get past it.
+#[gpui::test]
+async fn test_a_visual_block_goes_past_a_widget(cx: &mut gpui::TestAppContext) {
+    let states = WIDGETS.map(|widget| format!("oˇne\n\n{widget}\n\ntwo\n\nend"));
+    assert_edits_match_the_source(
+        &states,
+        &[
+            "ctrl-v shift-g escape x",
+            "ctrl-v } } } d",
+            "ctrl-v shift-g d",
+            "v shift-g ctrl-v d",
+        ],
+        cx,
+    )
+    .await;
+}
+
+#[gpui::test]
+async fn test_the_end_of_a_line_is_before_a_comment_on_the_last_one(cx: &mut gpui::TestAppContext) {
+    assert_edits_match_the_source(
+        &[
+            "aa\nbˇb\n%%secret%%",
+            "aa\nbˇb\n^name",
+            "aa\nbˇb\n%%one\ntwo%%",
+            "aa\nbˇb\n%%secret%%\n![[p.png]]\n",
+        ],
+        &[
+            "shift-a x escape",
+            "$ a x escape",
+            "o x escape",
+            "$ x",
+            "v $ d",
+            "shift-v d",
+            "shift-d",
+            "shift-c x escape",
+        ],
+        cx,
+    )
+    .await;
+}

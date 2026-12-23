@@ -1292,6 +1292,14 @@ impl Vim {
 
         // Adjust selections
         self.update_editor(cx, |vim, editor, cx| {
+            // SUZURI: The first character selected is one of the source, but a line selected is a
+            // row of the page: all of a table that is drawn.
+            if mode == Mode::VisualLine {
+                editor.prepare_linewise_edit(1, cx);
+            }
+            if mode.is_visual() {
+                editor.prepare_selection(cx);
+            }
             if last_mode != Mode::VisualBlock && last_mode.is_visual() && mode == Mode::VisualBlock
             {
                 vim.visual_block_motion(true, editor, window, cx, &mut |_, point, goal| {

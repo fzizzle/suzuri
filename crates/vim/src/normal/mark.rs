@@ -50,6 +50,9 @@ impl Vim {
         let mut reversed = vec![];
 
         self.update_editor(cx, |vim, editor, cx| {
+            // SUZURI: Every command on a visual selection gets here first, and some work out what
+            // they change before they open a transaction.
+            editor.prepare_selection(cx);
             let display_map = editor.display_snapshot(cx);
             let selections = editor.selections.all_display(&display_map);
             for selection in selections {

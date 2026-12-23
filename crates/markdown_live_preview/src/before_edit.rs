@@ -7,7 +7,11 @@
 //! A command can do that several times over for one key, so nothing is drawn
 //! anew for it: the same widgets go back where they were.
 
-use std::{any::TypeId, cell::Cell, ops::Range};
+use std::{
+    any::TypeId,
+    cell::Cell,
+    ops::{Range, RangeInclusive},
+};
 
 use collections::HashSet;
 use editor::{
@@ -24,7 +28,8 @@ use util::ResultExt as _;
 
 use crate::{
     AppliedBlock, LivePreviewAddon, LivePreviewFoldTag, apply_decorations, blocks_reached_by,
-    comments, rows_intersect, selection_offset_ranges, selection_row_ranges, sheet, still_page,
+    comments, motion_head, rows_intersect, selection_offset_ranges, selection_row_ranges, sheet,
+    still_page,
 };
 
 /// What of the page is source for now, until the command is done.
@@ -94,8 +99,15 @@ pub(crate) fn prepare_edit(
     }
 }
 
-/// Copying works its text out in the same way. It is no edit, so the sheet
-/// stays where it is.
+/// See [`editor::Addon::before_selection`]. Vim's visual mode selects source,
+/// or a character would be all of a widget. It is no edit, so the sheet stays
+/// where it is.
+pub(crate) fn prepare_selection(editor: &mut Editor, cx: &mut Context<Editor>) {
+    show_hidden_text(editor, &Reach::Page, true, cx);
+    take_widgets_off(editor, &Reach::Page, cx);
+}
+
+/// Copying works its text out in the same way.
 pub(crate) fn register(editor: &mut Editor, cx: &mut Context<Editor>) -> Vec<Subscription> {
     vec![
         show_source_before::<Copy>(editor, cx),
@@ -196,10 +208,42 @@ fn widgets_landed_on(editor: &Editor, cx: &mut Context<Editor>) -> HashSet<Custo
         Some(motion) => motion,
         None => return HashSet::default(),
     };
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let selects_lines = editor.selections.line_mode();
+    let selections = match motion {
+        RowMotion::Vertical {
+            row_delta,
+            inclusive_selection: true,
+            ..
+        } => editor
+            .selections
+            .disjoint_anchors()
+            .iter()
+            .map(|selection| selection.map(|anchor| anchor.to_point(&snapshot)))
+            .map(|selection| {
+                let head = motion_head(&selection, true, &snapshot).row;
+                (head, selection.tail().row, row_delta > 0)
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    // Drawn, a widget is one row, so a selection could not go on from one line
+    // of it to the next, nor down out of it.
+    let is_inside = |rows: &RangeInclusive<u32>| {
+        selections.iter().any(|(head, tail, goes_down)| {
+            rows.contains(head) && (*goes_down || (!selects_lines && rows.contains(tail)))
+        })
+    };
     let widgets = addon
         .applied_blocks
         .iter()
         .filter(|block| !block.below)
+        .filter(|block| {
+            let start = block.range.start.to_point(&snapshot).row;
+            let rows = start..=block.range.end.to_point(&snapshot).row;
+            // One line is one row either way.
+            rows.end() > rows.start() && !is_inside(&rows)
+        })
         .map(|block| (block.range.clone(), block.block_id))
         .collect();
     blocks_reached_by(motion, widgets, editor, cx)
@@ -255,6 +299,7 @@ pub(crate) fn put_widgets_back(editor: &mut Editor, cx: &mut Context<Editor>) {
     let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
         return;
     };
+    addon.source_for_command.shown.clear();
     let taken_off = std::mem::take(&mut addon.source_for_command.taken_off);
     if taken_off.is_empty() {
         return;

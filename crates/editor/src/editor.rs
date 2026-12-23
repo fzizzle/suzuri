@@ -847,6 +847,18 @@ impl Editor {
         }
     }
 
+    /// As `prepare_edit`, for a command of Vim's that selects or copies text and does not edit.
+    pub fn prepare_selection(&mut self, cx: &mut Context<Self>) {
+        let hooks = self
+            .addons
+            .values()
+            .filter_map(|addon| addon.before_selection())
+            .collect::<Vec<_>>();
+        for hook in hooks {
+            hook(self, cx);
+        }
+    }
+
     /// Off while Vim takes the keys as commands.
     pub fn input_enabled(&self) -> bool {
         self.input_enabled
@@ -854,6 +866,7 @@ impl Editor {
 }
 
 pub type BeforeEdit = fn(&mut Editor, Option<&dyn Action>, &mut Window, &mut Context<Editor>);
+pub type BeforeSelection = fn(&mut Editor, &mut Context<Editor>);
 // SUZURI: end
 
 /// Addons allow storing per-editor state in other crates (e.g. Vim)
@@ -871,6 +884,11 @@ pub trait Addon: 'static {
     // SUZURI: See `Editor::prepare_edit`. A function rather than a method doing the work, because
     // the editor cannot be changed while the addon is borrowed from it.
     fn before_edit(&self) -> Option<BeforeEdit> {
+        None
+    }
+
+    // SUZURI: See `Editor::prepare_selection`.
+    fn before_selection(&self) -> Option<BeforeSelection> {
         None
     }
 

@@ -25,7 +25,7 @@ use editor::{
     RowMotion,
     display_map::{
         BlockId, BlockPlacement, BlockProperties, BlockStyle, Concealment, CustomBlockId,
-        RenderBlock, ToDisplayPoint as _,
+        RenderBlock,
     },
 };
 use gpui::{
@@ -35,7 +35,8 @@ use gpui::{
     TextStyleRefinement, UnderlineStyle, WeakEntity, Window, actions, rems, svg,
 };
 use language::{
-    Buffer, Capability, Language, LanguageName, LanguageRegistry, language_settings::SoftWrap,
+    Buffer, Capability, Language, LanguageName, LanguageRegistry, Selection,
+    language_settings::SoftWrap,
 };
 use markdown::{HeadingLevelStyles, Markdown, MarkdownElement, MarkdownFont, MarkdownStyle};
 use math_render::{MathStyle, MathTheme};
@@ -1029,6 +1030,24 @@ fn reveal_editable_blocks_toward(editor: &mut Editor, upward: bool, cx: &mut Con
     }
 }
 
+/// Where a motion of `selection` starts. In Vim's visual mode that is on the
+/// last character selected and not after it.
+fn motion_head(
+    selection: &Selection<Point>,
+    is_inclusive: bool,
+    snapshot: &MultiBufferSnapshot,
+) -> Point {
+    let head = selection.head();
+    if !is_inclusive || selection.reversed || selection.is_empty() {
+        head
+    } else if head.column > 0 {
+        snapshot.clip_point(Point::new(head.row, head.column - 1), text::Bias::Left)
+    } else {
+        let row = head.row.saturating_sub(1);
+        Point::new(row, snapshot.line_len(MultiBufferRow(row)))
+    }
+}
+
 /// Which of `candidates` a motion from the selections lands in.
 fn blocks_reached_by(
     motion: RowMotion,
@@ -1040,7 +1059,15 @@ fn blocks_reached_by(
         return Vec::new();
     }
     let snapshot = editor.display_snapshot(cx);
-    let selections = editor.selections.all::<Point>(&snapshot);
+    // Where the selections are in the source. To the editor one that ends where
+    // a widget starts takes in all of it.
+    let selections = editor
+        .selections
+        .disjoint_anchors()
+        .iter()
+        .chain(editor.selections.pending_anchor())
+        .map(|selection| selection.map(|anchor| anchor.to_point(snapshot.buffer_snapshot())))
+        .collect::<Vec<_>>();
     match motion {
         RowMotion::Vertical {
             row_delta,
@@ -1059,15 +1086,8 @@ fn blocks_reached_by(
             let targets = selections
                 .into_iter()
                 .map(|selection| {
-                    let head = if inclusive_selection
-                        && !selection.reversed
-                        && !selection.is_empty()
-                    {
-                        editor::movement::left(&snapshot, selection.end.to_display_point(&snapshot))
-                            .to_point(&snapshot)
-                    } else {
-                        selection.head()
-                    };
+                    let head =
+                        motion_head(&selection, inclusive_selection, snapshot.buffer_snapshot());
                     let (row, max_row) = if display_lines {
                         (
                             snapshot
@@ -1140,6 +1160,12 @@ impl Addon for LivePreviewAddon {
         self.markers
             .is_some()
             .then_some(before_edit::prepare_edit as editor::BeforeEdit)
+    }
+
+    fn before_selection(&self) -> Option<editor::BeforeSelection> {
+        self.markers
+            .is_some()
+            .then_some(before_edit::prepare_selection as editor::BeforeSelection)
     }
 
     fn blocks_to_reveal_before(
