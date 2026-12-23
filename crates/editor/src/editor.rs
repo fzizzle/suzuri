@@ -4391,7 +4391,7 @@ impl Editor {
         }
 
         let mouse_position = window.mouse_position();
-        let point_for_position = position_map.point_for_position(mouse_position);
+        let point_for_position = position_map.current_point_for_position(mouse_position, self, cx);
         let position = point_for_position.previous_valid;
 
         self.select(

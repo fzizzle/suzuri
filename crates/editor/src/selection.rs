@@ -1850,8 +1850,7 @@ impl Editor {
             }
         };
 
-        // SUZURI: The pointer's place is from the last frame, and the press can have folded rows
-        // away since.
+        // SUZURI: Rows can have been folded away since the pointer's place was looked up.
         let head_row = cmp::min(head.row(), display_map.max_point().row());
         let start_row = cmp::min(tail.row(), head_row);
         let end_row = cmp::max(tail.row(), head_row);

@@ -13,8 +13,8 @@ use crate::{
     EditDisplayMode, EditPrediction, Editor, EditorMode, EditorSettings, EditorSnapshot,
     EditorStyle, FILE_HEADER_HEIGHT, FocusedBlock, GutterDimensions, HalfPageDown, HalfPageUp,
     HandleInput, HoveredCursor, InlayHintRefreshReason, LineDown, LineHighlight, LineUp,
-    MAX_LINE_LEN, MINIMAP_FONT_SIZE, PageDown, PageUp, Point, RowExt, RowRangeExt, Selection,
-    SelectionDragState, SizingBehavior, SoftWrap, ToPoint,
+    MAX_LINE_LEN, MINIMAP_FONT_SIZE, PageDown, PageUp, Point, PressedColumn, RowExt, RowRangeExt,
+    Selection, SelectionDragState, SizingBehavior, SoftWrap, ToPoint,
     code_context_menus::{CodeActionsMenu, MENU_ASIDE_MAX_WIDTH, MENU_ASIDE_MIN_WIDTH, MENU_GAP},
     column_pixels,
     cursor_animation::{CursorViewport, LogicalCursorPosition, animated_corners_overlap_target},
@@ -11341,6 +11341,52 @@ impl PositionMap {
             next_valid,
             nearest_valid,
             exact_unclipped,
+        }
+    }
+
+    // SUZURI: Like `point_for_position`, but in the rows of now and not in those that were painted.
+    // The mouse can be ahead of the page: a press makes live preview show and hide source, which
+    // moves the rows, and the pointer moves on before the next paint. Whatever hands the place on
+    // to the display map takes it from here.
+    pub(crate) fn current_point_for_position(
+        &self,
+        position: gpui::Point<Pixels>,
+        editor: &Editor,
+        cx: &mut App,
+    ) -> PointForPosition {
+        let current = &editor.display_snapshot(cx);
+        let painted = &self.snapshot.display_snapshot;
+        let point = self.point_for_position(position);
+        let to_current = |point: DisplayPoint, bias| {
+            let anchor = painted.display_point_to_anchor(point, bias);
+            let before =
+                painted.point_to_display_point(anchor.to_point(painted.buffer_snapshot()), bias);
+            let after =
+                current.point_to_display_point(anchor.to_point(current.buffer_snapshot()), bias);
+            // The text has only one place for both sides of an inlay, so a point that has not
+            // moved is kept as it is.
+            current.clip_point(if after == before { point } else { after }, bias)
+        };
+
+        let is_valid = point.as_valid().is_some();
+        let previous_valid = to_current(point.previous_valid, Bias::Left);
+        let nearest_valid = to_current(point.nearest_valid, Bias::Left);
+        PointForPosition {
+            previous_valid,
+            next_valid: if is_valid {
+                previous_valid
+            } else {
+                to_current(point.next_valid, Bias::Right)
+            },
+            nearest_valid,
+            exact_unclipped: if is_valid {
+                previous_valid
+            } else if nearest_valid == point.nearest_valid {
+                point.exact_unclipped
+            } else {
+                PressedColumn::new(point.exact_unclipped.column(), point.nearest_valid, painted)
+                    .to_display_point(nearest_valid, current)
+            },
         }
     }
 
