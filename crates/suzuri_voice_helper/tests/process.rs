@@ -167,7 +167,7 @@ fn test_speaks_and_listens_over_its_pipes() {
     );
     assert!(matches!(
         program.message(),
-        FromHelper::Reply(Reply::Heard { utterance: 1, text, .. }) if text == "heard 1.4 seconds"
+        FromHelper::Reply(Reply::Heard { utterance: 1, text, .. }) if text == "heard 1.2 seconds"
     ));
 
     program.send(ToHelper::Request(Request::Say {
@@ -194,6 +194,38 @@ fn test_speaks_and_listens_over_its_pipes() {
     }
     assert_eq!(samples_heard.len(), 11 * 1_323);
     assert!(samples_heard.iter().any(|sample| *sample > 9_000));
+}
+
+#[test]
+fn test_a_question_goes_on_over_its_pipes() {
+    let mut program = Program::start("");
+    program.question();
+    for _ in 0..2 {
+        program.message();
+    }
+    let sound = |program: &mut Program, sample| {
+        program.send(ToHelper::Sound {
+            own_voice: false,
+            samples: vec![sample; RATE as usize],
+        })
+    };
+    sound(&mut program, 8_000);
+    assert_eq!(
+        program.message(),
+        FromHelper::Reply(Reply::SpeechStarted { utterance: 2 })
+    );
+    program.send(ToHelper::Request(Request::GoesOn { utterance: 2 }));
+    sound(&mut program, 0);
+    let FromHelper::Reply(Reply::Heard {
+        utterance: 2,
+        speech_ms,
+        goes_on: true,
+        ..
+    }) = program.message()
+    else {
+        panic!("the second piece does not go on from the first");
+    };
+    assert!(speech_ms > 2_000);
 }
 
 #[test]

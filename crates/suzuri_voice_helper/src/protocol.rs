@@ -52,6 +52,9 @@ pub struct EndpointConfig {
     /// How much sound from before the first speaking frame is kept.
     pub before_ms: u32,
     pub longest_ms: u32,
+    /// From this much silence on, the text is made already. It is thrown away
+    /// when the speech goes on before `pause_ms`.
+    pub early_ms: u32,
 }
 
 impl Default for EndpointConfig {
@@ -65,6 +68,7 @@ impl Default for EndpointConfig {
             least_speech_ms: 250,
             before_ms: 300,
             longest_ms: 60_000,
+            early_ms: 200,
         }
     }
 }
@@ -105,7 +109,13 @@ pub enum Request {
     HearIn {
         language: Language,
     },
-    /// Forgets the clip in progress and all that wait.
+    /// This clip goes on from the one before it, so one text is made from the
+    /// sound of both. Too late once it was heard.
+    GoesOn {
+        utterance: UtteranceId,
+    },
+    /// Forgets the clip in progress, all that wait, and what a clip could go
+    /// on from.
     StopHearing,
     Quit,
 }
@@ -134,8 +144,11 @@ pub enum Reply {
         utterance: UtteranceId,
         text: String,
         language: Language,
+        /// Of all the sound the text was made from.
         speech_ms: u32,
         recognise_ms: u32,
+        /// The text holds the clip before it too, and what that one went on from.
+        goes_on: bool,
     },
     /// The answer to `StopHearing`.
     HearingStopped,
@@ -347,6 +360,7 @@ mod tests {
             Request::HearIn {
                 language: Language::French,
             },
+            Request::GoesOn { utterance: 2 },
             Request::StopHearing,
             Request::Quit,
         ]
@@ -380,6 +394,7 @@ mod tests {
                 language: Language::French,
                 speech_ms: 1_400,
                 recognise_ms: 95,
+                goes_on: true,
             },
             Reply::HearingStopped,
             Reply::Spoken {

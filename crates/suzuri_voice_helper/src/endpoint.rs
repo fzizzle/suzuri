@@ -8,6 +8,12 @@ const LEAST_ALLOWED_MASS: f32 = 0.5;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Endpoint {
     Started,
+    /// The question may be over. An `Ended` with the same `speech_ms` follows
+    /// when it is, and otherwise speech goes on.
+    Paused {
+        audio: Vec<f32>,
+        speech_ms: u32,
+    },
     /// `audio` is empty when there was too little speech for a question.
     Ended {
         audio: Vec<f32>,
@@ -26,6 +32,8 @@ pub struct Endpointer {
     speech: usize,
     quiet: usize,
     started: bool,
+    /// The silence at the end has been told.
+    paused: bool,
 }
 
 impl Endpointer {
@@ -37,11 +45,13 @@ impl Endpointer {
             speech: 0,
             quiet: 0,
             started: false,
+            paused: false,
         }
     }
 
     /// Takes the next frame, how likely it holds speech, and whether our own
-    /// voice sounds. Every `Started` is followed by one `Ended`.
+    /// voice sounds. Every `Started` is followed by one `Ended`, with any number
+    /// of `Paused` between them.
     pub fn frame(&mut self, frame: &[f32], probability: f32, own_voice: bool) -> Option<Endpoint> {
         self.sound.extend_from_slice(frame);
         let threshold = if self.since_speech_began > 0 {
@@ -59,6 +69,7 @@ impl Endpointer {
         if speaking {
             self.speech += frame.len();
             self.quiet = 0;
+            self.paused = false;
         } else {
             self.quiet += frame.len();
         }
@@ -74,7 +85,22 @@ impl Endpointer {
         }
         let over = self.quiet >= samples(self.config.pause_ms)
             || self.since_speech_began >= samples(self.config.longest_ms);
-        over.then(|| self.end())
+        if over {
+            return Some(self.end());
+        }
+        let pause = !speaking
+            && !self.paused
+            && self.quiet >= samples(self.config.early_ms)
+            && self.is_long_enough();
+        self.paused |= pause;
+        pause.then(|| Endpoint::Paused {
+            audio: self.sound.clone(),
+            speech_ms: milliseconds(self.speech),
+        })
+    }
+
+    fn is_long_enough(&self) -> bool {
+        self.speech >= samples(self.config.least_speech_ms)
     }
 
     /// Drops the clip in progress. It gets no `Ended`.
@@ -84,7 +110,7 @@ impl Endpointer {
 
     fn end(&mut self) -> Endpoint {
         let speech_ms = milliseconds(self.speech);
-        let audio = if self.speech >= samples(self.config.least_speech_ms) {
+        let audio = if self.is_long_enough() {
             self.sound.clone()
         } else {
             Vec::new()
@@ -101,10 +127,11 @@ impl Endpointer {
         self.speech = 0;
         self.quiet = 0;
         self.started = false;
+        self.paused = false;
     }
 }
 
-fn samples(milliseconds: u32) -> usize {
+pub(crate) fn samples(milliseconds: u32) -> usize {
     (u64::from(milliseconds) * u64::from(RATE) / 1_000) as usize
 }
 
@@ -150,11 +177,23 @@ mod tests {
     const QUIET: f32 = 0.05;
     const SPEECH: f32 = 0.9;
 
+    /// Without the pauses, which have a test of their own.
+    fn feed(
+        endpointer: &mut Endpointer,
+        frames: usize,
+        probability: f32,
+        own_voice: bool,
+    ) -> Vec<Endpoint> {
+        let mut endpoints = feed_with_pauses(endpointer, frames, probability, own_voice);
+        endpoints.retain(|endpoint| !matches!(endpoint, Endpoint::Paused { .. }));
+        endpoints
+    }
+
     fn endpointer() -> Endpointer {
         Endpointer::new(EndpointConfig::default())
     }
 
-    fn feed(
+    fn feed_with_pauses(
         endpointer: &mut Endpointer,
         frames: usize,
         probability: f32,
@@ -188,6 +227,36 @@ mod tests {
         assert_eq!(speech_ms, 40 * 32);
         assert_eq!(audio.len(), 61 * FRAME);
         assert_eq!(feed(&mut endpointer, 100, QUIET, false), []);
+    }
+
+    #[test]
+    fn test_a_pause_is_told_once_before_the_end() {
+        let mut endpointer = endpointer();
+        feed_with_pauses(&mut endpointer, 20, SPEECH, false);
+        for speech in [20, 30] {
+            assert_eq!(feed_with_pauses(&mut endpointer, 6, QUIET, false), []);
+            let pause = feed_with_pauses(&mut endpointer, 1, QUIET, false);
+            let [Endpoint::Paused { audio, speech_ms }] = pause.as_slice() else {
+                panic!("no pause after 224 ms of silence");
+            };
+            assert_eq!(*speech_ms, speech * 32);
+            assert_eq!(audio.first(), Some(&SPEECH));
+            assert_eq!(audio.last(), Some(&QUIET));
+            assert_eq!(feed_with_pauses(&mut endpointer, 3, QUIET, false), []);
+            if speech == 20 {
+                assert_eq!(feed_with_pauses(&mut endpointer, 10, SPEECH, false), []);
+            }
+        }
+        let end = feed_with_pauses(&mut endpointer, 1, QUIET, false);
+        assert_eq!(ended(&end).1, 30 * 32);
+    }
+
+    #[test]
+    fn test_a_cough_has_no_pause() {
+        let mut endpointer = endpointer();
+        feed_with_pauses(&mut endpointer, 7, SPEECH, false);
+        let endpoints = feed_with_pauses(&mut endpointer, 11, QUIET, false);
+        assert!(ended(&endpoints).0.is_empty());
     }
 
     #[test]
@@ -268,6 +337,7 @@ mod tests {
                 going = false;
                 questions += 1;
             }
+            Some(Endpoint::Paused { .. }) => assert!(going, "a pause without a start"),
             None => {}
         };
         for _ in 0..10_000 {

@@ -2,7 +2,7 @@
 //! traits, so all of this is tested without a speech library.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap, VecDeque},
     io::{ErrorKind, Read, Write},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -16,7 +16,7 @@ use std::{
 use anyhow::{Context as _, Result, anyhow, bail};
 
 use crate::{
-    endpoint::{Endpoint, Endpointer, Guess, language_can_change, language_heard},
+    endpoint::{Endpoint, Endpointer, Guess, language_can_change, language_heard, samples},
     protocol::{
         Component, Decoder, FRAME, FromHelper, Language, PROTOCOL, PieceId, RATE, Reply, Request,
         Start, ToHelper, UtteranceId, encode_from_helper,
@@ -73,6 +73,8 @@ const VOICE_CHUNK: usize = 4_096;
 /// Quieter samples at the start of a voice are the silence it begins with.
 const VOICE_BEGINS_AT: f32 = 0.006;
 const KEPT_BEFORE_VOICE_MS: usize = 15;
+/// Between two clips that are recognised as one.
+const SILENCE_BETWEEN_CLIPS_MS: u32 = 200;
 
 /// Answers messages until the input closes or `Quit` arrives, and does not
 /// wait for work that is still going on then.
@@ -94,7 +96,10 @@ pub fn run(
     let shared = Arc::new(Shared {
         output: Mutex::new(Box::new(output)),
         heavy_work: Mutex::new(()),
-        hearing_round: AtomicU64::new(0),
+        hearing: Mutex::new(Hearing {
+            longest: samples(start.endpoint.longest_ms),
+            ..Hearing::default()
+        }),
         first_wanted_piece: AtomicU64::new(0),
         closing: AtomicBool::new(false),
     });
@@ -120,6 +125,7 @@ pub fn run(
         recogniser: engines.recogniser,
         guesser: engines.guesser,
         language: start.language,
+        early: None,
         recogniser_errors: Errors::default(),
         guesser_errors: Errors::default(),
     };
@@ -172,6 +178,10 @@ fn pass_on(
                 shared
                     .first_wanted_piece
                     .fetch_max(through.saturating_add(1), Ordering::SeqCst);
+                true
+            }
+            ToHelper::Request(Request::GoesOn { utterance }) => {
+                lock(&shared.hearing).goes_on(utterance);
                 true
             }
             ToHelper::Request(Request::Quit) => return Ok(()),
@@ -250,8 +260,8 @@ struct Shared {
     /// Held while recognising and while speaking, so the two never compute at
     /// the same time.
     heavy_work: Mutex<()>,
-    /// Goes up with every `StopHearing`. A clip of an earlier round is dropped.
-    hearing_round: AtomicU64,
+    /// Never held while something is written or computed.
+    hearing: Mutex<Hearing>,
     first_wanted_piece: AtomicU64,
     closing: AtomicBool,
 }
@@ -266,10 +276,7 @@ impl Shared {
     }
 
     fn reply_failed(&self, component: Component, error: &anyhow::Error) -> Result<()> {
-        self.reply(Reply::Failed {
-            component,
-            message: format!("{error:#}"),
-        })
+        self.reply(failed(component, error))
     }
 
     fn is_closing(&self) -> bool {
@@ -277,11 +284,73 @@ impl Shared {
     }
 
     fn wants_clip(&self, clip: &Clip) -> bool {
-        !self.is_closing() && self.hearing_round.load(Ordering::SeqCst) == clip.round
+        !self.is_closing() && lock(&self.hearing).round == clip.round
     }
 
     fn wants_piece(&self, piece: PieceId) -> bool {
         !self.is_closing() && piece >= self.first_wanted_piece.load(Ordering::SeqCst)
+    }
+}
+
+#[derive(Default)]
+struct Hearing {
+    /// Goes up with every `StopHearing`. A clip of an earlier round is dropped.
+    round: u64,
+    last_started: UtteranceId,
+    /// The last one that is answered or forgotten.
+    last_done: UtteranceId,
+    /// Those that go on from the one before them.
+    going_on: BTreeSet<UtteranceId>,
+    /// What the next clip could go on from: the sound of the last text.
+    kept: Option<ClipSound>,
+    /// In samples.
+    longest: usize,
+}
+
+impl Hearing {
+    fn goes_on(&mut self, utterance: UtteranceId) {
+        if utterance > self.last_done && utterance <= self.last_started {
+            self.going_on.insert(utterance);
+        }
+    }
+
+    fn stop(&mut self) {
+        self.round += 1;
+        self.last_done = self.last_started;
+        self.going_on.clear();
+        self.kept = None;
+    }
+
+    /// The sound this clip goes on from.
+    fn before(&self, clip: &Clip) -> Option<&ClipSound> {
+        let kept = self.kept.as_ref()?;
+        let together =
+            kept.samples.len() + samples(SILENCE_BETWEEN_CLIPS_MS) + clip.sound.samples.len();
+        let goes_on = self.going_on.contains(&clip.utterance)
+            && !clip.sound.samples.is_empty()
+            && together <= self.longest;
+        goes_on.then_some(kept)
+    }
+
+    fn heard(&mut self, clip: Clip, understood: &Understood) {
+        self.last_done = clip.utterance;
+        self.going_on.remove(&clip.utterance);
+        // After a cough, or a clip that was not understood, the student can
+        // still go on from the question before it.
+        if understood.text().is_empty() {
+            return;
+        }
+        match &mut self.kept {
+            Some(kept) if understood.goes_on => kept.append(&clip.sound),
+            kept => *kept = Some(clip.sound),
+        }
+    }
+}
+
+fn failed(component: Component, error: &anyhow::Error) -> Reply {
+    Reply::Failed {
+        component,
+        message: format!("{error:#}"),
     }
 }
 
@@ -335,9 +404,32 @@ enum ToRecognise {
 struct Clip {
     round: u64,
     utterance: UtteranceId,
+    sound: ClipSound,
+    /// Otherwise speech may still go on, and its text is only made to have it
+    /// ready.
+    is_over: bool,
+}
+
+impl Clip {
+    fn is_same_speech(&self, utterance: UtteranceId, speech_ms: u32) -> bool {
+        self.utterance == utterance && self.sound.speech_ms == speech_ms
+    }
+}
+
+#[derive(Clone)]
+struct ClipSound {
     /// Empty when there was too little speech.
-    audio: Vec<f32>,
+    samples: Vec<f32>,
     speech_ms: u32,
+}
+
+impl ClipSound {
+    fn append(&mut self, next: &Self) {
+        let silence = samples(SILENCE_BETWEEN_CLIPS_MS);
+        self.samples.resize(self.samples.len() + silence, 0.0);
+        self.samples.extend_from_slice(&next.samples);
+        self.speech_ms += next.speech_ms;
+    }
 }
 
 struct ToSay {
@@ -375,9 +467,9 @@ impl Listener {
                 ToHear::Stop => {
                     waiting.clear();
                     self.endpointer.forget();
-                    // The round goes up first, so no `Heard` of an earlier one
-                    // can be written after this answer.
-                    self.shared.hearing_round.fetch_add(1, Ordering::SeqCst);
+                    // First, so that no `Heard` of an earlier clip can be
+                    // written after this answer.
+                    lock(&self.shared.hearing).stop();
                     self.shared.reply(Reply::HearingStopped)?;
                 }
             }
@@ -403,21 +495,50 @@ impl Listener {
             None => Ok(()),
             Some(Endpoint::Started) => {
                 self.utterance += 1;
+                lock(&self.shared.hearing).last_started = self.utterance;
                 self.shared.reply(Reply::SpeechStarted {
                     utterance: self.utterance,
                 })
             }
-            Some(Endpoint::Ended { audio, speech_ms }) => self
-                .clips
-                .send(ToRecognise::Clip(Clip {
-                    round: self.shared.hearing_round.load(Ordering::SeqCst),
-                    utterance: self.utterance,
-                    audio,
-                    speech_ms,
-                }))
-                .map_err(|_| anyhow!("nobody recognises any more")),
+            Some(Endpoint::Paused { audio, speech_ms }) => self.recognise(audio, speech_ms, false),
+            Some(Endpoint::Ended { audio, speech_ms }) => self.recognise(audio, speech_ms, true),
         }
     }
+
+    fn recognise(&self, samples: Vec<f32>, speech_ms: u32, is_over: bool) -> Result<()> {
+        let round = lock(&self.shared.hearing).round;
+        self.clips
+            .send(ToRecognise::Clip(Clip {
+                round,
+                utterance: self.utterance,
+                sound: ClipSound { samples, speech_ms },
+                is_over,
+            }))
+            .map_err(|_| anyhow!("nobody recognises any more"))
+    }
+}
+
+/// What came out of a clip. It counts only once it is told to the app.
+struct Understood {
+    text: Result<String>,
+    language: Language,
+    speech_ms: u32,
+    recognise_ms: u32,
+    goes_on: bool,
+}
+
+impl Understood {
+    fn text(&self) -> &str {
+        self.text.as_deref().unwrap_or_default()
+    }
+}
+
+struct EarlyText {
+    utterance: UtteranceId,
+    speech_ms: u32,
+    /// Whether the clip was to go on from the one before it.
+    with_before: bool,
+    understood: Understood,
 }
 
 struct Recognition {
@@ -425,91 +546,183 @@ struct Recognition {
     recogniser: Box<dyn Recogniser>,
     guesser: Option<Box<dyn LanguageGuesser>>,
     language: Language,
+    early: Option<EarlyText>,
     recogniser_errors: Errors,
     guesser_errors: Errors,
 }
 
 impl Recognition {
     fn run(mut self, clips: Receiver<ToRecognise>) -> Result<()> {
-        let shared = self.shared.clone();
-        for work in clips {
-            if shared.is_closing() {
+        let mut waiting = VecDeque::new();
+        while let Some(work) = waiting.pop_front().or_else(|| clips.recv().ok()) {
+            if self.shared.is_closing() {
                 break;
             }
             let clip = match work {
                 ToRecognise::Clip(clip) => clip,
                 ToRecognise::ChangeLanguage(language) => {
                     self.language = language;
+                    self.early = None;
                     continue;
                 }
             };
-            let mut text = String::new();
-            let mut recognise_ms = 0;
-            if !clip.audio.is_empty() {
-                let _busy = lock(&shared.heavy_work);
-                if !shared.wants_clip(&clip) {
-                    continue;
-                }
-                let started = Instant::now();
-                self.follow_language(&clip)?;
-                text = self.recognise(&clip)?;
-                recognise_ms = milliseconds_since(started);
-            }
-            let heard = FromHelper::Reply(Reply::Heard {
-                utterance: clip.utterance,
-                text,
-                language: self.language,
-                speech_ms: clip.speech_ms,
-                recognise_ms,
-            });
-            // Looked at under the lock, so that it cannot be forgotten between
-            // the look and the writing.
-            let mut output = lock(&shared.output);
-            if shared.wants_clip(&clip) {
-                write_message(&mut **output, &heard)?;
+            waiting.extend(clips.try_iter());
+            let is_outdated = !clip.is_over
+                && waiting.iter().any(|later| match later {
+                    ToRecognise::Clip(later) => {
+                        !later.is_same_speech(clip.utterance, clip.sound.speech_ms)
+                    }
+                    ToRecognise::ChangeLanguage(_) => true,
+                });
+            if !is_outdated {
+                self.hear(clip)?;
             }
         }
         Ok(())
     }
 
-    fn follow_language(&mut self, clip: &Clip) -> Result<()> {
-        let Some(guesser) = &mut self.guesser else {
-            return Ok(());
-        };
-        if !language_can_change(clip.speech_ms) {
-            return Ok(());
-        }
-        match guesser.guess(&clip.audio) {
-            Ok(guess) => {
-                self.guesser_errors.worked();
-                self.language = language_heard(self.language, clip.speech_ms, Some(guess));
-                Ok(())
+    fn hear(&mut self, clip: Clip) -> Result<()> {
+        let shared = self.shared.clone();
+        loop {
+            let before = lock(&shared.hearing).before(&clip).cloned();
+            let with_before = before.is_some();
+            let early = self.early.take().filter(|early| {
+                clip.is_same_speech(early.utterance, early.speech_ms)
+                    && early.with_before == with_before
+            });
+            let understood = match early {
+                Some(early) => early.understood,
+                None => match self.understand(&clip, before)? {
+                    Some(understood) => understood,
+                    None => return Ok(()),
+                },
+            };
+            if !clip.is_over {
+                self.early = Some(EarlyText {
+                    utterance: clip.utterance,
+                    speech_ms: clip.sound.speech_ms,
+                    with_before,
+                    understood,
+                });
+                return Ok(());
             }
-            Err(error) if self.guesser_errors.is_news(&error) => {
-                self.shared.reply_failed(Component::LanguageGuess, &error)
+
+            // Looked at under the lock, so that it cannot be forgotten between
+            // the look and the writing.
+            let mut output = lock(&shared.output);
+            let utterance = clip.utterance;
+            {
+                let mut hearing = lock(&shared.hearing);
+                if shared.is_closing() || hearing.round != clip.round {
+                    return Ok(());
+                }
+                // That it goes on may be told while it is being recognised.
+                if hearing.before(&clip).is_some() != with_before {
+                    continue;
+                }
+                hearing.heard(clip, &understood);
             }
-            Err(error) => {
-                log::warn!("no guess of the language: {error:#}");
-                Ok(())
-            }
+            return self.answer(&mut **output, utterance, understood);
         }
     }
 
-    fn recognise(&mut self, clip: &Clip) -> Result<String> {
-        match self.recogniser.text(&clip.audio, self.language) {
-            Ok(text) => {
-                self.recogniser_errors.worked();
-                Ok(text.trim().to_string())
-            }
+    fn answer(
+        &mut self,
+        output: &mut dyn Write,
+        utterance: UtteranceId,
+        understood: Understood,
+    ) -> Result<()> {
+        self.language = understood.language;
+        let text = match understood.text {
+            Ok(text) => text,
             Err(error) => {
                 if self.recogniser_errors.is_news(&error) {
-                    self.shared.reply_failed(Component::Recogniser, &error)?;
+                    let failed = failed(Component::Recogniser, &error);
+                    write_message(output, &FromHelper::Reply(failed))?;
                 } else {
                     log::warn!("a clip was not understood: {error:#}");
                 }
-                Ok(String::new())
+                String::new()
+            }
+        };
+        let heard = Reply::Heard {
+            utterance,
+            text,
+            language: understood.language,
+            speech_ms: understood.speech_ms,
+            recognise_ms: understood.recognise_ms,
+            goes_on: understood.goes_on,
+        };
+        write_message(output, &FromHelper::Reply(heard))
+    }
+
+    /// `None` when the clip was forgotten meanwhile.
+    fn understand(&mut self, clip: &Clip, before: Option<ClipSound>) -> Result<Option<Understood>> {
+        if clip.sound.samples.is_empty() {
+            return Ok(Some(Understood {
+                text: Ok(String::new()),
+                language: self.language,
+                speech_ms: clip.sound.speech_ms,
+                recognise_ms: 0,
+                goes_on: false,
+            }));
+        }
+        let shared = self.shared.clone();
+        let _busy = lock(&shared.heavy_work);
+        if !shared.wants_clip(clip) {
+            return Ok(None);
+        }
+        let started = Instant::now();
+        if let Some(mut together) = before {
+            together.append(&clip.sound);
+            let understood = self.recognise(&together, true, started)?;
+            match &understood.text {
+                Ok(text) if !text.is_empty() => return Ok(Some(understood)),
+                Ok(_) => {}
+                Err(error) => log::warn!("two clips were not understood as one: {error:#}"),
             }
         }
+        self.recognise(&clip.sound, false, started).map(Some)
+    }
+
+    fn recognise(
+        &mut self,
+        sound: &ClipSound,
+        goes_on: bool,
+        started: Instant,
+    ) -> Result<Understood> {
+        let language = self.language_of(sound)?;
+        let text = self.recogniser.text(&sound.samples, language);
+        if text.is_ok() {
+            self.recogniser_errors.worked();
+        }
+        Ok(Understood {
+            text: text.map(|text| text.trim().to_string()),
+            language,
+            speech_ms: sound.speech_ms,
+            recognise_ms: milliseconds_since(started),
+            goes_on,
+        })
+    }
+
+    fn language_of(&mut self, sound: &ClipSound) -> Result<Language> {
+        let Some(guesser) = &mut self.guesser else {
+            return Ok(self.language);
+        };
+        if !language_can_change(sound.speech_ms) {
+            return Ok(self.language);
+        }
+        match guesser.guess(&sound.samples) {
+            Ok(guess) => {
+                self.guesser_errors.worked();
+                return Ok(language_heard(self.language, sound.speech_ms, Some(guess)));
+            }
+            Err(error) if self.guesser_errors.is_news(&error) => {
+                self.shared.reply_failed(Component::LanguageGuess, &error)?;
+            }
+            Err(error) => log::warn!("no guess of the language: {error:#}"),
+        }
+        Ok(self.language)
     }
 }
 
@@ -677,11 +890,11 @@ mod tests {
         }
     }
 
-    struct Guesses(Guess);
+    struct Guesses<F>(F);
 
-    impl LanguageGuesser for Guesses {
-        fn guess(&mut self, _audio: &[f32]) -> Result<Guess> {
-            Ok(self.0)
+    impl<F: FnMut(&[f32]) -> Guess + Send> LanguageGuesser for Guesses<F> {
+        fn guess(&mut self, audio: &[f32]) -> Result<Guess> {
+            Ok((self.0)(audio))
         }
     }
 
@@ -876,7 +1089,7 @@ mod tests {
             panic!("nothing heard");
         };
         assert_eq!(utterance, 1);
-        assert_eq!(text, "heard 1.4 seconds");
+        assert_eq!(text, "heard 1.2 seconds");
         assert_eq!(language, Language::English);
         assert_eq!(speech_ms, 1_024);
         program.stop_hearing();
@@ -1202,7 +1415,7 @@ mod tests {
     #[test]
     fn test_a_changed_language_is_kept() {
         let mut program = Program::with(|engines| {
-            engines.guesser = Some(Box::new(Guesses(Guess {
+            engines.guesser = Some(Box::new(Guesses(|_: &[f32]| Guess {
                 language: Language::French,
                 probability: 0.95,
                 allowed_mass: 0.9,
@@ -1270,5 +1483,385 @@ mod tests {
         let mut program = Program::with(|_| {});
         program.request(Request::Quit);
         assert!(program.server.take().unwrap().join().unwrap().is_ok());
+    }
+
+    /// How long each stretch of one sample lasts, in milliseconds. Without the
+    /// silence the clip begins and ends with.
+    fn stretches(audio: &[f32]) -> Vec<(i16, usize)> {
+        let mut stretches = Vec::<(i16, usize)>::new();
+        for sample in audio {
+            let sample = (sample * 32_768.0) as i16;
+            match stretches.last_mut() {
+                Some((last, length)) if *last == sample => *length += 1,
+                _ => stretches.push((sample, 1)),
+            }
+        }
+        for (_, length) in &mut stretches {
+            *length /= RATE as usize / 1_000;
+        }
+        let is_room =
+            |stretch: Option<&(i16, usize)>| stretch.is_some_and(|(sample, _)| *sample == ROOM);
+        if is_room(stretches.last()) {
+            stretches.pop();
+        }
+        if is_room(stretches.first()) {
+            stretches.remove(0);
+        }
+        stretches
+    }
+
+    /// The silence of a room, which can be told from silence that was made.
+    const ROOM: i16 = 1;
+    /// How long each piece of speech is: 30 frames.
+    const PIECE_MS: u32 = 960;
+
+    /// Understands each piece as the sample it is made of, and tells which
+    /// sound it was given.
+    fn understands_samples(
+        given: Sender<Vec<(i16, usize)>>,
+    ) -> impl FnMut(&[f32], Language) -> Result<String> + Send {
+        move |audio, _| {
+            let stretches = stretches(audio);
+            let text = stretches
+                .iter()
+                .filter(|(sample, _)| *sample > ROOM)
+                .map(|(sample, _)| sample.to_string())
+                .collect::<Vec<_>>();
+            given.send(stretches)?;
+            Ok(text.join(" "))
+        }
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct Heard {
+        utterance: UtteranceId,
+        text: String,
+        speech_ms: u32,
+        goes_on: bool,
+    }
+
+    fn heard(utterance: UtteranceId, text: &str, speech_ms: u32, goes_on: bool) -> Heard {
+        Heard {
+            utterance,
+            text: text.into(),
+            speech_ms,
+            goes_on,
+        }
+    }
+
+    impl Program {
+        fn that_understands_samples(start: Start) -> (Self, Receiver<Vec<(i16, usize)>>) {
+            let (given, sounds) = mpsc::channel();
+            let program = Self::started(start, |engines| {
+                engines.recogniser = Box::new(Hears(understands_samples(given)));
+            });
+            (program, sounds)
+        }
+
+        /// Speech, and enough silence to end the clip.
+        #[track_caller]
+        fn piece(&mut self, sample: i16, utterance: UtteranceId, goes_on: bool) {
+            self.sound(PIECE_MS as usize, sample);
+            assert_eq!(self.reply(), Reply::SpeechStarted { utterance });
+            if goes_on {
+                self.request(Request::GoesOn { utterance });
+            }
+            self.sound(704, ROOM);
+        }
+
+        /// A piece in a clip that has begun.
+        fn rest_of_a_clip(&mut self, sample: i16) {
+            self.sound(PIECE_MS as usize, sample);
+            self.sound(704, ROOM);
+        }
+
+        #[track_caller]
+        fn understood(&self) -> Heard {
+            match self.reply() {
+                Reply::Heard {
+                    utterance,
+                    text,
+                    speech_ms,
+                    goes_on,
+                    ..
+                } => Heard {
+                    utterance,
+                    text,
+                    speech_ms,
+                    goes_on,
+                },
+                other => panic!("{other:?} in place of what was heard"),
+            }
+        }
+
+        /// Returns once every request sent so far has been read, when no other
+        /// answer is on its way.
+        #[track_caller]
+        fn requests_are_read(&mut self, piece: PieceId) {
+            self.say(piece, "");
+            assert!(matches!(self.reply(), Reply::Spoken { .. }));
+        }
+    }
+
+    #[test]
+    fn test_two_pieces_become_one_text() {
+        let (mut program, sounds) = Program::that_understands_samples(start());
+        program.piece(8_000, 1, false);
+        assert_eq!(program.understood(), heard(1, "8000", PIECE_MS, false));
+        assert_eq!(sounds.recv().unwrap(), [(8_000, 960)]);
+        program.piece(4_000, 2, true);
+        assert_eq!(
+            program.understood(),
+            heard(2, "8000 4000", 2 * PIECE_MS, true)
+        );
+        assert_eq!(
+            sounds.recv().unwrap(),
+            [
+                (8_000, 960),
+                (ROOM, 352),
+                (0, 200),
+                (ROOM, 300),
+                (4_000, 960)
+            ]
+        );
+    }
+
+    #[test]
+    fn test_three_pieces() {
+        let (mut program, _sounds) = Program::that_understands_samples(start());
+        program.piece(8_000, 1, false);
+        program.understood();
+        program.piece(4_000, 2, true);
+        program.understood();
+        program.piece(2_000, 3, true);
+        assert_eq!(
+            program.understood(),
+            heard(3, "8000 4000 2000", 3 * PIECE_MS, true)
+        );
+    }
+
+    #[test]
+    fn test_goes_on_that_comes_late() {
+        let (go_on, wait) = mpsc::channel::<()>();
+        let (given, sounds) = mpsc::channel();
+        let mut program = Program::with(move |engines| {
+            let mut understand = understands_samples(given);
+            engines.recogniser = Box::new(Hears(move |audio: &[f32], language| {
+                let text = understand(audio, language);
+                wait.recv()?;
+                text
+            }));
+        });
+        program.piece(8_000, 1, false);
+        go_on.send(()).unwrap();
+        program.understood();
+        sounds.recv().unwrap();
+
+        program.piece(4_000, 2, false);
+        assert_eq!(sounds.recv().unwrap(), [(4_000, 960)]);
+        program.request(Request::GoesOn { utterance: 2 });
+        program.requests_are_read(1);
+        go_on.send(()).unwrap();
+        go_on.send(()).unwrap();
+        assert_eq!(
+            program.understood(),
+            heard(2, "8000 4000", 2 * PIECE_MS, true)
+        );
+
+        for utterance in [0, 1, 2, 3, 9] {
+            program.request(Request::GoesOn { utterance });
+        }
+        program.requests_are_read(2);
+        program.piece(2_000, 3, false);
+        go_on.send(()).unwrap();
+        assert_eq!(program.understood(), heard(3, "2000", PIECE_MS, false));
+        program.stop_hearing();
+    }
+
+    #[test]
+    fn test_without_goes_on_a_clip_stands_alone() {
+        let (mut program, _sounds) = Program::that_understands_samples(start());
+        program.piece(8_000, 1, false);
+        program.understood();
+        program.piece(4_000, 2, true);
+        assert!(program.understood().goes_on);
+        program.piece(2_000, 3, false);
+        assert_eq!(program.understood(), heard(3, "2000", PIECE_MS, false));
+        program.piece(1_000, 4, true);
+        assert_eq!(
+            program.understood(),
+            heard(4, "2000 1000", 2 * PIECE_MS, true)
+        );
+    }
+
+    #[test]
+    fn test_too_long_together_stands_alone() {
+        let mut start = start();
+        start.endpoint.longest_ms = 2_500;
+        let (mut program, _sounds) = Program::that_understands_samples(start);
+        program.piece(8_000, 1, false);
+        program.understood();
+        program.piece(4_000, 2, true);
+        assert_eq!(program.understood(), heard(2, "4000", PIECE_MS, false));
+    }
+
+    #[test]
+    fn test_stop_hearing_forgets_the_kept_sound() {
+        let (mut program, _sounds) = Program::that_understands_samples(start());
+        program.piece(8_000, 1, false);
+        program.understood();
+        program.stop_hearing();
+        program.piece(4_000, 2, true);
+        assert_eq!(program.understood(), heard(2, "4000", PIECE_MS, false));
+    }
+
+    #[test]
+    fn test_a_joined_clip_that_cannot_be_understood() {
+        let (given, sounds) = mpsc::channel();
+        let mut program = Program::with(|engines| {
+            let mut understand = understands_samples(given);
+            engines.recogniser = Box::new(Hears(move |audio: &[f32], language| {
+                let text = understand(audio, language)?;
+                if text.starts_with("8000 ") {
+                    bail!("the text has no end");
+                }
+                Ok(text)
+            }));
+        });
+        for round in 0..2 {
+            program.piece(8_000, 2 * round + 1, false);
+            program.understood();
+            sounds.recv().unwrap();
+            program.piece(4_000, 2 * round + 2, true);
+            assert_eq!(
+                program.understood(),
+                heard(2 * round + 2, "4000", PIECE_MS, false)
+            );
+            assert_eq!(sounds.recv().unwrap().first(), Some(&(8_000, 960)));
+            assert_eq!(sounds.recv().unwrap(), [(4_000, 960)]);
+        }
+        program.piece(2_000, 5, true);
+        assert_eq!(
+            program.understood(),
+            heard(5, "4000 2000", 2 * PIECE_MS, true)
+        );
+    }
+
+    #[test]
+    fn test_a_cough_does_not_break_what_goes_on() {
+        let (mut program, _sounds) = Program::that_understands_samples(start());
+        program.piece(8_000, 1, false);
+        program.understood();
+        program.sound(160, 4_000);
+        assert_eq!(program.reply(), Reply::SpeechStarted { utterance: 2 });
+        program.request(Request::GoesOn { utterance: 2 });
+        program.sound(704, ROOM);
+        assert_eq!(program.understood(), heard(2, "", 160, false));
+        program.piece(2_000, 3, true);
+        assert_eq!(
+            program.understood(),
+            heard(3, "8000 2000", 2 * PIECE_MS, true)
+        );
+    }
+
+    #[test]
+    fn test_text_is_ready_when_the_pause_ends() {
+        let (mut program, sounds) = Program::that_understands_samples(start());
+        program.sound(960, 8_000);
+        assert_eq!(program.reply(), Reply::SpeechStarted { utterance: 1 });
+        program.sound(224, ROOM);
+        assert_eq!(sounds.recv_timeout(PATIENCE).unwrap(), [(8_000, 960)]);
+        program.requests_are_read(1);
+        program.sound(128, ROOM);
+        assert_eq!(program.understood(), heard(1, "8000", PIECE_MS, false));
+        assert!(sounds.try_recv().is_err());
+    }
+
+    #[test]
+    fn test_early_text_is_thrown_away() {
+        let (mut program, sounds) = Program::that_understands_samples(start());
+        program.sound(960, 8_000);
+        assert_eq!(program.reply(), Reply::SpeechStarted { utterance: 1 });
+        program.sound(256, ROOM);
+        assert_eq!(sounds.recv_timeout(PATIENCE).unwrap(), [(8_000, 960)]);
+        program.sound(960, 4_000);
+        program.sound(704, ROOM);
+        assert_eq!(
+            program.understood(),
+            heard(1, "8000 4000", 2 * PIECE_MS, false)
+        );
+        assert_eq!(
+            sounds.recv().unwrap(),
+            [(8_000, 960), (ROOM, 256), (4_000, 960)]
+        );
+        program.stop_hearing();
+        assert!(sounds.try_recv().is_err());
+    }
+
+    #[test]
+    fn test_text_of_an_outdated_pause_is_not_made() {
+        let (go_on, wait) = mpsc::channel::<()>();
+        let (given, sounds) = mpsc::channel();
+        let mut program = Program::with(|engines| {
+            let mut understand = understands_samples(given);
+            engines.recogniser = Box::new(Hears(move |audio: &[f32], language| {
+                let text = understand(audio, language);
+                wait.recv()?;
+                text
+            }));
+        });
+        program.piece(8_000, 1, false);
+        sounds.recv_timeout(PATIENCE).unwrap();
+        program.sound(960, 4_000);
+        assert_eq!(program.reply(), Reply::SpeechStarted { utterance: 2 });
+        program.sound(256, ROOM);
+        program.rest_of_a_clip(2_000);
+        program.sound(960, 1_000);
+        assert_eq!(program.reply(), Reply::SpeechStarted { utterance: 3 });
+        for _ in 0..3 {
+            go_on.send(()).unwrap();
+        }
+        assert_eq!(program.understood().text, "8000");
+        assert_eq!(program.understood().text, "4000 2000");
+        assert_eq!(
+            sounds.recv().unwrap(),
+            [(4_000, 960), (ROOM, 256), (2_000, 960)]
+        );
+        program.stop_hearing();
+        assert!(sounds.try_recv().is_err());
+    }
+
+    #[test]
+    fn test_the_language_rule_still_holds() {
+        let guess_from = |audio: &[f32]| Guess {
+            language: if stretches(audio).iter().any(|(sample, _)| *sample == 4_000) {
+                Language::English
+            } else {
+                Language::French
+            },
+            probability: 0.95,
+            allowed_mass: 0.9,
+        };
+        let mut program = Program::with(move |engines| {
+            engines.guesser = Some(Box::new(Guesses(guess_from)));
+            engines.recogniser = Box::new(Hears(|_: &[f32], language: Language| {
+                Ok(language.code().into())
+            }));
+        });
+        // The early text is French, but only what was heard counts.
+        program.sound(4_160, 8_000);
+        assert_eq!(program.reply(), Reply::SpeechStarted { utterance: 1 });
+        program.sound(256, ROOM);
+        program.rest_of_a_clip(4_000);
+        assert_eq!(program.understood(), heard(1, "en", 5_120, false));
+        program.piece(8_000, 2, false);
+        assert_eq!(program.understood(), heard(2, "en", PIECE_MS, false));
+
+        for (utterance, text) in [(3, "en"), (4, "en"), (5, "en"), (6, "fr")] {
+            program.piece(8_000, utterance, true);
+            assert_eq!(program.understood().text, text);
+        }
+        program.piece(8_000, 7, false);
+        assert_eq!(program.understood(), heard(7, "fr", PIECE_MS, false));
     }
 }
