@@ -414,9 +414,18 @@ impl Vim {
 
                 // Find the next or previous buffer row where the `row` should
                 // be moved to, so that wrapped lines are skipped.
-                let next_row = map
+                let mut next_row = map
                     .start_of_relative_buffer_row(DisplayPoint::new(row, 0), direction)
                     .row();
+                // SUZURI: All the lines of a replaced block are on one row, so one line further can
+                // be the same row again. `head_row` is further on, so there is another to get to.
+                let mut distance = direction;
+                while !going_up && next_row <= row && next_row < head_buffer_row {
+                    distance += direction;
+                    next_row = map
+                        .start_of_relative_buffer_row(DisplayPoint::new(row, 0), distance)
+                        .row();
+                }
                 let reached_head = if going_up {
                     next_row <= head_buffer_row
                 } else {

@@ -778,6 +778,26 @@ async fn test_a_visual_block_goes_past_a_widget(cx: &mut gpui::TestAppContext) {
     .await;
 }
 
+/// Scrolling goes by what is drawn, so here the block has a widget to pass.
+#[gpui::test]
+async fn test_a_visual_block_scrolls_past_a_widget(cx: &mut gpui::TestAppContext) {
+    let mut cx = markdown_context(cx, "ˇ").await;
+    for widget in WIDGETS {
+        cx.set_state(&format!("oˇne\n\n{widget}\n\ntwo\n\nend"), Mode::Normal);
+        cx.executor().run_until_parked();
+        cx.simulate_keystrokes("ctrl-v ctrl-d");
+        cx.executor().run_until_parked();
+        let last_row = cx.update_editor(|editor, _, cx| {
+            let snapshot = editor.display_snapshot(cx);
+            let selections = editor.selections.all::<language::Point>(&snapshot);
+            selections.last().map(|selection| selection.end.row)
+        });
+        let widget_end = 2 + widget.lines().count() as u32;
+        assert!(last_row > Some(widget_end), "{widget:?}: {last_row:?}");
+        cx.simulate_keystrokes("escape");
+    }
+}
+
 #[gpui::test]
 async fn test_the_end_of_a_line_is_before_a_comment_on_the_last_one(cx: &mut gpui::TestAppContext) {
     assert_edits_match_the_source(
