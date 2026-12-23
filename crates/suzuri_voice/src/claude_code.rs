@@ -14,7 +14,8 @@ use std::{
 use anyhow::{Context as _, Result};
 use base64::{Engine as _, prelude::BASE64_STANDARD};
 use futures::{
-    AsyncBufReadExt as _, AsyncWriteExt as _, StreamExt as _, channel::mpsc, io::BufReader,
+    AsyncBufRead, AsyncBufReadExt as _, AsyncWriteExt as _, StreamExt as _, channel::mpsc,
+    io::BufReader,
 };
 use gpui::{App, AppContext as _, BackgroundExecutor, ForegroundExecutor, Task};
 use serde::Deserialize;
@@ -194,9 +195,9 @@ impl ClaudeCode {
             }
         });
         let drain = cx.background_spawn(async move {
-            let mut lines = BufReader::new(stderr).lines();
+            let mut stderr = BufReader::new(stderr);
             let mut is_first = true;
-            while let Some(line) = lines.next().await {
+            while let Some(line) = next_line(&mut stderr).await {
                 match line {
                     Ok(line) if is_first => log::debug!("Claude Code: {line}"),
                     Ok(_) => {}
@@ -212,8 +213,8 @@ impl ClaudeCode {
             // Weak, so that dropping the partner ends the program at once.
             let session = Rc::downgrade(&session);
             async move |_| {
-                let mut lines = BufReader::new(stdout).lines();
-                while let Some(line) = lines.next().await {
+                let mut stdout = BufReader::new(stdout);
+                while let Some(line) = next_line(&mut stdout).await {
                     let Some(session) = session.upgrade() else {
                         return;
                     };
@@ -238,6 +239,16 @@ impl ClaudeCode {
             _pipes: [write, drain, read],
         };
         Ok((claude_code, received_events))
+    }
+}
+
+/// `lines()` would end for good at the first bytes that are not UTF-8.
+async fn next_line(reader: &mut (impl AsyncBufRead + Unpin)) -> Option<std::io::Result<String>> {
+    let mut bytes = Vec::new();
+    match reader.read_until(b'\n', &mut bytes).await {
+        Ok(0) => None,
+        Ok(_) => Some(Ok(String::from_utf8_lossy(&bytes).trim_end().to_string())),
+        Err(error) => Some(Err(error)),
     }
 }
 
@@ -1506,6 +1517,33 @@ mod tests {
             stage.partner.ask(TurnId(2), message("Why?"));
             drop(stage.partner);
             assert_eq!(stage.events.next().await, None);
+        }
+
+        #[gpui::test]
+        async fn a_broken_byte_ends_nothing(cx: &mut TestAppContext) {
+            // Both pipes get one, and stderr then more than a pipe holds.
+            let script = format!(
+                r#"
+                printf 'oh \377\n' >&2
+                count=0
+                while [ $count -lt 3000 ]; do
+                    echo 'a line that is as long as a line of a warning often is' >&2
+                    count=$((count + 1))
+                done
+                {START}
+                read -r line
+                printf 'oh \377\n'
+                text "$(printf 'It \377')"
+                text ' cancels.'
+                result
+                read -r line"#
+            );
+            let mut stage = stage(&script, cx);
+            assert_eq!(stage.next().await, Some(PartnerEvent::Ready));
+            stage.partner.ask(TurnId(1), message("Why?"));
+            assert_eq!(stage.next().await, Some(text(1, "It \u{fffd}")));
+            assert_eq!(stage.next().await, Some(text(1, " cancels.")));
+            assert_eq!(stage.next().await, Some(done(1)));
         }
 
         #[gpui::test]
