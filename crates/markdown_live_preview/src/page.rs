@@ -1,0 +1,779 @@
+//! What a note is made of, and where on screen each of it is.
+//!
+//! A frame only records where the note's widgets are drawn. Everything else is
+//! worked out when something is asked for: finding a thing reads the whole
+//! note, while [`bounds_of`] looks only at what is on screen.
+
+use std::{ops::Range, sync::Arc};
+
+use collections::HashMap;
+use editor::{
+    DisplayPoint, DrawnText, Editor,
+    display_map::{BlockContext, BlockId, CustomBlockId, DisplayRow, ToDisplayPoint as _},
+};
+use gpui::{
+    AnyElement, App, Bounds, ElementId, Entity, EntityId, GlobalElementId, InspectorElementId,
+    IntoElement, LayoutId, Pixels, Point, WeakEntity, Window, point, px, size,
+};
+use math_render::RowPlace;
+use multi_buffer::{
+    Anchor, MultiBufferOffset, MultiBufferRow, MultiBufferSnapshot, ToOffset as _, ToPoint as _,
+};
+use parking_lot::Mutex;
+use text::Bias;
+
+use crate::{
+    AppliedBlock, BlockMarker, BlockRenderKind, LivePreviewAddon, MathCache, MathEntry,
+    sheet::pieces,
+};
+
+/// Something in a note that can be talked about and pointed at. It keeps to its
+/// text when the note is edited.
+#[derive(Clone, Debug)]
+pub struct Thing {
+    /// Where it is written in the note, without the blank lines around it.
+    pub range: Range<Anchor>,
+    pub kind: ThingKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThingKind {
+    /// A paragraph, a list item with what is nested under it, or several of
+    /// these in a row.
+    Text,
+    Heading,
+    /// A formula on lines of its own.
+    Formula,
+    /// One row of such a formula, counted from 0 and without the empty ones.
+    FormulaRow {
+        index: usize,
+    },
+    Picture,
+    Table,
+    Other,
+}
+
+impl Thing {
+    /// Whether both are the same place in the note. One of them may have been
+    /// found before an edit and the other after it.
+    pub fn is_same(&self, other: &Thing, snapshot: &MultiBufferSnapshot) -> bool {
+        if self.kind != other.kind
+            || self.range.start.to_offset(snapshot) != other.range.start.to_offset(snapshot)
+        {
+            return false;
+        }
+        let end = self.range.end.to_offset(snapshot);
+        let other_end = other.range.end.to_offset(snapshot);
+        // A space typed at the end belongs to a thing found before that.
+        snapshot
+            .text_for_range(end.min(other_end)..end.max(other_end))
+            .all(|text| text.trim().is_empty())
+    }
+}
+
+/// What is drawn at a position in the window, or `None` between two things.
+pub fn thing_at(editor: &Entity<Editor>, position: Point<Pixels>, cx: &App) -> Option<Thing> {
+    let page = Page::new(editor, cx)?;
+    if !page.drawn.as_ref()?.bounds().contains(&position) {
+        return None;
+    }
+    page.thing_at(position.y)
+}
+
+/// What is drawn nearest to a height in the window. A derivation is one thing
+/// here, because a height that nobody chose does not mean one of its rows.
+pub fn thing_nearest(editor: &Entity<Editor>, window_y: Pixels, cx: &App) -> Option<Thing> {
+    let page = Page::new(editor, cx)?;
+    page.things_on_screen()
+        .into_iter()
+        .filter_map(|thing| {
+            let bounds = page.visible_bounds(&thing)?;
+            let distance = (bounds.top() - window_y)
+                .max(window_y - bounds.bottom())
+                .max(px(0.));
+            Some((thing, distance))
+        })
+        .min_by_key(|(_, distance)| *distance)
+        .map(|(thing, _)| thing)
+}
+
+/// What the reader is at: the selected picture, else the table with the
+/// selected cell, else what the cursor is in or the selection covers. `None`
+/// when that is not on screen.
+pub fn thing_of_attention(editor: &Entity<Editor>, cx: &mut App) -> Option<Thing> {
+    let page = Page::new(editor, cx)?;
+    let addon = page.addon;
+    let picture = addon.selected_image.as_ref();
+    let table = addon
+        .active_cell
+        .as_ref()
+        .map(|cell| &cell.cell_range)
+        .or(addon
+            .selected_cells
+            .as_ref()
+            .map(|cells| &cells.table_range))
+        .or(addon
+            .selected_table_unit
+            .as_ref()
+            .map(|unit| &unit.table_range));
+    let selection = editor.read(cx).selections.newest_anchor().range();
+    // What was selected may have been deleted since.
+    [
+        (picture, Some(ThingKind::Picture)),
+        (table, Some(ThingKind::Table)),
+        (Some(&selection), None),
+    ]
+    .into_iter()
+    .find_map(|(range, kind)| {
+        let thing = page.containing(page.offsets(range?))?;
+        let is_expected = kind.is_none_or(|kind| kind == thing.kind);
+        (is_expected && page.visible_bounds(&thing).is_some()).then_some(thing)
+    })
+}
+
+/// The smallest thing that holds all of `range`, or the things it runs over as
+/// one. It need not be on screen. `None` for what the sheet covers.
+pub fn thing_containing(editor: &Entity<Editor>, range: Range<Anchor>, cx: &App) -> Option<Thing> {
+    let page = Page::new(editor, cx)?;
+    page.containing(page.offsets(&range))
+}
+
+/// Where a thing is drawn in the window, cut off at the edges of the text area.
+/// `None` when it is not drawn. This is cheap enough for every frame, and
+/// inside [`PageLayer::draw`](crate::PageLayer::draw) it is about that frame.
+pub fn bounds_of(editor: &Entity<Editor>, thing: &Thing, cx: &App) -> Option<Bounds<Pixels>> {
+    Page::new(editor, cx)?.visible_bounds(thing)
+}
+
+/// Where the widgets of a note were drawn.
+#[derive(Default)]
+pub(crate) struct Places {
+    /// The frame that is being drawn.
+    drawing: FramePlaces,
+    /// The last whole one. Clicks and commands come between frames.
+    drawn: FramePlaces,
+}
+
+impl Places {
+    #[cfg(test)]
+    pub(crate) fn block_counts(&self) -> (usize, usize) {
+        (self.drawing.blocks.len(), self.drawn.blocks.len())
+    }
+}
+
+/// Has every look-up from here on be about the frame that is being drawn. Call
+/// it once in each, when all of the note's widgets have their places.
+pub(crate) fn finish_frame(editor: &Entity<Editor>, cx: &App) {
+    let Some(addon) = editor.read(cx).addon::<LivePreviewAddon>() else {
+        return;
+    };
+    let mut places = addon.places.lock();
+    let places = &mut *places;
+    std::mem::swap(&mut places.drawing, &mut places.drawn);
+    places.drawing.blocks.clear();
+}
+
+#[derive(Default)]
+struct FramePlaces {
+    /// By the editor that draws the block, which has ids of its own.
+    blocks: HashMap<(EntityId, CustomBlockId), BlockPlace>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct BlockPlace {
+    /// From where the block's text starts, so without the gutter.
+    whole: Option<Bounds<Pixels>>,
+    /// The formula or picture in it, without the space around it.
+    ink: Option<Bounds<Pixels>>,
+}
+
+enum Part {
+    Whole {
+        /// From the left of the block to where its text starts.
+        text_left: Pixels,
+    },
+    Ink,
+}
+
+/// Records where a block is drawn.
+pub(crate) fn placed_block(
+    editor: &WeakEntity<Editor>,
+    indent_columns: u32,
+    child: AnyElement,
+    block: &BlockContext,
+) -> AnyElement {
+    let text_left = block.margins.gutter.full_width() + block.em_width * indent_columns as f32;
+    placed(editor, Part::Whole { text_left }, child, block)
+}
+
+/// Records where the formula or picture of a block is drawn.
+pub(crate) fn placed_ink(
+    editor: &WeakEntity<Editor>,
+    child: AnyElement,
+    block: &BlockContext,
+) -> AnyElement {
+    placed(editor, Part::Ink, child, block)
+}
+
+fn placed(
+    editor: &WeakEntity<Editor>,
+    part: Part,
+    child: AnyElement,
+    block: &BlockContext,
+) -> AnyElement {
+    let places = editor.upgrade().and_then(|editor| {
+        let addon = editor.read(block.app).addon::<LivePreviewAddon>()?;
+        Some(addon.places.clone())
+    });
+    let (Some(places), BlockId::Custom(block_id)) = (places, block.block_id) else {
+        return child;
+    };
+    Placed {
+        places,
+        key: (editor.entity_id(), block_id),
+        part,
+        child,
+    }
+    .into_any_element()
+}
+
+/// Draws its child as if it were not there.
+struct Placed {
+    places: Arc<Mutex<Places>>,
+    key: (EntityId, CustomBlockId),
+    part: Part,
+    child: AnyElement,
+}
+
+impl gpui::Element for Placed {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        mut bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        {
+            let mut places = self.places.lock();
+            let place = places.drawing.blocks.entry(self.key).or_default();
+            match self.part {
+                Part::Whole { text_left } => {
+                    bounds.origin.x += text_left;
+                    bounds.size.width = (bounds.size.width - text_left).max(px(0.));
+                    place.whole = Some(bounds);
+                }
+                Part::Ink => place.ink = Some(bounds),
+            }
+        }
+        self.child.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+    }
+}
+
+/// A row of a formula, in the note and in the drawing.
+struct FormulaRow {
+    range: Range<usize>,
+    /// From the top left of the formula.
+    place: RowPlace,
+}
+
+/// The rows of a formula, with what they are measured in.
+struct FormulaRows {
+    rows: Vec<FormulaRow>,
+    /// How many of them the sheet leaves showing.
+    shown: usize,
+    width_em: f32,
+}
+
+impl FormulaRows {
+    fn bounds(&self, index: usize, ink: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
+        let place = self.rows.get(..self.shown)?.get(index)?.place;
+        let em = ink.size.width / self.width_em.max(0.01);
+        let left = em * place.left_em;
+        Some(Bounds::new(
+            ink.origin + point(left, em * place.top_em),
+            size(
+                (ink.size.width - left).max(px(0.)),
+                em * (place.bottom_em - place.top_em),
+            ),
+        ))
+    }
+}
+
+/// An editor's text with its widgets, as it is now and as it was drawn last.
+struct Page<'a> {
+    editor_id: EntityId,
+    addon: &'a LivePreviewAddon,
+    snapshot: MultiBufferSnapshot,
+    drawn: Option<DrawnText>,
+    cx: &'a App,
+}
+
+impl<'a> Page<'a> {
+    fn new(editor: &Entity<Editor>, cx: &'a App) -> Option<Self> {
+        let editor_id = editor.entity_id();
+        let editor = editor.read(cx);
+        Some(Self {
+            editor_id,
+            addon: editor.addon::<LivePreviewAddon>()?,
+            snapshot: editor.buffer().read(cx).snapshot(cx),
+            drawn: editor.drawn_text(),
+            cx,
+        })
+    }
+
+    fn offsets(&self, range: &Range<Anchor>) -> Range<usize> {
+        range.start.to_offset(&self.snapshot).0..range.end.to_offset(&self.snapshot).0
+    }
+
+    fn thing(&self, range: Range<usize>, kind: ThingKind) -> Thing {
+        Thing {
+            range: self.snapshot.anchor_before(MultiBufferOffset(range.start))
+                ..self.snapshot.anchor_after(MultiBufferOffset(range.end)),
+            kind,
+        }
+    }
+
+    fn text(&self, range: Range<usize>) -> String {
+        self.snapshot
+            .text_for_range(MultiBufferOffset(range.start)..MultiBufferOffset(range.end))
+            .collect()
+    }
+
+    fn is_covered(&self, start: &Anchor) -> bool {
+        self.addon
+            .sheet
+            .as_ref()
+            .is_some_and(|sheet| sheet.covers(start, &self.snapshot))
+    }
+
+    fn markers(&self) -> &'a [BlockMarker] {
+        self.addon
+            .markers
+            .as_ref()
+            .map_or(&[], |markers| &markers.blocks)
+    }
+
+    /// The innermost block that holds all of `range`.
+    fn block_around(&self, range: &Range<usize>) -> Option<(&'a BlockMarker, Range<usize>)> {
+        self.markers()
+            .iter()
+            .map(|marker| (marker, self.offsets(&marker.range)))
+            .filter(|(_, block)| block.start <= range.start && range.end <= block.end)
+            .min_by_key(|(_, block)| block.len())
+    }
+
+    /// What the note is split into, each with the blank lines after it, and
+    /// where its text is.
+    fn pieces(&self) -> Vec<(Range<usize>, Range<usize>)> {
+        let text = self.snapshot.text();
+        let blocks = self
+            .markers()
+            .iter()
+            .map(|marker| self.offsets(&marker.range))
+            .collect::<Vec<_>>();
+        let mut pieces = pieces(&text, &blocks);
+        // The sheet has frontmatter go with what is under it.
+        if let Some(first) = pieces.first_mut()
+            && let Some(marker) = self.markers().first()
+            && matches!(marker.kind, BlockRenderKind::Frontmatter)
+            && let Some(frontmatter) = blocks.first()
+            && first.contains(&frontmatter.end)
+        {
+            first.start = frontmatter.end;
+            pieces.insert(0, frontmatter.clone());
+        }
+        pieces
+            .into_iter()
+            .filter_map(|piece| {
+                let written = text.get(piece.clone())?;
+                let start = piece.end - written.trim_start().len();
+                let end = piece.start + written.trim_end().len();
+                (start < end).then_some((piece, start..end))
+            })
+            .collect()
+    }
+
+    /// The smallest thing that holds all of `range`.
+    fn containing(&self, range: Range<usize>) -> Option<Thing> {
+        self.thing_around(range)
+            .filter(|thing| !self.is_covered(&thing.range.start))
+    }
+
+    fn thing_around(&self, range: Range<usize>) -> Option<Thing> {
+        let range = self.without_space(range);
+        if let Some((marker, block)) = self.block_around(&range) {
+            let rows = self
+                .applied_block(marker)
+                .and_then(|applied| self.formula_rows(applied));
+            if let Some(rows) = rows
+                && let Some(index) = row_around(&range, &rows.rows)
+            {
+                return (index < rows.shown)
+                    .then(|| self.thing(rows.rows[index].range.clone(), row_kind(index)));
+            }
+            return Some(self.thing(block, kind_of(&marker.kind)));
+        }
+
+        let pieces = self.pieces();
+        // Blank lines at the very start come before all of them.
+        let first = pieces
+            .partition_point(|(piece, _)| piece.start <= range.start)
+            .saturating_sub(1);
+        let covered_from = self
+            .addon
+            .sheet
+            .as_ref()
+            .map_or(self.snapshot.len().0, |sheet| {
+                sheet.from.to_offset(&self.snapshot).0
+            });
+        let (_, start) = pieces.get(first)?;
+        let end = pieces[first..]
+            .iter()
+            .take_while(|(_, text)| text.start < range.end.min(covered_from))
+            .last()
+            .map_or(start.end, |(_, text)| text.end);
+        Some(self.thing(start.start..end, ThingKind::Text))
+    }
+
+    /// A range without the space around it. An empty one goes to the text after
+    /// it on its line, because the indentation of a row belongs to that row.
+    fn without_space(&self, range: Range<usize>) -> Range<usize> {
+        let text = self.text(range.clone());
+        let written = text.trim();
+        if !written.is_empty() {
+            let start = range.end - text.trim_start().len();
+            return start..start + written.len();
+        }
+        let space = self
+            .snapshot
+            .chars_at(MultiBufferOffset(range.start))
+            .take_while(|character| matches!(character, ' ' | '\t'))
+            .count();
+        range.start + space..range.start + space
+    }
+
+    fn applied_block(&self, marker: &BlockMarker) -> Option<&'a AppliedBlock> {
+        let block = self.offsets(&marker.range);
+        self.addon
+            .applied_blocks
+            .iter()
+            .find(|applied| applied.kind == marker.kind && self.offsets(&applied.range) == block)
+    }
+
+    /// The rows of a derivation that is drawn with all of them, or `None` for
+    /// anything else.
+    fn formula_rows(&self, applied: &AppliedBlock) -> Option<FormulaRows> {
+        let BlockRenderKind::Math { source } = &applied.kind else {
+            return None;
+        };
+        if applied.held {
+            return None;
+        }
+        let key = applied.math_keys.first()?;
+        let Some(MathEntry::Ready { rows, width_em, .. }) =
+            self.cx.try_global::<MathCache>()?.entries.get(key)
+        else {
+            return None;
+        };
+        let block = self.offsets(&applied.range);
+        let source_start = block.start + self.text(block).find(source.as_str())?;
+        let starts = math_render::row_starts(source);
+        if starts.len() < 2 || starts.len() != rows.len() {
+            return None;
+        }
+        // Rows are only told where theirs is the only environment, so the last
+        // one to close is it.
+        let ends = starts
+            .iter()
+            .skip(1)
+            .copied()
+            .chain([source.rfind(r"\end").unwrap_or(source.len())]);
+        let rows = starts
+            .iter()
+            .zip(ends)
+            .zip(rows.iter())
+            .map(|((start, end), place)| {
+                let written = source.get(*start..end).unwrap_or_default().trim_end();
+                let start = source_start + start;
+                FormulaRow {
+                    range: start..start + written.len(),
+                    place: *place,
+                }
+            })
+            .collect::<Vec<_>>();
+        let shown = self
+            .addon
+            .sheet
+            .as_ref()
+            .filter(|sheet| {
+                sheet.from.to_offset(&self.snapshot) == applied.range.end.to_offset(&self.snapshot)
+            })
+            .and_then(|sheet| sheet.shown_rows)
+            .unwrap_or(rows.len());
+        Some(FormulaRows {
+            rows,
+            shown,
+            width_em: *width_em,
+        })
+    }
+
+    fn place(&self, applied: &AppliedBlock) -> Option<BlockPlace> {
+        self.addon
+            .places
+            .lock()
+            .drawn
+            .blocks
+            .get(&(self.editor_id, applied.block_id))
+            .copied()
+    }
+
+    /// The widgets that were drawn, which are few, also in a long note.
+    fn drawn_blocks(&self) -> impl Iterator<Item = (&'a AppliedBlock, BlockPlace)> {
+        self.addon
+            .applied_blocks
+            .iter()
+            .filter_map(|applied| Some((applied, self.place(applied)?)))
+    }
+
+    fn thing_at(&self, y: Pixels) -> Option<Thing> {
+        let drawn = self.drawn.as_ref()?;
+        let row = drawn.row_at(y)?;
+        let is_block = drawn.snapshot().is_block_line(row);
+        let offset = self.offset_of_row(row)?;
+        if !is_block {
+            let line = MultiBufferOffset(offset).to_point(&self.snapshot).row;
+            if self.snapshot.is_line_blank(MultiBufferRow(line))
+                && self.block_around(&(offset..offset)).is_none()
+            {
+                return None;
+            }
+            return self.containing(offset..offset);
+        }
+
+        let (marker, block) = self.block_around(&(offset..offset))?;
+        if self.is_covered(&marker.range.start) {
+            return None;
+        }
+        let applied = self.applied_block(marker);
+        let ink = applied
+            .and_then(|applied| self.place(applied))
+            .and_then(|place| place.ink);
+        if let Some(ink) = ink
+            && let Some(rows) = applied.and_then(|applied| self.formula_rows(applied))
+        {
+            let em = ink.size.width / rows.width_em.max(0.01);
+            let index = rows.rows.iter().position(|row| {
+                let top = ink.top() + em * row.place.top_em;
+                (top..ink.top() + em * row.place.bottom_em).contains(&y)
+            });
+            if let Some(index) = index {
+                return (index < rows.shown)
+                    .then(|| self.thing(rows.rows[index].range.clone(), row_kind(index)));
+            }
+        }
+        Some(self.thing(block, kind_of(&marker.kind)))
+    }
+
+    /// Where the text of a display row starts in the note as it is now.
+    fn offset_of_row(&self, row: DisplayRow) -> Option<usize> {
+        let snapshot = self.drawn.as_ref()?.snapshot();
+        // What is hidden in front of a line can be lines of its own, and those
+        // of a widget all come to its first one.
+        let bias = if snapshot.is_block_line(row) {
+            Bias::Left
+        } else {
+            Bias::Right
+        };
+        let point = snapshot.display_point_to_point(DisplayPoint::new(row, 0), bias);
+        // The note may have been edited since it was drawn.
+        let anchor = snapshot.buffer_snapshot().anchor_after(point);
+        Some(anchor.to_offset(&self.snapshot).0)
+    }
+
+    /// The things with a part in the rows that were drawn, but for the rules,
+    /// which are nothing to talk about.
+    fn things_on_screen(&self) -> Vec<Thing> {
+        let Some(drawn) = &self.drawn else {
+            return Vec::new();
+        };
+        let rows = drawn.visible_rows();
+        let last_row =
+            DisplayRow(rows.end.0.saturating_sub(1)).min(drawn.snapshot().max_point().row());
+        let (Some(first), Some(last)) =
+            (self.offset_of_row(rows.start), self.offset_of_row(last_row))
+        else {
+            return Vec::new();
+        };
+        self.pieces()
+            .into_iter()
+            .filter(|(_, text)| first <= text.end && text.start <= last)
+            .filter_map(|(_, text)| {
+                let kind = match self.block_around(&text) {
+                    Some((marker, _)) if matches!(marker.kind, BlockRenderKind::Rule) => {
+                        return None;
+                    }
+                    Some((marker, _)) => kind_of(&marker.kind),
+                    None => ThingKind::Text,
+                };
+                Some(self.thing(text, kind))
+            })
+            .filter(|thing| !self.is_covered(&thing.range.start))
+            .collect()
+    }
+
+    fn visible_bounds(&self, thing: &Thing) -> Option<Bounds<Pixels>> {
+        if self.is_covered(&thing.range.start) {
+            return None;
+        }
+        let bounds = match thing.kind {
+            ThingKind::FormulaRow { index } => self.row_bounds(index, &thing.range),
+            _ => self.whole_bounds(&thing.range),
+        }?;
+        let visible = bounds.intersect(&self.drawn.as_ref()?.bounds());
+        // Scrolling goes by whole pixels, so what is just out of sight can
+        // still reach a fraction of one into it.
+        (visible.size.height > px(0.5) && visible.size.width > px(0.)).then_some(visible)
+    }
+
+    /// The row where it is written if the formula is open, else in the drawing.
+    fn row_bounds(&self, index: usize, range: &Range<Anchor>) -> Option<Bounds<Pixels>> {
+        self.text_bounds(range).or_else(|| {
+            let row = self.offsets(range);
+            let (applied, place) = self.drawn_blocks().find(|(applied, _)| {
+                let block = self.offsets(&applied.range);
+                matches!(applied.kind, BlockRenderKind::Math { .. })
+                    && block.start <= row.start
+                    && row.end <= block.end
+            })?;
+            self.formula_rows(applied)?.bounds(index, place.ink?)
+        })
+    }
+
+    /// All that is written in `range`, and all widgets that stand in for a part
+    /// of it or under it.
+    fn whole_bounds(&self, range: &Range<Anchor>) -> Option<Bounds<Pixels>> {
+        let offsets = self.offsets(range);
+        self.drawn_blocks()
+            .filter(|(applied, _)| {
+                let block = self.offsets(&applied.range);
+                offsets.start <= block.start && block.end <= offsets.end
+            })
+            .filter_map(|(applied, place)| {
+                let mut bounds = place.ink.or(place.whole)?;
+                // What the sheet covers of a derivation leaves its space blank.
+                if let Some(rows) = self.formula_rows(applied)
+                    && rows.shown < rows.rows.len()
+                    && let Some(last) = rows
+                        .shown
+                        .checked_sub(1)
+                        .and_then(|last| rows.bounds(last, bounds))
+                {
+                    bounds.size.height = last.bottom() - bounds.top();
+                }
+                Some(bounds)
+            })
+            .chain(self.text_bounds(range))
+            .reduce(|bounds, other| bounds.union(&other))
+    }
+
+    /// The rows of text, leaving out what a widget stands in for.
+    fn text_bounds(&self, range: &Range<Anchor>) -> Option<Bounds<Pixels>> {
+        let drawn = self.drawn.as_ref()?;
+        let snapshot = drawn.snapshot();
+        let buffer = snapshot.buffer_snapshot();
+        // Text typed since is not drawn yet.
+        if !range.start.is_valid(buffer) || !range.end.is_valid(buffer) {
+            return None;
+        }
+        let start = range.start.to_offset(buffer);
+        let end = range.end.to_offset(buffer);
+        let buffer_rows = start.to_point(buffer).row..=end.to_point(buffer).row;
+        // Lines that are hidden whole come to the line they are hidden in.
+        let is_hidden = snapshot.folds_in_range(start..end).any(|fold| {
+            let fold_start = fold.range.start.to_point(buffer);
+            let fold_end = fold.range.end.to_point(buffer);
+            fold_start.to_offset(buffer) <= start
+                && end <= fold_end.to_offset(buffer)
+                && (fold_start.row < *buffer_rows.start() || *buffer_rows.end() < fold_end.row)
+        });
+        if is_hidden {
+            return None;
+        }
+        let visible = drawn.visible_rows();
+        let first = start.to_display_point(snapshot).row().max(visible.start);
+        let last = end.to_display_point(snapshot).row();
+        (first.0..visible.end.0.min(last.0 + 1))
+            .filter_map(|row| drawn.row_bounds(DisplayRow(row)))
+            .reduce(|bounds, other| bounds.union(&other))
+    }
+}
+
+fn row_kind(index: usize) -> ThingKind {
+    ThingKind::FormulaRow { index }
+}
+
+fn kind_of(kind: &BlockRenderKind) -> ThingKind {
+    match kind {
+        BlockRenderKind::Heading { .. } => ThingKind::Heading,
+        BlockRenderKind::Math { .. } => ThingKind::Formula,
+        BlockRenderKind::Image { .. } | BlockRenderKind::PdfPage { .. } => ThingKind::Picture,
+        BlockRenderKind::Table(_) => ThingKind::Table,
+        BlockRenderKind::Markdown
+        | BlockRenderKind::Quote
+        | BlockRenderKind::Rule
+        | BlockRenderKind::Frontmatter
+        | BlockRenderKind::Embed { .. }
+        | BlockRenderKind::Callout { .. }
+        | BlockRenderKind::References { .. } => ThingKind::Other,
+    }
+}
+
+/// The row that all of `range` is in. What closes the formula after the last
+/// one may be in the range too.
+fn row_around(range: &Range<usize>, rows: &[FormulaRow]) -> Option<usize> {
+    let index = rows
+        .partition_point(|row| row.range.start <= range.start)
+        .checked_sub(1)?;
+    let is_last = index + 1 == rows.len();
+    let starts_inside = range.start <= rows[index].range.end;
+    let ends_inside = rows
+        .get(index + 1)
+        .is_none_or(|next| range.end <= next.range.start);
+    (ends_inside && (starts_inside || !is_last)).then_some(index)
+}

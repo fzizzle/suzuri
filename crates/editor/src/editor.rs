@@ -136,7 +136,7 @@ pub use multi_buffer::{
 pub use split::{DiffStyleControls, SplittableEditor, ToggleSplitDiff};
 pub use split_editor_view::SplitEditorView;
 pub use text::Bias;
-pub use text_overlay::{TextOverlay, TextOverlayContext}; // SUZURI
+pub use text_overlay::{DrawnText, TextOverlay, TextOverlayContext}; // SUZURI
 
 use ::git::{Blame, status::FileStatus};
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder, BuildError};

@@ -112,6 +112,7 @@ pub(crate) fn attach(editor: &mut Editor, cx: &mut Context<Editor>) -> Subscript
             let weak_editor = weak_editor.clone();
             move |context, window, cx| {
                 let editor = weak_editor.upgrade()?;
+                page::finish_frame(&editor, cx);
                 sheet::keep_piece_in_view(&editor, window, cx);
                 let strip = render(&editor, context, window, cx);
                 page_layer::draw(&editor, strip, context, window, cx)

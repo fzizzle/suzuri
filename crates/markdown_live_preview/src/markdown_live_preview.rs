@@ -39,7 +39,7 @@ use language::{
     language_settings::SoftWrap,
 };
 use markdown::{HeadingLevelStyles, Markdown, MarkdownElement, MarkdownFont, MarkdownStyle};
-use math_render::{MathStyle, MathTheme};
+use math_render::{MathStyle, MathTheme, RowPlace};
 use multi_buffer::{
     Anchor, MultiBuffer, MultiBufferOffset, MultiBufferRow, MultiBufferSnapshot, ToOffset as _,
     ToPoint as _,
@@ -56,6 +56,9 @@ use before_edit::SourceForCommand;
 use callout_title::CalloutTitle;
 pub use formula_text::{FormulaText, TextPart, display_formula, set_layer_formulas};
 pub use note_files::{LinkedFile, find_linked_file};
+pub use page::{
+    Thing, ThingKind, bounds_of, thing_at, thing_containing, thing_nearest, thing_of_attention,
+};
 pub use page_layer::{LayerElements, PageLayer, TextColumn, set_page_layer, text_column};
 pub use sheet::covered_from;
 
@@ -882,6 +885,7 @@ fn attach_live_preview(
         focus_awaits_mouse_up: false,
         question_strip: Default::default(),
         ask_again: Default::default(),
+        places: Default::default(),
         page_layer: None,
         layer_formulas: HashSet::default(),
         callout,
@@ -981,6 +985,8 @@ struct LivePreviewAddon {
     focus_awaits_mouse_up: bool,
     question_strip: question_strip::QuestionStrip,
     ask_again: ask_again::AskAgain,
+    /// Where the widgets are drawn. The body of a callout shares the note's.
+    places: Arc<parking_lot::Mutex<page::Places>>,
     /// What another crate draws over the note. See [`set_page_layer`].
     page_layer: Option<Rc<dyn PageLayer>>,
     /// The formulas that layer shows, which the note keeps typeset for it.
@@ -2476,6 +2482,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     }
     let image_cache = addon.image_cache.clone();
     let pdf_pages = addon.pdf_pages.clone();
+    let places = addon.places.clone();
     let mut image_files = std::mem::take(&mut addon.image_files);
     let callout_collapse = addon.callout_collapse.clone();
     let applied_blocks = std::mem::take(&mut addon.applied_blocks);
@@ -3070,6 +3077,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 project: project.clone(),
                 image_cache: image_cache.clone(),
                 pdf_pages: pdf_pages.clone(),
+                places: places.clone(),
             }
         };
         let render = match &marker.kind {
@@ -3441,7 +3449,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             placement,
             height: Some(height),
             style: BlockStyle::Flex,
-            render: clip_block_to_text_area(render, weak_editor.clone()),
+            render: clip_block_to_text_area(render, weak_editor.clone(), marker.indent_columns),
             priority: 0,
         });
         pending_applied.push((
@@ -3631,9 +3639,14 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
 /// the editor paints them after the line numbers without the text area's
 /// clip. Content scrolled left would cover the gutter (#149), so clip each
 /// block where the editor clips its text lines.
-fn clip_block_to_text_area(render: RenderBlock, editor: WeakEntity<Editor>) -> RenderBlock {
+fn clip_block_to_text_area(
+    render: RenderBlock,
+    editor: WeakEntity<Editor>,
+    indent_columns: u32,
+) -> RenderBlock {
     Arc::new(move |block_cx| {
         let child = render(block_cx);
+        let child = page::placed_block(&editor, indent_columns, child, block_cx);
         let gutter_width = block_cx.margins.gutter.width;
         let text_left = editor.upgrade().and_then(|editor| {
             editor
@@ -4231,6 +4244,8 @@ enum MathEntry {
         /// disagree. Kept whatever the setting says, so that turning the
         /// number check on needs no new render.
         number_mismatch: Option<SharedString>,
+        /// Where its rows are, if they can be told.
+        rows: Arc<[RowPlace]>,
     },
     /// The formula does not parse. Callers keep showing the source, which is
     /// also what the user needs to see in order to fix it, marked with the
@@ -4411,6 +4426,7 @@ fn render_math_entry(key: &MathKey) -> MathEntry {
             baseline_fraction: rendered.baseline_fraction(),
             width_em: rendered.width_em,
             height_em: rendered.height_em + rendered.depth_em,
+            rows: rendered.rows.into(),
             svg: Arc::from(rendered.svg.into_bytes()),
             number_mismatch: math_render::check_numbers(&key.source)
                 .map(|mismatch| mismatch.description().into()),
@@ -4774,6 +4790,7 @@ fn fold_placeholder(marker: &InlineMarker, editor: WeakEntity<Editor>) -> FoldPl
                             width_em,
                             height_em,
                             number_mismatch,
+                            ..
                         }) => {
                             let layout = InlineMathLayout::new(
                                 *baseline_fraction,
@@ -6643,6 +6660,7 @@ fn render_cell_pieces(
                                 width_em,
                                 height_em,
                                 number_mismatch,
+                                ..
                             }) => {
                                 let line_id = ElementId::Name(piece_id.clone());
                                 // The row centers its pieces, as the editor
@@ -8133,7 +8151,11 @@ fn render_image_block(
             // right of any image narrower than that cap. As a flex item it
             // shrink-wraps the image instead. Pinned by
             // `test_a_block_child_fills_its_parent_but_a_flex_child_hugs`.
-            .child(div().flex().max_w(max_width).child(content))
+            .child(div().flex().max_w(max_width).child(page::placed_ink(
+                &editor,
+                content.into_any_element(),
+                block_cx,
+            )))
             .into_any_element()
     })
 }
@@ -9236,6 +9258,7 @@ struct CalloutBodyEditor {
     project: Option<Entity<Project>>,
     image_cache: Entity<RetainAllImageCache>,
     pdf_pages: Entity<pdf_page::PageStore>,
+    places: Arc<parking_lot::Mutex<page::Places>>,
 }
 
 /// Where the text of an embedded body editor lives in `editor`.
@@ -9406,6 +9429,7 @@ impl CalloutBodyEditor {
             if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
                 addon.image_cache = self.image_cache.clone();
                 addon.pdf_pages = self.pdf_pages.clone();
+                addon.places = self.places.clone();
             }
             editor
         });
@@ -9731,6 +9755,7 @@ fn render_math_block(
                 ))
                 .into_any_element(),
         };
+        let content = page::placed_ink(&editor, content, block_cx);
 
         div()
             .w(gutter_width + text_width)
@@ -13273,6 +13298,7 @@ mod diagram_tab;
 mod formula_text;
 mod note_files;
 mod number_check;
+mod page;
 mod page_layer;
 mod pdf_page;
 mod question_strip;

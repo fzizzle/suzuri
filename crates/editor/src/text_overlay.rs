@@ -1,10 +1,11 @@
-//! SUZURI: lets another crate draw one element over the top of an editor's text.
+//! SUZURI: lets another crate draw one element over the top of an editor's text, and tells it
+//! where that text is.
 
-use std::rc::Rc;
+use std::{ops::Range, rc::Rc};
 
-use gpui::{AnyElement, App, Bounds, Context, Entity, Pixels, Window, px};
+use gpui::{AnyElement, App, Bounds, Context, Entity, Pixels, Window, point, px, size};
 
-use crate::{Editor, display_map::DisplayRow, element::PositionMap};
+use crate::{Editor, EditorSnapshot, RowExt as _, display_map::DisplayRow, element::PositionMap};
 
 /// What an overlay may need to know about the text under it.
 pub struct TextOverlayContext {
@@ -29,6 +30,79 @@ impl Editor {
     pub fn set_text_overlay(&mut self, overlay: Option<TextOverlay>, cx: &mut Context<Self>) {
         self.text_overlay = overlay;
         cx.notify();
+    }
+
+    /// Where the text was drawn in the last frame, or `None` before the first one. Inside a
+    /// [`TextOverlay`] it is where the text is drawn in this frame.
+    pub fn drawn_text(&self) -> Option<DrawnText> {
+        self.last_position_map.clone().map(DrawnText)
+    }
+}
+
+/// An editor's text as it was laid out in one frame, in window coordinates.
+#[derive(Clone)]
+pub struct DrawnText(Rc<PositionMap>);
+
+impl DrawnText {
+    /// The text area, whether or not there is text in all of it.
+    pub fn bounds(&self) -> Bounds<Pixels> {
+        self.0.text_hitbox.bounds
+    }
+
+    /// Where a line of text starts.
+    pub fn text_left(&self) -> Pixels {
+        self.0.content_origin.x - Pixels::from(self.0.scroll_pixel_position.x)
+    }
+
+    pub fn visible_rows(&self) -> Range<DisplayRow> {
+        self.0.visible_row_range.clone()
+    }
+
+    /// From the first sign of a row to the end of its line. `None` for a row that is not
+    /// visible or that a block takes up.
+    pub fn row_bounds(&self, row: DisplayRow) -> Option<Bounds<Pixels>> {
+        let map = &*self.0;
+        let snapshot = &map.snapshot;
+        let index = row.0.checked_sub(map.visible_row_range.start.0)?;
+        let line = map.line_layouts.get(index as usize)?;
+        if !map.visible_row_range.contains(&row) || snapshot.is_block_line(row) {
+            return None;
+        }
+        let indent = snapshot
+            .text_chunks(row)
+            .flat_map(str::chars)
+            .take_while(|character| *character != '\n' && character.is_whitespace())
+            .map(char::len_utf8)
+            .sum::<usize>();
+        let first_sign = line.x_for_index(indent);
+        let row_y = |row: DisplayRow| {
+            snapshot.visual_viewport_y(row.as_f64(), map.scroll_position.y, map.line_height)
+        };
+        let top = row_y(row);
+        let left = self.text_left() + line.alignment_offset(map.text_align, map.content_width);
+        Some(Bounds::new(
+            point(left + first_sign, self.bounds().top() + top),
+            size(line.width - first_sign, row_y(row.next_row()) - top),
+        ))
+    }
+
+    /// The row drawn at a height in the window. `None` outside the text area and below the
+    /// last row.
+    pub fn row_at(&self, y: Pixels) -> Option<DisplayRow> {
+        let map = &*self.0;
+        let bounds = self.bounds();
+        if !(bounds.top()..bounds.bottom()).contains(&y) {
+            return None;
+        }
+        let snapshot = &map.snapshot;
+        let offset = f64::from((y - bounds.top()) / map.line_height);
+        let row = snapshot.row_after_visual_offset(map.scroll_position.y, offset);
+        let row = DisplayRow(row as u32);
+        (row <= snapshot.max_point().row()).then_some(row)
+    }
+
+    pub fn snapshot(&self) -> &EditorSnapshot {
+        &self.0.snapshot
     }
 }
 
