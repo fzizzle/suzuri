@@ -37,7 +37,6 @@ pub(crate) fn make_room(
     view: WeakEntity<TalkView>,
     window: &Window,
 ) -> AnyElement {
-    let font_size = window.text_style().font_size.to_pixels(window.rem_size());
     canvas(
         move |bounds, _, cx| {
             view.update(cx, |view, _| {
@@ -49,8 +48,13 @@ pub(crate) fn make_room(
     )
     .flex_none()
     .w_full()
-    .h(RULE + ABOVE_CONTENT + font_size * SAID_LINE + BELOW_CONTENT)
+    .h(height(window))
     .into_any_element()
+}
+
+pub(crate) fn height(window: &Window) -> Pixels {
+    let font_size = window.text_style().font_size.to_pixels(window.rem_size());
+    RULE + ABOVE_CONTENT + font_size * SAID_LINE + BELOW_CONTENT
 }
 
 /// Opens the field for a question about `note`, or closes the one that is open.

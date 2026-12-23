@@ -1,5 +1,6 @@
 //! The strip at the foot of the page by keyboard: F6 goes to it, arrows and Tab
-//! choose what can be done, Enter does it and Escape goes back.
+//! choose what can be done, Enter does it and Escape goes back. In a long written
+//! answer the arrows scroll.
 
 use editor::Editor;
 use gpui::{AnyWindowHandle, App, Context, Entity, FocusHandle, Keystroke, Subscription, Window};
@@ -7,8 +8,8 @@ use workspace::FocusNextPart;
 
 use crate::{TalkView, talk_view};
 
-/// One handle for each thing that can be done, by its place. The strip has the
-/// keyboard while one of them has the focus.
+/// One handle for each thing that can be done, by its place, or one for a written
+/// answer. The strip has the keyboard while one of them has the focus.
 #[derive(Default)]
 pub(crate) struct StripKeys {
     handles: Vec<FocusHandle>,
@@ -23,6 +24,10 @@ impl StripKeys {
 
     pub(crate) fn handle(&self, index: usize) -> Option<&FocusHandle> {
         self.handles.get(index)
+    }
+
+    pub(crate) fn focused(&self, window: &Window) -> Option<&FocusHandle> {
+        self.handle(self.chosen(window)?)
     }
 
     pub(crate) fn choose(&mut self, index: usize, window: &mut Window, cx: &mut App) {
@@ -102,6 +107,9 @@ pub(crate) fn intercept(keystroke: &Keystroke, window: &mut Window, cx: &mut App
         return;
     }
     view.update(cx, |view, cx| {
+        if !modifiers.shift && view.scroll_answer(&keystroke.key, cx) {
+            return;
+        }
         match (keystroke.key.as_str(), modifiers.shift) {
             ("right" | "down" | "tab", false) => view.choose_next_action(true, window, cx),
             ("left" | "up", false) | ("tab", true) => view.choose_next_action(false, window, cx),
@@ -126,7 +134,7 @@ mod tests {
         question_field::FIELD,
         sentences::{Condition, notice},
         tests::{TestDesk, draw},
-        words::{NOTICE, STRIP, Words},
+        words::{NOTICE, SENTENCE_TEXT, STRIP, Words},
     };
 
     const NOTE: &str = "The load bends the beam.\n";
@@ -231,6 +239,46 @@ mod tests {
         assert!(next_part(cx) == without, "words");
         desk.update_view(cx, |view, _, cx| view.close(cx));
         assert!(next_part(cx) == without, "no talk");
+    }
+
+    #[gpui::test]
+    async fn test_a_long_answer_is_scrolled_by_keyboard(cx: &mut TestAppContext) {
+        let (desk, note, cx) = talk(cx).await;
+        let answer = Words {
+            sentence: vec![markdown_live_preview::TextPart::Text(
+                "The load bends the beam and the beam resists. "
+                    .repeat(40)
+                    .into(),
+            )],
+            stays: true,
+            ..Words::default()
+        };
+        desk.update_view(cx, |view, _, cx| view.show_words(answer, cx));
+        wait(Duration::from_millis(160), cx);
+        let top = |cx: &mut VisualTestContext| {
+            let text = cx.debug_bounds(SENTENCE_TEXT);
+            text.expect("the answer is shown").top()
+        };
+        let start = top(cx);
+        press("f6", cx);
+        assert!(!is_in_note(&note, cx));
+        press("down", cx);
+        let row = start - top(cx);
+        assert!(row > gpui::px(10.), "{row}");
+        press("up up", cx);
+        assert_eq!(top(cx), start);
+        press("pagedown", cx);
+        assert!(start - top(cx) > row * 2.);
+        press("pagedown pagedown pagedown pagedown pagedown", cx);
+        let end = top(cx);
+        press("down", cx);
+        assert_eq!(top(cx), end);
+        press("pageup", cx);
+        assert!(top(cx) > end);
+        press("escape", cx);
+        assert!(is_in_note(&note, cx));
+        assert!(cx.debug_bounds(STRIP).is_some());
+        assert_eq!(note.read_with(cx, |note, cx| note.text(cx)), NOTE);
     }
 
     #[gpui::test]
