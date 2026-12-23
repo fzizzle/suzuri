@@ -5,10 +5,10 @@ use std::{rc::Rc, time::Duration};
 
 use editor::{Editor, EditorEvent, TextOverlayContext};
 use gpui::{
-    AnyElement, App, Context, DispatchPhase, Entity, EventEmitter, HitboxBehavior, Hsla,
-    InteractiveElement as _, IntoElement as _, MouseButton, MouseDownEvent, ParentElement as _,
-    Pixels, Point, SharedString, Styled as _, Subscription, Task, WeakEntity, Window, WindowId,
-    canvas, div,
+    AnyElement, AnyWindowHandle, App, Context, DispatchPhase, Entity, EventEmitter, Focusable as _,
+    HitboxBehavior, Hsla, InteractiveElement as _, IntoElement as _, MouseButton, MouseDownEvent,
+    ParentElement as _, Pixels, Point, SharedString, Styled as _, Subscription, Task, WeakEntity,
+    Window, canvas, div,
 };
 use markdown_live_preview::{
     LayerElements, PageLayer, Thing, ThingKind, bounds_of, set_layer_formulas, set_page_layer,
@@ -23,6 +23,7 @@ use crate::{
     line::{Line, LineDrawing, LineLook, LinePlace},
     question_field::{self, FieldPlace},
     sentences::{NoticeAction, StripNotice},
+    strip_keys::{self, StripKeys},
     timings::{LEVEL_EVERY, SCROLL_SETTLES, WORDS_LEAVE, WORDS_STAY},
     words::{Fade, NoticeStrip, WordStrip, Words},
 };
@@ -67,7 +68,7 @@ pub enum StartedBy {
 #[derive(Default)]
 pub struct TalkView {
     note: Option<WeakEntity<Editor>>,
-    window: Option<WindowId>,
+    window: Option<AnyWindowHandle>,
     note_events: Option<Subscription>,
     is_talking: bool,
     is_speaking: bool,
@@ -85,6 +86,12 @@ pub struct TalkView {
     /// The student put the news of the download away, or something else took its
     /// place. It does not come back with every megabyte.
     is_download_hidden: bool,
+    /// The student put the words away with Escape. A sentence that is cut because
+    /// of that does not bring them back.
+    are_words_put_away: bool,
+    keys: StripKeys,
+    /// Lets the note give the keyboard to the strip.
+    next_part: Option<Subscription>,
     field: Option<Field>,
     /// What was written and not sent.
     pub(crate) draft: String,
@@ -116,8 +123,9 @@ impl TalkView {
     pub fn attach(&mut self, note: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
         self.detach(cx);
         self.note = Some(note.downgrade());
-        self.window = Some(window.window_handle().window_id());
+        self.window = Some(window.window_handle());
         self.note_events = Some(cx.subscribe(note, Self::note_event));
+        self.next_part = Some(strip_keys::register(note, cx));
         self.subject.is_stale = true;
         self.hang_layer(note, true, cx);
         self.typeset_words(cx);
@@ -125,11 +133,14 @@ impl TalkView {
     }
 
     pub fn detach(&mut self, cx: &mut Context<Self>) {
+        self.give_keyboard_back(cx);
         let Some(note) = self.note.take() else {
             return;
         };
         self.window = None;
         self.note_events = None;
+        self.next_part = None;
+        self.keys = StripKeys::default();
         self.follows_level = None;
         self.scroll_settles = None;
         self.subject = Subject::default();
@@ -305,6 +316,9 @@ impl TalkView {
     /// Shows these words in place of what was at the foot of the page. Without
     /// any, it takes away the words that are there.
     pub fn show_words(&mut self, words: Words, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.are_words_put_away) && words.cut {
+            return;
+        }
         let fade = Fade::in_place_of(self.strip_fade().copied(), cx.background_executor().now());
         let words = WordStrip::new(words, self.words.take(), fade);
         if words.is_none() && self.notice.is_some() {
@@ -312,6 +326,7 @@ impl TalkView {
         }
         self.strip_leaves = None;
         self.hide_download();
+        self.give_keyboard_back(cx);
         self.notice = None;
         self.words = words;
         self.typeset_words(cx);
@@ -354,6 +369,8 @@ impl TalkView {
         if let Some(time) = notice.leaves_after {
             self.clear_strip_after(time, cx);
         }
+        self.are_words_put_away = false;
+        self.keep_keyboard_within(notice.actions.len(), cx);
         self.notice = Some(NoticeStrip { notice, fade });
         self.redraw(cx);
     }
@@ -400,6 +417,8 @@ impl TalkView {
                 if let Some(note) = self.note()
                     && let Some(workspace) = note.read(cx).workspace()
                 {
+                    // What gets it back when the field closes.
+                    window.focus(&note.focus_handle(cx), cx);
                     // The field reads this view.
                     window.defer(cx, move |window, cx| {
                         workspace.update(cx, |workspace, cx| {
@@ -419,6 +438,77 @@ impl TalkView {
         };
         self.clear_strip(cx);
         cx.emit(request);
+    }
+
+    /// Puts away what is at the foot of the page. Returns whether there was
+    /// something.
+    fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.note.is_none() || self.strip_fade().is_none_or(|fade| fade.is_leaving()) {
+            return false;
+        }
+        self.hide_download();
+        self.clear_strip(cx);
+        if self.is_speaking {
+            self.are_words_put_away = true;
+            cx.emit(UserRequest::StopSpeech);
+        }
+        true
+    }
+
+    /// The action that the keyboard is on.
+    pub(crate) fn chosen_action(&self, window: &Window) -> Option<usize> {
+        self.keys.chosen(window)
+    }
+
+    /// Gives the keyboard to the first thing that can be done about the notice.
+    /// Returns whether there is one and it did not have it before.
+    pub(crate) fn focus_strip(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let has_actions = self
+            .notice
+            .as_ref()
+            .is_some_and(|strip| !strip.fade.is_leaving() && !strip.notice.actions.is_empty());
+        if !has_actions || self.keys.chosen(window).is_some() {
+            return false;
+        }
+        self.keys.choose(0, window, cx);
+        true
+    }
+
+    pub(crate) fn choose_next_action(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let actions = self.notice.as_ref().map(|strip| strip.notice.actions.len());
+        if let Some(chosen) = self.keys.chosen(window)
+            && let Some(count) = actions.filter(|count| *count > 0)
+        {
+            let step = if forward { 1 } else { count - 1 };
+            self.keys.choose((chosen + step) % count, window, cx);
+        }
+    }
+
+    pub(crate) fn press_chosen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let action = self.keys.chosen(window).and_then(|chosen| {
+            let strip = self.notice.as_ref()?;
+            strip.notice.actions.get(chosen).copied()
+        });
+        if let Some(action) = action {
+            self.press(action, window, cx);
+        }
+    }
+
+    /// The keyboard goes back to the note if the strip has it.
+    pub(crate) fn give_keyboard_back(&self, cx: &mut Context<Self>) {
+        self.keep_keyboard_within(0, cx);
+    }
+
+    fn keep_keyboard_within(&self, actions: usize, cx: &mut Context<Self>) {
+        if let (Some(window), Some(note)) = (self.window, self.note()) {
+            let note = note.focus_handle(cx);
+            self.keys.keep_within(actions, note, window, cx);
+        }
     }
 
     fn strip_fade(&mut self) -> Option<&mut Fade> {
@@ -446,6 +536,7 @@ impl TalkView {
             return;
         }
         fade.leave(now);
+        self.give_keyboard_back(cx);
         self.strip_leaves = Some(cx.spawn(async move |view, cx| {
             cx.background_executor().timer(WORDS_LEAVE).await;
             view.update(cx, |view, cx| view.empty_strip(cx)).log_err();
@@ -454,6 +545,7 @@ impl TalkView {
     }
 
     fn empty_strip(&mut self, cx: &mut Context<Self>) {
+        self.give_keyboard_back(cx);
         self.words = None;
         self.notice = None;
         self.strip_leaves = None;
@@ -492,7 +584,7 @@ impl TalkView {
     /// no window is the wrong one.
     pub(crate) fn is_in(&self, window: &Window) -> bool {
         self.window
-            .is_none_or(|own_window| own_window == window.window_handle().window_id())
+            .is_none_or(|own_window| own_window == window.window_handle())
     }
 
     /// Whether the talk that is on is about this note, in whichever pane.
@@ -724,6 +816,7 @@ impl TalkView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        self.keys.forget_unused(window);
         let now = cx.background_executor().now();
         if self.strip_fade()?.needs_frame(now, cx.reduce_motion()) {
             window.request_animation_frame();
@@ -734,7 +827,7 @@ impl TalkView {
         }
         let (color, view) = (voice_color(cx), cx.weak_entity());
         let notice = self.notice.as_ref()?;
-        Some(notice.draw(page, soft_wrap, now, color, &view, window, cx))
+        Some(notice.draw(page, soft_wrap, now, color, &self.keys, &view, window, cx))
     }
 
     /// The line, on an element that sees clicks and lets them through.
@@ -835,8 +928,11 @@ impl PageLayer for TalkLayer {
             .unwrap_or_default()
     }
 
-    fn dismiss(&self, _window: &mut Window, _cx: &mut App) -> bool {
-        false
+    fn dismiss(&self, _: &mut Window, cx: &mut App) -> bool {
+        self.0
+            .update(cx, |view, cx| view.dismiss(cx))
+            .log_err()
+            .unwrap_or_default()
     }
 }
 

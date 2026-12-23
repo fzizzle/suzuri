@@ -6,10 +6,10 @@ use std::time::{Duration, Instant};
 
 use editor::{SoftWrap, TextOverlayContext};
 use gpui::{
-    AnyElement, App, AvailableSpace, Div, Font, FontStyle, Hsla, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, Pixels, Role, SharedString, Size, Stateful,
-    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, accesskit, div,
-    linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px, relative, size,
+    AnyElement, App, AvailableSpace, Div, FocusHandle, Font, FontStyle, Hsla,
+    InteractiveElement as _, IntoElement as _, ParentElement as _, Pixels, Role, SharedString,
+    Size, Stateful, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, accesskit,
+    div, linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px, relative, size,
 };
 use markdown_live_preview::{
     FormulaText, TextColumn, TextPart, display_formula, note_font, text_column,
@@ -20,6 +20,7 @@ use util::ResultExt as _;
 use crate::{
     TalkView,
     sentences::{NoticeAction, StripNotice},
+    strip_keys::StripKeys,
     timings::{WORDS_APPEAR, WORDS_LEAVE},
 };
 
@@ -51,6 +52,7 @@ pub(crate) const ABOVE_CONTENT: Pixels = px(14.);
 pub(crate) const BELOW_CONTENT: Pixels = px(20.);
 /// Between a notice and what can be done about it.
 const ABOVE_ACTIONS: Pixels = px(6.);
+const AROUND_CHOSEN: Pixels = px(5.);
 const BETWEEN_ACTIONS: Pixels = px(26.);
 const RISE: Pixels = px(6.);
 
@@ -566,6 +568,7 @@ impl NoticeStrip {
         soft_wrap: SoftWrap,
         now: Instant,
         voice_color: Option<Hsla>,
+        keys: &StripKeys,
         view: &WeakEntity<TalkView>,
         window: &Window,
         cx: &App,
@@ -574,6 +577,7 @@ impl NoticeStrip {
         let column = text_column(page, soft_wrap, window, cx);
         let colors = cx.theme().colors();
         let detail = self.notice.detail.clone();
+        let has_keyboard = keys.chosen(window).is_some();
         // Beside a size there is room for the one thing to do.
         let has_own_row = self.notice.progress.is_none();
         let below = (detail.is_some() || !self.notice.actions.is_empty()).then(|| {
@@ -594,11 +598,18 @@ impl NoticeStrip {
                     self.notice
                         .actions
                         .iter()
-                        .map(|action| draw_action(*action, colors.text_accent, view)),
+                        .enumerate()
+                        .map(|(index, action)| {
+                            let focus = has_keyboard.then(|| keys.handle(index)).flatten();
+                            draw_action(*action, focus, view, window, cx)
+                        }),
                 )
         });
         let content = v_flex()
-            .w(column.width)
+            // What is chosen has a border around it.
+            .w(column.width + AROUND_CHOSEN)
+            .ml(-AROUND_CHOSEN)
+            .pl(AROUND_CHOSEN)
             .max_h(page.text_bounds.size.height - ABOVE_CONTENT - BELOW_CONTENT - RULE)
             .overflow_hidden()
             .child(
@@ -625,13 +636,26 @@ impl NoticeStrip {
     }
 }
 
-fn draw_action(action: NoticeAction, color: Hsla, view: &WeakEntity<TalkView>) -> Stateful<Div> {
+/// `focus` is there only while the strip has the keyboard, because a click would
+/// take it from the note otherwise.
+fn draw_action(
+    action: NoticeAction,
+    focus: Option<&FocusHandle>,
+    view: &WeakEntity<TalkView>,
+    window: &Window,
+    cx: &App,
+) -> Stateful<Div> {
     let view = view.clone();
+    let colors = cx.theme().colors();
+    let color = colors.text_accent;
+    let is_chosen = focus.is_some_and(|focus| focus.is_focused(window));
     div()
         .id(action.label())
         .debug_selector(|| action.label().into())
         .role(Role::Button)
         .aria_label(action.label())
+        .when_some(focus, |this, focus| this.track_focus(focus))
+        .relative()
         .flex_none()
         .cursor_pointer()
         .text_color(color)
@@ -643,6 +667,19 @@ fn draw_action(action: NoticeAction, color: Hsla, view: &WeakEntity<TalkView>) -
                 .log_err();
         })
         .child(action.label())
+        .when(is_chosen, |this| {
+            this.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(-AROUND_CHOSEN)
+                    .right(-AROUND_CHOSEN)
+                    .rounded_sm()
+                    .border_2()
+                    .border_color(colors.border_focused),
+            )
+        })
 }
 
 /// Text on the strip, of which only so many rows are shown.

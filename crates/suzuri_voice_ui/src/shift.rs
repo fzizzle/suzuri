@@ -14,7 +14,9 @@ use gpui::{
 use settings::Settings as _;
 use workspace::Workspace;
 
-use crate::{UserRequest, VoiceSettings, note_in_front, talk_view, timings::SHIFT_TWICE_WITHIN};
+use crate::{
+    UserRequest, VoiceSettings, note_in_front, strip_keys, talk_view, timings::SHIFT_TWICE_WITHIN,
+};
 
 /// Tells two taps that belong together from two that do not.
 #[derive(Default)]
@@ -97,6 +99,7 @@ impl ShiftWatch {
             if let Some(tap) = watch.key(&event.keystroke, now) {
                 tapped(tap, window, cx);
             }
+            strip_keys::intercept(&event.keystroke, window, cx);
         })
     }
 
