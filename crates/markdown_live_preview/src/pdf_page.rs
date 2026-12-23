@@ -107,15 +107,35 @@ impl PageBlock {
 
 /// What the height of an editor's pages depends on, in pixels.
 #[derive(Clone, Copy, PartialEq)]
-struct TextMetrics {
-    text_width: f32,
-    em_width: f32,
-    line_height: f32,
+pub(crate) struct TextMetrics {
+    pub(crate) text_width: f32,
+    pub(crate) em_width: f32,
+    pub(crate) line_height: f32,
+}
+
+impl TextMetrics {
+    pub(crate) fn of(editor: &WeakEntity<Editor>, block_cx: &BlockContext) -> Self {
+        let gutter_width = block_cx.margins.gutter.full_width();
+        // `max_width` grows with the longest line that is not wrapped, which
+        // would put the right side of a page off the screen.
+        let visible_width = editor
+            .upgrade()
+            .and_then(|editor| {
+                let bounds = *editor.read(block_cx.app).last_bounds()?;
+                Some(bounds.size.width - block_cx.margins.right)
+            })
+            .map_or(block_cx.max_width, |width| width.min(block_cx.max_width));
+        Self {
+            text_width: f32::from(visible_width - gutter_width),
+            em_width: f32::from(block_cx.em_width),
+            line_height: f32::from(block_cx.line_height),
+        }
+    }
 }
 
 /// For an editor that has not been drawn yet. Its blocks are given their real
 /// height right after its first frame.
-const UNKNOWN_METRICS: TextMetrics = TextMetrics {
+pub(crate) const UNKNOWN_METRICS: TextMetrics = TextMetrics {
     text_width: DEFAULT_PAGE_WIDTH,
     em_width: 0.,
     line_height: 24.,
@@ -582,20 +602,7 @@ pub(crate) fn render_page_block(
 ) -> RenderBlock {
     Arc::new(move |block_cx| {
         let gutter_width = block_cx.margins.gutter.full_width();
-        // `max_width` grows with the longest line that is not wrapped, which
-        // would put the right side of a page off the screen.
-        let visible_width = editor
-            .upgrade()
-            .and_then(|editor| {
-                let bounds = *editor.read(block_cx.app).last_bounds()?;
-                Some(bounds.size.width - block_cx.margins.right)
-            })
-            .map_or(block_cx.max_width, |width| width.min(block_cx.max_width));
-        let metrics = TextMetrics {
-            text_width: f32::from(visible_width - gutter_width),
-            em_width: f32::from(block_cx.em_width),
-            line_height: f32::from(block_cx.line_height),
-        };
+        let metrics = TextMetrics::of(&editor, block_cx);
         let content = match &block {
             Some(block) => render_page(&store, block, &editor, metrics, block_cx),
             None => {

@@ -23,6 +23,8 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+use markdown_live_preview::ExportedPage;
+
 use crate::note::{Note, is_blank_or_quoted_blank};
 
 /// How deep `![[Note]]` embeds may nest before the pass stops descending.
@@ -56,6 +58,20 @@ pub struct Preprocessed {
     /// user learns which sections are missing from the output rather than
     /// discovering the hole themselves.
     pub missing_embeds: Vec<String>,
+    pub drawings: Vec<Drawing>,
+}
+
+/// Stands in the text for the drawing of a page with a slider. The page is
+/// only read once the export runs in the background.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Drawing {
+    pub page: ExportedPage,
+    /// The folder of the note that shows it.
+    pub directory: Option<PathBuf>,
+    /// What the SVG has to be called.
+    pub file_name: String,
+    /// The image in the text, for when the page has no drawing.
+    pub image: String,
 }
 
 /// Rewrites `text` for Pandoc. `source_directory` is the folder holding the
@@ -71,6 +87,7 @@ pub fn preprocess(
         vault,
         citation_keys,
         missing_embeds: Vec::new(),
+        drawings: Vec::new(),
         open: Vec::new(),
         depth: 0,
     };
@@ -92,6 +109,7 @@ pub fn preprocess(
     Preprocessed {
         text: output,
         missing_embeds: state.missing_embeds,
+        drawings: state.drawings,
     }
 }
 
@@ -101,6 +119,7 @@ struct State<'a> {
     /// there is none.
     citation_keys: &'a HashSet<String>,
     missing_embeds: Vec<String>,
+    drawings: Vec<Drawing>,
     /// Notes currently being expanded, innermost last. A target already in
     /// here would embed itself.
     open: Vec<PathBuf>,
@@ -218,6 +237,13 @@ fn convert_body(body: &str, source: &Source, state: &mut State) -> String {
             continue;
         }
 
+        if let Some(page) = ExportedPage::alone_on(content) {
+            output.push_str(quote);
+            output.push_str(&content[..content.len() - content.trim_start().len()]);
+            output.push_str(&place_drawing(page, source, state));
+            output.push('\n');
+            continue;
+        }
         match note_embed_alone(line) {
             Some((prefix, target, section)) => {
                 expand_embed(&mut output, prefix, target, section, source, state);
@@ -439,6 +465,22 @@ pub(crate) fn note_embed_alone(line: &str) -> Option<(&str, &str, Option<&str>)>
     // `![[#Heading]]` names a section of the note it is in.
     let names_own_section = section.is_some_and(|section| !section.is_empty());
     (!target.is_empty() || names_own_section).then_some((prefix, target, section))
+}
+
+/// The image that stands for the drawing of a page.
+fn place_drawing(page: ExportedPage, source: &Source, state: &mut State) -> String {
+    let file_name = format!("suzuri-drawing-{}.svg", state.drawings.len() + 1);
+    let image = match page.display_width() {
+        Some(width) => format!("![]({file_name}){{width={width}}}"),
+        None => format!("![]({file_name})"),
+    };
+    state.drawings.push(Drawing {
+        page,
+        directory: source.directory.map(Path::to_path_buf),
+        file_name,
+        image: image.clone(),
+    });
+    image
 }
 
 /// What an embed stands for.
@@ -1226,7 +1268,7 @@ fn encode_target(target: &str) -> String {
 
 /// Escapes the markdown punctuation in text that came from a link label or a
 /// note name, so a note called `A *starred* idea` does not turn into emphasis.
-fn escape_text(text: &str) -> String {
+pub(crate) fn escape_text(text: &str) -> String {
     let mut output = String::with_capacity(text.len());
     for character in text.chars() {
         if matches!(
@@ -1291,6 +1333,37 @@ mod tests {
 
     fn run(text: &str) -> String {
         preprocess(text, None, &EmptyVault, &HashSet::new()).text
+    }
+
+    #[test]
+    fn a_page_of_drawings_becomes_a_picture() {
+        let note = "Above\n\n<iframe src=\"file:///a/b%20c.html\" style=\"border:0\"></iframe>\n\n\
+            > ![[d.html|300]]\n\n![alt|200](e.html)\n\n```\n![[code.html]]\n```\n\n\
+            <iframe src=\"https://example.com/v\"></iframe>\n";
+        let output = preprocess(
+            note,
+            Some(Path::new("/vault")),
+            &EmptyVault,
+            &HashSet::new(),
+        );
+        assert_eq!(
+            output.text,
+            "Above\n\n![](suzuri-drawing-1.svg)\n\n\
+             > ![](suzuri-drawing-2.svg){width=300}\n\n\
+             ![](suzuri-drawing-3.svg){width=200}\n\n```\n![[code.html]]\n```\n\n\
+             <iframe src=\"https://example.com/v\"></iframe>\n"
+        );
+        assert_eq!(output.missing_embeds, Vec::<String>::new());
+        let names = output
+            .drawings
+            .iter()
+            .map(|drawing| drawing.page.file_name())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["b c.html", "d.html", "e.html"]);
+        assert_eq!(
+            output.drawings[0].directory.as_deref(),
+            Some(Path::new("/vault"))
+        );
     }
 
     #[test]

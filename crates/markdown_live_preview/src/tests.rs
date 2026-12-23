@@ -15,6 +15,7 @@ mod ask_again;
 mod before_edit;
 mod callout_title;
 mod comments;
+mod frames_page;
 mod note_files;
 mod number_check;
 mod pdf_page;
@@ -22,6 +23,7 @@ mod question_strip;
 mod row_start;
 mod sections;
 mod sheet;
+mod slider_page;
 mod still_page;
 
 fn init_test(cx: &mut TestAppContext) {
