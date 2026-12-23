@@ -277,3 +277,28 @@ async fn test_dragged_text_drops_where_the_pointer_is(cx: &mut TestAppContext) {
     before_the_next_paint(steps, &mut cx);
     cx.assert_editor_state("new\nnew\naa \n\na lo«bbˇ»ng line\n\ncc");
 }
+
+/// A drag does not count while the editor has yet to scroll to the cursor.
+#[gpui::test]
+async fn test_selected_text_let_go_elsewhere_before_a_drag_counts(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    let none = Modifiers::none();
+    const PAGE: &str = "aa «bbˇ»\n\na long line";
+    set_note(PAGE, true, &mut cx);
+    let start = place("aa bˇb\n\na long line", &mut cx);
+    let inside = place("aa bb\n\na loˇng line", &mut cx);
+    let editor = cx.editor.clone();
+    let scroll_to_the_cursor: Step = Box::new(move |_, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.request_autoscroll(editor::scroll::Autoscroll::newest(), cx)
+        });
+    });
+    let steps = [
+        press(start, MouseButton::Left, 1, none),
+        scroll_to_the_cursor,
+        drag_to(inside, none),
+        release(inside, MouseButton::Left, none),
+    ];
+    before_the_next_paint(steps, &mut cx);
+    cx.assert_editor_state("aa b«b\n\na loˇ»ng line");
+}

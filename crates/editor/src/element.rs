@@ -8781,6 +8781,9 @@ impl EditorElement {
     }
 }
 
+// SUZURI: See where the prepaint depth is used up.
+const MAX_FRAMES_RESIZING_BLOCKS: usize = 10;
+
 #[derive(Default)]
 pub struct EditorRequestLayoutState {
     // We use prepaint depth to limit the number of times prepaint is
@@ -9723,11 +9726,28 @@ impl Element for EditorElement {
                                 cx,
                             );
                         } else {
-                            debug_panic!(
-                                "dropping block resize because prepaint depth \
-                                 limit was reached"
-                            );
+                            // SUZURI: A full page of widgets that are lower than was thought takes
+                            // more passes than there are, since each one brings up more of them. The
+                            // rest is left to the next frame, where Zed drops it and panics in a
+                            // debug build. It ends after some frames, in case two heights take turns.
+                            let frames = self.editor.update(cx, |editor, _| {
+                                editor.frames_resizing_blocks += 1;
+                                editor.frames_resizing_blocks
+                            });
+                            if frames <= MAX_FRAMES_RESIZING_BLOCKS {
+                                let editor = self.editor.clone();
+                                let autoscroll =
+                                    autoscroll_request.map(|(autoscroll, _)| autoscroll);
+                                cx.defer(move |cx| {
+                                    editor.update(cx, |editor, cx| {
+                                        editor.resize_blocks(resized_blocks, autoscroll, cx)
+                                    });
+                                });
+                            }
                         }
+                    } else {
+                        self.editor
+                            .update(cx, |editor, _| editor.frames_resizing_blocks = 0);
                     }
 
                     let sticky_buffer_header = if self.should_show_buffer_headers() {

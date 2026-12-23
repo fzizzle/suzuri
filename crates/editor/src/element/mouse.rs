@@ -14,7 +14,7 @@ use project::DisableAiSettings;
 use settings::Settings;
 use sum_tree::Bias;
 use text::SelectionGoal;
-use util::{RangeExt, debug_panic};
+use util::RangeExt;
 
 use super::{EditorElement, EditorLayout, LineNumberLayout, PositionMap, SplitSide};
 use crate::{
@@ -903,9 +903,37 @@ impl EditorElement {
                     editor.selection_drag_state = SelectionDragState::None;
                     cx.stop_propagation();
                     return;
-                } else {
-                    debug_panic!("drag state can never be in ready state after drag")
                 }
+                // SUZURI: A drag does not count while the editor has yet to scroll to the cursor,
+                // so the button can be let go elsewhere before any drag did. Zed panics here in a
+                // debug build. It selects up to there, as a drag right after the press would.
+                let click_position = *click_position;
+                editor.selection_drag_state = SelectionDragState::None;
+                let click_point =
+                    position_map.current_point_for_position(click_position, editor, cx);
+                editor.select(
+                    SelectPhase::Begin {
+                        position: click_point.nearest_valid,
+                        add: false,
+                        click_count: 1,
+                    },
+                    window,
+                    cx,
+                );
+                let point_for_position =
+                    position_map.current_point_for_position(event.position, editor, cx);
+                editor.select(
+                    SelectPhase::Update {
+                        position: point_for_position.nearest_valid,
+                        goal_column: point_for_position.exact_unclipped.column(),
+                        scroll_delta: gpui::Point::default(),
+                    },
+                    window,
+                    cx,
+                );
+                editor.select(SelectPhase::End, window, cx);
+                cx.stop_propagation();
+                return;
             }
             SelectionDragState::Dragging { ref selection, .. } => {
                 let snapshot = editor.snapshot(window, cx);
