@@ -23,8 +23,8 @@ use parking_lot::Mutex;
 use text::Bias;
 
 use crate::{
-    AppliedBlock, BlockMarker, BlockRenderKind, LivePreviewAddon, MathCache, MathEntry,
-    sheet::pieces,
+    AppliedBlock, BlockMarker, BlockRenderKind, CalloutParent, LivePreviewAddon, MathCache,
+    MathEntry, sheet::pieces,
 };
 
 /// Something in a note that can be talked about and pointed at. It keeps to its
@@ -132,7 +132,8 @@ pub fn thing_of_attention(editor: &Entity<Editor>, cx: &mut App) -> Option<Thing
 }
 
 /// The smallest thing that holds all of `range`, or the things it runs over as
-/// one. It need not be on screen. `None` for what the sheet covers.
+/// one. It need not be on screen, but what is in a callout is only told apart
+/// while the callout is drawn. `None` for what the sheet covers.
 pub fn thing_containing(editor: &Entity<Editor>, range: Range<Anchor>, cx: &App) -> Option<Thing> {
     let page = Page::new(editor, cx)?;
     page.containing(page.offsets(&range))
@@ -171,12 +172,16 @@ pub(crate) fn finish_frame(editor: &Entity<Editor>, cx: &App) {
     let places = &mut *places;
     std::mem::swap(&mut places.drawing, &mut places.drawn);
     places.drawing.blocks.clear();
+    places.drawing.bodies.clear();
 }
 
 #[derive(Default)]
 struct FramePlaces {
     /// By the editor that draws the block, which has ids of its own.
     blocks: HashMap<(EntityId, CustomBlockId), BlockPlace>,
+    /// The editors that draw the text of the callouts and quotes on screen,
+    /// and of those in them.
+    bodies: Vec<WeakEntity<Editor>>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -204,6 +209,11 @@ pub(crate) fn placed_block(
 ) -> AnyElement {
     let text_left = block.margins.gutter.full_width() + block.em_width * indent_columns as f32;
     placed(editor, Part::Whole { text_left }, child, block)
+}
+
+/// Records that the body of a callout or a quote is drawn.
+pub(crate) fn record_body(places: &Mutex<Places>, body: &Entity<Editor>) {
+    places.lock().drawing.bodies.push(body.downgrade());
 }
 
 /// Records where the formula or picture of a block is drawn.
@@ -438,6 +448,12 @@ impl<'a> Page<'a> {
     fn thing_around(&self, range: Range<usize>) -> Option<Thing> {
         let range = self.without_space(range);
         if let Some((marker, block)) = self.block_around(&range) {
+            if let Some(thing) = self
+                .body_around(&block)
+                .and_then(|body| body.thing_outside(body.page.containing(body.range(&range)?)?))
+            {
+                return Some(thing);
+            }
             let rows = self
                 .applied_block(marker)
                 .and_then(|applied| self.formula_rows(applied));
@@ -571,6 +587,26 @@ impl<'a> Page<'a> {
             .filter_map(|applied| Some((applied, self.place(applied)?)))
     }
 
+    /// The drawn body with the text of the callout or quote that is written in
+    /// `block`. An embed has none, because its text is in no place of the note.
+    fn body_around(&self, block: &Range<usize>) -> Option<Body<'a>> {
+        self.drawn_bodies()
+            .find(|body| self.offsets(&body.parent.range) == *block)
+    }
+
+    fn drawn_bodies(&self) -> impl Iterator<Item = Body<'a>> {
+        let bodies = self.addon.places.lock().drawn.bodies.clone();
+        bodies.into_iter().filter_map(|body| {
+            let page = Page::new(&body.upgrade()?, self.cx)?;
+            let parent = page.addon.callout.as_ref()?;
+            (parent.editor.entity_id() == self.editor_id && parent.edits_parent()).then(|| Body {
+                parent,
+                parent_snapshot: self.snapshot.clone(),
+                page,
+            })
+        })
+    }
+
     fn thing_at(&self, y: Pixels) -> Option<Thing> {
         let drawn = self.drawn.as_ref()?;
         let row = drawn.row_at(y)?;
@@ -589,6 +625,12 @@ impl<'a> Page<'a> {
         let (marker, block) = self.block_around(&(offset..offset))?;
         if self.is_covered(&marker.range.start) {
             return None;
+        }
+        if let Some(thing) = self
+            .body_around(&block)
+            .and_then(|body| body.thing_outside(body.page.thing_at(y)?))
+        {
+            return Some(thing);
         }
         let applied = self.applied_block(marker);
         let ink = applied
@@ -643,15 +685,28 @@ impl<'a> Page<'a> {
         self.pieces()
             .into_iter()
             .filter(|(_, text)| first <= text.end && text.start <= last)
-            .filter_map(|(_, text)| {
-                let kind = match self.block_around(&text) {
-                    Some((marker, _)) if matches!(marker.kind, BlockRenderKind::Rule) => {
-                        return None;
-                    }
-                    Some((marker, _)) => kind_of(&marker.kind),
-                    None => ThingKind::Text,
+            .flat_map(|(_, text)| {
+                let Some((marker, block)) = self.block_around(&text) else {
+                    return vec![self.thing(text, ThingKind::Text)];
                 };
-                Some(self.thing(text, kind))
+                if matches!(marker.kind, BlockRenderKind::Rule) {
+                    return Vec::new();
+                }
+                let inside = self
+                    .body_around(&block)
+                    .into_iter()
+                    .flat_map(|body| {
+                        let things = body.page.things_on_screen();
+                        things
+                            .into_iter()
+                            .filter_map(move |thing| body.thing_outside(thing))
+                    })
+                    .collect::<Vec<_>>();
+                if inside.is_empty() {
+                    vec![self.thing(block, kind_of(&marker.kind))]
+                } else {
+                    inside
+                }
             })
             .filter(|thing| !self.is_covered(&thing.range.start))
             .collect()
@@ -661,9 +716,15 @@ impl<'a> Page<'a> {
         if self.is_covered(&thing.range.start) {
             return None;
         }
-        let bounds = match thing.kind {
-            ThingKind::FormulaRow { index } => self.row_bounds(index, &thing.range),
-            _ => self.whole_bounds(&thing.range),
+        let range = self.offsets(&thing.range);
+        let body = self.drawn_bodies().find(|body| {
+            let block = self.offsets(&body.parent.range);
+            block.start <= range.start && range.end <= block.end && block != range
+        });
+        let bounds = match (body, thing.kind) {
+            (Some(body), _) => body.page.visible_bounds(&body.thing_inside(thing)?),
+            (None, ThingKind::FormulaRow { index }) => self.row_bounds(index, &thing.range),
+            (None, _) => self.whole_bounds(&thing.range),
         }?;
         let visible = bounds.intersect(&self.drawn.as_ref()?.bounds());
         // Scrolling goes by whole pixels, so what is just out of sight can
@@ -741,6 +802,56 @@ impl<'a> Page<'a> {
         (first.0..visible.end.0.min(last.0 + 1))
             .filter_map(|row| drawn.row_bounds(DisplayRow(row)))
             .reduce(|bounds, other| bounds.union(&other))
+    }
+}
+
+/// The text of a callout or a quote, which an editor of its own draws from a
+/// copy of what the note has.
+struct Body<'a> {
+    page: Page<'a>,
+    parent: &'a CalloutParent,
+    parent_snapshot: MultiBufferSnapshot,
+}
+
+impl Body<'_> {
+    /// Where the body has a range of the editor that the body is in.
+    fn range(&self, outside: &Range<usize>) -> Option<Range<usize>> {
+        let snapshot = &self.page.snapshot;
+        let position = |outside: usize| {
+            let outside = MultiBufferOffset(outside).to_point(&self.parent_snapshot);
+            let inside = self.parent.body_position(outside, &self.parent_snapshot)?;
+            // The note may have been edited since the body was made from it.
+            (inside.row <= snapshot.max_point().row).then(|| {
+                snapshot
+                    .clip_point(inside, Bias::Left)
+                    .to_offset(snapshot)
+                    .0
+            })
+        };
+        Some(position(outside.start)?..position(outside.end)?)
+    }
+
+    fn thing_inside(&self, outside: &Thing) -> Option<Thing> {
+        let range = outside.range.start.to_offset(&self.parent_snapshot).0
+            ..outside.range.end.to_offset(&self.parent_snapshot).0;
+        Some(self.page.thing(self.range(&range)?, outside.kind))
+    }
+
+    /// The same thing in the editor that the body is in.
+    fn thing_outside(&self, inside: Thing) -> Option<Thing> {
+        let position = |anchor: Anchor| {
+            let position = self
+                .parent
+                .position(anchor.to_point(&self.page.snapshot), &self.parent_snapshot);
+            position.to_offset(&self.parent_snapshot)
+        };
+        let start = position(inside.range.start);
+        let end = position(inside.range.end);
+        (start < end).then(|| Thing {
+            range: self.parent_snapshot.anchor_before(start)
+                ..self.parent_snapshot.anchor_after(end),
+            kind: inside.kind,
+        })
     }
 }
 

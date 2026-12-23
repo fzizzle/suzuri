@@ -9333,6 +9333,30 @@ impl CalloutParent {
         // The note may have been edited since the body was made from it.
         snapshot.clip_point(Point::new(row, column), language::Bias::Left)
     }
+
+    /// The position in the body of a position in the parent, or `None` for one
+    /// before the body. The other way round than [`Self::position`].
+    fn body_position(&self, position: Point, snapshot: &MultiBufferSnapshot) -> Option<Point> {
+        let (first_row_offset, indent_columns) = match self.mapping {
+            BodyMapping::Embed => return None,
+            BodyMapping::CalloutQuote => (1, Some(0)),
+            BodyMapping::PlainQuote {
+                first_row_offset,
+                indent_columns,
+            } => (first_row_offset, Some(indent_columns)),
+            BodyMapping::Quarto { first_row_offset } => (first_row_offset, None),
+        };
+        let start_row = self.range.start.to_point(snapshot).row;
+        let row = position.row.checked_sub(start_row + first_row_offset)?;
+        let prefix = indent_columns.map_or(0, |indent_columns| {
+            let line_len = snapshot.line_len(MultiBufferRow(position.row));
+            let line: String = snapshot
+                .text_for_range(Point::new(position.row, 0)..Point::new(position.row, line_len))
+                .collect();
+            quote_line_prefix_len(&line, indent_columns) as u32
+        });
+        Some(Point::new(row, position.column.saturating_sub(prefix)))
+    }
 }
 
 /// How long parsing a callout's body may hold up the frame that first shows
@@ -9382,6 +9406,7 @@ impl CalloutBodyEditor {
         CalloutBodyElement {
             child: editor.clone().into_any_element(),
             editor,
+            places: self.places.clone(),
         }
     }
 
@@ -9477,6 +9502,7 @@ impl CalloutBodyEditor {
 struct CalloutBodyElement {
     editor: Entity<Editor>,
     child: AnyElement,
+    places: Arc<parking_lot::Mutex<page::Places>>,
 }
 
 impl CalloutBodyElement {
@@ -9518,6 +9544,7 @@ impl gpui::Element for CalloutBodyElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
+        page::record_body(&self.places, &self.editor);
         let measured = self.last_row(cx);
         self.child.prepaint(window, cx);
         if self.last_row(cx) != measured {
