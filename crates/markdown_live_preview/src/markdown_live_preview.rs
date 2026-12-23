@@ -2252,7 +2252,14 @@ fn apply_emphasis_highlights(
         ),
         (
             LINK,
-            markers.map(|markers| markers.link_text.clone()),
+            markers.map(|markers| {
+                if look.is_reading() {
+                    let snapshot = editor.buffer().read(cx).snapshot(cx);
+                    reading::link_text(markers, &snapshot)
+                } else {
+                    markers.link_text.clone()
+                }
+            }),
             HighlightStyle {
                 color: Some(accent_color),
                 font_style: Some(gpui::FontStyle::Normal),

@@ -12,7 +12,8 @@ use text::Point;
 
 use super::{is_reading, is_window_reading, place};
 use crate::{
-    InlineKind, LinkDestination, LivePreviewAddon, note_editor, open_link, unfold_callouts_around,
+    InlineKind, LinkDestination, LivePreviewAddon, MarkerSet, note_editor, open_link,
+    unfold_callouts_around,
 };
 
 /// What the text at `offset` leads to.
@@ -52,6 +53,8 @@ pub(crate) fn link_at(
             .text_for_range(range.end.to_point(snapshot)..end)
             .collect();
         destination_after(&rest, &text, &markers.definitions)
+    } else if markers.code.iter().any(holds) {
+        None
     } else {
         let column = offset.to_point(snapshot).column as usize;
         address_at(&line, column).map(str::to_string)
@@ -112,18 +115,48 @@ fn destination_after(rest: &str, text: &str, definitions: &str) -> Option<String
     })
 }
 
-/// The web address around byte `column` of `line`.
-fn address_at(line: &str, column: usize) -> Option<&str> {
-    ["https://", "http://"].into_iter().find_map(|scheme| {
-        line.match_indices(scheme).find_map(|(start, _)| {
-            let address = line[start..]
+/// The web addresses written out in `text`.
+fn addresses(text: &str) -> impl Iterator<Item = Range<usize>> {
+    ["https://", "http://"].into_iter().flat_map(move |scheme| {
+        text.match_indices(scheme).filter_map(move |(start, _)| {
+            let address = text[start..]
                 .split(|character: char| character.is_whitespace() || "<>\"|`".contains(character))
                 .next()?
                 .trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '*', '_']);
-            (address.len() > scheme.len() && (start..start + address.len()).contains(&column))
-                .then_some(address)
+            (address.len() > scheme.len()).then(|| start..start + address.len())
         })
     })
+}
+
+/// The web address around byte `column` of `line`.
+fn address_at(line: &str, column: usize) -> Option<&str> {
+    let range = addresses(line).find(|range| range.contains(&column))?;
+    line.get(range)
+}
+
+/// What is drawn as a link on a page: the text of links, and web addresses as they are written.
+pub(crate) fn link_text(markers: &MarkerSet, snapshot: &MultiBufferSnapshot) -> Vec<Range<Anchor>> {
+    let mut links = markers.link_text.clone();
+    let others = links
+        .iter()
+        .chain(&markers.code)
+        .map(|range| range.start.to_offset(snapshot).0..range.end.to_offset(snapshot).0)
+        .collect::<Vec<_>>();
+    let text = snapshot.text();
+    links.extend(
+        addresses(&text)
+            .filter(|address| {
+                !others
+                    .iter()
+                    .any(|other| other.start < address.end && address.start < other.end)
+            })
+            .map(|address| {
+                snapshot.anchor_after(MultiBufferOffset(address.start))
+                    ..snapshot.anchor_before(MultiBufferOffset(address.end))
+            }),
+    );
+    links.sort_by(|left, right| left.start.cmp(&right.start, snapshot));
+    links
 }
 
 fn go_to_footnote(note: &mut Editor, label: &str, window: &mut Window, cx: &mut Context<Editor>) {

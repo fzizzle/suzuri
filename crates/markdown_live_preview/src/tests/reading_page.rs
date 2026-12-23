@@ -167,6 +167,23 @@ async fn test_only_what_is_done_is_struck(cx: &mut TestAppContext) {
     assert!(struck(&mut cx).is_empty());
 }
 
+#[gpui::test]
+async fn test_an_address_looks_like_the_link_it_is(cx: &mut TestAppContext) {
+    let note = "see https://example.org/a, not `https://example.org/b`\n\n\
+        [http://example.org/c *d*](http://example.org/d)";
+    let mut cx = page(note, cx).await;
+    let editor = cx.editor.clone();
+    let links = highlighted_texts(&editor, LINK, &mut cx.cx);
+    assert!(
+        links.contains(&"https://example.org/a".to_string()),
+        "{links:?}"
+    );
+    assert!(!links.iter().any(|link| link.contains("/b")), "{links:?}");
+    toggle(&mut cx);
+    let links = highlighted_texts(&editor, LINK, &mut cx.cx);
+    assert!(!links.iter().any(|link| link.contains("/a")), "{links:?}");
+}
+
 /// Some themes, and settings that ask for calm, have borders that are not there.
 #[gpui::test]
 async fn test_a_task_box_is_seen_without_borders(cx: &mut TestAppContext) {
