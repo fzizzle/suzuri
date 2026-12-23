@@ -4,7 +4,7 @@
 use ratex_layout::{LayoutBox, layout_box::BoxContent};
 use ratex_types::display_item::{DisplayItem, DisplayList};
 
-use crate::cover_rows::blank_rows;
+use crate::cover_rows::blank_rows_of_only_environment;
 
 /// Where a row of a formula is drawn, in em from the top left of the formula.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -35,7 +35,7 @@ pub(crate) fn row_places(
 }
 
 fn places(source: &str, root: &LayoutBox, display_list: &DisplayList) -> Option<Vec<RowPlace>> {
-    let mut blank = blank_rows(source)?;
+    let mut blank = blank_rows_of_only_environment(source)?;
     let mut arrays = Vec::new();
     find_arrays(root, 0., &mut arrays);
     // Of several, the source does not tell which one has the rows.
@@ -166,6 +166,15 @@ mod tests {
     }
 
     #[test]
+    fn a_matrix_in_a_cell_does_not_hide_the_rows() {
+        let source =
+            r"\begin{aligned} a &= \begin{pmatrix} F \\ G \end{pmatrix} \\ &= c \end{aligned}";
+        let rendered = typeset(source);
+        assert_eq!(rendered.rows.len(), 2);
+        assert_in_order(source, &rendered);
+    }
+
+    #[test]
     fn a_tall_row_gets_its_full_height() {
         let source = r"\begin{aligned} a &= b \\ &= \frac{c}{d} \\ &= e \end{aligned}";
         let rendered = typeset(source);
@@ -211,6 +220,10 @@ mod tests {
             r"\boxed{\begin{aligned} a &= b \\ &= c \end{aligned}}",
             // Which of the two the rows in the source belong to is not known.
             r"\begin{pmatrix} a \\ b \end{pmatrix} \begin{aligned} a &= b \\ &= c \end{aligned}",
+            // The only array on the baseline is not the one with those rows.
+            r"\begin{bmatrix} F \\ G \end{bmatrix} = \boxed{\begin{aligned} a &= b \\ &= c \end{aligned}}",
+            r"\boxed{\begin{aligned} a &= b \\ &= c \end{aligned}} = \begin{bmatrix} F \\ G \end{bmatrix}",
+            r"\begin{pmatrix} \begin{cases} a \\ b \end{cases} \\ c \end{pmatrix}",
         ] {
             assert_eq!(typeset(source).rows, [], "{source}");
         }

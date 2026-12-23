@@ -523,7 +523,6 @@ impl ImageFiles {
     }
 }
 
-/// Markdown links percent-encode spaces; the filesystem stores them raw.
 /// Whether an image is on the web, or written out in the note itself.
 fn is_not_a_file(destination: &str) -> bool {
     ["data:", "http://", "https://"]
@@ -531,6 +530,7 @@ fn is_not_a_file(destination: &str) -> bool {
         .any(|scheme| destination.starts_with(scheme))
 }
 
+/// Markdown links percent-encode spaces; the filesystem stores them raw.
 fn decoded(destination: &str) -> String {
     urlencoding::decode(destination)
         .map_or_else(|_| destination.to_string(), |decoded| decoded.into_owned())
