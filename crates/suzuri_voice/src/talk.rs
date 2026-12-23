@@ -335,7 +335,7 @@ impl Talk {
             Input::Typed(text) => {
                 if holds_words(&text) {
                     self.stop_sound(&mut outputs);
-                    self.add_question(text, &mut outputs);
+                    self.add_question(&text);
                     self.ask(true, &mut outputs);
                 }
             }
@@ -409,7 +409,10 @@ impl Talk {
         };
         if holds_words(&text) && !is_echo(&text, &clip.over) {
             self.language = language;
-            self.add_question(text, outputs);
+            self.add_question(&text);
+            if !self.open_clips.is_empty() {
+                self.show_unsent(outputs);
+            }
         }
         if !self.open_clips.is_empty() {
             return;
@@ -421,8 +424,11 @@ impl Talk {
         }
     }
 
-    fn add_question(&mut self, text: String, outputs: &mut Vec<Output>) {
+    fn add_question(&mut self, text: &str) {
         self.unsent.push(text.trim().to_string());
+    }
+
+    fn show_unsent(&self, outputs: &mut Vec<Output>) {
         let mut question = self.unsent.join(" ");
         if let Some(unanswered) = self.unanswered() {
             question = format!("{} {question}", unanswered.text);
@@ -457,6 +463,8 @@ impl Talk {
         if let Some(heard) = self.stop_answer(outputs) {
             question.heard = Some(heard);
         }
+        // After `Keep`, which lets the words on the page leave after a while.
+        outputs.push(Output::Show(Show::Question(question.text.clone())));
         self.last_turn += 1;
         let turn = TurnId(self.last_turn);
         self.answer = Some(Answer::new(turn, question.clone()));
@@ -465,9 +473,17 @@ impl Talk {
 
     fn hush(&mut self, outputs: &mut Vec<Output>) {
         let is_heard = self.answer.as_ref().is_some_and(Answer::is_being_heard);
-        if is_heard && self.speaks() {
-            self.stop_sound(outputs);
-            self.heard_before = self.stop_answer(outputs);
+        if !is_heard || !self.speaks() {
+            return;
+        }
+        self.stop_sound(outputs);
+        let is_kept = self.unanswered().is_none();
+        self.heard_before = self.stop_answer(outputs);
+        if !self.unsent.is_empty() {
+            self.show_unsent(outputs);
+        } else if !is_kept {
+            // Without a `Keep` nothing else would take the words off the page.
+            outputs.push(Output::Show(Show::Nothing));
         }
     }
 
@@ -1234,8 +1250,8 @@ mod tests {
         assert_eq!(
             script.on(heard("cubed")),
             [
-                "question: why is this cubed",
                 "stop claude",
+                "question: why is this cubed",
                 "ask 2: why is this cubed (replaces)"
             ]
         );
@@ -1264,8 +1280,8 @@ mod tests {
         assert_eq!(
             script.on(heard("cubed")),
             [
-                "question: why is this cubed",
                 "stop claude",
+                "question: why is this cubed",
                 "ask 2: why is this cubed (replaces)"
             ]
         );
@@ -1279,8 +1295,8 @@ mod tests {
         assert_eq!(
             script.hear("cubed"),
             [
-                "question: why is this cubed",
                 "stop claude",
+                "question: why is this cubed",
                 "ask 3: why is this cubed (typed) (replaces)"
             ]
         );
@@ -1340,9 +1356,9 @@ mod tests {
         assert_eq!(
             script.on(heard("and the height?")),
             [
-                "question: and the height?",
                 "stop claude",
                 "keep (cut): why is this -> It is a cube. / The length",
+                "question: and the height?",
                 "ask 2: and the height? (heard: It is a cube. The length)",
             ]
         );
@@ -1358,9 +1374,9 @@ mod tests {
             [
                 "stop sound",
                 "cut: It is",
-                "question: and the height?",
                 "stop claude",
                 "keep (cut): why is this -> It is",
+                "question: and the height?",
                 "ask 2: and the height? (typed) (heard: It is)",
             ]
         );
@@ -1374,8 +1390,8 @@ mod tests {
         assert_eq!(
             script.hear("the height?"),
             [
-                "question: and the height?",
                 "stop claude",
+                "question: and the height?",
                 "ask 3: and the height? (replaces) (heard: It is)"
             ]
         );
@@ -1471,10 +1487,65 @@ mod tests {
         let mut script = asked_why();
         script.sound(0);
         script.on(Input::SpeechStarted);
-        assert_eq!(script.on(Input::Hush), ["stop claude"]);
+        assert_eq!(script.on(Input::Hush), ["stop claude", "show nothing"]);
         assert_eq!(script.on(heard("")), NOTHING);
         assert_eq!(script.talk.state(), State::Listening);
         assert_eq!(script.talk.turns(), []);
+    }
+
+    #[test]
+    fn shift_within_the_first_word_clears_the_page() {
+        let mut script = asked_why();
+        script.sound(0);
+        assert_eq!(
+            script.on(Input::Hush),
+            ["stop sound", "cut: ", "stop claude", "show nothing"]
+        );
+        assert_eq!(script.talk.state(), State::Listening);
+        assert_eq!(script.talk.turns(), []);
+    }
+
+    #[test]
+    fn shift_leaves_the_words_of_a_new_question() {
+        for (reached, stopped) in [
+            (0, vec!["stop claude", "question: and"]),
+            (
+                5,
+                vec![
+                    "stop claude",
+                    "keep (cut): why is this -> It is",
+                    "question: and",
+                ],
+            ),
+        ] {
+            let mut script = asked_why();
+            script.sound(reached);
+            script.on(Input::SpeechStarted);
+            script.on(Input::SpeechStarted);
+            script.on(heard("and"));
+            assert_eq!(script.on(Input::Hush), stopped);
+        }
+    }
+
+    #[test]
+    fn a_cough_after_a_question_leaves_it_on_the_page() {
+        let mut script = asked_why();
+        script.sound(5);
+        script.on(Input::SpeechStarted);
+        script.on(Input::SpeechStarted);
+        assert_eq!(
+            script.on(heard("and the height?")),
+            ["question: and the height?"]
+        );
+        assert_eq!(
+            script.on(heard("")),
+            [
+                "stop claude",
+                "keep (cut): why is this -> It is",
+                "question: and the height?",
+                "ask 2: and the height? (heard: It is)",
+            ]
+        );
     }
 
     #[test]
@@ -1514,8 +1585,8 @@ mod tests {
             [
                 "stop sound",
                 "cut: It is a cube.",
-                "question: and now?",
                 "keep: why? -> It is a cube.",
+                "question: and now?",
                 "ask 2: and now?",
             ]
         );
@@ -1639,6 +1710,7 @@ mod tests {
                 .map(|(_, sentence)| sentence)
                 .collect();
             let count = said.len();
+            said.sort_unstable();
             said.dedup();
             assert_eq!(said.len(), count, "{moment}");
             let is_done = until > 9;
