@@ -1,0 +1,161 @@
+#!/usr/bin/env bash
+# Builds the speech program with its real engines into a new folder:
+#   script/build-voice-helper <prefix>
+#
+#   <prefix>/libexec/suzuri-voice-helper
+#   <prefix>/lib/voice/*.so
+#   <prefix>/share/suzuri-voice/{espeak-ng-data,licenses}
+#
+# For x86_64 Linux. Needs the network, a C++ compiler, CMake 3.26 or newer, git
+# and jq. The built Piper is kept in SUZURI_PIPER_DIR and used again until this
+# script changes.
+set -euo pipefail
+
+fail() {
+  echo "${0##*/}: $*" >&2
+  exit 1
+}
+
+[[ $# -eq 1 && -n "$1" ]] || fail "usage: script/build-voice-helper <prefix>"
+[[ ! -e "$1" ]] || fail "$1 is there already"
+[[ "$(uname -sm)" == "Linux x86_64" ]] || fail "only for x86_64 Linux"
+
+self=$(realpath "${BASH_SOURCE[0]}")
+finished=$(realpath -m "$1")
+cd "$(dirname "$self")/.."
+mkdir -p target
+piper_dir=$(realpath -m "${SUZURI_PIPER_DIR:-target/voice-piper}")
+
+# Version 1.9.2. The commit fixes everything below it: Piper's own build file
+# names the commits of espeak-ng and open_jtalk, and the checksum of onnxruntime.
+piper_repository=https://github.com/OHF-Voice/piper1-gpl.git
+piper_commit=d38c23a6bfcd8f35341a01f44136883a622402bd
+onnxruntime=onnxruntime-linux-x64-1.22.0
+
+work=$(mktemp -d "$PWD/target/voice-work.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+
+for tool in cmake git jq readelf strip; do
+  command -v "$tool" > /dev/null || fail "$tool is not installed"
+done
+cmake_version=$(cmake --version | sed -n '1s/^cmake version //p')
+[[ "$(printf '3.26\n%s\n' "$cmake_version" | sort -V | head -n 1)" == 3.26 ]] ||
+  fail "Piper needs CMake 3.26, and this is $cmake_version"
+
+build_piper() {
+  local source="$work/piper" build="$work/piper-build" stage="$work/piper-stage"
+
+  git init --quiet "$source"
+  git -C "$source" fetch --quiet --depth 1 "$piper_repository" "$piper_commit"
+  git -C "$source" checkout --quiet FETCH_HEAD
+  [[ "$(git -C "$source" rev-parse HEAD)" == "$piper_commit" ]] || fail "this is not Piper's commit"
+
+  # Our one change: at most two threads, like the rest of the speech program,
+  # because Piper has no setting for it. THIRD-PARTY.md tells about it.
+  local threads='static const int MAX_INTRA_OP_THREADS ='
+  local code="$source/libpiper/src/piper.cpp"
+  [[ "$(grep -cxF "$threads 4;" "$code")" == 1 ]] || fail "Piper sets its threads in another way now"
+  sed -i "s/^$threads 4;\$/$threads 2;/" "$code"
+  grep -qxF "$threads 2;" "$code" || fail "Piper's threads were not changed"
+
+  cmake -S "$source/libpiper" -B "$build" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX="$stage" \
+    -DCMAKE_INSTALL_LIBDIR=lib \
+    -DCMAKE_DISABLE_FIND_PACKAGE_onnxruntime=ON
+  cmake --build "$build" --parallel "$(nproc)"
+  cmake --install "$build"
+
+  local licenses="$stage/licenses"
+  local espeak="$build/espeak_ng/src/espeak_ng_external"
+  local openjtalk="$build/open_jtalk/src/openjtalk_external/src"
+  mkdir -p "$licenses"
+  cp "$source/COPYING" "$licenses/piper.txt"
+  cp "$source/licenses/LICENSE.g2pW-Apache-2.0" "$licenses/piper-g2pw.txt"
+  cp "$espeak/COPYING" "$licenses/espeak-ng.txt"
+  cp "$espeak/COPYING.APACHE" "$licenses/espeak-ng-apache.txt"
+  cp "$espeak/COPYING.BSD2" "$licenses/espeak-ng-bsd2.txt"
+  cp "$espeak/COPYING.UCD" "$licenses/espeak-ng-ucd.txt"
+  cp "$openjtalk/COPYING" "$licenses/open_jtalk.txt"
+  cp "$openjtalk/mecab/COPYING" "$licenses/open_jtalk-mecab.txt"
+  cp "$source/libpiper/lib/$onnxruntime/LICENSE" "$licenses/onnxruntime.txt"
+  cp "$source/libpiper/lib/$onnxruntime/ThirdPartyNotices.txt" "$licenses/onnxruntime-third-party.txt"
+
+  sha256sum < "$self" > "$stage/built-by"
+  rm -rf "$piper_dir"
+  mkdir -p "$(dirname "$piper_dir")"
+  mv "$stage" "$piper_dir"
+}
+
+if [[ "$(cat "$piper_dir/built-by" 2> /dev/null)" == "$(sha256sum < "$self")" ]]; then
+  echo "Piper is there already"
+else
+  build_piper
+fi
+
+# These would replace the flags in the settings, or build other libraries than
+# the ones Cargo.lock names.
+unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS TRANSCRIBE_DIR TRANSCRIBE_CMAKE_ARGS CMAKE_ARGS
+SUZURI_PIPER_DIR="$piper_dir" CARGO_PROFILE_RELEASE_DEBUG=false cargo build \
+  --config .cargo/voice-helper-config.toml \
+  --locked \
+  --release \
+  --package suzuri_voice_helper \
+  --bin suzuri-voice-helper \
+  --target-dir target/voice-helper \
+  --message-format json-render-diagnostics > "$work/messages.json"
+
+program=$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "suzuri-voice-helper")
+  | .executable // empty' "$work/messages.json")
+transcribe=$(jq -r 'select(.reason == "build-script-executed"
+  and (.package_id | contains("transcribe-cpp-sys@"))) | .out_dir' "$work/messages.json")
+[[ -f "$program" && -d "$transcribe" ]] || fail "Cargo does not tell where the program and its libraries are"
+manifest="$transcribe/lib/transcribe-link.json"
+[[ "$(jq -r .backend_dl "$manifest")" == true ]] || fail "transcribe.cpp was built for this processor only"
+libraries="$transcribe/$(jq -r .lib_dir "$manifest")"
+modules="$transcribe/$(jq -r .module_dir "$manifest")"
+
+prefix="$work/prefix"
+libexec="$prefix/libexec"
+lib="$prefix/lib/voice"
+share="$prefix/share/suzuri-voice"
+mkdir -p "$libexec" "$lib" "$share/licenses"
+
+# Under the name the loader asks for, which is not the name the linker uses.
+copy_library() {
+  local name
+  name=$(LC_ALL=C readelf -d "$1" | sed -n 's/.*(SONAME).*\[\(.*\)\]$/\1/p')
+  [[ -n "$name" ]] || fail "$1 has no name of its own"
+  cp -L "$1" "$lib/$name"
+}
+for library in "$libraries"/lib{transcribe,ggml,ggml-base}.so "$piper_dir"/lib/lib{piper,onnxruntime}.so; do
+  copy_library "$library"
+done
+# One for each generation of processors. They are looked for by file name.
+cp -L "$modules"/libggml-cpu-*.so "$lib/"
+cp "$program" "$libexec/"
+chmod 755 "$libexec"/* "$lib"/*
+strip "$libexec/suzuri-voice-helper"
+strip --strip-unneeded "$lib"/*
+
+cp -r "$piper_dir/share/espeak-ng-data" "$share/"
+# Greek too: a French voice asks it for the name of a Greek letter, and would
+# pass over a σ without a sound.
+find "$share/espeak-ng-data" -maxdepth 1 -name '*_dict' \
+  ! -name en_dict ! -name fr_dict ! -name el_dict -delete
+
+cp crates/suzuri_voice_helper/THIRD-PARTY.md "$share/licenses/"
+cp "$piper_dir"/licenses/* "$share/licenses/"
+transcribe_source=$(jq -r 'select(.reason == "compiler-artifact"
+  and (.package_id | contains("transcribe-cpp-sys@"))) | .manifest_path' "$work/messages.json" | head -n 1)
+transcribe_source=$(dirname "$transcribe_source")
+cp "$transcribe_source/LICENSE" "$share/licenses/transcribe.cpp.txt"
+cp "$transcribe_source/THIRD-PARTY-LICENSES.md" "$share/licenses/transcribe.cpp-third-party.md"
+
+missing=$(ldd "$libexec/suzuri-voice-helper" "$lib"/libggml-cpu-*.so | grep 'not found' || true)
+[[ -z "$missing" ]] || fail "libraries are missing: $missing"
+"$libexec/suzuri-voice-helper" --check
+
+mkdir -p "$(dirname "$finished")"
+mv "$prefix" "$finished"
+du -sh "$finished"

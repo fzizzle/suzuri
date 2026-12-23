@@ -25,3 +25,8 @@ serde_json.workspace = true
 
 [dev-dependencies]
 rand.workspace = true
+
+# A compiler flag and not a feature, because script/clippy turns all features on
+# and everybody would then need the speech libraries.
+[target.'cfg(suzuri_speech)'.dependencies]
+transcribe-cpp = { version = "=0.6.0", default-features = false, features = ["dynamic-backends"] }
