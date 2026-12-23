@@ -7,8 +7,6 @@ use gpui::{
     App, Bounds, Font, FontFeatures, Hsla, PathBuilder, Pixels, Point, ShapedLine, SharedString,
     TextAlign, TextRun, Window, fill, point, px, size,
 };
-use settings::Settings as _;
-use theme_settings::ThemeSettings;
 use ui::prelude::*;
 use util::ResultExt as _;
 
@@ -104,6 +102,7 @@ impl SliderRow {
         row: Bounds<Pixels>,
         state: RowState,
         label_font: &Font,
+        text_size: Pixels,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -115,7 +114,7 @@ impl SliderRow {
         let mut font = label_font.clone();
         // Or the value would tremble while it changes.
         font.features = FontFeatures(Arc::new(vec![("tnum".into(), 1)]));
-        let font_size = ThemeSettings::get_global(cx).buffer_font_size(cx) * TEXT_SCALE;
+        let font_size = text_size * TEXT_SCALE;
         let shape = |text: SharedString, color: Hsla| {
             let run = TextRun {
                 len: text.len(),

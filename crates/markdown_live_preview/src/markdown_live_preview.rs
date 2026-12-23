@@ -55,6 +55,10 @@ pub use ask_again::AskMeLater;
 use before_edit::SourceForCommand;
 use callout_title::CalloutTitle;
 pub use frames_page::ExportedPage;
+use reading::{
+    measures::{CODE_SCALE, Measures, TABLE_HEADER_WEIGHT},
+    page::{Look, Typesetting},
+};
 
 actions!(
     markdown,
@@ -214,6 +218,7 @@ pub struct MarkdownLivePreviewSettings {
     pub block_quote_paragraph_spacing: Option<f32>,
     pub pinned_question: bool,
     pub number_check: bool,
+    pub reading: reading::ReadingSettings,
 }
 
 impl Settings for MarkdownLivePreviewSettings {
@@ -244,6 +249,7 @@ impl Settings for MarkdownLivePreviewSettings {
                 .filter(|value| value.is_finite() && *value >= 0.0),
             pinned_question: content.pinned_question.unwrap_or(false),
             number_check: content.number_check.unwrap_or(false),
+            reading: reading::ReadingSettings::new(content.reading),
             heading_styles: MarkdownHeadingStyles {
                 h1: defaults.h1.with_content(heading_content.h1),
                 h2: defaults.h2.with_content(heading_content.h2),
@@ -274,14 +280,14 @@ fn note_font(cx: &App) -> Font {
 
 /// The family inline code is drawn in, when it differs from the note's own:
 /// `markdown_preview.code_font_family`, or the buffer font when that is unset.
-fn inline_code_font_family(cx: &App) -> Option<&'static str> {
+fn inline_code_font_family(look: Look, cx: &App) -> Option<&'static str> {
     // A highlight style is `Copy`, so it names its font with a static string.
     // Only the families someone picks in settings are ever kept.
     static FAMILIES: LazyLock<parking_lot::Mutex<HashSet<&'static str>>> =
         LazyLock::new(Default::default);
 
     let family = theme_settings::ThemeSettings::get_global(cx).markdown_preview_code_font_family();
-    if *family == note_font(cx).family {
+    if *family == look.font(cx).family {
         return None;
     }
     let mut families = FAMILIES.lock();
@@ -297,6 +303,11 @@ fn inline_code_font_family(cx: &App) -> Option<&'static str> {
 /// in the buffer font when it shows source (preview off, a non-markdown
 /// buffer, an expanded diff).
 fn apply_note_font(editor: &mut Editor, rendering: bool, cx: &mut Context<Editor>) {
+    let was_reading = match reading::page::set_text(editor, cx) {
+        Typesetting::Reading => return,
+        Typesetting::Ended => true,
+        Typesetting::Unchanged => false,
+    };
     let family = if rendering {
         MarkdownLivePreviewSettings::get_global(cx)
             .font_family
@@ -313,7 +324,7 @@ fn apply_note_font(editor: &mut Editor, rendering: bool, cx: &mut Context<Editor
     }
     // Every full editor gets this addon, so leave alone the refinement of
     // one this font never touched.
-    if addon.note_font_family == family {
+    if addon.note_font_family == family && !was_reading {
         return;
     }
     addon.note_font_family = family.clone();
@@ -354,6 +365,9 @@ fn attach_live_preview(
         .is_some_and(|path| suzuri_recovery::should_disable_live_preview(&path, cx));
 
     let mut subscriptions = Vec::new();
+    if callout.is_none() {
+        subscriptions.extend(reading::register_keys(editor, window, cx));
+    }
     subscriptions.push(
         cx.subscribe_self(|editor, event: &EditorEvent, cx| match event {
             EditorEvent::Reparsed(_) => recompute(editor, cx),
@@ -430,6 +444,9 @@ fn attach_live_preview(
             .addon::<LivePreviewAddon>()
             .and_then(|addon| addon.markers.clone());
         apply_emphasis_highlights(editor, markers.as_deref(), cx);
+        if let Some(markers) = &markers {
+            reading::page::mark_done_tasks(editor, markers, cx);
+        }
         apply_heading_line_styles(editor, markers.as_deref(), cx);
     }));
 
@@ -631,6 +648,7 @@ fn attach_live_preview(
         subscriptions.extend(ask_again::register(editor, cx));
         subscriptions.extend(sheet::register(editor, window, cx));
         subscriptions.extend(frames_page::register(editor, cx));
+        subscriptions.extend(reading::register(editor, window, cx));
     }
 
     // Local images are cached by path, so overwriting a file in place (say,
@@ -886,6 +904,7 @@ fn attach_live_preview(
         focus_awaits_mouse_up: false,
         question_strip: Default::default(),
         ask_again: Default::default(),
+        reading: reading::NoteReading::new(callout.is_none().then_some(window)),
         callout,
         _subscriptions: subscriptions,
     });
@@ -984,6 +1003,7 @@ struct LivePreviewAddon {
     focus_awaits_mouse_up: bool,
     question_strip: question_strip::QuestionStrip,
     ask_again: ask_again::AskAgain,
+    reading: reading::NoteReading,
     /// Set on an editor that draws a callout's body: where its text really
     /// lives. See [`callout_body_editor`].
     callout: Option<CalloutParent>,
@@ -1004,8 +1024,8 @@ impl LivePreviewAddon {
     /// Rendered prose blocks whose source can be edited in place: a motion that
     /// lands inside one must see its source rows, not the widget's.
     fn editable_replacement_blocks(&self) -> Vec<(Range<Anchor>, CustomBlockId)> {
-        // The cursor opens nothing while a sheet is down.
-        if self.sheet.is_some() {
+        // The cursor opens nothing while a sheet is down or the note is read.
+        if self.sheet.is_some() || self.reading.on {
             return Vec::new();
         }
         self.applied_blocks
@@ -1324,14 +1344,12 @@ fn blocks_reached_by(
 
 impl Addon for LivePreviewAddon {
     fn before_edit(&self) -> Option<editor::BeforeEdit> {
-        self.markers
-            .is_some()
+        (self.markers.is_some() && !self.reading.on)
             .then_some(before_edit::prepare_edit as editor::BeforeEdit)
     }
 
     fn before_selection(&self) -> Option<editor::BeforeSelection> {
-        self.markers
-            .is_some()
+        (self.markers.is_some() && !self.reading.on)
             .then_some(before_edit::prepare_selection as editor::BeforeSelection)
     }
 
@@ -1344,6 +1362,22 @@ impl Addon for LivePreviewAddon {
         before_edit::remember_motion(self, *motion, cx);
         let candidates = self.editable_replacement_blocks();
         blocks_reached_by(*motion, candidates, editor, cx)
+    }
+
+    fn extend_key_context(&self, context: &mut gpui::KeyContext, _: &App) {
+        reading::extend_key_context(self, context);
+    }
+
+    fn is_page(&self) -> bool {
+        self.reading.on
+    }
+
+    fn link_at(
+        &self,
+        offset: MultiBufferOffset,
+        snapshot: &MultiBufferSnapshot,
+    ) -> Option<editor::PageLink> {
+        reading::link_at(self, offset, snapshot)
     }
 
     fn to_any(&self) -> &dyn std::any::Any {
@@ -1382,6 +1416,8 @@ struct MarkerSet {
     /// Ordered-list markers, restyled to the plain text color for
     /// consistency with bullet glyphs.
     ordered_markers: Vec<Range<Anchor>>,
+    /// In the order of the note, each before the items in it.
+    list_items: Vec<reading::page::ListItem>,
     /// Pandoc-style citation keys (`@key` including the `@`), styled as
     /// reference chips once the surrounding brackets are concealed.
     citations: Vec<Range<Anchor>>,
@@ -1635,6 +1671,7 @@ enum CalloutSyntax {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum CalloutKind {
     Note,
+    Info,
     Abstract,
     Todo,
     Tip,
@@ -1642,6 +1679,7 @@ enum CalloutKind {
     Question,
     Warning,
     Failure,
+    Bug,
     Danger,
     Example,
     Quote,
@@ -1656,7 +1694,9 @@ impl CalloutKind {
             "success" | "check" | "done" => Self::Success,
             "question" | "help" | "faq" => Self::Question,
             "warning" | "caution" | "attention" => Self::Warning,
-            "failure" | "fail" | "missing" | "bug" => Self::Failure,
+            "failure" | "fail" | "missing" => Self::Failure,
+            "bug" => Self::Bug,
+            "info" => Self::Info,
             "danger" | "error" => Self::Danger,
             "example" => Self::Example,
             "quote" | "cite" => Self::Quote,
@@ -1678,13 +1718,16 @@ impl CalloutKind {
     /// Whether the callout keeps its color and weight when folded, so that a
     /// warning is not passed over in a page of quiet titles.
     fn is_alert(self) -> bool {
-        matches!(self, Self::Warning | Self::Failure | Self::Danger)
+        matches!(
+            self,
+            Self::Warning | Self::Failure | Self::Bug | Self::Danger
+        )
     }
 
     fn title_color(self, collapsed: bool, cx: &App) -> Hsla {
         match self {
             Self::Warning => cx.theme().status().warning,
-            Self::Failure | Self::Danger => cx.theme().status().error,
+            Self::Failure | Self::Bug | Self::Danger => cx.theme().status().error,
             _ if collapsed => cx.theme().colors().text_muted,
             _ => cx.theme().colors().editor_foreground,
         }
@@ -1699,14 +1742,14 @@ impl CalloutKind {
     /// What Obsidian titles an untitled callout: the type's own name.
     fn default_title(self) -> &'static str {
         match self {
-            Self::Note => "Note",
+            Self::Note | Self::Info => "Note",
             Self::Abstract => "Abstract",
             Self::Todo => "Todo",
             Self::Tip => "Tip",
             Self::Success => "Success",
             Self::Question => "Question",
             Self::Warning => "Warning",
-            Self::Failure => "Failure",
+            Self::Failure | Self::Bug => "Failure",
             Self::Danger => "Danger",
             Self::Example => "Example",
             Self::Quote => "Quote",
@@ -1991,7 +2034,7 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
     let enabled = is_enabled(addon, cx);
     // A callout's body is a read-only copy of part of the note, and drawing
     // it rendered is all it is for.
-    let renders = addon.callout.is_some() || !editor.read_only(cx);
+    let renders = addon.callout.is_some() || editor.capability(cx).editable();
     let is_callout_body = addon.callout.is_some();
     let outer_definitions = addon
         .callout
@@ -2062,12 +2105,17 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
             addon.embed_keys = keys;
         }
     }
+    reading::refresh(editor, cx);
     apply_note_font(editor, markers.is_some(), cx);
     apply_emphasis_highlights(editor, markers.as_deref(), cx);
+    if let Some(markers) = &markers {
+        reading::page::mark_done_tasks(editor, markers, cx);
+    }
     apply_heading_line_styles(editor, markers.as_deref(), cx);
     question_strip::refresh(editor, cx);
     apply_decorations(editor, cx);
     ask_again::refresh(editor, cx);
+    reading::mark_matches(editor, cx);
 }
 
 /// Namespaces within `HighlightKey::MarkdownLivePreview`, one per decoration
@@ -2101,6 +2149,7 @@ fn apply_emphasis_highlights(
         .addon::<LivePreviewAddon>()
         .and_then(|addon| addon.callout.as_ref())
         .is_some_and(|parent| parent.muted_text());
+    let look = Look::of(editor);
     let muted_color = cx.theme().colors().text_muted;
     let text_color = if muted_text {
         muted_color
@@ -2203,10 +2252,21 @@ fn apply_emphasis_highlights(
         ),
         (
             LINK,
-            markers.map(|markers| markers.link_text.clone()),
+            markers.map(|markers| {
+                if look.is_reading() {
+                    let snapshot = editor.buffer().read(cx).snapshot(cx);
+                    reading::link_text(markers, &snapshot)
+                } else {
+                    markers.link_text.clone()
+                }
+            }),
             HighlightStyle {
                 color: Some(accent_color),
                 font_style: Some(gpui::FontStyle::Normal),
+                underline: look.is_reading().then_some(UnderlineStyle {
+                    thickness: gpui::px(1.),
+                    ..Default::default()
+                }),
                 ..Default::default()
             },
         ),
@@ -2277,7 +2337,7 @@ fn apply_emphasis_highlights(
             HighlightStyle {
                 color: Some(text_color),
                 background_color: Some(code_background),
-                font_family: inline_code_font_family(cx),
+                font_family: inline_code_font_family(look, cx),
                 ..Default::default()
             },
         ),
@@ -2303,6 +2363,7 @@ fn apply_heading_line_styles(
         .addon::<LivePreviewAddon>()
         .and_then(|addon| addon.sheet.clone());
     let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let look = Look::of(editor);
     let mut line_styles = Vec::new();
     let mut unused_keys = Vec::new();
     for level in 1..=6 {
@@ -2329,18 +2390,12 @@ fn apply_heading_line_styles(
             unused_keys.push(key);
             continue;
         }
-        let heading_style = MarkdownLivePreviewSettings::get_global(cx)
-            .heading_styles
-            .for_level(level);
+        let heading_style = look.heading(level, cx).text;
         editor.highlight_text(
             key,
             ranges.clone(),
             HighlightStyle {
-                color: Some(if level == 6 {
-                    cx.theme().colors().text_muted
-                } else {
-                    cx.theme().colors().text
-                }),
+                color: Some(look.heading_color(level, cx)),
                 font_weight: Some(heading_style.font_weight),
                 ..Default::default()
             },
@@ -2351,7 +2406,7 @@ fn apply_heading_line_styles(
             ranges,
             editor::display_map::LineStyle {
                 font_scale: heading_style.font_size,
-                line_height: heading_visual_rows(Some(level), cx),
+                line_height: look.heading_rows(level, cx),
             },
         ));
     }
@@ -2394,11 +2449,16 @@ fn apply_math_line_styles(editor: &mut Editor, cx: &mut Context<Editor>) {
     let Some(addon) = editor.addon::<LivePreviewAddon>() else {
         return;
     };
-    let theme_settings = theme_settings::ThemeSettings::get_global(cx);
+    let look = Look::of(editor);
     // Every term of the ratio scales with the font size, so the settings'
     // size serves the minimap too, which shares this display map.
-    let font_size = theme_settings.buffer_font_size(cx);
-    let line_height = font_size * theme_settings.line_height();
+    let font_size = look.text_size(cx);
+    let line_height = font_size * look.line_height(cx);
+    let clearance = match look {
+        Look::Writing => font_size * MATH_ROW_CLEARANCE_EM,
+        // A fraction that fits a line leaves the lines of a page even.
+        Look::Reading => gpui::px(0.),
+    };
     let mut desired: BTreeMap<usize, Vec<Range<Anchor>>> = BTreeMap::new();
     if let Some(cache) = cx.try_global::<MathCache>() {
         for (range, key) in &addon.concealed_math {
@@ -2411,9 +2471,15 @@ fn apply_math_line_styles(editor: &mut Editor, cx: &mut Context<Editor>) {
             else {
                 continue;
             };
-            let layout =
-                InlineMathLayout::new(*baseline_fraction, *width_em, *height_em, font_size, cx);
-            let rows = (layout.element_height() + font_size * MATH_ROW_CLEARANCE_EM) / line_height;
+            let layout = InlineMathLayout::new(
+                *baseline_fraction,
+                *width_em,
+                *height_em,
+                font_size,
+                look,
+                cx,
+            );
+            let rows = (layout.element_height() + clearance) / line_height;
             if !rows.is_finite() || rows <= 1.0 {
                 continue;
             }
@@ -2536,7 +2602,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     remove_stale_restored_folds(editor, cx);
 
     let reveals_source = still_page::reveals_source(editor);
-    let selection_rows = if reveals_source && !sheet::keeps_page_drawn(editor) {
+    let selection_rows = if still_page::selections_open_source(editor) {
         selection_row_ranges(editor, &snapshot)
     } else {
         Vec::new()
@@ -2568,6 +2634,8 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         .and_then(|addon| addon.callout.as_ref())
         .map(|parent| parent.embed_sections.clone())
         .unwrap_or_default();
+    let look = Look::of(editor);
+    let is_reading = look.is_reading();
     let in_callout = editor
         .addon::<LivePreviewAddon>()
         .and_then(|addon| addon.callout.as_ref())
@@ -2576,8 +2644,21 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     // --- Inline concealments ---
 
     let weak_editor = cx.weak_entity();
+    let page_plan = is_reading.then(|| {
+        reading::page::Plan::new(
+            &markers,
+            sheet.as_ref(),
+            is_body,
+            !reveals_source,
+            &snapshot,
+            cx,
+        )
+    });
     let mut concealments = Vec::new();
     let mut concealed_math = Vec::new();
+    if let Some(page_plan) = &page_plan {
+        page_plan.conceal(&mut concealments, &weak_editor, cx);
+    }
     for (index, marker) in markers.inline.iter().enumerate() {
         let start = marker.range.start.to_point(&snapshot);
         let end = marker.range.end.to_point(&snapshot);
@@ -2585,6 +2666,15 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             continue;
         }
         if reveal.reveals_inline(index) {
+            continue;
+        }
+        // The plan of the page draws these.
+        if is_reading
+            && matches!(
+                marker.kind,
+                InlineKind::Bullet | InlineKind::Checkbox { .. }
+            )
+        {
             continue;
         }
         if let InlineKind::Math { source, style } = &marker.kind {
@@ -2596,8 +2686,8 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         }
         concealments.push(Concealment {
             range: marker.range.clone(),
-            placeholder: fold_placeholder(marker, weak_editor.clone()),
-            content_key: marker_content_key(&marker.kind),
+            placeholder: fold_placeholder(marker, look, weak_editor.clone()),
+            content_key: look.content_key(marker_content_key(&marker.kind)),
         });
     }
     for (index, block) in markers.blocks.iter().enumerate() {
@@ -2626,7 +2716,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         };
         concealments.push(Concealment {
             range: marker.range.clone(),
-            placeholder: fold_placeholder(&marker, weak_editor.clone()),
+            placeholder: fold_placeholder(&marker, look, weak_editor.clone()),
             content_key: 0,
         });
     }
@@ -2667,8 +2757,8 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             }
             concealments.push(Concealment {
                 range: soft_break.clone(),
-                placeholder: soft_break_placeholder(),
-                content_key: SOFT_BREAK_CONTENT_KEY,
+                placeholder: soft_break_placeholder(look),
+                content_key: look.content_key(SOFT_BREAK_CONTENT_KEY),
             });
         }
     }
@@ -2678,7 +2768,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         .is_some_and(|parent| matches!(parent.mapping, BodyMapping::PlainQuote { .. }));
     let mut quote_gap_ranges = Vec::new();
     let mut quote_gap_spacing = 0.0f32;
-    if is_plain_quote && !reveals_source {
+    if is_plain_quote && !reveals_source && !is_reading {
         quote_gap_spacing = MarkdownLivePreviewSettings::get_global(cx)
             .block_quote_paragraph_spacing
             .unwrap_or(8.0);
@@ -3172,6 +3262,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                             note_text,
                             quarto,
                             starts_in_comment: false,
+                            reading: is_reading,
                         },
                     )
                 });
@@ -3351,6 +3442,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                                 note_text: note_text.clone(),
                                 quarto: is_quarto_path(absolute),
                                 starts_in_comment: false,
+                                reading: is_reading,
                             },
                         ))
                     }
@@ -3371,6 +3463,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                                 note_text: note_text_for(body),
                                 quarto,
                                 starts_in_comment: false,
+                                reading: is_reading,
                             },
                         ))
                     }
@@ -3433,6 +3526,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                                     note_text,
                                     quarto,
                                     starts_in_comment,
+                                    reading: is_reading,
                                 },
                             )
                         })
@@ -3481,7 +3575,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             placement,
             height: Some(height),
             style: BlockStyle::Flex,
-            render: clip_block_to_text_area(render, weak_editor.clone()),
+            render: clip_block_to_text_area(render, marker.indent_columns, weak_editor.clone()),
             priority: 0,
         });
         pending_applied.push((
@@ -3659,6 +3753,9 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         addon.markdown_blocks = markdown_blocks;
         addon.callout_bodies = callout_bodies.into_values().collect();
     }
+    if let Some(page_plan) = page_plan {
+        page_plan.apply(editor, cx);
+    }
     apply_math_line_styles(editor, cx);
 }
 
@@ -3666,9 +3763,13 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
 /// the editor paints them after the line numbers without the text area's
 /// clip. Content scrolled left would cover the gutter (#149), so clip each
 /// block where the editor clips its text lines.
-fn clip_block_to_text_area(render: RenderBlock, editor: WeakEntity<Editor>) -> RenderBlock {
+fn clip_block_to_text_area(
+    render: RenderBlock,
+    indent_columns: u32,
+    editor: WeakEntity<Editor>,
+) -> RenderBlock {
     Arc::new(move |block_cx| {
-        let child = render(block_cx);
+        let child = reading::page::draw_block(&render, &editor, indent_columns, block_cx);
         let gutter_width = block_cx.margins.gutter.width;
         let text_left = editor.upgrade().and_then(|editor| {
             editor
@@ -4557,10 +4658,11 @@ fn math_source_fallback(
     source: SharedString,
     entry: Option<&MathEntry>,
     font_size: Pixels,
+    look: Look,
     cx: &App,
 ) -> AnyElement {
     let text = div()
-        .font(note_font(cx))
+        .font(look.font(cx))
         .text_size(font_size)
         .text_color(cx.theme().colors().editor_foreground)
         .child(source);
@@ -4608,12 +4710,12 @@ impl InlineMathLayout {
         width_em: f32,
         height_em: f32,
         font_size: Pixels,
+        look: Look,
         cx: &App,
     ) -> Self {
-        let theme_settings = theme_settings::ThemeSettings::get_global(cx);
-        let line_height = font_size * theme_settings.line_height();
+        let line_height = font_size * look.line_height(cx);
         let text_system = cx.text_system();
-        let font_id = text_system.resolve_font(&note_font(cx));
+        let font_id = text_system.resolve_font(&look.font(cx));
         let ascent = text_system.ascent(font_id, font_size);
         // `TextSystem::descent` is negative on macOS (a signed offset below
         // the baseline), while the painted baseline's formula
@@ -4623,7 +4725,7 @@ impl InlineMathLayout {
         let descent = text_system.descent(font_id, font_size).abs();
         let text_baseline = (line_height - ascent - descent) / 2.0 + ascent;
 
-        let math_em = font_size * MATH_FONT_SCALE;
+        let math_em = font_size * look.formula_scale();
         let height = math_em * height_em;
         let width = math_em * width_em;
         // The editor centers inline elements in the line (element top lands at
@@ -4655,7 +4757,11 @@ impl InlineMathLayout {
     }
 }
 
-fn fold_placeholder(marker: &InlineMarker, editor: WeakEntity<Editor>) -> FoldPlaceholder {
+fn fold_placeholder(
+    marker: &InlineMarker,
+    look: Look,
+    editor: WeakEntity<Editor>,
+) -> FoldPlaceholder {
     // Pure hides collapse to zero-width text; bullets and checkboxes keep the
     // default placeholder text, whose visual is replaced by the rendered
     // element at its measured width.
@@ -4689,14 +4795,14 @@ fn fold_placeholder(marker: &InlineMarker, editor: WeakEntity<Editor>) -> FoldPl
         } => {
             let checked = *checked;
             let marker_range = marker_range.clone();
-            Arc::new(move |fold_id, _, _| {
+            Arc::new(move |fold_id, _, cx| {
                 let editor = editor.clone();
                 let marker_range = marker_range.clone();
                 // Toggling is the checkbox's job, so it claims the press
                 // instead of letting the editor place the cursor on the
                 // marker: that would reveal the source, drop this element,
                 // and lose the click before it could fire.
-                div()
+                let checkbox = div()
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .child(
                         Checkbox::new(
@@ -4711,7 +4817,8 @@ fn fold_placeholder(marker: &InlineMarker, editor: WeakEntity<Editor>) -> FoldPl
                             toggle_task_marker(&editor, &marker_range, checked, cx);
                         }),
                     )
-                    .into_any_element()
+                    .into_any_element();
+                reading::marks::with_visible_frame(checkbox, cx)
             })
         }
         InlineKind::Link { destination, label } => {
@@ -4726,9 +4833,10 @@ fn fold_placeholder(marker: &InlineMarker, editor: WeakEntity<Editor>) -> FoldPl
                         .id(fold_id)
                         .debug_selector(|| "mdlp-link".into())
                         .cursor_pointer()
-                        .font(note_font(cx))
+                        .font(look.font(cx))
                         .text_size(font_size)
                         .text_color(cx.theme().colors().text_accent)
+                        .when(look.is_reading(), |this| this.underline())
                         .hover(|style| style.underline())
                         .child(label)
                         // Opening the note is the link's job, so it claims the
@@ -4755,7 +4863,7 @@ fn fold_placeholder(marker: &InlineMarker, editor: WeakEntity<Editor>) -> FoldPl
                     // The same chip the key carries in source, so a rendered
                     // citation and a revealed one read as the same object.
                     div()
-                        .font(note_font(cx))
+                        .font(look.font(cx))
                         .text_size(font_size)
                         .text_color(colors.text)
                         .bg(colors.editor_document_highlight_read_background)
@@ -4777,7 +4885,7 @@ fn fold_placeholder(marker: &InlineMarker, editor: WeakEntity<Editor>) -> FoldPl
                     let raise = font_size * 0.3;
                     div()
                         .pb(raise * 2.0)
-                        .font(note_font(cx))
+                        .font(look.font(cx))
                         .text_size(font_size * 0.75)
                         .text_color(cx.theme().colors().text_accent)
                         .child(label)
@@ -4789,8 +4897,9 @@ fn fold_placeholder(marker: &InlineMarker, editor: WeakEntity<Editor>) -> FoldPl
         InlineKind::Math { source, style } => {
             let source = source.clone();
             let style = *style;
-            Arc::new(move |fold_id, _, _| {
+            Arc::new(move |fold_id, _, cx| {
                 let source = source.clone();
+                let is_read = reading::is_read(&editor, cx);
                 at_editor_font_size(move |font_size, cx| {
                     let text_color = cx.theme().colors().editor_foreground;
                     let key = MathKey {
@@ -4813,6 +4922,7 @@ fn fold_placeholder(marker: &InlineMarker, editor: WeakEntity<Editor>) -> FoldPl
                                 *width_em,
                                 *height_em,
                                 font_size,
+                                look,
                                 cx,
                             );
                             div()
@@ -4830,7 +4940,7 @@ fn fold_placeholder(marker: &InlineMarker, editor: WeakEntity<Editor>) -> FoldPl
                                 )
                                 .children(number_check::mismatch_line(
                                     fold_id,
-                                    number_mismatch.as_ref(),
+                                    number_mismatch.as_ref().filter(|_| !is_read),
                                     layout.pad_top + layout.height,
                                     cx,
                                 ))
@@ -4840,7 +4950,7 @@ fn fold_placeholder(marker: &InlineMarker, editor: WeakEntity<Editor>) -> FoldPl
                         // formula that does not parse — fall back to the LaTeX
                         // source, so the text never disappears out from under
                         // the user.
-                        entry => math_source_fallback(fold_id, source, entry, font_size, cx),
+                        entry => math_source_fallback(fold_id, source, entry, font_size, look, cx),
                     }
                 })
                 .into_any_element()
@@ -4861,12 +4971,12 @@ fn fold_placeholder(marker: &InlineMarker, editor: WeakEntity<Editor>) -> FoldPl
 const SOFT_BREAK_CONTENT_KEY: u64 = u64::MAX;
 
 /// The single space a joined line break is drawn as.
-fn soft_break_placeholder() -> FoldPlaceholder {
+fn soft_break_placeholder(look: Look) -> FoldPlaceholder {
     FoldPlaceholder {
-        render: Arc::new(|_, _, _| {
-            at_editor_font_size(|font_size, cx| {
+        render: Arc::new(move |_, _, _| {
+            at_editor_font_size(move |font_size, cx| {
                 div()
-                    .font(note_font(cx))
+                    .font(look.font(cx))
                     .text_size(font_size)
                     .child(" ")
                     .into_any_element()
@@ -4961,7 +5071,10 @@ fn toggle_task_marker(
             let expected = if currently_checked { "[x]" } else { "[ ]" };
             if existing.eq_ignore_ascii_case(expected) {
                 let replacement = if currently_checked { "[ ]" } else { "[x]" };
-                editor.edit([(range, replacement)], cx);
+                // The one change that is made on a page, where the editor takes no others.
+                editor.buffer().clone().update(cx, |buffer, cx| {
+                    buffer.edit([(range, replacement)], None, cx)
+                });
             }
         })
         .log_err();
@@ -4999,6 +5112,9 @@ fn reveal_source_on_mouse_down(
         if window.default_prevented() {
             return;
         }
+        if reading::is_read(&editor, cx) {
+            return reading::press_widget(&editor, window, cx);
+        }
         editor
             .update(cx, |editor, cx| {
                 let snapshot = editor.buffer().read(cx).snapshot(cx);
@@ -5021,7 +5137,8 @@ fn render_markdown_block(
     diagram: Option<SharedString>,
 ) -> RenderBlock {
     Arc::new(move |block_cx| {
-        let style = block_markdown_style(block_cx.window, block_cx.app);
+        let look = Look::of_weak(&editor, block_cx.app);
+        let style = block_markdown_style(look, block_cx.window, block_cx.app);
         let diagram_button = diagram.clone().map(|diagram| {
             let editor = editor.clone();
             let start = range.start;
@@ -5090,7 +5207,7 @@ fn render_markdown_block(
             .debug_selector(|| "mdlp-prose-block".into())
             .pl(gutter_width)
             .w(max_width)
-            .cursor_pointer()
+            .cursor(reading::widget_cursor(&editor, block_cx.app))
             .on_mouse_down(
                 MouseButton::Left,
                 reveal_source_on_mouse_down(editor, start),
@@ -5190,6 +5307,9 @@ fn reveal_at_source_index(
     window: &mut Window,
     cx: &mut App,
 ) -> bool {
+    if reading::is_read(editor, cx) {
+        return false;
+    }
     editor
         .update(cx, |editor, cx| {
             let snapshot = editor.buffer().read(cx).snapshot(cx);
@@ -5415,17 +5535,28 @@ fn table_column_metrics(
 /// would not do: text without spaces, such as Chinese, breaks between
 /// characters, and would otherwise count as one word that pins its column.
 fn longest_unbreakable_run(text: &str) -> usize {
-    let mut longest = 0;
+    unbreakable_runs(text)
+        .into_iter()
+        .filter_map(|run| text.get(run))
+        .map(|run| run.chars().count())
+        .max()
+        .unwrap_or(0)
+}
+
+/// The stretches of `text` that cannot wrap, without the space around them.
+fn unbreakable_runs(text: &str) -> Vec<Range<usize>> {
+    let mut runs = Vec::new();
     let mut run_start = 0;
     for run_end in icu_segmenter::LineSegmenter::new_for_non_complex_scripts(Default::default())
         .segment_str(text)
     {
         if let Some(run) = text.get(run_start..run_end) {
-            longest = longest.max(run.trim().chars().count());
+            let start = run_start + run.len() - run.trim_start().len();
+            runs.push(start..start + run.trim().len());
         }
         run_start = run_end;
     }
-    longest
+    runs
 }
 
 /// Column widths for a table that has `available` width to lay out in.
@@ -5501,6 +5632,9 @@ fn start_cell_edit(
     window: &mut Window,
     cx: &mut App,
 ) {
+    if reading::is_read(&weak_editor, cx) {
+        return;
+    }
     let Some(main_editor) = weak_editor.upgrade() else {
         return;
     };
@@ -6626,6 +6760,8 @@ enum CellPiece {
 
 fn render_cell_pieces(
     cell_id: SharedString,
+    look: Look,
+    space: gpui::AbsoluteLength,
     pieces: &[CellPiece],
     math_color: Hsla,
     markdown_element: &dyn Fn(&Entity<Markdown>) -> MarkdownElement,
@@ -6656,9 +6792,9 @@ fn render_cell_pieces(
                         move || format!("{cell_id}-piece-{index}")
                     })
                     .min_w_0()
-                    .when(*space_before && index > 0, |this| this.ml(rems(0.3)))
+                    .when(*space_before && index > 0, |this| this.ml(space))
                     .when(*space_after && index + 1 < pieces.len(), |this| {
-                        this.mr(rems(0.3))
+                        this.mr(space)
                     })
                     .child(markdown_element(markdown))
                     .into_any_element(),
@@ -6687,6 +6823,7 @@ fn render_cell_pieces(
                                     *width_em,
                                     *height_em,
                                     font_size,
+                                    look,
                                     cx,
                                 );
                                 div()
@@ -6717,6 +6854,7 @@ fn render_cell_pieces(
                                 format!("${}$", key.source).into(),
                                 entry,
                                 font_size,
+                                look,
                                 cx,
                             ),
                         }
@@ -6737,12 +6875,27 @@ fn render_table_block(
     table_range: Range<Anchor>,
     indent_columns: u32,
 ) -> RenderBlock {
+    let known_columns = reading::table::KnownColumns::default();
     Arc::new(move |block_cx| {
+        let look = Look::of_weak(&editor, block_cx.app);
+        let measures = look.is_reading().then(|| Measures::new(block_cx.app));
         let style = {
-            let mut style = block_markdown_style(block_cx.window, block_cx.app);
+            let mut style = block_markdown_style(look, block_cx.window, block_cx.app);
             style.height_is_multiple_of_line_height = true;
+            if let Some(measures) = &measures {
+                let line_height = gpui::relative(measures.tight_line_height());
+                style.base_text_style.line_height = line_height;
+                style.container_style.text.line_height = Some(line_height);
+                style.paragraph_line_height = line_height;
+            }
             style
         };
+        let header_style = measures.is_some().then(|| {
+            let mut style = style.clone();
+            style.base_text_style.font_weight = TABLE_HEADER_WEIGHT;
+            style.container_style.text.font_weight = Some(TABLE_HEADER_WEIGHT);
+            style
+        });
         let gutter_width =
             block_cx.margins.gutter.full_width() + block_cx.em_width * indent_columns as f32;
         let max_width = block_cx.max_width;
@@ -6751,9 +6904,10 @@ fn render_table_block(
         // grid at the editor's visible width instead and scroll the overflow
         // inside the block: replace blocks never extend the editor's own
         // scroll range, so content past the viewport would be unreachable.
-        let editable = editor
-            .upgrade()
-            .is_some_and(|entity| !entity.read(block_cx.app).read_only(block_cx.app));
+        let editable = !look.is_reading()
+            && editor
+                .upgrade()
+                .is_some_and(|entity| !entity.read(block_cx.app).read_only(block_cx.app));
         let visible_width = editor
             .upgrade()
             .and_then(|entity| {
@@ -6772,8 +6926,10 @@ fn render_table_block(
             (visible_width - gutter_width - block_cx.margins.right - trailing_controls_width)
                 .max(gpui::px(200.));
         let colors = block_cx.app.theme().colors().clone();
+        let style_of_rows = style;
         let text_pressed = Rc::new(std::cell::Cell::new(false));
-        let cell_markdown_element = |markdown: &Entity<Markdown>| {
+        let is_read = look.is_reading();
+        let cell_markdown_element = |markdown: &Entity<Markdown>, style: &MarkdownStyle| {
             let editor = editor.clone();
             let text_pressed = text_pressed.clone();
             MarkdownElement::new(markdown.clone(), style.clone())
@@ -6784,8 +6940,8 @@ fn render_table_block(
                 // the markdown from taking focus for a selection; the cell's
                 // own press handler opens the cell editor instead.
                 .on_source_click(move |_, _, _, _| {
-                    text_pressed.set(true);
-                    true
+                    text_pressed.set(!is_read);
+                    !is_read
                 })
         };
 
@@ -6871,9 +7027,8 @@ fn render_table_block(
         // `block_cx.em_width` is the ink width of `m`, narrower than the
         // advance, so it would still wrap.
         let character_width = {
-            let settings = theme_settings::ThemeSettings::get_global(block_cx.app);
-            let font = note_font(block_cx.app);
-            let font_size = settings.buffer_font_size(block_cx.app);
+            let font = look.font(block_cx.app);
+            let font_size = look.text_size(block_cx.app);
             let text_system = block_cx.window.text_system();
             let font_id = text_system.resolve_font(&font);
             text_system
@@ -6893,12 +7048,39 @@ fn render_table_block(
         // The grid needs its explicit content width: fixed-width cells only
         // overflow their rows visually, so without it the scroll container
         // measures no overflow and refuses to scroll.
-        let column_widths =
-            fit_table_column_widths(&column_metrics, grid_max_width - handle_width, column_width);
+        let column_widths = match &measures {
+            None => fit_table_column_widths(
+                &column_metrics,
+                grid_max_width - handle_width,
+                column_width,
+            ),
+            Some(measures) => {
+                let columns = known_columns.get(
+                    std::iter::once(&header_markdown).chain(&rows_markdown),
+                    block_cx.window,
+                    block_cx.app,
+                );
+                let (padding, _) = measures.cell_padding();
+                // The first column has a line on both of its sides.
+                let edge = gpui::px(1.);
+                fit_table_column_widths(&columns, grid_max_width - edge, |content| {
+                    (gpui::px(content) + padding * 2. + edge).max(measures.least_table_column())
+                })
+            }
+        };
         let fallback_column_width = column_width(8.);
         let grid_width = column_widths
             .iter()
-            .fold(handle_width, |total, width| total + *width);
+            .fold(handle_width, |total, width| total + *width)
+            + gpui::px(if look.is_reading() { 1. } else { 0. });
+
+        let space: gpui::AbsoluteLength = match look {
+            Look::Writing => rems(0.3).into(),
+            Look::Reading => {
+                let text_size = look.text_size(block_cx.app);
+                reading::page::space_width(text_size, block_cx.app).into()
+            }
+        };
 
         let render_cell = |cell_range: &Range<Anchor>,
                            pieces: &[CellPiece],
@@ -6945,10 +7127,13 @@ fn render_table_block(
                 }
                 _ => None,
             };
-            let width = column_widths
+            let mut width = column_widths
                 .get(column)
                 .copied()
                 .unwrap_or(fallback_column_width);
+            if look.is_reading() && column == 0 {
+                width += gpui::px(1.);
+            }
             let is_active = match (&resolved, &active_range) {
                 (Some(snapshot), Some(active)) => {
                     let start = cell_range.start.to_offset(snapshot).0;
@@ -6975,14 +7160,27 @@ fn render_table_block(
                 })
                 .flex_none()
                 .w(width)
-                .px_2()
-                .py_1()
-                .min_h(block_cx.line_height + gpui::px(10.))
+                .map(|this| match &measures {
+                    None => this
+                        .px_2()
+                        .py_1()
+                        .min_h(block_cx.line_height + gpui::px(10.)),
+                    Some(measures) => {
+                        let (beside, above) = measures.cell_padding();
+                        this.px(beside)
+                            .py(above)
+                            .line_height(gpui::relative(measures.tight_line_height()))
+                    }
+                })
                 .border_r_1()
                 .border_b_1()
                 .when(column == 0, |this| this.border_l_1())
                 .when(is_header, |this| this.border_t_1())
-                .border_color(colors.border_variant)
+                .border_color(if look.is_reading() {
+                    reading::page::line_color(&editor, block_cx.app)
+                } else {
+                    colors.border_variant
+                })
                 .flex()
                 .items_center()
                 .map(|this| match alignment {
@@ -6990,9 +7188,11 @@ fn render_table_block(
                     CellAlignment::Right => this.justify_end(),
                     _ => this,
                 })
-                .when(is_header, |this| {
-                    this.bg(colors.elevated_surface_background)
-                        .font_weight(FontWeight::BOLD)
+                .when(is_header, |this| match look {
+                    Look::Writing => this
+                        .bg(colors.elevated_surface_background)
+                        .font_weight(FontWeight::BOLD),
+                    Look::Reading => this.font_weight(TABLE_HEADER_WEIGHT),
                 })
                 .when(in_selected_unit, |this| {
                     this.bg(colors.element_selected)
@@ -7111,17 +7311,27 @@ fn render_table_block(
                     // whole unwrapped line. The cell itself still shrinks to
                     // its column share, so long content spills over the border
                     // instead of wrapping.
-                    .child(render_cell_pieces(
-                        format!(
-                            "mdlp-cell-{}-{column}",
-                            data_row
-                                .map(|row| row.to_string())
-                                .unwrap_or_else(|| "h".into())
-                        )
-                        .into(),
-                        pieces,
-                        colors.editor_foreground,
-                        &cell_markdown_element,
+                    .child(reading::marked(
+                        render_cell_pieces(
+                            format!(
+                                "mdlp-cell-{}-{column}",
+                                data_row
+                                    .map(|row| row.to_string())
+                                    .unwrap_or_else(|| "h".into())
+                            )
+                            .into(),
+                            look,
+                            space,
+                            pieces,
+                            colors.editor_foreground,
+                            &|markdown| {
+                                let style = header_style.as_ref().filter(|_| is_header);
+                                cell_markdown_element(markdown, style.unwrap_or(&style_of_rows))
+                            },
+                        ),
+                        &editor,
+                        &cell_range,
+                        block_cx.app,
                     ))
                     .cursor_text()
                     .on_mouse_down(MouseButton::Left, {
@@ -7851,44 +8061,56 @@ fn render_image_block(
     image_cache: Entity<RetainAllImageCache>,
 ) -> RenderBlock {
     Arc::new(move |block_cx| {
-        let mut style = block_markdown_style(block_cx.window, block_cx.app);
+        let look = Look::of_weak(&editor, block_cx.app);
+        let mut style = block_markdown_style(look, block_cx.window, block_cx.app);
         // Suppress the paragraph's trailing margin so the selection border
         // hugs the image instead of leaving a gap beneath it.
         style.height_is_multiple_of_line_height = true;
         let start = range.start;
         let gutter_width =
             block_cx.margins.gutter.full_width() + block_cx.em_width * indent_columns as f32;
-        let max_width = block_cx.max_width;
+        let max_width = match look {
+            Look::Writing => block_cx.max_width,
+            Look::Reading => block_cx.max_width - gutter_width,
+        };
+        // Images render at their explicit width, or capped at two thirds of
+        // the pane so screenshots do not dominate the note. The column of a
+        // page being read is narrow enough by itself.
+        let widest = match look {
+            Look::Writing => max_width * 0.66,
+            Look::Reading => max_width,
+        };
         let accent = block_cx.app.theme().colors().text_accent;
         let surface = block_cx.app.theme().colors().elevated_surface_background;
 
-        // Images render at their explicit width, or capped at two thirds of
-        // the pane so screenshots do not dominate the note.
         let content_width = display_width
             .map(|width| gpui::px(width).min(max_width))
             .map(gpui::Length::from);
 
         // In a callout's body, moving or resizing would edit a copy.
-        let editable = editor
-            .upgrade()
-            .is_some_and(|editor| !editor.read(block_cx.app).read_only(block_cx.app));
-        let selected = editor
-            .upgrade()
-            .map(|editor_entity| {
-                let editor_ref = editor_entity.read(block_cx.app);
-                let snapshot = editor_ref
-                    .buffer()
-                    .read(block_cx.app)
-                    .snapshot(block_cx.app);
-                editor_ref
-                    .addon::<LivePreviewAddon>()
-                    .and_then(|addon| addon.selected_image.as_ref())
-                    .is_some_and(|selection| {
-                        selection.start.to_offset(&snapshot) == range.start.to_offset(&snapshot)
-                            && selection.end.to_offset(&snapshot) == range.end.to_offset(&snapshot)
-                    })
-            })
-            .unwrap_or(false);
+        let editable = !look.is_reading()
+            && editor
+                .upgrade()
+                .is_some_and(|editor| !editor.read(block_cx.app).read_only(block_cx.app));
+        let selected = !look.is_reading()
+            && editor
+                .upgrade()
+                .map(|editor_entity| {
+                    let editor_ref = editor_entity.read(block_cx.app);
+                    let snapshot = editor_ref
+                        .buffer()
+                        .read(block_cx.app)
+                        .snapshot(block_cx.app);
+                    editor_ref
+                        .addon::<LivePreviewAddon>()
+                        .and_then(|addon| addon.selected_image.as_ref())
+                        .is_some_and(|selection| {
+                            selection.start.to_offset(&snapshot) == range.start.to_offset(&snapshot)
+                                && selection.end.to_offset(&snapshot)
+                                    == range.end.to_offset(&snapshot)
+                        })
+                })
+                .unwrap_or(false);
 
         let select_editor = editor.clone();
         let select_range = range.clone();
@@ -7997,7 +8219,7 @@ fn render_image_block(
                     this.border_color(gpui::transparent_black())
                 }
             })
-            .when(content_width.is_none(), |this| this.max_w(max_width * 0.66))
+            .when(content_width.is_none(), |this| this.max_w(widest))
             .child(image_content)
             .when(editable, |this| {
                 this.on_drag(
@@ -8072,9 +8294,12 @@ fn render_image_block(
         div()
             .pl(gutter_width)
             .w(max_width)
-            .cursor_pointer()
-            .on_mouse_down(MouseButton::Left, move |_, _window, cx| {
+            .cursor(reading::widget_cursor(&select_editor, block_cx.app))
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 cx.stop_propagation();
+                if reading::is_read(&select_editor, cx) {
+                    return reading::press_widget(&select_editor, window, cx);
+                }
                 select_editor
                     .update(cx, |editor, cx| {
                         if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
@@ -8094,7 +8319,10 @@ fn render_image_block(
                 let range = menu_range.clone();
                 menu_editor
                     .update(cx, |editor, cx| {
-                        if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+                        if let Some(addon) = editor
+                            .addon_mut::<LivePreviewAddon>()
+                            .filter(|addon| !addon.reading.on)
+                        {
                             addon.selected_image = Some(range);
                         }
                         let menu =
@@ -8406,6 +8634,9 @@ fn move_image_to_row(
     }
 }
 
+/// Of the headings these lists are written under, as a rule.
+const REFERENCES_LEVEL: u8 = 2;
+
 fn render_references_block(
     editor: WeakEntity<Editor>,
     range: Range<Anchor>,
@@ -8422,9 +8653,13 @@ fn render_references_block(
         let text_color = block_cx.app.theme().colors().text;
         let link_color = block_cx.app.theme().colors().text_accent;
         let warning_color = block_cx.app.theme().status().warning;
-        let entry_gap = theme_settings::ThemeSettings::get_global(block_cx.app)
-            .buffer_font_size(block_cx.app)
-            * 1.2;
+        let look = Look::of_weak(&editor, block_cx.app);
+        let entry_gap = match look {
+            Look::Writing => look.text_size(block_cx.app) * 1.2,
+            Look::Reading => Measures::new(block_cx.app).between_paragraphs(),
+        };
+        let heading_metrics = look.heading(REFERENCES_LEVEL, block_cx.app);
+        let heading_color = look.heading_color(REFERENCES_LEVEL, block_cx.app);
         let gutter_width =
             block_cx.margins.gutter.full_width() + block_cx.em_width * indent_columns as f32;
         // `max_width` includes the editor's horizontal scroll range (see the
@@ -8446,7 +8681,7 @@ fn render_references_block(
             .w(block_cx.max_width)
             .flex()
             .flex_col()
-            .cursor_pointer()
+            .cursor(reading::widget_cursor(&editor, block_cx.app))
             .text_color(text_color)
             .on_mouse_down(
                 MouseButton::Left,
@@ -8455,9 +8690,15 @@ fn render_references_block(
             .child(
                 div()
                     .w(text_width)
-                    .text_xl()
-                    .font_weight(FontWeight::BOLD)
-                    .pb_2()
+                    .map(|this| match look {
+                        Look::Writing => this.text_xl().font_weight(FontWeight::BOLD).pb_2(),
+                        Look::Reading => this
+                            .text_size(heading_metrics.font_size)
+                            .line_height(heading_metrics.content_line_height)
+                            .font_weight(heading_metrics.text.font_weight)
+                            .text_color(heading_color)
+                            .pb(Measures::new(block_cx.app).below_heading()),
+                    })
                     .child(heading.clone()),
             )
             // Entries wrap at the body's line height and sit Typst's
@@ -8508,21 +8749,33 @@ fn render_rule_block(
     Arc::new(move |block_cx| {
         let editor = editor.clone();
         let start = range.start;
-        let border_color = block_cx.app.theme().colors().border;
+        let look = Look::of_weak(&editor, block_cx.app);
+        let (border_color, height, thickness) = match look {
+            Look::Writing => (
+                block_cx.app.theme().colors().border,
+                block_cx.line_height,
+                gpui::px(2.),
+            ),
+            Look::Reading => (
+                reading::page::line_color(&editor, block_cx.app),
+                gpui::px(1.),
+                gpui::px(1.),
+            ),
+        };
         let gutter_width =
             block_cx.margins.gutter.full_width() + block_cx.em_width * indent_columns as f32;
         div()
             .pl(gutter_width)
             .w(block_cx.max_width)
-            .h(block_cx.line_height)
+            .h(height)
             .flex()
             .items_center()
-            .cursor_pointer()
+            .cursor(reading::widget_cursor(&editor, block_cx.app))
             .on_mouse_down(
                 MouseButton::Left,
                 reveal_source_on_mouse_down(editor, start),
             )
-            .child(div().flex_1().h(gpui::px(2.)).bg(border_color))
+            .child(div().flex_1().h(thickness).bg(border_color))
             .into_any_element()
     })
 }
@@ -8664,6 +8917,7 @@ fn open_markdown_link_from(
         return;
     };
 
+    let origin = editor.clone();
     let pdf_page_index = pdf_page::pdf_target(destination).map(|(_, page_index)| page_index);
     let path_style = project.read(cx).path_style(cx);
     let named_file = (!decoded.is_empty() && !path_style.is_absolute(Path::new(&decoded)))
@@ -8675,7 +8929,7 @@ fn open_markdown_link_from(
             if let Some(fragment) = fragment {
                 editor
                     .update(cx, |editor, cx| {
-                        jump_to_heading(editor, &fragment, window, cx)
+                        jump_to_heading(editor, &fragment, true, window, cx)
                     })
                     .log_err();
             }
@@ -8732,6 +8986,9 @@ fn open_markdown_link_from(
             if let Some(found) = found_by_name {
                 path = found;
             } else if !is_file {
+                if cx.update(|_, cx| reading::passes_over_missing(&origin, cx))? {
+                    return anyhow::Ok(());
+                }
                 workspace.update(cx, |workspace, cx| {
                     workspace.show_toast(
                         workspace::Toast::new(
@@ -8759,8 +9016,9 @@ fn open_markdown_link_from(
             if let Some(fragment) = fragment
                 && let Some(opened) = item.downcast::<Editor>()
             {
+                let leaves_here = origin == opened;
                 opened.update_in(cx, |editor, window, cx| {
-                    jump_to_heading(editor, &fragment, window, cx)
+                    jump_to_heading(editor, &fragment, leaves_here, window, cx)
                 })?;
             }
             anyhow::Ok(())
@@ -8813,7 +9071,7 @@ fn open_wikilink(editor: &WeakEntity<Editor>, target: &str, window: &mut Window,
             if let Some(section) = section {
                 editor
                     .update(cx, |editor, cx| {
-                        jump_to_heading(editor, &section, window, cx)
+                        jump_to_heading(editor, &section, true, window, cx)
                     })
                     .log_err();
             }
@@ -8843,14 +9101,16 @@ fn open_wikilink(editor: &WeakEntity<Editor>, target: &str, window: &mut Window,
     let open = workspace.update(cx, |workspace, cx| {
         workspace.open_path(path, None, true, window, cx)
     });
+    let origin = editor.clone();
     window
         .spawn(cx, async move |cx| {
             let item = open.await?;
             if let Some(section) = section
                 && let Some(opened) = item.downcast::<Editor>()
             {
+                let leaves_here = origin == opened;
                 opened.update_in(cx, |editor, window, cx| {
-                    jump_to_heading(editor, &section, window, cx)
+                    jump_to_heading(editor, &section, leaves_here, window, cx)
                 })?;
             }
             anyhow::Ok(())
@@ -8861,16 +9121,20 @@ fn open_wikilink(editor: &WeakEntity<Editor>, target: &str, window: &mut Window,
 /// Moves the cursor to the heading or block `section` names, scrolling it into
 /// view. Markdown fragments usually spell the heading as a slug (`#my-heading`
 /// for `# My Heading`), so a slug of the title matches too. A note without that
-/// section is left where it is.
+/// section is left where it is. `leaves_here` says that the link was in this note.
 fn jump_to_heading(
     editor: &mut Editor,
     section: &str,
+    leaves_here: bool,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
     let snapshot = editor.buffer().read(cx).snapshot(cx);
     if let Some(range) = sections::section_range(&snapshot.text(), section) {
         let start = MultiBufferOffset(range.start);
+        if reading::jump_to(editor, start, leaves_here, window, cx) {
+            return;
+        }
         editor.change_selections(
             editor::SelectionEffects::scroll(editor::scroll::Autoscroll::center()),
             window,
@@ -8954,7 +9218,7 @@ fn render_embed_block(
         div()
             .pl(gutter_width)
             .w(block_cx.max_width)
-            .cursor_pointer()
+            .cursor(reading::widget_cursor(&editor, block_cx.app))
             .on_mouse_down(
                 MouseButton::Left,
                 reveal_source_on_mouse_down(editor.clone(), start),
@@ -9083,6 +9347,22 @@ fn render_callout_block(
         // callout on screen.
         let title_id = block_cx.block_id;
         let start = range.start;
+        if Look::of_weak(&editor, block_cx.app).is_reading() {
+            return reading::callout::render(
+                kind,
+                &title,
+                body.as_ref(),
+                reading::callout::Folding {
+                    is_possible: collapsible,
+                    is_folded: collapsed,
+                },
+                &editor,
+                &range,
+                gutter_width,
+                width,
+                block_cx,
+            );
+        }
         // A folded title is cut short so that its triangle still fits.
         let title_gap = rems(0.375);
         let rem_size = block_cx.window.rem_size();
@@ -9099,6 +9379,7 @@ fn render_callout_block(
             block_cx.window,
             block_cx.app,
         );
+        let title_element = reading::marked_title(title_element, &editor, &range, block_cx.app);
         let editor_body = body
             .as_ref()
             .map(|body| body.render(block_cx.window, block_cx.app));
@@ -9111,7 +9392,7 @@ fn render_callout_block(
             })
             .pl(gutter_width)
             .w(width)
-            .cursor_pointer()
+            .cursor(reading::widget_cursor(&editor, block_cx.app))
             .on_mouse_down(
                 MouseButton::Left,
                 reveal_source_on_mouse_down(editor.clone(), start),
@@ -9215,7 +9496,7 @@ fn render_quote_block(
             .h_full()
             .pl(gutter_width)
             .w(max_width)
-            .cursor_pointer()
+            .cursor(reading::widget_cursor(&editor, block_cx.app))
             .on_mouse_down(
                 MouseButton::Left,
                 reveal_source_on_mouse_down(editor.clone(), start),
@@ -9296,6 +9577,8 @@ struct CalloutParent {
     quarto: bool,
     /// A comment that opens in the callout's title goes on in the body.
     starts_in_comment: bool,
+    /// Whether the note is being read. See [`reading`].
+    reading: bool,
 }
 
 impl CalloutParent {
@@ -9353,17 +9636,28 @@ const CALLOUT_SYNC_PARSE_TIMEOUT: std::time::Duration = std::time::Duration::fro
 
 impl CalloutBodyEditor {
     fn render(&self, window: &mut Window, cx: &mut App) -> CalloutBodyElement {
-        let (editor, muted) = {
+        let (editor, muted, look) = {
             let state = self.body.state.lock();
-            (state.editor.clone(), state.parent.muted_text())
+            let look = if state.parent.reading {
+                Look::Reading
+            } else {
+                Look::Writing
+            };
+            (state.editor.clone(), state.parent.muted_text(), look)
         };
         let editor = editor.unwrap_or_else(|| {
             let (source, parent) = {
                 let state = self.body.state.lock();
                 (state.source.clone(), state.parent.clone())
             };
+            let outer_editor = parent.editor.clone();
             let editor = self.create_editor(source, parent, window, cx);
             self.body.state.lock().editor = Some(editor.clone());
+            if reading::is_read(&outer_editor, cx) {
+                cx.defer(move |cx| {
+                    outer_editor.update(cx, reading::mark_matches).ok();
+                });
+            }
             editor
         });
         {
@@ -9378,16 +9672,9 @@ impl CalloutBodyEditor {
                 .drawn
                 .insert(editor.entity_id(), Arc::downgrade(&self.body));
         }
-        let settings = theme_settings::ThemeSettings::get_global(cx);
         let text_style = TextStyleRefinement {
             color: muted.then(|| cx.theme().colors().text_muted),
-            font_family: Some(note_font(cx).family),
-            font_features: Some(settings.buffer_font.features.clone()),
-            font_fallbacks: settings.buffer_font.fallbacks.clone(),
-            font_size: Some(settings.buffer_font_size(cx).into()),
-            font_weight: Some(settings.buffer_font.weight),
-            line_height: Some(gpui::relative(settings.buffer_line_height.value())),
-            ..Default::default()
+            ..look.text_style(cx)
         };
         editor.update(cx, |editor, _| editor.set_text_style_refinement(text_style));
         CalloutBodyElement {
@@ -9452,6 +9739,9 @@ impl CalloutBodyEditor {
             .subscribe(&editor, cx, |body, event, window, cx| {
                 if !matches!(event, EditorEvent::SelectionsChanged { .. }) {
                     return;
+                }
+                if reading::is_reading(body.read(cx)) {
+                    return reading::body_selected(&body, window, cx);
                 }
                 let body = body.read(cx);
                 let Some(parent) = body
@@ -9585,6 +9875,7 @@ fn set_callout_parent(body: &mut Editor, parent: CalloutParent, cx: &mut Context
             || current.quarto != parent.quarto
             || current.note_text != parent.note_text
             || current.muted_text() != parent.muted_text()
+            || current.reading != parent.reading
     });
     addon.callout = Some(parent);
     if draws_differently {
@@ -9706,13 +9997,15 @@ fn render_math_block(
         let horizontal_padding = block_cx.em_width;
         let available_width = text_width - horizontal_padding * 2.0;
         let cx = &mut *block_cx.app;
-        let font_size = theme_settings::ThemeSettings::get_global(cx).buffer_font_size(cx);
+        let look = Look::of_weak(&editor, cx);
+        let font_size = look.text_size(cx);
         let text_color = cx.theme().colors().editor_foreground;
         let key = MathKey {
             source: source.clone(),
             style: MathStyle::Display,
         };
 
+        let is_read = reading::is_read(&editor, cx);
         let content = match cx
             .try_global::<MathCache>()
             .and_then(|cache| cache.entries.get(&key))
@@ -9729,8 +10022,8 @@ fn render_math_block(
                     width_em: *width_em,
                     height_em: *height_em,
                 };
-                let height = drawing.size(font_size, available_width).height;
-                let element = drawing.element(font_size, available_width, text_color);
+                let height = drawing.size(font_size, look, available_width).height;
+                let element = drawing.element(font_size, look, available_width, text_color);
                 // Typing lifts the sheet, and then all of it was drawn last.
                 if !is_covered {
                     *last_drawing.lock() = Some(drawing);
@@ -9742,7 +10035,7 @@ fn render_math_block(
                     // Below its own source the formula is still being written.
                     .children(number_check::mismatch_line(
                         block_cx.block_id,
-                        number_mismatch.as_ref().filter(|_| !below),
+                        number_mismatch.as_ref().filter(|_| !below && !is_read),
                         height,
                         cx,
                     ))
@@ -9762,24 +10055,34 @@ fn render_math_block(
                     source.clone(),
                     entry,
                     font_size,
+                    look,
                     cx,
                 ))
                 .into_any_element(),
         };
 
+        let content = reading::marked(content, &editor, &range, cx);
+        let cx = &*cx;
         div()
             .w(gutter_width + text_width)
             .pl(gutter_width + horizontal_padding)
             .pr(horizontal_padding)
-            .py(block_cx.line_height * 0.25)
+            .map(|this| match look {
+                Look::Writing => this.py(block_cx.line_height * 0.25),
+                Look::Reading => {
+                    let (above, below) = Measures::new(cx).beside_formula();
+                    this.pt(above).pb(below)
+                }
+            })
             .flex()
             .justify_center()
             .items_center()
             .when(!below, |this| {
-                this.cursor_pointer().on_mouse_down(
-                    MouseButton::Left,
-                    reveal_source_on_mouse_down(editor, start),
-                )
+                this.cursor(reading::widget_cursor(&editor, cx))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        reveal_source_on_mouse_down(editor, start),
+                    )
             })
             .child(content)
             .into_any_element()
@@ -9981,6 +10284,9 @@ fn set_property_value(
     new_value: &str,
     cx: &mut App,
 ) {
+    if reading::is_read(editor, cx) {
+        return;
+    }
     editor
         .update(cx, |editor, cx| {
             let snapshot = editor.buffer().read(cx).snapshot(cx);
@@ -10012,6 +10318,9 @@ fn start_property_edit(
     window: &mut Window,
     cx: &mut App,
 ) {
+    if reading::is_read(&weak_editor, cx) {
+        return;
+    }
     let Some(main_editor) = weak_editor.upgrade() else {
         return;
     };
@@ -10049,6 +10358,9 @@ fn start_add_property(
     window: &mut Window,
     cx: &mut App,
 ) {
+    if reading::is_read(&weak_editor, cx) {
+        return;
+    }
     let Some(main_editor) = weak_editor.upgrade() else {
         return;
     };
@@ -10239,6 +10551,7 @@ fn render_frontmatter_block(
         let colors = block_cx.app.theme().colors().clone();
         let gutter_width = block_cx.margins.gutter.full_width();
         let max_width = block_cx.max_width;
+        let is_read = reading::is_read(&editor, block_cx.app);
 
         // The single-line editor mounted in the row being edited, if any.
         let active = editor.upgrade().and_then(|entity| {
@@ -10261,6 +10574,9 @@ fn render_frontmatter_block(
             let weak = editor.clone();
             let reveal_range = range.clone();
             move |window: &mut Window, cx: &mut App| {
+                if reading::is_read(&weak, cx) {
+                    return;
+                }
                 weak.update(cx, |editor, cx| {
                     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
                         addon.source_revealed = Some(reveal_range.clone());
@@ -10489,17 +10805,20 @@ fn render_frontmatter_block(
                     // paints the replaced first line's cursor at the block's
                     // origin, and the background is what keeps that bar from
                     // showing through the breathing room.
-                    .pt(gpui::px(14.))
-                    .bg(colors.editor_background)
+                    .when(!is_read, |this| {
+                        this.pt(gpui::px(14.)).bg(colors.editor_background)
+                    })
                     .gap_1()
                     .text_size(rems(0.85))
                     .child(
                         h_flex()
                             .items_start()
                             .child(table.flex_grow(1.))
-                            .child(v_flex().w(gpui::px(22.)).child(source_button)),
+                            .when(!is_read, |this| {
+                                this.child(v_flex().w(gpui::px(22.)).child(source_button))
+                            }),
                     )
-                    .child(add_property),
+                    .when(!is_read, |this| this.child(add_property)),
             )
             .into_any_element()
     })
@@ -10642,7 +10961,7 @@ fn block_quote_border_color(cx: &App) -> Hsla {
     }
 }
 
-fn block_markdown_style(window: &Window, cx: &App) -> MarkdownStyle {
+fn block_markdown_style(look: Look, window: &Window, cx: &App) -> MarkdownStyle {
     let mut style = MarkdownStyle::themed(MarkdownFont::Editor, window, cx);
     // A quote marker needs foreground contrast; theme borders can blend into the editor background.
     let quote_settings = MarkdownLivePreviewSettings::get_global(cx);
@@ -10650,34 +10969,45 @@ fn block_markdown_style(window: &Window, cx: &App) -> MarkdownStyle {
     style.block_quote_gap = quote_settings.block_quote_gap.map(gpui::px);
     style.block_quote_border_color = block_quote_border_color(cx);
     let settings = theme_settings::ThemeSettings::get_global(cx);
-    let font_family = note_font(cx).family;
+    let font = look.font(cx);
+    let font_family = font.family.clone();
+    let line_height = gpui::relative(match look {
+        Look::Writing => settings.buffer_line_height.value(),
+        Look::Reading => look.line_height(cx),
+    });
     // Rendered prose must retain the source editor's metrics rather than the
     // UI typography that MarkdownFont::Editor uses for general Markdown views.
     let typography = TextStyleRefinement {
         font_family: Some(font_family.clone()),
-        font_features: Some(settings.buffer_font.features.clone()),
-        font_fallbacks: settings.buffer_font.fallbacks.clone(),
-        font_size: Some(settings.buffer_font_size(cx).into()),
-        font_weight: Some(settings.buffer_font.weight),
-        line_height: Some(gpui::relative(settings.buffer_line_height.value())),
+        font_features: Some(font.features),
+        font_fallbacks: font.fallbacks.clone(),
+        font_size: Some(look.text_size(cx).into()),
+        font_weight: Some(font.weight),
+        line_height: Some(line_height),
         ..Default::default()
     };
     style.base_text_style.refine(&typography);
-    style.base_text_style.font_fallbacks = settings.buffer_font.fallbacks.clone();
+    style.base_text_style.font_fallbacks = font.fallbacks;
     style.container_style.text = typography;
-    style.paragraph_line_height = gpui::relative(settings.buffer_line_height.value());
+    style.paragraph_line_height = line_height;
     style.heading.text.font_family = Some(font_family.clone());
     let code_font_family = settings.markdown_preview_code_font_family().clone();
     style.inline_code.font_family = Some(code_font_family.clone());
     style.code_block.text.font_family = Some(code_font_family);
+    if look.is_reading() {
+        let text_size = look.text_size(cx);
+        style.inline_code.font_size = Some(text_size.into());
+        style.code_block.text.font_size = Some((text_size * CODE_SCALE).into());
+        style.code_block.text.line_height = Some(line_height);
+    }
 
     let heading = |level| {
-        let metrics = heading_metrics(Some(level), cx);
+        let metrics = look.heading(level, cx);
         Some(TextStyleRefinement {
             font_family: Some(font_family.clone()),
             font_size: Some(metrics.font_size.into()),
             font_weight: Some(metrics.text.font_weight),
-            color: (level == 6).then_some(cx.theme().colors().text_muted),
+            color: (level == 6 || look.is_reading()).then(|| look.heading_color(level, cx)),
             line_height: Some(metrics.content_line_height.into()),
             ..Default::default()
         })
@@ -10740,6 +11070,7 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
         definitions: Vec::new(),
         definition_ranges: Vec::new(),
         ordered_markers: Vec::new(),
+        list_items: Vec::new(),
         citations: Vec::new(),
         citation_groups: Vec::new(),
         bare_citations: Vec::new(),
@@ -10804,6 +11135,7 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
         definitions,
         definition_ranges,
         ordered_markers,
+        list_items,
         citations,
         citation_groups,
         bare_citations,
@@ -10869,6 +11201,7 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
         definitions: definitions.join("\n"),
         definition_ranges,
         ordered_markers,
+        list_items,
         citations,
         citation_groups,
         bare_citations,
@@ -10912,6 +11245,7 @@ struct Extraction<'a> {
     definitions: Vec<String>,
     definition_ranges: Vec<Range<Anchor>>,
     ordered_markers: Vec<Range<Anchor>>,
+    list_items: Vec<reading::page::ListItem>,
     citations: Vec<Range<Anchor>>,
     citation_groups: Vec<Range<Anchor>>,
     bare_citations: Vec<Range<Anchor>>,
@@ -11576,6 +11910,7 @@ impl Extraction<'_> {
                 }
                 "list_item" => {
                     self.list_item_markers(node);
+                    self.list_item(node);
                     push_children(node, &mut stack);
                 }
                 "inline" => self.prose_regions.push(node.byte_range()),
@@ -13372,6 +13707,7 @@ mod note_files;
 mod number_check;
 mod pdf_page;
 mod question_strip;
+pub mod reading;
 mod sections;
 mod sheet;
 mod still_page;

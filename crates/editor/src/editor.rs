@@ -58,6 +58,8 @@ mod edit_prediction_tests;
 mod editor_block_comment_tests;
 #[cfg(test)]
 mod editor_tests;
+mod page; // SUZURI
+mod page_column; // SUZURI
 mod signature_help;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test;
@@ -133,6 +135,8 @@ pub use multi_buffer::{
     MultiBufferOffset, MultiBufferOffsetUtf16, MultiBufferSnapshot, PathKey, RowInfo, ToOffset,
     ToPoint,
 };
+pub use page::{PageLink, RangeColors}; // SUZURI
+pub use page_column::PageColumn; // SUZURI
 pub use split::{DiffStyleControls, SplittableEditor, ToggleSplitDiff};
 pub use split_editor_view::SplitEditorView;
 pub use text::Bias;
@@ -892,6 +896,17 @@ pub trait Addon: 'static {
         None
     }
 
+    // SUZURI: Whether the editor shows a finished page to read, not a text to write in. See
+    // `Editor::is_page`.
+    fn is_page(&self) -> bool {
+        false
+    }
+
+    // SUZURI: What a plain click on the text of a page opens.
+    fn link_at(&self, _: MultiBufferOffset, _: &MultiBufferSnapshot) -> Option<PageLink> {
+        None
+    }
+
     fn extend_key_context(&self, _: &mut KeyContext, _: &App) {}
 
     fn render_buffer_header_controls(
@@ -1133,6 +1148,9 @@ pub struct Editor {
     /// When inline assist editors are linked, they all render cursors because
     /// typing enters text into each of them, even the ones that aren't focused.
     pub(crate) show_cursor_when_unfocused: bool,
+    hide_local_cursors: bool,        // SUZURI: see `set_show_local_cursors`
+    is_over_page_link: bool,         // SUZURI: see `page`
+    page_column: Option<PageColumn>, // SUZURI
     columnar_selection_state: Option<ColumnarSelectionState>,
     add_selections_state: Option<AddSelectionsState>,
     select_next_state: Option<SelectNextState>,
@@ -1410,6 +1428,7 @@ pub struct EditorSnapshot {
     pub mode: EditorMode,
     show_gutter: bool,
     offset_content: bool,
+    page_column: Option<PageColumn>, // SUZURI
     sticky_line_number_digits: usize,
     show_line_numbers: Option<bool>,
     number_deleted_lines: bool,
@@ -2519,6 +2538,9 @@ impl Editor {
         let mut editor = Self {
             focus_handle,
             show_cursor_when_unfocused: false,
+            hide_local_cursors: false, // SUZURI
+            is_over_page_link: false,  // SUZURI
+            page_column: None,         // SUZURI
             last_focused_descendant: None,
             buffer: multi_buffer.clone(),
             display_map: display_map.clone(),
@@ -2999,7 +3021,9 @@ impl Editor {
         }
 
         // Disable vim contexts when a sub-editor (e.g. rename/inline assistant) is focused.
-        if !self.focus_handle(cx).contains_focused(window, cx)
+        // SUZURI: What has the focus on a page is a part of it, such as a selected cell.
+        if self.is_page()
+            || !self.focus_handle(cx).contains_focused(window, cx)
             || (self.is_focused(window) || self.mouse_menu_is_focused(window, cx))
         {
             for addon in self.addons.values() {
@@ -3305,8 +3329,9 @@ impl Editor {
 
         EditorSnapshot {
             mode: self.mode.clone(),
-            show_gutter: self.show_gutter,
+            show_gutter: self.show_gutter && !self.is_page(), // SUZURI
             offset_content: self.offset_content,
+            page_column: self.page_column, // SUZURI
             sticky_line_number_digits: self
                 .search_results_hold
                 .map_or(0, |hold| hold.min_line_number_digits),
@@ -3326,8 +3351,11 @@ impl Editor {
                 .as_ref()
                 .map(|display_map| display_map.update(cx, |map, cx| map.snapshot(cx))),
             is_focused: self.focus_handle.is_focused(window),
+            // SUZURI
             current_line_highlight: self
-                .current_line_highlight
+                .is_page()
+                .then_some(CurrentLineHighlight::None)
+                .or(self.current_line_highlight)
                 .unwrap_or_else(|| EditorSettings::get_global(cx).current_line_highlight),
             gutter_hovered: self.gutter_hovered,
         }
@@ -3586,7 +3614,9 @@ impl Editor {
     }
 
     pub fn read_only(&self, cx: &App) -> bool {
-        self.read_only || self.buffer.read(cx).read_only()
+        // SUZURI: Nothing can be typed into a page. What asks `capability` instead still can
+        // save it.
+        self.read_only || self.is_page() || self.buffer.read(cx).read_only()
     }
 
     pub fn set_read_only(&mut self, read_only: bool) {
@@ -5073,7 +5103,8 @@ impl Editor {
     }
 
     fn current_user_player_color(&self, cx: &mut App) -> PlayerColor {
-        if self.read_only(cx) {
+        // SUZURI: What is selected on a page looks as it does while writing.
+        if self.read_only(cx) && !self.is_page() {
             cx.theme().players().read_only()
         } else {
             self.style.as_ref().unwrap().local_player
@@ -9295,7 +9326,7 @@ impl Editor {
     pub fn minimap(&self) -> Option<&Entity<Self>> {
         self.minimap
             .as_ref()
-            .filter(|_| self.minimap_visibility.visible())
+            .filter(|_| self.minimap_visibility.visible() && !self.is_page()) // SUZURI: page
     }
 
     pub fn set_masked(&mut self, masked: bool, cx: &mut Context<Self>) {
@@ -10245,6 +10276,7 @@ impl Editor {
     pub fn show_local_cursors(&self, window: &mut Window, cx: &mut App) -> bool {
         (self.read_only(cx) || self.blink_manager.read(cx).visible())
             && self.focus_handle.is_focused(window)
+            && !self.hide_local_cursors // SUZURI
     }
 
     pub fn set_show_cursor_when_unfocused(&mut self, is_enabled: bool, cx: &mut Context<Self>) {

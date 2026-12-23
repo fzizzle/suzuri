@@ -12,6 +12,7 @@ use gpui::{ClickEvent, px};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 use super::*;
+use crate::reading::measures::Measures;
 
 actions!(
     markdown,
@@ -211,7 +212,10 @@ fn render(
         Strip::PinnedQuestion(_) => Edge::Bottom,
         Strip::AskedAgain { .. } => Edge::Top,
     };
-    let mut element = draw(words, soft_wrap, border, on_click, context, window, cx);
+    let look = Look::of(editor.read(cx));
+    let mut element = draw(
+        words, look, soft_wrap, border, on_click, context, window, cx,
+    );
     let question = match &strip {
         // A note opens at its top with the cursor there, so at the foot this
         // one is clear of both.
@@ -234,6 +238,7 @@ fn render(
     // The row right below the strip is clear of it, give or take rounding.
     let covers_cursor = context
         .cursor_y
+        .filter(|_| !look.is_reading())
         .is_some_and(|cursor_y| height - STRIP_BORDER - cursor_y > px(0.5));
     (!covers_cursor).then_some(element)
 }
@@ -317,6 +322,11 @@ pub(crate) fn go_to(
         Strip::AskedAgain { line, .. } => (line.to_offset(&buffer), Autoscroll::center()),
     };
     window.focus(&editor.focus_handle(cx), cx);
+    if matches!(strip, Strip::PinnedQuestion(_))
+        && reading::jump_to(editor, offset, true, window, cx)
+    {
+        return;
+    }
     let is_folded = editor
         .display_snapshot(cx)
         .folds_in_range(offset..offset)
@@ -359,8 +369,10 @@ enum Edge {
     Bottom,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw(
     words: &[Word],
+    look: Look,
     soft_wrap: SoftWrap,
     border: Edge,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -368,7 +380,7 @@ fn draw(
     window: &Window,
     cx: &App,
 ) -> AnyElement {
-    let font = note_font(cx);
+    let font = look.font(cx);
     let font_size = window.text_style().font_size.to_pixels(window.rem_size());
     let font_id = window.text_system().resolve_font(&font);
     let em = window.text_system().em_layout_width(font_id, font_size);
@@ -377,6 +389,9 @@ fn draw(
     let mut text_width = context.text_bounds.size.width - context.margin - em * 2.;
     if let SoftWrap::Bounded(columns) = soft_wrap {
         text_width = text_width.min(em * columns as f32);
+    }
+    if look.is_reading() {
+        text_width = text_width.min(Measures::new(cx).column_width());
     }
     let colors = cx.theme().colors();
     let color = colors.text_muted;
@@ -413,19 +428,19 @@ fn draw(
                     h_flex()
                         .flex_none()
                         .whitespace_nowrap()
-                        .children(word.iter().map(|piece| draw_piece(piece, color, cx)))
+                        .children(word.iter().map(|piece| draw_piece(piece, look, color, cx)))
                 })),
         )
         .into_any_element()
 }
 
-fn draw_piece(piece: &Piece, color: Hsla, cx: &App) -> AnyElement {
+fn draw_piece(piece: &Piece, look: Look, color: Hsla, cx: &App) -> AnyElement {
     match piece {
         Piece::Text { text, style } => div()
             .when(style.bold, |this| this.font_weight(FontWeight::BOLD))
             .when(style.italic, |this| this.italic())
             .when_some(
-                inline_code_font_family(cx).filter(|_| style.code),
+                inline_code_font_family(look, cx).filter(|_| style.code),
                 |this, family| this.font_family(family),
             )
             .child(text.clone())
@@ -449,6 +464,7 @@ fn draw_piece(piece: &Piece, color: Hsla, cx: &App) -> AnyElement {
                             *width_em,
                             *height_em,
                             font_size,
+                            look,
                             cx,
                         );
                         div()

@@ -1657,6 +1657,33 @@ pub struct MarkdownLivePreviewSettingsContent {
     ///
     /// Default: false
     pub number_check: Option<bool>,
+    // SUZURI: reading mode.
+    /// How notes look in reading mode.
+    pub reading: Option<MarkdownReadingSettingsContent>,
+}
+
+// SUZURI: reading mode.
+/// The settings for reading markdown notes.
+#[with_fallible_options]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, MergeFrom, Default, PartialEq)]
+pub struct MarkdownReadingSettingsContent {
+    /// The font family notes are read in. Falls back to the UI font family if
+    /// unset.
+    ///
+    /// Default: null
+    pub font_family: Option<FontFamilyName>,
+    /// The size of the text, in logical pixels.
+    ///
+    /// Default: 16
+    pub font_size: Option<f32>,
+    /// The height of a line, as a multiple of the font size.
+    ///
+    /// Default: 1.5
+    pub line_height: Option<f32>,
+    /// The width of the text, as a multiple of the font size.
+    ///
+    /// Default: 43.75
+    pub column_width: Option<f32>,
 }
 
 /// The settings for inserting citations from Zotero into the vault library.

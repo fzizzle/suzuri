@@ -639,6 +639,30 @@
       "shift-f7": "markdown::AskMeLater",
     },
   },
+  // SUZURI: reading mode. The extension also counts while a diagram in the note has the keys.
+  {
+    "context": "Editor && (markdown_live_preview || extension == md)",
+    "bindings": {
+      "ctrl-e": "markdown::ToggleReadingMode",
+    },
+  },
+  {
+    "context": "Editor && markdown_reading",
+    "bindings": {
+      "space": "editor::MovePageDown",
+      "shift-space": "editor::MovePageUp",
+      "alt-left": "pane::GoBack",
+      "alt-right": "pane::GoForward",
+    },
+  },
+  {
+    "context": "(Editor && markdown_reading) > Markdown",
+    "bindings": {
+      "copy": "markdown::CopyAsMarkdown",
+      "ctrl-insert": "markdown::CopyAsMarkdown",
+      "ctrl-c": "markdown::CopyAsMarkdown",
+    },
+  },
   {
     "context": "Editor && extension == svg",
     "use_key_equivalents": true,

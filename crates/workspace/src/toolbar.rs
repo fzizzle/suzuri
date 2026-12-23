@@ -110,11 +110,19 @@ impl Render for Toolbar {
         if !self.has_any_visible_items() {
             return div();
         }
+        // SUZURI: Over a page there is only what the reader opened, such as the search bar.
+        let is_page = self
+            .active_item
+            .as_ref()
+            .is_some_and(|item| item.is_page(cx));
+        if is_page && self.secondary_items().next().is_none() {
+            return div();
+        }
 
         let secondary_items = self.secondary_items().map(|item| item.to_any());
 
-        let has_left_items = self.left_items().count() > 0;
-        let has_right_items = self.right_items().count() > 0;
+        let has_left_items = !is_page && self.left_items().count() > 0;
+        let has_right_items = !is_page && self.right_items().count() > 0;
 
         v_flex()
             .group("toolbar")

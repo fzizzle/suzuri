@@ -36,7 +36,10 @@ use super::{
     slider::{Part, ROW_HEIGHT, RowState, SliderRow},
     store::{DiagramState, ShownPage, load_page},
 };
-use crate::{note_editor, note_font, range_in_note};
+use crate::{
+    note_editor, range_in_note,
+    reading::{is_read, page::Look},
+};
 
 /// A hand that shakes while it presses is not dragging yet.
 const DRAG_THRESHOLD: f32 = 4.;
@@ -450,7 +453,9 @@ impl DiagramView {
             return edits && key != "tab";
         }
         if modifiers.alt {
-            return edits || matches!(key, "left" | "right" | "up" | "down");
+            // They lead from page to page while notes are read.
+            let turns_pages = matches!(key, "left" | "right") && is_read(&self.editor, cx);
+            return edits || !turns_pages && matches!(key, "left" | "right" | "up" | "down");
         }
         let steps = if modifiers.shift { LONG_STEP } else { 1 };
         match key {
@@ -479,6 +484,10 @@ impl DiagramView {
         if let Some(note) = note.upgrade() {
             block::leave(&note, &range, way, self.column, window, cx);
         }
+    }
+
+    pub(super) fn leave_if_focused(&mut self, window: &Window) {
+        self.is_left |= self.focus_handle.is_focused(window);
     }
 
     /// The editor goes on drawing the block that has the focus after it was
@@ -743,10 +752,11 @@ impl DiagramView {
 
         let is_focused = self.focus_handle.is_focused(window);
         let colors = cx.theme().colors();
+        let look = Look::of_weak(&self.editor, cx);
         let surroundings = Surroundings {
             background: colors.editor_background,
             text: colors.text,
-            font: note_font(cx),
+            font: look.font(cx),
         };
         let mut cursor = CursorStyle::Arrow;
         if let Some(shown) = &mut self.shown {
@@ -777,7 +787,10 @@ impl DiagramView {
                     size(width, px(ROW_HEIGHT)),
                 );
                 let font = shown.painter.label_font().unwrap_or(&surroundings.font);
-                shown.slider.paint(&diagram, row, state, font, window, cx);
+                let text_size = look.text_size(cx);
+                shown
+                    .slider
+                    .paint(&diagram, row, state, font, text_size, window, cx);
                 cursor = match shown.slider.under_pointer {
                     _ if self.drag.is_some() => CursorStyle::ResizeLeftRight,
                     Some(Part::Mark | Part::Track) => CursorStyle::PointingHand,
@@ -949,6 +962,11 @@ impl DiagramView {
 
     pub(crate) fn is_focused(&self, window: &Window) -> bool {
         self.focus_handle.is_focused(window)
+    }
+
+    /// As an editor does that remembers it had the focus.
+    pub(crate) fn get_focus_back(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus_handle, cx);
     }
 
     pub(crate) fn build_count(&self) -> Option<usize> {

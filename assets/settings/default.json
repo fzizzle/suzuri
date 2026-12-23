@@ -185,6 +185,17 @@
     // sides of an equals sign are numbers and they disagree. Hovering over the
     // formula says what each side gives.
     "number_check": false,
+    // SUZURI: How notes look in reading mode (ctrl-e, or cmd-e on macOS).
+    "reading": {
+      // The font family. Falls back to the UI font family if unset.
+      "font_family": null,
+      // The size of the text, in logical pixels.
+      "font_size": 16,
+      // The height of a line, as a multiple of the font size.
+      "line_height": 1.5,
+      // The width of the text, as a multiple of the font size.
+      "column_width": 43.75,
+    },
   },
   // Citation settings
   "citations": {
