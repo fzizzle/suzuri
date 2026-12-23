@@ -177,7 +177,11 @@ impl Page {
             State::Speaking => Some(LineLook::Speaking),
             State::CannotHear => Some(LineLook::CannotHear),
             // It lies beside what the answer is about for as long as that is read.
-            State::Listening if self.has_written_answer => Some(LineLook::Speaking),
+            State::Listening
+                if self.has_written_answer && !self.view.read(cx).is_answer_put_away() =>
+            {
+                Some(LineLook::Speaking)
+            }
             State::Listening if microphone_is_open => Some(LineLook::Listening),
             State::Listening | State::Away | State::Stuck | State::Ended => None,
         };

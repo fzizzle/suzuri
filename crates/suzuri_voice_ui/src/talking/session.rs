@@ -22,6 +22,8 @@ use crate::{
 pub(super) struct Session {
     /// 0 for none.
     number: usize,
+    /// Outlives the partner, since what has come of an answer is still shown at
+    /// its places.
     pub(super) context: Option<TalkContext>,
     partner: Option<Box<dyn Partner>>,
     /// It came before the partner was there.
@@ -31,6 +33,12 @@ pub(super) struct Session {
     unanswered: Option<TurnId>,
     /// Opens the session, then listens to it.
     _events: Option<Task<()>>,
+}
+
+impl Session {
+    fn is_on(&self, number: usize) -> bool {
+        self.number == number && self.partner.is_some()
+    }
 }
 
 impl Talking {
@@ -102,7 +110,13 @@ impl Talking {
         };
         // The one it replaces may never have got as far as this session.
         question.replaces &= session.was_asked;
-        let this = self.view.update(cx, |view, cx| view.this(cx));
+        let this = self.view.update(cx, |view, cx| {
+            let this = view.this(cx);
+            // The answer is about this until it names a place of its own. That of
+            // the answer before is over.
+            view.point_at(this.clone(), cx);
+            this
+        });
         let beside = this.map(|this| {
             let snapshot = note.read(cx).buffer().read(cx).snapshot(cx);
             this.range.start.to_point(&snapshot).row..=this.range.end.to_point(&snapshot).row
@@ -123,14 +137,13 @@ impl Talking {
         }
     }
 
-    /// Returns whether the session still counts. Events that were sent before it
-    /// was given up can come after that.
+    /// Returns whether there is more to listen to. Events that were sent before
+    /// the session was given up can come after that.
     fn partner_says(&mut self, number: usize, event: PartnerEvent, cx: &mut Context<Self>) -> bool {
-        let running = self.running.as_mut();
-        let Some(running) = running.filter(|running| running.session.number == number) else {
+        let session = self.running.as_mut().map(|running| &mut running.session);
+        let Some(session) = session.filter(|session| session.is_on(number)) else {
             return false;
         };
-        let session = &mut running.session;
         match &event {
             PartnerEvent::Text { turn, .. } | PartnerEvent::Done { turn } => {
                 if session.unanswered == Some(*turn)
@@ -141,13 +154,13 @@ impl Talking {
                 }
             }
             // The session is gone, and its program would only wait.
-            PartnerEvent::Failed { turn: None, .. } => *session = Session::default(),
+            PartnerEvent::Failed { turn: None, .. } => session.partner = None,
             PartnerEvent::Ready
             | PartnerEvent::Waiting { .. }
             | PartnerEvent::Failed { turn: Some(_), .. } => {}
         }
         self.handle(Input::Partner(event), cx);
         let running = self.running.as_ref();
-        running.is_some_and(|running| running.session.number == number)
+        running.is_some_and(|running| running.session.is_on(number))
     }
 }

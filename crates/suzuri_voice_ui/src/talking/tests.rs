@@ -1,6 +1,6 @@
 use std::{cell::RefCell, path::Path, rc::Rc, time::Duration};
 
-use editor::Editor;
+use editor::{Editor, SelectionEffects};
 use gpui::{App, AppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext};
 use markdown_live_preview::{TextPart, ToggleSheet};
 use pretty_assertions::assert_eq;
@@ -264,6 +264,18 @@ impl<'a> Desk<'a> {
         draw(self.cx);
     }
 
+    fn put_cursor(&mut self, text: &str) {
+        self.note.update_in(self.cx, |note, window, cx| {
+            let start = note.text(cx).find(text).expect("it is in the note");
+            let start = multi_buffer::MultiBufferOffset(start);
+            let effects = SelectionEffects::no_scroll();
+            note.change_selections(effects, window, cx, |selections| {
+                selections.select_ranges([start..start])
+            });
+        });
+        draw(self.cx);
+    }
+
     fn stored(&mut self, name: &str) -> Option<StoredTalk> {
         let path = Path::new(path!("/notes")).join(name);
         self.cx.read(|cx| {
@@ -408,26 +420,23 @@ async fn test_a_place_under_the_sheet_or_gone_leaves_the_line(cx: &mut TestAppCo
     let mut desk = Desk::new(cx).await;
     desk.write("Why?");
     desk.answer("@at 5\nIt leaves there.\n");
-    let faces = "The heat leaves through both faces.";
-    assert_eq!(desk.beside(), faces);
+    assert_eq!(desk.beside(), "The heat leaves through both faces.");
 
+    // It stays beside what was asked about, which is where the cursor is.
     desk.write("And there?");
-    desk.answer("@at Other 1\nThat is another note.\n");
-    assert_eq!(desk.beside(), faces);
+    desk.answer("@at Other 5\nThat is another note.\n");
+    assert_eq!(desk.beside(), "# Cooling");
     desk.write("And there?");
     desk.answer("@at 400\nThat is nowhere.\n");
-    assert_eq!(desk.beside(), faces);
+    assert_eq!(desk.beside(), "# Cooling");
     desk.change("The air is still.", "");
     desk.write("And there?");
     desk.answer("@at 11\nThat is gone.\n");
-    assert_eq!(desk.beside(), faces);
+    assert_eq!(desk.beside(), "# Cooling");
 
     desk.write("And there?");
     desk.answer("@at 8\nIt is a product.\n");
     assert!(desk.beside().contains("q = h A"));
-    desk.write("And there?");
-    desk.answer("@at 1\nAt the top.\n");
-    assert_eq!(desk.beside(), "# Cooling");
     desk.cx.dispatch_action(ToggleSheet);
     draw(desk.cx);
     let covered_from = desk.note.update(desk.cx, |note, cx| {
@@ -437,6 +446,25 @@ async fn test_a_place_under_the_sheet_or_gone_leaves_the_line(cx: &mut TestAppCo
     desk.write("And there?");
     desk.answer("@at 5\nIt is covered.\n");
     assert_eq!(desk.beside(), "# Cooling");
+}
+
+#[gpui::test]
+async fn test_an_answer_without_a_place_is_about_what_was_asked(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx).await;
+    desk.write("Where does it go?");
+    desk.answer("@at 5\nIt leaves there.\n");
+    assert_eq!(desk.beside(), "The heat leaves through both faces.");
+
+    desk.put_cursor("The air is still.");
+    desk.write("What is still air?");
+    let (_, message) = desk.asked().pop().expect("it was asked");
+    assert!(message.contains("Beside: line 11."), "{message}");
+    assert_eq!(desk.beside(), "The air is still.");
+    // The student reads on while the answer is on its way.
+    desk.put_cursor("The plate cools slowly.");
+    desk.answer("Air that nothing moves.\n");
+    assert_eq!(look(&mut desk), Some(LineLook::Speaking));
+    assert_eq!(desk.beside(), "The air is still.");
 }
 
 #[gpui::test]
@@ -913,6 +941,31 @@ async fn test_a_session_that_failed_is_dropped(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_what_came_before_a_session_failed_has_its_place(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx).await;
+    let failures = [
+        (Problem::Stopped, 5, "The heat leaves through both faces."),
+        (Problem::SignedOut, 11, "The air is still."),
+    ];
+    for (session, (problem, line, place)) in failures.into_iter().enumerate() {
+        desk.write("Where does it go?");
+        let (turn, _) = desk.asked().pop().expect("it was asked");
+        let text = format!("@at {line}\nIt leaves there.\nThe air");
+        desk.event(PartnerEvent::Text { turn, text });
+        let turn = None;
+        desk.event(PartnerEvent::Failed { turn, problem });
+        assert!(desk.is_dropped(session));
+        let stored = questions(desk.stored("Cooling.md"));
+        assert_eq!(stored.len(), session + 1, "what came was the answer");
+        // With a notice there is no line, but the place is known.
+        desk.desk.update_view(desk.cx, |view, _, cx| {
+            view.set_look(Some(LineLook::Speaking), cx)
+        });
+        assert_eq!(desk.beside(), place);
+    }
+}
+
+#[gpui::test]
 async fn test_nothing_of_an_old_session_arrives(cx: &mut TestAppContext) {
     let mut desk = Desk::new(cx).await;
     desk.write("Why?");
@@ -985,6 +1038,28 @@ async fn test_an_answer_put_away_stays_away(cx: &mut TestAppContext) {
     desk.ask_for(UserRequest::Quiet(false));
     desk.wait(7);
     assert_eq!(desk.words(), None);
+}
+
+#[gpui::test]
+async fn test_the_line_leaves_with_an_answer_put_away(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx).await;
+    desk.write("Why?");
+    desk.answer("Because.\n");
+    assert_eq!(look(&mut desk), Some(LineLook::Speaking));
+    desk.escape();
+    assert_eq!((desk.words(), look(&mut desk)), (None, None));
+    assert!(desk.is_talking());
+
+    // The talk shows the answer again, and the page does not.
+    desk.ask_for(UserRequest::Pause);
+    desk.ask_for(UserRequest::Resume);
+    assert_eq!((desk.words(), look(&mut desk)), (None, None));
+
+    desk.write("Why?");
+    assert_eq!(look(&mut desk), Some(LineLook::Thinking));
+    desk.answer("Because.\n");
+    assert_eq!(desk.sentence().as_deref(), Some("Because."));
+    assert_eq!(look(&mut desk), Some(LineLook::Speaking));
 }
 
 #[gpui::test]

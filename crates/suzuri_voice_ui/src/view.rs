@@ -467,15 +467,22 @@ impl TalkView {
             return false;
         }
         self.is_download_hidden |= self.has_news_of_download();
-        if let Some(strip) = self.words.as_ref().filter(|strip| strip.stays()) {
-            self.answer_put_away = Some(strip.words().clone());
-        }
+        let answer = self.words.as_ref().filter(|strip| strip.stays());
+        let answer = answer.map(|strip| strip.words().clone());
+        let is_answer = answer.is_some();
+        self.answer_put_away = answer.or(self.answer_put_away.take());
         self.clear_strip(cx);
-        if self.is_speaking {
-            self.are_words_put_away = true;
+        self.are_words_put_away |= self.is_speaking;
+        // Nothing sounds with a written answer, but the line lies there for it.
+        if self.is_speaking || is_answer {
             cx.emit(UserRequest::StopSpeech);
         }
         true
+    }
+
+    /// Whether the last written answer is off the page because of that.
+    pub(crate) fn is_answer_put_away(&self) -> bool {
+        self.answer_put_away.is_some()
     }
 
     /// The action that the keyboard is on.
