@@ -340,7 +340,7 @@ async fn test_escape_puts_the_question_away(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn test_the_strip_leaves_the_line_in_view(cx: &mut TestAppContext) {
+async fn test_a_question_asked_again_is_at_the_foot_of_the_page(cx: &mut TestAppContext) {
     let long = "why does it go to 0 and not to 1? ".repeat(20);
     let mut vault = open(NOTE, "", cx).await;
     for (time, note, row, question) in [
@@ -371,8 +371,9 @@ async fn test_the_strip_leaves_the_line_in_view(cx: &mut TestAppContext) {
             strip.top() >= cursor.y + half_a_line - gpui::px(1.),
             "row {row}: the strip is at {strip:?}, the cursor at {cursor:?}"
         );
-        assert_eq!(strip.size, before.size);
-        assert!(strip.bottom() <= page.bottom());
+        // Before it is taken up it must not hide the title either.
+        assert_eq!(strip, before);
+        assert_eq!(strip.bottom(), page.bottom());
 
         // Out of the way of the next one.
         press(Cancel, &mut vault);

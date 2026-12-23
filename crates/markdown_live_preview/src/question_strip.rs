@@ -1,12 +1,12 @@
 //! The question a note is working on, kept at the top of the text once it has
-//! scrolled away. The strip is drawn over the page, so nothing moves when it
-//! comes or goes.
+//! scrolled away, or a question asked again, at the foot. The strip is drawn
+//! over the page, so nothing moves when it comes or goes.
 
 use std::{borrow::Cow, ops::RangeInclusive};
 
 use editor::{
-    Bias, DisplayPoint, RowExt as _, SelectionEffects, SoftWrap, TextOverlayContext,
-    display_map::DisplayRow, scroll::Autoscroll,
+    Bias, DisplayPoint, SelectionEffects, SoftWrap, TextOverlayContext, display_map::DisplayRow,
+    scroll::Autoscroll,
 };
 use gpui::{ClickEvent, px};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
@@ -207,15 +207,26 @@ fn render(
                 .log_err();
         }
     };
-    let strip_element = draw(words, soft_wrap, on_click, context, window, cx);
-    if let Strip::PinnedQuestion(question) = &strip {
-        typeset_formulas(editor, &question.text, cx);
-    }
-    let top = match &strip {
-        Strip::AskedAgain { line, .. } => clear_of_line(editor, *line, context, cx),
-        Strip::PinnedQuestion(_) => px(0.),
+    let border = match &strip {
+        Strip::PinnedQuestion(_) => Edge::Bottom,
+        Strip::AskedAgain { .. } => Edge::Top,
     };
-    let mut element = div().pt(top).child(strip_element).into_any_element();
+    let mut element = draw(words, soft_wrap, border, on_click, context, window, cx);
+    let question = match &strip {
+        // A note opens at its top with the cursor there, so at the foot this
+        // one is clear of both.
+        Strip::AskedAgain { .. } => {
+            return Some(
+                v_flex()
+                    .size_full()
+                    .justify_end()
+                    .child(element)
+                    .into_any_element(),
+            );
+        }
+        Strip::PinnedQuestion(question) => question,
+    };
+    typeset_formulas(editor, &question.text, cx);
 
     let height = element
         .layout_as_root(context.text_bounds.size.into(), window, cx)
@@ -224,10 +235,7 @@ fn render(
     let covers_cursor = context
         .cursor_y
         .is_some_and(|cursor_y| height - STRIP_BORDER - cursor_y > px(0.5));
-    if covers_cursor && matches!(strip, Strip::PinnedQuestion(_)) {
-        return None;
-    }
-    Some(element)
+    (!covers_cursor).then_some(element)
 }
 
 /// Asks for the formulas of a question the strip has started to show. They are
@@ -256,38 +264,6 @@ fn typeset_formulas(editor: &Entity<Editor>, question: &str, cx: &mut App) {
             })
             .log_err();
     });
-}
-
-/// How far down the strip is drawn. A line near the top of a note cannot be
-/// scrolled out from under it, so while the reader is thinking about that line,
-/// the strip goes below the last text showing instead.
-fn clear_of_line(
-    editor: &Entity<Editor>,
-    line: Anchor,
-    context: &TextOverlayContext,
-    cx: &mut App,
-) -> Pixels {
-    let is_answering = editor
-        .read(cx)
-        .addon::<LivePreviewAddon>()
-        .is_some_and(|addon| addon.ask_again.is_answering);
-    if !is_answering {
-        return px(0.);
-    }
-    let snapshot = editor.update(cx, |editor, cx| editor.display_snapshot(cx));
-    let y_of = |row: DisplayRow| {
-        snapshot.visual_viewport_y(f64::from(row.0), context.top_row, context.line_height)
-    };
-    let line_start = line
-        .to_point(snapshot.buffer_snapshot())
-        .to_display_point(&snapshot);
-    let height = strip_height(context);
-    if y_of(line_start.row()) >= height - STRIP_BORDER - px(0.5) {
-        return px(0.);
-    }
-    y_of(snapshot.max_point().row().next_row())
-        .min(context.text_bounds.size.height - height)
-        .max(px(0.))
 }
 
 /// The most the strip can take up.
@@ -374,9 +350,16 @@ pub(crate) fn go_to(
 
 // --- Drawing ---
 
+/// The side of the strip that the page is on.
+enum Edge {
+    Top,
+    Bottom,
+}
+
 fn draw(
     words: &[Word],
     soft_wrap: SoftWrap,
+    border: Edge,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     context: &TextOverlayContext,
     window: &Window,
@@ -407,7 +390,10 @@ fn draw(
             a: 1.,
             ..colors.editor_background
         })
-        .border_b(STRIP_BORDER)
+        .map(|this| match border {
+            Edge::Top => this.border_t(STRIP_BORDER),
+            Edge::Bottom => this.border_b(STRIP_BORDER),
+        })
         .border_color(colors.border_variant)
         .font(font)
         .line_height(context.line_height)
