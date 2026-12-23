@@ -16,7 +16,10 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     concurrency:
-      group: suzuri-voice-helper-${{ github.ref_name }}
+      # On the branch of the voice mode, a push that asks for the app stands apart:
+      # a later one that does not would end this job, and the app would never be
+      # built.
+      group: suzuri-voice-helper-${{ github.ref_name }}${{ github.ref_name != 'study-tools' && contains(github.event.head_commit.message, '[app]') && '-app' || '' }}
       cancel-in-progress: true
     defaults:
       run:
