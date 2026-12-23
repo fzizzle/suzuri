@@ -17,7 +17,9 @@ use crate::{
     BlockMarker, BlockRenderKind, EmbedState, LivePreviewAddon, MATH_FONT_SCALE, MarkerSet,
     MathEntry, fit_display_math,
     note_files::{Lookup, RESCAN_INTERVAL},
-    note_font, rows_intersect, selection_offset_ranges, selection_row_ranges,
+    note_font,
+    reading::is_reading,
+    rows_intersect, selection_offset_ranges, selection_row_ranges,
     sheet::{Sheet, keeps_page_drawn},
 };
 
@@ -56,7 +58,12 @@ impl RevealSignature {
 pub(crate) fn reveals_source(editor: &Editor) -> bool {
     editor
         .addon::<LivePreviewAddon>()
-        .is_none_or(|addon| !addon.reveal_requires_focus || addon.focused)
+        .is_none_or(|addon| !addon.reveal_requires_focus || (addon.focused && !addon.reading.on))
+}
+
+/// Whether the source at the selections shows right now.
+pub(crate) fn selections_open_source(editor: &Editor) -> bool {
+    reveals_source(editor) && !keeps_page_drawn(editor) && !is_reading(editor)
 }
 
 pub(crate) fn reveal_signature(
@@ -68,7 +75,7 @@ pub(crate) fn reveal_signature(
     let sheet = editor
         .addon::<LivePreviewAddon>()
         .and_then(|addon| addon.sheet.clone());
-    let (rows, offsets) = if reveals_source && !keeps_page_drawn(editor) {
+    let (rows, offsets) = if selections_open_source(editor) {
         (
             selection_row_ranges(editor, snapshot),
             selection_offset_ranges(editor, snapshot),

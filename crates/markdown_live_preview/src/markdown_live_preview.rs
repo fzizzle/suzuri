@@ -214,6 +214,7 @@ pub struct MarkdownLivePreviewSettings {
     pub block_quote_paragraph_spacing: Option<f32>,
     pub pinned_question: bool,
     pub number_check: bool,
+    pub reading: reading::ReadingSettings,
 }
 
 impl Settings for MarkdownLivePreviewSettings {
@@ -244,6 +245,7 @@ impl Settings for MarkdownLivePreviewSettings {
                 .filter(|value| value.is_finite() && *value >= 0.0),
             pinned_question: content.pinned_question.unwrap_or(false),
             number_check: content.number_check.unwrap_or(false),
+            reading: reading::ReadingSettings::new(content.reading),
             heading_styles: MarkdownHeadingStyles {
                 h1: defaults.h1.with_content(heading_content.h1),
                 h2: defaults.h2.with_content(heading_content.h2),
@@ -631,6 +633,7 @@ fn attach_live_preview(
         subscriptions.extend(ask_again::register(editor, cx));
         subscriptions.extend(sheet::register(editor, window, cx));
         subscriptions.extend(frames_page::register(editor, cx));
+        subscriptions.extend(reading::register(editor, window, cx));
     }
 
     // Local images are cached by path, so overwriting a file in place (say,
@@ -886,6 +889,7 @@ fn attach_live_preview(
         focus_awaits_mouse_up: false,
         question_strip: Default::default(),
         ask_again: Default::default(),
+        reading: reading::NoteReading::new(callout.is_none().then_some(window)),
         callout,
         _subscriptions: subscriptions,
     });
@@ -984,6 +988,7 @@ struct LivePreviewAddon {
     focus_awaits_mouse_up: bool,
     question_strip: question_strip::QuestionStrip,
     ask_again: ask_again::AskAgain,
+    reading: reading::NoteReading,
     /// Set on an editor that draws a callout's body: where its text really
     /// lives. See [`callout_body_editor`].
     callout: Option<CalloutParent>,
@@ -1004,8 +1009,8 @@ impl LivePreviewAddon {
     /// Rendered prose blocks whose source can be edited in place: a motion that
     /// lands inside one must see its source rows, not the widget's.
     fn editable_replacement_blocks(&self) -> Vec<(Range<Anchor>, CustomBlockId)> {
-        // The cursor opens nothing while a sheet is down.
-        if self.sheet.is_some() {
+        // The cursor opens nothing while a sheet is down or the note is read.
+        if self.sheet.is_some() || self.reading.on {
             return Vec::new();
         }
         self.applied_blocks
@@ -1324,14 +1329,12 @@ fn blocks_reached_by(
 
 impl Addon for LivePreviewAddon {
     fn before_edit(&self) -> Option<editor::BeforeEdit> {
-        self.markers
-            .is_some()
+        (self.markers.is_some() && !self.reading.on)
             .then_some(before_edit::prepare_edit as editor::BeforeEdit)
     }
 
     fn before_selection(&self) -> Option<editor::BeforeSelection> {
-        self.markers
-            .is_some()
+        (self.markers.is_some() && !self.reading.on)
             .then_some(before_edit::prepare_selection as editor::BeforeSelection)
     }
 
@@ -1344,6 +1347,10 @@ impl Addon for LivePreviewAddon {
         before_edit::remember_motion(self, *motion, cx);
         let candidates = self.editable_replacement_blocks();
         blocks_reached_by(*motion, candidates, editor, cx)
+    }
+
+    fn extend_key_context(&self, context: &mut gpui::KeyContext, _: &App) {
+        reading::extend_key_context(self, context);
     }
 
     fn to_any(&self) -> &dyn std::any::Any {
@@ -2062,6 +2069,7 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
             addon.embed_keys = keys;
         }
     }
+    reading::refresh(editor, cx);
     apply_note_font(editor, markers.is_some(), cx);
     apply_emphasis_highlights(editor, markers.as_deref(), cx);
     apply_heading_line_styles(editor, markers.as_deref(), cx);
@@ -2536,7 +2544,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     remove_stale_restored_folds(editor, cx);
 
     let reveals_source = still_page::reveals_source(editor);
-    let selection_rows = if reveals_source && !sheet::keeps_page_drawn(editor) {
+    let selection_rows = if still_page::selections_open_source(editor) {
         selection_row_ranges(editor, &snapshot)
     } else {
         Vec::new()
@@ -2568,6 +2576,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         .and_then(|addon| addon.callout.as_ref())
         .map(|parent| parent.embed_sections.clone())
         .unwrap_or_default();
+    let is_reading = reading::is_reading(editor);
     let in_callout = editor
         .addon::<LivePreviewAddon>()
         .and_then(|addon| addon.callout.as_ref())
@@ -3172,6 +3181,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                             note_text,
                             quarto,
                             starts_in_comment: false,
+                            reading: is_reading,
                         },
                     )
                 });
@@ -3351,6 +3361,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                                 note_text: note_text.clone(),
                                 quarto: is_quarto_path(absolute),
                                 starts_in_comment: false,
+                                reading: is_reading,
                             },
                         ))
                     }
@@ -3371,6 +3382,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                                 note_text: note_text_for(body),
                                 quarto,
                                 starts_in_comment: false,
+                                reading: is_reading,
                             },
                         ))
                     }
@@ -3433,6 +3445,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                                     note_text,
                                     quarto,
                                     starts_in_comment,
+                                    reading: is_reading,
                                 },
                             )
                         })
@@ -9296,6 +9309,8 @@ struct CalloutParent {
     quarto: bool,
     /// A comment that opens in the callout's title goes on in the body.
     starts_in_comment: bool,
+    /// Whether the note is being read. See [`reading`].
+    reading: bool,
 }
 
 impl CalloutParent {
@@ -9585,6 +9600,7 @@ fn set_callout_parent(body: &mut Editor, parent: CalloutParent, cx: &mut Context
             || current.quarto != parent.quarto
             || current.note_text != parent.note_text
             || current.muted_text() != parent.muted_text()
+            || current.reading != parent.reading
     });
     addon.callout = Some(parent);
     if draws_differently {
@@ -13365,6 +13381,7 @@ mod note_files;
 mod number_check;
 mod pdf_page;
 mod question_strip;
+pub mod reading;
 mod sections;
 mod sheet;
 mod still_page;

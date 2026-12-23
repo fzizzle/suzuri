@@ -639,6 +639,13 @@
       "shift-f7": "markdown::AskMeLater",
     },
   },
+  // SUZURI: reading mode.
+  {
+    "context": "Editor && markdown_live_preview",
+    "bindings": {
+      "ctrl-e": "markdown::ToggleReadingMode",
+    },
+  },
   {
     "context": "Editor && extension == svg",
     "use_key_equivalents": true,

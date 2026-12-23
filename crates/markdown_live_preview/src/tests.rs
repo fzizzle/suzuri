@@ -20,6 +20,7 @@ mod note_files;
 mod number_check;
 mod pdf_page;
 mod question_strip;
+mod reading;
 mod row_start;
 mod sections;
 mod sheet;
