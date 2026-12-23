@@ -136,13 +136,11 @@ impl FoldPoint {
         // SUZURI: begin. A concealment that hides whole lines with the line break before them ends
         // the row of the line above. The end of that row is the end of that line, not of what is
         // hidden: text typed there belongs on the line, and a selection up to there ends with it.
-        if overshoot.is_zero()
-            && item.is_none_or(|next| !next.is_fold() && next.starts_with_line_break())
-        {
+        if overshoot.is_zero() && Transform::is_end_of_row(item) {
             let (start, _, item) = snapshot
                 .transforms
                 .find::<Dimensions<FoldPoint, InlayPoint>, _>((), &self, Bias::Left);
-            if item.is_some_and(|last| last.is_concealment() && last.starts_with_line_break()) {
+            if item.is_some_and(Transform::hides_lines) {
                 return start.1;
             }
         }
@@ -1166,6 +1164,24 @@ impl FoldSnapshot {
         })
     }
 
+    // SUZURI: Whether `offset` is where the hidden lines at the end of a row end. The way back from
+    // the display leads to their start instead, see `FoldPoint::to_inlay_point`, so a selection
+    // that starts or ends here must retain this endpoint too.
+    pub(crate) fn is_end_of_hidden_lines<T: ToOffset>(&self, offset: T) -> bool {
+        let buffer_offset = offset.to_offset(&self.inlay_snapshot.buffer);
+        let inlay_offset = self.inlay_snapshot.to_inlay_offset(buffer_offset);
+        let (_, end, last) = self
+            .transforms
+            .find::<InlayOffset, _>((), &inlay_offset, Bias::Left);
+        if end != inlay_offset || !last.is_some_and(Transform::hides_lines) {
+            return false;
+        }
+        let (_, _, next) = self
+            .transforms
+            .find::<InlayOffset, _>((), &inlay_offset, Bias::Right);
+        Transform::is_end_of_row(next)
+    }
+
     #[ztracing::instrument(skip_all)]
     pub fn is_line_folded(&self, buffer_row: MultiBufferRow) -> bool {
         let mut inlay_point = self
@@ -1485,10 +1501,16 @@ impl Transform {
     }
 
     // SUZURI: begin. See `FoldPoint::to_inlay_point`.
-    fn is_concealment(&self) -> bool {
-        self.placeholder
-            .as_ref()
-            .is_some_and(|placeholder| placeholder.is_concealment)
+    fn hides_lines(&self) -> bool {
+        self.starts_with_line_break()
+            && self
+                .placeholder
+                .as_ref()
+                .is_some_and(|placeholder| placeholder.is_concealment)
+    }
+
+    fn is_end_of_row(next: Option<&Self>) -> bool {
+        next.is_none_or(|next| !next.is_fold() && next.starts_with_line_break())
     }
 
     fn starts_with_line_break(&self) -> bool {

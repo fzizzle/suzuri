@@ -1327,14 +1327,18 @@ where
     // Transforms `Anchor -> DisplayPoint -> Point -> DisplayPoint -> D`
     // todo(lw): We should be able to short circuit the `Anchor -> DisplayPoint -> Point` to `Anchor -> Point`
     // SUZURI: A real fold elsewhere must not make a concealment swallow source selection endpoints.
+    let keeps_endpoint = move |anchor: Anchor| {
+        let folds = map.fold_snapshot();
+        folds.is_offset_concealed(anchor) || folds.is_end_of_hidden_lines(anchor)
+    };
     let points = selections.into_iter().flat_map(move |source| {
         resolve_selections_display(Some(source), map).map(move |display| {
-            let start = if map.fold_snapshot().is_offset_concealed(source.start) {
+            let start = if keeps_endpoint(source.start) {
                 source.start.to_point(map.buffer_snapshot())
             } else {
                 map.display_point_to_point(display.start, Bias::Left)
             };
-            let end = if map.fold_snapshot().is_offset_concealed(source.end) {
+            let end = if keeps_endpoint(source.end) {
                 source.end.to_point(map.buffer_snapshot())
             } else {
                 map.display_point_to_point(display.end, Bias::Right)
@@ -1440,7 +1444,8 @@ mod tests {
     use crate::{
         MultiBuffer,
         display_map::{
-            BlockPlacement, BlockProperties, BlockStyle, Crease, DisplayMap, FoldPlaceholder,
+            BlockPlacement, BlockProperties, BlockStyle, Concealment, Crease, DisplayMap,
+            FoldPlaceholder,
         },
         test::test_font,
     };
@@ -1448,7 +1453,7 @@ mod tests {
     use project::project_settings::DiagnosticSeverity;
     use rand::{Rng as _, rngs::StdRng};
     use settings::SettingsStore;
-    use std::sync::Arc;
+    use std::{any::TypeId, sync::Arc};
 
     fn row_range_snapshot(cx: &mut gpui::TestAppContext, text: &str) -> DisplaySnapshot {
         selection_test_display_map(cx, text).update(cx, |map, cx| map.snapshot(cx))
@@ -1616,6 +1621,117 @@ mod tests {
         )
         .collect::<Vec<_>>();
         assert_eq!(fast_offsets, slow_offsets);
+    }
+
+    // SUZURI: Lines hidden with the line break before them end the row above. A selection that
+    // starts or ends in them, or where they end, keeps its place there. See
+    // `FoldSnapshot::is_end_of_hidden_lines`.
+    #[gpui::test(iterations = 100)]
+    fn resolving_selections_keeps_endpoints_in_hidden_lines(
+        cx: &mut gpui::TestAppContext,
+        mut rng: StdRng,
+    ) {
+        let text = random_text(&mut rng);
+        let has_folds = rng.random();
+        let map = selection_test_display_map(cx, &text);
+        let (snapshot, hidden) = map.update(cx, |map, cx| {
+            let buffer = map.snapshot(cx).buffer_snapshot().clone();
+            let mut hidden = Vec::new();
+            let mut offset = 0;
+            for (row, line) in text.split_inclusive('\n').enumerate() {
+                let line_start = offset;
+                offset += line.len();
+                let line_end = line_start + line.trim_end_matches('\n').len();
+                let line_range = buffer.anchor_after(MultiBufferOffset(line_start))
+                    ..buffer.anchor_before(MultiBufferOffset(line_end));
+                match rng.random_range(0..6) {
+                    0 | 1 if row > 0 => {
+                        hidden.push(MultiBufferOffset(line_start - 1)..MultiBufferOffset(line_end));
+                    }
+                    2 => {
+                        map.insert_blocks(
+                            [BlockProperties {
+                                placement: BlockPlacement::Replace(
+                                    line_range.start..=line_range.end,
+                                ),
+                                height: Some(1),
+                                style: BlockStyle::Fixed,
+                                render: Arc::new(|_| div().into_any_element()),
+                                priority: 0,
+                            }],
+                            cx,
+                        );
+                    }
+                    3 if has_folds => map.fold(
+                        vec![Crease::simple(line_range, FoldPlaceholder::test())],
+                        cx,
+                    ),
+                    _ => {}
+                }
+            }
+            let concealments = hidden
+                .iter()
+                .map(|range| Concealment {
+                    range: buffer.anchor_after(range.start)..buffer.anchor_before(range.end),
+                    placeholder: FoldPlaceholder {
+                        merge_adjacent: false,
+                        ..FoldPlaceholder::test()
+                    },
+                    content_key: 0,
+                })
+                .collect();
+            map.set_concealments(TypeId::of::<Concealment>(), concealments, cx);
+            (map.snapshot(cx), hidden)
+        });
+
+        let mut selections = random_anchor_selections(&snapshot, text.len(), &mut rng);
+        resolve_selections_via_display_round_trip::<Point, _>(selections.iter(), &snapshot)
+            .for_each(drop);
+
+        selections.extend(hidden.iter().flat_map(|range| {
+            let inside = rng.random_range(range.start.0..=range.end.0);
+            let inside = MultiBufferOffset(text.floor_char_boundary(inside));
+            [inside..range.end, range.start..inside, range.end..range.end].map(|range| {
+                selection_to_anchor_selection(
+                    Selection {
+                        id: 0,
+                        start: range.start,
+                        end: range.end,
+                        reversed: false,
+                        goal: SelectionGoal::None,
+                    },
+                    &snapshot,
+                )
+            })
+        }));
+        for source in &selections {
+            let source_range = source.start.to_offset(snapshot.buffer_snapshot())
+                ..source.end.to_offset(snapshot.buffer_snapshot());
+            let resolved = resolve_selections_via_display_round_trip::<MultiBufferOffset, _>(
+                [source],
+                &snapshot,
+            )
+            .next()
+            .expect("one selection")
+            .range();
+            let is_hidden = |offset: MultiBufferOffset| {
+                hidden
+                    .iter()
+                    .any(|range| range.start <= offset && offset <= range.end)
+            };
+            if is_hidden(source_range.start) {
+                assert_eq!(resolved.start, source_range.start, "{source_range:?}");
+            }
+            if is_hidden(source_range.end) {
+                assert_eq!(resolved.end, source_range.end, "{source_range:?}");
+            }
+            if !has_folds {
+                assert!(
+                    resolved.start <= source_range.start && source_range.end <= resolved.end,
+                    "{source_range:?} became {resolved:?}"
+                );
+            }
+        }
     }
 
     #[gpui::test]
