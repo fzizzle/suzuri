@@ -12703,10 +12703,12 @@ fn set_callout_collapsed(
 }
 
 /// Unfolds the callouts around `row`, and those inside them, down to the one
-/// that draws it.
+/// that draws it. With `keeps_answers`, stops at one that would show what
+/// follows the row in it.
 fn unfold_callouts_around(
     editor: &mut Editor,
     row: u32,
+    keeps_answers: bool,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
@@ -12726,9 +12728,20 @@ fn unfold_callouts_around(
     };
     let range = block.range.clone();
     if block.collapsed {
+        let last_row = range.end.to_point(&snapshot).row;
+        let has_text = |row| {
+            let end = Point::new(row, snapshot.line_len(MultiBufferRow(row)));
+            snapshot
+                .text_for_range(Point::new(row, 0)..end)
+                .flat_map(str::chars)
+                .any(|character| !matches!(character, '>' | ':' | ' ' | '\t'))
+        };
+        if keeps_answers && (row + 1..=last_row).any(has_text) {
+            return;
+        }
         set_callout_collapsed(editor, &range, false, cx);
     }
-    if unfold_callouts_in_body(editor, &range, row, window, cx) {
+    if unfold_callouts_in_body(editor, &range, row, keeps_answers, window, cx) {
         return;
     }
     // The callout can still be open as source, until a sheet is laid. Its body
@@ -12736,7 +12749,7 @@ fn unfold_callouts_around(
     // is.
     cx.on_next_frame(window, move |_, window, cx| {
         cx.on_next_frame(window, move |editor, window, cx| {
-            unfold_callouts_in_body(editor, &range, row, window, cx);
+            unfold_callouts_in_body(editor, &range, row, keeps_answers, window, cx);
         });
     });
 }
@@ -12746,6 +12759,7 @@ fn unfold_callouts_in_body(
     editor: &mut Editor,
     range: &Range<Anchor>,
     row: u32,
+    keeps_answers: bool,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> bool {
@@ -12767,7 +12781,9 @@ fn unfold_callouts_in_body(
     if parent.edits_parent()
         && let Some(row) = row.checked_sub(first_row)
     {
-        body.update(cx, |body, cx| unfold_callouts_around(body, row, window, cx));
+        body.update(cx, |body, cx| {
+            unfold_callouts_around(body, row, keeps_answers, window, cx)
+        });
     }
     true
 }

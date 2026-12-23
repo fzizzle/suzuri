@@ -336,12 +336,15 @@ pub(crate) fn go_to(
         apply_decorations(editor, cx);
     }
     // Without a sheet the cursor opens the callout it is in.
-    let is_covered = matches!(strip, Strip::AskedAgain { .. })
+    let is_asked_again = matches!(strip, Strip::AskedAgain { .. });
+    let is_covered = is_asked_again
         || editor
             .addon::<LivePreviewAddon>()
             .is_some_and(|addon| addon.sheet.is_some());
     if is_covered {
-        unfold_callouts_around(editor, offset.to_point(&buffer).row, window, cx);
+        let row = offset.to_point(&buffer).row;
+        // The answer may be in the same callout, where no sheet can cover it.
+        unfold_callouts_around(editor, row, is_asked_again, window, cx);
     }
     if let Strip::AskedAgain { line, .. } = strip {
         ask_again::cover_answer(editor, *line, window, cx);

@@ -750,6 +750,36 @@ async fn test_answering_unfolds_what_holds_the_line(cx: &mut TestAppContext) {
             &[true],
             &[false],
         ),
+        // What follows the line in its callout is the answer.
+        (
+            4,
+            "Intro\n\n> [!question]- Why does it cool?\n> The answer is flux.\n\nEnd.\n",
+            2,
+            &[true],
+            &[true],
+        ),
+        (
+            5,
+            "Solve\n\n> [!tip]- Solution\n> so x goes to 0\n>\n> The answer is flux.\n\nEnd.\n",
+            3,
+            &[true],
+            &[true],
+        ),
+        (
+            6,
+            "Solve\n\n> x halves\n>\n> > [!note]- Limit\n> > so x goes to 0\n> > as asked\n\nEnd.\n",
+            5,
+            &[true],
+            &[true],
+        ),
+        // Folded callouts that would show it stay as they are.
+        (
+            7,
+            "Solve\n\n> [!tip]- Solution\n> > [!note]- Limit\n> > so x goes to 0\n>\n> The answer.\n\nEnd.\n",
+            4,
+            &[true],
+            &[true],
+        ),
     ] {
         close(&mut vault).await;
         vault.write("Note.md", note).await;
