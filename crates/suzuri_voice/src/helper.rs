@@ -435,12 +435,18 @@ async fn write(
     }
 }
 
+/// Reads all there is, because the program ends when it finds this pipe closed.
 async fn log_errors_of_program(stderr: impl AsyncRead + Unpin, state: Arc<Mutex<State>>) {
-    let mut lines = BufReader::new(stderr).lines();
+    let mut stderr = BufReader::new(stderr);
+    let mut bytes = Vec::new();
     let mut last = None;
-    while let Some(line) = lines.next().await {
-        match line {
-            Ok(line) => {
+    loop {
+        bytes.clear();
+        match stderr.read_until(b'\n', &mut bytes).await {
+            Ok(0) => break,
+            Ok(_) => {
+                // The speech libraries write here too, and not always in UTF-8.
+                let line = String::from_utf8_lossy(&bytes).trim_end().to_string();
                 log::debug!("speech program: {line}");
                 last = Some(line);
             }
@@ -926,15 +932,20 @@ mod tests {
         );
     }
 
-    #[gpui::test]
-    async fn test_it_starts_a_program_without_the_student_s_variables(cx: &mut TestAppContext) {
+    fn program_of(folder: &Path, script: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt as _;
 
+        let program = folder.join("program");
+        std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        program
+    }
+
+    #[gpui::test]
+    async fn test_it_starts_a_program_without_the_student_s_variables(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
         let folder = tempfile::tempdir().unwrap();
-        let program = folder.path().join("program");
-        std::fs::write(&program, "#!/bin/sh\nenv > \"$0.variables\"\n").unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let program = program_of(folder.path(), "env > \"$0.variables\"");
         let (_helper, mut events) = cx
             .update(|cx| Helper::start(&program, start(), cx))
             .unwrap();
@@ -951,6 +962,22 @@ mod tests {
                 "{name} was handed over"
             );
         }
+    }
+
+    #[gpui::test]
+    async fn test_its_errors_are_read_to_the_end(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let folder = tempfile::tempdir().unwrap();
+        // A line that is not UTF-8, and then more than a pipe holds.
+        let script = r#"printf '\377\n' >&2
+head -c 200000 /dev/zero >&2 && echo > "$0.wrote_all""#;
+        let program = program_of(folder.path(), script);
+        let (_helper, mut events) = cx
+            .update(|cx| Helper::start(&program, start(), cx))
+            .unwrap();
+        let gone = HelperEvent::Gone { before_ready: true };
+        assert_eq!(events.next().await, Some(gone));
+        assert!(folder.path().join("program.wrote_all").exists());
     }
 
     #[gpui::test]
