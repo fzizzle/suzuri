@@ -631,6 +631,14 @@
       "ctrl-alt-0": "markdown::ClearHeading",
     },
   },
+  // SUZURI: covering the page to solve an exercise, and questions for later.
+  {
+    "context": "Editor && extension == md",
+    "bindings": {
+      "f7": "markdown::ToggleSheet",
+      "shift-f7": "markdown::AskMeLater",
+    },
+  },
   {
     "context": "Editor && extension == svg",
     "use_key_equivalents": true,
