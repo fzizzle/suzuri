@@ -2907,6 +2907,10 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             BlockRenderKind::Quote => {
                 let (first_row_offset, body_source) =
                     plain_quote_body(&source, marker.indent_columns);
+                // It would be drawn inside itself without end.
+                if body_source.len() >= source.len() {
+                    continue;
+                }
                 let mapping = BodyMapping::PlainQuote {
                     first_row_offset,
                     indent_columns: marker.indent_columns,
@@ -11187,6 +11191,17 @@ impl Extraction<'_> {
                 }
                 "block_quote" => {
                     let (start_row, end_row) = self.node_rows(node);
+                    let line_start = node.start_byte() - node.start_position().column;
+                    // A widget takes whole lines, and without its marker a
+                    // list item would be another text.
+                    let follows_text =
+                        self.text
+                            .get(line_start..node.start_byte())
+                            .is_some_and(|before| {
+                                before.contains(|character: char| {
+                                    !character.is_whitespace() && character != '>'
+                                })
+                            });
                     let header = self
                         .text
                         .get(node.byte_range())
@@ -11210,6 +11225,10 @@ impl Extraction<'_> {
                             // once exhausted the editor's prepaint depth.
                             end_row - start_row + 1,
                         ),
+                        None if follows_text => {
+                            push_children(node, &mut stack);
+                            continue;
+                        }
                         None => (BlockRenderKind::Quote, end_row - start_row + 1),
                     };
                     self.push_block_rows(start_row, end_row, height, kind);

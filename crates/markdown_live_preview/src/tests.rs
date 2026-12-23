@@ -1759,6 +1759,35 @@ fn test_with_image_width_rewrites_alt() {
         with_image_width("![a|b](a.png)", 500).as_deref(),
         Some("![a|b|500](a.png)")
     );
+/// Such a quote was drawn inside itself without end.
+#[gpui::test]
+async fn test_a_quote_on_a_list_items_own_line_stays_text(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    for note in [
+        "- > quote",
+        "1. > quote",
+        "- [ ] > quote",
+        "- - > quote",
+        "- a\n  - > quote",
+        "- > > quote",
+        "- > quote\n  > more",
+        "> - > quote",
+    ] {
+        cx.set_state(&format!("{note}\n\nafterˇ"));
+        cx.executor().run_until_parked();
+        cx.cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.executor().run_until_parked();
+        let is_quoted_whole = note.starts_with('>');
+        assert_eq!(applied_block_count(&mut cx), usize::from(is_quoted_whole));
+        assert_eq!(cx.display_text().contains("> quote"), !is_quoted_whole);
+    }
+    // One below the marker is a widget.
+    cx.set_state("- a\n  > quote\n\nafterˇ");
+    cx.executor().run_until_parked();
+    assert_eq!(applied_block_count(&mut cx), 1);
 }
 
 #[gpui::test]
