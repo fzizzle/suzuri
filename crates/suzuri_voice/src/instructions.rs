@@ -58,6 +58,18 @@ mod tests {
     }
 
     #[test]
+    fn a_covered_step_can_be_true_but_not_complete() {
+        let instructions = instructions();
+        let judging = instructions
+            .lines()
+            .find(|line| line.contains("judge it before anything else"))
+            .expect("Claude is told to judge a step");
+        for words in ["right or wrong", "still missing", "without naming"] {
+            assert!(judging.contains(words), "{words}: {judging}");
+        }
+    }
+
+    #[test]
     fn the_prompt_offers_nothing_of_later_parts() {
         let instructions = instructions();
         for mark in [

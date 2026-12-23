@@ -600,11 +600,19 @@ mod tests {
         let mut files = vec![("Beam.md", note.as_bytes())];
         files.extend(names.iter().map(|name| (name.as_str(), picture.as_slice())));
         let mut vault = Vault::open(cx, &files, "Beam.md").await;
+        // At the end of the note, where the nearest are not the first.
+        let last_row = note.lines().count() as u32 - 1;
+        vault.select((last_row, 0), (last_row, 0));
         let source = vault.gather().await;
         assert_eq!(source.figures.len(), 25);
-        let read = |figure: &Figure| figure.picture.is_some();
-        assert!(source.figures[..MAX_PICTURES].iter().all(read));
-        assert!(!source.figures[MAX_PICTURES..].iter().any(read));
+        let mut not_read = source
+            .figures
+            .iter()
+            .filter(|figure| figure.picture.is_none())
+            .map(|figure| figure.name.as_str())
+            .collect::<Vec<_>>();
+        not_read.sort();
+        assert_eq!(not_read, ["0.png", "1.png", "2.png", "3.png", "4.png"]);
         let (context, _) = TalkContext::open(source, None);
         assert_eq!(context.summary().pictures, MAX_PICTURES);
     }

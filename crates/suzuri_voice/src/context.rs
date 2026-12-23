@@ -18,8 +18,10 @@ use crate::{
 
 pub type Rows = RangeInclusive<u32>;
 
-/// How many figures are sent, the nearest to the screen first.
+/// How many figures are sent at most, the nearest to the screen first.
 pub const MAX_PICTURES: usize = 20;
+/// The API takes 32 MB with one question, and base64 makes a picture a third larger.
+const MAX_PICTURE_BYTES: usize = 15 * 1024 * 1024;
 /// About 90,000 tokens, which leaves room for the talk.
 const MAX_NOTE_BYTES: usize = 150 * 1024;
 /// For what comes with one question: lines not sent before, and what was said.
@@ -48,7 +50,7 @@ pub struct Figure {
 }
 
 impl Figure {
-    /// How far away it stands. Of these, only the first `MAX_PICTURES` are sent.
+    /// How far away it stands. Of these, at most the first `MAX_PICTURES` are sent.
     pub fn distance(&self, on_screen: Option<&Rows>) -> u32 {
         let Some(on_screen) = on_screen else {
             return 0;
@@ -139,7 +141,19 @@ impl TalkContext {
         let mut parts = vec![MessagePart::Text(note)];
 
         figures.sort_by_key(|figure| figure.distance(on_screen));
-        let left_out = figures.split_off(figures.len().min(MAX_PICTURES));
+        let mut left_out = figures.split_off(figures.len().min(MAX_PICTURES));
+        let mut picture_bytes = 0;
+        left_out.extend(figures.extract_if(.., |figure| {
+            let size = figure
+                .picture
+                .as_ref()
+                .map_or(0, |picture| picture.png.len());
+            let fits = picture_bytes + size <= MAX_PICTURE_BYTES;
+            if fits {
+                picture_bytes += size;
+            }
+            !fits
+        }));
         figures.sort_by(|one, other| one.rows.cmp(&other.rows));
         let mut pictures = 0;
         for figure in figures {
@@ -625,6 +639,35 @@ mod tests {
             "(Left out: the figures on lines 1, 211, 221, 231 and 241.)"
         );
         assert_eq!(parts.len(), 43);
+    }
+
+    #[test]
+    fn large_figures_are_sent_while_they_fit() {
+        let sized = |row: u32, size: usize| Figure {
+            picture: Some(Arc::new(Picture {
+                png: vec![row as u8; size],
+                width: 1200,
+                height: 900,
+            })),
+            ..figure(&[row], "photo.png")
+        };
+        let mut figures = (0..8)
+            .map(|number| sized(number * 10, 3_000_000))
+            .collect::<Vec<_>>();
+        figures.push(sized(90, 1000));
+        let (context, parts) = opened(NoteSource {
+            on_screen: Some(20..=25),
+            figures,
+            ..note(&numbered_lines(100, 2))
+        });
+        let sent = parts
+            .iter()
+            .filter(|part| part.starts_with('#'))
+            .collect::<Vec<_>>();
+        assert_eq!(sent, ["#0", "#10", "#20", "#30", "#40", "#90"]);
+        assert_eq!(context.summary().pictures, 6);
+        assert_eq!(parts[13], "(Left out: the figures on lines 51, 61 and 71.)");
+        assert_eq!(parts.len(), 15);
     }
 
     #[test]
