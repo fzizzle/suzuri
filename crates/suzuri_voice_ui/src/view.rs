@@ -11,8 +11,8 @@ use gpui::{
     canvas, div,
 };
 use markdown_live_preview::{
-    LayerElements, PageLayer, Thing, ThingKind, bounds_of, set_page_layer, thing_at,
-    thing_containing, thing_nearest, thing_of_attention,
+    LayerElements, PageLayer, Thing, ThingKind, bounds_of, set_layer_formulas, set_page_layer,
+    thing_at, thing_containing, thing_nearest, thing_of_attention,
 };
 use multi_buffer::{MultiBufferSnapshot, ToOffset as _};
 use ui::ActiveTheme as _;
@@ -20,7 +20,8 @@ use util::ResultExt as _;
 
 use crate::{
     line::{Line, LineDrawing, LineLook, LinePlace},
-    timings::{LEVEL_EVERY, SCROLL_SETTLES},
+    timings::{LEVEL_EVERY, SCROLL_SETTLES, WORDS_LEAVE, WORDS_STAY},
+    words::{WordStrip, Words},
 };
 
 /// The voice's part of a note, for tests to find.
@@ -73,6 +74,9 @@ pub struct TalkView {
     subject: Subject,
     /// Runs from a scroll until the page has come to rest.
     scroll_settles: Option<Task<()>>,
+    pub(crate) words: Option<WordStrip>,
+    /// Takes the words away after a while.
+    words_leave: Option<Task<()>>,
 }
 
 /// What is being talked about, which the line lies beside.
@@ -102,6 +106,7 @@ impl TalkView {
         note.update(cx, |note, cx| {
             set_page_layer(note, Some(Rc::new(layer)), cx)
         });
+        self.typeset_words(cx);
         cx.notify();
     }
 
@@ -193,6 +198,66 @@ impl TalkView {
         self.find_subject(&self.note()?, cx)
     }
 
+    /// Shows these words in place of the ones before them.
+    pub fn show_words(&mut self, words: Words, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        self.words_leave = None;
+        self.words = WordStrip::new(words, self.words.take(), now);
+        self.typeset_words(cx);
+        self.redraw(cx);
+    }
+
+    /// Nothing more is said for now. The words leave after a while, unless they
+    /// are a written answer.
+    pub fn words_finished(&mut self, cx: &mut Context<Self>) {
+        let can_leave = |words: &WordStrip| !words.stays() && !words.is_leaving();
+        if !self.words.as_ref().is_some_and(can_leave) {
+            return;
+        }
+        self.words_leave = Some(cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(WORDS_STAY).await;
+            view.update(cx, |view, cx| view.clear_words(cx)).log_err();
+        }));
+    }
+
+    /// Takes the words off the page.
+    pub fn clear_words(&mut self, cx: &mut Context<Self>) {
+        let Some(words) = self.words.as_mut().filter(|words| !words.is_leaving()) else {
+            return;
+        };
+        if cx.reduce_motion() {
+            self.remove_words(cx);
+            return;
+        }
+        words.leave(cx.background_executor().now());
+        self.words_leave = Some(cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(WORDS_LEAVE).await;
+            view.update(cx, |view, cx| view.remove_words(cx)).log_err();
+        }));
+        self.redraw(cx);
+    }
+
+    fn remove_words(&mut self, cx: &mut Context<Self>) {
+        self.words = None;
+        self.words_leave = None;
+        self.typeset_words(cx);
+        self.redraw(cx);
+    }
+
+    /// Has the note typeset the formulas of the words that are on it now.
+    fn typeset_words(&self, cx: &mut Context<Self>) {
+        let Some(note) = self.note() else {
+            return;
+        };
+        let (texts, formulas) = match &self.words {
+            Some(words) => words.formulas(),
+            None => Default::default(),
+        };
+        note.update(cx, |note, cx| {
+            set_layer_formulas(note, &texts, formulas, cx)
+        });
+    }
+
     /// The note that is drawn on.
     pub fn note(&self) -> Option<Entity<Editor>> {
         self.note.as_ref()?.upgrade()
@@ -247,6 +312,7 @@ impl TalkView {
         self.set_speaking(false, cx);
         self.set_talking(false, cx);
         self.set_look(None, cx);
+        self.remove_words(cx);
         self.detach(cx);
     }
 
@@ -418,8 +484,24 @@ impl TalkView {
         let line = self.draw_line(page, note, window, cx);
         LayerElements {
             over_page: Some(self.over_page(line, page, note, cx)),
-            foot: None,
+            foot: self.draw_words(page, note, window, cx),
         }
+    }
+
+    fn draw_words(
+        &mut self,
+        page: &TextOverlayContext,
+        note: &Entity<Editor>,
+        window: &Window,
+        cx: &App,
+    ) -> Option<AnyElement> {
+        let now = cx.background_executor().now();
+        let words = self.words.as_mut()?;
+        if words.needs_frame(now, cx.reduce_motion()) {
+            window.request_animation_frame();
+        }
+        let soft_wrap = note.read(cx).soft_wrap_mode(cx);
+        Some(words.draw(page, soft_wrap, now, window, cx))
     }
 
     /// The line, on an element that sees clicks and lets them through.

@@ -19,3 +19,10 @@ pub const THINKING_PASSES: u32 = 8;
 pub const LEVEL_EVERY: Duration = Duration::from_millis(33);
 /// The page counts as standing still so long after it was last scrolled.
 pub const SCROLL_SETTLES: Duration = Duration::from_millis(250);
+
+/// The words at the foot of the page fade in.
+pub const WORDS_APPEAR: Duration = Duration::from_millis(160);
+pub const WORDS_LEAVE: Duration = Duration::from_millis(220);
+/// They stay so long after the last of them, so that silence looks like
+/// silence.
+pub const WORDS_STAY: Duration = Duration::from_secs(6);
