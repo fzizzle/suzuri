@@ -8,12 +8,25 @@ pub(super) struct OwnSection {
 }
 
 impl OwnSection {
-    pub(super) fn find(note: &str, section: &str) -> Option<Self> {
-        let range = section_range(note, section)?;
-        Some(Self {
-            body: section_body(note, range.clone()).into(),
-            range,
-        })
+    /// The sections of `note` that `names` name, by name.
+    pub(super) fn find_all<'a>(
+        note: &str,
+        names: impl IntoIterator<Item = &'a str>,
+    ) -> HashMap<String, Self> {
+        let names = names.into_iter().collect::<HashSet<_>>();
+        if names.is_empty() {
+            return HashMap::default();
+        }
+        // This runs for every edit, and splits all of the note.
+        let lines = note_lines(note);
+        names
+            .into_iter()
+            .filter_map(|name| {
+                let range = section_range_in(note, &lines, name)?;
+                let body = section_body(note, range.clone()).into();
+                Some((name.to_string(), Self { body, range }))
+            })
+            .collect()
     }
 }
 
@@ -53,14 +66,17 @@ pub(super) fn own_section_state(
 /// A heading's section runs to the next heading at its level or above. A
 /// block's id is left out unless more of the block follows it.
 pub(super) fn section_range(text: &str, section: &str) -> Option<Range<usize>> {
+    section_range_in(text, &note_lines(text), section)
+}
+
+fn section_range_in(text: &str, lines: &[NoteLine], section: &str) -> Option<Range<usize>> {
     let section = section.trim();
-    let lines = note_lines(text);
     if let Some(id) = section
         .rsplit('#')
         .next()
         .and_then(|last| last.trim().strip_prefix('^'))
     {
-        return block_range(&lines, id);
+        return block_range(lines, id);
     }
     let path = section
         .split('#')
@@ -68,9 +84,9 @@ pub(super) fn section_range(text: &str, section: &str) -> Option<Range<usize>> {
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>();
     // The whole comes first, since a title can hold a `#` of its own.
-    heading_range(text, &lines, &[section], same_title)
-        .or_else(|| heading_range(text, &lines, &path, same_title))
-        .or_else(|| heading_range(text, &lines, &path, same_slug))
+    heading_range(text, lines, &[section], same_title)
+        .or_else(|| heading_range(text, lines, &path, same_title))
+        .or_else(|| heading_range(text, lines, &path, same_slug))
 }
 
 /// The section at `range`, ready to be drawn as a note of its own.

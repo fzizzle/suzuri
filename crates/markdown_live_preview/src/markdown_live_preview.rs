@@ -10575,18 +10575,16 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
         None if sections::embeds_own_section(&text) => SharedString::from(text.clone()),
         None => SharedString::default(),
     };
-    let own_sections = blocks
-        .iter()
-        .filter_map(|block| match &block.kind {
+    let own_sections = OwnSection::find_all(
+        &note_text,
+        blocks.iter().filter_map(|block| match &block.kind {
             BlockRenderKind::Embed {
                 target,
                 section: Some(section),
-            } if target.is_empty() => {
-                Some((section.clone(), OwnSection::find(&note_text, section)?))
-            }
+            } if target.is_empty() => Some(section.as_str()),
             _ => None,
-        })
-        .collect();
+        }),
+    );
 
     Some(MarkerSet {
         inline,
