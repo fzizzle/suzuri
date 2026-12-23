@@ -1558,6 +1558,21 @@ mod tests {
             (program, sounds)
         }
 
+        /// Understands each sound only once it is told to go on.
+        fn that_waits(start: Start) -> (Self, Receiver<Vec<(i16, usize)>>, Sender<()>) {
+            let (go_on, wait) = mpsc::channel();
+            let (given, sounds) = mpsc::channel();
+            let program = Self::started(start, |engines| {
+                let mut understand = understands_samples(given);
+                engines.recogniser = Box::new(Hears(move |audio: &[f32], language| {
+                    let text = understand(audio, language);
+                    wait.recv()?;
+                    text
+                }));
+            });
+            (program, sounds, go_on)
+        }
+
         /// Speech, and enough silence to end the clip.
         #[track_caller]
         fn piece(&mut self, sample: i16, utterance: UtteranceId, goes_on: bool) {
@@ -1642,16 +1657,7 @@ mod tests {
 
     #[test]
     fn test_goes_on_that_comes_late() {
-        let (go_on, wait) = mpsc::channel::<()>();
-        let (given, sounds) = mpsc::channel();
-        let mut program = Program::with(move |engines| {
-            let mut understand = understands_samples(given);
-            engines.recogniser = Box::new(Hears(move |audio: &[f32], language| {
-                let text = understand(audio, language);
-                wait.recv()?;
-                text
-            }));
-        });
+        let (mut program, sounds, go_on) = Program::that_waits(start());
         program.piece(8_000, 1, false);
         go_on.send(()).unwrap();
         program.understood();
@@ -1675,6 +1681,31 @@ mod tests {
         program.piece(2_000, 3, false);
         go_on.send(()).unwrap();
         assert_eq!(program.understood(), heard(3, "2000", PIECE_MS, false));
+        program.stop_hearing();
+    }
+
+    #[test]
+    fn test_goes_on_that_comes_while_the_whole_clip_is_recognised() {
+        let mut start = start();
+        // No early text, which would be made again in any case.
+        start.endpoint.early_ms = start.endpoint.pause_ms;
+        let (mut program, sounds, go_on) = Program::that_waits(start);
+        program.piece(8_000, 1, false);
+        go_on.send(()).unwrap();
+        program.understood();
+        sounds.recv().unwrap();
+
+        program.piece(4_000, 2, false);
+        assert_eq!(sounds.recv().unwrap(), [(4_000, 960)]);
+        program.request(Request::GoesOn { utterance: 2 });
+        program.requests_are_read(1);
+        go_on.send(()).unwrap();
+        go_on.send(()).unwrap();
+        assert_eq!(
+            program.understood(),
+            heard(2, "8000 4000", 2 * PIECE_MS, true)
+        );
+        // Nothing else was told of this clip.
         program.stop_hearing();
     }
 
@@ -1800,16 +1831,7 @@ mod tests {
 
     #[test]
     fn test_text_of_an_outdated_pause_is_not_made() {
-        let (go_on, wait) = mpsc::channel::<()>();
-        let (given, sounds) = mpsc::channel();
-        let mut program = Program::with(|engines| {
-            let mut understand = understands_samples(given);
-            engines.recogniser = Box::new(Hears(move |audio: &[f32], language| {
-                let text = understand(audio, language);
-                wait.recv()?;
-                text
-            }));
-        });
+        let (mut program, sounds, go_on) = Program::that_waits(start());
         program.piece(8_000, 1, false);
         sounds.recv_timeout(PATIENCE).unwrap();
         program.sound(960, 4_000);
