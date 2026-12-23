@@ -72,6 +72,9 @@ fn can_insert_citation(workspace: &Workspace, cx: &App) -> bool {
     let Some(editor) = workspace.active_item_as::<Editor>(cx) else {
         return false;
     };
+    if editor.read(cx).read_only(cx) {
+        return false;
+    }
     let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
         return false;
     };
