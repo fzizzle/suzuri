@@ -18925,6 +18925,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "client",
  "collections",
  "command_palette_hooks",
  "db",
@@ -18940,6 +18941,7 @@ dependencies = [
  "markdown_live_preview",
  "menu",
  "multi_buffer",
+ "paths",
  "pdf_viewer",
  "pretty_assertions",
  "project",

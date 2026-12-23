@@ -169,6 +169,11 @@ impl FakePartner {
         self.calls.borrow().stops
     }
 
+    /// Whether every other handle was dropped, the partner given away among them.
+    pub fn is_only_handle(&self) -> bool {
+        Rc::strong_count(&self.calls) == 1
+    }
+
     pub fn send(&self, event: PartnerEvent) {
         self.events.unbounded_send(event).log_err();
     }
@@ -251,6 +256,10 @@ mod tests {
         given_away.stop();
         given_away.stop();
         assert_eq!(partner.stops(), 2);
+
+        assert!(!partner.is_only_handle());
+        drop(given_away);
+        assert!(partner.is_only_handle());
 
         let event = PartnerEvent::Text {
             turn: TurnId(7),
