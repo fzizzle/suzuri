@@ -1,11 +1,352 @@
 //! Claude Code as the partner. `Wire` knows the lines the program reads and
-//! writes, and nothing else does.
+//! writes, and nothing else does. `ClaudeCode` runs the program around it.
 
+use std::{
+    cell::RefCell,
+    ffi::{OsStr, OsString},
+    io::ErrorKind,
+    path::{Path, PathBuf},
+    process::Command,
+    rc::Rc,
+    time::Duration,
+};
+
+use anyhow::{Context as _, Result};
 use base64::{Engine as _, prelude::BASE64_STANDARD};
+use futures::{
+    AsyncBufReadExt as _, AsyncWriteExt as _, StreamExt as _, channel::mpsc, io::BufReader,
+};
+use gpui::{App, AppContext as _, BackgroundExecutor, ForegroundExecutor, Task};
 use serde::Deserialize;
 use serde_json::json;
+use task::{HideStrategy, SpawnInTerminal, TaskId};
+use tempfile::TempDir;
+use util::ResultExt as _;
 
-use crate::partner::{Message, MessagePart, Opening, PartnerEvent, Problem, TurnId};
+use crate::{
+    partner::{
+        self, Message, MessagePart, Opening, Partner, PartnerEvent, PartnerEvents, Problem, TurnId,
+    },
+    program::{Pipes, Program},
+};
+
+pub const INSTALL_PAGE: &str = "https://code.claude.com/docs/en/setup";
+
+/// How long a stopped turn may take to end. After that the session is given up.
+const STOP_WAIT: Duration = Duration::from_secs(2);
+
+/// Where Claude Code is. Look each time: an app started from the desktop learns
+/// the `PATH` of the login shell late, and the student may just have installed it.
+pub fn find() -> Option<PathBuf> {
+    find_in(std::env::var_os("PATH").as_deref(), util::paths::home_dir())
+}
+
+fn find_in(path: Option<&OsStr>, home: &Path) -> Option<PathBuf> {
+    // Not being on the path is the ordinary case for the places below.
+    if let Ok(program) = which::which_in("claude", path, home) {
+        return Some(program);
+    }
+    let name = format!("claude{}", std::env::consts::EXE_SUFFIX);
+    [
+        home.join(".local/bin"),
+        home.join(".claude/local"),
+        PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/usr/local/bin"),
+    ]
+    .into_iter()
+    .map(|folder| folder.join(&name))
+    .find(|program| program.is_file())
+}
+
+/// Signs in to Claude Code in a terminal, which closes when that went well.
+pub fn sign_in_task(program: &Path) -> SpawnInTerminal {
+    let label = "Claude Code".to_string();
+    SpawnInTerminal {
+        id: TaskId("suzuri-voice-sign-in".into()),
+        full_label: label.clone(),
+        label: label.clone(),
+        command: Some(program.to_string_lossy().into_owned()),
+        args: vec!["auth".into(), "login".into()],
+        command_label: label,
+        env: [("ANTHROPIC_API_KEY".to_string(), String::new())]
+            .into_iter()
+            .collect(),
+        use_new_terminal: true,
+        hide: HideStrategy::OnSuccess,
+        ..SpawnInTerminal::default()
+    }
+}
+
+/// A session with Claude Code, which runs until this is dropped.
+pub struct ClaudeCode {
+    session: Rc<RefCell<Session>>,
+    foreground: ForegroundExecutor,
+    background: BackgroundExecutor,
+    _pipes: [Task<()>; 3],
+}
+
+struct Session {
+    wire: Wire,
+    // Before the folder, so that the program is gone when the folder goes.
+    program: Program,
+    _folder: Folder,
+    lines: mpsc::UnboundedSender<String>,
+    events: mpsc::UnboundedSender<PartnerEvent>,
+    giving_up: Option<Task<()>>,
+}
+
+pub(crate) fn open(
+    model: &str,
+    opening: Opening,
+    cx: &mut App,
+) -> (Box<dyn Partner>, PartnerEvents) {
+    let command = find().map(util::command::new_std_command);
+    let folder = empty_folder(folder_for_running(), util::paths::home_dir());
+    open_with(command, folder, model, opening, cx)
+}
+
+fn open_with(
+    command: Option<Command>,
+    folder: Result<Folder>,
+    model: &str,
+    opening: Opening,
+    cx: &mut App,
+) -> (Box<dyn Partner>, PartnerEvents) {
+    let Some(command) = command else {
+        return partner::failed(Problem::NotInstalled);
+    };
+    let started = folder.and_then(|folder| ClaudeCode::start(command, folder, model, opening, cx));
+    match started {
+        Ok((claude_code, events)) => (Box::new(claude_code), events),
+        Err(error) => {
+            // The whole error would hold the instructions, which are long.
+            let cause = error.root_cause();
+            log::error!("Claude Code did not start: {cause}");
+            let is_missing = cause
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|error| error.kind() == ErrorKind::NotFound);
+            partner::failed(if is_missing {
+                Problem::NotInstalled
+            } else {
+                Problem::Other(cause.to_string())
+            })
+        }
+    }
+}
+
+impl ClaudeCode {
+    fn start(
+        mut command: Command,
+        folder: Folder,
+        model: &str,
+        opening: Opening,
+        cx: &mut App,
+    ) -> Result<(Self, PartnerEvents)> {
+        let refused: Vec<OsString> = std::env::vars_os()
+            .map(|(name, _)| name)
+            .chain(command.get_envs().map(|(name, _)| name.to_owned()))
+            .filter(|name| !keeps_variable(&name.to_string_lossy()))
+            .collect();
+        for name in refused {
+            command.env_remove(name);
+        }
+        command
+            .args(arguments(model, &opening.instructions))
+            .current_dir(&folder.path)
+            // `current_dir` does not set it, and it would tell our own folder.
+            .env("PWD", &folder.path)
+            // Few, so that being offline is known soon.
+            .env("CLAUDE_CODE_MAX_RETRIES", "2");
+
+        let (program, pipes) = Program::start(command, cx)?;
+        let Pipes {
+            mut stdin,
+            stdout,
+            stderr,
+        } = pipes;
+        let (lines, mut lines_to_write) = mpsc::unbounded::<String>();
+        let (events, received_events) = mpsc::unbounded();
+        let mut wire = Wire::default();
+        let opening_lines = wire.open(opening);
+        let session = Session {
+            wire,
+            program,
+            _folder: folder,
+            lines,
+            events,
+            giving_up: None,
+        };
+        session.write(opening_lines);
+        let session = Rc::new(RefCell::new(session));
+
+        let write = cx.background_spawn(async move {
+            while let Some(mut line) = lines_to_write.next().await {
+                line.push('\n');
+                let written = async {
+                    stdin.write_all(line.as_bytes()).await?;
+                    stdin.flush().await
+                };
+                // That the program has ended is seen where its lines are read.
+                if let Err(error) = written.await {
+                    log::debug!("Claude Code reads no more: {error}");
+                    break;
+                }
+            }
+        });
+        let drain = cx.background_spawn(async move {
+            let mut lines = BufReader::new(stderr).lines();
+            let mut is_first = true;
+            while let Some(line) = lines.next().await {
+                match line {
+                    Ok(line) if is_first => log::debug!("Claude Code: {line}"),
+                    Ok(_) => {}
+                    Err(error) => {
+                        log::debug!("Claude Code's errors cannot be read: {error}");
+                        break;
+                    }
+                }
+                is_first = false;
+            }
+        });
+        let read = cx.spawn({
+            // Weak, so that dropping the partner ends the program at once.
+            let session = Rc::downgrade(&session);
+            async move |_| {
+                let mut lines = BufReader::new(stdout).lines();
+                while let Some(line) = lines.next().await {
+                    let Some(session) = session.upgrade() else {
+                        return;
+                    };
+                    match line {
+                        Ok(line) => session.borrow_mut().read(&line),
+                        Err(error) => {
+                            log::error!("Claude Code's answer cannot be read: {error}");
+                            break;
+                        }
+                    }
+                }
+                if let Some(session) = session.upgrade() {
+                    session.borrow_mut().end();
+                }
+            }
+        });
+
+        let claude_code = Self {
+            session,
+            foreground: cx.foreground_executor().clone(),
+            background: cx.background_executor().clone(),
+            _pipes: [write, drain, read],
+        };
+        Ok((claude_code, received_events))
+    }
+}
+
+impl Partner for ClaudeCode {
+    fn ask(&mut self, turn: TurnId, message: Message) {
+        let mut session = self.session.borrow_mut();
+        let lines = session.wire.ask(turn, message);
+        session.write(lines);
+    }
+
+    fn stop(&mut self) {
+        let mut session = self.session.borrow_mut();
+        let lines = session.wire.stop();
+        if lines.is_empty() {
+            return;
+        }
+        session.write(lines);
+        let waited = self.background.timer(STOP_WAIT);
+        let stopping = Rc::downgrade(&self.session);
+        session.giving_up = Some(self.foreground.spawn(async move {
+            waited.await;
+            if let Some(session) = stopping.upgrade() {
+                session.borrow_mut().end();
+            }
+        }));
+    }
+}
+
+impl Session {
+    fn write(&self, lines: Vec<String>) {
+        for line in lines {
+            self.lines.unbounded_send(line).log_err();
+        }
+    }
+
+    fn read(&mut self, line: &str) {
+        let (events, lines) = self.wire.read(line);
+        for event in events {
+            self.events.unbounded_send(event).log_err();
+        }
+        self.write(lines);
+        if !self.wire.is_stopping() {
+            self.giving_up = None;
+        }
+    }
+
+    fn end(&mut self) {
+        self.program.kill();
+        if let Some(event) = self.wire.ended() {
+            self.events.unbounded_send(event).log_err();
+        }
+    }
+}
+
+/// The folder Claude Code runs in. It tells the model where that is.
+struct Folder {
+    path: PathBuf,
+    _temporary: Option<TempDir>,
+}
+
+fn folder_for_running() -> Option<PathBuf> {
+    if cfg!(target_os = "linux") {
+        std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)
+    } else {
+        Some(std::env::temp_dir())
+    }
+}
+
+/// The same folder each time if that can be, because Claude Code may remember
+/// every folder it was started in.
+fn empty_folder(parent: Option<PathBuf>, home: &Path) -> Result<Folder> {
+    let holds_name = |path: &Path| {
+        home.file_name().is_some_and(|name| {
+            path.to_string_lossy()
+                .contains(name.to_string_lossy().as_ref())
+        })
+    };
+    let fixed = parent
+        .map(|parent| parent.join("suzuri-voice"))
+        .filter(|path| path.is_absolute() && !holds_name(path));
+    if let Some(path) = fixed {
+        let is_empty = std::fs::create_dir_all(&path)
+            .and_then(|()| std::fs::read_dir(&path))
+            .map(|mut entries| entries.next().is_none());
+        match is_empty {
+            Ok(true) => {
+                return Ok(Folder {
+                    path,
+                    _temporary: None,
+                });
+            }
+            Ok(false) => log::warn!("the folder for Claude Code is not empty"),
+            Err(error) => log::warn!("no folder for Claude Code: {error}"),
+        }
+    }
+    let parent = if cfg!(unix) {
+        PathBuf::from("/tmp")
+    } else {
+        std::env::temp_dir()
+    };
+    let temporary = tempfile::Builder::new()
+        .prefix("suzuri-voice-")
+        .tempdir_in(parent)
+        .context("no temporary folder for Claude Code")?;
+    Ok(Folder {
+        path: temporary.path().to_path_buf(),
+        _temporary: Some(temporary),
+    })
+}
 
 /// The instructions may be seen by every program of the computer. The note may
 /// not, so it goes through stdin.
@@ -211,11 +552,9 @@ impl Wire {
             return (events, self.send_waiting());
         }
         if result.is_error || result.subtype != "success" {
-            let text = if result.result.is_empty() {
-                result.errors.join(" ")
-            } else {
-                result.result
-            };
+            let text = result
+                .result
+                .unwrap_or_else(|| result.errors.unwrap_or_default().join(" "));
             let mut problem = problem_of(running.error.as_deref(), result.api_error_status, &text);
             if let Problem::Limit { until } = &mut problem
                 && running.error.as_deref() != Some("billing_error")
@@ -381,10 +720,8 @@ struct TurnResult {
     #[serde(default)]
     is_error: bool,
     api_error_status: Option<u16>,
-    #[serde(default)]
-    result: String,
-    #[serde(default)]
-    errors: Vec<String>,
+    result: Option<String>,
+    errors: Option<Vec<String>>,
 }
 
 #[cfg(test)]
@@ -906,6 +1243,291 @@ mod tests {
             "HOME",
         ] {
             assert!(keeps_variable(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn find_looks_beside_the_path() {
+        let home = tempfile::tempdir().expect("a temporary folder");
+        let program = home
+            .path()
+            .join(".local/bin")
+            .join(format!("claude{}", std::env::consts::EXE_SUFFIX));
+        std::fs::create_dir_all(program.parent().expect("it is in a folder"))
+            .expect("the folder is made");
+        std::fs::write(&program, "").expect("the file is written");
+        assert_eq!(
+            find_in(Some(OsStr::new("")), home.path()),
+            Some(program.clone())
+        );
+        assert_eq!(find_in(None, home.path()), Some(program));
+    }
+
+    #[test]
+    fn sign_in_runs_login() {
+        let task = sign_in_task(Path::new("/opt/bin/claude"));
+        assert_eq!(task.command.as_deref(), Some("/opt/bin/claude"));
+        assert_eq!(task.args, ["auth", "login"]);
+        assert_eq!(
+            task.env.get("ANTHROPIC_API_KEY").map(String::as_str),
+            Some("")
+        );
+    }
+
+    #[test]
+    fn the_folder_is_empty_and_has_no_name() {
+        let parent = tempfile::tempdir().expect("a temporary folder");
+        let home = Path::new("/home/somebody");
+        let fixed = parent.path().join("suzuri-voice");
+        let folder = |parent: Option<&Path>| {
+            let folder = empty_folder(parent.map(Path::to_path_buf), home).expect("a folder");
+            let mut entries = std::fs::read_dir(&folder.path).expect("the folder can be read");
+            assert!(entries.next().is_none());
+            assert!(!folder.path.to_string_lossy().contains("somebody"));
+            folder
+        };
+
+        assert_eq!(folder(Some(parent.path())).path, fixed);
+        // It stays, and serves again.
+        assert_eq!(folder(Some(parent.path())).path, fixed);
+
+        std::fs::write(fixed.join("left.txt"), "").expect("the file is written");
+        let temporary = folder(Some(parent.path()));
+        assert_ne!(temporary.path, fixed);
+        let path = temporary.path.clone();
+        drop(temporary);
+        assert!(!path.exists());
+
+        let named = parent.path().join("somebody");
+        assert!(!folder(Some(&named)).path.starts_with(&named));
+        assert!(!named.exists());
+        folder(None);
+    }
+
+    #[cfg(unix)]
+    mod running {
+        use super::*;
+        use gpui::TestAppContext;
+        use pretty_assertions::assert_eq;
+
+        use crate::program::tests::is_gone_within;
+
+        /// Answers the opening. `$NOTES` is a file for what the test asks about.
+        const START: &str = r#"
+            say() { printf '%s\n' "$1"; }
+            text() {
+                say '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"'"$1"'"}}}'
+            }
+            result() { say '{"type":"result","subtype":"success","is_error":false,"result":""}'; }
+            read -r opening
+            result
+        "#;
+
+        struct Stage {
+            partner: Box<dyn Partner>,
+            events: PartnerEvents,
+            notes: PathBuf,
+            folder: PathBuf,
+            _temporary: TempDir,
+        }
+
+        /// A session in which a script stands in for Claude Code.
+        fn stage(script: &str, cx: &mut TestAppContext) -> Stage {
+            cx.executor().allow_parking();
+            let temporary = tempfile::tempdir().expect("a temporary folder");
+            let (notes, file) = (
+                temporary.path().join("notes"),
+                temporary.path().join("claude"),
+            );
+            std::fs::write(&file, script).expect("the script is written");
+            let folder = empty_folder(
+                Some(temporary.path().to_path_buf()),
+                Path::new("/home/somebody"),
+            )
+            .expect("a folder");
+            let folder_path = folder.path.clone();
+
+            let mut command = Command::new("/bin/sh");
+            command
+                .arg(&file)
+                .env("NOTES", &notes)
+                .env("ANTHROPIC_API_KEY", "made up")
+                .env("ANTHROPIC_CUSTOM_HEADERS", "made up")
+                .env("CLAUDECODE", "1")
+                .env("CLAUDE_CONFIG_DIR", "/config");
+            let (partner, events) =
+                cx.update(|cx| open_with(Some(command), Ok(folder), "opus", opening(), cx));
+            Stage {
+                partner,
+                events,
+                notes,
+                folder: folder_path,
+                _temporary: temporary,
+            }
+        }
+
+        impl Stage {
+            async fn next(&mut self) -> Option<PartnerEvent> {
+                self.events.next().await
+            }
+
+            fn noted(&self) -> String {
+                std::fs::read_to_string(&self.notes).expect("the script has written")
+            }
+
+            fn noted_id(&self) -> u32 {
+                self.noted()
+                    .trim()
+                    .parse()
+                    .expect("the script wrote its id")
+            }
+        }
+
+        fn stopped() -> PartnerEvent {
+            PartnerEvent::Failed {
+                turn: None,
+                problem: Problem::Stopped,
+            }
+        }
+
+        #[gpui::test]
+        async fn it_opens_and_answers(cx: &mut TestAppContext) {
+            let script = format!("{START} while read -r line; do text 'It cancels.'; result; done");
+            let mut stage = stage(&script, cx);
+            stage.partner.ask(TurnId(1), message("Why?"));
+            assert_eq!(stage.next().await, Some(PartnerEvent::Ready));
+            assert_eq!(stage.next().await, Some(text(1, "It cancels.")));
+            assert_eq!(stage.next().await, Some(done(1)));
+
+            stage.partner.ask(TurnId(2), message("Again?"));
+            assert_eq!(stage.next().await, Some(text(2, "It cancels.")));
+            assert_eq!(stage.next().await, Some(done(2)));
+        }
+
+        #[gpui::test]
+        async fn the_note_goes_through_stdin(cx: &mut TestAppContext) {
+            let script = format!(
+                r#"printf '%s\n' "$@" > "$NOTES" {START} printf 'READ %s\n' "$opening" >> "$NOTES"; read -r line; result"#
+            );
+            let mut stage = stage(&script, cx);
+            assert_eq!(stage.next().await, Some(PartnerEvent::Ready));
+            stage.partner.ask(TurnId(1), message("Why?"));
+            assert_eq!(stage.next().await, Some(done(1)));
+
+            let noted = stage.noted();
+            let (arguments, read) = noted.split_once("READ ").expect("both have been written");
+            assert!(arguments.contains("Answer in one sentence."));
+            assert!(!arguments.contains("# Beams"));
+            assert!(read.contains("# Beams"));
+        }
+
+        #[gpui::test]
+        async fn the_environment_is_clean(cx: &mut TestAppContext) {
+            // The shell sets PWD by itself, so on Linux look at what it was given.
+            let script = format!(
+                r#"if [ -r /proc/$$/environ ]; then tr '\000' '\n' < /proc/$$/environ; else env; fi > "$NOTES" {START} read -r line"#
+            );
+            let mut stage = stage(&script, cx);
+            assert_eq!(stage.next().await, Some(PartnerEvent::Ready));
+
+            let noted = stage.noted();
+            let folder = format!("PWD={}", stage.folder.display());
+            let has = |line: &str| noted.lines().any(|noted| noted == line);
+            assert!(!noted.contains("ANTHROPIC_"));
+            assert!(!noted.contains("CLAUDECODE"));
+            assert!(has("CLAUDE_CONFIG_DIR=/config"));
+            assert!(has("CLAUDE_CODE_MAX_RETRIES=2"));
+            assert!(has(&folder));
+        }
+
+        #[gpui::test]
+        async fn a_program_that_ends_is_reported_once(cx: &mut TestAppContext) {
+            let script = format!("{START} read -r line; text 'It'; exit 1");
+            let mut stage = stage(&script, cx);
+            stage.partner.ask(TurnId(1), message("Why?"));
+            assert_eq!(stage.next().await, Some(PartnerEvent::Ready));
+            assert_eq!(stage.next().await, Some(text(1, "It")));
+            assert_eq!(stage.next().await, Some(stopped()));
+
+            stage.partner.stop();
+            stage.partner.ask(TurnId(2), message("Why?"));
+            drop(stage.partner);
+            assert_eq!(stage.events.next().await, None);
+        }
+
+        #[gpui::test]
+        async fn a_stopped_session_goes_on(cx: &mut TestAppContext) {
+            let script = format!(
+                r#"{START}
+                while read -r line; do
+                    case "$line" in
+                        *interrupt*) result ;;
+                        *Again*) text 'Yes.'; result ;;
+                        *) text 'It' ;;
+                    esac
+                done"#
+            );
+            let mut stage = stage(&script, cx);
+            stage.partner.ask(TurnId(1), message("Why?"));
+            assert_eq!(stage.next().await, Some(PartnerEvent::Ready));
+            assert_eq!(stage.next().await, Some(text(1, "It")));
+
+            stage.partner.stop();
+            stage.partner.ask(TurnId(2), message("Again?"));
+            assert_eq!(stage.next().await, Some(text(2, "Yes.")));
+            assert_eq!(stage.next().await, Some(done(2)));
+
+            cx.executor().advance_clock(STOP_WAIT * 2);
+            cx.run_until_parked();
+            assert!(stage.events.try_recv().is_err());
+        }
+
+        #[gpui::test]
+        async fn an_unanswered_stop_ends_the_session(cx: &mut TestAppContext) {
+            let script = format!(
+                r#"echo $$ > "$NOTES" {START} read -r line; text 'It'; while read -r line; do :; done"#
+            );
+            let mut stage = stage(&script, cx);
+            stage.partner.ask(TurnId(1), message("Why?"));
+            assert_eq!(stage.next().await, Some(PartnerEvent::Ready));
+            assert_eq!(stage.next().await, Some(text(1, "It")));
+
+            stage.partner.stop();
+            cx.executor().advance_clock(STOP_WAIT / 2);
+            cx.run_until_parked();
+            assert!(stage.events.try_recv().is_err());
+
+            cx.executor().advance_clock(STOP_WAIT);
+            assert_eq!(stage.next().await, Some(stopped()));
+            assert!(is_gone_within(stage.noted_id(), STOP_WAIT));
+        }
+
+        #[gpui::test]
+        async fn dropping_it_ends_the_program(cx: &mut TestAppContext) {
+            let script = format!(r#"echo $$ > "$NOTES" {START} sleep 60"#);
+            let mut stage = stage(&script, cx);
+            assert_eq!(stage.next().await, Some(PartnerEvent::Ready));
+            let id = stage.noted_id();
+            assert!(!is_gone_within(id, Duration::ZERO));
+
+            drop(stage.partner);
+            assert!(is_gone_within(id, STOP_WAIT));
+        }
+
+        #[gpui::test]
+        async fn no_program_is_not_installed(cx: &mut TestAppContext) {
+            let folder = || empty_folder(None, Path::new("/home/somebody"));
+            let not_installed = PartnerEvent::Failed {
+                turn: None,
+                problem: Problem::NotInstalled,
+            };
+            for command in [None, Some(Command::new("/no/such/claude"))] {
+                let (mut partner, mut events) =
+                    cx.update(|cx| open_with(command, folder(), "opus", opening(), cx));
+                assert_eq!(events.next().await.as_ref(), Some(&not_installed));
+                partner.ask(TurnId(1), message("Why?"));
+                partner.stop();
+            }
         }
     }
 }

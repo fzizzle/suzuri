@@ -5,8 +5,10 @@ use std::sync::Arc;
 use std::{cell::RefCell, rc::Rc};
 
 use futures::channel::mpsc;
-#[cfg(any(test, feature = "test-support"))]
+use gpui::App;
 use util::ResultExt as _;
+
+use crate::claude_code;
 
 /// The most text that goes to Opus. A longer note goes to Sonnet.
 pub const FULL_TEXT_LIMIT: usize = 40 * 1024;
@@ -134,6 +136,37 @@ impl ModelChoice {
     }
 }
 
+/// Starts a session and sends the opening. Whatever goes wrong comes as an event.
+pub fn open(
+    choice: &ModelChoice,
+    opening: Opening,
+    cx: &mut App,
+) -> (Box<dyn Partner>, PartnerEvents) {
+    let Some(model) = choice.claude_model(opening.note_bytes) else {
+        let sentence = "Suzuri can only talk with Claude so far.";
+        return failed(Problem::Unavailable(sentence.to_string()));
+    };
+    claude_code::open(model, opening, cx)
+}
+
+/// A session that never came to be.
+pub(crate) fn failed(problem: Problem) -> (Box<dyn Partner>, PartnerEvents) {
+    let (events, receiver) = mpsc::unbounded();
+    let event = PartnerEvent::Failed {
+        turn: None,
+        problem,
+    };
+    events.unbounded_send(event).log_err();
+    (Box::new(NoPartner), receiver)
+}
+
+struct NoPartner;
+
+impl Partner for NoPartner {
+    fn ask(&mut self, _turn: TurnId, _message: Message) {}
+    fn stop(&mut self) {}
+}
+
 /// Stands in for a model in tests. A clone is a handle to the same one, so a
 /// test can keep it after giving the partner away.
 #[cfg(any(test, feature = "test-support"))]
@@ -232,6 +265,29 @@ mod tests {
 
         let app = ModelChoice::parse("ollama/qwen3:8b");
         assert_eq!(app.claude_model(0), None);
+    }
+
+    #[gpui::test]
+    fn a_model_of_the_app_is_unavailable(cx: &mut gpui::TestAppContext) {
+        for setting in ["ollama/qwen3:8b", "ollama/"] {
+            let opening = Opening {
+                instructions: String::new(),
+                message: Message { parts: Vec::new() },
+                note_bytes: 0,
+            };
+            let (_partner, mut events) =
+                cx.update(|cx| open(&ModelChoice::parse(setting), opening, cx));
+            assert!(
+                matches!(
+                    events.try_recv(),
+                    Ok(PartnerEvent::Failed {
+                        turn: None,
+                        problem: Problem::Unavailable(_),
+                    })
+                ),
+                "{setting}"
+            );
+        }
     }
 
     #[test]

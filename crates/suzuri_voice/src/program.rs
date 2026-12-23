@@ -114,7 +114,7 @@ fn die_with_this_thread(command: &mut Command) {
 fn die_with_this_thread(_command: &mut Command) {}
 
 #[cfg(all(test, unix))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::time::{Duration, Instant};
 
@@ -148,7 +148,7 @@ mod tests {
         true
     }
 
-    fn is_gone_within(id: u32, wait: Duration) -> bool {
+    pub(crate) fn is_gone_within(id: u32, wait: Duration) -> bool {
         let deadline = Instant::now() + wait;
         while is_alive(id) {
             if Instant::now() > deadline {
