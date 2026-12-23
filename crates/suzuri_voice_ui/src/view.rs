@@ -1,11 +1,11 @@
 //! What the voice draws on the note a talk is about. It shows what it is told
 //! to and says what the student did. It knows no rules of the conversation.
 
-use std::rc::Rc;
+use std::{rc::Rc, time::Duration};
 
 use editor::{Editor, EditorEvent, TextOverlayContext};
 use gpui::{
-    AnyElement, App, Context, DispatchPhase, Entity, EventEmitter, HitboxBehavior,
+    AnyElement, App, Context, DispatchPhase, Entity, EventEmitter, HitboxBehavior, Hsla,
     InteractiveElement as _, IntoElement as _, MouseButton, MouseDownEvent, ParentElement as _,
     Pixels, Point, SharedString, Styled as _, Subscription, Task, WeakEntity, Window, WindowId,
     canvas, div,
@@ -15,13 +15,15 @@ use markdown_live_preview::{
     thing_at, thing_containing, thing_nearest, thing_of_attention,
 };
 use multi_buffer::{MultiBufferSnapshot, ToOffset as _};
+use suzuri_voice::claude_code::INSTALL_PAGE;
 use ui::ActiveTheme as _;
 use util::ResultExt as _;
 
 use crate::{
     line::{Line, LineDrawing, LineLook, LinePlace},
+    sentences::{NoticeAction, StripNotice},
     timings::{LEVEL_EVERY, SCROLL_SETTLES, WORDS_LEAVE, WORDS_STAY},
-    words::{WordStrip, Words},
+    words::{Fade, NoticeStrip, WordStrip, Words},
 };
 
 /// The voice's part of a note, for tests to find.
@@ -74,9 +76,14 @@ pub struct TalkView {
     subject: Subject,
     /// Runs from a scroll until the page has come to rest.
     scroll_settles: Option<Task<()>>,
+    /// There are never words and a notice at the same time.
     pub(crate) words: Option<WordStrip>,
-    /// Takes the words away after a while.
-    words_leave: Option<Task<()>>,
+    pub(crate) notice: Option<NoticeStrip>,
+    /// Takes the words or the notice away after a while.
+    strip_leaves: Option<Task<()>>,
+    /// The student put the news of the download away, or something else took its
+    /// place. It does not come back with every megabyte.
+    is_download_hidden: bool,
 }
 
 /// What is being talked about, which the line lies beside.
@@ -152,6 +159,13 @@ impl TalkView {
             self.follows_level = None;
             self.scroll_settles = None;
         }
+        // The student speaks and has read enough.
+        if look == Some(LineLook::Hearing)
+            && let Some(strip) = &self.notice
+            && strip.notice.leaves_after.is_some()
+        {
+            self.clear_notice(cx);
+        }
         self.redraw(cx);
     }
 
@@ -208,11 +222,18 @@ impl TalkView {
         self.find_subject(&note, cx)
     }
 
-    /// Shows these words in place of the ones before them.
+    /// Shows these words in place of what was at the foot of the page. Without
+    /// any, it takes away the words that are there.
     pub fn show_words(&mut self, words: Words, cx: &mut Context<Self>) {
-        let now = cx.background_executor().now();
-        self.words_leave = None;
-        self.words = WordStrip::new(words, self.words.take(), now);
+        let fade = Fade::in_place_of(self.strip_fade().copied(), cx.background_executor().now());
+        let words = WordStrip::new(words, self.words.take(), fade);
+        if words.is_none() && self.notice.is_some() {
+            return;
+        }
+        self.strip_leaves = None;
+        self.hide_download();
+        self.notice = None;
+        self.words = words;
         self.typeset_words(cx);
         self.redraw(cx);
     }
@@ -220,36 +241,133 @@ impl TalkView {
     /// Nothing more is said for now. The words leave after a while, unless they
     /// are a written answer.
     pub fn words_finished(&mut self, cx: &mut Context<Self>) {
-        let can_leave = |words: &WordStrip| !words.stays() && !words.is_leaving();
-        if !self.words.as_ref().is_some_and(can_leave) {
-            return;
+        let can_leave = |words: &WordStrip| !words.stays() && !words.fade.is_leaving();
+        if self.words.as_ref().is_some_and(can_leave) {
+            self.clear_strip_after(WORDS_STAY, cx);
         }
-        self.words_leave = Some(cx.spawn(async move |view, cx| {
-            cx.background_executor().timer(WORDS_STAY).await;
-            view.update(cx, |view, cx| view.clear_words(cx)).log_err();
-        }));
     }
 
     /// Takes the words off the page.
     pub fn clear_words(&mut self, cx: &mut Context<Self>) {
-        let Some(words) = self.words.as_mut().filter(|words| !words.is_leaving()) else {
+        if self.words.is_some() {
+            self.clear_strip(cx);
+        }
+    }
+
+    /// Shows a notice in place of what was at the foot of the page, or takes the
+    /// one that is there away.
+    pub fn show_notice(&mut self, notice: Option<StripNotice>, cx: &mut Context<Self>) {
+        let Some(notice) = notice else {
+            self.clear_notice(cx);
+            return;
+        };
+        if notice.progress.is_none() {
+            self.hide_download();
+        } else if self.is_download_hidden {
+            return;
+        }
+        let fade = Fade::in_place_of(self.strip_fade().copied(), cx.background_executor().now());
+        if self.words.take().is_some() {
+            self.typeset_words(cx);
+        }
+        self.strip_leaves = None;
+        if let Some(time) = notice.leaves_after {
+            self.clear_strip_after(time, cx);
+        }
+        self.notice = Some(NoticeStrip { notice, fade });
+        self.redraw(cx);
+    }
+
+    fn clear_notice(&mut self, cx: &mut Context<Self>) {
+        if self.notice.is_some() {
+            self.clear_strip(cx);
+        }
+    }
+
+    fn hide_download(&mut self) {
+        let is_shown = self
+            .notice
+            .as_ref()
+            .is_some_and(|strip| strip.notice.progress.is_some());
+        self.is_download_hidden |= is_shown;
+    }
+
+    /// The student chose something that can be done about the notice.
+    pub(crate) fn press(&mut self, action: NoticeAction, cx: &mut Context<Self>) {
+        if !self
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.offers(action))
+        {
+            return;
+        }
+        let request = match action {
+            NoticeAction::InstallClaudeCode => {
+                cx.open_url(INSTALL_PAGE);
+                return;
+            }
+            // These say what is wrong until it is not any more.
+            NoticeAction::SignIn => {
+                cx.emit(UserRequest::SignIn);
+                return;
+            }
+            NoticeAction::WriteInstead => {
+                if let Some(note) = self.note() {
+                    cx.emit(UserRequest::Start {
+                        note,
+                        by: StartedBy::Writing,
+                    });
+                }
+                return;
+            }
+            NoticeAction::Agree => UserRequest::Agree,
+            NoticeAction::Download => {
+                self.is_download_hidden = false;
+                UserRequest::Download
+            }
+            NoticeAction::StopDownload => UserRequest::StopDownload,
+            NoticeAction::NotNow => UserRequest::End,
+        };
+        self.clear_strip(cx);
+        cx.emit(request);
+    }
+
+    fn strip_fade(&mut self) -> Option<&mut Fade> {
+        match (&mut self.words, &mut self.notice) {
+            (Some(words), _) => Some(&mut words.fade),
+            (None, Some(notice)) => Some(&mut notice.fade),
+            (None, None) => None,
+        }
+    }
+
+    fn clear_strip_after(&mut self, time: Duration, cx: &mut Context<Self>) {
+        self.strip_leaves = Some(cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(time).await;
+            view.update(cx, |view, cx| view.clear_strip(cx)).log_err();
+        }));
+    }
+
+    fn clear_strip(&mut self, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let Some(fade) = self.strip_fade().filter(|fade| !fade.is_leaving()) else {
             return;
         };
         if cx.reduce_motion() {
-            self.remove_words(cx);
+            self.empty_strip(cx);
             return;
         }
-        words.leave(cx.background_executor().now());
-        self.words_leave = Some(cx.spawn(async move |view, cx| {
+        fade.leave(now);
+        self.strip_leaves = Some(cx.spawn(async move |view, cx| {
             cx.background_executor().timer(WORDS_LEAVE).await;
-            view.update(cx, |view, cx| view.remove_words(cx)).log_err();
+            view.update(cx, |view, cx| view.empty_strip(cx)).log_err();
         }));
         self.redraw(cx);
     }
 
-    fn remove_words(&mut self, cx: &mut Context<Self>) {
+    fn empty_strip(&mut self, cx: &mut Context<Self>) {
         self.words = None;
-        self.words_leave = None;
+        self.notice = None;
+        self.strip_leaves = None;
         self.typeset_words(cx);
         self.redraw(cx);
     }
@@ -322,7 +440,8 @@ impl TalkView {
         self.set_speaking(false, cx);
         self.set_talking(false, cx);
         self.set_look(None, cx);
-        self.remove_words(cx);
+        self.empty_strip(cx);
+        self.is_download_hidden = false;
         self.detach(cx);
     }
 
@@ -494,24 +613,28 @@ impl TalkView {
         let line = self.draw_line(page, note, window, cx);
         LayerElements {
             over_page: Some(self.over_page(line, page, note, cx)),
-            foot: self.draw_words(page, note, window, cx),
+            foot: self.draw_strip(page, note, window, cx),
         }
     }
 
-    fn draw_words(
+    fn draw_strip(
         &mut self,
         page: &TextOverlayContext,
         note: &Entity<Editor>,
         window: &mut Window,
-        cx: &mut App,
+        cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let now = cx.background_executor().now();
-        let words = self.words.as_mut()?;
-        if words.needs_frame(now, cx.reduce_motion()) {
+        if self.strip_fade()?.needs_frame(now, cx.reduce_motion()) {
             window.request_animation_frame();
         }
         let soft_wrap = note.read(cx).soft_wrap_mode(cx);
-        Some(words.draw(page, soft_wrap, now, window, cx))
+        if let Some(words) = &mut self.words {
+            return Some(words.draw(page, soft_wrap, now, window, cx));
+        }
+        let (color, view) = (voice_color(cx), cx.weak_entity());
+        let notice = self.notice.as_ref()?;
+        Some(notice.draw(page, soft_wrap, now, color, &view, window, cx))
     }
 
     /// The line, on an element that sees clicks and lets them through.
@@ -524,12 +647,7 @@ impl TalkView {
     ) -> AnyElement {
         let view = cx.weak_entity();
         let note = note.clone();
-        let players = &cx.theme().players().0;
-        // A theme need not have three.
-        let color = players
-            .get(VOICE_PLAYER)
-            .or(players.first())
-            .map(|player| player.cursor);
+        let color = voice_color(cx);
         let drawing = canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |_, hitbox, window, _| {
@@ -555,6 +673,13 @@ impl TalkView {
             .child(drawing)
             .into_any_element()
     }
+}
+
+fn voice_color(cx: &App) -> Option<Hsla> {
+    let players = &cx.theme().players().0;
+    // A theme need not have three.
+    let player = players.get(VOICE_PLAYER).or(players.first())?;
+    Some(player.cursor)
 }
 
 fn text_of(note: &Entity<Editor>, cx: &App) -> MultiBufferSnapshot {

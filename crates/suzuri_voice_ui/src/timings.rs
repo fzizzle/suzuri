@@ -26,3 +26,11 @@ pub const WORDS_LEAVE: Duration = Duration::from_millis(220);
 /// They stay so long after the last of them, so that silence looks like
 /// silence.
 pub const WORDS_STAY: Duration = Duration::from_secs(6);
+
+/// What was read as the talk began, unless the student speaks before.
+pub const START_STAYS: Duration = Duration::from_secs(4);
+/// How the talk was, after its end.
+pub const ENDING_STAYS: Duration = Duration::from_secs(8);
+/// Other sentences that wait for nothing. The talk itself puts a written answer
+/// back after the same time.
+pub const NOTICE_STAYS: Duration = Duration::from_secs(6);

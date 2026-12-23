@@ -1,19 +1,27 @@
 //! The words at the foot of the page: what the student said, in italics, and
-//! what Claude is saying. They cover the page and move none of it.
+//! what Claude is saying, or a notice in their place. They cover the page and
+//! move none of it.
 
 use std::time::{Duration, Instant};
 
 use editor::{SoftWrap, TextOverlayContext};
 use gpui::{
     AnyElement, App, AvailableSpace, Div, Font, FontStyle, Hsla, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, Pixels, Role, SharedString, Size,
-    StatefulInteractiveElement as _, Styled as _, Window, accesskit, div, linear_color_stop,
-    linear_gradient, prelude::FluentBuilder as _, px, size,
+    IntoElement as _, ParentElement as _, Pixels, Role, SharedString, Size, Stateful,
+    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, accesskit, div,
+    linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px, relative, size,
 };
-use markdown_live_preview::{FormulaText, TextPart, display_formula, note_font, text_column};
-use ui::{ActiveTheme as _, v_flex};
+use markdown_live_preview::{
+    FormulaText, TextColumn, TextPart, display_formula, note_font, text_column,
+};
+use ui::{ActiveTheme as _, h_flex, v_flex};
+use util::ResultExt as _;
 
-use crate::timings::{WORDS_APPEAR, WORDS_LEAVE};
+use crate::{
+    TalkView,
+    sentences::{NoticeAction, StripNotice},
+    timings::{WORDS_APPEAR, WORDS_LEAVE},
+};
 
 pub(crate) const STRIP: &str = "suzuri-voice-words";
 pub(crate) const SAID: &str = "suzuri-voice-said";
@@ -21,6 +29,10 @@ pub(crate) const SENTENCE: &str = "suzuri-voice-sentence";
 /// All of the sentence, also what is scrolled out of sight.
 const SENTENCE_TEXT: &str = "suzuri-voice-sentence-text";
 pub(crate) const FORMULAS: &str = "suzuri-voice-formulas";
+pub(crate) const NOTICE: &str = "suzuri-voice-notice";
+const RULE_LINE: &str = "suzuri-voice-rule";
+/// The part of the rule that shows how much of a download is done.
+const RULE_DONE: &str = "suzuri-voice-rule-done";
 
 /// From here on the formulas have a place of their own beside the text.
 const WIDE_PAGE: Pixels = px(1000.);
@@ -33,7 +45,13 @@ const AROUND_FORMULAS: Pixels = px(4.);
 const RULE: Pixels = px(1.);
 /// How far the rule sticks out on the left.
 const RULE_OVERHANG: Pixels = px(5.);
+const RULE_DONE_HEIGHT: Pixels = px(2.);
 const GRADIENT: Pixels = px(40.);
+const ABOVE_CONTENT: Pixels = px(14.);
+const BELOW_CONTENT: Pixels = px(20.);
+/// Between a notice and what can be done about it.
+const ABOVE_ACTIONS: Pixels = px(6.);
+const BETWEEN_ACTIONS: Pixels = px(26.);
 const RISE: Pixels = px(6.);
 
 // All in shares of the note's font size.
@@ -86,7 +104,7 @@ pub(crate) struct WordStrip {
     sentence: FormulaText,
     /// Tells a sentence from the one before it, which may have been scrolled.
     number: usize,
-    fade: Fade,
+    pub(crate) fade: Fade,
     /// How high these words are drawn. That changes when their formulas have
     /// been typeset.
     height: Pixels,
@@ -97,7 +115,8 @@ pub(crate) struct WordStrip {
     page_width: Pixels,
 }
 
-struct Fade {
+#[derive(Clone, Copy)]
+pub(crate) struct Fade {
     from: f32,
     to: f32,
     since: Instant,
@@ -105,21 +124,53 @@ struct Fade {
 }
 
 impl Fade {
+    /// For what comes in the place of `before`, which may be on its way out.
+    pub(crate) fn in_place_of(before: Option<Self>, now: Instant) -> Self {
+        let appears_from = |from| Self {
+            from,
+            to: 1.,
+            since: now,
+            takes: WORDS_APPEAR,
+        };
+        match before {
+            None => appears_from(0.),
+            Some(before) if before.is_leaving() => appears_from(before.at(now)),
+            Some(before) => before,
+        }
+    }
+
+    pub(crate) fn leave(&mut self, now: Instant) {
+        *self = Self {
+            from: self.at(now),
+            to: 0.,
+            since: now,
+            takes: WORDS_LEAVE,
+        };
+    }
+
+    pub(crate) fn is_leaving(&self) -> bool {
+        self.to == 0.
+    }
+
+    pub(crate) fn needs_frame(&self, now: Instant, reduce_motion: bool) -> bool {
+        !reduce_motion && now.saturating_duration_since(self.since) < self.takes
+    }
+
     fn at(&self, now: Instant) -> f32 {
         let elapsed = now.saturating_duration_since(self.since);
         let left = 1. - elapsed.as_secs_f32() / self.takes.as_secs_f32();
         self.to + (self.from - self.to) * left.max(0.).powi(3)
     }
 
-    fn is_over(&self, now: Instant) -> bool {
-        now.saturating_duration_since(self.since) >= self.takes
+    fn shown(&self, now: Instant, cx: &App) -> f32 {
+        if cx.reduce_motion() { 1. } else { self.at(now) }
     }
 }
 
 impl WordStrip {
-    /// The words in place of the ones before them, which may be on their way
-    /// out. Nothing when there is nothing to read.
-    pub(crate) fn new(mut words: Words, before: Option<Self>, now: Instant) -> Option<Self> {
+    /// The words in place of the ones before them. Nothing when there is
+    /// nothing to read.
+    pub(crate) fn new(mut words: Words, before: Option<Self>, fade: Fade) -> Option<Self> {
         if words.is_empty() {
             return None;
         }
@@ -131,23 +182,13 @@ impl WordStrip {
             sentence: FormulaText::new(&words.sentence),
             words,
             number: 0,
-            fade: Fade {
-                from: 0.,
-                to: 1.,
-                since: now,
-                takes: WORDS_APPEAR,
-            },
+            fade,
             height: px(0.),
             tallest: px(0.),
             page_width: px(0.),
         };
         if let Some(before) = before {
             strip.number = before.number + 1;
-            if before.is_leaving() {
-                strip.fade.from = before.fade.at(now);
-            } else {
-                strip.fade = before.fade;
-            }
             if strip.words.go_on_from(&before.words) {
                 strip.tallest = before.tallest.max(before.height);
                 strip.page_width = before.page_width;
@@ -160,26 +201,9 @@ impl WordStrip {
         self.words.stays
     }
 
-    pub(crate) fn leave(&mut self, now: Instant) {
-        self.fade = Fade {
-            from: self.fade.at(now),
-            to: 0.,
-            since: now,
-            takes: WORDS_LEAVE,
-        };
-    }
-
-    pub(crate) fn is_leaving(&self) -> bool {
-        self.fade.to == 0.
-    }
-
     /// The text with formulas in it, and the formulas on lines of their own.
     pub(crate) fn formulas(&self) -> (Vec<&FormulaText>, &[SharedString]) {
         (vec![&self.said, &self.sentence], &self.words.formulas)
-    }
-
-    pub(crate) fn needs_frame(&self, now: Instant, reduce_motion: bool) -> bool {
-        !reduce_motion && !self.fade.is_over(now)
     }
 
     /// What is on the strip, for somebody who does not see it.
@@ -207,75 +231,20 @@ impl WordStrip {
             self.page_width = page_size.width;
             self.tallest = px(0.);
         }
-        let shown = if cx.reduce_motion() {
-            1.
-        } else {
-            self.fade.at(now)
-        };
         let column = text_column(page, soft_wrap, window, cx);
-        let overhang = RULE_OVERHANG.min(column.left);
         let (content, height) = self.content(page, column.width, window, cx);
         self.height = height;
-        let colors = cx.theme().colors();
-        // A see-through theme must not let the page show through the strip.
-        let background = Hsla {
-            a: 1.,
-            ..colors.editor_background
-        };
-
-        let sentence = self.read_aloud();
-        let said = SharedString::from(plain(&self.words.said));
-        div()
-            .id(STRIP)
-            .debug_selector(|| STRIP.into())
-            .role(Role::Region)
-            .aria_label("Talk")
-            .a11y_synthetic_children(move |nodes| {
-                for (key, text, live) in [
-                    ("said", &said, accesskit::Live::Off),
-                    // Read out when it changes, without the focus on it.
-                    ("sentence", &sentence, accesskit::Live::Polite),
-                ] {
-                    if !text.is_empty() {
-                        let mut node = accesskit::Node::new(Role::Label);
-                        node.set_value(text.to_string());
-                        node.set_live(live);
-                        nodes.push_child(nodes.synthetic_node_id(key), node);
-                    }
-                }
-            })
-            .relative()
-            .top(RISE * (1. - shown))
-            .opacity(shown)
-            .w(page_size.width)
-            .pl(column.left - overhang)
-            .bg(background)
-            .block_mouse_except_scroll()
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .top(-GRADIENT)
-                    .h(GRADIENT)
-                    .bg(linear_gradient(
-                        0.,
-                        linear_color_stop(background, 0.),
-                        linear_color_stop(background.opacity(0.), 1.),
-                    )),
-            )
-            .child(
-                div()
-                    .w(column.width + overhang)
-                    .pl(overhang)
-                    .pt(px(14.))
-                    .pb(px(20.))
-                    .border_t(RULE)
-                    .border_color(colors.border_variant)
-                    .font(note_font(cx))
-                    .child(content),
-            )
-            .into_any_element()
+        let texts = [
+            (
+                "said",
+                SharedString::from(plain(&self.words.said)),
+                accesskit::Live::Off,
+            ),
+            // Read out when it changes, without the focus on it.
+            ("sentence", self.read_aloud(), accesskit::Live::Polite),
+        ];
+        let shown = self.fade.shown(now, cx);
+        strip(STRIP, texts, page, column, shown, None, content, cx).into_any_element()
     }
 
     /// The words in this width, and how high they are. The sentence has its
@@ -496,6 +465,181 @@ impl WordStrip {
     }
 }
 
+/// What everything at the foot of the page stands on. `texts` are for somebody
+/// who does not see it, and `done` is a part of the rule in another colour.
+fn strip(
+    name: &'static str,
+    texts: [(&'static str, SharedString, accesskit::Live); 2],
+    page: &TextOverlayContext,
+    column: TextColumn,
+    shown: f32,
+    done: Option<(f32, Hsla)>,
+    content: AnyElement,
+    cx: &App,
+) -> Stateful<Div> {
+    let overhang = RULE_OVERHANG.min(column.left);
+    let colors = cx.theme().colors();
+    // A see-through theme must not let the page show through the strip.
+    let background = Hsla {
+        a: 1.,
+        ..colors.editor_background
+    };
+    div()
+        .id(name)
+        .debug_selector(|| name.into())
+        .role(Role::Region)
+        .aria_label("Talk")
+        .a11y_synthetic_children(move |nodes| {
+            for (key, text, live) in &texts {
+                if !text.is_empty() {
+                    let mut node = accesskit::Node::new(Role::Label);
+                    node.set_value(text.to_string());
+                    node.set_live(*live);
+                    nodes.push_child(nodes.synthetic_node_id(*key), node);
+                }
+            }
+        })
+        .relative()
+        .top(RISE * (1. - shown))
+        .opacity(shown)
+        .w(page.text_bounds.size.width)
+        .pl(column.left - overhang)
+        .bg(background)
+        .block_mouse_except_scroll()
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(-GRADIENT)
+                .h(GRADIENT)
+                .bg(linear_gradient(
+                    0.,
+                    linear_color_stop(background, 0.),
+                    linear_color_stop(background.opacity(0.), 1.),
+                )),
+        )
+        .child(
+            div()
+                .debug_selector(|| RULE_LINE.into())
+                .relative()
+                .w(column.width + overhang)
+                .pl(overhang)
+                .pt(ABOVE_CONTENT)
+                .pb(BELOW_CONTENT)
+                .border_t(RULE)
+                .border_color(colors.border_variant)
+                .font(note_font(cx))
+                .children(done.map(|(share, color)| {
+                    div()
+                        .debug_selector(|| RULE_DONE.into())
+                        .absolute()
+                        .left_0()
+                        .top(-RULE)
+                        .w(relative(share))
+                        .h(RULE_DONE_HEIGHT)
+                        .bg(color)
+                }))
+                .child(content),
+        )
+}
+
+/// A notice with what drawing it needs.
+pub(crate) struct NoticeStrip {
+    pub(crate) notice: StripNotice,
+    pub(crate) fade: Fade,
+}
+
+impl NoticeStrip {
+    /// Whether the student can do this now.
+    pub(crate) fn offers(&self, action: NoticeAction) -> bool {
+        !self.fade.is_leaving() && self.notice.actions.contains(&action)
+    }
+
+    pub(crate) fn draw(
+        &self,
+        page: &TextOverlayContext,
+        soft_wrap: SoftWrap,
+        now: Instant,
+        voice_color: Option<Hsla>,
+        view: &WeakEntity<TalkView>,
+        window: &Window,
+        cx: &App,
+    ) -> AnyElement {
+        let font_size = window.text_style().font_size.to_pixels(window.rem_size());
+        let column = text_column(page, soft_wrap, window, cx);
+        let colors = cx.theme().colors();
+        let detail = self.notice.detail.clone();
+        // Beside a size there is room for the one thing to do.
+        let has_own_row = self.notice.progress.is_none();
+        let below = (detail.is_some() || !self.notice.actions.is_empty()).then(|| {
+            h_flex()
+                .flex_wrap()
+                .items_baseline()
+                .mt(ABOVE_ACTIONS)
+                .gap_x(BETWEEN_ACTIONS)
+                .text_size(font_size * SAID_SIZE)
+                .line_height(font_size * SAID_LINE)
+                .children(detail.clone().map(|detail| {
+                    div()
+                        .when(has_own_row, |this| this.w_full())
+                        .text_color(colors.text_muted)
+                        .child(detail)
+                }))
+                .children(
+                    self.notice
+                        .actions
+                        .iter()
+                        .map(|action| draw_action(*action, colors.text_accent, view)),
+                )
+        });
+        let content = v_flex()
+            .w(column.width)
+            .max_h(page.text_bounds.size.height - ABOVE_CONTENT - BELOW_CONTENT - RULE)
+            .overflow_hidden()
+            .child(
+                div()
+                    .text_size(font_size * SENTENCE_SIZE)
+                    .line_height(font_size * SENTENCE_LINE)
+                    .text_color(colors.text)
+                    .child(self.notice.sentence.clone()),
+            )
+            .children(below)
+            .into_any_element();
+        // How far a download is would be read out ten times a second.
+        let texts = [
+            (
+                "sentence",
+                self.notice.sentence.clone(),
+                accesskit::Live::Polite,
+            ),
+            ("detail", detail.unwrap_or_default(), accesskit::Live::Off),
+        ];
+        let shown = self.fade.shown(now, cx);
+        let done = self.notice.progress.zip(voice_color);
+        strip(NOTICE, texts, page, column, shown, done, content, cx).into_any_element()
+    }
+}
+
+fn draw_action(action: NoticeAction, color: Hsla, view: &WeakEntity<TalkView>) -> Stateful<Div> {
+    let view = view.clone();
+    div()
+        .id(action.label())
+        .debug_selector(|| action.label().into())
+        .role(Role::Button)
+        .aria_label(action.label())
+        .flex_none()
+        .cursor_pointer()
+        .text_color(color)
+        .underline()
+        .text_decoration_color(color.opacity(0.45))
+        .hover(|style| style.underline().text_decoration_color(color))
+        .on_click(move |_, _, cx| {
+            view.update(cx, |view, cx| view.press(action, cx)).log_err();
+        })
+        .child(action.label())
+}
+
 /// Text on the strip, of which only so many rows are shown.
 struct Passage<'a> {
     text: &'a FormulaText,
@@ -673,8 +817,17 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+    use suzuri_voice::{
+        claude_code::INSTALL_PAGE,
+        context::Summary,
+        talk::{EndReason, Ending, Notice},
+    };
+
     use crate::{
-        tests::{TestDesk, draw, set_user_settings},
+        StartedBy, UserRequest,
+        line::LineLook,
+        sentences::{Condition, notice},
+        tests::{TestDesk, draw, set_user_settings, start},
         timings::WORDS_STAY,
     };
 
@@ -1271,5 +1424,274 @@ mod tests {
         set_user_settings(serde_json::json!({ "disable_ai": true }), cx);
         assert_eq!(cx.debug_bounds(STRIP), None);
         assert_eq!(sentence(&desk, cx), None);
+    }
+
+    fn tell(condition: Condition, desk: &TestDesk, cx: &mut VisualTestContext) {
+        let notice = notice(&condition);
+        desk.update_view(cx, |view, _, cx| view.show_notice(Some(notice), cx));
+    }
+
+    fn told(desk: &TestDesk, cx: &mut VisualTestContext) -> Option<String> {
+        cx.read(|cx| {
+            let strip = desk.view.read(cx).notice.as_ref()?;
+            Some(strip.notice.sentence.to_string())
+        })
+    }
+
+    fn started() -> Condition {
+        Condition::Started(Summary {
+            title: "Exercise 2".into(),
+            pictures: 1,
+            notes: Vec::new(),
+        })
+    }
+
+    fn downloading(done: u64) -> Condition {
+        Condition::Downloading {
+            done: done * 1_000_000,
+            total: 460_000_000,
+        }
+    }
+
+    fn files_missing() -> Condition {
+        Condition::SpeechFilesMissing {
+            bytes: 460_000_000,
+            to: "Claude".into(),
+        }
+    }
+
+    fn click(selector: &'static str, cx: &mut VisualTestContext) {
+        let place = bounds(selector, cx).center();
+        cx.simulate_click(place, gpui::Modifiers::none());
+        draw(cx);
+    }
+
+    #[gpui::test]
+    async fn test_a_notice_stands_alone_and_moves_nothing(cx: &mut TestAppContext) {
+        let (desk, note, cx) = talk(cx).await;
+        let top = |cx: &mut VisualTestContext| {
+            note.update(cx, |note, cx| {
+                let drawn = note.drawn_text().expect("drawn");
+                (
+                    drawn.row_bounds(editor::display_map::DisplayRow(0)),
+                    note.scroll_position(cx),
+                )
+            })
+        };
+        let before = top(cx);
+        tell(files_missing(), &desk, cx);
+        wait(160, cx);
+        assert_eq!(top(cx), before);
+        let page = note.read_with(cx, |note, _| note.drawn_text().expect("drawn").bounds());
+        let strip = bounds(NOTICE, cx);
+        assert!((strip.bottom() - page.bottom()).abs() < px(0.1));
+        let (download, not_now) = (bounds("Download", cx), bounds("Not now", cx));
+        assert_eq!(download.top(), not_now.top());
+        assert!(download.right() + BETWEEN_ACTIONS <= not_now.left() + px(0.1));
+        assert_eq!(cx.debug_bounds(RULE_DONE), None);
+        frames(cx);
+        assert_eq!(frames(cx), 0);
+
+        desk.update_view(cx, |view, _, cx| view.show_notice(None, cx));
+        wait(220, cx);
+        assert_eq!(cx.debug_bounds(NOTICE), None);
+        frames(cx);
+        assert_eq!(frames(cx), 0);
+    }
+
+    #[gpui::test]
+    async fn test_the_download_fills_the_rule(cx: &mut TestAppContext) {
+        let (desk, _, cx) = talk(cx).await;
+        for done in [0, 115, 230, 460] {
+            tell(downloading(done), &desk, cx);
+            let rule = bounds(RULE_LINE, cx);
+            let filled = bounds(RULE_DONE, cx);
+            assert_eq!(filled.origin, rule.origin);
+            assert_eq!(filled.size.height, px(2.));
+            let share = filled.size.width / rule.size.width;
+            assert!((share - done as f32 / 460.).abs() < 0.002, "{share}");
+        }
+    }
+
+    #[gpui::test]
+    async fn test_the_start_sentence_leaves_after_four_seconds_or_when_speech_begins(
+        cx: &mut TestAppContext,
+    ) {
+        let (desk, _, cx) = talk(cx).await;
+        let look = |look, cx: &mut VisualTestContext| {
+            desk.update_view(cx, |view, _, cx| view.set_look(Some(look), cx))
+        };
+        look(LineLook::Listening, cx);
+        tell(started(), &desk, cx);
+        wait(3_900, cx);
+        assert!(cx.debug_bounds(NOTICE).is_some());
+        wait(100, cx);
+        wait(220, cx);
+        assert_eq!(cx.debug_bounds(NOTICE), None);
+
+        tell(started(), &desk, cx);
+        look(LineLook::Hearing, cx);
+        wait(220, cx);
+        assert_eq!(cx.debug_bounds(NOTICE), None);
+
+        // What is wrong stays until the talk says that it is over.
+        look(LineLook::Listening, cx);
+        tell(Condition::Talk(Notice::Offline), &desk, cx);
+        look(LineLook::Hearing, cx);
+        wait(60_000, cx);
+        assert!(cx.debug_bounds(NOTICE).is_some());
+    }
+
+    #[gpui::test]
+    async fn test_the_end_sentence_leaves_after_eight_seconds(cx: &mut TestAppContext) {
+        let (desk, _, cx) = talk(cx).await;
+        let ending = Ending {
+            reason: EndReason::Asked,
+            questions: 6,
+            lasted: Duration::from_secs(300),
+        };
+        tell(Condition::Ended(ending), &desk, cx);
+        assert_eq!(
+            told(&desk, cx).as_deref(),
+            Some("Six questions in five minutes.")
+        );
+        wait(7_900, cx);
+        assert!(cx.debug_bounds(NOTICE).is_some());
+        wait(100, cx);
+        wait(220, cx);
+        assert_eq!(cx.debug_bounds(NOTICE), None);
+        frames(cx);
+        assert_eq!(frames(cx), 0);
+    }
+
+    #[gpui::test]
+    async fn test_one_sentence_at_a_time(cx: &mut TestAppContext) {
+        let (desk, _, cx) = talk(cx).await;
+        tell(started(), &desk, cx);
+        wait(3_000, cx);
+        tell(Condition::Talk(Notice::Offline), &desk, cx);
+        wait(20_000, cx);
+        assert!(
+            told(&desk, cx).is_some_and(|sentence| sentence.starts_with("No internet.")),
+            "the time of the one before does not count for it"
+        );
+
+        // Words and notices take each other's place, without a gap.
+        show(words("Why?", "Because it bends."), &desk, cx);
+        assert_eq!(cx.debug_bounds(NOTICE), None);
+        assert_eq!(shown(&desk, cx), 1.);
+        finish(&desk, cx);
+        tell(Condition::Talk(Notice::Offline), &desk, cx);
+        assert_eq!(cx.debug_bounds(STRIP), None);
+        wait(20_000, cx);
+        assert!(cx.debug_bounds(NOTICE).is_some());
+
+        desk.update_view(cx, |view, _, cx| view.clear_words(cx));
+        show(Words::default(), &desk, cx);
+        wait(220, cx);
+        assert!(cx.debug_bounds(NOTICE).is_some(), "it is no words");
+    }
+
+    #[gpui::test]
+    async fn test_news_of_the_download_gives_way(cx: &mut TestAppContext) {
+        let (desk, _, cx) = talk(cx).await;
+        tell(downloading(100), &desk, cx);
+        show(words("Why?", "Because it bends."), &desk, cx);
+        tell(downloading(101), &desk, cx);
+        assert_eq!(sentence(&desk, cx).as_deref(), Some("Because it bends."));
+        desk.update_view(cx, |view, _, cx| view.clear_words(cx));
+        wait(220, cx);
+        tell(downloading(102), &desk, cx);
+        assert_eq!(cx.debug_bounds(NOTICE), None);
+
+        let failed = suzuri_voice::helper::files::DownloadProblem::Offline;
+        tell(Condition::DownloadFailed(failed), &desk, cx);
+        assert!(cx.debug_bounds(NOTICE).is_some());
+        click("Download", cx);
+        tell(downloading(102), &desk, cx);
+        assert!(
+            cx.debug_bounds(RULE_DONE).is_some(),
+            "it was asked for anew"
+        );
+        tell(Condition::Talk(Notice::Quiet), &desk, cx);
+        tell(downloading(103), &desk, cx);
+        assert_eq!(cx.debug_bounds(RULE_DONE), None);
+    }
+
+    #[gpui::test]
+    async fn test_an_action_sends_its_request(cx: &mut TestAppContext) {
+        let (desk, note, cx) = talk(cx).await;
+        for (condition, action, request, leaves) in [
+            (files_missing(), "Download", UserRequest::Download, true),
+            (files_missing(), "Not now", UserRequest::End, true),
+            (downloading(3), "Stop", UserRequest::StopDownload, true),
+            (
+                Condition::WhatIsSent {
+                    to: "Claude".into(),
+                },
+                "Go on",
+                UserRequest::Agree,
+                true,
+            ),
+            (
+                Condition::Talk(Notice::SignIn),
+                "Sign in",
+                UserRequest::SignIn,
+                false,
+            ),
+            (
+                Condition::Talk(Notice::NoMicrophone),
+                "Write instead",
+                start(&note, StartedBy::Writing),
+                false,
+            ),
+        ] {
+            tell(condition, &desk, cx);
+            click(action, cx);
+            assert_eq!(desk.requests(), [request]);
+            if leaves {
+                click(action, cx);
+                assert_eq!(desk.requests(), [], "{action} is on its way out");
+            }
+            wait(220, cx);
+            assert_eq!(cx.debug_bounds(NOTICE).is_none(), leaves, "{action}");
+        }
+    }
+
+    #[gpui::test]
+    async fn test_how_to_install_opens_the_page(cx: &mut TestAppContext) {
+        let (desk, _, cx) = talk(cx).await;
+        tell(Condition::Talk(Notice::NotInstalled), &desk, cx);
+        click("How to install it", cx);
+        assert_eq!(cx.opened_url().as_deref(), Some(INSTALL_PAGE));
+        assert_eq!(desk.requests(), []);
+        assert!(cx.debug_bounds(NOTICE).is_some());
+    }
+
+    #[gpui::test]
+    async fn test_what_can_be_done_is_in_reach_in_a_small_window(cx: &mut TestAppContext) {
+        let (desk, _, cx) = talk(cx).await;
+        cx.simulate_resize(size(px(420.), px(400.)));
+        tell(files_missing(), &desk, cx);
+        wait(160, cx);
+        let strip = bounds(NOTICE, cx);
+        for action in ["Download", "Not now"] {
+            let action = bounds(action, cx);
+            assert!(action.right() <= strip.right() && action.bottom() <= strip.bottom());
+        }
+        assert!(strip.top() >= px(0.));
+    }
+
+    #[gpui::test]
+    async fn test_a_notice_is_read_out(cx: &mut TestAppContext) {
+        let (desk, _, cx) = talk(cx).await;
+        cx.simulate_accessibility_activation();
+        tell(files_missing(), &desk, cx);
+        let nodes = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .expect("there is a tree");
+        for part in ["460 MB, once.", "Your voice stays here.", "Not now"] {
+            assert!(nodes.contains(part), "{part} is not in {nodes}");
+        }
     }
 }

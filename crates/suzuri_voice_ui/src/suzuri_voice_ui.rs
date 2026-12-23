@@ -227,9 +227,9 @@ fn toggle_quiet(workspace: &Workspace, cx: &mut Context<Workspace>) {
 fn ask_to_delete_all_talks(window: &mut Window, cx: &mut Context<Workspace>) {
     let answer = window.prompt(
         PromptLevel::Warning,
-        "Delete every stored talk?",
-        Some("This cannot be undone."),
-        &["Delete", "Cancel"],
+        sentences::DELETE_ALL_QUESTION,
+        Some(sentences::DELETE_ALL_DETAIL),
+        &sentences::DELETE_ALL_ANSWERS,
         cx,
     );
     cx.spawn(async move |_, cx| {
