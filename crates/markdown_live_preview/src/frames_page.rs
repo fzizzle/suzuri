@@ -6,6 +6,7 @@
 //!
 //! A page without them is one quiet line that opens it in the browser.
 
+mod autoplay;
 mod block;
 mod colors;
 mod diagram;
@@ -19,13 +20,15 @@ mod reading;
 mod slider;
 mod store;
 mod view;
+mod wish;
 
 pub(crate) use block::{
     NoteDiagrams, PageBlock, files_changed, look_beside_picture, register, render_page_block,
     replace_pictures,
 };
 pub(crate) use lines::{PageLine, iframes};
-pub use on_paper::ExportedPage;
+pub(crate) use wish::{PageWish, width_range};
+pub use {on_paper::ExportedPage, wish::words_on_paper};
 
 #[cfg(test)]
 pub(crate) use {

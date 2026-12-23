@@ -12,21 +12,21 @@ const NOTE: &str = "Intro\n\n![[x.html]]\n\nEnd\n";
 
 /// The next frame of the screen, some time after the last one. Returns how many
 /// had asked for it.
-fn frame(vault: &mut Vault, milliseconds: u64) -> usize {
+pub(super) fn frame(vault: &mut Vault, milliseconds: u64) -> usize {
     pass(vault, milliseconds);
     let count = vault.cx.update(|window, cx| window.simulate_next_frame(cx));
     draw_changes(vault);
     count
 }
 
-fn frames(vault: &mut Vault, count: usize) {
+pub(super) fn frames(vault: &mut Vault, count: usize) {
     for _ in 0..count {
         frame(vault, 50);
     }
 }
 
 /// A scrollbar asks for frames while it fades away.
-fn hide_scrollbars(vault: &mut Vault) {
+pub(super) fn hide_scrollbars(vault: &mut Vault) {
     vault.cx.update(|_, cx| {
         SettingsStore::update_global(cx, |store, cx| {
             store.update_user_settings(cx, |settings| {
@@ -37,7 +37,7 @@ fn hide_scrollbars(vault: &mut Vault) {
     });
 }
 
-fn is_playing(vault: &mut Vault, index: usize) -> bool {
+pub(super) fn is_playing(vault: &mut Vault, index: usize) -> bool {
     views(vault)[index]
         .clone()
         .read_with(vault.cx, |view, _| view.is_playing())
@@ -52,7 +52,7 @@ fn assert_at(vault: &mut Vault, expected: f32) {
     );
 }
 
-fn click_mark(vault: &mut Vault, selector: &'static str) {
+pub(super) fn click_mark(vault: &mut Vault, selector: &'static str) {
     let mark = bounds(vault, selector).origin + gpui::point(px(5.), px(TRACK));
     vault.cx.simulate_click(mark, Modifiers::default());
     draw_changes(vault);

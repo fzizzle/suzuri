@@ -23,7 +23,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use markdown_live_preview::ExportedPage;
+use markdown_live_preview::{ExportedPage, words_on_paper};
 
 use crate::note::{Note, is_blank_or_quoted_blank};
 
@@ -1057,10 +1057,12 @@ fn convert_media_embeds(segment: &str, state: &mut State) -> String {
         }
         let encoded = encode_target(target);
         if is_image(target) {
-            Some(match alias.and_then(parse_width) {
-                Some(width) => format!("![]({encoded}){{width={width}}}"),
-                None => format!("![]({encoded})"),
-            })
+            Some(
+                match alias.and_then(|words| parse_width(&words_on_paper(words))) {
+                    Some(width) => format!("![]({encoded}){{width={width}}}"),
+                    None => format!("![]({encoded})"),
+                },
+            )
         } else {
             let label = alias.unwrap_or(target);
             Some(format!("[{}]({encoded})", escape_text(label)))
@@ -1151,6 +1153,12 @@ fn convert_image_widths(segment: &str) -> String {
             break;
         };
         let destination = &remainder[1..paren];
+        // Such a picture can stand for a diagram that plays, beside it.
+        let alt = if extension_of(destination).as_deref() == Some("svg") {
+            words_on_paper(alt)
+        } else {
+            alt.to_string()
+        };
         output.push_str(&rest[..start]);
         match alt
             .rsplit_once('|')
@@ -1618,6 +1626,10 @@ mod tests {
         assert_eq!(
             run("![Plain alt](figure.png)\n"),
             "![Plain alt](figure.png)\n"
+        );
+        assert_eq!(
+            run("![autoplay|400|0.5x](beam.svg)\n\n![[beam.svg|autoplay|400]]\n"),
+            "![](beam.svg){width=400}\n\n![](beam.svg){width=400}\n"
         );
     }
 

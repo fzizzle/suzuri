@@ -54,7 +54,7 @@ use util::ResultExt as _;
 pub use ask_again::AskMeLater;
 use before_edit::SourceForCommand;
 use callout_title::CalloutTitle;
-pub use frames_page::ExportedPage;
+pub use frames_page::{ExportedPage, words_on_paper};
 
 actions!(
     markdown,
@@ -854,6 +854,7 @@ fn attach_live_preview(
             editor
                 .project()
                 .map(|project| project.read(cx).fs().clone()),
+            editor.buffer().read(cx).snapshot(cx).edit_count(),
             cx,
         ),
         markers: None,
@@ -1552,7 +1553,7 @@ enum BlockRenderKind {
     /// looked up; one with an undefined label falls back to the markdown
     /// renderer.
     Image {
-        display_width: Option<f32>,
+        wish: frames_page::PageWish,
         destination: Option<String>,
         alt: String,
     },
@@ -3043,6 +3044,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 let page = frames_page::PageBlock::new(
                     &marker.kind,
                     image_file.as_ref(),
+                    below,
                     marker.indent_columns,
                 );
                 diagrams.update(cx, |diagrams, cx| {
@@ -3251,7 +3253,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 )
             }
             BlockRenderKind::Image {
-                display_width,
+                wish,
                 destination,
                 alt,
             } => {
@@ -3274,7 +3276,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     marker.range.clone(),
                     image_file.clone(),
                     marker.indent_columns,
-                    *display_width,
+                    wish.width,
                     image_destination(destination.as_deref(), &source).map(Cow::into_owned),
                     SharedString::from(alt.clone()),
                     image_cache.clone(),
@@ -3301,6 +3303,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 frames_page::PageBlock::new(
                     &marker.kind,
                     image_file.as_ref(),
+                    below,
                     marker.indent_columns,
                 ),
                 image_file == Some(note_files::Lookup::Missing),
@@ -7826,14 +7829,8 @@ impl gpui::Render for ImageDragPreview {
 fn image_width_range(image_markdown: &str) -> Option<Range<usize>> {
     let alt_start = image_markdown.find("![")? + 2;
     let alt_end = alt_start + image_markdown.get(alt_start..)?.find(']')?;
-    let alt = image_markdown.get(alt_start..alt_end)?;
-    let width_start = alt
-        .rsplit_once('|')
-        .filter(|(_, suffix)| {
-            suffix.chars().all(|c| c.is_ascii_digit() || c == 'x') && !suffix.is_empty()
-        })
-        .map_or(alt_end, |(base, _)| alt_start + base.len());
-    Some(width_start..alt_end)
+    let width = frames_page::width_range(image_markdown.get(alt_start..alt_end)?);
+    Some(alt_start + width.start..alt_start + width.end)
 }
 
 /// An Obsidian-style image widget: click to select, showing a border, a
@@ -11967,18 +11964,9 @@ impl Extraction<'_> {
             return;
         }
 
-        let (target, size) = match inner.split_once('|') {
-            Some((target, size)) => (target.trim(), Some(size)),
-            None => (inner.trim(), None),
-        };
-        let display_width = size
-            .map(|size| {
-                size.chars()
-                    .take_while(|character| character.is_ascii_digit())
-                    .collect::<String>()
-            })
-            .and_then(|width| width.parse::<f32>().ok())
-            .filter(|width| *width > 0.);
+        let (target, words) = inner.split_once('|').unwrap_or((inner, ""));
+        let target = target.trim();
+        let wish = frames_page::PageWish::of_embed(words);
         if let Some((file, page_index)) = pdf_page::pdf_target(target) {
             self.push_block_rows(
                 row,
@@ -11987,12 +11975,12 @@ impl Extraction<'_> {
                 BlockRenderKind::PdfPage {
                     target: file.to_string(),
                     page_index,
-                    display_width,
+                    display_width: wish.width,
                 },
             );
             return;
         }
-        if let Some(line) = frames_page::PageLine::embed(target, display_width) {
+        if let Some(line) = frames_page::PageLine::embed(target, wish) {
             self.push_block_rows(row, row, 1, BlockRenderKind::SliderPage(line));
             return;
         }
@@ -12006,7 +11994,7 @@ impl Extraction<'_> {
                 row,
                 8,
                 BlockRenderKind::Image {
-                    display_width,
+                    wish,
                     destination: Some(target.to_string()),
                     alt: String::new(),
                 },
@@ -12428,13 +12416,6 @@ impl Extraction<'_> {
             && self.node_is_alone_on_its_lines(node)
     }
 
-    /// Obsidian's image size syntax: `![alt|640](p)` or `![alt|640x480](p)`.
-    fn image_display_width(&self, image_node: tree_sitter::Node) -> Option<f32> {
-        let (_, size) = self.image_alt(image_node)?.rsplit_once('|')?;
-        let width: String = size.chars().take_while(|c| c.is_ascii_digit()).collect();
-        width.parse::<f32>().ok().filter(|width| *width > 0.)
-    }
-
     fn image_alt(&self, image_node: tree_sitter::Node) -> Option<&str> {
         let description = (0..image_node.child_count())
             .filter_map(|index| image_node.child(index))
@@ -12465,15 +12446,14 @@ impl Extraction<'_> {
     }
 
     fn image_kind(&self, image_node: tree_sitter::Node) -> BlockRenderKind {
-        let alt = self
-            .image_alt(image_node)
-            .map(|alt| alt.rsplit_once('|').map_or(alt, |(base, _)| base))
-            .unwrap_or_default()
-            .to_string();
+        let brackets = self.image_alt(image_node).unwrap_or_default();
+        let alt = brackets
+            .split_once('|')
+            .map_or(brackets, |(description, _)| description);
         BlockRenderKind::Image {
-            display_width: self.image_display_width(image_node),
+            wish: frames_page::PageWish::of_image(brackets),
             destination: self.image_destination(image_node),
-            alt,
+            alt: alt.to_string(),
         }
     }
 
@@ -12485,10 +12465,10 @@ impl Extraction<'_> {
             let kind = self.image_kind(node);
             let page = match &kind {
                 BlockRenderKind::Image {
-                    display_width,
+                    wish,
                     destination: Some(destination),
                     ..
-                } => frames_page::PageLine::embed(destination, *display_width),
+                } => frames_page::PageLine::embed(destination, *wish),
                 _ => None,
             };
             match page {

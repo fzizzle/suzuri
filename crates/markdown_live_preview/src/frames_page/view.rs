@@ -28,6 +28,7 @@ use util::ResultExt as _;
 use workspace::notifications::DetachAndPromptErr as _;
 
 use super::{
+    autoplay::Sight,
     block::{self, NoteDiagrams, Way},
     diagram::Diagram,
     drawing::{DiagramPainter, Surroundings, height_at},
@@ -35,6 +36,7 @@ use super::{
     reading::drawing_as_written,
     slider::{Part, ROW_HEIGHT, RowState, SliderRow},
     store::{DiagramState, ShownPage, load_page},
+    wish::PageWish,
 };
 use crate::{note_editor, note_font, range_in_note};
 
@@ -121,6 +123,10 @@ pub(crate) struct DiagramView {
     chosen: Option<Chosen>,
     pub(super) motion: Motion,
     pub(super) playing: Option<Playing>,
+    pub(super) wish: PageWish,
+    pub(super) sight: Sight,
+    /// The reader has moved it or stopped it.
+    pub(super) is_handled: bool,
     pub(super) drag: Option<Drag>,
     shown: Option<Shown>,
     /// How wide the drawing was when it was last painted.
@@ -143,12 +149,13 @@ impl InSight {
         let element = cx.entity_id();
         let view = view.downgrade();
         cx.on_release(move |_, cx| {
-            view.update(cx, |view, _| {
+            view.update(cx, |view, cx| {
                 if view.shown.as_ref().map(|shown| shown.element) == Some(element) {
                     view.shown = None;
                     if let Some(playing) = &mut view.playing {
                         playing.wait();
                     }
+                    view.lose_sight(cx);
                 }
             })
             // The note was closed.
@@ -163,6 +170,7 @@ impl DiagramView {
     pub(crate) fn new(
         target: PageTarget,
         replaces_picture: bool,
+        wish: PageWish,
         editor: WeakEntity<Editor>,
         range: Range<Anchor>,
         diagrams: WeakEntity<NoteDiagrams>,
@@ -196,6 +204,9 @@ impl DiagramView {
             chosen: None,
             motion: Motion::resting(0., cx.background_executor().now()),
             playing: None,
+            wish,
+            sight: Sight::default(),
+            is_handled: false,
             drag: None,
             shown: None,
             width: Pixels::ZERO,
@@ -247,6 +258,9 @@ impl DiagramView {
         let is_unusable = self.shown.as_ref().is_some_and(|shown| {
             matches!(shown.page.page().read(cx).state(), DiagramState::Unusable)
         });
+        if is_unusable {
+            self.lose_sight(cx);
+        }
         if is_unusable
             && self.replaces_picture
             && let PageTarget::File(page) = &self.target
@@ -362,7 +376,7 @@ impl DiagramView {
     }
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        self.stop_playing(cx);
+        self.take_by_hand(cx);
         let Some(diagram) = self.diagram(cx) else {
             return;
         };
@@ -373,14 +387,14 @@ impl DiagramView {
 
     /// Returns false if it is there already.
     fn go_back_to_start(&mut self, cx: &mut Context<Self>) -> bool {
-        self.stop_playing(cx);
         let Some(diagram) = self.diagram(cx) else {
             return false;
         };
         let start = diagram.start;
-        if self.chosen.is_none() && self.motion.to == start as f32 {
+        if self.playing.is_none() && self.chosen.is_none() && self.motion.to == start as f32 {
             return false;
         }
+        self.take_by_hand(cx);
         self.glide_to(start, GLIDE_TO_START, cx);
         true
     }
@@ -459,7 +473,7 @@ impl DiagramView {
             "home" => self.step(isize::MIN, cx),
             "end" => self.step(isize::MAX, cx),
             "space" => self.toggle_playing(window, cx),
-            "escape" if self.playing.is_some() => self.stop_playing(cx),
+            "escape" if self.playing.is_some() => self.take_by_hand(cx),
             "escape" => {
                 if !self.go_back_to_start(cx) {
                     self.leave(Way::ToText, window, cx);
@@ -538,10 +552,12 @@ impl DiagramView {
                     picture: Some((event.position.x, self.position(cx))),
                     is_live: false,
                 });
-                self.stop_playing(cx);
+                if self.playing.is_some() {
+                    self.take_by_hand(cx);
+                }
             }
             Some(Part::Track) => {
-                self.stop_playing(cx);
+                self.take_by_hand(cx);
                 self.drag = Some(Drag {
                     picture: None,
                     is_live: true,
@@ -575,6 +591,7 @@ impl DiagramView {
             // then it has come to rest.
             *position = stands_at;
             drag.is_live = true;
+            self.is_handled = true;
         }
         let position = match drag.picture {
             Some((from, position)) => {
@@ -740,6 +757,8 @@ impl DiagramView {
         let width = bounds.size.width;
         let height = height_at(&diagram, width);
         self.width = width;
+        let drawing = Bounds::new(origin, size(width, height));
+        self.notice_sight(&diagram, drawing, is_seen, window, cx);
 
         let is_focused = self.focus_handle.is_focused(window);
         let colors = cx.theme().colors();
@@ -750,14 +769,9 @@ impl DiagramView {
         };
         let mut cursor = CursorStyle::Arrow;
         if let Some(shown) = &mut self.shown {
-            shown.painter.paint(
-                &diagram,
-                position,
-                Bounds::new(origin, size(width, height)),
-                &surroundings,
-                window,
-                cx,
-            );
+            shown
+                .painter
+                .paint(&diagram, position, drawing, &surroundings, window, cx);
             let pointer = window.mouse_position();
             shown.slider.under_pointer = hitbox
                 .is_hovered(window)

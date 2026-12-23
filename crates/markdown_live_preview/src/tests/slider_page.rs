@@ -1,7 +1,9 @@
 use super::frames_page::{page, page_of, svg};
 use super::note_files::Vault;
 use super::*;
-use crate::frames_page::{DiagramView, PageLine, PageSource, drawing_as_written, iframes};
+use crate::frames_page::{
+    DiagramView, PageLine, PageSource, PageWish, drawing_as_written, iframes,
+};
 use editor::display_map::DisplayRow;
 use gpui::{
     Bounds, ClipboardEntry, Modifiers, MouseDownEvent, Pixels, Point as ScreenPoint, px, size,
@@ -235,7 +237,7 @@ fn an_iframe_leaves_the_other_lines_of_its_block() {
 
 #[test]
 fn embeds_name_pages() {
-    let source = |target| PageLine::embed(target, None).map(|line| line.source);
+    let source = |target| PageLine::embed(target, PageWish::default()).map(|line| line.source);
     assert_eq!(source("a b.html"), Some(file("a b.html")));
     assert_eq!(source("A.HTML#top"), Some(file("A.HTML")));
     assert_eq!(

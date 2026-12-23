@@ -32,6 +32,7 @@ use super::{
     slider::ROW_HEIGHT,
     store::{DiagramState, DiagramStore, PageShape, ShownPage},
     view::{DiagramView, InSight, PageTarget},
+    wish::PageWish,
 };
 use crate::{
     AppliedBlock, BlockRenderKind, BodyMapping, LivePreviewAddon, MarkerSet, buffer_base_directory,
@@ -54,7 +55,9 @@ const UNKNOWN_CANVAS: Canvas = Canvas {
 pub(crate) struct PageBlock {
     target: PageTarget,
     replaces_picture: bool,
-    display_width: Option<f32>,
+    wish: PageWish,
+    /// Someone may be writing in its line, which is shown above it.
+    is_revealed: bool,
     indent_columns: u32,
 }
 
@@ -63,6 +66,7 @@ impl PageBlock {
     pub(crate) fn new(
         kind: &BlockRenderKind,
         file: Option<&Lookup>,
+        is_revealed: bool,
         indent_columns: u32,
     ) -> Option<Self> {
         let BlockRenderKind::SliderPage(line) = kind else {
@@ -79,13 +83,19 @@ impl PageBlock {
         Some(Self {
             target,
             replaces_picture: matches!(line.source, PageSource::BesidePicture(_)),
-            display_width: line.display_width,
+            wish: line.wish,
+            is_revealed,
             indent_columns,
         })
     }
 
     fn of(block: &AppliedBlock) -> Option<Self> {
-        Self::new(&block.kind, block.image_file.as_ref(), block.indent_columns)
+        Self::new(
+            &block.kind,
+            block.image_file.as_ref(),
+            block.below,
+            block.indent_columns,
+        )
     }
 }
 
@@ -168,14 +178,15 @@ pub(crate) struct NoteDiagrams {
     /// goes on drawing the picture has a reason to.
     pages_for_pictures: HashMap<PathBuf, HashSet<WeakEntity<Editor>>>,
     is_resize_scheduled: bool,
-    /// Only one plays at a time.
-    pub(super) last_played: Option<WeakEntity<DiagramView>>,
+    pub(super) is_choosing_player: bool,
+    /// How often the note had been edited when it was opened.
+    first_edit_count: usize,
     #[cfg(test)]
     pub(crate) look_count: usize,
 }
 
 impl NoteDiagrams {
-    pub(crate) fn new(fs: Option<Arc<dyn Fs>>, cx: &mut App) -> Entity<Self> {
+    pub(crate) fn new(fs: Option<Arc<dyn Fs>>, edit_count: usize, cx: &mut App) -> Entity<Self> {
         cx.new(|_| Self {
             fs,
             places: Vec::new(),
@@ -186,7 +197,8 @@ impl NoteDiagrams {
             neighbors: HashMap::default(),
             pages_for_pictures: HashMap::default(),
             is_resize_scheduled: false,
-            last_played: None,
+            is_choosing_player: false,
+            first_edit_count: edit_count,
             #[cfg(test)]
             look_count: 0,
         })
@@ -256,7 +268,8 @@ impl NoteDiagrams {
         };
         let available = metrics.text_width - metrics.em_width * block.indent_columns as f32;
         let width = block
-            .display_width
+            .wish
+            .width
             .unwrap_or(canvas.width)
             .min(canvas.width)
             .min(available)
@@ -281,20 +294,33 @@ impl NoteDiagrams {
         let snapshot = note
             .upgrade()
             .map(|note| note.read(cx).buffer().read(cx).snapshot(cx));
+        let is_unedited = snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.edit_count() == self.first_edit_count);
         let known = snapshot.and_then(|snapshot| {
             self.known_place(&block.target, &range_in_note, &in_embed, &snapshot)
         });
         if let Some(place) = known {
-            place.view.update(cx, |view, _| {
+            place.view.update(cx, |view, cx| {
                 view.move_to(editor.clone(), range.clone());
+                if !block.is_revealed {
+                    view.set_wish(block.wish, cx);
+                }
             });
             return place.view.clone();
         }
         let diagrams = cx.weak_entity();
+        // In a line that was there already nobody is writing yet.
+        let wish = if is_unedited || !block.is_revealed {
+            block.wish
+        } else {
+            PageWish::default()
+        };
         let view = cx.new(|cx| {
             DiagramView::new(
                 block.target.clone(),
                 block.replaces_picture,
+                wish,
                 editor.clone(),
                 range.clone(),
                 diagrams,
@@ -310,6 +336,10 @@ impl NoteDiagrams {
             view: view.clone(),
         });
         view
+    }
+
+    pub(super) fn all_views(&self) -> Vec<Entity<DiagramView>> {
+        self.places.iter().map(|place| place.view.clone()).collect()
     }
 
     /// The place these lines have been so far, from now on found at `range`.
@@ -626,9 +656,7 @@ pub(crate) fn replace_pictures(
     addon.image_files.start_in(directory);
     for block in &mut markers.blocks {
         let BlockRenderKind::Image {
-            display_width,
-            destination,
-            ..
+            wish, destination, ..
         } = &block.kind
         else {
             continue;
@@ -656,8 +684,7 @@ pub(crate) fn replace_pictures(
             pages.contains_key(&page_beside(picture))
         });
         if has_page {
-            block.kind =
-                BlockRenderKind::SliderPage(PageLine::beside_picture(&destination, *display_width));
+            block.kind = BlockRenderKind::SliderPage(PageLine::beside_picture(&destination, *wish));
         }
     }
 }

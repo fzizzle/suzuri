@@ -12,6 +12,7 @@ use std::{
 use workspace::searchable::{SearchToken, SearchableItem as _};
 
 mod ask_again;
+mod autoplay;
 mod before_edit;
 mod callout_title;
 mod comments;
@@ -1315,7 +1316,7 @@ async fn test_image_size_syntax(cx: &mut TestAppContext) {
             .blocks
             .iter()
             .filter_map(|block| match block.kind {
-                BlockRenderKind::Image { display_width, .. } => Some(display_width),
+                BlockRenderKind::Image { wish, .. } => Some(wish.width),
                 _ => None,
             })
             .collect()

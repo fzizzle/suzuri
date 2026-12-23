@@ -7,16 +7,17 @@ use editor::Editor;
 use gpui::{App, Entity, WeakEntity};
 use project::Project;
 
+use super::wish::PageWish;
 use crate::{
     comments,
     note_files::{ImageFiles, Lookup},
 };
 
-/// What a line of a note names, and how wide it asks the drawing to be.
+/// What a line of a note names, and what it asks for it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PageLine {
     pub(crate) source: PageSource,
-    pub(crate) display_width: Option<f32>,
+    pub(crate) wish: PageWish,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -31,11 +32,8 @@ pub(crate) enum PageSource {
 
 impl PageLine {
     /// The page `target` names, or `None` if it names something else.
-    pub(crate) fn embed(target: &str, display_width: Option<f32>) -> Option<Self> {
-        page_source(target).map(|source| Self {
-            source,
-            display_width,
-        })
+    pub(crate) fn embed(target: &str, wish: PageWish) -> Option<Self> {
+        page_source(target).map(|source| Self { source, wish })
     }
 
     /// The file the line names: its page, or the picture the page is beside.
@@ -53,10 +51,10 @@ impl PageLine {
         }
     }
 
-    pub(crate) fn beside_picture(picture: &str, display_width: Option<f32>) -> Self {
+    pub(crate) fn beside_picture(picture: &str, wish: PageWish) -> Self {
         Self {
             source: PageSource::BesidePicture(picture.to_string()),
-            display_width,
+            wish,
         }
     }
 }
@@ -129,7 +127,7 @@ pub(crate) fn iframes(html: &str) -> Vec<(Range<u32>, PageLine)> {
         let trimmed = rest.trim_start();
         // Only whole blank lines and the indent of the line come before it.
         row += line_count(&rest[..rest.len() - trimmed.len()]);
-        let Some((source, after)) = read_iframe(trimmed) else {
+        let Some((line, after)) = read_iframe(trimmed) else {
             return found;
         };
         let (beside, following) = after.split_once('\n').unwrap_or((after, ""));
@@ -137,13 +135,7 @@ pub(crate) fn iframes(html: &str) -> Vec<(Range<u32>, PageLine)> {
             return found;
         }
         let end_row = row + line_count(&trimmed[..trimmed.len() - after.len()]) + 1;
-        found.push((
-            row..end_row,
-            PageLine {
-                source,
-                display_width: None,
-            },
-        ));
+        found.push((row..end_row, line));
         rest = following;
         row = end_row;
     }
@@ -154,12 +146,13 @@ fn line_count(text: &str) -> u32 {
 }
 
 /// Reads one `<iframe src="…" …></iframe>`, and returns what follows it.
-fn read_iframe(html: &str) -> Option<(PageSource, &str)> {
+fn read_iframe(html: &str) -> Option<(PageLine, &str)> {
     let mut rest = strip_prefix_ignoring_case(html, "<iframe")?;
     if !rest.starts_with(|character: char| character.is_whitespace() || "/>".contains(character)) {
         return None;
     }
     let mut address = None;
+    let mut wish = PageWish::default();
     let content = loop {
         rest = rest
             .trim_start_matches(|character: char| character.is_whitespace() || character == '/');
@@ -185,6 +178,8 @@ fn read_iframe(html: &str) -> Option<(PageSource, &str)> {
         };
         if address.is_none() && name.eq_ignore_ascii_case("src") {
             address = Some(unescape(value));
+        } else if name.eq_ignore_ascii_case("allow") {
+            wish = PageWish::of_iframe(value);
         }
         rest = after;
     };
@@ -195,13 +190,14 @@ fn read_iframe(html: &str) -> Option<(PageSource, &str)> {
     } else {
         page_source(address)?
     };
+    let line = PageLine { source, wish };
     // What an old browser would show in its place comes before the end tag.
     let end_tag = content
         .match_indices("</")
         .find_map(|(index, _)| strip_prefix_ignoring_case(&content[index..], "</iframe"));
     match end_tag {
-        Some(after) => Some((source, after.trim_start().strip_prefix('>')?)),
-        None => Some((source, content)),
+        Some(after) => Some((line, after.trim_start().strip_prefix('>')?)),
+        None => Some((line, content)),
     }
 }
 
