@@ -217,6 +217,21 @@ jobs:
           workspaces: . -> target
           cache-on-failure: true
 
+      # What the cache holds may come from an image with another Xcode, and some
+      # packages remember the folder of the one they were built with.
+      - name: Drop packages that remember another Xcode
+        run: |
+          packages=webrtc-sys
+          while read -r file; do
+            for xcode in $(grep -oE '/Applications/Xcode[^/]*[.]app' "$file" | sort -u); do
+              [ -d "$xcode" ] || packages="$packages $(basename "$(dirname "$(dirname "$(dirname "$file")")")")"
+            done
+          done < <(grep -rl '/Applications/Xcode' target --include=stdout 2>/dev/null || true)
+          for package in $(printf '%s\n' $packages | sort -u); do
+            echo "building $package again"
+            cargo clean --release --target aarch64-apple-darwin -p "$package"
+          done
+
       - name: Fetch the speech program of the job before
         uses: actions/download-artifact@v7
         with:
