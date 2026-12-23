@@ -59,6 +59,7 @@ mod editor_block_comment_tests;
 #[cfg(test)]
 mod editor_tests;
 mod page; // SUZURI
+mod page_column; // SUZURI
 mod signature_help;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test;
@@ -135,6 +136,7 @@ pub use multi_buffer::{
     ToPoint,
 };
 pub use page::{PageLink, RangeColors}; // SUZURI
+pub use page_column::PageColumn; // SUZURI
 pub use split::{DiffStyleControls, SplittableEditor, ToggleSplitDiff};
 pub use split_editor_view::SplitEditorView;
 pub use text::Bias;
@@ -1146,8 +1148,9 @@ pub struct Editor {
     /// When inline assist editors are linked, they all render cursors because
     /// typing enters text into each of them, even the ones that aren't focused.
     pub(crate) show_cursor_when_unfocused: bool,
-    hide_local_cursors: bool, // SUZURI: see `set_show_local_cursors`
-    is_over_page_link: bool,  // SUZURI: see `page`
+    hide_local_cursors: bool,        // SUZURI: see `set_show_local_cursors`
+    is_over_page_link: bool,         // SUZURI: see `page`
+    page_column: Option<PageColumn>, // SUZURI
     columnar_selection_state: Option<ColumnarSelectionState>,
     add_selections_state: Option<AddSelectionsState>,
     select_next_state: Option<SelectNextState>,
@@ -1424,6 +1427,7 @@ pub struct EditorSnapshot {
     pub mode: EditorMode,
     show_gutter: bool,
     offset_content: bool,
+    page_column: Option<PageColumn>, // SUZURI
     sticky_line_number_digits: usize,
     show_line_numbers: Option<bool>,
     number_deleted_lines: bool,
@@ -2535,6 +2539,7 @@ impl Editor {
             show_cursor_when_unfocused: false,
             hide_local_cursors: false, // SUZURI
             is_over_page_link: false,  // SUZURI
+            page_column: None,         // SUZURI
             last_focused_descendant: None,
             buffer: multi_buffer.clone(),
             display_map: display_map.clone(),
@@ -3324,6 +3329,7 @@ impl Editor {
             mode: self.mode.clone(),
             show_gutter: self.show_gutter && !self.is_page(), // SUZURI
             offset_content: self.offset_content,
+            page_column: self.page_column, // SUZURI
             sticky_line_number_digits: self
                 .search_results_hold
                 .map_or(0, |hold| hold.min_line_number_digits),
@@ -9318,7 +9324,7 @@ impl Editor {
     pub fn minimap(&self) -> Option<&Entity<Self>> {
         self.minimap
             .as_ref()
-            .filter(|_| self.minimap_visibility.visible())
+            .filter(|_| self.minimap_visibility.visible() && !self.is_page()) // SUZURI: page
     }
 
     pub fn set_masked(&mut self, masked: bool, cx: &mut Context<Self>) {

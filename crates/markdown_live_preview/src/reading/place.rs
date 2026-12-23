@@ -55,10 +55,15 @@ impl Place {
     /// Goes on putting it back while the widgets around it are measured.
     pub(super) fn keep(self, editor: &mut Editor, window: &Window, cx: &mut Context<Editor>) {
         over_frames(editor, window, cx, move |editor, window, cx| {
+            let Some(bounds) = editor.last_bounds().copied() else {
+                return;
+            };
+            // Not under the bars that are above the editor now.
+            let target = self.y.max(bounds.top());
             if let Some(y) = screen_y(editor, self.text, window, cx)
-                && (y.start - self.y).abs() > px(1.)
+                && (y.start - target).abs() > px(1.)
             {
-                scroll_by(editor, y.start - self.y, window, cx);
+                scroll_by(editor, y.start - target, window, cx);
             }
         });
     }
@@ -283,7 +288,8 @@ fn is_blank(map: &DisplaySnapshot, row: DisplayRow) -> bool {
     map.text_chunks(row)
         .flat_map(str::chars)
         .take_while(|character| *character != '\n')
-        .all(char::is_whitespace)
+        // An empty line in the source of a callout has only its mark.
+        .all(|character| character.is_whitespace() || character == '>')
 }
 
 /// What the block stands in for, if it stands in for anything.

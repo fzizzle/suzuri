@@ -2,7 +2,7 @@
 
 use super::note_files::Vault;
 use super::*;
-use crate::reading::is_reading;
+use crate::reading::{is_reading, measures::Measures};
 use gpui::{Modifiers, VisualTestContext};
 use workspace::{Item as _, ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView};
 
@@ -87,13 +87,21 @@ fn scroll_to(vault: &mut Vault, lines: f64) {
     frames(vault);
 }
 
-/// The note and the callouts in it that are drawn.
+/// The note and the callouts in it that are drawn. One that is open as source is not.
 fn editors(vault: &mut Vault) -> Vec<Entity<Editor>> {
     let note = active(vault);
     let mut editors = note.read_with(vault.cx, |note, _| {
         note.addon::<LivePreviewAddon>()
             .into_iter()
-            .flat_map(|addon| &addon.callout_bodies)
+            .flat_map(|addon| {
+                addon.callout_bodies.iter().filter(|body| {
+                    let start = body.state.lock().parent.range.start;
+                    let blocks = &addon.applied_blocks;
+                    blocks
+                        .iter()
+                        .any(|block| !block.below && block.range.start == start)
+                })
+            })
             .filter_map(|body| body.state.lock().editor.clone())
             .collect::<Vec<_>>()
     });
@@ -126,9 +134,12 @@ fn click(vault: &mut Vault, x: f32, y: f32) {
     frames(vault);
 }
 
+/// Where the text of a page starts.
 fn left(vault: &mut Vault) -> f32 {
-    active(vault).read_with(vault.cx, |editor, _| {
-        f32::from(editor.last_bounds().expect("the note is drawn").left())
+    active(vault).read_with(vault.cx, |editor, cx| {
+        let bounds = editor.last_bounds().expect("the note is drawn");
+        let column = f32::from(Measures::new(cx).column_width());
+        f32::from(bounds.left()) + ((f32::from(bounds.size.width) - column) / 2.).max(24.)
     })
 }
 
@@ -297,13 +308,34 @@ async fn test_the_place_stays_when_switching(cx: &mut TestAppContext) {
             let scrolled = scroll(&mut vault);
             scroll_to(&mut vault, scrolled + f64::from(past));
         }
-        let first = first_visible(&mut vault);
         for _ in 0..2 {
-            let before = y_of(&mut vault, &first);
+            // The box of a callout stays where it is. Its title has more room in it on a page.
+            let is_title = target == "Long box";
+            let (first, allowed) = if is_title {
+                (target.to_string(), 12.)
+            } else {
+                (first_visible(&mut vault), 1.5)
+            };
+            let y_of_first = |vault: &mut Vault| {
+                if !is_title {
+                    return y_of(vault, &first);
+                }
+                match vault.cx.debug_bounds("mdlp-callout-title-Long box") {
+                    Some(title) => f32::from(title.top()),
+                    // The cursor has opened its source.
+                    None => y_of(vault, &first),
+                }
+            };
+            let before = y_of_first(&mut vault);
             switch(&mut vault);
-            let after = y_of(&mut vault, &first);
+            // The bars that come back would be over a line at the very top.
+            let top = active(&mut vault).read_with(vault.cx, |editor, _| {
+                f32::from(editor.last_bounds().expect("the note is drawn").top())
+            });
+            let before = before.max(top);
+            let after = y_of_first(&mut vault);
             assert!(
-                (before - after).abs() <= 1.5,
+                (before - after).abs() <= allowed,
                 "{first} went from {before} to {after}"
             );
         }
@@ -415,6 +447,9 @@ async fn test_only_the_note_is_seen_and_everything_is_back_afterwards(cx: &mut T
                 }
             });
         });
+    vault
+        .workspace
+        .update(vault.cx, |workspace, _| workspace.centered_layout = true);
     frames(&mut vault);
     let is_drawn = |vault: &mut Vault, bar: &'static str| vault.cx.debug_bounds(bar).is_some();
     assert!(is_drawn(&mut vault, "path-bar"));
@@ -426,6 +461,7 @@ async fn test_only_the_note_is_seen_and_everything_is_back_afterwards(cx: &mut T
     assert!(!has_bars(&mut vault));
     assert!(reading.0.top() < writing.0.top(), "the tabs are gone");
     assert!(reading.0.bottom() >= writing.0.bottom());
+    assert_eq!(reading.0.size.width, gpui::px(800.), "the padding is gone");
     assert!(!is_drawn(&mut vault, "path-bar"));
     assert!(is_drawn(&mut vault, "search-bar"), "the reader opened it");
 
@@ -649,6 +685,12 @@ async fn test_the_search_marks_what_is_drawn(cx: &mut TestAppContext) {
             .collect::<Vec<_>>()
     });
     assert_eq!(in_code, [vec![12..13]]);
+    assert!(vault.cx.debug_bounds("mdlp-found").is_none());
+    search(&mut vault, Some(0), &["Box"]);
+    let title = vault.cx.debug_bounds("mdlp-callout-title-Box");
+    let title = title.expect("the callout is drawn");
+    let mark = vault.cx.debug_bounds("mdlp-found");
+    assert!(title.contains(&mark.expect("the title is marked").center()));
 
     editor.update_in(vault.cx, |editor, window, cx| {
         editor.clear_matches(window, cx)

@@ -573,6 +573,42 @@ async fn test_the_strip_hides_over_the_cursor(cx: &mut TestAppContext) {
     );
 }
 
+/// While reading nobody sees the cursor, and a folded question is opened by going to it.
+#[gpui::test]
+async fn test_the_strip_on_a_page_being_read(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    set_pinned_question(true, &mut cx);
+    let working = "working\n\n".repeat(60);
+    cx.set_state(&format!("> [!question]- Why?\n> Think.\n\n{working}ˇlast"));
+    cx.dispatch_action(crate::reading::ToggleReadingMode);
+    cx.update_editor(|editor, window, cx| {
+        editor.change_selections(
+            editor::SelectionEffects::no_scroll(),
+            window,
+            cx,
+            |selections| selections.select_ranges([Point::new(43, 0)..Point::new(43, 0)]),
+        );
+    });
+    let row = cx.update_editor(|editor, _, cx| {
+        let map = editor.display_snapshot(cx);
+        let row = editor::display_map::ToDisplayPoint::to_display_point(&Point::new(43, 0), &map);
+        f64::from(row.row().0)
+    });
+    assert!(strip_after_scrolling_to(row, &mut cx).is_some());
+
+    let editor = cx.editor.clone();
+    assert!(callout_body_editors(&editor, &mut cx.cx).is_empty());
+    click_debug_element(&mut cx, STRIP);
+    draw_frame(&mut cx);
+    assert_eq!(
+        cx.update_editor(|editor, _, cx| editor.scroll_position(cx).y),
+        0.
+    );
+    let body = only_callout_body(&mut cx);
+    let text = body.read_with(&cx.cx, |body, cx| body.text(cx));
+    assert!(text.contains("Think."), "{text}");
+}
+
 #[gpui::test]
 async fn test_the_strip_hides_over_any_cursor(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;

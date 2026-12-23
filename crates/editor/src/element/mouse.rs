@@ -241,7 +241,9 @@ impl EditorElement {
 
         // SUZURI
         editor.hover_page_link(
-            point_for_position.as_valid().filter(|_| text_hovered),
+            position_map
+                .character_at(event.position)
+                .filter(|_| text_hovered),
             &position_map.snapshot,
             cx,
         );
@@ -1017,7 +1019,7 @@ impl EditorElement {
                 && mouse_event.down.button == MouseButton::Left
                 && mouse_event.up.click_count == 1
                 && !mouse_event.up.modifiers.modified()
-                && let Some(position) = point.as_valid()
+                && let Some(position) = position_map.character_at(mouse_position)
                 && editor.open_page_link(position, &position_map.snapshot, window, cx)
             {
                 cx.stop_propagation();

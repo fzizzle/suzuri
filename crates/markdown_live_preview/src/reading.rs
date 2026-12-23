@@ -5,10 +5,14 @@
 //! nor another entity. The body of a callout is told by the note it is drawn in.
 
 mod behaviour;
+pub(crate) mod callout;
 mod links;
+pub(crate) mod marks;
 pub mod measures;
+pub(crate) mod page;
 mod place;
 mod search;
+pub(crate) mod table;
 
 use std::{any::TypeId, cell::Cell, rc::Rc};
 
@@ -116,6 +120,7 @@ pub(crate) struct NoteReading {
     /// Counts what moved the page, so that none of it goes on once something else does.
     movements: usize,
     matches: search::Matches,
+    page: page::PageState,
 }
 
 impl NoteReading {
@@ -182,7 +187,7 @@ pub(crate) fn register(
     editor: &mut Editor,
     window: &mut Window,
     cx: &mut Context<Editor>,
-) -> [Subscription; 3] {
+) -> [Subscription; 4] {
     let this = cx.entity();
     let weak_editor = cx.weak_entity();
     [
@@ -213,6 +218,12 @@ pub(crate) fn register(
         }),
         cx.observe_in(&this, window, |editor, _, window, cx| {
             search::follow(editor, window, cx)
+        }),
+        // While writing, the size is asked for wherever something is drawn.
+        theme_settings::observe_buffer_font_size_adjustment(cx, |editor, cx| {
+            if is_reading(editor) {
+                page::set_text(editor, cx);
+            }
         }),
         // The Document menu greys the entry out where no listener is found.
         editor.register_action_renderer(move |editor, window, _| {
@@ -336,6 +347,7 @@ pub(crate) fn settle_cursor(editor: &mut Editor, window: &mut Window, cx: &mut C
 fn changed(editor: &mut Editor, reading: bool, cx: &mut Context<Editor>) {
     editor.set_show_local_cursors(!reading, cx);
     editor.page_changed(cx);
+    page::changed(editor, reading, cx);
     tell_bodies(editor, reading, cx);
 }
 

@@ -211,6 +211,28 @@ mod tests {
         );
         assert_eq!(opened.get(), 1);
 
+        // Beside the column of a page is nothing to click on.
+        cx.cx
+            .simulate_resize(gpui::size(gpui::px(1000.), gpui::px(600.)));
+        cx.update_editor(|editor, _, cx| {
+            let column = crate::PageColumn {
+                width: gpui::px(300.),
+                least_margin: gpui::px(20.),
+            };
+            editor.set_page_column(Some(column), cx);
+        });
+        cx.run_until_parked();
+        let map = cx
+            .editor
+            .read_with(&cx.cx, |editor, _| editor.last_position_map.clone())
+            .expect("the page is drawn");
+        let second_row = map.content_origin.y + map.line_height * 1.5;
+        for (x, times) in [(-100., 1), (4., 2)] {
+            let x = map.content_origin.x + gpui::px(x);
+            cx.simulate_click(gpui::point(x, second_row), Modifiers::none());
+            assert_eq!(opened.get(), times, "{x:?}");
+        }
+
         cx.update_editor(|editor, _, cx| {
             editor.unregister_addon::<Page>();
             editor.page_changed(cx);

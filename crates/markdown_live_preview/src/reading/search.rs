@@ -5,7 +5,10 @@
 use std::{ops::Range, sync::Arc};
 
 use editor::{Editor, HighlightKey, RangeColors};
-use gpui::{AnyElement, App, Context, Hsla, IntoElement as _, ParentElement as _, Styled as _};
+use gpui::{
+    AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    Styled as _,
+};
 use gpui::{WeakEntity, Window, div};
 use multi_buffer::{Anchor, MultiBufferRow, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
 use text::Point;
@@ -244,7 +247,12 @@ pub(crate) fn marked(
     cx: &App,
 ) -> AnyElement {
     match mark_of(editor, range, cx) {
-        Some(color) => div().min_w_0().bg(color).child(element).into_any_element(),
+        Some(color) => div()
+            .debug_selector(|| "mdlp-found".into())
+            .min_w_0()
+            .bg(color)
+            .child(element)
+            .into_any_element(),
         None => element,
     }
 }

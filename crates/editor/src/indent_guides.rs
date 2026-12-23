@@ -45,9 +45,8 @@ impl Editor {
             }
         });
 
-        if !show_indent_guides || self.is_page()
-        /* SUZURI */
-        {
+        // SUZURI: A page has none.
+        if !show_indent_guides || self.is_page() {
             return None;
         }
 

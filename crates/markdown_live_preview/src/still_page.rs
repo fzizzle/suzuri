@@ -14,11 +14,11 @@ use text::Point;
 use ui::prelude::*;
 
 use crate::{
-    BlockMarker, BlockRenderKind, EmbedState, LivePreviewAddon, MATH_FONT_SCALE, MarkerSet,
-    MathEntry, fit_display_math,
+    BlockMarker, BlockRenderKind, EmbedState, LivePreviewAddon, MarkerSet, MathEntry,
+    fit_display_math,
     note_files::{Lookup, RESCAN_INTERVAL},
     note_font,
-    reading::is_reading,
+    reading::{is_reading, page::Look},
     rows_intersect, selection_offset_ranges, selection_row_ranges,
     sheet::{Sheet, keeps_page_drawn},
 };
@@ -181,16 +181,22 @@ pub(crate) struct FormulaDrawing {
 }
 
 impl FormulaDrawing {
-    pub(crate) fn size(&self, font_size: Pixels, available: Pixels) -> Size<Pixels> {
-        let em = font_size * MATH_FONT_SCALE;
+    pub(crate) fn size(&self, font_size: Pixels, look: Look, available: Pixels) -> Size<Pixels> {
+        let em = font_size * look.formula_scale();
         fit_display_math(
             gpui::size(em * self.width_em, em * self.height_em),
             available,
         )
     }
 
-    pub(crate) fn element(&self, font_size: Pixels, available: Pixels, color: Hsla) -> Svg {
-        let size = self.size(font_size, available);
+    pub(crate) fn element(
+        &self,
+        font_size: Pixels,
+        look: Look,
+        available: Pixels,
+        color: Hsla,
+    ) -> Svg {
+        let size = self.size(font_size, look, available);
         svg()
             .data(&self.svg)
             .text_color(color)
@@ -350,7 +356,12 @@ pub(crate) fn unfinished_formula(
             div()
                 .debug_selector(|| "mdlp-math-unfinished".into())
                 .opacity(0.5)
-                .child(last_drawing.element(font_size, available, colors.editor_foreground)),
+                .child(last_drawing.element(
+                    font_size,
+                    Look::Writing,
+                    available,
+                    colors.editor_foreground,
+                )),
         )
         .when_some(error, |this, error| {
             this.child(
