@@ -200,9 +200,18 @@ impl Session {
             return;
         };
         if problem.is_some() && running.said.is_empty() {
-            // It is as if it was never asked. It will be asked again, with all
-            // that it told of the note.
-            this.talk.pop();
+            // It is as if it was never asked, since the next one tells all that is
+            // new in the note again. Only offline is it asked again by itself,
+            // and if the student went on speaking, that one says it replaces the
+            // last. That must not be read as the one before, which was answered.
+            let follows_an_answer = this
+                .talk
+                .iter()
+                .nth_back(1)
+                .is_some_and(|before| before.role == Role::Assistant);
+            if problem != Some(Problem::Offline) || !follows_an_answer {
+                this.talk.pop();
+            }
         } else {
             this.keep(running.said);
         }
@@ -239,6 +248,9 @@ async fn find(selected: &SelectedModel, cx: &mut AsyncApp) -> Result<FoundModel,
         .filter(|_| !selected.model.0.is_empty())
         .ok_or_else(unknown)?;
 
+    let signed_out =
+        || Problem::Unavailable(provider.missing_credentials_error_message().to_string());
+
     let (changed, mut changes) = mpsc::unbounded();
     let _subscription = cx.subscribe(&registry, {
         let provider = selected.provider.clone();
@@ -257,8 +269,7 @@ async fn find(selected: &SelectedModel, cx: &mut AsyncApp) -> Result<FoundModel,
             Err(AuthenticateError::ConnectionRefused) => return Err(Problem::Offline),
             Err(error) => {
                 log::error!("no sign-in to {}: {error:#}", selected.provider);
-                let sentence = provider.missing_credentials_error_message();
-                return Err(Problem::Unavailable(sentence.to_string()));
+                return Err(signed_out());
             }
         }
     }
@@ -266,17 +277,17 @@ async fn find(selected: &SelectedModel, cx: &mut AsyncApp) -> Result<FoundModel,
     let mut deadline = cx.background_executor().timer(LIST_WAIT).fuse();
     loop {
         let model = registry.update(cx, |registry, cx| registry.select_model(selected, cx));
-        if let Some(model) = model {
-            // The sign-in may end well without a key.
-            if cx.update(|cx| provider.is_authenticated(cx)) {
-                return Ok(FoundModel { provider, model });
-            }
-            let sentence = provider.missing_credentials_error_message();
-            return Err(Problem::Unavailable(sentence.to_string()));
+        let is_listed = model.is_some();
+        if let Some(model) = model
+            && cx.update(|cx| provider.is_authenticated(cx))
+        {
+            return Ok(FoundModel { provider, model });
         }
         select_biased! {
             _ = changes.next() => {}
-            _ = deadline => return Err(unknown()),
+            // The sign-in may end well without a key. That looks the same as a model
+            // from the settings of Ollama whose own list has not come yet.
+            _ = deadline => return Err(if is_listed { signed_out() } else { unknown() }),
         }
     }
 }
@@ -919,6 +930,36 @@ mod tests {
         );
     }
 
+    /// The next one may say that it replaces the last question. Without the lost
+    /// one that would be the question before, which was answered.
+    #[gpui::test]
+    fn a_question_lost_offline_is_kept_once(cx: &mut TestAppContext) {
+        let mut stage = Stage::new(cx);
+        stage.ask(1, "Why?");
+        stage.answer("Both sides cancel.");
+        assert_eq!(stage.events(), [text(1, "Both sides cancel."), done(1)]);
+        for turn in [2, 3, 4] {
+            stage.ask(turn, "And here?");
+            let error = LanguageModelCompletionError::HttpSend {
+                provider: LanguageModelProviderName::new("Fake"),
+                host: "example.com".into(),
+                error: anyhow!("no route"),
+            };
+            stage.provider.send_last_error(&stage.model, error);
+            stage.provider.end_last(&stage.model);
+            assert_eq!(stage.events(), [failed(Some(turn), Problem::Offline)]);
+        }
+        stage.ask(5, "And here, on the left?");
+        assert_eq!(
+            told(&stage.request())[3..],
+            lines([
+                ("user", "Why?"),
+                ("assistant", "Both sides cancel."),
+                ("user*", "And here?\nAnd here, on the left?"),
+            ])
+        );
+    }
+
     #[gpui::test]
     fn dropping_it_stops_the_request(cx: &mut TestAppContext) {
         let mut stage = Stage::new(cx);
@@ -1164,19 +1205,29 @@ mod tests {
         assert_eq!(events(&mut received, cx), [PartnerEvent::Ready]);
     }
 
-    /// As with Ollama, which counts as signed in when its models are known.
+    /// As with Ollama, which counts as signed in when its models are known. Those
+    /// that stand in the settings are listed before.
     #[gpui::test]
     fn it_waits_for_the_list_of_models(cx: &mut TestAppContext) {
-        let (account, _partner, mut received) = open_signed_out(|_| Ok(()), cx);
-        assert_eq!(events(&mut received, cx), []);
+        let sign_ins: [fn(&mut Account) -> Result<(), AuthenticateError>; 2] = [
+            |_| Ok(()),
+            |account| {
+                account.lists_models = true;
+                Ok(())
+            },
+        ];
+        for sign_in in sign_ins {
+            let (account, _partner, mut received) = open_signed_out(sign_in, cx);
+            assert_eq!(events(&mut received, cx), []);
 
-        cx.executor().advance_clock(LIST_WAIT / 2);
-        account.update(cx, |account, cx| {
-            account.is_signed_in = true;
-            account.lists_models = true;
-            cx.notify();
-        });
-        assert_eq!(events(&mut received, cx), [PartnerEvent::Ready]);
+            cx.executor().advance_clock(LIST_WAIT / 2);
+            account.update(cx, |account, cx| {
+                account.is_signed_in = true;
+                account.lists_models = true;
+                cx.notify();
+            });
+            assert_eq!(events(&mut received, cx), [PartnerEvent::Ready]);
+        }
     }
 
     #[gpui::test]
@@ -1185,9 +1236,10 @@ mod tests {
             "No API key is configured for Late. \
              Add your key in Settings > AI > LLM Providers to continue.",
         );
-        let cases: [(fn(&mut Account) -> Result<(), AuthenticateError>, _); 3] = [
+        let cases: [(fn(&mut Account) -> Result<(), AuthenticateError>, _, _); 3] = [
             (
                 |_| Err(AuthenticateError::CredentialsNotFound),
+                false,
                 no_key.clone(),
             ),
             (
@@ -1195,15 +1247,21 @@ mod tests {
                     account.lists_models = true;
                     Ok(())
                 },
+                true,
                 no_key,
             ),
             (
                 |_| Err(AuthenticateError::ConnectionRefused),
+                false,
                 failed(None, Problem::Offline),
             ),
         ];
-        for (sign_in, expected) in cases {
+        for (sign_in, waits, expected) in cases {
             let (_account, _partner, mut received) = open_signed_out(sign_in, cx);
+            if waits {
+                assert_eq!(events(&mut received, cx), []);
+                cx.executor().advance_clock(LIST_WAIT);
+            }
             assert_eq!(events(&mut received, cx), [expected]);
         }
     }
