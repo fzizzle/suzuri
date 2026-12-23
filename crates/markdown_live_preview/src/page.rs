@@ -23,12 +23,15 @@ use parking_lot::Mutex;
 use text::Bias;
 
 use crate::{
-    AppliedBlock, BlockMarker, BlockRenderKind, CalloutParent, LivePreviewAddon, MathCache,
-    MathEntry, sheet::pieces,
+    AppliedBlock, BlockMarker, BlockRenderKind, CalloutParent, CalloutSyntax, LivePreviewAddon,
+    MathCache, MathEntry, callout_body, plain_quote_body, quarto_callout_body, sheet::pieces,
 };
 
 /// Something in a note that can be talked about and pointed at. It keeps to its
-/// text when the note is edited.
+/// text when the note is edited, and what is typed right at its start or end
+/// joins it, blank lines and new paragraphs too. A paragraph or a row that
+/// should stay the only one is found again after an edit with
+/// [`thing_containing`] on `range.start..range.start`.
 #[derive(Clone, Debug)]
 pub struct Thing {
     /// Where it is written in the note, without the blank lines around it.
@@ -45,6 +48,7 @@ pub enum ThingKind {
     /// A formula on lines of its own.
     Formula,
     /// One row of such a formula, counted from 0 and without the empty ones.
+    /// The number is from when it was found: rows added above do not change it.
     FormulaRow {
         index: usize,
     },
@@ -57,7 +61,11 @@ impl Thing {
     /// Whether both are the same place in the note. One of them may have been
     /// found before an edit and the other after it.
     pub fn is_same(&self, other: &Thing, snapshot: &MultiBufferSnapshot) -> bool {
-        if self.kind != other.kind
+        let is_same_kind = match (self.kind, other.kind) {
+            (ThingKind::FormulaRow { .. }, ThingKind::FormulaRow { .. }) => true,
+            (kind, other_kind) => kind == other_kind,
+        };
+        if !is_same_kind
             || self.range.start.to_offset(snapshot) != other.range.start.to_offset(snapshot)
         {
             return false;
@@ -132,8 +140,9 @@ pub fn thing_of_attention(editor: &Entity<Editor>, cx: &mut App) -> Option<Thing
 }
 
 /// The smallest thing that holds all of `range`, or the things it runs over as
-/// one. It need not be on screen, but what is in a callout is only told apart
-/// while the callout is drawn. `None` for what the sheet covers.
+/// one. It need not be on screen, but of a callout that is out of sight or open
+/// as text only the paragraphs are told apart, and a collapsed one is one
+/// thing. `None` for what the sheet covers.
 pub fn thing_containing(editor: &Entity<Editor>, range: Range<Anchor>, cx: &App) -> Option<Thing> {
     let page = Page::new(editor, cx)?;
     page.containing(page.offsets(&range))
@@ -463,14 +472,18 @@ impl<'a> Page<'a> {
                 return (index < rows.shown)
                     .then(|| self.thing(rows.rows[index].range.clone(), row_kind(index)));
             }
+            // The title and what closes a callout are none of its paragraphs.
+            let paragraphs = self.paragraphs_inside(marker, &block);
+            if let (Some((first, _)), Some((_, last))) = (paragraphs.first(), paragraphs.last())
+                && first.start <= range.start
+                && (range.is_empty() || range.end <= last.end)
+                && let Some(text) = run_over(&paragraphs, &range)
+            {
+                return Some(self.thing(text, ThingKind::Text));
+            }
             return Some(self.thing(block, kind_of(&marker.kind)));
         }
 
-        let pieces = self.pieces();
-        // Blank lines at the very start come before all of them.
-        let first = pieces
-            .partition_point(|(piece, _)| piece.start <= range.start)
-            .saturating_sub(1);
         let covered_from = self
             .addon
             .sheet
@@ -478,13 +491,61 @@ impl<'a> Page<'a> {
             .map_or(self.snapshot.len().0, |sheet| {
                 sheet.from.to_offset(&self.snapshot).0
             });
-        let (_, start) = pieces.get(first)?;
-        let end = pieces[first..]
-            .iter()
-            .take_while(|(_, text)| text.start < range.end.min(covered_from))
-            .last()
-            .map_or(start.end, |(_, text)| text.end);
-        Some(self.thing(start.start..end, ThingKind::Text))
+        let text = run_over(&self.pieces(), &(range.start..range.end.min(covered_from)))?;
+        Some(self.thing(text, ThingKind::Text))
+    }
+
+    /// The paragraphs of a callout or quote as they are written in the note,
+    /// each from the start of its first line, and where its text is. None for a
+    /// collapsed one, which shows only its title.
+    fn paragraphs_inside(
+        &self,
+        marker: &BlockMarker,
+        block: &Range<usize>,
+    ) -> Vec<(Range<usize>, Range<usize>)> {
+        if !matches!(
+            marker.kind,
+            BlockRenderKind::Quote | BlockRenderKind::Callout { .. }
+        ) || self
+            .applied_block(marker)
+            .is_some_and(|applied| applied.collapsed)
+        {
+            return Vec::new();
+        }
+        let source = self.text(block.clone());
+        let (first_row, body) = match &marker.kind {
+            BlockRenderKind::Callout {
+                syntax: CalloutSyntax::QuartoDiv { title_from_heading },
+                ..
+            } => quarto_callout_body(&source, *title_from_heading),
+            BlockRenderKind::Callout { .. } => (1, callout_body(&source)),
+            _ => plain_quote_body(&source, marker.indent_columns),
+        };
+        let first_row = MultiBufferOffset(block.start).to_point(&self.snapshot).row + first_row;
+
+        let mut paragraphs: Vec<(Range<usize>, Range<usize>)> = Vec::new();
+        let mut after_blank = true;
+        for (row, line) in (first_row..).zip(body.lines()) {
+            if line.trim().is_empty() {
+                after_blank = true;
+                continue;
+            }
+            let row_start = text::Point::new(row, 0).to_offset(&self.snapshot).0;
+            let row_end = row_start + self.snapshot.line_len(MultiBufferRow(row)) as usize;
+            let end = row_end - (line.len() - line.trim_end().len());
+            match paragraphs.last_mut().filter(|_| !after_blank) {
+                Some((piece, text)) => {
+                    piece.end = end;
+                    text.end = end;
+                }
+                None => {
+                    let start = row_end - line.trim_start().len();
+                    paragraphs.push((row_start..end, start..end));
+                }
+            }
+            after_blank = false;
+        }
+        paragraphs
     }
 
     /// A range without the space around it. An empty one goes to the text after
@@ -692,7 +753,7 @@ impl<'a> Page<'a> {
                 if matches!(marker.kind, BlockRenderKind::Rule) {
                     return Vec::new();
                 }
-                let inside = self
+                let mut inside = self
                     .body_around(&block)
                     .into_iter()
                     .flat_map(|body| {
@@ -702,6 +763,15 @@ impl<'a> Page<'a> {
                             .filter_map(move |thing| body.thing_outside(thing))
                     })
                     .collect::<Vec<_>>();
+                if inside.is_empty() {
+                    inside = self
+                        .paragraphs_inside(marker, &block)
+                        .into_iter()
+                        .map(|(_, text)| self.thing(text, ThingKind::Text))
+                        .filter(|thing| self.visible_bounds(thing).is_some())
+                        .collect();
+                }
+                // Its title may be all of it on screen.
                 if inside.is_empty() {
                     vec![self.thing(block, kind_of(&marker.kind))]
                 } else {
@@ -723,7 +793,7 @@ impl<'a> Page<'a> {
         });
         let bounds = match (body, thing.kind) {
             (Some(body), _) => body.page.visible_bounds(&body.thing_inside(thing)?),
-            (None, ThingKind::FormulaRow { index }) => self.row_bounds(index, &thing.range),
+            (None, ThingKind::FormulaRow { .. }) => self.row_bounds(&thing.range),
             (None, _) => self.whole_bounds(&thing.range),
         }?;
         let visible = bounds.intersect(&self.drawn.as_ref()?.bounds());
@@ -733,7 +803,9 @@ impl<'a> Page<'a> {
     }
 
     /// The row where it is written if the formula is open, else in the drawing.
-    fn row_bounds(&self, index: usize, range: &Range<Anchor>) -> Option<Bounds<Pixels>> {
+    /// Which one it is in the drawing is told by its text, as rows may have been
+    /// added above it, or at its end.
+    fn row_bounds(&self, range: &Range<Anchor>) -> Option<Bounds<Pixels>> {
         self.text_bounds(range).or_else(|| {
             let row = self.offsets(range);
             let (applied, place) = self.drawn_blocks().find(|(applied, _)| {
@@ -742,7 +814,14 @@ impl<'a> Page<'a> {
                     && block.start <= row.start
                     && row.end <= block.end
             })?;
-            self.formula_rows(applied)?.bounds(index, place.ink?)
+            let rows = self.formula_rows(applied)?;
+            let ink = place.ink?;
+            rows.rows
+                .iter()
+                .enumerate()
+                .filter(|(_, drawn)| drawn.range.start < row.end && row.start < drawn.range.end)
+                .filter_map(|(index, _)| rows.bounds(index, ink))
+                .reduce(|bounds, other| bounds.union(&other))
         })
     }
 
@@ -873,6 +952,21 @@ fn kind_of(kind: &BlockRenderKind) -> ThingKind {
         | BlockRenderKind::Callout { .. }
         | BlockRenderKind::References { .. } => ThingKind::Other,
     }
+}
+
+/// Where the text is of the pieces that `range` runs over. One that is in none
+/// of them goes to the piece before it, or to the first.
+fn run_over(pieces: &[(Range<usize>, Range<usize>)], range: &Range<usize>) -> Option<Range<usize>> {
+    let first = pieces
+        .partition_point(|(piece, _)| piece.start <= range.start)
+        .saturating_sub(1);
+    let (_, start) = pieces.get(first)?;
+    let end = pieces[first..]
+        .iter()
+        .take_while(|(_, text)| text.start < range.end)
+        .last()
+        .map_or(start.end, |(_, text)| text.end);
+    Some(start.start..end)
 }
 
 /// The row that all of `range` is in. What closes the formula after the last

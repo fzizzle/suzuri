@@ -513,6 +513,70 @@ async fn test_a_thing_keeps_its_place_after_an_edit_above(cx: &mut TestAppContex
     assert!(typed.is_same(&things[0], &snapshot));
 }
 
+fn insert(place: usize, text: &str, cx: &mut EditorTestContext) {
+    cx.update_editor(|editor, _, cx| {
+        editor.buffer().update(cx, |buffer, cx| {
+            let place = MultiBufferOffset(place);
+            buffer.edit([(place..place, text)], None, cx)
+        })
+    });
+    draw(cx);
+}
+
+#[gpui::test]
+async fn test_a_row_keeps_its_place_when_one_is_added_above_it(cx: &mut TestAppContext) {
+    let quoted = DERIVATION
+        .trim_start_matches("Beforeˇ\n\n")
+        .trim_end_matches("\n\nAfter\n")
+        .replace('\n', "\n> ");
+    let in_callout = format!("Beforeˇ\n\n> [!example] Worked\n> {quoted}\n\nAfter");
+    let mut cx = open(DERIVATION, cx).await;
+    for (note, line_start) in [(DERIVATION, ""), (in_callout.as_str(), "> ")] {
+        set_note(note, &mut cx);
+        let texts = [r"\frac{c}{d}", "&= e"];
+        let rows = texts.map(|text| thing(text, &mut cx));
+        assert_eq!(rows[0].kind, ThingKind::FormulaRow { index: 1 });
+        let written = rows.clone().map(|row| text_of(&row, &mut cx));
+
+        let first_row = cx.buffer_text().find("a &= b").expect("in the note");
+        insert(first_row, &format!("z &= y \\\\\n{line_start}"), &mut cx);
+        let snapshot = cx.update_editor(|editor, _, cx| editor.buffer().read(cx).snapshot(cx));
+        for (index, text) in texts.into_iter().enumerate() {
+            let found = thing(text, &mut cx);
+            assert_eq!(found.kind, ThingKind::FormulaRow { index: index + 2 });
+            assert_eq!(text_of(&rows[index], &mut cx), written[index]);
+            let bounds = place(&found, &mut cx).expect("drawn");
+            assert_eq!(place(&rows[index], &mut cx), Some(bounds), "{text}");
+            assert!(found.is_same(&rows[index], &snapshot), "{text}");
+        }
+        assert!(!rows[0].is_same(&rows[1], &snapshot));
+    }
+}
+
+#[gpui::test]
+async fn test_what_is_typed_at_the_end_of_a_thing_joins_it(cx: &mut TestAppContext) {
+    let mut cx = open(&format!("{DERIVATION}\nlast words"), cx).await;
+    for (text, typed) in [
+        ("last words", "\n\nnew"),
+        (r"&= \frac{c}{d} \\[4pt]", "\n  &= x \\\\"),
+    ] {
+        let kept = thing(text, &mut cx);
+        let end = cx.buffer_text().find(text).expect("in the note") + text.len();
+        insert(end, typed, &mut cx);
+        assert_eq!(text_of(&kept, &mut cx), format!("{text}{typed}"));
+        let both = place_of(text, &mut cx).union(&place_of(typed.trim(), &mut cx));
+        assert_eq!(place(&kept, &mut cx), Some(both), "{text}");
+
+        let start = kept.range.start;
+        let editor = cx.editor.clone();
+        let again = cx
+            .cx
+            .update(|_, cx| thing_containing(&editor, start..start, cx));
+        let again = again.expect("it is still there");
+        assert_eq!(text_of(&again, &mut cx), text);
+    }
+}
+
 #[gpui::test]
 async fn test_a_place_is_known_between_frames(cx: &mut TestAppContext) {
     let mut cx = open("ˇtext\n\n$$ x = y $$\n\n- - -\n\nend", cx).await;
@@ -879,6 +943,112 @@ async fn test_a_closed_callout_is_one_thing(cx: &mut TestAppContext) {
     assert!(place(&closed, &mut cx).is_some());
 }
 
+fn put_cursor(row: u32, column: u32, cx: &mut EditorTestContext) {
+    cx.update_editor(|editor, window, cx| {
+        editor.change_selections(SelectionEffects::default(), window, cx, |selections| {
+            let position = Point::new(row, column);
+            selections.select_ranges([position..position]);
+        });
+    });
+    draw(cx);
+}
+
+#[gpui::test]
+async fn test_the_paragraphs_of_a_callout_open_as_text_are_found(cx: &mut TestAppContext) {
+    let derivation = "$$\n> \\begin{aligned}\n> a &= b \\\\\n> - c &= d\n> \\end{aligned}\n> $$";
+    let callout = format!(
+        "> [!note] Title\n> first line\n> goes on\n>\n> {derivation}\n>\n> > [!tip] Inner\n> > deep\n> >\n> > deeper"
+    );
+    let quote = "> one\n>\n> two";
+    let mut cx = open(&format!("ˇBefore\n\n{callout}\n\n{quote}\n\nend"), cx).await;
+
+    let first = "first line\n> goes on";
+    // The cursor in its text, on the blank line after it and before the `>`.
+    for (row, column) in [(3, 4), (4, 6), (5, 1), (3, 0)] {
+        put_cursor(row, column, &mut cx);
+        let found = attention(&mut cx);
+        let found = read(found, &mut cx);
+        assert_eq!(found, Some((ThingKind::Text, first.into())), "{row}");
+    }
+    let page = drawn(&mut cx);
+    let [top, bottom] = [3, 4].map(|row| page.row_bounds(DisplayRow(row)).expect("drawn"));
+    assert_near_bounds(place_of("goes", &mut cx), top.union(&bottom));
+    let inner = "> [!tip] Inner\n> > deep\n> >\n> > deeper";
+    for (row, text) in [(4, first), (8, derivation), (13, inner)] {
+        let y = page.row_bounds(DisplayRow(row)).expect("drawn").center().y;
+        for found in [at(y, &mut cx), nearest(y, &mut cx)] {
+            assert_eq!(
+                read(found, &mut cx),
+                Some((ThingKind::Text, text.to_string()))
+            );
+        }
+    }
+    let across = thing(&format!("goes on\n>\n> {derivation}"), &mut cx);
+    assert_eq!(
+        text_of(&across, &mut cx),
+        format!("{first}\n>\n> {derivation}")
+    );
+    for text in ["Title", "Title\n> first"] {
+        let found = named(text, &mut cx);
+        assert_eq!(
+            read(found, &mut cx),
+            Some((ThingKind::Other, callout.clone()))
+        );
+    }
+
+    let row = cx.buffer_text().lines().count() as u32 - 3;
+    put_cursor(row, 3, &mut cx);
+    let found = attention(&mut cx);
+    assert_eq!(read(found, &mut cx), Some((ThingKind::Text, "two".into())));
+}
+
+#[gpui::test]
+async fn test_a_callout_with_only_its_title_on_screen_is_the_nearest(cx: &mut TestAppContext) {
+    let mut cx = open("ˇtext", cx).await;
+    let page = drawn(&mut cx);
+    let line_height = page.row_bounds(DisplayRow(0)).expect("drawn").size.height;
+    let last_row = (page.bounds().size.height / line_height).ceil() as usize - 1;
+    let callout = "> [!note] Title\n> first\n>\n> second";
+    let note = format!("one{}{callout}", "\n".repeat(last_row));
+    set_note(&format!("ˇ{note}"), &mut cx);
+    cx.update_editor(|editor, window, cx| {
+        editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+            let position = Point::new(last_row as u32 + 1, 3);
+            selections.select_ranges([position..position]);
+        });
+    });
+    draw(&mut cx);
+    let first = thing("first", &mut cx);
+    assert_eq!(first.kind, ThingKind::Text);
+    assert_eq!(place(&first, &mut cx), None);
+    let found = nearest(page.bounds().bottom(), &mut cx);
+    assert_eq!(
+        read(found, &mut cx),
+        Some((ThingKind::Other, callout.into()))
+    );
+}
+
+#[gpui::test]
+async fn test_a_paragraph_in_a_callout_out_of_sight_is_found(cx: &mut TestAppContext) {
+    let filler = "more\n\n".repeat(60);
+    let mut cx = open(
+        &format!("ˇBefore\n\n{filler}> [!note] Title\n> first\n>\n> second\n\n{filler}end"),
+        cx,
+    )
+    .await;
+    let found = thing("second", &mut cx);
+    assert_eq!(text_of(&found, &mut cx), "second");
+    assert_eq!(place(&found, &mut cx), None);
+    cx.update_editor(|editor, window, cx| {
+        editor.set_scroll_position(point(0., 118.), window, cx);
+    });
+    draw(&mut cx);
+    let snapshot = cx.update_editor(|editor, _, cx| editor.buffer().read(cx).snapshot(cx));
+    assert!(thing("second", &mut cx).is_same(&found, &snapshot));
+    let bounds = place(&found, &mut cx).expect("drawn");
+    assert!(bounds.top() > place_of("first", &mut cx).bottom());
+}
+
 #[gpui::test]
 async fn test_an_embed_is_one_thing(cx: &mut TestAppContext) {
     let mut cx = open(
@@ -930,7 +1100,7 @@ async fn test_a_paragraph_in_a_quarto_callout_is_found(cx: &mut TestAppContext) 
     let (editor, _fs, cx) =
         markdown_vault_test_context(cx, &[("Paper.qmd", note)], "Paper.qmd").await;
     assert_eq!(callout_body_editors(&editor, cx).len(), 1);
-    cx.update(|_, cx| {
+    let check = |cx: &mut App| {
         let snapshot = editor.read(cx).buffer().read(cx).snapshot(cx);
         let mut last_bottom = px(0.);
         for text in ["first", "second"] {
@@ -946,5 +1116,24 @@ async fn test_a_paragraph_in_a_quarto_callout_is_found(cx: &mut TestAppContext) 
             let clicked = thing_at(&editor, bounds.center(), cx).expect("a thing");
             assert!(clicked.is_same(&found, &snapshot));
         }
+    };
+    cx.update(|_, cx| check(cx));
+
+    // And while it is open as text.
+    editor.update_in(cx, |editor, window, cx| {
+        editor.change_selections(SelectionEffects::default(), window, cx, |selections| {
+            selections.select_ranges([Point::new(6, 1)..Point::new(6, 1)]);
+        });
     });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        check(cx);
+    });
+    let addon_has_widget = editor.read_with(cx, |editor, _| {
+        let addon = editor.addon::<LivePreviewAddon>().expect("live preview");
+        !addon.applied_blocks.is_empty()
+    });
+    assert!(!addon_has_widget, "it is open");
 }
