@@ -1428,9 +1428,15 @@ impl Editor {
     pub(super) fn end_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.columnar_selection_state.take();
         if let Some(pending_mode) = self.selections.pending_mode() {
-            let selections = self
-                .selections
-                .all::<MultiBufferOffset>(&self.display_snapshot(cx));
+            let snapshot = self.display_snapshot(cx);
+            // SUZURI: Whole lines end where the next one starts. Expanded, they would take in all of
+            // a block that is drawn in place of that one.
+            let selections = if matches!(pending_mode, SelectMode::Line(_)) {
+                self.selections
+                    .all_unexpanded::<MultiBufferOffset>(&snapshot)
+            } else {
+                self.selections.all::<MultiBufferOffset>(&snapshot)
+            };
             // `select` below resets the selections' granularity to `Character`, since it's the
             // funnel every wholesale selection replacement goes through. When extending, the
             // granularity established by the selection gesture that started the extension must

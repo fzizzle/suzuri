@@ -318,3 +318,19 @@ async fn test_selecting_columns_leaves_the_comment_above_a_line(cx: &mut TestApp
     cx.executor().run_until_parked();
     cx.assert_editor_state("aa\n%%secret%%\nˇone\nˇbbb\ncc");
 }
+
+/// Letting go of the button keeps the lines that are selected as they are.
+#[gpui::test]
+async fn test_a_line_clicked_above_a_widget_goes_without_it(cx: &mut TestAppContext) {
+    const NOTE: &str = "ˇaa\none\n![[p.png]]\n\nend";
+    let mut cx = markdown_test_context(cx).await;
+    let none = Modifiers::none();
+    set_note(NOTE, true, &mut cx);
+    let [on_text, _, over_gutter] = left_edges(&mut cx);
+    for (x, click_count) in [(on_text, 3), (over_gutter, 1)] {
+        set_note(NOTE, true, &mut cx);
+        drag((x, "one"), (x, "one"), click_count, none, &mut cx);
+        cx.dispatch_action(Backspace);
+        assert_eq!(cx.buffer_text(), "aa\n![[p.png]]\n\nend");
+    }
+}
