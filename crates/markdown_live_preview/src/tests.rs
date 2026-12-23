@@ -8426,6 +8426,102 @@ async fn test_quote_arrow_navigation_uses_source_rows(cx: &mut TestAppContext) {
     });
 }
 
+/// A widget that stays drawn is one place to the editor. With no row after it,
+/// or before it, that is where a step from it would end.
+#[gpui::test]
+async fn test_the_arrow_keys_get_past_a_widget_at_an_end_of_the_note(cx: &mut TestAppContext) {
+    use editor::actions::{MoveLeft, MoveRight, SelectDown, SelectLeft, SelectRight, SelectUp};
+    use zed_actions::editor::{MoveDown, MoveUp};
+
+    let mut cx = markdown_test_context(cx).await;
+    let mut selection_after = |note: &str, keys: &[&dyn gpui::Action]| {
+        cx.set_state(note);
+        cx.executor().run_until_parked();
+        for key in keys {
+            cx.update(|window, cx| window.dispatch_action(key.boxed_clone(), cx));
+            cx.executor().run_until_parked();
+        }
+        cx.update_editor(|editor, _, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let selection = editor.selections.newest_anchor();
+            let [tail, head] = [selection.tail(), selection.head()];
+            (tail.to_offset(&snapshot).0, head.to_offset(&snapshot).0)
+        })
+    };
+    for widget in ["![a](a.png)", "| a | b |\n| - | - |\n| 1 | 2 |"] {
+        let above = "one\n\n";
+        let start = above.len();
+        let end = start + widget.len();
+        let note = format!("ˇ{above}{widget}");
+        for (step, extends) in [
+            (&MoveRight as &dyn gpui::Action, false),
+            (&MoveDown, false),
+            (&SelectRight, true),
+            (&SelectDown, true),
+        ] {
+            // More presses than it takes, so none of them leads back.
+            for presses in [start + 1, start + 2, start + 5] {
+                let keys = vec![step; presses];
+                let tail = if extends { 0 } else { end };
+                assert_eq!(
+                    selection_after(&note, &keys),
+                    (tail, end),
+                    "{} {presses} times in {note:?}",
+                    step.name()
+                );
+            }
+        }
+        // Up and Left leave it, and what is selected of it can be given back.
+        let note = format!("{above}{widget}ˇ");
+        assert_eq!(selection_after(&note, &[&MoveLeft]), (start - 1, start - 1));
+        let note = format!("{above}ˇ{widget}");
+        assert_eq!(selection_after(&note, &[&SelectRight]), (start, end));
+        assert_eq!(
+            selection_after(&note, &[&SelectRight, &SelectLeft]),
+            (start, start)
+        );
+        assert_eq!(
+            selection_after(&note, &[&SelectDown, &SelectUp]),
+            (start, start)
+        );
+
+        // The whole note.
+        let end = widget.len();
+        for (step, extends) in [
+            (&MoveLeft as &dyn gpui::Action, false),
+            (&MoveUp, false),
+            (&SelectLeft, true),
+            (&SelectUp, true),
+        ] {
+            let tail = if extends { end } else { 0 };
+            let note = format!("{widget}ˇ");
+            for keys in [vec![step], vec![step; 2]] {
+                assert_eq!(selection_after(&note, &keys), (tail, 0), "{}", step.name());
+            }
+        }
+        let note = format!("«{widget}ˇ»");
+        assert_eq!(selection_after(&note, &[&MoveRight]), (end, end));
+        assert_eq!(selection_after(&note, &[&MoveLeft]), (0, 0));
+    }
+    // One at either end of the note.
+    let note = "![a](a.png)ˇ\none\n![b](b.png)";
+    for step in [&SelectLeft as &dyn gpui::Action, &SelectUp] {
+        assert_eq!(selection_after(note, &[step]), (11, 0));
+    }
+    let note = "![a](a.png)\none\nˇ![b](b.png)";
+    assert_eq!(
+        selection_after(note, &[&SelectRight, &SelectLeft]),
+        (16, 16)
+    );
+    // A comment that is hidden with the widget shows when the cursor gets to it.
+    let note = "one\n![a](a.png)\n%%secret%%";
+    let keys = vec![&MoveRight as &dyn gpui::Action; note.len()];
+    assert_eq!(
+        selection_after(&format!("ˇ{note}"), &keys),
+        (note.len(), note.len())
+    );
+}
+
 #[gpui::test]
 async fn test_commonmark_quote_structure_and_reveal(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;

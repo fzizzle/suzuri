@@ -29,13 +29,13 @@ use editor::{
     },
 };
 use gpui::{
-    App, AppContext as _, ClipboardItem, Context, ElementId, Empty, Entity, Focusable as _, Font,
-    FontWeight, HighlightStyle, Hsla, ImageSource, IntoElement, MouseButton, MouseDownEvent,
+    Action, App, AppContext as _, ClipboardItem, Context, ElementId, Empty, Entity, Focusable as _,
+    Font, FontWeight, HighlightStyle, Hsla, ImageSource, IntoElement, MouseButton, MouseDownEvent,
     Resource, RetainAllImageCache, SharedString, SharedUri, StrikethroughStyle, Subscription,
     TextStyleRefinement, UnderlineStyle, WeakEntity, Window, actions, rems, svg,
 };
 use language::{
-    Buffer, Capability, Language, LanguageName, LanguageRegistry, Selection,
+    Buffer, Capability, Language, LanguageName, LanguageRegistry, Selection, SelectionGoal,
     language_settings::SoftWrap,
 };
 use markdown::{HeadingLevelStyles, Markdown, MarkdownElement, MarkdownFont, MarkdownStyle};
@@ -613,6 +613,18 @@ fn attach_live_preview(
         }
     }
 
+    use editor::actions::{MoveLeft, MoveRight, SelectLeft, SelectRight};
+    subscriptions.extend([
+        step_past_edge_widget_on::<MoveRight>(Step::ONWARD, editor, cx),
+        step_past_edge_widget_on::<MoveDown>(Step::ONWARD, editor, cx),
+        step_past_edge_widget_on::<SelectRight>(Step::ONWARD.extending(), editor, cx),
+        step_past_edge_widget_on::<SelectDown>(Step::ONWARD.extending(), editor, cx),
+        step_past_edge_widget_on::<MoveLeft>(Step::BACK, editor, cx),
+        step_past_edge_widget_on::<MoveUp>(Step::BACK, editor, cx),
+        step_past_edge_widget_on::<SelectLeft>(Step::BACK.extending(), editor, cx),
+        step_past_edge_widget_on::<SelectUp>(Step::BACK.extending(), editor, cx),
+    ]);
+
     if callout.is_none() {
         subscriptions.extend(before_edit::register(editor, cx));
         subscriptions.extend(ask_again::register(editor, cx));
@@ -1030,6 +1042,150 @@ fn reveal_editable_blocks_toward(editor: &mut Editor, upward: bool, cx: &mut Con
     }
 }
 
+/// A step of the cursor by a letter or a line.
+#[derive(Clone, Copy)]
+struct Step {
+    onward: bool,
+    extends_selection: bool,
+}
+
+impl Step {
+    const ONWARD: Self = Self {
+        onward: true,
+        extends_selection: false,
+    };
+    const BACK: Self = Self {
+        onward: false,
+        extends_selection: false,
+    };
+
+    fn extending(self) -> Self {
+        Self {
+            extends_selection: true,
+            ..self
+        }
+    }
+}
+
+fn step_past_edge_widget_on<A: Action>(
+    step: Step,
+    editor: &mut Editor,
+    cx: &mut Context<Editor>,
+) -> Subscription {
+    let weak_editor = cx.weak_entity();
+    editor.register_action::<A>(move |_, window, cx| {
+        let is_done = weak_editor
+            .update(cx, |editor, cx| {
+                step_past_edge_widget(step, editor, window, cx)
+            })
+            .unwrap_or(false);
+        if !is_done {
+            cx.propagate();
+        }
+    })
+}
+
+/// To the editor a widget is one place, and a step from it goes to the row
+/// beside it. One that stays drawn with the cursor on it has no such row at an
+/// end of the note, so there the step is to the other end of its source.
+///
+/// Returns false if that is not where all the selections are.
+fn step_past_edge_widget(
+    step: Step,
+    editor: &mut Editor,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> bool {
+    let Some(addon) = editor.addon::<LivePreviewAddon>() else {
+        return false;
+    };
+    // What the sheet covers is on the last row, and only the reader lifts it.
+    if addon.sheet.is_some() {
+        return false;
+    }
+    let widgets = addon
+        .applied_blocks
+        .iter()
+        .filter(|block| !block.below && block.kind.stays_drawn_when_selected())
+        .map(|block| (block.range.clone(), block.block_id))
+        .collect::<Vec<_>>();
+    if widgets.is_empty() {
+        return false;
+    }
+    let display_snapshot = editor.display_snapshot(cx);
+    let snapshot = display_snapshot.buffer_snapshot();
+    let last_row = display_snapshot.max_point().row().0;
+    let mut edge_widgets = Vec::new();
+    for (range, id) in widgets {
+        let Some(row) = editor.row_for_block(id, cx) else {
+            continue;
+        };
+        let Some(block) = display_snapshot.block_for_id(BlockId::Custom(id)) else {
+            continue;
+        };
+        let is_first = row.0 == 0;
+        let is_last = row.0.saturating_add(block.height()) > last_row;
+        let is_on_edge = if step.onward { is_last } else { is_first };
+        // From the last one there is a row to go back to, but a step that
+        // extends the selection first gives back the widget it took in.
+        let only_gives_back = !is_on_edge && is_last && step.extends_selection;
+        if is_on_edge || only_gives_back {
+            let end_row = range.end.to_point(snapshot).row;
+            let end = Point::new(end_row, snapshot.line_len(MultiBufferRow(end_row)));
+            edge_widgets.push((
+                range.start.to_offset(snapshot)..end.to_offset(snapshot),
+                only_gives_back,
+            ));
+        }
+    }
+    if edge_widgets.is_empty() {
+        return false;
+    }
+
+    let mut selections = editor
+        .selections
+        .disjoint_anchors()
+        .iter()
+        .chain(editor.selections.pending_anchor())
+        .map(|selection| selection.map(|anchor| anchor.to_offset(snapshot)))
+        .collect::<Vec<_>>();
+    let mut is_moved = false;
+    for selection in &mut selections {
+        let from = if step.extends_selection {
+            selection.head()
+        } else if step.onward {
+            selection.end
+        } else {
+            selection.start
+        };
+        let Some((widget, _)) = edge_widgets.iter().find(|(widget, only_gives_back)| {
+            let has_taken_in = from > widget.start && !selection.reversed && !selection.is_empty();
+            widget.start <= from && from <= widget.end && (!only_gives_back || has_taken_in)
+        }) else {
+            return false;
+        };
+        let to = if step.onward {
+            widget.end
+        } else {
+            widget.start
+        };
+        is_moved |= from != to || (!step.extends_selection && !selection.is_empty());
+        if step.extends_selection {
+            selection.set_head(to, SelectionGoal::None);
+        } else {
+            selection.collapse_to(to, SelectionGoal::None);
+        }
+    }
+    if is_moved {
+        editor.change_selections(Default::default(), window, cx, |selected| {
+            selected.select(selections);
+        });
+    }
+    // The far end is the near one to the editor, so it would lead back there.
+    // Only a step back from the start of the note is left to whatever is next.
+    is_moved || step.onward || step.extends_selection
+}
+
 /// Where a motion of `selection` starts. In Vim's visual mode that is on the
 /// last character selected and not after it.
 fn motion_head(
@@ -1429,6 +1585,17 @@ enum BlockRenderKind {
         /// The LaTeX between the delimiters.
         source: String,
     },
+}
+
+impl BlockRenderKind {
+    /// Whether the widget stays when the selection reaches its lines. These
+    /// are edited in place, and show their source only on request.
+    fn stays_drawn_when_selected(&self) -> bool {
+        matches!(
+            self,
+            Self::Table(_) | Self::Image { .. } | Self::Frontmatter
+        )
+    }
 }
 
 /// Obsidian's callout types, collapsed onto the handful of visual treatments
@@ -2608,13 +2775,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             continue;
         }
         if reveal.reveals_block(index) {
-            // Interactive widgets reveal source only through their explicit controls.
-            let keeps_widget_when_selected = matches!(
-                marker.kind,
-                BlockRenderKind::Table(_)
-                    | BlockRenderKind::Image { .. }
-                    | BlockRenderKind::Frontmatter
-            );
+            // Those that stay drawn reveal source only through their explicit controls.
             let explicitly_revealed = source_revealed.as_ref().is_some_and(|revealed| {
                 let revealed_start = revealed.start.to_point(&snapshot).row;
                 let revealed_end = revealed.end.to_point(&snapshot).row;
@@ -2629,7 +2790,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 // as the formula is typed, following Obsidian. A PDF page
                 // does too: collapsing one would move a screenful of text.
                 below = true;
-            } else if !keeps_widget_when_selected || explicitly_revealed {
+            } else if !marker.kind.stays_drawn_when_selected() || explicitly_revealed {
                 continue;
             }
         }
