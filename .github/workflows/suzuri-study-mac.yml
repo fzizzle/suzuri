@@ -1,18 +1,202 @@
-# The study tools branch as a native app for Apple Silicon, for trying it out.
-# It publishes nothing: the disk image is an artifact of the run, signed ad hoc
-# and not notarized.
+# The study tools branch as a native app for Apple Silicon, for trying it out,
+# and the speech program of its voice mode. It publishes nothing: the disk image
+# is an artifact of the run, signed ad hoc and not notarized.
 name: Suzuri study tools for Apple Silicon
 on:
   push:
-    branches: [study-tools]
+    branches: [study-tools, voice-part-1]
 permissions:
   contents: read
-concurrency:
-  group: suzuri-study-mac
-  cancel-in-progress: true
 jobs:
-  mac:
+  # Builds the speech program with its real engines and lets it speak and listen,
+  # as the job of the same name for Linux does.
+  voice-helper:
     if: github.repository == 'fzizzle/suzuri'
+    runs-on: macos-15
+    timeout-minutes: 90
+    concurrency:
+      # As for Linux: a later push without the app may not end this job of a push
+      # that asks for it.
+      group: suzuri-voice-helper-mac-${{ github.ref_name }}${{ github.ref_name != 'study-tools' && contains(github.event.head_commit.message, '[app]') && '-app' || '' }}
+      cancel-in-progress: true
+    defaults:
+      run:
+        # Named, so that a failure inside a pipe counts.
+        shell: bash
+    env:
+      CARGO_INCREMENTAL: "0"
+      SUZURI_PIPER_DIR: /Users/runner/voice-piper
+      SPEECH_FILES: /Users/runner/speech-files
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode 26
+        run: |
+          xcode="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)"
+          [ -n "$xcode" ] || { echo "no Xcode 26 on this runner image"; exit 1; }
+          sudo xcode-select -s "$xcode"
+          echo "using $xcode, macOS SDK $(xcrun --sdk macosx --show-sdk-version)"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: voice-helper-arm64
+          workspaces: |
+            . -> target
+            . -> target/voice-helper
+          cache-on-failure: true
+
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ env.SUZURI_PIPER_DIR }}
+          key: voice-piper-macos-15-arm64-${{ hashFiles('script/build-voice-helper') }}
+
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ env.SPEECH_FILES }}
+          key: speech-files-${{ hashFiles('crates/suzuri_voice/src/helper/speech_files.json') }}
+
+      - name: Ordinary tests, with the stand-in engines
+        run: cargo test --locked -p suzuri_voice_helper
+
+      - name: Build the speech program
+        run: script/build-voice-helper voice-prefix
+
+      # script/clippy never sees the real engines. With the settings of the build
+      # above nothing has to be built twice.
+      - name: Clippy, with the real engines
+        env:
+          CARGO_PROFILE_RELEASE_DEBUG: "false"
+        run: |
+          MACOSX_DEPLOYMENT_TARGET=12.0 cargo clippy --locked --release \
+            --config .cargo/voice-helper-config.toml --target-dir target/voice-helper \
+            -p suzuri_voice_helper --bin suzuri-voice-helper -- -D warnings
+
+      - name: Fetch the speech files
+        run: script/fetch-speech-files "$SPEECH_FILES"
+
+      # Once more from a folder that knows nothing of the source, and with the
+      # few variables that the app passes on.
+      - name: Let it speak and listen
+        run: |
+          mkdir voice-tests
+          cargo test --locked -p suzuri_voice_helper --test speech --no-run --message-format json |
+            jq -r 'select(.reason == "compiler-artifact" and .target.name == "speech") | .executable // empty' |
+            xargs -I{} cp {} voice-tests/speech
+          elsewhere=$(mktemp -d)
+          cp -R voice-prefix "$elsewhere/Contents"
+          cp voice-tests/speech "$elsewhere/"
+          cd "$elsewhere"
+          env -i HOME="$HOME" Contents/MacOS/suzuri-voice-helper --check | tee check.json
+          jq -e '.engines == "speech"' check.json
+          env -i HOME="$HOME" SUZURI_SPEECH_FILES="$SPEECH_FILES" \
+            SUZURI_VOICE_HELPER="$elsewhere/Contents/MacOS/suzuri-voice-helper" \
+            ./speech --ignored --nocapture --test-threads=1
+
+      # As a tar, because an artifact does not keep what may be executed.
+      - name: Pack it
+        run: |
+          tar -C voice-prefix -czf voice-prefix.tar.gz .
+          tar -tzvf voice-prefix.tar.gz | grep -v /espeak-ng-data/
+          du -sh voice-prefix voice-prefix/* voice-prefix.tar.gz
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: voice-prefix-mac
+          retention-days: 14
+          if-no-files-found: error
+          path: voice-prefix.tar.gz
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: voice-tests-mac
+          retention-days: 1
+          if-no-files-found: error
+          path: voice-tests
+
+  # The same on the newest system, on a computer that has not built it.
+  voice-helper-newest:
+    needs: voice-helper
+    runs-on: macos-26
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      SPEECH_FILES: /Users/runner/speech-files
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            script
+            crates/suzuri_voice/src/helper
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ env.SPEECH_FILES }}
+          key: speech-files-${{ hashFiles('crates/suzuri_voice/src/helper/speech_files.json') }}
+      - run: script/fetch-speech-files "$SPEECH_FILES"
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: voice-*-mac
+          merge-multiple: true
+          path: ${{ runner.temp }}
+      - name: Let it speak and listen
+        run: |
+          cd "$RUNNER_TEMP"
+          mkdir Contents
+          tar -xzf voice-prefix.tar.gz -C Contents
+          chmod +x speech
+          Contents/MacOS/suzuri-voice-helper --check | tee check.json
+          jq -e '.engines == "speech"' check.json
+          SUZURI_VOICE_HELPER="$PWD/Contents/MacOS/suzuri-voice-helper" SUZURI_SPEECH_FILES="$SPEECH_FILES" \
+            ./speech --ignored --nocapture --test-threads=1
+
+  # The talk itself and what is drawn of it. Nobody has to wait for these before
+  # trying the app.
+  voice-tests:
+    if: github.repository == 'fzizzle/suzuri'
+    runs-on: macos-15
+    timeout-minutes: 120
+    concurrency:
+      group: suzuri-voice-tests-mac-${{ github.ref_name }}
+      cancel-in-progress: true
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Select Xcode 26
+        run: |
+          xcode="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)"
+          [ -n "$xcode" ] || { echo "no Xcode 26 on this runner image"; exit 1; }
+          sudo xcode-select -s "$xcode"
+          echo "using $xcode, macOS SDK $(xcrun --sdk macosx --show-sdk-version)"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: voice-tests-arm64
+          cache-on-failure: true
+      - uses: taiki-e/install-action@a6b2e2dcd845ddd7f509ce4f3ed3d922b80cc5d9
+        with:
+          tool: nextest
+      - run: cargo nextest run --locked --no-fail-fast -p suzuri_voice
+      - run: cargo nextest run --locked --no-fail-fast -p suzuri_voice_ui
+      # Parts of it are compiled for the Mac only.
+      - run: cargo clippy --locked -p suzuri_voice --all-targets -- -D warnings
+
+  mac:
+    needs: voice-helper
+    # On the branch of the voice mode only when it is asked for, because it takes
+    # long.
+    if: >-
+      github.repository == 'fzizzle/suzuri' &&
+      (github.ref_name == 'study-tools' || contains(github.event.head_commit.message, '[app]'))
+    concurrency:
+      group: suzuri-study-mac-${{ github.ref_name }}
+      cancel-in-progress: ${{ github.ref_name == 'study-tools' }}
     runs-on: macos-15
     timeout-minutes: 180
     env:
@@ -56,6 +240,18 @@ jobs:
           workspaces: . -> target
           cache-on-failure: true
 
+      - name: Fetch the speech program of the job before
+        uses: actions/download-artifact@v7
+        with:
+          name: voice-prefix-mac
+          path: ${{ runner.temp }}
+
+      - name: Unpack it for the app
+        run: |
+          mkdir "$RUNNER_TEMP/voice-prefix"
+          tar -xzf "$RUNNER_TEMP/voice-prefix.tar.gz" -C "$RUNNER_TEMP/voice-prefix"
+          echo "SUZURI_VOICE_PREFIX=$RUNNER_TEMP/voice-prefix" >> "$GITHUB_ENV"
+
       # A test build that is there soon: no list of licences, no server for
       # remote work, and the app and its command line tool in one go. The script
       # is changed here only, so that it stays as upstream has it.
@@ -84,7 +280,7 @@ jobs:
         run: |
           cd target/aarch64-apple-darwin/release
           app=dmg/Suzuri.app
-          for bin in zed cli git; do
+          for bin in zed cli git suzuri-voice-helper; do
             lipo "$app/Contents/MacOS/$bin" -verify_arch arm64
           done
           codesign --verify --deep --strict --verbose=2 "$app"
@@ -100,5 +296,40 @@ jobs:
           path: |
             target/aarch64-apple-darwin/release/Suzuri-Study.dmg
             target/aarch64-apple-darwin/release/SHA256SUMS
+
+      # From the disk image, which is all that the student gets. It comes after
+      # the upload: a failure here is no reason to lose the app.
+      - name: Check the speech program in the disk image
+        shell: bash
+        run: |
+          fail() {
+            echo "::error::$*"
+            exit 1
+          }
+          volume="$RUNNER_TEMP/volume"
+          hdiutil attach target/aarch64-apple-darwin/release/Suzuri-Study.dmg \
+            -readonly -nobrowse -mountpoint "$volume"
+          contents="$volume/Suzuri.app/Contents"
+          codesign --verify --deep --strict --verbose=2 "$volume/Suzuri.app"
+
+          env -i HOME="$HOME" "$contents/MacOS/suzuri-voice-helper" --check | tee check.json
+          jq -e '.engines == "speech"' check.json
+
+          for library in "$contents"/Frameworks/*; do
+            codesign --verify --strict "$library"
+          done
+          otool -L "$contents/MacOS/zed" "$contents/MacOS/cli" | tee needed.txt
+          if grep -E 'lib(piper|onnxruntime|transcribe|ggml)' needed.txt; then
+            fail "The app itself needs libraries of the speech program."
+          fi
+
+          /usr/libexec/PlistBuddy -c "Print :NSMicrophoneUsageDescription" "$contents/Info.plist"
+          codesign -d --entitlements - --xml "$volume/Suzuri.app" | tee entitlements.xml
+          grep -q com.apple.security.device.audio-input entitlements.xml
+
+          for notice in THIRD-PARTY.md piper.txt espeak-ng.txt open_jtalk.txt onnxruntime.txt transcribe.cpp.txt; do
+            [ -s "$contents/Resources/suzuri-voice/licenses/$notice" ] || fail "The notice $notice is missing."
+          done
+          hdiutil detach "$volume"
       - if: always()
         run: df -h /
