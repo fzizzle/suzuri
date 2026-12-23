@@ -292,7 +292,7 @@ mod tests {
         cx.write_to_clipboard(gpui::ClipboardItem::new_string("pasted".into()));
         cx.simulate_input("ab");
         press(
-            "backspace delete tab shift-a ctrl-v ctrl-x ctrl-z ctrl-backspace alt-up ctrl-enter",
+            "backspace delete tab shift-a secondary-v secondary-x secondary-z ctrl-backspace alt-up secondary-enter",
             cx,
         );
         press("shift-enter shift-delete home f7 ctrl-shift-k", cx);

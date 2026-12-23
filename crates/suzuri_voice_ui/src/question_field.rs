@@ -331,8 +331,11 @@ mod tests {
         open_field(cx);
         cx.write_to_clipboard(gpui::ClipboardItem::new_string("pasted".into()));
         cx.simulate_input("ab");
-        press("tab shift-tab backspace delete up down ctrl-v ctrl-z", cx);
-        press("ctrl-a ctrl-x backspace delete enter", cx);
+        press(
+            "tab shift-tab backspace delete up down secondary-v secondary-z",
+            cx,
+        );
+        press("secondary-a secondary-x backspace delete enter", cx);
         assert_eq!(text_in_field(&desk, cx).as_deref(), Some(""));
         assert_eq!(note_text(&note, cx), NOTE);
         assert_eq!(desk.requests(), []);
