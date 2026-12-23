@@ -1,0 +1,46 @@
+# The tests of the voice mode on a Mac: the talk itself and what is drawn of it.
+# The speech program has its own in suzuri-study-mac.yml. They stand apart so
+# that nobody waits for these before trying the app.
+name: Suzuri voice mode tests on Apple Silicon
+on:
+  push:
+    branches: [study-tools, voice-part-1]
+    paths:
+      - crates/suzuri_voice/**
+      - crates/suzuri_voice_ui/**
+      - .github/workflows/suzuri-voice-tests-mac.yml
+permissions:
+  contents: read
+jobs:
+  voice-tests:
+    if: github.repository == 'fzizzle/suzuri'
+    runs-on: macos-15
+    timeout-minutes: 120
+    concurrency:
+      group: suzuri-voice-tests-mac-${{ github.ref_name }}
+      # Mac runners are few, so what has begun may end.
+      cancel-in-progress: false
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Select Xcode 26
+        run: |
+          xcode="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)"
+          [ -n "$xcode" ] || { echo "no Xcode 26 on this runner image"; exit 1; }
+          sudo xcode-select -s "$xcode"
+          echo "using $xcode, macOS SDK $(xcrun --sdk macosx --show-sdk-version)"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: voice-tests-arm64
+          cache-on-failure: true
+      - uses: taiki-e/install-action@a6b2e2dcd845ddd7f509ce4f3ed3d922b80cc5d9
+        with:
+          tool: nextest
+      - run: cargo nextest run --locked --no-fail-fast -p suzuri_voice
+      - run: cargo nextest run --locked --no-fail-fast -p suzuri_voice_ui
+      # Parts of it are compiled for the Mac only.
+      - run: cargo clippy --locked -p suzuri_voice --all-targets -- -D warnings
