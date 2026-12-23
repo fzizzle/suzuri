@@ -76,9 +76,21 @@ jobs:
           change("cargo --config .cargo/bundle-config.toml rustc ${build_flag}", "cargo --config .cargo/bundle-config.toml build ${build_flag}")
           change("    cargo --config .cargo/bundle-config.toml build ${build_flag} --package cli --target $target_triple\n", "")
           change("cargo --config .cargo/bundle-config.toml build ${build_flag} ${remote_server_features} --package remote_server --target $target_triple\n", "")
+          # What it does with the finished server, and with symbols that nobody uploads.
+          server = "target/${target_triple}/${target_dir}/remote-server"
+          change(f"""    if ! dsymutil --flat "{server}" 2> target/dsymutil.log; then
+                  echo "dsymutil failed"
+                  cat target/dsymutil.log
+                  exit 1
+              fi
+          """, "")
+          change('    extract_debug_symbols\n    strip -x', '    strip -x')
+          change(f'    strip -x "{server}"\n', "")
+          change('sign_binary "target/$target_triple/release/remote-server"\n', "")
+          change("gzip -f --stdout --best target/$target_triple/release/remote-server > target/zed-remote-server-macos-$arch_suffix.gz\n", "")
           open(path, "w").write(text)
           END
-          grep -n "remote_server" script/bundle-mac || true
+          if grep -n '/remote-server"' script/bundle-mac; then exit 1; fi
           ./script/bundle-mac aarch64-apple-darwin
       - name: Verify architecture, signatures and disk image
         run: |
