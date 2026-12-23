@@ -421,3 +421,50 @@ async fn test_closing_the_last_note_drops_the_index(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(cx.update(|_, cx| index_count(cx)), 0);
 }
+
+/// macOS writes an accent as a character of its own after the letter, and
+/// notes hold the two as one. Both are the same name.
+#[gpui::test]
+async fn test_accented_names_are_found_however_they_are_written(cx: &mut TestAppContext) {
+    let mut vault = Vault::open(
+        cx,
+        &[
+            (
+                "week/Note.md",
+                "Intro\n\n![[sch\u{e9}ma.png]]\n\n![[SCH\u{c9}MA.png]]\n\n![[caf\u{e9}/plan.png]]\n\n![[re\u{301}sume\u{301}.png]]\n\n![[\u{e9}tude]]\n",
+            ),
+            ("figures/sche\u{301}ma.png", "png"),
+            ("cafe\u{301}/plan.png", "png"),
+            ("figures/r\u{e9}sum\u{e9}.png", "png"),
+            ("notes/e\u{301}tude.md", "Read this\n"),
+        ],
+        "week/Note.md",
+        "week/Note.md",
+    )
+    .await;
+    let expected = [
+        vault.found("figures/sche\u{301}ma.png"),
+        vault.found("figures/sche\u{301}ma.png"),
+        vault.found("cafe\u{301}/plan.png"),
+        vault.found("figures/r\u{e9}sum\u{e9}.png"),
+    ];
+    assert_eq!(vault.images(), expected);
+    let bodies = callout_body_editors(&vault.editor, vault.cx);
+    assert_eq!(bodies.len(), 1, "the embedded note is drawn");
+}
+
+#[gpui::test]
+async fn test_an_accented_file_added_to_the_opened_folder_appears_at_once(cx: &mut TestAppContext) {
+    let mut vault = Vault::open(
+        cx,
+        &[("week/Note.md", "Intro\n\n![[sch\u{e9}ma.png]]\n")],
+        "week/Note.md",
+        "",
+    )
+    .await;
+    assert_eq!(vault.images(), [Lookup::Missing]);
+    vault.write("figures/sche\u{301}ma.png", "png").await;
+    vault.cx.run_until_parked();
+    let found = vault.found("figures/sche\u{301}ma.png");
+    assert_eq!(vault.images(), [found]);
+}

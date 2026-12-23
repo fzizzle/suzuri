@@ -11139,6 +11139,7 @@ dependencies = [
  "tree-sitter",
  "tree-sitter-md",
  "ui",
+ "unicode-normalization",
  "urlencoding",
  "util",
  "workspace",

@@ -17,6 +17,7 @@ use gpui::{
 };
 use project::{PathChange, Project, Worktree};
 use ui::prelude::*;
+use unicode_normalization::UnicodeNormalization as _;
 use workspace::Workspace;
 
 use super::{LivePreviewAddon, apply_decorations, is_note_extension, jump_to_heading};
@@ -35,7 +36,7 @@ pub(crate) enum Lookup {
     Searching,
 }
 
-/// Paths by lowercase file name.
+/// Paths by the [`name_key`] of the file name.
 type FilesByName = HashMap<String, Vec<PathBuf>>;
 
 #[derive(Default)]
@@ -106,9 +107,9 @@ struct IndexedRoot {
     files: Option<FilesByName>,
     scan: Option<Shared<Task<()>>>,
     scanned_at: Instant,
-    /// Lowercase names of files added or removed since the last scan began.
+    /// Name keys of files added or removed since the last scan began.
     changed: HashSet<String>,
-    /// The editors that asked for each lowercase name.
+    /// The editors that asked for each name key.
     users: HashMap<String, HashSet<WeakEntity<Editor>>>,
     project_subscriptions: HashMap<EntityId, Subscription>,
 }
@@ -127,7 +128,7 @@ pub(crate) fn find_file(
     let Some(name) = target_path.file_name() else {
         return Lookup::Missing;
     };
-    let name = name.to_string_lossy().to_lowercase();
+    let name = name_key(&name.to_string_lossy());
     let is_remote = is_remote(project, cx);
     if !is_remote {
         if target_path.is_absolute() {
@@ -196,17 +197,17 @@ pub(crate) fn best_match<'a>(
     note_directory: Option<&Path>,
 ) -> Option<&'a Path> {
     let target = Path::new(target);
-    let wanted = lowercase_names(target);
+    let wanted = name_keys(target);
     if wanted.is_empty() {
         return None;
     }
     let beside = note_directory
-        .map(|directory| lowercase_names(&util::paths::normalize_path(&directory.join(target))));
+        .map(|directory| name_keys(&util::paths::normalize_path(&directory.join(target))));
     candidates
         .iter()
         .map(PathBuf::as_path)
         .filter_map(|candidate| {
-            let names = lowercase_names(candidate);
+            let names = name_keys(candidate);
             names.ends_with(&wanted).then(|| {
                 let is_beside = beside.as_ref() == Some(&names);
                 let distance =
@@ -218,11 +219,18 @@ pub(crate) fn best_match<'a>(
         .map(|(.., candidate)| candidate)
 }
 
-/// The named parts of a path, leaving out its root and any `.` or `..`.
-fn lowercase_names(path: &Path) -> Vec<String> {
+/// What two spellings of one name have in common. macOS writes an accent as a
+/// character of its own after the letter, and notes hold the two as one.
+fn name_key(name: &str) -> String {
+    name.nfc().collect::<String>().to_lowercase()
+}
+
+/// The keys of the named parts of a path, leaving out its root and any `.` or
+/// `..`.
+fn name_keys(path: &Path) -> Vec<String> {
     path.components()
         .filter_map(|component| match component {
-            Component::Normal(name) => Some(name.to_string_lossy().to_lowercase()),
+            Component::Normal(name) => Some(name_key(&name.to_string_lossy())),
             _ => None,
         })
         .collect()
@@ -289,7 +297,7 @@ fn start_scan(root: Root, cx: &mut App) {
                         && !is_hidden
                     {
                         files
-                            .entry(name.to_lowercase())
+                            .entry(name_key(name))
                             .or_default()
                             .push(snapshot.absolutize(&entry.path));
                     }
@@ -334,7 +342,7 @@ fn files_on_disk(root: PathBuf) -> FilesByName {
             let Ok(file_type) = entry.file_type() else {
                 continue;
             };
-            let name = entry.file_name().to_string_lossy().to_lowercase();
+            let name = name_key(&entry.file_name().to_string_lossy());
             // A linked folder is not followed: it can lead back to its parent.
             if file_type.is_dir() {
                 if !name.starts_with('.') {
@@ -391,7 +399,7 @@ fn watch_project(root: &Root, project: Option<&Entity<Project>>, cx: &mut App) {
                 .filter(|(_, _, change)| {
                     !matches!(change, PathChange::Updated | PathChange::Loaded)
                 })
-                .filter_map(|(path, ..)| Some(path.file_name()?.to_lowercase()))
+                .filter_map(|(path, ..)| Some(name_key(path.file_name()?)))
                 .collect::<HashSet<_>>();
             let Some(indexed) = cx.default_global::<FileIndexes>().roots.get_mut(&root) else {
                 return;
