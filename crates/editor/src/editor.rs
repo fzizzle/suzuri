@@ -1133,6 +1133,7 @@ pub struct Editor {
     /// When inline assist editors are linked, they all render cursors because
     /// typing enters text into each of them, even the ones that aren't focused.
     pub(crate) show_cursor_when_unfocused: bool,
+    hide_local_cursors: bool, // SUZURI: see `set_show_local_cursors`
     columnar_selection_state: Option<ColumnarSelectionState>,
     add_selections_state: Option<AddSelectionsState>,
     select_next_state: Option<SelectNextState>,
@@ -2518,6 +2519,7 @@ impl Editor {
         let mut editor = Self {
             focus_handle,
             show_cursor_when_unfocused: false,
+            hide_local_cursors: false, // SUZURI
             last_focused_descendant: None,
             buffer: multi_buffer.clone(),
             display_map: display_map.clone(),
@@ -10243,6 +10245,7 @@ impl Editor {
     pub fn show_local_cursors(&self, window: &mut Window, cx: &mut App) -> bool {
         (self.read_only(cx) || self.blink_manager.read(cx).visible())
             && self.focus_handle.is_focused(window)
+            && !self.hide_local_cursors // SUZURI
     }
 
     pub fn set_show_cursor_when_unfocused(&mut self, is_enabled: bool, cx: &mut Context<Self>) {

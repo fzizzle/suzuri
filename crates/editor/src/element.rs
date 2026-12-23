@@ -350,6 +350,7 @@ struct RenderBlocksOutput {
     spacer_blocks: Vec<BlockLayout>,
     row_block_types: HashMap<DisplayRow, bool>,
     resized_blocks: Option<HashMap<CustomBlockId, u32>>,
+    measured_blocks: HashMap<CustomBlockId, f64>, // SUZURI: see `row_layout`
 }
 
 // SUZURI: Native line typography must share row geometry with editor input and painting.
@@ -369,6 +370,17 @@ fn visual_viewport_y(
     line_height: Pixels,
 ) -> Pixels {
     display_visual_viewport_y(&snapshot.display_snapshot, row, scroll_row, line_height)
+}
+
+/// SUZURI: Where the text of a row is painted, below the room above it.
+fn text_viewport_y(
+    snapshot: &DisplaySnapshot,
+    row: DisplayRow,
+    scroll_row: f64,
+    line_height: Pixels,
+) -> Pixels {
+    snapshot.visual_viewport_y(row.as_f64(), scroll_row, line_height)
+        + line_height * snapshot.row_space(row).above
 }
 
 pub struct EditorElement {
@@ -1260,7 +1272,7 @@ impl EditorElement {
                         [cursor_position.row().minus(visible_display_row_range.start) as usize];
                     // SUZURI: Native line typography must share row geometry with editor input and painting.
                     let cursor_line_height =
-                        snapshot.visual_line_height(cursor_position.row(), line_height);
+                        snapshot.text_line_height(cursor_position.row(), line_height);
                     let cursor_column = cursor_position.column() as usize;
 
                     let cursor_character_x = cursor_row_layout.x_for_index(cursor_column)
@@ -1339,9 +1351,9 @@ impl EditorElement {
                     }
 
                     let x = cursor_character_x - scroll_pixel_position.x.into();
-                    let y = visual_viewport_y(
+                    let y = text_viewport_y(
                         snapshot,
-                        cursor_position.row().as_f64(),
+                        cursor_position.row(),
                         scroll_position.y,
                         line_height,
                     );
@@ -3449,6 +3461,7 @@ impl EditorElement {
         editor_width: Pixels,
         scroll_width: &mut Pixels,
         resized_blocks: &mut HashMap<CustomBlockId, u32>,
+        measured_blocks: &mut HashMap<CustomBlockId, f64>, // SUZURI
         row_block_types: &mut HashMap<DisplayRow, bool>,
         selections: &[Selection<Point>],
         selected_buffer_ids: &Vec<BufferId>,
@@ -3650,8 +3663,12 @@ impl EditorElement {
             window,
             cx,
         );
+        // SUZURI: Unless the editor draws its blocks at their own height.
+        let exact_heights = snapshot
+            .exact_block_heights()
+            .filter(|_| matches!(block, Block::Custom(_)) && !block.place_near());
         let quantized_height = (preliminary_size.height / line_height).ceil() * line_height;
-        let final_size = if preliminary_size.height == quantized_height {
+        let final_size = if exact_heights.is_some() || preliminary_size.height == quantized_height {
             preliminary_size
         } else {
             element.layout_as_root(size(available_width, quantized_height.into()), window, cx)
@@ -3694,6 +3711,13 @@ impl EditorElement {
             if element_height_in_lines != block.height() {
                 *block_resize_offset += element_height_in_lines as i32 - block.height() as i32;
                 resized_blocks.insert(custom_block_id, element_height_in_lines);
+            }
+            // SUZURI
+            if let Some(heights) = exact_heights {
+                let height = f64::from(final_size.height / line_height);
+                if heights.get(&custom_block_id) != Some(&height) {
+                    measured_blocks.insert(custom_block_id, height);
+                }
             }
         }
         for i in 0..element_height_in_lines {
@@ -3799,6 +3823,7 @@ impl EditorElement {
         let mut blocks = Vec::new();
         let mut spacer_blocks = Vec::new();
         let mut resized_blocks = HashMap::default();
+        let mut measured_blocks = HashMap::default();
         let mut row_block_types = HashMap::default();
         let mut block_resize_offset: i32 = 0;
 
@@ -3825,6 +3850,7 @@ impl EditorElement {
                 editor_width,
                 scroll_width,
                 &mut resized_blocks,
+                &mut measured_blocks,
                 &mut row_block_types,
                 selections,
                 selected_buffer_ids,
@@ -3893,6 +3919,7 @@ impl EditorElement {
                 editor_width,
                 scroll_width,
                 &mut resized_blocks,
+                &mut measured_blocks,
                 &mut row_block_types,
                 selections,
                 selected_buffer_ids,
@@ -3961,6 +3988,7 @@ impl EditorElement {
                 editor_width,
                 scroll_width,
                 &mut resized_blocks,
+                &mut measured_blocks,
                 &mut row_block_types,
                 selections,
                 selected_buffer_ids,
@@ -3995,6 +4023,7 @@ impl EditorElement {
             spacer_blocks,
             row_block_types,
             resized_blocks: (!resized_blocks.is_empty()).then_some(resized_blocks),
+            measured_blocks,
         }
     }
 
@@ -6833,6 +6862,28 @@ impl EditorElement {
                     ..cmp::min(range.end.row().next_row(), end_row)
             };
 
+            // SUZURI: The room around the lines counts only between two of them.
+            let space_before = |row: DisplayRow| {
+                if row == range.start.row() {
+                    layout.position_map.snapshot.row_space(row).above
+                } else {
+                    0.0
+                }
+            };
+            let last_row = if range.end.column() == 0 {
+                range.end.row().previous_row()
+            } else {
+                range.end.row()
+            };
+            let space_after = |row: DisplayRow| {
+                if row == last_row {
+                    layout.position_map.snapshot.row_space(row).below
+                } else {
+                    0.0
+                }
+            };
+            let line_height = layout.position_map.line_height;
+
             let highlighted_range = HighlightedRange {
                 color,
                 corner_radius,
@@ -6840,7 +6891,8 @@ impl EditorElement {
                     // SUZURI: Native line typography must share row geometry with editor input and painting.
                     + layout
                         .position_map
-                        .viewport_y_for_row(row_range.start.as_f64()),
+                        .viewport_y_for_row(row_range.start.as_f64())
+                    + line_height * space_before(row_range.start),
                 lines: row_range
                     .iter_rows()
                     .map(|row| {
@@ -6852,7 +6904,8 @@ impl EditorElement {
                             line_height: layout
                                 .position_map
                                 .snapshot
-                                .visual_line_height(row, layout.position_map.line_height),
+                                .visual_line_height(row, line_height)
+                                - line_height * (space_before(row) + space_after(row)),
                             start_x: if row == range.start.row() {
                                 layout.content_origin.x
                                     + Pixels::from(
@@ -8162,7 +8215,7 @@ impl LineWithInvisibles {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let line_y = visual_viewport_y(snapshot, row.as_f64(), scroll_position.y, base_line_height);
+        let line_y = text_viewport_y(snapshot, row, scroll_position.y, base_line_height);
         self.prepaint_with_custom_offset(
             line_height,
             scroll_pixel_position,
@@ -8231,7 +8284,7 @@ impl LineWithInvisibles {
             row,
             content_origin,
             // SUZURI: Native line typography must share row geometry with editor input and painting.
-            layout.position_map.viewport_y_for_row(row.as_f64()),
+            layout.position_map.text_y_for_row(row),
             whitespace_setting,
             selection_ranges,
             window,
@@ -8461,7 +8514,7 @@ impl LineWithInvisibles {
     ) {
         // SUZURI: Native line typography must share row geometry with editor input and painting.
         let line_height = self.line_height;
-        let line_y = layout.position_map.viewport_y_for_row(row.as_f64());
+        let line_y = layout.position_map.text_y_for_row(row);
 
         let mut fragment_origin = content_origin
             + point(
@@ -9704,12 +9757,19 @@ impl Element for EditorElement {
                         mut spacer_blocks,
                         row_block_types,
                         resized_blocks,
+                        measured_blocks,
                     } = blocks;
-                    if let Some(resized_blocks) = resized_blocks {
+                    // SUZURI: measured blocks
+                    if resized_blocks.is_some() || !measured_blocks.is_empty() {
                         if request_layout.has_remaining_prepaint_depth() {
                             self.editor.update(cx, |editor, cx| {
+                                if !measured_blocks.is_empty() {
+                                    editor.display_map.update(cx, |map, _| {
+                                        map.set_measured_block_heights(measured_blocks)
+                                    });
+                                }
                                 editor.resize_blocks(
-                                    resized_blocks,
+                                    resized_blocks.unwrap_or_default(),
                                     autoscroll_request.map(|(autoscroll, _)| autoscroll),
                                     cx,
                                 )
@@ -11260,6 +11320,15 @@ impl PositionMap {
     // SUZURI: Native line typography must share row geometry with editor input and painting.
     fn viewport_y_for_row(&self, row: f64) -> Pixels {
         visual_viewport_y(
+            &self.snapshot,
+            row,
+            self.scroll_position.y,
+            self.line_height,
+        )
+    }
+
+    fn text_y_for_row(&self, row: DisplayRow) -> Pixels {
+        text_viewport_y(
             &self.snapshot,
             row,
             self.scroll_position.y,
