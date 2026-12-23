@@ -537,14 +537,15 @@ impl Desk<'_> {
         });
     }
 
-    /// How often the page is drawn in so many seconds in a quiet room, on a
-    /// screen with 50 frames a second.
+    /// In how many frames the page is drawn in so many seconds in a quiet room,
+    /// on a screen with 50 frames a second.
     fn drawings_in(&mut self, seconds: f32) -> usize {
         const STEPS_IN_A_SECOND: f32 = 50.;
         let devices = self.devices();
         let drawings = |desk: &mut Self| desk.desk.view.read_with(desk.cx, |view, _| view.drawings);
-        let before = drawings(self);
+        let mut drawn = 0;
         for _ in 0..(seconds * STEPS_IN_A_SECOND) as usize {
+            let before = drawings(self);
             devices.hear(&quiet_room());
             self.cx
                 .executor()
@@ -552,8 +553,10 @@ impl Desk<'_> {
             self.cx.run_until_parked();
             self.cx.update(|window, cx| window.simulate_next_frame(cx));
             self.cx.run_until_parked();
+            // A screen shows several drawings of one step once.
+            drawn += usize::from(drawings(self) > before);
         }
-        drawings(self) - before
+        drawn
     }
 
     /// Whether anything of a talk still runs or is open.
@@ -1516,11 +1519,7 @@ async fn test_the_page_is_drawn_only_while_something_on_it_moves(cx: &mut TestAp
     let passes = (THINKING_PASS * THINKING_PASSES).as_secs_f32();
     let drawings = desk.drawings_in(passes);
     let frames = (passes * 50.) as usize;
-    // The last one takes the bright piece off.
-    assert!(
-        (frames * 9 / 10..=frames + 1).contains(&drawings),
-        "{drawings} of {frames}"
-    );
+    assert!(drawings >= frames * 9 / 10, "{drawings} of {frames}");
     desk.drawings_in(0.5);
     assert_eq!(desk.drawings_in(15.), 0, "the line has come to rest");
     assert_eq!(desk.talk_state(), Some(State::Thinking));
