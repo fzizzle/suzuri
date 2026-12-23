@@ -253,7 +253,9 @@ mod piper {
             config_path: *const c_char,
             espeak_data_path: *const c_char,
         ) -> *mut Synthesizer;
-        /// `options` may be null, for the settings in the voice's own file.
+        /// `options` may be null, for the settings in the voice's own file. It is
+        /// then the first speaker who speaks, also in a file with several: for
+        /// another one `VoiceFile` would have to name the speaker.
         pub fn piper_synthesize_start(
             synthesizer: *mut Synthesizer,
             text: *const c_char,

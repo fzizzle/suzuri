@@ -411,6 +411,64 @@ fn test_resamples() {
     );
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "no executor runs here that a child could block"
+)]
+fn test_the_build_script_replaces_only_its_own_piper() {
+    use std::{env, os::unix::fs::PermissionsExt as _, path::Path};
+
+    const REFUSAL: &str = "was not made by this script";
+
+    let folder =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("piper-{}", std::process::id()));
+    let programs = folder.join("programs");
+    fs::create_dir_all(&programs).unwrap();
+    // Before anything is fetched or built, the script ends here.
+    let git = programs.join("git");
+    fs::write(&git, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut path = programs.into_os_string();
+    path.push(":");
+    path.push(env::var_os("PATH").unwrap());
+
+    let piper = folder.join("piper");
+    let complaint = || {
+        let output = Command::new(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../script/build-voice-helper"),
+        )
+        .arg(folder.join("prefix"))
+        .env("PATH", &path)
+        .env("SUZURI_PIPER_DIR", &piper)
+        .output()
+        .unwrap();
+        assert!(!output.status.success());
+        String::from_utf8(output.stderr).unwrap()
+    };
+
+    fs::create_dir(&piper).unwrap();
+    let of_an_empty_folder = complaint();
+    fs::write(piper.join("something-else"), "").unwrap();
+    let of_a_strange_folder = complaint();
+    let is_kept = piper.join("something-else").is_file();
+    fs::write(piper.join("built-by"), "an older script").unwrap();
+    let of_its_own_folder = complaint();
+    fs::remove_dir_all(&folder).unwrap();
+
+    assert!(
+        !of_an_empty_folder.contains(REFUSAL),
+        "{of_an_empty_folder}"
+    );
+    assert!(
+        of_a_strange_folder.contains(REFUSAL),
+        "{of_a_strange_folder}"
+    );
+    assert!(is_kept);
+    assert!(!of_its_own_folder.contains(REFUSAL), "{of_its_own_folder}");
+}
+
 #[test]
 #[ignore = "needs the speech program and its files"]
 fn test_says_and_hears_english() {

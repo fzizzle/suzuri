@@ -8,7 +8,7 @@
 #
 # For x86_64 Linux. Needs the network, a C++ compiler, CMake 3.26 or newer, git
 # and jq. The built Piper is kept in SUZURI_PIPER_DIR and used again until this
-# script changes.
+# script changes. That has to be a folder of its own.
 set -euo pipefail
 
 fail() {
@@ -25,6 +25,11 @@ finished=$(realpath -m "$1")
 cd "$(dirname "$self")/.."
 mkdir -p target
 piper_dir=$(realpath -m "${SUZURI_PIPER_DIR:-target/voice-piper}")
+# The whole folder is replaced when Piper has to be built again.
+if [[ -e "$piper_dir" && ! -f "$piper_dir/built-by" ]]; then
+  [[ -d "$piper_dir" && -z "$(ls -A "$piper_dir")" ]] ||
+    fail "$piper_dir was not made by this script, so SUZURI_PIPER_DIR has to name another folder"
+fi
 
 # Version 1.9.2. The commit fixes everything below it: Piper's own build file
 # names the commits of espeak-ng and open_jtalk, and the checksum of onnxruntime.
