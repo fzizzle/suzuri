@@ -13,8 +13,8 @@ use crate::{
     EditDisplayMode, EditPrediction, Editor, EditorMode, EditorSettings, EditorSnapshot,
     EditorStyle, FILE_HEADER_HEIGHT, FocusedBlock, GutterDimensions, HalfPageDown, HalfPageUp,
     HandleInput, HoveredCursor, InlayHintRefreshReason, LineDown, LineHighlight, LineUp,
-    MAX_LINE_LEN, MINIMAP_FONT_SIZE, PageDown, PageUp, Point, RowExt, RowRangeExt, Selection,
-    SelectionDragState, SizingBehavior, SoftWrap, ToPoint,
+    MAX_LINE_LEN, MINIMAP_FONT_SIZE, PageColumn, PageDown, PageUp, Point, RowExt, RowRangeExt,
+    Selection, SelectionDragState, SizingBehavior, SoftWrap, ToPoint,
     code_context_menus::{CodeActionsMenu, MENU_ASIDE_MAX_WIDTH, MENU_ASIDE_MIN_WIDTH, MENU_GAP},
     column_pixels,
     cursor_animation::{CursorViewport, LogicalCursorPosition, animated_corners_overlap_target},
@@ -3714,7 +3714,8 @@ impl EditorElement {
             }
             // SUZURI
             if let Some(heights) = exact_heights {
-                let height = f64::from(final_size.height / line_height);
+                // A row without any height would count as a whole one.
+                let height = f64::from(final_size.height / line_height).max(0.001);
                 if heights.get(&custom_block_id) != Some(&height) {
                     measured_blocks.insert(custom_block_id, height);
                 }
@@ -9021,8 +9022,15 @@ impl Element for EditorElement {
                     let em_layout_width = window.text_system().em_layout_width(font_id, font_size);
                     let glyph_grid_cell = size(em_advance, line_height);
 
-                    let gutter_dimensions =
+                    let mut gutter_dimensions =
                         snapshot.gutter_dimensions(font_id, font_size, style, window, cx);
+                    // SUZURI: See `PageColumn`.
+                    let page_margin = snapshot
+                        .page_column
+                        .map(|column| column.side_margin(bounds.size.width));
+                    if let Some(page_margin) = page_margin {
+                        gutter_dimensions.margin = page_margin;
+                    }
                     let text_width = bounds.size.width - gutter_dimensions.width;
 
                     let settings = EditorSettings::get_global(cx);
@@ -9046,11 +9054,11 @@ impl Element for EditorElement {
 
                     let right_margin = minimap_width + vertical_scrollbar_width;
 
-                    let extended_right = 2 * em_width + right_margin;
+                    let extended_right = page_margin.unwrap_or(2 * em_width + right_margin); // SUZURI
                     let editor_width = text_width - gutter_dimensions.margin - extended_right;
                     let editor_margins = EditorMargins {
                         gutter: gutter_dimensions,
-                        right: right_margin,
+                        right: page_margin.unwrap_or(right_margin), // SUZURI
                         extended_right,
                     };
 
@@ -11360,10 +11368,18 @@ impl PositionMap {
         self.snapshot.inlay_hint_at(glyph).map(|_| glyph)
     }
 
+    /// SUZURI: The corner that places in the text are counted from. The small margin beside the
+    /// gutter belongs to the first character of a line, that of a page does not.
+    fn text_origin(&self) -> gpui::Point<Pixels> {
+        match self.snapshot.page_column {
+            Some(_) => self.content_origin,
+            None => self.text_hitbox.bounds.origin,
+        }
+    }
+
     pub(crate) fn point_for_position(&self, position: gpui::Point<Pixels>) -> PointForPosition {
-        let text_bounds = self.text_hitbox.bounds;
         let scroll_position = self.scroll_position;
-        let position = position - text_bounds.origin;
+        let position = position - self.text_origin();
         let y = position.y.max(px(0.)).min(self.size.height);
         let x = position.x + (scroll_position.x as f32 * self.em_layout_width);
         let row = self
@@ -11419,9 +11435,8 @@ impl PositionMap {
         row: DisplayRow,
         line: &LineWithInvisibles,
     ) -> PointForPosition {
-        let text_bounds = self.text_hitbox.bounds;
         let scroll_position = self.scroll_position;
-        let position = position - text_bounds.origin;
+        let position = position - self.text_origin();
         let x = position.x + (scroll_position.x as f32 * self.em_layout_width);
 
         let alignment_offset = line.alignment_offset(self.text_align, self.content_width);
@@ -11949,6 +11964,8 @@ struct AutoHeightLayoutKey {
     soft_wrap: SoftWrap,
     gutter_dimensions: GutterDimensions,
     max_row: DisplayRow,
+    visual_rows: f64, // SUZURI: The room around rows is part of the height.
+    page_column: Option<PageColumn>, // SUZURI
     tab_version: usize,
 }
 
@@ -11975,6 +11992,8 @@ impl AutoHeightLayoutKey {
             soft_wrap: editor.soft_wrap_mode(cx),
             gutter_dimensions: snapshot.gutter_dimensions(font_id, font_size, style, window, cx),
             max_row: snapshot.display_snapshot.max_point().row(),
+            visual_rows: snapshot.visual_y_for_row(snapshot.max_point().row().next_row().as_f64()),
+            page_column: snapshot.page_column,
             tab_version: snapshot.display_snapshot.tab_snapshot().version,
         }
     }
@@ -12007,13 +12026,19 @@ fn compute_auto_height_layout(
     let em_width = window.text_system().em_width(font_id, font_size).unwrap();
 
     let mut snapshot = editor.snapshot(window, cx);
-    let gutter_dimensions = snapshot.gutter_dimensions(font_id, font_size, style, window, cx);
+    let mut gutter_dimensions = snapshot.gutter_dimensions(font_id, font_size, style, window, cx);
+    // SUZURI: See `PageColumn`.
+    let page_margin = snapshot.page_column.map(|column| column.side_margin(width));
+    if let Some(page_margin) = page_margin {
+        gutter_dimensions.margin = page_margin;
+    }
 
     editor.gutter_dimensions = gutter_dimensions;
     let text_width = width - gutter_dimensions.width;
     let overscroll = size(em_width, px(0.));
 
-    let editor_width = text_width - gutter_dimensions.margin - overscroll.width - em_width;
+    let editor_width =
+        text_width - gutter_dimensions.margin - page_margin.unwrap_or(overscroll.width + em_width); // SUZURI
     let wrap_width = calculate_wrap_width(editor.soft_wrap_mode(cx), editor_width, em_width)
         .map(|width| width.min(editor_width));
     if wrap_width.is_some() && editor.set_wrap_width(wrap_width, cx) {

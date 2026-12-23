@@ -838,7 +838,14 @@ impl WrapSnapshot {
                             });
                             break;
                         } else {
-                            if let Some(renderer) = chunk.renderer.as_ref() {
+                            // SUZURI: A placeholder of spaces stands for the indentation of its
+                            // line, which the rows after the first follow. It is drawn exactly
+                            // as wide as the spaces.
+                            let is_indentation =
+                                chunk.text.len() > 1 && chunk.text.bytes().all(|byte| byte == b' ');
+                            if let Some(renderer) =
+                                chunk.renderer.as_ref().filter(|_| !is_indentation)
+                            {
                                 // SUZURI: a rendered chunk is drawn as one element, so it
                                 // must never be split across wrap rows even before its first
                                 // layout has measured it. Wrapping its text as plain

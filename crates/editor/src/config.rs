@@ -227,7 +227,8 @@ impl Editor {
     pub(super) fn wrap_guides(&self, cx: &App) -> SmallVec<[(usize, bool); 2]> {
         let mut wrap_guides = smallvec![];
 
-        if self.show_wrap_guides == Some(false) {
+        // SUZURI: See `PageColumn`.
+        if self.show_wrap_guides == Some(false) || self.page_column.is_some() {
             return wrap_guides;
         }
 
@@ -250,6 +251,10 @@ impl Editor {
     }
 
     pub fn soft_wrap_mode(&self, cx: &App) -> SoftWrap {
+        // SUZURI: See `PageColumn`.
+        if self.page_column.is_some() {
+            return SoftWrap::EditorWidth;
+        }
         let settings = self.buffer.read(cx).language_settings(cx);
         let mode = self.soft_wrap_mode_override.unwrap_or(settings.soft_wrap);
         match mode {

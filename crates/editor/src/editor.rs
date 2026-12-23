@@ -58,6 +58,7 @@ mod edit_prediction_tests;
 mod editor_block_comment_tests;
 #[cfg(test)]
 mod editor_tests;
+mod page_column; // SUZURI
 mod signature_help;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test;
@@ -133,6 +134,7 @@ pub use multi_buffer::{
     MultiBufferOffset, MultiBufferOffsetUtf16, MultiBufferSnapshot, PathKey, RowInfo, ToOffset,
     ToPoint,
 };
+pub use page_column::PageColumn; // SUZURI
 pub use split::{DiffStyleControls, SplittableEditor, ToggleSplitDiff};
 pub use split_editor_view::SplitEditorView;
 pub use text::Bias;
@@ -1133,7 +1135,8 @@ pub struct Editor {
     /// When inline assist editors are linked, they all render cursors because
     /// typing enters text into each of them, even the ones that aren't focused.
     pub(crate) show_cursor_when_unfocused: bool,
-    hide_local_cursors: bool, // SUZURI: see `set_show_local_cursors`
+    hide_local_cursors: bool,        // SUZURI: see `set_show_local_cursors`
+    page_column: Option<PageColumn>, // SUZURI
     columnar_selection_state: Option<ColumnarSelectionState>,
     add_selections_state: Option<AddSelectionsState>,
     select_next_state: Option<SelectNextState>,
@@ -1410,6 +1413,7 @@ pub struct EditorSnapshot {
     pub mode: EditorMode,
     show_gutter: bool,
     offset_content: bool,
+    page_column: Option<PageColumn>, // SUZURI
     sticky_line_number_digits: usize,
     show_line_numbers: Option<bool>,
     number_deleted_lines: bool,
@@ -2520,6 +2524,7 @@ impl Editor {
             focus_handle,
             show_cursor_when_unfocused: false,
             hide_local_cursors: false, // SUZURI
+            page_column: None,         // SUZURI
             last_focused_descendant: None,
             buffer: multi_buffer.clone(),
             display_map: display_map.clone(),
@@ -3305,8 +3310,9 @@ impl Editor {
 
         EditorSnapshot {
             mode: self.mode.clone(),
-            show_gutter: self.show_gutter,
+            show_gutter: self.show_gutter && self.page_column.is_none(), // SUZURI
             offset_content: self.offset_content,
+            page_column: self.page_column, // SUZURI
             sticky_line_number_digits: self
                 .search_results_hold
                 .map_or(0, |hold| hold.min_line_number_digits),
@@ -3327,7 +3333,9 @@ impl Editor {
                 .map(|display_map| display_map.update(cx, |map, cx| map.snapshot(cx))),
             is_focused: self.focus_handle.is_focused(window),
             current_line_highlight: self
-                .current_line_highlight
+                .page_column
+                .map(|_| CurrentLineHighlight::None) // SUZURI
+                .or(self.current_line_highlight)
                 .unwrap_or_else(|| EditorSettings::get_global(cx).current_line_highlight),
             gutter_hovered: self.gutter_hovered,
         }

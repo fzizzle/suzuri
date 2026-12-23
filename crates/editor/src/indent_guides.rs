@@ -45,7 +45,8 @@ impl Editor {
             }
         });
 
-        if !show_indent_guides {
+        // SUZURI: See `PageColumn`.
+        if !show_indent_guides || self.page_column.is_some() {
             return None;
         }
 
