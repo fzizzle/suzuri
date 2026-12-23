@@ -612,6 +612,7 @@ fn attach_live_preview(
     }
 
     if callout.is_none() {
+        subscriptions.extend(before_edit::register(editor, cx));
         subscriptions.extend(ask_again::register(editor, cx));
         subscriptions.extend(sheet::register(editor, window, cx));
     }
@@ -821,6 +822,7 @@ fn attach_live_preview(
         note_font_family: None,
         sheet: None,
         last_piece: None,
+        shown_for_edit: Vec::new(),
         image_cache,
         image_files: Default::default(),
         pdf_pages: pdf_page::PageStore::new(
@@ -965,6 +967,9 @@ struct LivePreviewAddon {
     /// piece. See [`sheet::lay_sheet`].
     sheet: Option<Sheet>,
     last_piece: Option<LastPiece>,
+    /// The parts of [`MarkerSet::hidden`] that show while a command beside
+    /// them edits the note. See [`before_edit::prepare_edit`].
+    shown_for_edit: Vec<Range<Anchor>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1022,8 +1027,9 @@ fn reveal_editable_blocks_toward(editor: &mut Editor, upward: bool, cx: &mut Con
 
 impl Addon for LivePreviewAddon {
     fn before_edit(&self) -> Option<editor::BeforeEdit> {
-        (self.sheet.is_some() || self.last_piece.is_some())
-            .then_some(sheet::prepare_edit as editor::BeforeEdit)
+        self.markers
+            .is_some()
+            .then_some(before_edit::prepare_edit as editor::BeforeEdit)
     }
 
     fn blocks_to_reveal_before(
@@ -1798,6 +1804,7 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
         return;
     };
     addon.markers = markers.clone();
+    addon.shown_for_edit.clear();
     if !addon.embed_keys.is_empty()
         || markers.as_ref().is_some_and(|markers| {
             markers
@@ -12920,6 +12927,7 @@ fn heading_level(node: tree_sitter::Node) -> u32 {
 }
 
 mod ask_again;
+mod before_edit;
 mod callout_title;
 mod comments;
 mod diagram_tab;

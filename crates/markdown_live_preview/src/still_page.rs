@@ -31,7 +31,7 @@ pub(crate) struct RevealSignature {
     /// While a sheet covers the page below the cursor, no source shows.
     sheet: Option<Sheet>,
     /// Indices into `MarkerSet::inline` of the markers whose construct the
-    /// selections touch, ascending.
+    /// selections touch or a command is about to edit beside, ascending.
     inline: Vec<usize>,
     /// Indices into `MarkerSet::blocks` of the blocks the selections open,
     /// ascending.
@@ -76,6 +76,9 @@ pub(crate) fn reveal_signature(
     } else {
         (Vec::new(), Vec::new())
     };
+    let shown_for_edit = editor
+        .addon::<LivePreviewAddon>()
+        .map_or(&[][..], |addon| &addon.shown_for_edit);
     let touched = |range: &Range<Anchor>| {
         if offsets.is_empty() {
             return false;
@@ -102,7 +105,9 @@ pub(crate) fn reveal_signature(
             .inline
             .iter()
             .enumerate()
-            .filter(|(_, marker)| touched(marker.reveal_span()))
+            .filter(|(_, marker)| {
+                touched(marker.reveal_span()) || shown_for_edit.contains(&marker.range)
+            })
             .map(|(index, _)| index)
             .collect(),
         blocks: markers
