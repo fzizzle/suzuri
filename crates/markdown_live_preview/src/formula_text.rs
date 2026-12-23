@@ -1,0 +1,147 @@
+//! Words and formulas for a [`PageLayer`](crate::PageLayer), drawn as the note
+//! draws its own.
+
+use super::*;
+use question_strip::{Piece, PieceStyle, Word, WordWriter, draw_words};
+use still_page::FormulaDrawing;
+
+/// A piece of what is said about a note, with the formulas already told apart
+/// from the words.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TextPart {
+    /// Drawn as it is, also where it would mean something in Markdown.
+    Text(SharedString),
+    /// LaTeX, without its dollars.
+    Formula(SharedString),
+}
+
+/// Text that flows with its formulas in it. Build it when the text changes,
+/// and not on every frame.
+pub struct FormulaText {
+    pub(crate) words: Vec<Word>,
+}
+
+impl FormulaText {
+    pub fn new(parts: &[TextPart]) -> Self {
+        let mut writer = WordWriter::default();
+        for part in parts {
+            match part {
+                TextPart::Text(text) => writer.write(text, PieceStyle::default()),
+                TextPart::Formula(latex) => {
+                    if let Some(key) = math_key(latex, MathStyle::Inline) {
+                        writer.push(Piece::Math(key));
+                    }
+                }
+            }
+        }
+        Self {
+            words: writer.words,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.words.is_empty()
+    }
+
+    /// The words over as many rows as they need, in the text style of the
+    /// element around them. That should be [`note_font`], which formulas are
+    /// lined up with. They are LaTeX until [`set_layer_formulas`] has had them
+    /// typeset.
+    pub fn render(&self, color: Hsla, word_gap: Pixels, cx: &App) -> AnyElement {
+        draw_words(&self.words, color, word_gap, cx)
+            .text_color(color)
+            .into_any_element()
+    }
+
+    fn math_keys(&self) -> impl Iterator<Item = &MathKey> {
+        self.words.iter().flatten().filter_map(|piece| match piece {
+            Piece::Math(key) => Some(key),
+            Piece::Text { .. } => None,
+        })
+    }
+}
+
+fn math_key(latex: &str, style: MathStyle) -> Option<MathKey> {
+    let source = latex.trim();
+    (!source.is_empty()).then(|| MathKey {
+        source: source.to_string().into(),
+        style,
+    })
+}
+
+/// A formula on its own line, its LaTeX until [`set_layer_formulas`] has had it
+/// typeset. It has the size that formulas have in text of the element around
+/// it, or less if it would be wider than that element.
+pub fn display_formula(
+    latex: &SharedString,
+    color: Hsla,
+    _window: &Window,
+    _cx: &App,
+) -> AnyElement {
+    let Some(key) = math_key(latex, MathStyle::Display) else {
+        return Empty.into_any_element();
+    };
+    at_editor_font_size(move |font_size, cx| {
+        match cx
+            .try_global::<MathCache>()
+            .and_then(|cache| cache.entries.get(&key))
+        {
+            Some(MathEntry::Ready {
+                svg,
+                width_em,
+                height_em,
+                ..
+            }) => {
+                let drawing = FormulaDrawing {
+                    svg: svg.clone(),
+                    width_em: *width_em,
+                    height_em: *height_em,
+                };
+                drawing
+                    .element(font_size, Pixels::MAX, color)
+                    .debug_selector(|| "mdlp-layer-formula".into())
+                    .h_auto()
+                    .max_w_full()
+                    .aspect_ratio(width_em / height_em.max(0.01))
+                    .into_any_element()
+            }
+            _ => div()
+                .debug_selector(|| "mdlp-layer-latex".into())
+                .max_w_full()
+                .text_color(color)
+                .child(key.source)
+                .into_any_element(),
+        }
+    })
+    .into_any_element()
+}
+
+/// Tells the note which formulas its layer shows, inside text and on lines of
+/// their own, so that they are typeset and kept. Replaces the last set. Call
+/// it when they change, and not from [`PageLayer::draw`](crate::PageLayer::draw).
+pub fn set_layer_formulas(
+    editor: &mut Editor,
+    texts: &[&FormulaText],
+    display: &[SharedString],
+    cx: &mut Context<Editor>,
+) {
+    let Some(addon) = editor
+        .addon_mut::<LivePreviewAddon>()
+        .filter(|addon| addon.callout.is_none())
+    else {
+        return;
+    };
+    addon.layer_formulas = texts
+        .iter()
+        .flat_map(|text| text.math_keys().cloned())
+        .chain(
+            display
+                .iter()
+                .filter_map(|latex| math_key(latex, MathStyle::Display)),
+        )
+        .collect();
+    // The next pass over the note drops those of the set before.
+    let mut math_keys = addon.math_keys.clone();
+    math_keys.extend(addon.layer_formulas.iter().cloned());
+    update_math_requests(editor, math_keys, cx);
+}
