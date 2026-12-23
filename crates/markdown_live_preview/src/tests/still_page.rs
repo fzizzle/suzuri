@@ -468,3 +468,30 @@ async fn test_an_equation_that_was_never_good_shows_nothing(cx: &mut TestAppCont
     assert!(formula_failed(&mut cx));
     assert!(!draws(&mut cx, "mdlp-math-unfinished"));
 }
+
+/// Each pass over the page brings up more widgets, and one frame has only a few
+/// passes.
+#[gpui::test]
+async fn test_a_page_of_widgets_lower_than_thought(cx: &mut TestAppContext) {
+    const ROWS: u32 = 20;
+    let mut cx = markdown_test_context(cx).await;
+    let lines = (0..ROWS).map(|row| format!("line {row}\n"));
+    cx.set_state(&format!("ˇ{}", lines.collect::<String>()));
+    cx.executor().run_until_parked();
+    cx.update_editor(|editor, _, cx| {
+        let buffer = editor.buffer().read(cx).snapshot(cx);
+        let blocks = (0..ROWS).map(|row| BlockProperties {
+            placement: BlockPlacement::Below(buffer.anchor_before(Point::new(row, 0))),
+            height: Some(200),
+            style: BlockStyle::Flex,
+            render: Arc::new(|_| div().into_any_element()),
+            priority: 0,
+        });
+        editor.insert_blocks(blocks, None, cx);
+    });
+    cx.executor().run_until_parked();
+    cx.update_editor(|editor, _, cx| {
+        let last_row = editor.display_snapshot(cx).max_point().row();
+        assert_eq!(last_row, DisplayRow(2 * ROWS));
+    });
+}

@@ -1331,6 +1331,7 @@ pub struct Editor {
     next_scroll_position: NextScrollCursorCenterTopBottom,
     addons: TypeIdHashMap<Box<dyn Addon>>,
     text_overlay: Option<TextOverlay>, // SUZURI
+    frames_resizing_blocks: usize,     // SUZURI
     registered_buffers: HashMap<BufferId, OpenLspBufferHandle>,
     language_detection_task: Task<()>,
     load_diff_task: Option<Shared<Task<()>>>,
@@ -2721,7 +2722,8 @@ impl Editor {
             focused_block: None,
             next_scroll_position: NextScrollCursorCenterTopBottom::default(),
             addons: Default::default(),
-            text_overlay: None, // SUZURI
+            text_overlay: None,        // SUZURI
+            frames_resizing_blocks: 0, // SUZURI
             registered_buffers: HashMap::default(),
             language_detection_task: Task::ready(()),
             _scroll_cursor_center_top_bottom_task: Task::ready(()),
