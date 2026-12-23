@@ -1,10 +1,19 @@
-use std::{cell::RefCell, path::Path, rc::Rc, time::Duration};
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+    rc::Rc,
+    time::Duration,
+};
 
 use editor::{Editor, SelectionEffects};
 use gpui::{App, AppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext};
 use markdown_live_preview::{TextPart, ToggleSheet};
 use pretty_assertions::assert_eq;
 use serde_json::json;
+use suzuri_voice::{
+    helper::{Helper, HelperEvents, files::SpeechFiles},
+    sound::devices::Devices,
+};
 use suzuri_voice::{
     language::Language,
     partner::{
@@ -15,6 +24,7 @@ use suzuri_voice::{
     store::{StoredTalk, TalksDb},
     talk::{EndReason, Ending, Notice, Output, SentenceId, Show, State, Turn},
 };
+use suzuri_voice_helper::protocol::Start;
 use util::path;
 
 use super::{Outside, Talking};
@@ -27,6 +37,10 @@ use crate::{
     view,
     words::Words,
 };
+
+mod speech;
+
+use speech::SpeechStandIn;
 
 const NOTE: &str = "\
 # Cooling
@@ -44,11 +58,13 @@ The air is still.
 
 const BEGAN_AT: i64 = 1_800_000_000;
 
-/// Stands in for the clock on the wall, for `claude` and for the way to it.
+/// Stands in for the clock on the wall, for `claude` and the way to it, and for
+/// speech.
 struct StandIn {
     claude_is_there: bool,
     seconds: i64,
     opened: Vec<Opened>,
+    speech: SpeechStandIn,
 }
 
 #[derive(Clone)]
@@ -81,6 +97,29 @@ impl Outside for Rc<RefCell<StandIn>> {
     fn unix_seconds(&self) -> i64 {
         self.borrow().seconds
     }
+
+    fn speech_program(&self) -> Option<PathBuf> {
+        let has_program = self.borrow().speech.has_program;
+        has_program.then(|| PathBuf::from("suzuri-voice-helper"))
+    }
+
+    fn speech_files(&self) -> SpeechFiles {
+        self.borrow().speech.files()
+    }
+
+    fn start_helper(
+        &self,
+        _: &Path,
+        start: Start,
+        cx: &App,
+    ) -> anyhow::Result<(Helper, HelperEvents)> {
+        let speech = &mut self.borrow_mut().speech;
+        speech.start(start, cx.background_executor())
+    }
+
+    fn devices(&self, _: &App) -> Box<dyn Devices> {
+        Box::new(self.borrow().speech.devices.clone())
+    }
 }
 
 struct Desk<'a> {
@@ -98,6 +137,7 @@ impl<'a> Desk<'a> {
             claude_is_there: true,
             seconds: BEGAN_AT,
             opened: Vec::new(),
+            speech: SpeechStandIn::new(),
         }));
         cx.update(|_, cx| {
             cx.set_global(db::AppDatabase::test_new());
@@ -228,6 +268,13 @@ impl<'a> Desk<'a> {
     fn notice(&mut self) -> Option<String> {
         self.desk.view.read_with(self.cx, |view, _| {
             Some(view.notice.as_ref()?.notice.sentence.to_string())
+        })
+    }
+
+    fn detail(&mut self) -> Option<String> {
+        self.desk.view.read_with(self.cx, |view, _| {
+            let detail = view.notice.as_ref()?.notice.detail.clone()?;
+            Some(detail.to_string())
         })
     }
 

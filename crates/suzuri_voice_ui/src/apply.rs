@@ -167,22 +167,22 @@ impl Page {
         words
     }
 
-    /// Has the line say how the talk stands. Without a microphone it is there only
-    /// for what is being thought about or was answered, as it would seem to listen
-    /// otherwise.
+    /// Has the line say what the computer does. Without a microphone it is there
+    /// only for what is being thought about or was answered, as it would seem to
+    /// listen otherwise.
     pub(crate) fn follow(&self, state: State, microphone_is_open: bool, cx: &mut App) {
         let look = match state {
             State::Hearing => Some(LineLook::Hearing),
             State::Thinking => Some(LineLook::Thinking),
             State::Speaking => Some(LineLook::Speaking),
             State::CannotHear => Some(LineLook::CannotHear),
+            State::Listening if microphone_is_open => Some(LineLook::Listening),
             // It lies beside what the answer is about for as long as that is read.
             State::Listening
                 if self.has_written_answer && !self.view.read(cx).is_answer_put_away() =>
             {
                 Some(LineLook::Speaking)
             }
-            State::Listening if microphone_is_open => Some(LineLook::Listening),
             State::Listening | State::Away | State::Stuck | State::Ended => None,
         };
         self.view.update(cx, |view, cx| {
