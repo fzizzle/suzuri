@@ -8,9 +8,9 @@ use std::{any::TypeId, ops::Range, sync::Arc};
 
 use editor::{
     DisplayPoint, Editor, EditorEvent, SelectionEffects,
-    display_map::{Concealment, DisplayRow, ToDisplayPoint as _},
+    display_map::{Concealment, DisplayRow, DisplaySnapshot, ToDisplayPoint as _},
 };
-use gpui::{App, Context, DispatchPhase, SharedString, Subscription, Window};
+use gpui::{App, Context, DispatchPhase, Entity, SharedString, Subscription, Window};
 use math_render::MathStyle;
 use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _};
 use text::{Bias, Point};
@@ -53,6 +53,15 @@ impl LastPiece {
             cursor: selection.range(),
         }
     }
+}
+
+/// The piece uncovered last, as it was scrolled into view. It can grow after
+/// that: a widget has the height it was estimated at until it has been drawn,
+/// and a figure until its file has been read.
+pub(crate) struct UncoveredPiece {
+    cursor: Anchor,
+    page_bottom: f64,
+    scroll_top: f64,
 }
 
 /// Whether everything showing stays drawn, wherever the cursor is.
@@ -142,6 +151,7 @@ pub(crate) fn register(
         |editor, _, event: &EditorEvent, window, cx| match event {
             EditorEvent::BufferEdited => put_sheet_away(editor, cx),
             EditorEvent::SelectionsChanged { .. } => follow_selections(editor, window, cx),
+            EditorEvent::ScrollPositionChanged { .. } => leave_piece_when_scrolled(editor, cx),
             _ => {}
         },
     ));
@@ -304,16 +314,6 @@ pub(crate) fn uncover_next(
     let last_piece = sheet.is_none().then(|| LastPiece::at_cursor(editor));
     set_sheet(editor, sheet, last_piece, cx);
     scroll_to_piece(editor, window, cx);
-    // A widget has the height it was estimated at until it has been drawn,
-    // and callbacks for a frame run before that frame is.
-    let cursor = editor.selections.newest_anchor().head();
-    cx.on_next_frame(window, move |_, window, cx| {
-        cx.on_next_frame(window, move |editor, window, cx| {
-            if editor.selections.newest_anchor().head() == cursor {
-                scroll_to_piece(editor, window, cx);
-            }
-        });
-    });
     true
 }
 
@@ -364,6 +364,7 @@ fn set_sheet(
     };
     addon.sheet = sheet;
     addon.last_piece = last_piece;
+    addon.uncovered_piece = None;
     let markers = addon.markers.clone();
     apply_heading_line_styles(editor, markers.as_deref(), cx);
     apply_decorations(editor, cx);
@@ -512,13 +513,53 @@ fn scroll_to_piece(editor: &mut Editor, window: &mut Window, cx: &mut Context<Ed
         .to_display_point(&snapshot)
         .row();
     let top = snapshot.visual_y_for_row(f64::from(cursor_row.0));
-    let bottom = snapshot.visual_y_for_row(f64::from(snapshot.max_point().row().0) + 1.0);
+    let bottom = page_bottom(&snapshot);
     let mut position = editor.scroll_position(cx);
     let scrolled = snapshot.visual_y_for_row(position.y);
     let target = scrolled.max(bottom - visible_rows).min(top);
     if target != scrolled {
         position.y = snapshot.row_for_visual_y(target);
         editor.set_scroll_position(position, window, cx);
+    }
+    let piece = UncoveredPiece {
+        cursor: editor.selections.newest_anchor().head(),
+        page_bottom: bottom,
+        scroll_top: editor.scroll_position(cx).y,
+    };
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.uncovered_piece = Some(piece);
+    }
+}
+
+fn page_bottom(snapshot: &DisplaySnapshot) -> f64 {
+    snapshot.visual_y_for_row(f64::from(snapshot.max_point().row().0) + 1.0)
+}
+
+/// Scrolls again when the page has another height than it had when the piece
+/// was scrolled into view. Call it while a frame is drawn, once the widgets are
+/// measured: nothing tells of a widget that gets another height there.
+pub(crate) fn keep_piece_in_view(editor: &Entity<Editor>, window: &mut Window, cx: &mut App) {
+    editor.update(cx, |editor, cx| {
+        let page_bottom_then = editor
+            .addon::<LivePreviewAddon>()
+            .and_then(|addon| addon.uncovered_piece.as_ref())
+            .filter(|piece| editor.selections.newest_anchor().head() == piece.cursor)
+            .map(|piece| piece.page_bottom);
+        if page_bottom_then
+            .is_some_and(|bottom| page_bottom(&editor.display_snapshot(cx)) != bottom)
+        {
+            cx.defer_in(window, scroll_to_piece);
+        }
+    });
+}
+
+/// Where the reader has scrolled to is where the page stays.
+fn leave_piece_when_scrolled(editor: &mut Editor, cx: &mut Context<Editor>) {
+    let scroll_top = editor.scroll_position(cx).y;
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon
+            .uncovered_piece
+            .take_if(|piece| (piece.scroll_top - scroll_top).abs() > 0.01);
     }
 }
 
@@ -542,6 +583,10 @@ impl Derivation {
             let BlockRenderKind::Math { source } = &marker.kind else {
                 return None;
             };
+            // Its LaTeX shows, and a row of that is a line of the note.
+            if marker.held {
+                return None;
+            }
             let block =
                 marker.range.start.to_offset(snapshot).0..marker.range.end.to_offset(snapshot).0;
             (block.end == end).then_some((block, source))

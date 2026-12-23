@@ -815,3 +815,66 @@ async fn test_a_question_asked_again_takes_the_strip(cx: &mut TestAppContext) {
         "the pinned question is back"
     );
 }
+
+/// Only one question shows at a time, and a formula is kept for as long as it
+/// is asked for.
+#[gpui::test]
+async fn test_only_the_question_shown_has_its_formulas_typeset(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    set_pinned_question(true, &mut cx);
+    let note = (0..5)
+        .map(|index| {
+            let work = "working\n".repeat(60);
+            format!("> [!question]- Part\n> Find $x_{index}$ now.\n\n{work}\n")
+        })
+        .collect::<String>();
+    cx.set_state(&format!("ˇ\n\n{note}{}", "more\n".repeat(60)));
+    let requested = |cx: &mut EditorTestContext| {
+        cx.executor().run_until_parked();
+        cx.update_editor(|editor, _, _| {
+            let addon = editor.addon::<LivePreviewAddon>().expect("live preview");
+            let mut keys = addon
+                .math_keys
+                .iter()
+                .map(|key| key.source.to_string())
+                .collect::<Vec<_>>();
+            keys.sort();
+            keys
+        })
+    };
+    assert_eq!(requested(&mut cx), Vec::<String>::new());
+    assert!(strip_after_scrolling_to(30., &mut cx).is_some());
+    assert!(requested(&mut cx).contains(&"x_0".to_string()));
+    assert!(strip_after_scrolling_to(230., &mut cx).is_some());
+    let keys = requested(&mut cx);
+    assert!(
+        keys.len() <= 2 && keys.contains(&"x_3".to_string()),
+        "{keys:?}"
+    );
+    cx.update_editor(|editor, _, cx| recompute(editor, cx));
+    assert_eq!(requested(&mut cx), ["x_3"]);
+}
+
+/// The strip is put away while the question itself is in view, so its callout
+/// has to show it.
+#[gpui::test]
+async fn test_going_to_a_folded_question_under_a_sheet_unfolds_it(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    set_pinned_question(true, &mut cx);
+    let work = "working\n\n".repeat(60);
+    cx.set_state(&format!(
+        "> [!question]- Part\n> Find it.\n\n{work}ˇlast\n\nmore\n"
+    ));
+    assert!(strip_after_scrolling_to(30., &mut cx).is_some());
+    assert_eq!(callout_collapse_states(&mut cx), [true]);
+    cx.dispatch_action(crate::ToggleSheet);
+    assert!(strip_after_scrolling_to(30., &mut cx).is_some());
+    click_debug_element(&mut cx, STRIP);
+    draw_frame(&mut cx);
+    let has_sheet = cx.update_editor(|editor, _, _| {
+        let addon = editor.addon::<LivePreviewAddon>().expect("live preview");
+        addon.sheet.is_some()
+    });
+    assert!(has_sheet);
+    assert_eq!(callout_collapse_states(&mut cx), [false]);
+}

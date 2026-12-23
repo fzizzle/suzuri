@@ -71,7 +71,7 @@ const MARKDOWN: &str = "Markdown";
 const MARKDOWN_INLINE: &str = "Markdown-Inline";
 
 pub use citations::{Bibliography, CitationCompletionProvider, CitationSemanticsProvider};
-use sheet::{LastPiece, Sheet};
+use sheet::{LastPiece, Sheet, UncoveredPiece};
 use still_page::{FormulaDrawing, LastDrawing, RevealSignature, reveal_signature};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -822,6 +822,7 @@ fn attach_live_preview(
         note_font_family: None,
         sheet: None,
         last_piece: None,
+        uncovered_piece: None,
         shown_for_edit: Vec::new(),
         image_cache,
         image_files: Default::default(),
@@ -967,6 +968,7 @@ struct LivePreviewAddon {
     /// piece. See [`sheet::lay_sheet`].
     sheet: Option<Sheet>,
     last_piece: Option<LastPiece>,
+    uncovered_piece: Option<UncoveredPiece>,
     /// The parts of [`MarkerSet::hidden`] that show while a command beside
     /// them edits the note. See [`before_edit::prepare_edit`].
     shown_for_edit: Vec<Range<Anchor>>,
@@ -3198,6 +3200,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 )
             }
             BlockRenderKind::Math { source } => {
+                let is_covered = covered_math.is_some();
                 let source = covered_math.unwrap_or_else(|| SharedString::from(source.clone()));
                 // Only a held formula can be empty, and that is no error.
                 if !source.trim().is_empty() {
@@ -3214,6 +3217,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     marker.indent_columns,
                     marker.last_drawing.clone(),
                     marker.held,
+                    is_covered,
                 )
             }
         };
@@ -3538,6 +3542,7 @@ fn clear_decorations(
         // Nothing left is drawn, so there is no page to cover.
         addon.sheet = None;
         addon.last_piece = None;
+        addon.uncovered_piece = None;
     }
     update_math_requests(editor, HashSet::default(), cx);
     apply_math_line_styles(editor, cx);
@@ -9411,6 +9416,7 @@ fn render_math_block(
     indent_columns: u32,
     last_drawing: LastDrawing,
     held: bool,
+    is_covered: bool,
 ) -> RenderBlock {
     Arc::new(move |block_cx| {
         let editor = editor.clone();
@@ -9463,7 +9469,10 @@ fn render_math_block(
                 };
                 let height = drawing.size(font_size, available_width).height;
                 let element = drawing.element(font_size, available_width, text_color);
-                *last_drawing.lock() = Some(drawing);
+                // Typing lifts the sheet, and then all of it was drawn last.
+                if !is_covered {
+                    *last_drawing.lock() = Some(drawing);
+                }
                 div()
                     .relative()
                     .flex_none()
@@ -12671,17 +12680,96 @@ fn toggle_callout(
 ) {
     editor
         .update(cx, |editor, cx| {
-            let snapshot = editor.buffer().read(cx).snapshot(cx);
-            let start = range.start.to_offset(&snapshot);
-            if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-                addon
-                    .callout_collapse
-                    .retain(|(existing, _)| existing.start.to_offset(&snapshot) != start);
-                addon.callout_collapse.push((range.clone(), !collapsed));
-            }
-            recompute(editor, cx);
+            set_callout_collapsed(editor, range, !collapsed, cx);
         })
         .log_err();
+}
+
+fn set_callout_collapsed(
+    editor: &mut Editor,
+    range: &Range<Anchor>,
+    collapsed: bool,
+    cx: &mut Context<Editor>,
+) {
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let start = range.start.to_offset(&snapshot);
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon
+            .callout_collapse
+            .retain(|(existing, _)| existing.start.to_offset(&snapshot) != start);
+        addon.callout_collapse.push((range.clone(), collapsed));
+    }
+    recompute(editor, cx);
+}
+
+/// Unfolds the callouts around `row`, and those inside them, down to the one
+/// that draws it.
+fn unfold_callouts_around(
+    editor: &mut Editor,
+    row: u32,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let Some(addon) = editor.addon::<LivePreviewAddon>() else {
+        return;
+    };
+    let holds_row = |range: &Range<Anchor>| {
+        (range.start.to_point(&snapshot).row..=range.end.to_point(&snapshot).row).contains(&row)
+    };
+    let Some(block) = addon
+        .applied_blocks
+        .iter()
+        .find(|block| !block.below && holds_row(&block.range))
+    else {
+        return;
+    };
+    let range = block.range.clone();
+    if block.collapsed {
+        set_callout_collapsed(editor, &range, false, cx);
+    }
+    if unfold_callouts_in_body(editor, &range, row, window, cx) {
+        return;
+    }
+    // The callout can still be open as source, until a sheet is laid. Its body
+    // is made when it is drawn, and callbacks for a frame run before that frame
+    // is.
+    cx.on_next_frame(window, move |_, window, cx| {
+        cx.on_next_frame(window, move |editor, window, cx| {
+            unfold_callouts_in_body(editor, &range, row, window, cx);
+        });
+    });
+}
+
+/// False while no body of a widget at `range` has been drawn.
+fn unfold_callouts_in_body(
+    editor: &mut Editor,
+    range: &Range<Anchor>,
+    row: u32,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> bool {
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let start = range.start.to_offset(&snapshot);
+    let body = editor
+        .addon::<LivePreviewAddon>()
+        .into_iter()
+        .flat_map(|addon| &addon.callout_bodies)
+        .find_map(|body| {
+            let state = body.state.lock();
+            (state.parent.range.start.to_offset(&snapshot) == start)
+                .then(|| (state.parent.clone(), state.editor.clone()))
+        });
+    let Some((parent, Some(body))) = body else {
+        return false;
+    };
+    let first_row = parent.position(Point::zero(), &snapshot).row;
+    if parent.edits_parent()
+        && let Some(row) = row.checked_sub(first_row)
+    {
+        body.update(cx, |body, cx| unfold_callouts_around(body, row, window, cx));
+    }
+    true
 }
 
 fn push_children<'a>(node: tree_sitter::Node<'a>, stack: &mut Vec<tree_sitter::Node<'a>>) {

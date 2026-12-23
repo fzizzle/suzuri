@@ -841,3 +841,131 @@ async fn test_only_a_rendered_page_can_be_covered(cx: &mut TestAppContext) {
     assert_eq!(cx.display_text(), "one\n\ntwo");
     assert!(!available(&mut cx));
 }
+
+/// Vim types the text of an insertion again without the keyboard.
+#[gpui::test]
+async fn test_a_repeated_insertion_does_not_reach_under_the_sheet(cx: &mut TestAppContext) {
+    let mut cx = open("oneˇ\n\ntwo\n\nthree", cx).await;
+    press(&mut cx, ToggleSheet);
+    cx.update_editor(|editor, window, cx| {
+        let end = editor.buffer().read(cx).snapshot(cx).len();
+        editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+            selections.select_ranges([end..end]);
+        });
+        editor.replay_insert_event("!", None, window, cx);
+    });
+    cx.executor().run_until_parked();
+    cx.assert_editor_state("one!ˇ\n\ntwo\n\nthree");
+}
+
+/// An equation that does not read as one for now shows its source, which has no
+/// rows to cover.
+#[gpui::test]
+async fn test_the_sheet_is_laid_after_a_held_equation(cx: &mut TestAppContext) {
+    let mut cx = open(&DERIVATION.replace('ˇ', "").replacen(r"\\", r"\\ˇ", 1), cx).await;
+    press(&mut cx, editor::actions::Newline);
+    press(&mut cx, ToggleSheet);
+    assert!(sheet(&mut cx).is_some());
+    assert_eq!(shown_rows(&mut cx), None);
+    let page = cx.display_text();
+    assert!(page.contains("&= e") && !page.contains("After"), "{page}");
+
+    while cursor(&mut cx).row < 9 {
+        let before = cursor(&mut cx);
+        press(&mut cx, MoveDown);
+        assert_ne!(cursor(&mut cx), before);
+        assert!(sheet(&mut cx).is_some(), "at {before:?}");
+    }
+    assert!(!cx.display_text().contains("After"));
+}
+
+/// The equation as it was drawn last stays under its source while that does
+/// not parse, and not the one with its later rows covered.
+#[gpui::test]
+async fn test_typing_in_a_covered_derivation_keeps_all_of_its_drawing(cx: &mut TestAppContext) {
+    let mut cx = open(
+        &DERIVATION.replace('ˇ', "").replacen(r" \\", r"ˇ \\", 1),
+        cx,
+    )
+    .await;
+    let drawing = |cx: &mut EditorTestContext| {
+        cx.update_editor(|editor, _, _| {
+            let markers = editor.addon::<LivePreviewAddon>().unwrap().markers.clone();
+            let markers = markers.expect("live preview");
+            let formula = markers
+                .blocks
+                .iter()
+                .find(|block| matches!(block.kind, BlockRenderKind::Math { .. }))
+                .expect("the formula");
+            let drawing = formula.last_drawing.lock();
+            drawing.as_ref().expect("it was drawn").svg.clone()
+        })
+    };
+    let whole = drawing(&mut cx);
+    press(&mut cx, ToggleSheet);
+    assert_eq!(shown_rows(&mut cx), Some(1));
+    cx.simulate_input("^");
+    assert_eq!(sheet(&mut cx), None);
+    assert!(cx.cx.debug_bounds("mdlp-math-unfinished").is_some());
+    assert!(drawing(&mut cx) == whole, "its rows are missing");
+}
+
+/// A figure is read and decoded in the background, and has its height only
+/// then.
+#[gpui::test]
+async fn test_a_figure_that_loads_late_is_scrolled_into_view(cx: &mut TestAppContext) {
+    let figure = r#"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="400"><rect width="300" height="400"/></svg>"#;
+    let note = format!("{}![[figure.svg]]\n\nafter\n", "text\n\n".repeat(60));
+    let vault = super::note_files::Vault::open(
+        cx,
+        &[("Note.md", &note), ("figure.svg", figure)],
+        "Note.md",
+        "",
+    )
+    .await;
+    let (editor, cx) = (vault.editor, vault.cx);
+    cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(700.)));
+    cx.run_until_parked();
+    let below_the_page = |cx: &mut gpui::VisualTestContext| {
+        editor.update(cx, |editor, cx| {
+            let position = editor.scroll_position(cx).y;
+            let snapshot = editor.display_snapshot(cx);
+            let end = snapshot.visual_y_for_row(f64::from(snapshot.max_point().row().0) + 1.0);
+            let shown = editor.visible_line_count().expect("the note was drawn");
+            end - snapshot.visual_y_for_row(position) - shown
+        })
+    };
+    let height = |cx: &mut gpui::VisualTestContext| {
+        editor.update(cx, |editor, cx| {
+            let snapshot = editor.display_snapshot(cx);
+            let block = &editor.addon::<LivePreviewAddon>().unwrap().applied_blocks[0];
+            snapshot
+                .block_for_id(BlockId::Custom(block.block_id))
+                .map_or(0, |block| block.height())
+        })
+    };
+
+    let uncover = |cx: &mut gpui::VisualTestContext| {
+        editor.update_in(cx, |editor, window, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let last_line = snapshot.anchor_before(Point::new(118, 0));
+            lay_sheet(editor, last_line, window, cx);
+            assert!(uncover_next(editor, window, cx));
+        });
+        // The frames that come before the file has been read.
+        for _ in 0..3 {
+            cx.update(|window, cx| {
+                window.simulate_next_frame(cx);
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        }
+    };
+    uncover(cx);
+    let absent = height(cx);
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.run_until_parked();
+    assert!(height(cx) > absent + 5, "the figure was there already");
+    assert!(below_the_page(cx) < 0.1, "{} rows", below_the_page(cx));
+}

@@ -76,6 +76,8 @@ pub(crate) struct QuestionStrip {
     pub(crate) asked_again: Option<Strip>,
     /// What to draw for each text the strip can show.
     words: HashMap<String, Vec<Word>>,
+    /// The text of the pinned question that was drawn last.
+    drawn: Option<String>,
 }
 
 impl QuestionStrip {
@@ -84,9 +86,15 @@ impl QuestionStrip {
             .unwrap_or_else(|| MarkdownLivePreviewSettings::get_global(cx).pinned_question)
     }
 
+    /// The formulas of what the strip shows, and not of every question it has
+    /// yet to show, which would typeset and keep a large part of the note.
     pub(crate) fn math_keys(&self) -> impl Iterator<Item = &MathKey> {
-        self.words
-            .values()
+        let words_of = |text: &str| self.words.get(text);
+        let asked = self.asked_again.as_ref().map(Strip::text);
+        [self.drawn.as_deref(), asked.as_deref()]
+            .map(|text| text.and_then(words_of))
+            .into_iter()
+            .flatten()
             .flatten()
             .flatten()
             .filter_map(|piece| match piece {
@@ -101,7 +109,11 @@ pub(crate) fn attach(editor: &mut Editor, cx: &mut Context<Editor>) -> Subscript
     editor.set_text_overlay(
         Some(Rc::new({
             let weak_editor = weak_editor.clone();
-            move |context, window, cx| render(&weak_editor.upgrade()?, context, window, cx)
+            move |context, window, cx| {
+                let editor = weak_editor.upgrade()?;
+                sheet::keep_piece_in_view(&editor, window, cx);
+                render(&editor, context, window, cx)
+            }
         })),
         cx,
     );
@@ -196,6 +208,9 @@ fn render(
         }
     };
     let strip_element = draw(words, soft_wrap, on_click, context, window, cx);
+    if let Strip::PinnedQuestion(question) = &strip {
+        typeset_formulas(editor, &question.text, cx);
+    }
     let top = match &strip {
         Strip::AskedAgain { line, .. } => clear_of_line(editor, *line, context, cx),
         Strip::PinnedQuestion(_) => px(0.),
@@ -213,6 +228,34 @@ fn render(
         return None;
     }
     Some(element)
+}
+
+/// Asks for the formulas of a question the strip has started to show. They are
+/// drawn as LaTeX until they come.
+fn typeset_formulas(editor: &Entity<Editor>, question: &str, cx: &mut App) {
+    let is_drawn = editor
+        .read(cx)
+        .addon::<LivePreviewAddon>()
+        .is_none_or(|addon| addon.question_strip.drawn.as_deref() == Some(question));
+    if is_drawn {
+        return;
+    }
+    let editor = editor.downgrade();
+    let question = question.to_string();
+    cx.defer(move |cx| {
+        editor
+            .update(cx, |editor, cx| {
+                let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
+                    return;
+                };
+                addon.question_strip.drawn = Some(question);
+                // The next pass drops those of the question before it.
+                let mut math_keys = addon.math_keys.clone();
+                math_keys.extend(addon.question_strip.math_keys().cloned());
+                update_math_requests(editor, math_keys, cx);
+            })
+            .log_err();
+    });
 }
 
 /// How far down the strip is drawn. A line near the top of a note cannot be
@@ -298,12 +341,32 @@ pub(crate) fn go_to(
         Strip::AskedAgain { line, .. } => (line.to_offset(&buffer), Autoscroll::center()),
     };
     window.focus(&editor.focus_handle(cx), cx);
+    let is_folded = editor
+        .display_snapshot(cx)
+        .folds_in_range(offset..offset)
+        .next()
+        .is_some();
+    if is_folded {
+        editor.unfold_ranges(&[offset..offset], true, false, cx);
+    }
     editor.change_selections(
         SelectionEffects::scroll(autoscroll),
         window,
         cx,
         |selections| selections.select_ranges([offset..offset]),
     );
+    if is_folded {
+        // Unfolding takes away the widgets in its way.
+        apply_decorations(editor, cx);
+    }
+    // Without a sheet the cursor opens the callout it is in.
+    let is_covered = matches!(strip, Strip::AskedAgain { .. })
+        || editor
+            .addon::<LivePreviewAddon>()
+            .is_some_and(|addon| addon.sheet.is_some());
+    if is_covered {
+        unfold_callouts_around(editor, offset.to_point(&buffer).row, window, cx);
+    }
     if let Strip::AskedAgain { line, .. } = strip {
         ask_again::cover_answer(editor, *line, window, cx);
     }

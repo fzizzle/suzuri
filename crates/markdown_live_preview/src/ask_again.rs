@@ -223,6 +223,13 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
     {
         put_away(editor, cx);
     }
+    // Turning the preview off took the sheet away, and the answer shows.
+    let has_no_page = editor
+        .addon::<LivePreviewAddon>()
+        .is_some_and(|addon| addon.ask_again.is_answering && addon.markers.is_none());
+    if has_no_page {
+        put_away(editor, cx);
+    }
     look_up(editor, cx);
 }
 

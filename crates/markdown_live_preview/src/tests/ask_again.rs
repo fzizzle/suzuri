@@ -4,7 +4,7 @@ use crate::{
     ask_again::{AskedLine, TestClock, WAIT_SECONDS, find_line},
     question_strip::Strip,
 };
-use editor::actions::Cancel;
+use editor::{SelectionEffects, actions::Cancel};
 use gpui::VisualTestContext;
 use workspace::CloseActiveItem;
 use zed_actions::editor::MoveDown;
@@ -705,4 +705,100 @@ async fn test_a_note_opens_without_a_database(cx: &mut TestAppContext) {
     assert_eq!(vault.cx.debug_bounds(BOX), None);
     press(ToggleSheet, &mut vault);
     assert!(has_sheet(&vault));
+}
+
+fn is_folded(vault: &mut Vault<'_>) -> Vec<bool> {
+    let bodies = callout_body_editors(&vault.editor, vault.cx);
+    let editors = [vault.editor.clone()].into_iter().chain(bodies);
+    editors
+        .flat_map(|editor| {
+            editor.read_with(vault.cx, |editor, _| {
+                let addon = editor.addon::<LivePreviewAddon>().expect("live preview");
+                let is_callout =
+                    |block: &&AppliedBlock| matches!(block.kind, BlockRenderKind::Callout { .. });
+                let callouts = addon.applied_blocks.iter().filter(is_callout);
+                callouts.map(|block| block.collapsed).collect::<Vec<_>>()
+            })
+        })
+        .collect()
+}
+
+/// Under a sheet the cursor opens nothing, so the line would stay out of sight.
+#[gpui::test]
+async fn test_answering_unfolds_what_holds_the_line(cx: &mut TestAppContext) {
+    let mut vault = open("One line.", "", cx).await;
+    for (time, note, row, folded, unfolded) in [
+        (
+            1,
+            "Solve\n\n> [!tip]- Solution\n> x halves\n>\n> so x goes to 0\n\nEnd.\n",
+            5,
+            &[true][..],
+            &[false][..],
+        ),
+        (
+            2,
+            "Solve\n\n> [!tip]- Solution\n> x halves\n>\n> > [!note]- Limit\n> > so x goes to 0\n\nEnd.\n",
+            6,
+            &[true],
+            &[false, false],
+        ),
+        (
+            3,
+            "Solve\n\n> x halves\n>\n> > [!note]- Limit\n> > so x goes to 0\n\nEnd.\n",
+            5,
+            &[true],
+            &[false],
+        ),
+    ] {
+        close(&mut vault).await;
+        vault.write("Note.md", note).await;
+        open_at(START + time * 2 * WAIT_SECONDS, &mut vault).await;
+        ask(row, "why?", &mut vault);
+        reopen_at(START + (time * 2 + 1) * WAIT_SECONDS, &mut vault).await;
+        // Away from the line, which is where the cursor was left.
+        vault.editor.update_in(vault.cx, |editor, window, cx| {
+            editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+                selections.select_ranges([Point::zero()..Point::zero()]);
+            });
+        });
+        vault.cx.run_until_parked();
+        assert_eq!(is_folded(&mut vault), folded, "{note}");
+        press(ToggleSheet, &mut vault);
+        for _ in 0..3 {
+            vault.cx.update(|window, cx| window.simulate_next_frame(cx));
+            draw(vault.cx);
+        }
+        assert!(has_sheet(&vault), "{note}");
+        assert_eq!(is_folded(&mut vault), unfolded, "{note}");
+        assert!(question(&mut vault).is_some());
+        press(Cancel, &mut vault);
+    }
+}
+
+#[gpui::test]
+async fn test_answering_unfolds_the_section_of_the_line(cx: &mut TestAppContext) {
+    let mut vault = open(NOTE, "", cx).await;
+    ask(FLUX_ROW, "why?", &mut vault);
+    reopen_at(START + WAIT_SECONDS, &mut vault).await;
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        editor.fold_ranges(vec![Point::new(0, 9)..Point::new(6, 24)], false, window, cx);
+    });
+    draw(vault.cx);
+    assert!(!display_text(&mut vault).contains("flux"));
+    press(ToggleSheet, &mut vault);
+    assert!(has_sheet(&vault));
+    assert!(display_text(&mut vault).ends_with("So the flux goes to 0."));
+}
+
+#[gpui::test]
+async fn test_a_question_being_answered_goes_with_the_preview(cx: &mut TestAppContext) {
+    let mut vault = open(NOTE, "", cx).await;
+    ask(FLUX_ROW, "why?", &mut vault);
+    reopen_at(START + WAIT_SECONDS, &mut vault).await;
+    press(ToggleSheet, &mut vault);
+    assert!(has_sheet(&vault));
+    press(ToggleLivePreview, &mut vault);
+    press(ToggleLivePreview, &mut vault);
+    assert!(!has_sheet(&vault));
+    assert_eq!(question(&mut vault), None, "the answer is uncovered");
 }
