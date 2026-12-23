@@ -150,7 +150,11 @@ fn tapped(tap: Tap, window: &mut Window, cx: &mut App) {
         });
         return;
     }
-    let note = focused_note(window, cx);
+    // A talk goes on aloud also when the student is in a panel beside its note.
+    let note = focused_note(window, cx).or_else(|| {
+        let workspace = Workspace::for_window(window, cx)?;
+        note_in_front(workspace.read(cx), cx).filter(|note| view.read(cx).is_about(note, cx))
+    });
     let has_acted = view.update(cx, |view, cx| {
         (note.is_some() || view.is_in(window)) && view.toggle(note, cx)
     });

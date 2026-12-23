@@ -49,10 +49,16 @@ pub(crate) struct Page {
     /// of that, and would bring it back after a notice.
     put_away: Option<String>,
     has_written_answer: bool,
-    /// The written answer that a notice stands in place of, and what shows it again.
-    displaced: Option<(Words, Task<()>)>,
+    /// The written answer that a notice stands in place of.
+    displaced: Option<Displaced>,
     /// Something was shown since the talk began.
     was_used: bool,
+}
+
+struct Displaced {
+    answer: Words,
+    /// `None` when it waits for `bring_answer_back`.
+    comes_back: Option<Task<()>>,
 }
 
 impl Page {
@@ -142,23 +148,38 @@ impl Page {
 
     /// Tells what the talk itself does not know of. The talk shows a written answer
     /// again after its own notices, and would leave it off the page after this one.
+    /// That a call is running stays there until `bring_answer_back`, as something is
+    /// promised for its end.
     pub(crate) fn tell_meanwhile(&mut self, condition: &Condition, cx: &mut App) {
         let words = self.view.read(cx).words.as_ref();
         let answer = words
             .filter(|words| words.stays() && !words.fade.is_leaving())
             .map(|words| words.words().clone())
-            .or_else(|| self.displaced.take().map(|(answer, _)| answer));
+            .or_else(|| self.displaced.take().map(|displaced| displaced.answer));
         self.tell(condition, cx);
         self.displaced = answer.map(|answer| {
-            let words = answer.clone();
-            let view = self.view.downgrade();
-            let comes_back = cx.spawn(async move |cx| {
-                cx.background_executor().timer(NOTICE_STAYS).await;
-                view.update(cx, |view, cx| view.show_words(words, cx))
-                    .log_err();
+            let leaves_by_itself = *condition != Condition::CallRunning;
+            let comes_back = leaves_by_itself.then(|| {
+                let words = answer.clone();
+                let view = self.view.downgrade();
+                cx.spawn(async move |cx| {
+                    cx.background_executor().timer(NOTICE_STAYS).await;
+                    view.update(cx, |view, cx| view.show_words(words, cx))
+                        .log_err();
+                })
             });
-            (answer, comes_back)
+            Displaced { answer, comes_back }
         });
+    }
+
+    /// Shows the written answer again that made room for the news of a call, if
+    /// nothing else has come since.
+    pub(crate) fn bring_answer_back(&mut self, cx: &mut App) {
+        let waits = |displaced: &mut Displaced| displaced.comes_back.is_none();
+        if let Some(displaced) = self.displaced.take_if(waits) {
+            self.view
+                .update(cx, |view, cx| view.show_words(displaced.answer, cx));
+        }
     }
 
     /// Nothing more is said for now, so that the words can leave.

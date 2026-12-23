@@ -89,7 +89,7 @@ impl ProgramStandIn {
         self.output.close_channel();
     }
 
-    fn has_ended(&self) -> bool {
+    pub(super) fn has_ended(&self) -> bool {
         self.runs.try_recv() == Err(blocking::TryRecvError::Disconnected)
     }
 }
@@ -131,6 +131,11 @@ impl SpeechStandIn {
                 sha256: FILE_SHA256.into(),
             });
         SpeechFiles::at(self.folder.path().join("speech"), list.collect())
+    }
+
+    pub(super) fn remove_files(&self) {
+        // Nothing depends on it.
+        std::fs::remove_dir_all(self.folder.path()).ok();
     }
 
     fn write_files(&self, content: u8) {
@@ -370,15 +375,15 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl FakeDevices {
-    fn openings(&self) -> usize {
+    pub(super) fn openings(&self) -> usize {
         self.0.microphone_openings.load(Ordering::SeqCst)
     }
 
-    fn are_open(&self) -> bool {
+    pub(super) fn are_open(&self) -> bool {
         self.0.open.load(Ordering::SeqCst) == 2
     }
 
-    fn are_closed(&self) -> bool {
+    pub(super) fn are_closed(&self) -> bool {
         self.0.open.load(Ordering::SeqCst) == 0
     }
 
@@ -390,7 +395,7 @@ impl FakeDevices {
     }
 
     /// Returns whether it could be heard.
-    fn play(&self) -> bool {
+    pub(super) fn play(&self) -> bool {
         let mut out = vec![0.; STEP * CHANNELS];
         if let Some(speaker) = &mut *lock(&self.0.speaker) {
             speaker(&mut out, Duration::ZERO);
@@ -420,7 +425,7 @@ fn quiet_room() -> Vec<f32> {
 
 impl Desk<'_> {
     /// Nobody has ever talked here, and the speech files are missing.
-    async fn first_aloud(cx: &mut TestAppContext) -> Desk<'_> {
+    pub(super) async fn first_aloud(cx: &mut TestAppContext) -> Desk<'_> {
         cx.executor().allow_parking();
         let desk = Desk::first(cx).await;
         desk.outside.borrow_mut().speech.has_program = true;
@@ -428,7 +433,7 @@ impl Desk<'_> {
     }
 
     /// Everything is there for talking aloud.
-    async fn aloud(cx: &mut TestAppContext) -> Desk<'_> {
+    pub(super) async fn aloud(cx: &mut TestAppContext) -> Desk<'_> {
         cx.executor().allow_parking();
         let desk = Desk::new(cx).await;
         {
@@ -439,11 +444,11 @@ impl Desk<'_> {
         desk
     }
 
-    fn devices(&self) -> FakeDevices {
+    pub(super) fn devices(&self) -> FakeDevices {
         self.outside.borrow().speech.devices.clone()
     }
 
-    fn programs(&self) -> usize {
+    pub(super) fn programs(&self) -> usize {
         self.outside.borrow().speech.programs.len()
     }
 
@@ -456,7 +461,7 @@ impl Desk<'_> {
     /// The server and the devices are on threads of their own, so this waits for
     /// what they do and not for a time.
     #[track_caller]
-    fn until(&mut self, what: &str, mut happens: impl FnMut(&mut Self) -> bool) {
+    pub(super) fn until(&mut self, what: &str, mut happens: impl FnMut(&mut Self) -> bool) {
         let start = Instant::now();
         loop {
             self.cx.run_until_parked();
@@ -471,7 +476,7 @@ impl Desk<'_> {
 
     /// Starts a talk aloud, and waits until it can be heard.
     #[track_caller]
-    fn start_aloud(&mut self) {
+    pub(super) fn start_aloud(&mut self) {
         self.start(StartedBy::Voice);
         self.until("the devices are open", |desk| desk.devices().are_open());
     }
@@ -490,7 +495,11 @@ impl Desk<'_> {
     }
 
     #[track_caller]
-    fn be_quiet_until(&mut self, what: &str, mut happens: impl FnMut(&mut Self) -> bool) {
+    pub(super) fn be_quiet_until(
+        &mut self,
+        what: &str,
+        mut happens: impl FnMut(&mut Self) -> bool,
+    ) {
         let devices = self.devices();
         self.until(what, |desk| {
             devices.hear(&quiet_room());
@@ -512,14 +521,14 @@ impl Desk<'_> {
 
     /// Asks a question aloud.
     #[track_caller]
-    fn ask_aloud(&mut self) {
+    pub(super) fn ask_aloud(&mut self) {
         let asked = self.asked().len();
         self.speak_a_sentence();
         self.be_quiet_until("the question is asked", |desk| desk.asked().len() > asked);
     }
 
     #[track_caller]
-    fn listen_until_shown(&mut self, sentence: &str) {
+    pub(super) fn listen_until_shown(&mut self, sentence: &str) {
         self.be_quiet_until(sentence, |desk| {
             desk.sentence().as_deref() == Some(sentence)
         });
@@ -527,7 +536,7 @@ impl Desk<'_> {
 
     /// Whether anything of a talk still runs or is open.
     #[track_caller]
-    fn everything_ends(&mut self) {
+    pub(super) fn everything_ends(&mut self) {
         self.until("the devices are closed", |desk| desk.devices().are_closed());
         self.until("the programs have ended", |desk| {
             let outside = desk.outside.borrow();
@@ -539,20 +548,20 @@ impl Desk<'_> {
         });
     }
 
-    fn talk_state(&mut self) -> Option<State> {
+    pub(super) fn talk_state(&mut self) -> Option<State> {
         let driver = self.driver();
         driver.read_with(self.cx, |driver, _| {
             driver.running.as_ref().map(|running| running.talk.state())
         })
     }
 
-    fn last_question(&mut self) -> String {
+    pub(super) fn last_question(&mut self) -> String {
         let words = self.words().expect("the question is shown");
         plain(&words.said)
     }
 
     /// A server for the speech files that sends one for every permission.
-    fn serve_files(&mut self) -> Server {
+    pub(super) fn serve_files(&mut self) -> Server {
         let (permit, permits) = blocking::channel::<oneshot::Receiver<u16>>();
         let permits = Arc::new(Mutex::new(permits));
         let requests = Arc::new(AtomicUsize::new(0));
@@ -582,7 +591,7 @@ impl Desk<'_> {
     }
 }
 
-struct Server {
+pub(super) struct Server {
     /// Each is given with the status of the answer.
     permits: std::collections::VecDeque<oneshot::Sender<u16>>,
     requests: Arc<AtomicUsize>,
@@ -602,7 +611,7 @@ impl Server {
         self.answer_next(404);
     }
 
-    fn send_all(&mut self) {
+    pub(super) fn send_all(&mut self) {
         for permit in self.permits.drain(..) {
             // Nobody asks for more than there is.
             permit.send(200).ok();
@@ -1357,22 +1366,17 @@ async fn test_the_microphone_is_open_only_in_front(cx: &mut TestAppContext) {
     });
 
     // Whatever wants to listen when the note is not in front does not.
-    desk.ask_for(UserRequest::Pause);
-    let note = desk.note.clone();
-    desk.desk.open("Other.md", desk.cx).await;
-    desk.ask_for(UserRequest::Resume);
-    assert_eq!(desk.talk_state(), Some(State::Away));
-    desk.note = desk.desk.open("Cooling.md", desk.cx).await;
-    assert_eq!(desk.note, note);
-    desk.cx.deactivate_window();
-    desk.ask_for(UserRequest::Resume);
-    assert_eq!(desk.talk_state(), Some(State::Away));
+    desk.note = desk.desk.open("Other.md", desk.cx).await;
     desk.until("the devices are closed", |desk| desk.devices().are_closed());
-    assert_eq!(desk.devices().openings(), 2);
-    desk.cx.update(|window, _| window.activate_window());
-    desk.cx.run_until_parked();
     desk.ask_for(UserRequest::Resume);
+    assert_eq!(desk.talk_state(), Some(State::Away));
+    desk.desk.open("Cooling.md", desk.cx).await;
     desk.until("they are open again", |desk| desk.devices().are_open());
+    desk.cx.deactivate_window();
+    desk.until("the devices are closed", |desk| desk.devices().are_closed());
+    desk.ask_for(UserRequest::Resume);
+    assert_eq!(desk.talk_state(), Some(State::Away));
+    assert_eq!(desk.devices().openings(), 3);
 }
 
 #[gpui::test]

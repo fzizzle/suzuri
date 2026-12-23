@@ -38,6 +38,7 @@ use crate::{
     words::Words,
 };
 
+mod place;
 mod speech;
 
 use speech::SpeechStandIn;
@@ -127,6 +128,15 @@ struct Desk<'a> {
     outside: Rc<RefCell<StandIn>>,
     note: Entity<Editor>,
     cx: &'a mut VisualTestContext,
+}
+
+impl Drop for Desk<'_> {
+    fn drop(&mut self) {
+        // The app of a test can keep hold of the stand-in for good.
+        if let Ok(outside) = self.outside.try_borrow() {
+            outside.speech.remove_files();
+        }
+    }
 }
 
 impl<'a> Desk<'a> {
@@ -1151,23 +1161,7 @@ async fn test_the_talk_ends_with_its_note(cx: &mut TestAppContext) {
     set_user_settings(json!({}), desk.cx);
     desk.write("Again?");
     assert!(!desk.is_dropped(1));
-    let Desk {
-        desk,
-        outside,
-        note,
-        cx,
-    } = desk;
-    drop(note);
-    // The requests have the note in them.
-    desk.requests();
-    desk.workspace
-        .update_in(cx, |workspace, window, cx| {
-            workspace.active_pane().update(cx, |pane, cx| {
-                pane.close_active_item(&Default::default(), window, cx)
-            })
-        })
-        .await
-        .expect("the note closes");
-    draw(cx);
-    assert!(outside.borrow().opened[1].partner.is_only_handle());
+    let pane = desk.active_pane();
+    desk.close_tab(&pane).await;
+    assert!(desk.is_dropped(1));
 }
