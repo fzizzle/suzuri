@@ -3,8 +3,7 @@
 
 use std::{
     ffi::{CString, c_int},
-    fs::File,
-    io::BufReader,
+    fs,
     os::unix::ffi::OsStrExt as _,
     path::{Path, PathBuf},
     ptr::{self, NonNull},
@@ -310,9 +309,9 @@ impl PiperVoice {
 
     fn load_files(voice: &VoiceFile, espeak_data: &Path) -> Result<Self> {
         ensure!(voice.model.is_file(), "its model is missing");
-        let settings = File::open(&voice.config).context("opening its settings")?;
+        let settings = fs::read(&voice.config).context("opening its settings")?;
         let settings: VoiceSettings =
-            serde_json::from_reader(BufReader::new(settings)).context("reading its settings")?;
+            serde_json::from_slice(&settings).context("reading its settings")?;
         ensure!(
             settings.phoneme_type.is_none_or(|kind| kind == "espeak"),
             "it does not use espeak-ng"
