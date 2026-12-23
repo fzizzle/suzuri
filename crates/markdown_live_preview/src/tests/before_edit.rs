@@ -3,7 +3,7 @@ use editor::actions::{
     Backspace, Backtab, Copy, CopyAndTrim, Cut, CutToEndOfLine, Delete, DeleteLine,
     DeleteToBeginningOfLine, DeleteToEndOfLine, DeleteToNextSubwordEnd, DeleteToNextWordEnd,
     DeleteToPreviousSubwordStart, DeleteToPreviousWordStart, DuplicateLineDown, DuplicateLineUp,
-    HandleInput, JoinLines, KillRingCut, MoveLineDown, MoveLineUp, MoveToEndOfLine, Newline,
+    Fold, HandleInput, JoinLines, KillRingCut, MoveLineDown, MoveLineUp, MoveToEndOfLine, Newline,
     NewlineAbove, NewlineBelow, Paste, SelectLine, Tab, ToggleBlockComments, Transpose,
 };
 use zed_actions::editor::MoveDown;
@@ -387,6 +387,29 @@ async fn test_cutting_to_the_end_of_an_open_formula_joins_the_next_line(cx: &mut
         None,
         &mut cx,
     );
+}
+
+/// To the editor `>` closes a bracket, and what closes a fold goes on its row.
+/// The quote was drawn over the folded line then, and was cut with it.
+#[gpui::test]
+async fn test_a_folded_line_shows_and_is_cut_without_the_widget_below(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    for widget in ["> quote", "```\ncode\n```", "$$\nx\n$$"] {
+        let after = format!("{widget}\n\nend");
+        cx.set_state("ˇ");
+        cx.set_state(&format!("ˇ- a\n  - b\n{after}"));
+        cx.executor().run_until_parked();
+        cx.dispatch_action(Fold);
+        cx.executor().run_until_parked();
+        assert!(cx.display_text().starts_with("- a⋯\n"), "{widget}");
+
+        cx.dispatch_action(Cut);
+        cx.executor().run_until_parked();
+        let text = cx.buffer_text();
+        assert!(text.ends_with(&after), "{text:?}");
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied.as_deref(), Some("- a\n"));
+    }
 }
 
 /// A widget taken off the page for a command is the same one after it, so

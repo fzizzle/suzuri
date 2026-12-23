@@ -2729,6 +2729,10 @@ impl DisplaySnapshot {
             .collect();
 
         let scope = snapshot.language_scope_at(Point::new(row, 0))?;
+        // SUZURI: In a note this is the mark of a quote or a fence, not the end of the lines above.
+        if scope.language_name() == "Markdown" {
+            return None;
+        }
         if scope
             .brackets()
             .any(|(pair, _)| line_text.starts_with(&pair.end))
