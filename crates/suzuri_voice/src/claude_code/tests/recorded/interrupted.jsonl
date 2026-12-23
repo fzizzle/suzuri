@@ -1,0 +1,27 @@
+{"type":"system","subtype":"init","cwd":"/run/user/1000/suzuri-voice","tools":[],"mcp_servers":[],"model":"claude-opus-5-5","permissionMode":"default","apiKeySource":"none","claude_code_version":"2.1.353","session_id":"s","uuid":"u"}
+{"type":"system","subtype":"status","status":"requesting","session_id":"s","uuid":"u"}
+{"type":"stream_event","event":{"type":"message_start","message":{"type":"message","role":"assistant","model":"claude-opus-5-5","content":[],"stop_reason":null}},"ttft_ms":1342,"parent_tool_use_id":null,"session_id":"s","uuid":"u"}
+{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}},"parent_tool_use_id":null,"session_id":"s","uuid":"u"}
+{"type":"system","subtype":"thinking_tokens","estimated_tokens":50,"estimated_tokens_delta":50,"session_id":"s","uuid":"u"}
+{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":""}},"parent_tool_use_id":null,"session_id":"s","uuid":"u"}
+{"type":"system","subtype":"thinking_tokens","estimated_tokens":150,"estimated_tokens_delta":100,"session_id":"s","uuid":"u"}
+{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":""}},"parent_tool_use_id":null,"session_id":"s","uuid":"u"}
+{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":""}},"parent_tool_use_id":null,"session_id":"s","uuid":"u"}
+{"type":"system","subtype":"thinking_tokens","estimated_tokens":272,"estimated_tokens_delta":122,"session_id":"s","uuid":"u"}
+{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"x"}},"parent_tool_use_id":null,"session_id":"s","uuid":"u"}
+{"type":"assistant","message":{"type":"message","role":"assistant","model":"claude-opus-5-5","content":[{"type":"thinking","thinking":"","signature":"x"}],"stop_reason":null},"parent_tool_use_id":null,"session_id":"s","uuid":"u"}
+{"type":"stream_event","event":{"type":"content_block_stop","index":0},"parent_tool_use_id":null,"session_id":"s","uuid":"u"}
+{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}},"parent_tool_use_id":null,"session_id":"s","uuid":"u"}
+{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"@at 61\nThe weight splits into a part along the th"}},"parent_tool_use_id":null,"session_id":"s","uuid":"u"}
+{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"read and a part along the arc, and only the part along the arc, minus m g sine"}},"parent_tool_use_id":null,"session_id":"s","uuid":"u"}
+{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":" theta, pulls the ball back toward the bottom.\nThe minus means"}},"parent_tool_use_id":null,"session_id":"s","uuid":"u"}
+{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":" it always points back toward the vertical.\nSince the dist"}},"parent_tool_use_id":null,"session_id":"s","uuid":"u"}
+{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"ance along the arc is L theta, the acceleration along"}},"parent_tool_use_id":null,"session_id":"s","uuid":"u"}
+{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":" the arc is L times theta double dot, which gives your Newton equation.\nThe"}},"parent_tool_use_id":null,"session_id":"s","uuid":"u"}
+{"type":"control_response","response":{"subtype":"success","request_id":"1","response":{"still_queued":[]}}}
+{"type":"assistant","message":{"type":"message","role":"assistant","model":"claude-opus-5-5","content":[{"type":"text","text":"@at 61\nThe weight splits into a part along the thread and a part along the arc, and only the part along the arc, minus m g sine theta, pulls the ball back toward the bottom.\nThe minus means it always points back toward the vertical.\nSince the distance along the arc is L theta, the acceleration along the arc is L times theta double dot, which gives your Newton equation.\nThe"}],"stop_reason":null},"aborted":true,"parent_tool_use_id":null,"session_id":"s","uuid":"u"}
+{"type":"stream_event","event":{"type":"content_block_stop","index":1},"parent_tool_use_id":null,"session_id":"s","uuid":"u"}
+{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":null,"stop_sequence":null}},"parent_tool_use_id":null,"session_id":"s","uuid":"u"}
+{"type":"stream_event","event":{"type":"message_stop"},"parent_tool_use_id":null,"session_id":"s","uuid":"u"}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]},"parent_tool_use_id":null,"session_id":"s","uuid":"u"}
+{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":2,"errors":["[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=null"],"stop_reason":null,"terminal_reason":"aborted_streaming","total_cost_usd":0.01,"session_id":"s","uuid":"u"}

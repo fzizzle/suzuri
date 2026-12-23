@@ -18,7 +18,7 @@ use futures::{
     io::BufReader,
 };
 use gpui::{App, AppContext as _, BackgroundExecutor, ForegroundExecutor, Task};
-use serde::Deserialize;
+use serde::{Deserialize, de::IgnoredAny};
 use serde_json::json;
 use task::{HideStrategy, SpawnInTerminal, TaskId};
 use tempfile::TempDir;
@@ -35,6 +35,15 @@ pub const INSTALL_PAGE: &str = "https://code.claude.com/docs/en/setup";
 
 /// How long a stopped turn may take to end. After that the session is given up.
 const STOP_WAIT: Duration = Duration::from_secs(2);
+
+/// How long Claude Code waits for an answer to begin, besides the time it takes
+/// to send everything. By itself it waits for minutes in a network that swallows
+/// what is sent, and an opening cannot be stopped. What comes later is thrown
+/// away and asked for again, so this may not be shorter than the 30 seconds the
+/// talk waits for an answer. Claude Code takes one second off.
+const ANSWER_WAIT: Duration = Duration::from_secs(31);
+/// In bytes per second. The whole talk is sent with every question, pictures too.
+const SLOW_CONNECTION: usize = 32 * 1024;
 
 /// Where Claude Code is. Look each time: an app started from the desktop learns
 /// the `PATH` of the login shell late, and the student may just have installed it.
@@ -157,7 +166,11 @@ impl ClaudeCode {
             // `current_dir` does not set it, and it would tell our own folder.
             .env("PWD", &folder.path)
             // Few, so that being offline is known soon.
-            .env("CLAUDE_CODE_MAX_RETRIES", "2");
+            .env("CLAUDE_CODE_MAX_RETRIES", "2")
+            .env(
+                "API_TIMEOUT_MS",
+                answer_wait(&opening).as_millis().to_string(),
+            );
 
         let (program, pipes) = Program::start(command, cx)?;
         let Pipes {
@@ -388,6 +401,15 @@ fn arguments(model: &str, instructions: &str) -> Vec<String> {
     .to_vec()
 }
 
+fn answer_wait(opening: &Opening) -> Duration {
+    let size = opening.message.parts.iter().map(|part| match part {
+        MessagePart::Text(text) => text.len(),
+        // As base64.
+        MessagePart::Picture(picture) => picture.png.len() / 3 * 4,
+    });
+    ANSWER_WAIT + Duration::from_secs((size.sum::<usize>() / SLOW_CONNECTION) as u64)
+}
+
 /// Whether Claude Code may see this variable of our environment. The rest would
 /// change who pays, which model answers or how it thinks, or tell it that it
 /// runs inside another Claude Code.
@@ -422,7 +444,30 @@ struct Running {
     stopped: bool,
     /// What came in pieces and has not come as a whole yet.
     streamed: String,
+    /// The answer broke off, and nothing has come after that yet.
+    broke_off: bool,
+    /// Claude was asked for the rest of it, and not for the whole answer again.
+    may_go_on: bool,
     error: Option<String>,
+}
+
+impl Running {
+    /// Text that may follow an answer that broke off. Asked for the rest, Claude
+    /// goes on in the middle of a word or begins again all the same. A beginning
+    /// is known by its mark or capital letter, and marks need a line of their own.
+    fn after_a_break(&mut self, text: String) -> String {
+        let Some(first) = text.trim_start().chars().next() else {
+            return text;
+        };
+        let broke_off = std::mem::take(&mut self.broke_off);
+        let may_go_on = std::mem::take(&mut self.may_go_on);
+        let goes_on = may_go_on && first != '@' && !first.is_uppercase();
+        if broke_off && !goes_on {
+            format!("\n{text}")
+        } else {
+            text
+        }
+    }
 }
 
 impl Wire {
@@ -469,13 +514,10 @@ impl Wire {
             Line::StreamEvent {
                 event: StreamEvent::MessageStart,
             } => {
-                let Some(running) = &mut self.running else {
-                    return Default::default();
-                };
-                // The answer before it broke off. Marks stand at the start of a line.
-                let broke_off = !std::mem::take(&mut running.streamed).is_empty();
-                let line_break = if broke_off { "\n" } else { "" };
-                (self.text(line_break.to_string()), Vec::new())
+                if let Some(running) = &mut self.running {
+                    running.broke_off |= !std::mem::take(&mut running.streamed).is_empty();
+                }
+                Default::default()
             }
             Line::StreamEvent {
                 event:
@@ -483,10 +525,20 @@ impl Wire {
                         delta: Delta::TextDelta { text },
                     },
             } => {
-                if let Some(running) = &mut self.running {
-                    running.streamed.push_str(&text);
-                }
+                let Some(running) = &mut self.running else {
+                    return Default::default();
+                };
+                running.streamed.push_str(&text);
+                let text = running.after_a_break(text);
                 (self.text(text), Vec::new())
+            }
+            // The student's own messages do not come back. This is Claude Code
+            // asking for the rest of an answer.
+            Line::User => {
+                if let Some(running) = &mut self.running {
+                    running.may_go_on = true;
+                }
+                Default::default()
             }
             Line::Assistant { message, error } => {
                 let Some(running) = &mut self.running else {
@@ -509,19 +561,25 @@ impl Wire {
                 let rest = match text.strip_prefix(&streamed) {
                     Some(rest) => rest.to_string(),
                     None if streamed.contains(text.trim()) => String::new(),
-                    // The answer broke off and came again in other words.
-                    None => format!("\n{text}"),
+                    None => {
+                        running.broke_off = true;
+                        text
+                    }
                 };
+                let rest = running.after_a_break(rest);
                 (self.text(rest), Vec::new())
             }
             Line::System {
                 subtype,
+                error,
                 error_status,
+                no_response,
             } if subtype == "api_retry" => {
-                let problem = match error_status {
-                    None => Problem::Offline,
-                    Some(429 | 500..) => Problem::Busy,
-                    Some(_) => return Default::default(),
+                let problem = match (error.as_deref(), error_status) {
+                    // In the middle of an answer it comes without a status.
+                    (Some("overloaded"), _) | (_, Some(429 | 500..)) => Problem::Busy,
+                    (_, None) if no_response.is_none() => Problem::Offline,
+                    _ => return Default::default(),
                 };
                 let events = self
                     .running
@@ -582,7 +640,12 @@ impl Wire {
             let text = result
                 .result
                 .unwrap_or_else(|| result.errors.unwrap_or_default().join(" "));
-            let mut problem = problem_of(running.error.as_deref(), result.api_error_status, &text);
+            let mut problem = problem_of(
+                running.error.as_deref(),
+                result.api_error.as_deref(),
+                result.api_error_status,
+                &text,
+            );
             if let Problem::Limit { until } = &mut problem
                 && running.error.as_deref() != Some("billing_error")
             {
@@ -650,14 +713,23 @@ fn user_line(message: &Message) -> String {
     .replace('\u{2029}', "\\u2029")
 }
 
-/// What went wrong, from the name of the error, the status of the answer and
-/// the text of the result. Only here are Claude Code's errors known.
-fn problem_of(error: Option<&str>, status: Option<u16>, text: &str) -> Problem {
+/// What went wrong, from the name of the error, its cause, the status of the
+/// answer and the text of the result. Only here are Claude Code's errors known.
+fn problem_of(
+    error: Option<&str>,
+    cause: Option<&str>,
+    status: Option<u16>,
+    text: &str,
+) -> Problem {
     let text = text.trim();
     let lowercase = text.to_lowercase();
     let says = |words: &[&str]| words.iter().any(|words| lowercase.contains(words));
     if status == Some(413) || says(&["prompt is too long"]) {
         return Problem::TooLong;
+    }
+    if matches!(cause, Some("no_response" | "request_timeout")) {
+        // It is not known whether the connection or the service is at fault.
+        return Problem::Other(text.to_string());
     }
     match (error, status) {
         (Some("authentication_failed" | "oauth_org_not_allowed"), _) | (_, Some(401)) => {
@@ -670,11 +742,12 @@ fn problem_of(error: Option<&str>, status: Option<u16>, text: &str) -> Problem {
         }
         (Some("rate_limit"), _) | (_, Some(429)) => Problem::Limit { until: None },
         (Some("model_not_found"), _) => Problem::Unavailable(text.to_string()),
-        (Some("overloaded" | "server_error"), None) => Problem::Offline,
-        (Some("overloaded" | "server_error"), Some(_)) | (_, Some(500..)) => Problem::Busy,
-        (Some("unknown") | None, None) if says(&["connect", "internet", "network"]) => {
+        (Some("server_error" | "unknown") | None, None)
+            if cause == Some("connection_failed") || says(&["connect", "internet", "network"]) =>
+        {
             Problem::Offline
         }
+        (Some("overloaded" | "server_error"), _) | (_, Some(500..)) => Problem::Busy,
         _ => Problem::Other(text.to_string()),
     }
 }
@@ -691,8 +764,12 @@ enum Line {
     },
     System {
         subtype: String,
+        error: Option<String>,
         error_status: Option<u16>,
+        /// There when Claude Code gave up waiting for the answer to begin.
+        no_response: Option<IgnoredAny>,
     },
+    User,
     RateLimitEvent {
         rate_limit_info: RateLimitInfo,
     },
@@ -747,6 +824,7 @@ struct TurnResult {
     subtype: String,
     #[serde(default)]
     is_error: bool,
+    api_error: Option<String>,
     api_error_status: Option<u16>,
     result: Option<String>,
     errors: Option<Vec<String>>,
@@ -763,19 +841,24 @@ mod tests {
 
     use crate::partner::Picture;
 
-    // The lines are made by hand after the types of the agent SDK for this
-    // version of Claude Code. None is a recording.
+    #[cfg(unix)]
+    mod real;
+
+    /// What Claude Code 2.1.353 really wrote, without ids, counts and costs. The
+    /// tests in `real` show how most was brought about. For `overloaded`, `resumed`
+    /// and `timed_out` a script stood in for the service, not for Claude Code. The
+    /// other lines here are made by hand after the types of the agent SDK.
+    macro_rules! recorded {
+        ($name:literal) => {
+            include_str!(concat!("claude_code/tests/recorded/", $name, ".jsonl")).lines()
+        };
+    }
+
     const INIT: &str = r#"{"type":"system","subtype":"init","cwd":"/run/user/1000/suzuri-voice","session_id":"s","tools":[],"mcp_servers":[],"model":"claude-opus","permissionMode":"default","apiKeySource":"none","uuid":"u"}"#;
     const MESSAGE_START: &str = r#"{"type":"stream_event","event":{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"claude-opus","stop_reason":null,"usage":{"input_tokens":3,"output_tokens":1}}},"parent_tool_use_id":null,"session_id":"s","uuid":"u","ttft_ms":900}"#;
     const THINKING: &str = r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Which line is meant?"}},"parent_tool_use_id":null,"session_id":"s","uuid":"u"}"#;
     const THOUGHT: &str = r#"{"type":"assistant","message":{"id":"msg_1","role":"assistant","content":[{"type":"thinking","thinking":"Which line is meant?","signature":"x"}],"stop_reason":null},"parent_tool_use_id":null,"session_id":"s","uuid":"u"}"#;
     const DONE: &str = r#"{"type":"result","subtype":"success","is_error":false,"api_error_status":null,"duration_ms":1500,"duration_api_ms":1400,"num_turns":1,"result":"Both sides cancel.","stop_reason":"end_turn","session_id":"s","total_cost_usd":0.01,"usage":{"input_tokens":3,"output_tokens":9},"permission_denials":[],"uuid":"u"}"#;
-    const INTERRUPTED: [&str; 4] = [
-        r#"{"type":"control_response","response":{"subtype":"success","request_id":"1","response":{"still_queued":[]}}}"#,
-        r#"{"type":"assistant","message":{"id":"msg_1","role":"assistant","content":[{"type":"text","text":"Both sides"}],"stop_reason":null},"aborted":true,"parent_tool_use_id":null,"session_id":"s","uuid":"u"}"#,
-        r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]},"parent_tool_use_id":null,"session_id":"s","uuid":"u"}"#,
-        r#"{"type":"result","subtype":"error_during_execution","is_error":true,"duration_ms":700,"duration_api_ms":600,"num_turns":1,"stop_reason":null,"session_id":"s","total_cost_usd":0.01,"usage":{"input_tokens":3,"output_tokens":2},"permission_denials":[],"errors":[],"terminal_reason":"aborted_streaming","uuid":"u"}"#,
-    ];
 
     fn delta(text: &str) -> String {
         json!({
@@ -874,6 +957,15 @@ mod tests {
         wire
     }
 
+    /// The words of all events together. Nothing but text may be among them.
+    fn joined(turn: u64, events: &[PartnerEvent]) -> String {
+        let texts = events.iter().map(|event| match event {
+            PartnerEvent::Text { turn: of, text } if *of == TurnId(turn) => text.as_str(),
+            other => panic!("not a text of this turn: {other:?}"),
+        });
+        texts.collect()
+    }
+
     fn text(turn: u64, text: &str) -> PartnerEvent {
         PartnerEvent::Text {
             turn: TurnId(turn),
@@ -937,6 +1029,27 @@ mod tests {
     }
 
     #[test]
+    fn a_recorded_talk_is_read() {
+        let mut wire = Wire::default();
+        wire.open(opening());
+        assert_eq!(
+            read_all(&mut wire, recorded!("opening")),
+            (vec![PartnerEvent::Ready], vec![])
+        );
+
+        wire.ask(TurnId(1), message("Why is there a minus?"));
+        let (mut events, lines) = read_all(&mut wire, recorded!("answer"));
+        assert!(lines.is_empty());
+        assert_eq!(events.pop(), Some(done(1)));
+        assert_eq!(
+            joined(1, &events),
+            "@at 19\nThe minus is there because friction points up the slope while your axis \
+             points down.\nThe block slides downward, so friction acts against that motion and \
+             counts as negative along your axis."
+        );
+    }
+
+    #[test]
     fn a_question_waits_for_the_opening() {
         let mut wire = Wire::default();
         wire.open(opening());
@@ -964,7 +1077,7 @@ mod tests {
 
         assert_eq!(wire.read(&delta(" cancel")), (vec![], vec![]));
         assert_eq!(
-            read_all(&mut wire, INTERRUPTED),
+            wire.read(DONE),
             (vec![], vec![user_line(&message("And then?"))])
         );
         assert!(!wire.is_stopping());
@@ -977,6 +1090,30 @@ mod tests {
 
         wire.ask(TurnId(3), message("Why?"));
         assert!(wire.stop()[0].contains(r#""request_id":"2""#));
+    }
+
+    #[test]
+    fn a_recorded_interruption_is_read() {
+        let is_answer = |line: &&str| !line.contains("control_response");
+        for (recording, before) in [
+            (recorded!("interrupted"), Some("@at 61\nThe weight splits")),
+            // Before anything had come.
+            (recorded!("interrupted_early"), None),
+        ] {
+            let mut wire = asked_wire();
+            let (events, lines) = read_all(&mut wire, recording.clone().take_while(is_answer));
+            let answer = joined(1, &events);
+            assert!(answer.starts_with(before.unwrap_or_default()), "{answer}");
+            assert_eq!(answer.is_empty(), before.is_none());
+            assert!(lines.is_empty());
+
+            wire.stop();
+            wire.ask(TurnId(2), message("And then?"));
+            assert_eq!(
+                read_all(&mut wire, recording.skip_while(is_answer)),
+                (vec![], vec![user_line(&message("And then?"))])
+            );
+        }
     }
 
     #[test]
@@ -1047,8 +1184,7 @@ mod tests {
                 vec![MESSAGE_START, &start, MESSAGE_START, &again, &answer, DONE],
                 vec![
                     text(1, "Both sides"),
-                    text(1, "\n"),
-                    text(1, "Both sides cancel."),
+                    text(1, "\nBoth sides cancel."),
                     done(1),
                 ],
             ),
@@ -1059,6 +1195,164 @@ mod tests {
             ),
         ] {
             assert_eq!(read_all(&mut asked_wire(), lines), (events, vec![]));
+        }
+    }
+
+    #[test]
+    fn an_answer_that_broke_off_goes_on_or_begins_again() {
+        const GO_ON: &str = r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Resume directly from where it stops."}]},"isSynthetic":true,"parent_tool_use_id":null,"session_id":"s","uuid":"u"}"#;
+        let start = delta("The mass cancels.\nThen the p");
+        let answer_to = |lines: &[&str]| {
+            let lines = [MESSAGE_START, &start].into_iter().chain(lines.to_vec());
+            let (events, _) = read_all(&mut asked_wire(), lines);
+            joined(1, &events).split_off("The mass cancels.\nThen the p".len())
+        };
+        for (next, read) in [
+            ("eriod grows.", "eriod grows."),
+            (" and L", " and L"),
+            ("\nIt grows.", "\n\nIt grows."),
+            ("The mass goes.", "\nThe mass goes."),
+            ("À la fin", "\nÀ la fin"),
+            ("@at 12\nThe mass", "\n@at 12\nThe mass"),
+        ] {
+            let (piece, message) = (delta(next), whole(next));
+            let streamed = answer_to(&[GO_ON, MESSAGE_START, THINKING, &piece, &message]);
+            assert_eq!(streamed, read, "{next}");
+            // Nothing had come of an attempt before it.
+            let later = answer_to(&[GO_ON, MESSAGE_START, THINKING, MESSAGE_START, &piece]);
+            assert_eq!(later, read, "{next}");
+            let not_streamed = answer_to(&[GO_ON, &message]);
+            assert_eq!(not_streamed, read, "{next}");
+        }
+
+        // Without being asked for the rest, Claude always begins again.
+        let formula = delta("[[p|the pressure]] cancels.");
+        let again = "\n[[p|the pressure]] cancels.";
+        assert_eq!(answer_to(&[MESSAGE_START, &formula]), again);
+        // Nor does being asked count for the attempt after the next one.
+        let rest = delta("eriod");
+        assert_eq!(
+            answer_to(&[GO_ON, MESSAGE_START, &rest, MESSAGE_START, &formula]),
+            format!("eriod{again}")
+        );
+    }
+
+    #[test]
+    fn a_recorded_answer_that_goes_on_is_read() {
+        let (mut events, lines) = read_all(&mut asked_wire(), recorded!("resumed"));
+        assert!(lines.is_empty());
+        assert_eq!(events.pop(), Some(done(1)));
+        assert_eq!(
+            joined(1, &events),
+            "The mass cancels.\nThen the length and the period go together."
+        );
+    }
+
+    #[test]
+    fn a_recorded_overload_in_an_answer_is_read() {
+        let (events, _) = read_all(&mut asked_wire(), recorded!("overloaded"));
+        let (turn, problem) = (Some(TurnId(1)), Problem::Busy);
+        let waiting = PartnerEvent::Waiting {
+            turn,
+            problem: problem.clone(),
+        };
+        assert_eq!(
+            events,
+            [
+                text(1, "The mass"),
+                waiting.clone(),
+                text(1, "\nThe mass"),
+                waiting,
+                text(1, "\nThe mass"),
+                PartnerEvent::Failed { turn, problem },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_recorded_break_in_the_connection_is_read() {
+        let (mut events, lines) = read_all(&mut asked_wire(), recorded!("broke_off"));
+        assert!(lines.is_empty());
+        assert_eq!(events.pop(), Some(done(1)));
+        let waiting = PartnerEvent::Waiting {
+            turn: Some(TurnId(1)),
+            problem: Problem::Offline,
+        };
+        let break_at = events.iter().position(|event| *event == waiting);
+        let again = events.split_off(break_at.expect("it tells of the break"));
+        let first = "A spring clock runs on energy stored in a tightly wound coil of metal called \
+                     the mainspring.\n";
+        assert!(joined(1, &events).starts_with(first));
+        assert!(joined(1, &events).ends_with("it pushes on a series"));
+        let again = joined(1, &again[1..]);
+        assert!(again.starts_with(&format!("\n{first}")), "{again}");
+        assert!(again.ends_with("catching and releasing."));
+        assert_eq!(again.matches(first).count(), 1);
+    }
+
+    #[test]
+    fn a_recorded_answer_without_an_end_is_read() {
+        let (events, lines) = read_all(&mut asked_wire(), recorded!("lost"));
+        assert!(lines.is_empty());
+        let problem = Problem::Offline;
+        let turn = Some(TurnId(1));
+        let waiting = PartnerEvent::Waiting {
+            turn,
+            problem: problem.clone(),
+        };
+        let (answer, end) = events.split_at(events.len() - 3);
+        assert!(joined(1, answer).ends_with("steel coiled t"));
+        assert_eq!(
+            end,
+            [
+                waiting.clone(),
+                waiting,
+                PartnerEvent::Failed { turn, problem }
+            ]
+        );
+    }
+
+    #[test]
+    fn recorded_failures_are_named() {
+        let waiting = |turn| PartnerEvent::Waiting {
+            turn,
+            problem: Problem::Offline,
+        };
+        let no_such_model = "There's an issue with the selected model (no-such-model). \
+                             It may not exist or you may not have access to it.";
+        // Whether the service or the connection is slow cannot be known, so the
+        // question may not be asked again and again.
+        let no_response = "API Error: No response from API (waited 19s, then 19s on the retry). \
+                           If a proxy or gateway on your network holds responses until they \
+                           complete, raise API_TIMEOUT_MS or CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS \
+                           to wait longer.";
+        let timed_out = "Request timed out. If the API is slow to answer, or a proxy or gateway \
+                         holds responses, set API_TIMEOUT_MS above 20000.";
+        for (recording, waits, problem) in [
+            (recorded!("offline"), 2, Problem::Offline),
+            (
+                recorded!("no_response"),
+                0,
+                Problem::Other(no_response.into()),
+            ),
+            (recorded!("timed_out"), 2, Problem::Other(timed_out.into())),
+            (recorded!("signed_out"), 0, Problem::SignedOut),
+            (
+                recorded!("no_such_model"),
+                0,
+                Problem::Unavailable(no_such_model.into()),
+            ),
+        ] {
+            let mut opened = Wire::default();
+            opened.open(opening());
+            for (mut wire, turn) in [(opened, None), (asked_wire(), Some(TurnId(1)))] {
+                let mut events = vec![waiting(turn); waits];
+                events.push(PartnerEvent::Failed {
+                    turn,
+                    problem: problem.clone(),
+                });
+                assert_eq!(read_all(&mut wire, recording.clone()), (events, vec![]));
+            }
         }
     }
 
@@ -1092,7 +1386,15 @@ mod tests {
             ),
             ("overloaded", Some(529), "API Error: 529", Problem::Busy),
             ("server_error", Some(500), "API Error: 500", Problem::Busy),
-            ("server_error", None, "API Error", Problem::Offline),
+            ("server_error", None, "API Error", Problem::Busy),
+            ("overloaded", None, "Overloaded", Problem::Busy),
+            // A version that does not name the cause apart.
+            (
+                "server_error",
+                None,
+                "API Error: Connection refused",
+                Problem::Offline,
+            ),
             (
                 "unknown",
                 None,
@@ -1283,6 +1585,28 @@ mod tests {
         let arguments = arguments("opus", "Answer briefly.");
         assert_eq!(arguments.join("\n"), expected);
         assert_eq!(arguments.len(), 20);
+    }
+
+    #[test]
+    fn a_large_opening_may_take_longer() {
+        let mut opening = opening();
+        assert_eq!(answer_wait(&opening), ANSWER_WAIT);
+        // `PATIENCE` of the talk, and the second that Claude Code takes off.
+        assert!(ANSWER_WAIT >= Duration::from_secs(30 + 1));
+        opening
+            .message
+            .parts
+            .push(MessagePart::Picture(Arc::new(Picture {
+                png: vec![0; 3 * SLOW_CONNECTION],
+                width: 1200,
+                height: 900,
+            })));
+        assert_eq!(answer_wait(&opening), ANSWER_WAIT + Duration::from_secs(4));
+
+        // A slow line: 3 MB at 64 KB a second.
+        let sent = 3 * 1024 * 1024;
+        opening.message.parts = vec![MessagePart::Text("x".repeat(sent))];
+        assert!(answer_wait(&opening) > ANSWER_WAIT + Duration::from_secs(sent as u64 / 65536));
     }
 
     #[test]
@@ -1501,6 +1825,7 @@ mod tests {
             assert!(!noted.contains("CLAUDECODE"));
             assert!(has("CLAUDE_CONFIG_DIR=/config"));
             assert!(has("CLAUDE_CODE_MAX_RETRIES=2"));
+            assert!(has("API_TIMEOUT_MS=31000"));
             assert!(has(&folder));
         }
 
