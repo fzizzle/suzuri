@@ -20,6 +20,7 @@ mod mouse_before_paint;
 mod note_files;
 mod number_check;
 mod pdf_page;
+mod playing_page;
 mod question_strip;
 mod row_start;
 mod sections;

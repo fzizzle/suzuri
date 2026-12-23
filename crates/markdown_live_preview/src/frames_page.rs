@@ -14,7 +14,9 @@ mod geometry;
 mod glide;
 mod lines;
 mod on_paper;
+mod playing;
 mod reading;
+mod slider;
 mod store;
 mod view;
 

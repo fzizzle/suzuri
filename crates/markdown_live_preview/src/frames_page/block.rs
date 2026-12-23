@@ -29,8 +29,9 @@ use ui::prelude::*;
 use super::{
     diagram::Canvas,
     lines::{PageLine, PageSource},
+    slider::ROW_HEIGHT,
     store::{DiagramState, DiagramStore, PageShape, ShownPage},
-    view::{CAPTION_HEIGHT, DiagramView, InSight, PageTarget, SLIDER_HEIGHT},
+    view::{DiagramView, InSight, PageTarget},
 };
 use crate::{
     AppliedBlock, BlockRenderKind, BodyMapping, LivePreviewAddon, MarkerSet, buffer_base_directory,
@@ -167,6 +168,8 @@ pub(crate) struct NoteDiagrams {
     /// goes on drawing the picture has a reason to.
     pages_for_pictures: HashMap<PathBuf, HashSet<WeakEntity<Editor>>>,
     is_resize_scheduled: bool,
+    /// Only one plays at a time.
+    pub(super) last_played: Option<WeakEntity<DiagramView>>,
     #[cfg(test)]
     pub(crate) look_count: usize,
 }
@@ -183,6 +186,7 @@ impl NoteDiagrams {
             neighbors: HashMap::default(),
             pages_for_pictures: HashMap::default(),
             is_resize_scheduled: false,
+            last_played: None,
             #[cfg(test)]
             look_count: 0,
         })
@@ -245,13 +249,10 @@ impl NoteDiagrams {
         let PageTarget::File(path) = &block.target else {
             return None;
         };
-        let (canvas, has_caption) = match self.store(cx)?.read(cx).shape(path) {
-            Some(PageShape::Diagram {
-                canvas,
-                has_caption,
-            }) => (canvas, has_caption),
+        let (canvas, has_slider) = match self.store(cx)?.read(cx).shape(path) {
+            Some(PageShape::Diagram { canvas, has_slider }) => (canvas, has_slider),
             Some(PageShape::Unusable) => return None,
-            None => (UNKNOWN_CANVAS, false),
+            None => (UNKNOWN_CANVAS, true),
         };
         let available = metrics.text_width - metrics.em_width * block.indent_columns as f32;
         let width = block
@@ -261,9 +262,9 @@ impl NoteDiagrams {
             .min(available)
             .round()
             .max(1.);
-        let height = width * (canvas.height / canvas.width) + SLIDER_HEIGHT;
-        let caption = if has_caption { CAPTION_HEIGHT } else { 0. };
-        Some(size(px(width), px((height + caption).ceil())))
+        let height = width * (canvas.height / canvas.width);
+        let row = if has_slider { ROW_HEIGHT } else { 0. };
+        Some(size(px(width), px((height + row).ceil())))
     }
 
     /// The view of a place, which stays the same however often the note is
