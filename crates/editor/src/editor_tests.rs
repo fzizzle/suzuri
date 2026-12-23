@@ -51291,6 +51291,48 @@ async fn test_columnar_selection_past_end_of_line(cx: &mut TestAppContext) {
     "});
 }
 
+// SUZURI: Live preview hides lines while the button is down.
+#[gpui::test]
+async fn test_columnar_selection_when_lines_are_folded_meanwhile(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+
+    let mut cx = EditorTestContext::new(cx).await;
+    let begin = |position, goal_column| SelectPhase::BeginColumnar {
+        position,
+        goal_column,
+        reset: true,
+        mode: ColumnarMode::FromMouse,
+    };
+    let update = |position, goal_column| SelectPhase::Update {
+        position,
+        goal_column,
+        scroll_delta: gpui::Point::default(),
+    };
+
+    // The press is past the end of a line, and the lines above that one are folded after it.
+    cx.set_state("ˇa\nb\nc\nend\nmore");
+    cx.update_editor(|editor, window, cx| {
+        editor.select(begin(DisplayPoint::new(DisplayRow(3), 3), 6), window, cx);
+        editor.fold_creases(
+            vec![Crease::simple(
+                Point::new(0, 1)..Point::new(2, 1),
+                FoldPlaceholder::test(),
+            )],
+            true,
+            window,
+            cx,
+        );
+        editor.select(update(DisplayPoint::new(DisplayRow(2), 1), 1), window, cx);
+    });
+    cx.assert_editor_state("a\nb\nc\ne«ˇnd»\nm«ˇore»");
+
+    // The pointer is where the last row was in the frame before the fold.
+    cx.update_editor(|editor, window, cx| {
+        editor.select(update(DisplayPoint::new(DisplayRow(4), 1), 1), window, cx);
+    });
+    cx.assert_editor_state("a\nb\nc\ne«ˇnd»\nm«ˇore»");
+}
+
 #[gpui::test]
 async fn test_columnar_selection_with_soft_wrap(cx: &mut TestAppContext) {
     init_test(cx, |_| {});

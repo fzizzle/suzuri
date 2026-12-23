@@ -1016,10 +1016,42 @@ enum SelectionDragState {
     },
 }
 
+// SUZURI: begin. See `ColumnarSelectionState`.
+#[derive(Clone, Copy)]
+enum PressedColumn {
+    /// From the tail, which is beside a place inside of a tab or an inlay.
+    OnLine(i64),
+    PastLineEnd(u32),
+}
+
+impl PressedColumn {
+    fn new(column: u32, tail: DisplayPoint, display_map: &DisplaySnapshot) -> Self {
+        let line_len = display_map.line_len(tail.row());
+        if column < line_len || column == tail.column() {
+            Self::OnLine(i64::from(column) - i64::from(tail.column()))
+        } else {
+            Self::PastLineEnd(column - line_len)
+        }
+    }
+
+    fn to_display_point(self, tail: DisplayPoint, display_map: &DisplaySnapshot) -> DisplayPoint {
+        let column = match self {
+            Self::OnLine(columns) => {
+                u32::try_from(i64::from(tail.column()) + columns).unwrap_or_default()
+            }
+            Self::PastLineEnd(columns) => display_map.line_len(tail.row()) + columns,
+        };
+        DisplayPoint::new(tail.row(), column)
+    }
+}
+// SUZURI: end
+
 enum ColumnarSelectionState {
     FromMouse {
         selection_tail: Anchor,
-        display_point: Option<DisplayPoint>,
+        // SUZURI: Where on the row of the tail the button was pressed. It is no display point,
+        // because the press can fold lines away, above that row and at the end of it.
+        pressed: PressedColumn,
     },
     FromSelection {
         selection_tail: Anchor,

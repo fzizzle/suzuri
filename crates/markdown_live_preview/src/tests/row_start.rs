@@ -319,6 +319,105 @@ async fn test_selecting_columns_leaves_the_comment_above_a_line(cx: &mut TestApp
     cx.assert_editor_state("aa\n%%secret%%\nˇone\nˇbbb\ncc");
 }
 
+/// The press can fold rows away above the place it is on. The columns start
+/// from that place all the same.
+#[gpui::test]
+async fn test_columns_start_where_the_button_was_pressed(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    let modifiers = cx.update(|_, cx| Modifiers {
+        shift: true,
+        ..Modifiers::secondary_key(cx)
+    });
+    set_note("ˇabcdef", true, &mut cx);
+    let [_, beside_text, over_gutter] = left_edges(&mut cx);
+    let column = |column, cx: &mut EditorTestContext| {
+        cx.pixel_position_for(DisplayPoint::new(DisplayRow(0), column))
+            .x
+            + px(1.)
+    };
+    let start = column(0, &mut cx);
+    let third = column(3, &mut cx);
+    let second = column(2, &mut cx);
+    let past_the_end = column(6, &mut cx) + px(40.);
+
+    for (note, from, to, selected) in [
+        (
+            "%%aˇ\nb%%\ntwo\n%%c%%\nend",
+            (beside_text, "end"),
+            (past_the_end, "end"),
+            "%%a\nb%%\ntwo\n%%c%%\n«endˇ»",
+        ),
+        (
+            "%%aˇ\nb%%\ntwo\n%%c%%\nend",
+            (over_gutter, "end"),
+            (past_the_end, "end"),
+            "%%a\nb%%\ntwo\n%%c%%\n«endˇ»",
+        ),
+        (
+            "aa\n%%aˇ\nb%%\ntwo\n%%c%%\nend\nmore\nlast\nlast",
+            (over_gutter, "end"),
+            (past_the_end, "more"),
+            "aa\n%%a\nb%%\ntwo\n%%c%%\n«endˇ»\n«moreˇ»\nlast\nlast",
+        ),
+        (
+            "aa\n%%aˇ\nb%%\ntwo\nend\nmore\nlast\nlast",
+            (beside_text, "end"),
+            (second, "more"),
+            "aa\n%%a\nb%%\ntwo\n«enˇ»d\n«moˇ»re\nlast\nlast",
+        ),
+        (
+            "%%aˇ\nb%%\nend",
+            (past_the_end, "end"),
+            (start, "end"),
+            "%%a\nb%%\n«ˇend»",
+        ),
+        (
+            "aa\n%%aˇ\nb%%\ntwo\nend\nmore\nlast\nlast",
+            (past_the_end, "end"),
+            (start, "end"),
+            "aa\n%%a\nb%%\ntwo\n«ˇend»\nmore\nlast\nlast",
+        ),
+        (
+            "```\nˇlet a = 1;\n```\nend",
+            (past_the_end, "end"),
+            (start, "end"),
+            "```\nlet a = 1;\n```\n«ˇend»",
+        ),
+        // The comment after the line shows once the cursor is at the end of it.
+        (
+            "ˇabcdef\nab\n%%secret%%",
+            (third, "ab\n"),
+            (start, "abcdef"),
+            "«ˇabc»def\n«ˇab»\n%%secret%%",
+        ),
+        (
+            "ˇabcdef\nab\n%%secret%%",
+            (second, "ab\n"),
+            (start, "abcdef"),
+            "«ˇab»cdef\n«ˇab»\n%%secret%%",
+        ),
+    ] {
+        for button in [MouseButton::Left, MouseButton::Middle] {
+            // The middle button selects from the text only.
+            if button == MouseButton::Middle && from.0 == over_gutter {
+                continue;
+            }
+            set_note(note, true, &mut cx);
+            let modifiers = match button {
+                MouseButton::Left => modifiers,
+                _ => Modifiers::none(),
+            };
+            let position = gpui::point(from.0, middle_of(from.1, &mut cx));
+            cx.simulate_mouse_down(position, button, modifiers);
+            cx.executor().run_until_parked();
+            let position = gpui::point(to.0, middle_of(to.1, &mut cx));
+            cx.simulate_mouse_move(position, button, modifiers);
+            cx.executor().run_until_parked();
+            cx.assert_editor_state(selected);
+        }
+    }
+}
+
 /// Letting go of the button keeps the lines that are selected as they are.
 #[gpui::test]
 async fn test_a_line_clicked_above_a_widget_goes_without_it(cx: &mut TestAppContext) {

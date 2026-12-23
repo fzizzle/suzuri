@@ -1495,14 +1495,12 @@ impl Editor {
         self.columnar_selection_state = match mode {
             ColumnarMode::FromMouse => Some(ColumnarSelectionState::FromMouse {
                 selection_tail: selection_anchor,
-                display_point: if reset {
-                    if position.column() != goal_column {
-                        Some(DisplayPoint::new(position.row(), goal_column))
-                    } else {
-                        None
-                    }
+                // SUZURI: See the field.
+                pressed: if reset {
+                    let tail = selection_anchor.to_display_point(&display_map);
+                    PressedColumn::new(goal_column, tail, &display_map)
                 } else {
-                    None
+                    PressedColumn::OnLine(0)
                 },
             }),
             ColumnarMode::FromSelection => Some(ColumnarSelectionState::FromSelection {
@@ -1842,15 +1840,20 @@ impl Editor {
         let tail = match columnar_state {
             ColumnarSelectionState::FromMouse {
                 selection_tail,
-                display_point,
-            } => display_point.unwrap_or_else(|| selection_tail.to_display_point(display_map)),
+                pressed,
+            } => {
+                pressed.to_display_point(selection_tail.to_display_point(display_map), display_map)
+            }
             ColumnarSelectionState::FromSelection { selection_tail } => {
                 selection_tail.to_display_point(display_map)
             }
         };
 
-        let start_row = cmp::min(tail.row(), head.row());
-        let end_row = cmp::max(tail.row(), head.row());
+        // SUZURI: The pointer's place is from the last frame, and the press can have folded rows
+        // away since.
+        let head_row = cmp::min(head.row(), display_map.max_point().row());
+        let start_row = cmp::min(tail.row(), head_row);
+        let end_row = cmp::max(tail.row(), head_row);
 
         // Anchor the columnar rectangle in x pixels rather than byte columns so
         // rows with multi-byte characters (e.g. diacritics) stay visually aligned.
@@ -1886,7 +1889,7 @@ impl Editor {
         };
 
         let tail_x = x_for_unclipped_point(tail);
-        let head_x = x_for_unclipped_point(DisplayPoint::new(head.row(), goal_column));
+        let head_x = x_for_unclipped_point(DisplayPoint::new(head_row, goal_column));
         let start_x = tail_x.min(head_x);
         let end_x = tail_x.max(head_x);
         let reversed = head_x < tail_x;
