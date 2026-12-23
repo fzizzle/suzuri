@@ -8,7 +8,7 @@ use std::{
 };
 
 use crate::{
-    language::Language,
+    language::{Language, language_of},
     partner::{PartnerEvent, Problem, Question, TurnId},
     reply::{At, Part, Reply, Sentence},
 };
@@ -759,31 +759,6 @@ fn spoken_together(sentences: &[Sentence]) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-/// Stands in for `language::language_of`, which is made in another branch.
-fn language_of(text: &str) -> Option<Language> {
-    const ENGLISH: &str = " the and of is are was were to in that this these with for it its as by \
-        at from which what why where when how there not we you be been have has do does can will \
-        should then than if but so ";
-    const FRENCH: &str = " le la les l des du de d et est sont était un une dans que qu qui quoi \
-        pour avec sur par au aux ce cette ces c il elle ils nous vous je j ne n pas plus donc mais \
-        où comment pourquoi quand si alors être fait ça y se s ";
-    let text = text.to_lowercase();
-    let count = |list: &str| {
-        text.split(|character: char| !character.is_alphabetic())
-            .filter(|word| !word.is_empty() && list.contains(&format!(" {word} ")))
-            .count()
-    };
-    let (english, french) = (count(ENGLISH), count(FRENCH));
-    let is_clear = |hits: usize, other: usize| hits >= 2 && 2 * hits >= 3 * other;
-    if is_clear(english, french) {
-        Some(Language::English)
-    } else if is_clear(french, english) {
-        Some(Language::French)
-    } else {
-        None
-    }
 }
 
 #[cfg(test)]
