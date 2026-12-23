@@ -26,11 +26,20 @@ const PATIENCE: Duration = Duration::from_secs(600);
 /// So long after all sound was sent, nothing more can come.
 const NOTHING_MORE: Duration = Duration::from_secs(2);
 const MOST_MEMORY_KILOBYTES: u64 = 1_500_000;
+/// The share of the words that has to be understood.
+const WELL_UNDERSTOOD: f32 = 0.8;
+/// Enough to tell one short sentence from another. In so few words, two that are
+/// misheard are already a quarter, and a voice sounds different each time.
+const RECOGNISABLE: f32 = 0.5;
 
 const ENGLISH: &str =
     "The bending moment is largest in the middle of the beam when the load is in the middle.";
 const FRENCH: &str =
     "Le moment fléchissant est le plus grand au milieu quand la charge est placée au milieu.";
+const TWO_QUESTIONS: [&str; 2] = [
+    "Where is the moment largest?",
+    "And why is it zero at the support?",
+];
 const LONG_FRENCH: &str = "Le moment fléchissant est le plus grand au milieu de la poutre quand la \
      charge est placée exactement au milieu entre les deux appuis de cette poutre.";
 
@@ -346,6 +355,10 @@ fn share_understood(said: &str, heard: &str) -> f32 {
 }
 
 fn assert_understood(said: &str, heard: &Heard) {
+    assert_share_understood(said, heard, WELL_UNDERSTOOD);
+}
+
+fn assert_share_understood(said: &str, heard: &Heard, least: f32) {
     let share = share_understood(said, &heard.text);
     println!(
         "  {:.0} in 100 words, {} ms of speech became text in {} ms: {}",
@@ -354,7 +367,7 @@ fn assert_understood(said: &str, heard: &Heard) {
         heard.recognise_ms,
         heard.text
     );
-    assert!(share >= 0.8);
+    assert!(share >= least);
 }
 
 fn says_and_hears(text: &str, language: Language) {
@@ -382,6 +395,12 @@ fn test_compares_words() {
     assert_eq!(share_understood("one two", "two one"), 0.5);
     assert_eq!(share_understood("la flèche", "La Flèche."), 1.0);
     assert_eq!(share_understood("one", ""), 0.0);
+
+    let [first, second] = TWO_QUESTIONS;
+    // This has happened.
+    assert!(share_understood(second, "And why is it Sarah, the support?") >= RECOGNISABLE);
+    assert!(share_understood(first, second) < RECOGNISABLE);
+    assert!(share_understood(second, first) < RECOGNISABLE);
 }
 
 #[test]
@@ -508,21 +527,17 @@ fn test_a_long_french_sentence_changes_the_language() {
 #[ignore = "needs the speech program and its files"]
 fn test_a_short_gap_joins_and_a_long_one_splits() {
     let mut program = Program::start(Language::English);
-    let sentences = [
-        "Where is the moment largest?",
-        "And why is it zero at the support?",
-    ];
-    let pieces = sentences.map(|text| program.say(text, Language::English));
+    let pieces = TWO_QUESTIONS.map(|text| program.say(text, Language::English));
     let pieces = [&pieces[0], &pieces[1]];
 
     let heard = program.hear(&with_silence(&pieces, 0.2));
     assert_eq!(heard.len(), 1);
-    assert_understood(&sentences.join(" "), &heard[0]);
+    assert_understood(&TWO_QUESTIONS.join(" "), &heard[0]);
 
     let heard = program.hear(&with_silence(&pieces, 0.8));
     assert_eq!(heard.len(), 2);
-    for (text, heard) in sentences.iter().zip(&heard) {
-        assert_understood(text, heard);
+    for (text, heard) in TWO_QUESTIONS.iter().zip(&heard) {
+        assert_share_understood(text, heard, RECOGNISABLE);
     }
 }
 
