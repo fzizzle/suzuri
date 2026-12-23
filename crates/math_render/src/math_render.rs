@@ -31,10 +31,12 @@
 
 mod cover_rows;
 mod number_check;
+mod row_places;
 mod units;
 
 pub use cover_rows::{cover_rows, row_count, row_starts};
 pub use number_check::{NumberMismatch, check_numbers, count_checked_pairs};
+pub use row_places::RowPlace;
 
 use anyhow::{Context as _, Result};
 use gpui::{Hsla, Rgba};
@@ -106,6 +108,10 @@ pub struct RenderedMath {
     /// Zero for a formula that sits entirely on the baseline (`E = mc^2`);
     /// positive when something descends below it (`\frac{a}{b}`).
     pub depth_em: f32,
+    /// Where each row that [`row_starts`] finds in the source is drawn, top to
+    /// bottom. Empty when the formula has no rows, or they cannot be told
+    /// apart in the drawing.
+    pub rows: Vec<RowPlace>,
 }
 
 impl RenderedMath {
@@ -150,7 +156,8 @@ fn render_weighted(
         ..Default::default()
     };
 
-    let display_list = to_display_list(&layout(&nodes, &options));
+    let root = layout(&nodes, &options);
+    let display_list = to_display_list(&root);
 
     let svg = ratex_render_to_svg(
         &display_list,
@@ -169,6 +176,7 @@ fn render_weighted(
         width_em: display_list.width as f32,
         height_em: display_list.height as f32,
         depth_em: display_list.depth as f32,
+        rows: row_places::row_places(source, &root, &display_list),
     })
 }
 

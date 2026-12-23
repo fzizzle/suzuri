@@ -104,6 +104,13 @@ pub fn row_starts(source: &str) -> Vec<usize> {
     })
 }
 
+/// Whether each row is empty, counting the empty ones that [`row_count`] leaves
+/// out. `None` when the formula has no rows to speak of.
+pub(crate) fn blank_rows(source: &str) -> Option<Vec<bool>> {
+    let Rows { rows, .. } = parse_rows(source)?;
+    Some(rows.iter().map(|row| row.blank).collect())
+}
+
 fn written_rows(rows: &[Row]) -> impl Iterator<Item = usize> {
     rows.iter()
         .enumerate()
