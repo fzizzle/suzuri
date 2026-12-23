@@ -19,6 +19,12 @@ const EARLIER_TURNS: usize = 20;
 const SILENCE: Duration = Duration::from_secs(600);
 /// So long away from the note ends a talk.
 const AWAY: Duration = Duration::from_secs(600);
+/// Without a connection it is tried again after this.
+const RETRY: Duration = Duration::from_secs(5);
+/// So long without any text of an answer, and none comes.
+const ANSWER: Duration = Duration::from_secs(30);
+/// Claude Code that stops twice within this is not started again.
+const RESTART: Duration = Duration::from_secs(60);
 
 /// New for every `Say`, also when a sentence is said again, because the speech
 /// program and the player refuse the ones they have dropped.
@@ -69,6 +75,8 @@ pub enum Input {
     SoundFinished(SentenceId),
     Trouble(Trouble),
     MicrophoneBack,
+    /// After `Trouble::NoSpeaker`.
+    LoudspeakerBack,
     SpeechProgramRestarted,
     /// Speech can be used from now on, in a talk that began without it.
     SpeechReady,
@@ -205,8 +213,9 @@ pub struct Talk {
     clips: VecDeque<Clip>,
     /// What was heard since the last question went out.
     unsent: Vec<Said>,
-    /// The last text that was understood is part of the question. If not, a text
-    /// that goes on from it does not hold the question.
+    /// What was understood last. A text that goes on holds it once more.
+    last_text: String,
+    /// It is part of the question, and neither an echo nor a command.
     last_text_counts: bool,
     /// What was heard of an answer that was stopped, for the next question.
     heard_before: Option<String>,
@@ -219,6 +228,20 @@ pub struct Talk {
     page: Option<Show>,
     last_words_at: Instant,
     away_since: Option<Instant>,
+    /// Why nothing is heard although the microphone is wanted.
+    deaf: Option<Trouble>,
+    no_speaker: bool,
+    /// Questions can be asked. If not, a new session has to be opened first.
+    session_is_open: bool,
+    /// Claude cannot be reached until the student has done something.
+    stuck: Option<Notice>,
+    /// What keeps Claude from answering, while it is tried again.
+    connection: Option<Problem>,
+    retry_at: Option<Instant>,
+    /// What went wrong. It is dealt with when the answer that has come is over.
+    pending: Option<Problem>,
+    last_stop: Option<Instant>,
+    stopped_twice: bool,
 }
 
 /// Something the microphone hears.
@@ -228,6 +251,9 @@ struct Clip {
     over: Vec<String>,
     /// `Output::GoesOn` was given for it.
     goes_on: bool,
+    /// Its words are waited for. Not after the microphone was lost, when they can
+    /// come late or never.
+    holds: bool,
 }
 
 /// A part of a question. The texts of clips that went on from each other are one.
@@ -268,6 +294,19 @@ impl Command {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Progress {
+    /// The question could not be asked, or has to be asked again.
+    Unasked,
+    Running {
+        /// The last sign of it.
+        since: Instant,
+    },
+    /// No more will come, and it is not complete.
+    Broken,
+    Complete,
+}
+
 /// The answer to the last question, until it is over.
 #[derive(Debug)]
 struct Answer {
@@ -277,9 +316,11 @@ struct Answer {
     said: Vec<Said>,
     /// A new text for the last spoken part, from somebody who went on. Not asked yet.
     restated: Option<String>,
+    /// The session has been asked it.
+    is_known: bool,
+    progress: Progress,
     reply: Reply,
     not_for_me: bool,
-    done: bool,
     sentences: Vec<Sentence>,
     /// It is shown whole at its end. Once that is settled it stays so.
     written: bool,
@@ -296,15 +337,16 @@ struct Answer {
 }
 
 impl Answer {
-    fn new(turn: TurnId, question: Question, said: Vec<Said>) -> Self {
+    fn new(question: Question, said: Vec<Said>) -> Self {
         Self {
-            turn,
+            turn: TurnId(0),
             question,
             said,
             restated: None,
+            is_known: false,
+            progress: Progress::Unasked,
             reply: Reply::new(),
             not_for_me: false,
-            done: false,
             sentences: Vec::new(),
             written: false,
             finished: 0,
@@ -313,6 +355,15 @@ impl Answer {
             reached: 0,
             interruptions: 0,
         }
+    }
+
+    fn is_running(&self) -> bool {
+        matches!(self.progress, Progress::Running { .. })
+    }
+
+    fn is_over(&self) -> bool {
+        let no_more_comes = matches!(self.progress, Progress::Broken | Progress::Complete);
+        self.not_for_me || no_more_comes && (self.written || self.finished == self.sentences.len())
     }
 
     /// Also while it waits to be said again.
@@ -384,6 +435,7 @@ impl Talk {
             language: options.language,
             clips: VecDeque::new(),
             unsent: Vec::new(),
+            last_text: String::new(),
             last_text_counts: false,
             heard_before: None,
             answer: None,
@@ -394,6 +446,15 @@ impl Talk {
             page: None,
             last_words_at: now,
             away_since: None,
+            deaf: None,
+            no_speaker: false,
+            session_is_open: true,
+            stuck: None,
+            connection: None,
+            retry_at: None,
+            pending: None,
+            last_stop: None,
+            stopped_twice: false,
         };
         let outputs = vec![
             Output::Open,
@@ -433,28 +494,56 @@ impl Talk {
                 if holds_words(&text) {
                     self.last_words_at = now;
                     self.interrupt(outputs);
+                    self.get_unstuck(outputs);
                     self.unsent.push(Said {
                         text: text.trim().to_string(),
                         typed: true,
                     });
-                    self.ask(outputs);
+                    self.ask(now, outputs);
                 }
             }
             Input::Hush => {
                 if self.away_since.is_none()
                     && self.answer.as_ref().is_some_and(Answer::is_being_heard)
                 {
-                    self.stop(outputs);
+                    self.stop(now, outputs);
                 }
             }
             Input::SoundReached { id, spoken } => self.sound_reached(id, spoken, outputs),
             Input::SoundFinished(id) => self.sound_finished(id, now, outputs),
-            Input::Partner(event) => self.partner(event, outputs),
-            Input::Trouble(trouble) => self.show(Show::Notice(trouble.notice()), outputs),
+            Input::Partner(event) => self.partner(event, now, outputs),
+            Input::Trouble(trouble) => self.trouble(trouble, now, outputs),
+            Input::MicrophoneBack => {
+                if self.microphone
+                    && let Some(trouble) = self.deaf.take()
+                {
+                    self.take_off(trouble.notice(), outputs);
+                }
+            }
+            Input::LoudspeakerBack => {
+                if mem::take(&mut self.no_speaker) {
+                    self.take_off(Notice::NoSpeaker, outputs);
+                }
+            }
+            Input::SpeechProgramRestarted => {
+                if self.speech {
+                    self.clips.clear();
+                    self.stop_sound(outputs);
+                    outputs.push(Output::Listen(self.language));
+                    self.decide(now, outputs);
+                }
+            }
+            Input::TryAgain => {
+                if self.stuck.is_some() {
+                    self.last_words_at = now;
+                    self.get_unstuck(outputs);
+                    self.send(now, outputs);
+                }
+            }
             Input::SetQuiet(quiet) => {
                 // The setting that this writes comes back as an input.
                 if quiet != self.quiet {
-                    self.set_quiet(quiet, outputs);
+                    self.set_quiet(quiet, now, outputs);
                 }
             }
             Input::End => self.end(EndReason::Asked, now, outputs),
@@ -476,19 +565,23 @@ impl Talk {
                     self.last_words_at = now;
                     self.set_microphone(outputs);
                     self.show_page_again(outputs);
-                    self.go_on(outputs);
+                    self.go_on(now, outputs);
                 }
             }
-            Input::MicrophoneBack
-            | Input::SpeechProgramRestarted
-            | Input::TryAgain
-            | Input::Tick => {}
+            Input::Tick => {}
         }
     }
 
     /// When to send `Input::Tick`.
     pub fn next_wake(&self) -> Option<Instant> {
-        (!self.ended).then(|| self.ends_at().0)
+        if self.ended {
+            return None;
+        }
+        let (ends_at, _) = self.ends_at();
+        [Some(ends_at), self.gives_up_at(), self.tries_again_at()]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     pub fn state(&self) -> State {
@@ -496,13 +589,16 @@ impl Talk {
             State::Ended
         } else if self.away_since.is_some() {
             State::Away
+        } else if self.stuck.is_some() {
+            State::Stuck
         } else if self.is_hearing() {
             State::Hearing
         } else {
             match &self.answer {
                 Some(answer) if answer.is_being_heard() => State::Speaking,
-                Some(_) => State::Thinking,
-                None => State::Listening,
+                Some(_) if self.connection.is_none() => State::Thinking,
+                _ if self.deaf.is_some() => State::CannotHear,
+                _ => State::Listening,
             }
         }
     }
@@ -513,11 +609,11 @@ impl Talk {
     }
 
     fn speaks(&self) -> bool {
-        self.speech && !self.quiet
+        self.speech && !self.quiet && !self.no_speaker
     }
 
     fn is_hearing(&self) -> bool {
-        !self.clips.is_empty()
+        self.clips.iter().any(|clip| clip.holds)
     }
 
     fn ends_at(&self) -> (Instant, EndReason) {
@@ -527,10 +623,33 @@ impl Talk {
         }
     }
 
+    fn gives_up_at(&self) -> Option<Instant> {
+        match self.answer.as_ref()?.progress {
+            // Whoever is speaking may well go on from the question.
+            Progress::Running { since } if !self.is_hearing() => Some(since + ANSWER),
+            _ => None,
+        }
+    }
+
+    fn tries_again_at(&self) -> Option<Instant> {
+        self.retry_at
+            .filter(|_| !self.is_hearing() && self.away_since.is_none())
+    }
+
     fn time_passes(&mut self, now: Instant, outputs: &mut Vec<Output>) {
-        let (at, reason) = self.ends_at();
-        if now >= at {
+        let (ends_at, reason) = self.ends_at();
+        if now >= ends_at {
             self.end(reason, now, outputs);
+            return;
+        }
+        if self.gives_up_at().is_some_and(|at| now >= at) {
+            outputs.push(Output::StopPartner);
+            let no_answer = Problem::Other(String::new());
+            let problem = self.connection.clone().unwrap_or(no_answer);
+            self.break_off(problem, now, outputs);
+        }
+        if self.tries_again_at().is_some_and(|at| now >= at) {
+            self.send(now, outputs);
         }
     }
 
@@ -554,6 +673,14 @@ impl Talk {
         self.page = Some(show);
     }
 
+    /// Once is enough while it stands there.
+    fn notify(&mut self, notice: Notice, outputs: &mut Vec<Output>) {
+        let show = Show::Notice(notice);
+        if self.page.as_ref() != Some(&show) {
+            self.show(show, outputs);
+        }
+    }
+
     /// Takes a notice off the page that is not true any more.
     fn take_off(&mut self, notice: Notice, outputs: &mut Vec<Output>) {
         if self.page == Some(Show::Notice(notice)) {
@@ -570,9 +697,17 @@ impl Talk {
         if let Some(answer) = &mut self.answer {
             answer.restated = None;
         }
-        // The page is cleared, and still it is known what stood there.
+        // The page is cleared, and still it is known what has to come back.
         outputs.push(Output::Show(Show::Nothing));
-        if !matches!(self.page, Some(Show::Answer(_))) {
+        let connection = self.connection.clone().map(Notice::from);
+        let comes_back = match &self.page {
+            Some(Show::Answer(_)) => true,
+            Some(Show::Notice(notice)) => {
+                self.stuck.as_ref() == Some(notice) || connection.as_ref() == Some(notice)
+            }
+            _ => false,
+        };
+        if !comes_back {
             self.page = None;
         }
     }
@@ -591,29 +726,68 @@ impl Talk {
     /// Opens or closes the microphone, if that has to change. Closing it makes the
     /// speech program forget the clips.
     fn set_microphone(&mut self, outputs: &mut Vec<Output>) {
-        let microphone = self.speech && self.away_since.is_none();
+        let microphone = self.speech && self.away_since.is_none() && self.stuck.is_none();
         if microphone != self.microphone {
             self.microphone = microphone;
             self.clips.clear();
+            if microphone {
+                // Both devices are opened anew, and tell anew what is wrong.
+                self.deaf = None;
+                self.no_speaker = false;
+            }
             outputs.push(Output::Microphone(microphone));
         }
     }
 
-    fn set_quiet(&mut self, quiet: bool, outputs: &mut Vec<Output>) {
+    fn trouble(&mut self, trouble: Trouble, now: Instant, outputs: &mut Vec<Output>) {
+        if trouble == Trouble::SpeechProgramStopped {
+            if !mem::take(&mut self.speech) {
+                return;
+            }
+            self.stop_sound(outputs);
+            self.deaf = Some(trouble);
+            self.set_microphone(outputs);
+        } else if !self.microphone {
+            // It comes late, from devices that are closed.
+            return;
+        } else if trouble == Trouble::NoSpeaker {
+            self.no_speaker = true;
+            self.stop_sound(outputs);
+        } else {
+            self.deaf = Some(trouble);
+            for clip in &mut self.clips {
+                clip.holds = false;
+            }
+        }
+        let is_of_no_matter = trouble == Trouble::NoSpeaker && self.quiet;
+        if self.stuck.is_none() && !is_of_no_matter {
+            self.notify(trouble.notice(), outputs);
+        }
+        self.decide(now, outputs);
+    }
+
+    fn set_quiet(&mut self, quiet: bool, now: Instant, outputs: &mut Vec<Output>) {
         if quiet {
             self.interrupt(outputs);
         }
         self.quiet = quiet;
         outputs.push(Output::Quiet(quiet));
         self.show_quiet(outputs);
-        self.go_on(outputs);
+        self.go_on(now, outputs);
     }
 
     fn show_quiet(&mut self, outputs: &mut Vec<Output>) {
+        if self.stuck.is_some() {
+            return;
+        }
         let notice = if self.quiet {
             Notice::Quiet
+        } else if self.deaf == Some(Trouble::SpeechProgramStopped) {
+            Notice::SpeechProgramStopped
         } else if !self.speech {
             Notice::NeedsSpeechFiles
+        } else if self.no_speaker {
+            Notice::NoSpeaker
         } else {
             Notice::Speaking
         };
@@ -628,6 +802,7 @@ impl Talk {
         self.clips.push_back(Clip {
             over: over.unwrap_or_default(),
             goes_on: false,
+            holds: true,
         });
         let is_unanswered = self
             .unanswered()
@@ -658,25 +833,29 @@ impl Talk {
             return;
         };
         let text = text.trim();
-        // What this text holds once more.
-        let before = last_spoken(&self.unsent)
-            .or_else(|| self.unanswered()?.last_spoken())
-            .filter(|_| goes_on && self.last_text_counts);
+        let before = if goes_on { self.last_text.as_str() } else { "" };
         let words = words(text);
-        let words_before = before.map(self::words).unwrap_or_default();
         let new_words = words
-            .strip_prefix(words_before.as_slice())
+            .strip_prefix(self::words(before).as_slice())
             .unwrap_or(&words);
+        let part = last_spoken(&self.unsent).or_else(|| self.unanswered()?.last_spoken());
+        let is_same =
+            |before: &str| goes_on && letters_and_digits(text) == letters_and_digits(before);
         let is_new = !new_words.is_empty()
-            && before.map(letters_and_digits) != Some(letters_and_digits(text))
+            && !is_same(before)
+            && !part.is_some_and(is_same)
             && !is_echo(new_words, &clip.over);
-        let replaces = before.is_some();
-        if !replaces && !text.is_empty() {
-            self.last_text_counts = is_new;
+        let replaces = goes_on && self.last_text_counts && part.is_some();
+        if !text.is_empty() {
+            self.last_text = text.to_string();
+            self.last_text_counts = replaces || is_new;
         }
         if is_new {
             self.language = language;
             self.last_words_at = now;
+            if !clip.holds {
+                self.interrupt(outputs);
+            }
             self.add_text(text.to_string(), replaces);
             if self.is_hearing() {
                 self.show_unsent(outputs);
@@ -685,7 +864,7 @@ impl Talk {
                 self.let_last_clip_go_on(outputs);
             }
         }
-        self.decide(outputs);
+        self.decide(now, outputs);
     }
 
     fn add_text(&mut self, text: String, replaces: bool) {
@@ -698,7 +877,7 @@ impl Talk {
     }
 
     /// Does what the student said, once all of it is known.
-    fn decide(&mut self, outputs: &mut Vec<Output>) {
+    fn decide(&mut self, now: Instant, outputs: &mut Vec<Output>) {
         if self.is_hearing() {
             return;
         }
@@ -718,28 +897,28 @@ impl Talk {
             if let Some(answer) = &mut self.answer {
                 answer.restated = None;
             }
-            self.obey(command, outputs);
+            self.obey(command, now, outputs);
         } else if restated.is_some() || !self.unsent.is_empty() {
-            self.ask(outputs);
+            self.ask(now, outputs);
         } else {
-            self.go_on(outputs);
+            self.go_on(now, outputs);
         }
     }
 
-    fn obey(&mut self, command: Command, outputs: &mut Vec<Output>) {
+    fn obey(&mut self, command: Command, now: Instant, outputs: &mut Vec<Output>) {
         match command {
-            Command::Quiet(quiet) if quiet != self.quiet => self.set_quiet(quiet, outputs),
+            Command::Quiet(quiet) if quiet != self.quiet => self.set_quiet(quiet, now, outputs),
             Command::Quiet(_) => {
                 self.show_quiet(outputs);
-                self.go_on(outputs);
+                self.go_on(now, outputs);
             }
-            Command::Stop => self.stop(outputs),
+            Command::Stop => self.stop(now, outputs),
             Command::Language(language) => {
                 if language != self.language {
                     self.language = language;
                     outputs.push(Output::Listen(language));
                 }
-                self.go_on(outputs);
+                self.go_on(now, outputs);
             }
         }
     }
@@ -761,14 +940,22 @@ impl Talk {
             .filter(|answer| answer.heard_part().is_empty())
     }
 
-    fn ask(&mut self, outputs: &mut Vec<Output>) {
+    fn ask(&mut self, now: Instant, outputs: &mut Vec<Output>) {
+        self.connection = None;
+        self.pending = None;
+        self.make_question(outputs);
+        self.send(now, outputs);
+    }
+
+    /// Makes one question of all that was said since the last one was answered.
+    fn make_question(&mut self, outputs: &mut Vec<Output>) {
         let mut said = mem::take(&mut self.unsent);
         let mut heard = self.heard_before.take();
         let mut replaces = false;
         if let Some(unanswered) = self.unanswered() {
             said.splice(0..0, unanswered.said_so_far());
             heard = unanswered.question.heard.clone();
-            replaces = true;
+            replaces = unanswered.is_known;
         }
         if let Some(part) = self.stop_answer(outputs) {
             heard = Some(part);
@@ -781,13 +968,49 @@ impl Talk {
         };
         // After `Keep`, which lets the words on the page leave after a while.
         self.show(Show::Question(question.text.clone()), outputs);
-        self.last_turn += 1;
-        let turn = TurnId(self.last_turn);
-        self.answer = Some(Answer::new(turn, question.clone(), said));
-        outputs.push(Output::Ask { turn, question });
+        self.answer = Some(Answer::new(question, said));
     }
 
-    fn stop(&mut self, outputs: &mut Vec<Output>) {
+    /// Opens a session if there is none, and asks the question if one waits.
+    fn send(&mut self, now: Instant, outputs: &mut Vec<Output>) {
+        self.retry_at = None;
+        self.open_session(outputs);
+        if let Some(answer) = &mut self.answer
+            && answer.progress == Progress::Unasked
+        {
+            self.last_turn += 1;
+            answer.turn = TurnId(self.last_turn);
+            answer.is_known = true;
+            answer.progress = Progress::Running { since: now };
+            answer.reply = Reply::new();
+            outputs.push(Output::Ask {
+                turn: answer.turn,
+                question: answer.question.clone(),
+            });
+        }
+    }
+
+    fn open_session(&mut self, outputs: &mut Vec<Output>) {
+        if mem::replace(&mut self.session_is_open, true) {
+            return;
+        }
+        outputs.push(Output::Open);
+        if let Some(answer) = &mut self.answer {
+            // The new session has not heard of the question before.
+            answer.is_known = false;
+            answer.question.replaces = false;
+        }
+    }
+
+    fn get_unstuck(&mut self, outputs: &mut Vec<Output>) {
+        if let Some(notice) = self.stuck.take() {
+            self.open_session(outputs);
+            self.set_microphone(outputs);
+            self.take_off(notice, outputs);
+        }
+    }
+
+    fn stop(&mut self, now: Instant, outputs: &mut Vec<Output>) {
         self.interrupt(outputs);
         if self.answer.is_none() {
             return;
@@ -799,6 +1022,13 @@ impl Talk {
         } else if !is_kept {
             // Without a `Keep` nothing else would take the words off the page.
             self.show(Show::Nothing, outputs);
+        }
+        if self.session_is_open {
+            self.connection = None;
+            self.retry_at = None;
+        }
+        if let Some(problem) = self.pending.take() {
+            self.meet(problem, now, outputs);
         }
     }
 
@@ -833,7 +1063,7 @@ impl Talk {
     /// part and not all or nothing.
     fn stop_answer(&mut self, outputs: &mut Vec<Output>) -> Option<String> {
         let answer = self.answer.take()?;
-        if !answer.done {
+        if answer.is_running() {
             outputs.push(Output::StopPartner);
         }
         self.keep_heard_part(answer, outputs)
@@ -845,32 +1075,124 @@ impl Talk {
             return None;
         }
         // Somebody may speak on the last syllable.
-        let cut = !answer.done || heard != answer.sentences;
+        let cut = answer.progress != Progress::Complete || heard != answer.sentences;
         let text = spoken_together(&heard);
         self.keep(answer.question, heard, cut, outputs);
         cut.then_some(text)
     }
 
-    fn partner(&mut self, event: PartnerEvent, outputs: &mut Vec<Output>) {
+    fn partner(&mut self, event: PartnerEvent, now: Instant, outputs: &mut Vec<Output>) {
+        // What still comes from a session that is over does not matter.
+        if !self.session_is_open {
+            return;
+        }
         match event {
+            PartnerEvent::Ready => self.connected(outputs),
             PartnerEvent::Text { turn, text } => {
-                self.read(turn, |reply| reply.push(&text), false, outputs)
+                self.read(turn, |reply| reply.push(&text), false, now, outputs)
             }
-            PartnerEvent::Done { turn } => self.read(turn, Reply::finish, true, outputs),
-            PartnerEvent::Failed { turn, problem } => {
-                if turn.is_none() || turn == self.answer.as_ref().map(|answer| answer.turn) {
-                    self.interrupt(outputs);
-                    if let Some(answer) = self.answer.take() {
-                        self.heard_before = self.keep_heard_part(answer, outputs);
+            PartnerEvent::Done { turn } => self.read(turn, Reply::finish, true, now, outputs),
+            PartnerEvent::Waiting { turn, problem } => {
+                if turn.is_some() && !self.is_running(turn) {
+                    return;
+                }
+                if let Some(answer) = &mut self.answer {
+                    if answer.is_running() {
+                        answer.progress = Progress::Running { since: now };
                     }
-                    self.show(Show::Notice(problem.into()), outputs);
+                    if answer.is_being_heard() {
+                        return;
+                    }
+                }
+                self.connection = Some(problem.clone());
+                self.notify(problem.into(), outputs);
+            }
+            PartnerEvent::Failed { turn, problem } => {
+                if turn.is_some() && !self.is_running(turn) {
+                    return;
+                }
+                if turn.is_none() {
+                    self.session_is_open = false;
+                }
+                if problem == Problem::Stopped {
+                    self.session_is_open = false;
+                    let before = self.last_stop.replace(now);
+                    self.stopped_twice =
+                        before.is_some_and(|before| now.duration_since(before) < RESTART);
+                }
+                self.break_off(problem, now, outputs);
+            }
+        }
+    }
+
+    fn is_running(&self, turn: Option<TurnId>) -> bool {
+        self.answer
+            .as_ref()
+            .is_some_and(|answer| answer.is_running() && Some(answer.turn) == turn)
+    }
+
+    fn connected(&mut self, outputs: &mut Vec<Output>) {
+        if let Some(problem) = self.connection.take() {
+            self.take_off(problem.into(), outputs);
+        }
+    }
+
+    /// No more will come of the answer. What has come is still said.
+    fn break_off(&mut self, problem: Problem, now: Instant, outputs: &mut Vec<Output>) {
+        match &mut self.answer {
+            Some(answer) if answer.progress != Progress::Unasked => {
+                if answer.is_running() {
+                    answer.progress = Progress::Broken;
+                }
+                self.pending = Some(problem);
+                self.go_on(now, outputs);
+            }
+            _ => self.meet(problem, now, outputs),
+        }
+    }
+
+    /// Does what can be done about a problem. A question that waits is asked again
+    /// if that can help.
+    fn meet(&mut self, problem: Problem, now: Instant, outputs: &mut Vec<Output>) {
+        self.connection = None;
+        self.retry_at = None;
+        match &problem {
+            Problem::NotInstalled | Problem::SignedOut | Problem::Unavailable(_) => {
+                if !self.unsent.is_empty() {
+                    self.make_question(outputs);
+                }
+                self.session_is_open = false;
+                self.stuck = Some(problem.clone().into());
+                self.set_microphone(outputs);
+            }
+            Problem::Offline => {
+                if self.answer.is_some() || !self.session_is_open {
+                    self.connection = Some(Problem::Offline);
+                    self.retry_at = Some(now + RETRY);
                 }
             }
-            PartnerEvent::Waiting { problem, .. } => {
-                self.show(Show::Notice(problem.into()), outputs)
+            Problem::Stopped if !self.stopped_twice => {
+                self.open_session(outputs);
+                if self.is_hearing() {
+                    // Whoever is speaking may well go on from the question.
+                    self.retry_at = Some(now);
+                } else {
+                    self.send(now, outputs);
+                }
+                return;
             }
-            PartnerEvent::Ready => {}
+            Problem::Stopped => {
+                self.notify(problem.into(), outputs);
+                self.end(EndReason::ClaudeStopped, now, outputs);
+                return;
+            }
+            Problem::Busy | Problem::Limit { .. } | Problem::TooLong | Problem::Other(_) => {
+                if let Some(answer) = self.answer.take() {
+                    self.heard_before = answer.question.heard;
+                }
+            }
         }
+        self.notify(problem.into(), outputs);
     }
 
     fn read(
@@ -878,48 +1200,55 @@ impl Talk {
         turn: TurnId,
         read: impl FnOnce(&mut Reply) -> Vec<Part>,
         done: bool,
+        now: Instant,
         outputs: &mut Vec<Output>,
     ) {
-        let Some(answer) = self
-            .answer
-            .as_mut()
-            .filter(|answer| answer.turn == turn && !answer.done)
-        else {
+        if !self.is_running(Some(turn)) {
+            return;
+        }
+        self.connected(outputs);
+        let Some(answer) = &mut self.answer else {
             return;
         };
-        answer.done = done;
+        answer.progress = if done {
+            Progress::Complete
+        } else {
+            Progress::Running { since: now }
+        };
         for part in read(&mut answer.reply) {
             match part {
                 Part::NotForMe => answer.not_for_me = true,
                 Part::Sentence(sentence) => answer.sentences.push(sentence),
             }
         }
-        self.go_on(outputs);
+        self.go_on(now, outputs);
     }
 
     /// Does all that can be done with the answer now: say what has come, write it,
     /// or bring it to its end.
-    fn go_on(&mut self, outputs: &mut Vec<Output>) {
+    fn go_on(&mut self, now: Instant, outputs: &mut Vec<Output>) {
         let speaks = self.speaks();
-        let is_held = self.is_hearing() || self.away_since.is_some();
+        let is_hearing = self.is_hearing();
         let Some(answer) = &mut self.answer else {
             return;
         };
         answer.written |= !speaks && !answer.sentences.is_empty();
-        if is_held {
+        let has_come = !answer.sentences.is_empty() || answer.not_for_me;
+        let is_lost = answer.progress == Progress::Broken && !has_come;
+        // Nobody has to be there for a question to be asked again.
+        if is_hearing || self.away_since.is_some() && !is_lost {
             return;
         }
         if !answer.written {
             self.give_to_voice(outputs);
         }
-        let is_over = |answer: &mut Answer| {
-            answer.not_for_me
-                || answer.done && (answer.written || answer.finished == answer.sentences.len())
-        };
-        let Some(answer) = self.answer.take_if(is_over) else {
+        let Some(mut answer) = self.answer.take_if(|answer| answer.is_over()) else {
             return;
         };
-        if answer.not_for_me && !answer.question.typed {
+        if is_lost {
+            answer.progress = Progress::Unasked;
+            self.answer = Some(answer);
+        } else if answer.not_for_me && !answer.question.typed {
             self.show(Show::Nothing, outputs);
         } else if answer.sentences.is_empty() {
             self.show(Show::Notice(Notice::NoAnswer), outputs);
@@ -932,7 +1261,14 @@ impl Talk {
                 outputs.extend(places.next().map(Output::MoveLine));
                 self.show(Show::Answer(answer.sentences.clone()), outputs);
             }
-            self.keep(answer.question, answer.sentences, false, outputs);
+            let cut = answer.progress != Progress::Complete;
+            if cut {
+                self.heard_before = Some(spoken_together(&answer.sentences));
+            }
+            self.keep(answer.question, answer.sentences, cut, outputs);
+        }
+        if let Some(problem) = self.pending.take() {
+            self.meet(problem, now, outputs);
         }
     }
 
@@ -1025,7 +1361,7 @@ impl Talk {
             answer.finish_next();
         }
         self.last_words_at = now;
-        self.go_on(outputs);
+        self.go_on(now, outputs);
     }
 }
 
@@ -1131,6 +1467,101 @@ fn spoken_together(sentences: &[Sentence]) -> String {
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+    use rand::{Rng as _, SeedableRng as _, rngs::StdRng};
+
+    /// What has to be true whatever happens. Every test looks at it.
+    #[derive(Debug, Default)]
+    struct Promises {
+        inputs: Vec<String>,
+        away: bool,
+        quiet: bool,
+        ended: bool,
+        microphone: bool,
+        session_is_open: bool,
+        /// Something failed since the last `Open`.
+        may_open: bool,
+        /// There are new words since the last `Ask`, or something failed.
+        may_ask: bool,
+        last_asked: String,
+        last_turn: u64,
+        last_sentence: u64,
+    }
+
+    impl Promises {
+        fn expect(&mut self, input: &Input) {
+            self.inputs.push(format!("{input:?}"));
+            match input {
+                Input::NoteLeft => self.away = true,
+                Input::NoteBack => self.away = false,
+                Input::Typed(_) => self.may_ask = true,
+                Input::Heard { text, goes_on, .. } => {
+                    let asked = letters_and_digits(&self.last_asked);
+                    let is_a_cough = *goes_on && letters_and_digits(text) == asked;
+                    self.may_ask |= holds_words(text) && !is_a_cough;
+                }
+                Input::Partner(PartnerEvent::Failed { turn, .. }) => {
+                    self.may_ask = true;
+                    self.may_open = true;
+                    self.session_is_open &= turn.is_some();
+                }
+                _ => {}
+            }
+        }
+
+        fn check(&mut self, input: Option<&Input>, outputs: &[Output], talk: &Talk, now: Instant) {
+            let lines: Vec<_> = outputs.iter().map(line).collect();
+            let story = format!("{:#?} gave {lines:?}", self.inputs);
+            assert!(outputs.is_empty() || !self.ended, "after the end: {story}");
+            for output in outputs {
+                assert!(!self.ended, "the end is not the last: {story}");
+                match output {
+                    Output::Open => {
+                        let may_open = mem::take(&mut self.may_open) || input.is_none();
+                        assert!(may_open, "opened without need: {story}");
+                        self.session_is_open = true;
+                    }
+                    Output::Ask { turn, question } => {
+                        assert!(self.session_is_open, "nobody to ask: {story}");
+                        assert!(mem::take(&mut self.may_ask), "asked twice: {story}");
+                        assert!(turn.0 > self.last_turn, "an old turn: {story}");
+                        self.last_turn = turn.0;
+                        self.last_asked.clone_from(&question.text);
+                    }
+                    // The answer did not come in time.
+                    Output::StopPartner if input == Some(&Input::Tick) => self.may_ask = true,
+                    Output::Microphone(on) => {
+                        assert!(input.is_none() || *on != self.microphone, "again: {story}");
+                        assert!(!on || !self.away, "it hears the student away: {story}");
+                        self.microphone = *on;
+                    }
+                    Output::Say { id, .. } => {
+                        assert!(!self.away && !self.quiet, "not silent: {story}");
+                        assert!(id.0 > self.last_sentence, "an old sentence: {story}");
+                        self.last_sentence = id.0;
+                    }
+                    Output::Show(_) | Output::MoveLine(_) => {
+                        assert!(
+                            !self.away || input == Some(&Input::NoteLeft),
+                            "shown to nobody: {story}"
+                        );
+                    }
+                    Output::Quiet(quiet) => self.quiet = *quiet,
+                    Output::End(_) => self.ended = true,
+                    _ => {}
+                }
+            }
+            match talk.next_wake() {
+                Some(wake) => assert!(wake > now && !self.ended, "it wakes too late: {story}"),
+                None => assert!(self.ended, "it never wakes: {story}"),
+            }
+            assert_eq!(talk.state() == State::Ended, self.ended, "{story}");
+            assert_eq!(
+                talk.state() == State::Away,
+                self.away && !self.ended,
+                "{story}"
+            );
+        }
+    }
 
     /// Plays a talk. Every step gives what it led to as short lines.
     struct Script {
@@ -1138,16 +1569,23 @@ mod tests {
         now: Instant,
         /// What the player has to say.
         to_say: VecDeque<SentenceId>,
+        promises: Promises,
     }
 
     impl Script {
         fn start(options: TalkOptions) -> (Self, Vec<String>) {
             let now = Instant::now();
+            let mut promises = Promises {
+                quiet: options.quiet,
+                ..Default::default()
+            };
             let (talk, outputs) = Talk::start(options, now);
+            promises.check(None, &outputs, &talk, now);
             let mut script = Self {
                 talk,
                 now,
                 to_say: VecDeque::new(),
+                promises,
             };
             let lines = script.lines(outputs);
             (script, lines)
@@ -1166,8 +1604,47 @@ mod tests {
         }
 
         fn on(&mut self, input: Input) -> Vec<String> {
-            let outputs = self.talk.handle(input, self.now);
+            self.promises.expect(&input);
+            let outputs = self.talk.handle(input.clone(), self.now);
+            self.promises
+                .check(Some(&input), &outputs, &self.talk, self.now);
             self.lines(outputs)
+        }
+
+        /// Whatever has happened, a question is asked and answered, or the talk is
+        /// over.
+        fn goes_on_or_ends(&mut self) {
+            self.on(Input::NoteBack);
+            while self.talk.state() == State::Hearing {
+                self.on(heard(""));
+            }
+            if self.talk.state() != State::Ended {
+                let asked = self.type_in("Does it go on?");
+                let story = format!("{:#?} gave {asked:?}", self.promises.inputs);
+                assert!(
+                    asked.last().is_some_and(
+                        |line| line.starts_with("ask ") && line.contains("Does it go on?")
+                    ),
+                    "{story}"
+                );
+                self.reply("Yes.");
+                self.sound_all();
+                let turn = self.talk.turns().last();
+                assert!(
+                    turn.is_some_and(|turn| turn.question.ends_with("Does it go on?")
+                        && turn.answer.len() == 1
+                        && !turn.cut),
+                    "{turn:?} {story}"
+                );
+                let state = self.talk.state();
+                assert!(
+                    matches!(state, State::Listening | State::CannotHear),
+                    "{state:?} {story}"
+                );
+                self.on(Input::End);
+            }
+            assert_eq!(self.talk.state(), State::Ended);
+            assert_eq!(self.type_in("Hello?"), NOTHING);
         }
 
         fn wait(&mut self, seconds: u64) -> Vec<String> {
@@ -2178,6 +2655,7 @@ mod tests {
     fn a_cough_after_a_question_changes_nothing() {
         for cough in [
             went_on("Why is the forty eight, there?"),
+            went_on("Why is the fortyeight there?"),
             went_on(""),
             heard(""),
         ] {
@@ -2187,6 +2665,19 @@ mod tests {
             assert_eq!(script.reply("For the bending."), NOTHING);
             assert_eq!(script.on(cough), ["say 1: For the bending."]);
         }
+    }
+
+    #[test]
+    fn a_cough_after_shift_does_not_ask_again() {
+        let mut script = asked_why();
+        script.sound(0);
+        assert_eq!(
+            script.on(Input::SpeechStarted),
+            ["stop sound", "cut: ", "goes on"]
+        );
+        script.on(Input::Hush);
+        assert_eq!(script.on(went_on("Why is this?")), NOTHING);
+        assert_eq!(script.talk.state(), State::Listening);
     }
 
     #[test]
@@ -2223,6 +2714,22 @@ mod tests {
                 .last()
                 .map(String::as_str),
             Some("ask 3: why is this one cubed (replaces)")
+        );
+    }
+
+    #[test]
+    fn going_on_from_a_command_keeps_the_question() {
+        let mut script = Script::new();
+        script.hear("why is this");
+        script.on(Input::SpeechStarted);
+        script.on(heard("speak"));
+        script.on(Input::SpeechStarted);
+        assert_eq!(
+            script
+                .on(went_on("speak of the cube"))
+                .last()
+                .map(String::as_str),
+            Some("ask 2: why is this speak of the cube (replaces)")
         );
     }
 
@@ -2405,6 +2912,7 @@ mod tests {
     #[test]
     fn ten_minutes_away_end_it() {
         let mut script = asked_why();
+        script.done();
         script.sound(5);
         script.wait(20);
         script.on(Input::NoteLeft);
@@ -2664,6 +3172,745 @@ mod tests {
                 "end: Asked, 1"
             ]
         );
+    }
+
+    fn failed(turn: Option<u64>, problem: Problem) -> Input {
+        Input::Partner(PartnerEvent::Failed {
+            turn: turn.map(TurnId),
+            problem,
+        })
+    }
+
+    fn waiting(turn: Option<u64>, problem: Problem) -> Input {
+        Input::Partner(PartnerEvent::Waiting {
+            turn: turn.map(TurnId),
+            problem,
+        })
+    }
+
+    #[test]
+    fn offline_keeps_the_question() {
+        let mut script = Script::new();
+        script.hear("why?");
+        assert_eq!(
+            script.on(failed(Some(1), Problem::Offline)),
+            ["notice: Offline"]
+        );
+        assert_eq!(script.talk.state(), State::Listening);
+        assert_eq!(script.wakes_in(), Some(5));
+        assert_eq!(script.wait(4), NOTHING);
+        assert_eq!(script.wait(1), ["ask 2: why?"]);
+        assert_eq!(script.on(failed(Some(2), Problem::Offline)), NOTHING);
+        assert_eq!(script.wait(5), ["ask 3: why?"]);
+        assert_eq!(
+            script.text("Because.\n"),
+            ["question: why?", "say 1: Because."]
+        );
+        script.done();
+        assert_eq!(
+            script.sound_all(),
+            ["show: Because.", "keep: why? -> Because."]
+        );
+    }
+
+    #[test]
+    fn offline_while_opening() {
+        let mut script = Script::new();
+        assert_eq!(
+            script.on(failed(None, Problem::Offline)),
+            ["notice: Offline"]
+        );
+        assert_eq!(script.wait(5), ["open"]);
+        assert_eq!(script.on(failed(None, Problem::Offline)), NOTHING);
+        assert_eq!(
+            script.hear("why?"),
+            ["question: why?", "open", "ask 1: why?"]
+        );
+        assert_eq!(
+            script.on(failed(None, Problem::Offline)),
+            ["notice: Offline"]
+        );
+        assert_eq!(script.wait(5), ["open", "ask 2: why?"]);
+        assert_eq!(
+            script.on(Input::Partner(PartnerEvent::Ready)),
+            ["question: why?"]
+        );
+        assert_eq!(script.talk.state(), State::Thinking);
+
+        let mut script = Script::new();
+        script.on(failed(None, Problem::Offline));
+        script.wait(5);
+        assert_eq!(
+            script.on(Input::Partner(PartnerEvent::Ready)),
+            ["show nothing"]
+        );
+    }
+
+    #[test]
+    fn going_on_talking_while_offline() {
+        let mut script = Script::new();
+        script.hear("why is this");
+        script.on(failed(Some(1), Problem::Offline));
+        assert_eq!(script.on(Input::SpeechStarted), ["goes on"]);
+        // Not while somebody speaks.
+        assert_eq!(script.wait(5), NOTHING);
+        assert_eq!(
+            script.on(heard("cubed")),
+            [
+                "question: why is this cubed",
+                "ask 2: why is this cubed (replaces)"
+            ]
+        );
+        assert_eq!(
+            script.on(failed(Some(2), Problem::Offline)),
+            ["notice: Offline"]
+        );
+        assert_eq!(script.wait(5), ["ask 3: why is this cubed (replaces)"]);
+
+        // A new session has nothing to replace.
+        script.on(failed(None, Problem::Offline));
+        assert_eq!(script.wait(5), ["open", "ask 4: why is this cubed"]);
+        script.on(failed(Some(4), Problem::Offline));
+        assert_eq!(script.hear("stop"), ["goes on", "show nothing"]);
+        assert_eq!(script.wait(5), NOTHING);
+    }
+
+    #[test]
+    fn waiting_shows_the_notice_only() {
+        let mut script = Script::new();
+        script.hear("why?");
+        assert_eq!(
+            script.on(waiting(Some(1), Problem::Offline)),
+            ["notice: Offline"]
+        );
+        assert_eq!(script.wait(20), NOTHING);
+        assert_eq!(script.on(waiting(Some(1), Problem::Offline)), NOTHING);
+        assert_eq!(script.wait(29), NOTHING);
+        // The question is kept also when Claude Code says nothing more.
+        assert_eq!(script.wait(1), ["stop claude"]);
+        assert_eq!(script.wait(5), ["ask 2: why?"]);
+        assert_eq!(
+            script.reply("Because."),
+            ["question: why?", "say 1: Because."]
+        );
+    }
+
+    #[test]
+    fn signed_out() {
+        for (problem, notice) in [
+            (Problem::SignedOut, "notice: SignIn"),
+            (Problem::NotInstalled, "notice: NotInstalled"),
+            (
+                Problem::Unavailable("No such model.".to_string()),
+                "notice: Unavailable(\"No such model.\")",
+            ),
+        ] {
+            let mut script = Script::new();
+            script.hear("why?");
+            assert_eq!(
+                script.on(failed(None, problem.clone())),
+                ["microphone false", notice]
+            );
+            assert_eq!(script.talk.state(), State::Stuck);
+            assert_eq!(script.wakes_in(), Some(600));
+            assert_eq!(script.hear("hello?"), NOTHING);
+            assert_eq!(script.on(Input::SetQuiet(true)), ["quiet true"]);
+            script.on(Input::SetQuiet(false));
+            assert_eq!(
+                script.on(Input::TryAgain),
+                ["open", "microphone true", "question: why?", "ask 2: why?"]
+            );
+            assert_eq!(script.on(Input::TryAgain), NOTHING);
+
+            // Writing a question tries again too.
+            script.on(failed(Some(2), problem.clone()));
+            assert_eq!(
+                script.type_in("and that?"),
+                [
+                    "open",
+                    "microphone true",
+                    "question: why?",
+                    "question: why? and that?",
+                    "ask 3: why? and that? (typed)"
+                ]
+            );
+
+            let mut script = Script::new();
+            script.on(failed(None, problem));
+            assert_eq!(
+                script.on(Input::TryAgain),
+                ["open", "microphone true", "show nothing"]
+            );
+        }
+    }
+
+    #[test]
+    fn signed_out_while_speaking() {
+        let mut script = Script::new();
+        script.on(Input::SpeechStarted);
+        script.on(Input::SpeechStarted);
+        script.on(heard("why?"));
+        assert_eq!(
+            script.on(failed(None, Problem::SignedOut)),
+            ["question: why?", "microphone false", "notice: SignIn"]
+        );
+        assert_eq!(
+            script.on(Input::TryAgain).last().map(String::as_str),
+            Some("ask 1: why?")
+        );
+    }
+
+    #[test]
+    fn signing_in_while_away() {
+        let mut script = Script::new();
+        script.hear("why?");
+        script.on(failed(None, Problem::SignedOut));
+        assert_eq!(script.on(Input::NoteLeft), ["show nothing"]);
+        assert_eq!(script.on(Input::TryAgain), ["open", "ask 2: why?"]);
+        assert_eq!(script.reply("Because."), NOTHING);
+        assert_eq!(
+            script.on(Input::NoteBack),
+            ["microphone true", "question: why?", "say 1: Because."]
+        );
+
+        // Back without having signed in.
+        let mut script = Script::new();
+        script.hear("why?");
+        script.on(failed(None, Problem::SignedOut));
+        script.on(Input::NoteLeft);
+        assert_eq!(script.on(Input::NoteBack), ["notice: SignIn"]);
+        assert_eq!(script.talk.state(), State::Stuck);
+    }
+
+    #[test]
+    fn a_problem_while_away_is_shown_on_coming_back() {
+        let mut script = Script::new();
+        script.hear("why?");
+        script.on(Input::NoteLeft);
+        assert_eq!(script.on(failed(Some(1), Problem::Offline)), NOTHING);
+        assert_eq!(script.wait(100), NOTHING);
+        assert_eq!(
+            script.on(Input::NoteBack),
+            ["microphone true", "notice: Offline", "ask 2: why?"]
+        );
+    }
+
+    #[test]
+    fn claude_stops_once() {
+        let mut script = Script::new();
+        script.hear("why?");
+        script.reply("One.");
+        script.sound_all();
+        script.hear("and now?");
+        script.text("Half a sen");
+        assert_eq!(
+            script.on(failed(None, Problem::Stopped)),
+            ["open", "ask 3: and now?"]
+        );
+        assert_eq!(script.talk.turns().len(), 1);
+        assert_eq!(script.reply("Two."), ["say 2: Two."]);
+        script.sound_all();
+        script.wait(60);
+        assert_eq!(script.on(failed(None, Problem::Stopped)), ["open"]);
+    }
+
+    #[test]
+    fn claude_stops_while_the_student_goes_on() {
+        for (words, ask) in [
+            (heard(""), "ask 2: why is this"),
+            (heard("cubed"), "ask 2: why is this cubed"),
+        ] {
+            let mut script = Script::new();
+            script.hear("why is this");
+            script.on(failed(Some(1), Problem::Offline));
+            script.on(Input::SpeechStarted);
+            assert_eq!(script.on(failed(None, Problem::Stopped)), ["open"]);
+            assert_eq!(script.on(words).last().map(String::as_str), Some(ask));
+        }
+    }
+
+    #[test]
+    fn a_session_that_is_over_has_nothing_to_say() {
+        let mut script = Script::new();
+        script.hear("why?");
+        script.on(failed(None, Problem::SignedOut));
+        for input in [
+            failed(None, Problem::Stopped),
+            failed(Some(1), Problem::Busy),
+            waiting(None, Problem::Offline),
+            Input::Partner(PartnerEvent::Ready),
+        ] {
+            assert_eq!(script.on(input), NOTHING);
+        }
+        assert_eq!(script.talk.state(), State::Stuck);
+    }
+
+    #[test]
+    fn claude_stops_twice_in_a_minute() {
+        let mut script = Script::new();
+        script.hear("why?");
+        script.on(failed(None, Problem::Stopped));
+        script.wait(29);
+        assert_eq!(
+            script.on(failed(None, Problem::Stopped)),
+            ["notice: ClaudeStopped", "end: ClaudeStopped, 0"]
+        );
+    }
+
+    #[test]
+    fn claude_stops_in_mid_answer() {
+        let mut script = asked_why();
+        script.sound(5);
+        assert_eq!(script.on(failed(None, Problem::Stopped)), NOTHING);
+        assert_eq!(script.talk.state(), State::Speaking);
+        assert_eq!(
+            script.sound_all(),
+            [
+                "line at 4",
+                "show: The length counts.",
+                "show: That is all.",
+                "keep (cut): why is this -> It is a cube. / The length counts. / That is all.",
+                "open",
+            ]
+        );
+        assert_eq!(
+            script.hear("and now?").last().map(String::as_str),
+            Some("ask 2: and now? (heard: It is a cube. The length counts. That is all.)")
+        );
+
+        // The student does not wait for the end.
+        let mut script = asked_why();
+        script.sound(5);
+        script.on(failed(None, Problem::Stopped));
+        assert_eq!(
+            script.hear("and now?"),
+            [
+                "stop sound",
+                "cut: It is",
+                "keep (cut): why is this -> It is",
+                "question: and now?",
+                "open",
+                "ask 2: and now? (heard: It is)",
+            ]
+        );
+
+        let mut script = asked_why();
+        script.sound(5);
+        script.on(failed(None, Problem::Stopped));
+        assert_eq!(
+            script.on(Input::Hush),
+            [
+                "stop sound",
+                "cut: It is",
+                "keep (cut): why is this -> It is",
+                "open"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_complete_answer_is_said_to_its_end() {
+        let mut script = asked_why();
+        script.done();
+        script.sound(5);
+        assert_eq!(script.on(failed(None, Problem::SignedOut)), NOTHING);
+        assert_eq!(
+            script.sound_all().split_off(3),
+            [
+                "keep: why is this -> It is a cube. / The length counts. / That is all.",
+                "microphone false",
+                "notice: SignIn",
+            ]
+        );
+    }
+
+    #[test]
+    fn no_answer_in_30_seconds() {
+        let mut script = Script::new();
+        script.hear("why?");
+        script.wait(20);
+        script.text("Beca");
+        assert_eq!(script.wakes_in(), Some(30));
+        assert_eq!(script.wait(29), NOTHING);
+        assert_eq!(script.wait(1), ["stop claude", "notice: NoAnswer"]);
+        assert_eq!(script.text("use.\n"), NOTHING);
+        assert_eq!(script.talk.state(), State::Listening);
+
+        // A question that goes on is not given up.
+        script.hear("why is this");
+        script.on(Input::SpeechStarted);
+        assert_eq!(script.wait(40), NOTHING);
+        assert_eq!(
+            script.on(heard("cubed")).last().map(String::as_str),
+            Some("ask 3: why is this cubed (replaces)")
+        );
+        script.on(Input::SpeechStarted);
+        script.now += Duration::from_secs(40);
+        assert_eq!(script.on(heard("")), ["stop claude", "notice: NoAnswer"]);
+
+        // What has come is said first.
+        let mut script = asked_why();
+        assert_eq!(script.wait(30), ["stop claude"]);
+        assert_eq!(
+            script.sound_all().last().map(String::as_str),
+            Some("notice: NoAnswer")
+        );
+        assert!(script.talk.turns().iter().all(|turn| turn.cut));
+    }
+
+    #[test]
+    fn limit_busy_and_too_long() {
+        for (problem, notice) in [
+            (Problem::Busy, "notice: Busy"),
+            (
+                Problem::Limit { until: Some(9) },
+                "notice: Limit { until: Some(9) }",
+            ),
+            (Problem::TooLong, "notice: TooLong"),
+            (Problem::Other("Oh.".to_string()), "notice: NoAnswer"),
+        ] {
+            let mut script = Script::new();
+            script.hear("why?");
+            assert_eq!(script.on(failed(Some(1), problem.clone())), [notice]);
+            assert_eq!(script.talk.state(), State::Listening);
+            assert_eq!(script.wakes_in(), Some(600));
+            assert_eq!(
+                script.hear("and now?"),
+                ["question: and now?", "ask 2: and now?"]
+            );
+            script.on(failed(None, problem));
+            assert_eq!(
+                script.hear("and now?"),
+                ["question: and now?", "open", "ask 3: and now?"]
+            );
+        }
+    }
+
+    #[test]
+    fn microphone_troubles() {
+        for (trouble, notice) in [
+            (Trouble::NoMicrophone, "notice: NoMicrophone"),
+            (Trouble::MicrophoneRefused, "notice: MicrophoneRefused"),
+            (Trouble::NoSoundArriving, "notice: NoSoundArriving"),
+        ] {
+            let mut script = Script::new();
+            assert_eq!(script.on(Input::Trouble(trouble)), [notice]);
+            assert_eq!(script.on(Input::Trouble(trouble)), NOTHING);
+            assert_eq!(script.talk.state(), State::CannotHear);
+            script.type_in("why?");
+            script.reply("One.");
+            script.sound_all();
+            assert_eq!(script.talk.turns().len(), 1);
+            assert_eq!(script.talk.state(), State::CannotHear);
+            script.on(Input::MicrophoneBack);
+            assert_eq!(script.talk.state(), State::Listening);
+            script.on(Input::Trouble(trouble));
+            assert_eq!(script.on(Input::MicrophoneBack), ["show nothing"]);
+
+            // In the middle of a clip.
+            script.hear("why");
+            script.on(Input::SpeechStarted);
+            assert_eq!(script.reply("One."), NOTHING);
+            assert_eq!(script.on(Input::Trouble(trouble)), [notice, "say 2: One."]);
+            assert_eq!(script.talk.state(), State::Thinking);
+            script.sound(2);
+            script.on(Input::MicrophoneBack);
+            // The words were not lost after all.
+            assert_eq!(
+                script.on(Input::SpeechStarted),
+                ["stop sound", "cut: ", "goes on"]
+            );
+            assert_eq!(script.on(heard("")), NOTHING);
+            assert_eq!(
+                script.on(heard("is it")).last().map(String::as_str),
+                Some("ask 3: why is it (replaces)")
+            );
+        }
+    }
+
+    #[test]
+    fn words_that_wait_are_asked_when_the_microphone_is_lost() {
+        let mut script = Script::new();
+        script.on(Input::SpeechStarted);
+        script.on(Input::SpeechStarted);
+        script.on(heard("why?"));
+        assert_eq!(
+            script.on(Input::Trouble(Trouble::NoMicrophone)),
+            ["notice: NoMicrophone", "question: why?", "ask 1: why?"]
+        );
+    }
+
+    #[test]
+    fn speech_program_stops() {
+        let mut script = asked_why();
+        script.sound(5);
+        script.on(Input::SpeechStarted);
+        assert_eq!(
+            script.on(Input::Trouble(Trouble::SpeechProgramStopped)),
+            ["microphone false", "notice: SpeechProgramStopped"]
+        );
+        assert_eq!(script.talk.state(), State::Thinking);
+        assert_eq!(
+            script.done(),
+            [
+                "line at 4",
+                "answer: It is a cube. / The length counts. / That is all.",
+                "keep: why is this -> It is a cube. / The length counts. / That is all.",
+            ]
+        );
+        assert_eq!(script.talk.state(), State::CannotHear);
+        script.type_in("and now?");
+        assert_eq!(
+            script.reply("Two."),
+            ["answer: Two.", "keep: and now? -> Two."]
+        );
+        script.on(Input::SetQuiet(true));
+        assert_eq!(
+            script.on(Input::SetQuiet(false)),
+            ["quiet false", "notice: SpeechProgramStopped"]
+        );
+        assert_eq!(
+            script.on(Input::SpeechReady),
+            ["listen en", "microphone true"]
+        );
+        assert_eq!(script.talk.state(), State::Listening);
+    }
+
+    #[test]
+    fn the_speech_program_comes_back() {
+        let mut script = Script::new();
+        script.on(Input::SpeechStarted);
+        assert_eq!(script.on(Input::SpeechProgramRestarted), ["listen en"]);
+        assert_eq!(script.talk.state(), State::Listening);
+        assert_eq!(script.on(heard("why")), NOTHING);
+
+        let mut script = asked_why();
+        script.sound_one();
+        script.sound(5);
+        for ids in [(4, 5), (6, 7), (8, 9)] {
+            assert_eq!(
+                script.on(Input::SpeechProgramRestarted),
+                [
+                    "stop sound".to_string(),
+                    "listen en".to_string(),
+                    format!("say {}: The length counts.", ids.0),
+                    format!("say {}: That is all.", ids.1),
+                ]
+            );
+            script.sound(5);
+        }
+    }
+
+    #[test]
+    fn no_loudspeaker_writes() {
+        let mut script = asked_why();
+        script.done();
+        script.sound(5);
+        assert_eq!(
+            script.on(Input::Trouble(Trouble::NoSpeaker)),
+            [
+                "stop sound",
+                "notice: NoSpeaker",
+                "line at 4",
+                "answer: It is a cube. / The length counts. / That is all.",
+                "keep: why is this -> It is a cube. / The length counts. / That is all.",
+            ]
+        );
+        assert_eq!(script.talk.state(), State::Listening);
+        script.hear("and now?");
+        assert_eq!(script.text("One.\n"), NOTHING);
+        // This answer was begun in writing.
+        assert_eq!(script.on(Input::LoudspeakerBack), NOTHING);
+        assert_eq!(script.done(), ["answer: One.", "keep: and now? -> One."]);
+        script.hear("and then?");
+        assert_eq!(script.reply("Two."), ["say 4: Two."]);
+        script.sound_all();
+
+        script.on(Input::Trouble(Trouble::NoSpeaker));
+        assert_eq!(script.on(Input::LoudspeakerBack), ["show nothing"]);
+
+        // A loudspeaker that came back while nobody was there is not told.
+        script.on(Input::Trouble(Trouble::NoSpeaker));
+        script.on(Input::NoteLeft);
+        script.on(Input::NoteBack);
+        script.hear("and then?");
+        assert_eq!(script.reply("Two."), ["say 5: Two."]);
+
+        let mut script = Script::quiet();
+        assert_eq!(script.on(Input::Trouble(Trouble::NoSpeaker)), NOTHING);
+        assert_eq!(
+            script.on(Input::SetQuiet(false)),
+            ["quiet false", "notice: NoSpeaker"]
+        );
+    }
+
+    /// One of everything that can happen, with ids that fit this moment.
+    fn everything(script: &Script) -> Vec<Vec<Input>> {
+        let turn = TurnId(script.talk.last_turn);
+        let mut all = vec![
+            vec![Input::SpeechStarted],
+            vec![Input::SpeechStarted, Input::SpeechStarted],
+            vec![Input::Typed("And that?".to_string())],
+            vec![Input::Hush],
+            vec![Input::SetQuiet(true)],
+            vec![Input::SetQuiet(false)],
+            vec![Input::End],
+            vec![Input::NoteLeft],
+            vec![Input::NoteBack],
+            vec![Input::NoteLeft, Input::NoteBack],
+            vec![Input::TryAgain],
+            vec![Input::Tick],
+            vec![Input::MicrophoneBack],
+            vec![Input::LoudspeakerBack],
+            vec![Input::SpeechProgramRestarted],
+            vec![Input::SpeechReady],
+            vec![Input::Partner(PartnerEvent::Ready)],
+            vec![Input::Partner(PartnerEvent::Text {
+                turn,
+                text: "@at 7\nMore of it.\n".to_string(),
+            })],
+            vec![Input::Partner(PartnerEvent::Text {
+                turn,
+                text: "@none\n".to_string(),
+            })],
+            vec![Input::Partner(PartnerEvent::Done { turn })],
+        ];
+        for text in ["", "And now?", "Stop.", "quiet", "speak", "in French"] {
+            let mut joined = "Why? ".to_string();
+            joined.push_str(text);
+            for words in [heard(text), went_on(&joined)] {
+                all.push(vec![words.clone()]);
+                all.push(vec![Input::SpeechStarted, words]);
+            }
+        }
+        for trouble in [
+            Trouble::NoMicrophone,
+            Trouble::MicrophoneRefused,
+            Trouble::NoSoundArriving,
+            Trouble::NoSpeaker,
+            Trouble::SpeechProgramStopped,
+        ] {
+            all.push(vec![Input::Trouble(trouble)]);
+        }
+        for problem in [
+            Problem::NotInstalled,
+            Problem::SignedOut,
+            Problem::Unavailable("No.".to_string()),
+            Problem::Offline,
+            Problem::Busy,
+            Problem::Limit { until: None },
+            Problem::TooLong,
+            Problem::Stopped,
+            Problem::Other("No.".to_string()),
+        ] {
+            all.push(vec![failed(None, problem.clone())]);
+            all.push(vec![failed(Some(turn.0), problem)]);
+        }
+        for problem in [Problem::Offline, Problem::Busy] {
+            all.push(vec![waiting(None, problem.clone())]);
+            all.push(vec![waiting(Some(turn.0), problem)]);
+        }
+        if let Some(id) = script.to_say.front().copied() {
+            all.push(vec![Input::SoundReached { id, spoken: 4 }]);
+        }
+        all
+    }
+
+    #[test]
+    fn everything_at_every_moment() {
+        type Step = fn(&mut Script) -> Vec<String>;
+        let steps: [Step; 14] = [
+            |script| script.on(Input::SpeechStarted),
+            |script| script.on(heard("Why?")),
+            |script| script.text("One and one.\nTwo"),
+            |script| script.sound_if_any(5),
+            |script| script.text(" and two.\n"),
+            |script| script.finish_if_any(),
+            |script| script.sound_if_any(0),
+            |script| script.reply("Three and three."),
+            |script| script.finish_if_any(),
+            |script| script.sound_if_any(8),
+            |script| script.finish_if_any(),
+            |script| script.type_in("And then?"),
+            |script| script.reply("Four."),
+            |script| script.sound_all(),
+        ];
+        let start = |quiet, speech| {
+            Script::start(TalkOptions {
+                quiet,
+                speech,
+                ..options()
+            })
+            .0
+        };
+        for (quiet, speech) in [(false, true), (true, true), (false, false)] {
+            for moment in 0..=steps.len() {
+                let reach = || {
+                    let mut script = start(quiet, speech);
+                    for step in steps.iter().take(moment) {
+                        step(&mut script);
+                    }
+                    script
+                };
+                for inputs in everything(&reach()) {
+                    for (times, seconds) in [(1, 0), (2, 0), (1, 5), (1, 30), (2, 601)] {
+                        let mut script = reach();
+                        for input in std::iter::repeat_n(&inputs, times).flatten() {
+                            script.on(input.clone());
+                        }
+                        script.wait(seconds);
+                        for step in steps.iter().skip(moment) {
+                            step(&mut script);
+                        }
+                        script.goes_on_or_ends();
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn everything_in_any_order() {
+        let mut random = StdRng::seed_from_u64(31);
+        for _ in 0..200 {
+            let (mut script, _) = Script::start(TalkOptions {
+                quiet: random.random_bool(0.2),
+                speech: random.random_bool(0.9),
+                ..options()
+            });
+            for _ in 0..60 {
+                match random.random_range(0..10) {
+                    0 => {
+                        let wait = [0, 1, 4, 10, 30, 59, 300];
+                        script.wait(wait[random.random_range(0..wait.len())]);
+                    }
+                    1 => {
+                        script.sound_if_any(random.random_range(0..12));
+                    }
+                    2 => {
+                        script.finish_if_any();
+                    }
+                    3 => {
+                        script.hear("Why is it so?");
+                    }
+                    4 => {
+                        script.text("One of them. And");
+                    }
+                    5 => {
+                        script.reply("The other.");
+                    }
+                    _ => {
+                        let mut all = everything(&script);
+                        // Most would be over before anything has happened.
+                        all.retain(|inputs| inputs != &[Input::End] || random.random_bool(0.1));
+                        for input in all.swap_remove(random.random_range(0..all.len())) {
+                            script.on(input);
+                        }
+                    }
+                }
+            }
+            script.goes_on_or_ends();
+        }
     }
 
     #[test]
