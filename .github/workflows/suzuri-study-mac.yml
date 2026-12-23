@@ -12,7 +12,7 @@ jobs:
   # as the job of the same name for Linux does.
   voice-helper:
     if: github.repository == 'fzizzle/suzuri'
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 90
     concurrency:
       # As for Linux: a later push without the app may not end this job of a push
@@ -50,7 +50,7 @@ jobs:
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ env.SUZURI_PIPER_DIR }}
-          key: voice-piper-macos-26-arm64-${{ hashFiles('script/build-voice-helper') }}
+          key: voice-piper-macos-15-arm64-${{ hashFiles('script/build-voice-helper') }}
 
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -126,10 +126,10 @@ jobs:
           if-no-files-found: error
           path: voice-tests
 
-  # The same on an older system, on a computer that has not built it.
-  voice-helper-older:
+  # The same on the newest system, on a computer that has not built it.
+  voice-helper-newest:
     needs: voice-helper
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 30
     defaults:
       run:
