@@ -185,7 +185,7 @@ for library in "$libraries"/lib{transcribe,ggml,ggml-base}."$ending" \
 done
 # On x86_64 one for each generation of processors. They are looked for by file
 # name, which ends in .so on the Mac too.
-cp -L "$modules"/libggml-cpu*.so "$lib/"
+cp -L "$modules"/libggml-*.so "$lib/"
 cp "$program" "$programs/"
 chmod 755 "$programs"/* "$lib"/*
 

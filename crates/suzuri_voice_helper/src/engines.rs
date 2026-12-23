@@ -99,7 +99,7 @@ impl Installation {
     fn load_processor_code(&self) -> Result<()> {
         transcribe_cpp::init_backends_with(
             Some(self.0.join(LIBRARIES)),
-            BackendMask::for_backend(Backend::Cpu),
+            BackendMask::for_backend(measured_backend()),
         )
         .map_err(without_text)
         .context("loading the code for this processor")
@@ -122,9 +122,20 @@ fn without_text(error: transcribe_cpp::Error) -> anyhow::Error {
     anyhow!("{error}")
 }
 
+fn measured_backend() -> Backend {
+    match std::env::var("SUZURI_MEASURE").as_deref() {
+        Ok("metal") => Backend::Metal,
+        _ => Backend::Cpu,
+    }
+}
+
 fn load_model(path: &Path) -> Result<Model> {
+    load_model_on(path, Backend::Cpu)
+}
+
+fn load_model_on(path: &Path, backend: Backend) -> Result<Model> {
     let options = ModelOptions {
-        backend: Backend::Cpu,
+        backend,
         ..ModelOptions::default()
     };
     Model::load_with(path, &options).map_err(without_text)
@@ -164,7 +175,7 @@ impl SpeechRecogniser {
             n_threads: threads,
             ..SessionOptions::default()
         };
-        let session = load_model(model)
+        let session = load_model_on(model, measured_backend())
             .and_then(|model| model.session_with(&options).map_err(without_text))
             .context("loading the model that understands speech")?;
         Ok(Self(session))

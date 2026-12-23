@@ -94,6 +94,17 @@ jobs:
             SUZURI_VOICE_HELPER="$elsewhere/Contents/MacOS/suzuri-voice-helper" \
             ./speech --ignored --nocapture --test-threads=1
 
+      - name: Measure
+        run: |
+          for where in cpu metal cpu metal; do
+            echo "::group::$where"
+            SUZURI_MEASURE=$where SUZURI_SPEECH_FILES="$SPEECH_FILES" \
+              SUZURI_VOICE_HELPER="$PWD/voice-prefix/MacOS/suzuri-voice-helper" \
+              voice-tests/speech --ignored --nocapture --test-threads=1 test_uses_little || true
+            echo "::endgroup::"
+          done
+          sysctl machdep.cpu.brand_string hw.ncpu
+
       # As a tar, because an artifact does not keep what may be executed.
       - name: Pack it
         run: |
