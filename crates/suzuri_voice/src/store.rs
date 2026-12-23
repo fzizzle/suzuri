@@ -122,11 +122,21 @@ impl TalksDb {
         .await
     }
 
-    // The turns go with their talks.
-    query! {
-        pub async fn delete_all() -> Result<()> {
-            DELETE FROM suzuri_talks
-        }
+    /// The turns go with their talks, and nothing of either can be found in the
+    /// file any more.
+    pub async fn delete_all(&self) -> Result<()> {
+        self.write(|connection| {
+            connection.exec("PRAGMA secure_delete=ON")?()?;
+            let deleted = connection
+                .exec(sql!(DELETE FROM suzuri_talks))
+                .and_then(|mut delete| delete());
+            // It would slow down everything else that is written.
+            connection.exec("PRAGMA secure_delete=OFF")?()?;
+            deleted?;
+            // The log holds what was written last, also after it was deleted.
+            connection.exec("PRAGMA wal_checkpoint(TRUNCATE)")?()
+        })
+        .await
     }
 
     query! {
@@ -197,6 +207,33 @@ mod tests {
 
     fn latest(database: &TalksDb, abs_path: &str) -> Option<StoredTalk> {
         database.latest(abs_path.into()).unwrap()
+    }
+
+    #[gpui::test]
+    async fn deleted_talks_are_not_in_the_file(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let folder = tempfile::tempdir().unwrap();
+        let connection = db::open_db::<TalksDb>(folder.path(), db::GlobalDbScope).await;
+        let database = TalksDb(connection);
+        for number in 0..50 {
+            let turn = turn("Why is zyzzyva here?", "Because zyzzyva is rare.");
+            database
+                .keep(talk(number, NOTE), turn, BEGAN_AT)
+                .await
+                .unwrap();
+        }
+        let is_on_disk = || {
+            let file = db::db_path(folder.path(), db::GlobalDbScope);
+            let log = file.with_extension("sqlite-wal");
+            [file, log].iter().any(|path| {
+                let bytes = std::fs::read(path).unwrap_or_default();
+                bytes.windows(7).any(|bytes| bytes == b"zyzzyva")
+            })
+        };
+        assert!(is_on_disk());
+        database.delete_all().await.unwrap();
+        assert_eq!(latest(&database, NOTE), None);
+        assert!(!is_on_disk());
     }
 
     #[gpui::test]
