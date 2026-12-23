@@ -21,12 +21,14 @@ use command_palette_hooks::CommandPaletteFilter;
 use editor::Editor;
 use gpui::{
     App, AppContext as _, Context, Div, Entity, Global, InteractiveElement as _, PromptLevel,
-    Window, actions, prelude::FluentBuilder as _,
+    Subscription, Window, actions, prelude::FluentBuilder as _,
 };
 use markdown_live_preview::is_live_preview_enabled;
 use project::DisableAiSettings;
 use settings::{RegisterSetting, Settings, SettingsStore, update_settings_file};
 use workspace::Workspace;
+
+use shift::ShiftWatch;
 
 pub use view::{StartedBy, TalkView, UserRequest};
 
@@ -73,6 +75,7 @@ struct Voice {
     view: Entity<TalkView>,
     /// What was last acted on, `None` before the first time.
     is_enabled: Option<bool>,
+    shift: Option<(ShiftWatch, Subscription)>,
 }
 
 impl Global for Voice {}
@@ -89,6 +92,7 @@ pub fn init(cx: &mut App) {
     cx.set_global(Voice {
         view,
         is_enabled: None,
+        shift: None,
     });
     follow_settings(cx);
     cx.observe_global::<SettingsStore>(follow_settings).detach();
@@ -114,7 +118,14 @@ fn follow_settings(cx: &mut App) {
     if cx.global::<Voice>().is_enabled == Some(is_enabled) {
         return;
     }
-    cx.global_mut::<Voice>().is_enabled = Some(is_enabled);
+    let shift = is_enabled.then(|| {
+        let watch = ShiftWatch::default();
+        let keys = watch.intercept_keys(cx);
+        (watch, keys)
+    });
+    let voice = cx.global_mut::<Voice>();
+    voice.is_enabled = Some(is_enabled);
+    voice.shift = shift;
     CommandPaletteFilter::update_global(cx, |filter, _| {
         if is_enabled {
             filter.show_namespace(NAMESPACE);
@@ -152,11 +163,15 @@ fn offer_commands(
     _window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Div {
-    let Some(view) = talk_view(cx).filter(|_| is_enabled(cx)) else {
+    let Some(voice) = cx.try_global::<Voice>().filter(|_| is_enabled(cx)) else {
         return div;
     };
+    let div = match &voice.shift {
+        Some((watch, _)) => watch.watch_window(div),
+        None => div,
+    };
     let has_note = note_in_front(workspace, cx).is_some();
-    let view = view.read(cx);
+    let view = voice.view.read(cx);
     let (is_talking, is_speaking) = (view.is_talking(), view.is_speaking());
     div.on_action(
         cx.listener(|_, _: &DeleteAllTalks, window, cx| ask_to_delete_all_talks(window, cx)),

@@ -6,7 +6,7 @@ use std::rc::Rc;
 use editor::{Editor, TextOverlayContext};
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement as _,
-    SharedString, WeakEntity, Window, div,
+    SharedString, WeakEntity, Window, WindowId, div,
 };
 use markdown_live_preview::{LayerElements, PageLayer, set_page_layer};
 
@@ -43,6 +43,7 @@ pub enum StartedBy {
 #[derive(Default)]
 pub struct TalkView {
     note: Option<WeakEntity<Editor>>,
+    window: Option<WindowId>,
     is_talking: bool,
     is_speaking: bool,
 }
@@ -51,9 +52,10 @@ impl EventEmitter<UserRequest> for TalkView {}
 
 impl TalkView {
     /// Draws on this note from now on, and on no other.
-    pub fn attach(&mut self, note: &Entity<Editor>, _window: &mut Window, cx: &mut Context<Self>) {
+    pub fn attach(&mut self, note: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
         self.detach(cx);
         self.note = Some(note.downgrade());
+        self.window = Some(window.window_handle().window_id());
         note.update(cx, |note, cx| {
             set_page_layer(note, Some(Rc::new(TalkLayer)), cx)
         });
@@ -64,6 +66,7 @@ impl TalkView {
         let Some(note) = self.note.take() else {
             return;
         };
+        self.window = None;
         if let Some(note) = note.upgrade() {
             note.update(cx, |note, cx| set_page_layer(note, None, cx));
         }
@@ -96,6 +99,13 @@ impl TalkView {
 
     pub fn is_speaking(&self) -> bool {
         self.is_speaking
+    }
+
+    /// Whether the note that is drawn on is in this window. Without such a note
+    /// no window is the wrong one.
+    pub(crate) fn is_in(&self, window: &Window) -> bool {
+        self.window
+            .is_none_or(|own_window| own_window == window.window_handle().window_id())
     }
 
     /// Whether the talk that is on is about this note, in whichever pane.
