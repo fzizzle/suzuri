@@ -634,6 +634,21 @@
     },
   },
   {
+    "context": "Editor && markdown_reading",
+    "bindings": {
+      "space": "editor::MovePageDown",
+      "shift-space": "editor::MovePageUp",
+      "alt-left": "pane::GoBack",
+      "alt-right": "pane::GoForward",
+    },
+  },
+  {
+    "context": "(Editor && markdown_reading) > Markdown",
+    "bindings": {
+      "ctrl-c": "markdown::CopyAsMarkdown",
+    },
+  },
+  {
     "context": "Editor && extension == svg",
     "use_key_equivalents": true,
     "bindings": {

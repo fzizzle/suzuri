@@ -37,7 +37,7 @@ use crate::{
     callout_parent,
     note_files::{self, Lookup},
     pdf_page::{TextMetrics, UNKNOWN_METRICS},
-    range_in_callout_parent, recompute, reveal_source_on_mouse_down,
+    range_in_callout_parent, reading, recompute, reveal_source_on_mouse_down,
 };
 
 /// Close to most drawings, for a page that was never read.
@@ -743,6 +743,11 @@ pub(crate) fn leave(
     window: &mut Window,
     cx: &mut App,
 ) {
+    if note.update(cx, |note, cx| {
+        reading::leave_widget(note, onward, window, cx)
+    }) {
+        return;
+    }
     let next_row = note.update(cx, |note, cx| {
         let snapshot = note.buffer().read(cx).snapshot(cx);
         let start = range.start.to_offset(&snapshot);

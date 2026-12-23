@@ -21,6 +21,7 @@ mod number_check;
 mod pdf_page;
 mod question_strip;
 mod reading;
+mod reading_behaviour;
 mod row_start;
 mod sections;
 mod sheet;

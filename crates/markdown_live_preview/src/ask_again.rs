@@ -23,7 +23,7 @@ use workspace::{Item as _, ModalView};
 use crate::{
     LivePreviewAddon, ToggleSheet, commit_active_cell,
     question_strip::{self, Strip, show_asked_again},
-    refocus_main_editor,
+    reading, refocus_main_editor,
     sheet::{self, Sheet},
 };
 use persistence::SuzuriAskedLinesDb;
@@ -361,6 +361,7 @@ pub(crate) fn register(editor: &mut Editor, cx: &mut Context<Editor>) -> Vec<Sub
                 if phase == DispatchPhase::Bubble
                     && let Some(editor) = weak_editor.upgrade()
                 {
+                    editor.update(cx, |editor, cx| reading::settle_cursor(editor, window, cx));
                     QuestionBox::open(editor, window, cx);
                 }
             });

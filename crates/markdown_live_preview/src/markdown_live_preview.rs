@@ -356,6 +356,9 @@ fn attach_live_preview(
         .is_some_and(|path| suzuri_recovery::should_disable_live_preview(&path, cx));
 
     let mut subscriptions = Vec::new();
+    if callout.is_none() {
+        subscriptions.extend(reading::register_keys(editor, window, cx));
+    }
     subscriptions.push(
         cx.subscribe_self(|editor, event: &EditorEvent, cx| match event {
             EditorEvent::Reparsed(_) => recompute(editor, cx),
@@ -1353,6 +1356,18 @@ impl Addon for LivePreviewAddon {
         reading::extend_key_context(self, context);
     }
 
+    fn is_page(&self) -> bool {
+        self.reading.on
+    }
+
+    fn link_at(
+        &self,
+        offset: MultiBufferOffset,
+        snapshot: &MultiBufferSnapshot,
+    ) -> Option<editor::PageLink> {
+        reading::link_at(self, offset, snapshot)
+    }
+
     fn to_any(&self) -> &dyn std::any::Any {
         self
     }
@@ -1998,7 +2013,7 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
     let enabled = is_enabled(addon, cx);
     // A callout's body is a read-only copy of part of the note, and drawing
     // it rendered is all it is for.
-    let renders = addon.callout.is_some() || !editor.read_only(cx);
+    let renders = addon.callout.is_some() || editor.capability(cx).editable();
     let is_callout_body = addon.callout.is_some();
     let outer_definitions = addon
         .callout
@@ -2076,6 +2091,7 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
     question_strip::refresh(editor, cx);
     apply_decorations(editor, cx);
     ask_again::refresh(editor, cx);
+    reading::mark_matches(editor, cx);
 }
 
 /// Namespaces within `HighlightKey::MarkdownLivePreview`, one per decoration
@@ -4802,8 +4818,9 @@ fn fold_placeholder(marker: &InlineMarker, editor: WeakEntity<Editor>) -> FoldPl
         InlineKind::Math { source, style } => {
             let source = source.clone();
             let style = *style;
-            Arc::new(move |fold_id, _, _| {
+            Arc::new(move |fold_id, _, cx| {
                 let source = source.clone();
+                let is_read = reading::is_read(&editor, cx);
                 at_editor_font_size(move |font_size, cx| {
                     let text_color = cx.theme().colors().editor_foreground;
                     let key = MathKey {
@@ -4843,7 +4860,7 @@ fn fold_placeholder(marker: &InlineMarker, editor: WeakEntity<Editor>) -> FoldPl
                                 )
                                 .children(number_check::mismatch_line(
                                     fold_id,
-                                    number_mismatch.as_ref(),
+                                    number_mismatch.as_ref().filter(|_| !is_read),
                                     layout.pad_top + layout.height,
                                     cx,
                                 ))
@@ -4974,7 +4991,10 @@ fn toggle_task_marker(
             let expected = if currently_checked { "[x]" } else { "[ ]" };
             if existing.eq_ignore_ascii_case(expected) {
                 let replacement = if currently_checked { "[ ]" } else { "[x]" };
-                editor.edit([(range, replacement)], cx);
+                // The one change that is made on a page, where the editor takes no others.
+                editor.buffer().clone().update(cx, |buffer, cx| {
+                    buffer.edit([(range, replacement)], None, cx)
+                });
             }
         })
         .log_err();
@@ -5011,6 +5031,9 @@ fn reveal_source_on_mouse_down(
     move |_, window, cx| {
         if window.default_prevented() {
             return;
+        }
+        if reading::is_read(&editor, cx) {
+            return reading::press_widget(&editor, window, cx);
         }
         editor
             .update(cx, |editor, cx| {
@@ -5103,7 +5126,7 @@ fn render_markdown_block(
             .debug_selector(|| "mdlp-prose-block".into())
             .pl(gutter_width)
             .w(max_width)
-            .cursor_pointer()
+            .cursor(reading::widget_cursor(&editor, block_cx.app))
             .on_mouse_down(
                 MouseButton::Left,
                 reveal_source_on_mouse_down(editor, start),
@@ -5203,6 +5226,9 @@ fn reveal_at_source_index(
     window: &mut Window,
     cx: &mut App,
 ) -> bool {
+    if reading::is_read(editor, cx) {
+        return false;
+    }
     editor
         .update(cx, |editor, cx| {
             let snapshot = editor.buffer().read(cx).snapshot(cx);
@@ -5514,6 +5540,9 @@ fn start_cell_edit(
     window: &mut Window,
     cx: &mut App,
 ) {
+    if reading::is_read(&weak_editor, cx) {
+        return;
+    }
     let Some(main_editor) = weak_editor.upgrade() else {
         return;
     };
@@ -6786,6 +6815,7 @@ fn render_table_block(
                 .max(gpui::px(200.));
         let colors = block_cx.app.theme().colors().clone();
         let text_pressed = Rc::new(std::cell::Cell::new(false));
+        let is_read = reading::is_read(&editor, block_cx.app);
         let cell_markdown_element = |markdown: &Entity<Markdown>| {
             let editor = editor.clone();
             let text_pressed = text_pressed.clone();
@@ -6797,8 +6827,8 @@ fn render_table_block(
                 // the markdown from taking focus for a selection; the cell's
                 // own press handler opens the cell editor instead.
                 .on_source_click(move |_, _, _, _| {
-                    text_pressed.set(true);
-                    true
+                    text_pressed.set(!is_read);
+                    !is_read
                 })
         };
 
@@ -7124,17 +7154,22 @@ fn render_table_block(
                     // whole unwrapped line. The cell itself still shrinks to
                     // its column share, so long content spills over the border
                     // instead of wrapping.
-                    .child(render_cell_pieces(
-                        format!(
-                            "mdlp-cell-{}-{column}",
-                            data_row
-                                .map(|row| row.to_string())
-                                .unwrap_or_else(|| "h".into())
-                        )
-                        .into(),
-                        pieces,
-                        colors.editor_foreground,
-                        &cell_markdown_element,
+                    .child(reading::marked(
+                        render_cell_pieces(
+                            format!(
+                                "mdlp-cell-{}-{column}",
+                                data_row
+                                    .map(|row| row.to_string())
+                                    .unwrap_or_else(|| "h".into())
+                            )
+                            .into(),
+                            pieces,
+                            colors.editor_foreground,
+                            &cell_markdown_element,
+                        ),
+                        &editor,
+                        &cell_range,
+                        block_cx.app,
                     ))
                     .cursor_text()
                     .on_mouse_down(MouseButton::Left, {
@@ -8085,9 +8120,12 @@ fn render_image_block(
         div()
             .pl(gutter_width)
             .w(max_width)
-            .cursor_pointer()
-            .on_mouse_down(MouseButton::Left, move |_, _window, cx| {
+            .cursor(reading::widget_cursor(&select_editor, block_cx.app))
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 cx.stop_propagation();
+                if reading::is_read(&select_editor, cx) {
+                    return reading::press_widget(&select_editor, window, cx);
+                }
                 select_editor
                     .update(cx, |editor, cx| {
                         if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
@@ -8107,7 +8145,10 @@ fn render_image_block(
                 let range = menu_range.clone();
                 menu_editor
                     .update(cx, |editor, cx| {
-                        if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+                        if let Some(addon) = editor
+                            .addon_mut::<LivePreviewAddon>()
+                            .filter(|addon| !addon.reading.on)
+                        {
                             addon.selected_image = Some(range);
                         }
                         let menu =
@@ -8459,7 +8500,7 @@ fn render_references_block(
             .w(block_cx.max_width)
             .flex()
             .flex_col()
-            .cursor_pointer()
+            .cursor(reading::widget_cursor(&editor, block_cx.app))
             .text_color(text_color)
             .on_mouse_down(
                 MouseButton::Left,
@@ -8530,7 +8571,7 @@ fn render_rule_block(
             .h(block_cx.line_height)
             .flex()
             .items_center()
-            .cursor_pointer()
+            .cursor(reading::widget_cursor(&editor, block_cx.app))
             .on_mouse_down(
                 MouseButton::Left,
                 reveal_source_on_mouse_down(editor, start),
@@ -8677,6 +8718,7 @@ fn open_markdown_link_from(
         return;
     };
 
+    let origin = editor.clone();
     let pdf_page_index = pdf_page::pdf_target(destination).map(|(_, page_index)| page_index);
     let path_style = project.read(cx).path_style(cx);
     let named_file = (!decoded.is_empty() && !path_style.is_absolute(Path::new(&decoded)))
@@ -8688,7 +8730,7 @@ fn open_markdown_link_from(
             if let Some(fragment) = fragment {
                 editor
                     .update(cx, |editor, cx| {
-                        jump_to_heading(editor, &fragment, window, cx)
+                        jump_to_heading(editor, &fragment, true, window, cx)
                     })
                     .log_err();
             }
@@ -8745,6 +8787,9 @@ fn open_markdown_link_from(
             if let Some(found) = found_by_name {
                 path = found;
             } else if !is_file {
+                if cx.update(|_, cx| reading::passes_over_missing(&origin, cx))? {
+                    return anyhow::Ok(());
+                }
                 workspace.update(cx, |workspace, cx| {
                     workspace.show_toast(
                         workspace::Toast::new(
@@ -8772,8 +8817,9 @@ fn open_markdown_link_from(
             if let Some(fragment) = fragment
                 && let Some(opened) = item.downcast::<Editor>()
             {
+                let leaves_here = origin == opened;
                 opened.update_in(cx, |editor, window, cx| {
-                    jump_to_heading(editor, &fragment, window, cx)
+                    jump_to_heading(editor, &fragment, leaves_here, window, cx)
                 })?;
             }
             anyhow::Ok(())
@@ -8826,7 +8872,7 @@ fn open_wikilink(editor: &WeakEntity<Editor>, target: &str, window: &mut Window,
             if let Some(section) = section {
                 editor
                     .update(cx, |editor, cx| {
-                        jump_to_heading(editor, &section, window, cx)
+                        jump_to_heading(editor, &section, true, window, cx)
                     })
                     .log_err();
             }
@@ -8856,14 +8902,16 @@ fn open_wikilink(editor: &WeakEntity<Editor>, target: &str, window: &mut Window,
     let open = workspace.update(cx, |workspace, cx| {
         workspace.open_path(path, None, true, window, cx)
     });
+    let origin = editor.clone();
     window
         .spawn(cx, async move |cx| {
             let item = open.await?;
             if let Some(section) = section
                 && let Some(opened) = item.downcast::<Editor>()
             {
+                let leaves_here = origin == opened;
                 opened.update_in(cx, |editor, window, cx| {
-                    jump_to_heading(editor, &section, window, cx)
+                    jump_to_heading(editor, &section, leaves_here, window, cx)
                 })?;
             }
             anyhow::Ok(())
@@ -8874,16 +8922,20 @@ fn open_wikilink(editor: &WeakEntity<Editor>, target: &str, window: &mut Window,
 /// Moves the cursor to the heading or block `section` names, scrolling it into
 /// view. Markdown fragments usually spell the heading as a slug (`#my-heading`
 /// for `# My Heading`), so a slug of the title matches too. A note without that
-/// section is left where it is.
+/// section is left where it is. `leaves_here` says that the link was in this note.
 fn jump_to_heading(
     editor: &mut Editor,
     section: &str,
+    leaves_here: bool,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
     let snapshot = editor.buffer().read(cx).snapshot(cx);
     if let Some(range) = sections::section_range(&snapshot.text(), section) {
         let start = MultiBufferOffset(range.start);
+        if reading::jump_to(editor, start, leaves_here, window, cx) {
+            return;
+        }
         editor.change_selections(
             editor::SelectionEffects::scroll(editor::scroll::Autoscroll::center()),
             window,
@@ -8967,7 +9019,7 @@ fn render_embed_block(
         div()
             .pl(gutter_width)
             .w(block_cx.max_width)
-            .cursor_pointer()
+            .cursor(reading::widget_cursor(&editor, block_cx.app))
             .on_mouse_down(
                 MouseButton::Left,
                 reveal_source_on_mouse_down(editor.clone(), start),
@@ -9112,6 +9164,7 @@ fn render_callout_block(
             block_cx.window,
             block_cx.app,
         );
+        let title_element = reading::marked_title(title_element, &editor, &range, block_cx.app);
         let editor_body = body
             .as_ref()
             .map(|body| body.render(block_cx.window, block_cx.app));
@@ -9124,7 +9177,7 @@ fn render_callout_block(
             })
             .pl(gutter_width)
             .w(width)
-            .cursor_pointer()
+            .cursor(reading::widget_cursor(&editor, block_cx.app))
             .on_mouse_down(
                 MouseButton::Left,
                 reveal_source_on_mouse_down(editor.clone(), start),
@@ -9228,7 +9281,7 @@ fn render_quote_block(
             .h_full()
             .pl(gutter_width)
             .w(max_width)
-            .cursor_pointer()
+            .cursor(reading::widget_cursor(&editor, block_cx.app))
             .on_mouse_down(
                 MouseButton::Left,
                 reveal_source_on_mouse_down(editor.clone(), start),
@@ -9377,8 +9430,14 @@ impl CalloutBodyEditor {
                 let state = self.body.state.lock();
                 (state.source.clone(), state.parent.clone())
             };
+            let outer_editor = parent.editor.clone();
             let editor = self.create_editor(source, parent, window, cx);
             self.body.state.lock().editor = Some(editor.clone());
+            if reading::is_read(&outer_editor, cx) {
+                cx.defer(move |cx| {
+                    outer_editor.update(cx, reading::mark_matches).ok();
+                });
+            }
             editor
         });
         {
@@ -9467,6 +9526,9 @@ impl CalloutBodyEditor {
             .subscribe(&editor, cx, |body, event, window, cx| {
                 if !matches!(event, EditorEvent::SelectionsChanged { .. }) {
                     return;
+                }
+                if reading::is_reading(body.read(cx)) {
+                    return reading::body_selected(&body, window, cx);
                 }
                 let body = body.read(cx);
                 let Some(parent) = body
@@ -9729,6 +9791,7 @@ fn render_math_block(
             style: MathStyle::Display,
         };
 
+        let is_read = reading::is_read(&editor, cx);
         let content = match cx
             .try_global::<MathCache>()
             .and_then(|cache| cache.entries.get(&key))
@@ -9758,7 +9821,7 @@ fn render_math_block(
                     // Below its own source the formula is still being written.
                     .children(number_check::mismatch_line(
                         block_cx.block_id,
-                        number_mismatch.as_ref().filter(|_| !below),
+                        number_mismatch.as_ref().filter(|_| !below && !is_read),
                         height,
                         cx,
                     ))
@@ -9783,6 +9846,7 @@ fn render_math_block(
                 .into_any_element(),
         };
 
+        let content = reading::marked(content, &editor, &range, cx);
         div()
             .w(gutter_width + text_width)
             .pl(gutter_width + horizontal_padding)
@@ -9792,10 +9856,11 @@ fn render_math_block(
             .justify_center()
             .items_center()
             .when(!below, |this| {
-                this.cursor_pointer().on_mouse_down(
-                    MouseButton::Left,
-                    reveal_source_on_mouse_down(editor, start),
-                )
+                this.cursor(reading::widget_cursor(&editor, cx))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        reveal_source_on_mouse_down(editor, start),
+                    )
             })
             .child(content)
             .into_any_element()
@@ -9997,6 +10062,9 @@ fn set_property_value(
     new_value: &str,
     cx: &mut App,
 ) {
+    if reading::is_read(editor, cx) {
+        return;
+    }
     editor
         .update(cx, |editor, cx| {
             let snapshot = editor.buffer().read(cx).snapshot(cx);
@@ -10028,6 +10096,9 @@ fn start_property_edit(
     window: &mut Window,
     cx: &mut App,
 ) {
+    if reading::is_read(&weak_editor, cx) {
+        return;
+    }
     let Some(main_editor) = weak_editor.upgrade() else {
         return;
     };
@@ -10065,6 +10136,9 @@ fn start_add_property(
     window: &mut Window,
     cx: &mut App,
 ) {
+    if reading::is_read(&weak_editor, cx) {
+        return;
+    }
     let Some(main_editor) = weak_editor.upgrade() else {
         return;
     };
@@ -10255,6 +10329,7 @@ fn render_frontmatter_block(
         let colors = block_cx.app.theme().colors().clone();
         let gutter_width = block_cx.margins.gutter.full_width();
         let max_width = block_cx.max_width;
+        let is_read = reading::is_read(&editor, block_cx.app);
 
         // The single-line editor mounted in the row being edited, if any.
         let active = editor.upgrade().and_then(|entity| {
@@ -10277,6 +10352,9 @@ fn render_frontmatter_block(
             let weak = editor.clone();
             let reveal_range = range.clone();
             move |window: &mut Window, cx: &mut App| {
+                if reading::is_read(&weak, cx) {
+                    return;
+                }
                 weak.update(cx, |editor, cx| {
                     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
                         addon.source_revealed = Some(reveal_range.clone());
@@ -10513,9 +10591,11 @@ fn render_frontmatter_block(
                         h_flex()
                             .items_start()
                             .child(table.flex_grow(1.))
-                            .child(v_flex().w(gpui::px(22.)).child(source_button)),
+                            .when(!is_read, |this| {
+                                this.child(v_flex().w(gpui::px(22.)).child(source_button))
+                            }),
                     )
-                    .child(add_property),
+                    .when(!is_read, |this| this.child(add_property)),
             )
             .into_any_element()
     })

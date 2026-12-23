@@ -1,7 +1,10 @@
 //! Reading mode is the window's: every note in it follows, and shows neither source nor cursor.
 
 use super::*;
-use crate::reading::{ToggleReadingMode, is_reading, is_window_reading};
+use crate::reading::{
+    ToggleReadingMode, is_active_window_reading, is_reading, is_window_reading,
+    on_active_window_changed,
+};
 
 const NOTE: &str = "# Title\n\nsome **bold** text\n\n> [!note] Box\n> with *more*\n\nend";
 
@@ -159,4 +162,33 @@ async fn test_the_key_switches_only_in_a_note(cx: &mut TestAppContext) {
     cx.simulate_keystroke(key);
     let window = cx.window.window_id();
     assert!(!cx.cx.read(|cx| is_window_reading(window, cx)));
+}
+
+#[gpui::test]
+async fn test_the_menu_hears_of_the_window_in_front(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state(&format!("ˇ{NOTE}"));
+    cx.executor().run_until_parked();
+    let ticks = Rc::new(std::cell::RefCell::new(Vec::new()));
+    cx.update(|window, cx| {
+        window.activate_window();
+        let ticks = ticks.clone();
+        on_active_window_changed(cx, move |cx| {
+            ticks.borrow_mut().push(is_active_window_reading(cx))
+        });
+    });
+    let is_offered = |cx: &mut EditorTestContext| {
+        cx.executor().run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.is_action_available(&ToggleReadingMode, cx)
+        })
+    };
+    assert!(is_offered(&mut cx));
+    toggle(&mut cx);
+    toggle(&mut cx);
+    assert_eq!(*ticks.borrow(), [true, false]);
+
+    cx.update_buffer(|buffer, cx| buffer.set_language(Some(language::rust_lang()), cx));
+    assert!(!is_offered(&mut cx), "there is nothing to read in code");
 }

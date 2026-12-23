@@ -4,16 +4,28 @@
 //! brings up to date in each `recompute`, so that asking [`is_reading`] needs neither the window
 //! nor another entity. The body of a callout is told by the note it is drawn in.
 
+mod behaviour;
+mod links;
 pub mod measures;
+mod place;
+mod search;
+
+use std::{any::TypeId, cell::Cell, rc::Rc};
 
 use collections::HashSet;
 use editor::Editor;
 use gpui::{
-    App, Context, Global, KeyContext, SharedString, Subscription, Window, WindowId, actions,
+    App, Context, CursorStyle, DispatchPhase, Focusable as _, Global, KeyContext, SharedString,
+    Subscription, WeakEntity, Window, WindowId, actions,
 };
 
 use crate::{LivePreviewAddon, MarkdownLivePreviewSettings, recompute, set_callout_parent};
 use settings::Settings as _;
+use workspace::Workspace;
+
+pub(crate) use behaviour::{body_selected, leave_widget, press_widget, register as register_keys};
+pub(crate) use links::{jump_to, link_at, passes_over_missing};
+pub(crate) use search::{marked, marked_title, redraw as mark_matches};
 
 actions!(
     markdown,
@@ -100,6 +112,10 @@ pub(crate) struct NoteReading {
     /// Whether the note was opened empty in a window that reads. There is nothing to read in it, so
     /// it is there to be written. `None` until there is a note.
     opened_to_write: Option<bool>,
+    glide: Option<behaviour::Glide>,
+    /// Counts what moved the page, so that none of it goes on once something else does.
+    movements: usize,
+    matches: search::Matches,
 }
 
 impl NoteReading {
@@ -111,12 +127,63 @@ impl NoteReading {
     }
 }
 
+/// [`is_reading`] for the editor of a widget.
+pub(crate) fn is_read(editor: &WeakEntity<Editor>, cx: &App) -> bool {
+    editor
+        .upgrade()
+        .is_some_and(|editor| is_reading(editor.read(cx)))
+}
+
+/// The pointer over a widget that opens its source with a click, which it does not on a page.
+pub(crate) fn widget_cursor(editor: &WeakEntity<Editor>, cx: &App) -> CursorStyle {
+    if is_read(editor, cx) {
+        CursorStyle::Arrow
+    } else {
+        CursorStyle::PointingHand
+    }
+}
+
+/// Whether the window in front shows its notes as pages, for the menu.
+pub fn is_active_window_reading(cx: &App) -> bool {
+    cx.active_window()
+        .is_some_and(|window| is_window_reading(window.window_id(), cx))
+}
+
+/// Calls `changed` whenever [`is_active_window_reading`] may say something else than before.
+pub fn on_active_window_changed(cx: &mut App, changed: impl Fn(&mut App) + 'static) {
+    let was_reading = Cell::new(false);
+    let look: Rc<dyn Fn(&mut App)> = Rc::new(move |cx| {
+        let is_reading = is_active_window_reading(cx);
+        if was_reading.replace(is_reading) != is_reading {
+            changed(cx);
+        }
+    });
+    cx.observe_global::<ReadingWindows>({
+        let look = look.clone();
+        move |cx| look(cx)
+    })
+    .detach();
+    cx.observe_new::<Workspace>(move |_, window, cx| {
+        let Some(window) = window else {
+            return;
+        };
+        let look = look.clone();
+        cx.observe_window_activation(window, move |_, _, cx| {
+            let look = look.clone();
+            cx.defer(move |cx| look(cx));
+        })
+        .detach();
+    })
+    .detach();
+}
+
 /// Makes a note follow its window.
 pub(crate) fn register(
     editor: &mut Editor,
     window: &mut Window,
     cx: &mut Context<Editor>,
-) -> [Subscription; 2] {
+) -> [Subscription; 3] {
+    let this = cx.entity();
     let weak_editor = cx.weak_entity();
     [
         cx.observe_global_in::<ReadingWindows>(window, |editor, window, cx| {
@@ -128,40 +195,52 @@ pub(crate) fn register(
             if !is_behind(editor, cx) {
                 return;
             }
-            if editor.is_focused(window) {
-                recompute(editor, cx);
+            if editor.focus_handle(cx).contains_focused(window, cx) {
+                follow(editor, window, cx);
                 return;
             }
             // The notes in other tabs follow one by one, so that nobody waits for them.
-            cx.spawn(async move |editor, cx| {
+            cx.spawn_in(window, async move |editor, cx| {
                 editor
-                    .update(cx, |editor, cx| {
+                    .update_in(cx, |editor, window, cx| {
                         if is_behind(editor, cx) {
-                            recompute(editor, cx);
+                            follow(editor, window, cx);
                         }
                     })
                     .ok();
             })
             .detach();
         }),
-        editor.register_action::<ToggleReadingMode>(move |_, window, cx| {
-            let toggled = weak_editor
-                .update(cx, |editor, cx| toggle(editor, window, cx))
-                .unwrap_or(false);
-            if !toggled {
-                cx.propagate();
+        cx.observe_in(&this, window, |editor, _, window, cx| {
+            search::follow(editor, window, cx)
+        }),
+        // The Document menu greys the entry out where no listener is found.
+        editor.register_action_renderer(move |editor, window, _| {
+            if !editor.addon::<LivePreviewAddon>().is_some_and(is_note) {
+                return;
             }
+            let weak_editor = weak_editor.clone();
+            window.on_action(
+                TypeId::of::<ToggleReadingMode>(),
+                move |_, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble {
+                        weak_editor
+                            .update(cx, |editor, cx| toggle(editor, window, cx))
+                            .ok();
+                    }
+                },
+            );
         }),
     ]
 }
 
-/// Switches the window of a note between reading and writing. Returns whether `editor` is a note.
-fn toggle(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) -> bool {
+/// Switches the window of a note between reading and writing.
+fn toggle(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     let Some(addon) = editor
         .addon_mut::<LivePreviewAddon>()
         .filter(|addon| is_note(addon))
     else {
-        return false;
+        return;
     };
     let read = !addon.reading.on;
     addon.reading.opened_to_write = Some(false);
@@ -175,8 +254,31 @@ fn toggle(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) ->
         }
     }
     // The note at hand first. The others hear of it when this update is over.
+    follow(editor, window, cx);
+}
+
+/// Draws the note the way its window has it now, with the text where it was on the screen.
+fn follow(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    let focus_handle = editor.focus_handle(cx);
+    let is_in_use = focus_handle.contains_focused(window, cx);
+    let place = place::Place::take(editor, window, cx);
+    if is_reading(editor) {
+        place::settle_cursor(editor, window, cx);
+    } else {
+        behaviour::finish_editing(editor, cx);
+    }
+    if is_in_use && !focus_handle.is_focused(window) {
+        // What had the keys may not be there any more, as an editor in the cell of a table.
+        window.focus(&focus_handle, cx);
+    }
     recompute(editor, cx);
-    true
+    let Some(place) = place else {
+        return;
+    };
+    place.clone().restore(editor, window, cx);
+    if is_in_use {
+        place.keep(editor, window, cx);
+    }
 }
 
 /// Whether the addon's editor shows a whole note. A cell of a notebook does not.
@@ -222,10 +324,18 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
     }
 }
 
+/// Before a command that works at the cursor. On a page nobody sees where that was left.
+pub(crate) fn settle_cursor(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    if is_reading(editor) {
+        place::settle_cursor(editor, window, cx);
+    }
+}
+
 /// Runs when `editor` starts or stops being read, before its page is drawn anew. What happens once
 /// on such a change goes here; what is drawn differently asks [`is_reading`].
 fn changed(editor: &mut Editor, reading: bool, cx: &mut Context<Editor>) {
     editor.set_show_local_cursors(!reading, cx);
+    editor.page_changed(cx);
     tell_bodies(editor, reading, cx);
 }
 
