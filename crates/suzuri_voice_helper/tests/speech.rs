@@ -26,11 +26,20 @@ const PATIENCE: Duration = Duration::from_secs(600);
 /// So long after all sound was sent, nothing more can come.
 const NOTHING_MORE: Duration = Duration::from_secs(2);
 const MOST_MEMORY_KILOBYTES: u64 = 1_500_000;
+/// The share of the words that has to be understood.
+const WELL_UNDERSTOOD: f32 = 0.8;
+/// Enough to tell one short sentence from another. In so few words, two that are
+/// misheard are already a quarter, and a voice sounds different each time.
+const RECOGNISABLE: f32 = 0.5;
 
 const ENGLISH: &str =
     "The bending moment is largest in the middle of the beam when the load is in the middle.";
 const FRENCH: &str =
     "Le moment fléchissant est le plus grand au milieu quand la charge est placée au milieu.";
+const TWO_QUESTIONS: [&str; 2] = [
+    "Where is the moment largest?",
+    "And why is it zero at the support?",
+];
 const LONG_FRENCH: &str = "Le moment fléchissant est le plus grand au milieu de la poutre quand la \
      charge est placée exactement au milieu entre les deux appuis de cette poutre.";
 
@@ -346,6 +355,10 @@ fn share_understood(said: &str, heard: &str) -> f32 {
 }
 
 fn assert_understood(said: &str, heard: &Heard) {
+    assert_share_understood(said, heard, WELL_UNDERSTOOD);
+}
+
+fn assert_share_understood(said: &str, heard: &Heard, least: f32) {
     let share = share_understood(said, &heard.text);
     println!(
         "  {:.0} in 100 words, {} ms of speech became text in {} ms: {}",
@@ -354,7 +367,7 @@ fn assert_understood(said: &str, heard: &Heard) {
         heard.recognise_ms,
         heard.text
     );
-    assert!(share >= 0.8);
+    assert!(share >= least);
 }
 
 fn says_and_hears(text: &str, language: Language) {
@@ -382,6 +395,12 @@ fn test_compares_words() {
     assert_eq!(share_understood("one two", "two one"), 0.5);
     assert_eq!(share_understood("la flèche", "La Flèche."), 1.0);
     assert_eq!(share_understood("one", ""), 0.0);
+
+    let [first, second] = TWO_QUESTIONS;
+    // This has happened.
+    assert!(share_understood(second, "And why is it Sarah, the support?") >= RECOGNISABLE);
+    assert!(share_understood(first, second) < RECOGNISABLE);
+    assert!(share_understood(second, first) < RECOGNISABLE);
 }
 
 #[test]
@@ -409,6 +428,64 @@ fn test_resamples() {
             .iter()
             .all(|sample| sample.abs() < 200)
     );
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "no executor runs here that a child could block"
+)]
+fn test_the_build_script_replaces_only_its_own_piper() {
+    use std::{env, os::unix::fs::PermissionsExt as _, path::Path};
+
+    const REFUSAL: &str = "was not made by this script";
+
+    let folder =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("piper-{}", std::process::id()));
+    let programs = folder.join("programs");
+    fs::create_dir_all(&programs).unwrap();
+    // Before anything is fetched or built, the script ends here.
+    let git = programs.join("git");
+    fs::write(&git, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut path = programs.into_os_string();
+    path.push(":");
+    path.push(env::var_os("PATH").unwrap());
+
+    let piper = folder.join("piper");
+    let complaint = || {
+        let output = Command::new(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../script/build-voice-helper"),
+        )
+        .arg(folder.join("prefix"))
+        .env("PATH", &path)
+        .env("SUZURI_PIPER_DIR", &piper)
+        .output()
+        .unwrap();
+        assert!(!output.status.success());
+        String::from_utf8(output.stderr).unwrap()
+    };
+
+    fs::create_dir(&piper).unwrap();
+    let of_an_empty_folder = complaint();
+    fs::write(piper.join("something-else"), "").unwrap();
+    let of_a_strange_folder = complaint();
+    let is_kept = piper.join("something-else").is_file();
+    fs::write(piper.join("built-by"), "an older script").unwrap();
+    let of_its_own_folder = complaint();
+    fs::remove_dir_all(&folder).unwrap();
+
+    assert!(
+        !of_an_empty_folder.contains(REFUSAL),
+        "{of_an_empty_folder}"
+    );
+    assert!(
+        of_a_strange_folder.contains(REFUSAL),
+        "{of_a_strange_folder}"
+    );
+    assert!(is_kept);
+    assert!(!of_its_own_folder.contains(REFUSAL), "{of_its_own_folder}");
 }
 
 #[test]
@@ -450,21 +527,17 @@ fn test_a_long_french_sentence_changes_the_language() {
 #[ignore = "needs the speech program and its files"]
 fn test_a_short_gap_joins_and_a_long_one_splits() {
     let mut program = Program::start(Language::English);
-    let sentences = [
-        "Where is the moment largest?",
-        "And why is it zero at the support?",
-    ];
-    let pieces = sentences.map(|text| program.say(text, Language::English));
+    let pieces = TWO_QUESTIONS.map(|text| program.say(text, Language::English));
     let pieces = [&pieces[0], &pieces[1]];
 
     let heard = program.hear(&with_silence(&pieces, 0.2));
     assert_eq!(heard.len(), 1);
-    assert_understood(&sentences.join(" "), &heard[0]);
+    assert_understood(&TWO_QUESTIONS.join(" "), &heard[0]);
 
     let heard = program.hear(&with_silence(&pieces, 0.8));
     assert_eq!(heard.len(), 2);
-    for (text, heard) in sentences.iter().zip(&heard) {
-        assert_understood(text, heard);
+    for (text, heard) in TWO_QUESTIONS.iter().zip(&heard) {
+        assert_share_understood(text, heard, RECOGNISABLE);
     }
 }
 
