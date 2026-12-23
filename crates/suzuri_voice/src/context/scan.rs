@@ -110,14 +110,16 @@ pub fn scan(text: &str) -> Scan {
             Event::Start(Tag::CodeBlock(_)) => in_code = true,
             Event::End(TagEnd::CodeBlock) => in_code = false,
             Event::Text(words) if !in_code => add_prose(&mut scan.prose, &words),
-            Event::End(
+            Event::Start(Tag::Emphasis | Tag::Strong | Tag::Strikethrough)
+            | Event::End(
                 TagEnd::Emphasis
                 | TagEnd::Strong
                 | TagEnd::Strikethrough
                 | TagEnd::Link
                 | TagEnd::Image,
             ) => {}
-            Event::End(_)
+            Event::Start(_)
+            | Event::End(_)
             | Event::SoftBreak
             | Event::HardBreak
             | Event::Code(_)
@@ -487,11 +489,16 @@ mod tests {
             | One | Two |
             | --- | --- |
             | three | four |
+
+            - outer
+              - inner w*or*d
+                > quoted
         "};
         assert_eq!(
             scan(text).prose.split_whitespace().collect::<Vec<_>>(),
             [
-                "The", "beam", "It", "bends", "in", "the", "middle.", "One", "Two", "three", "four"
+                "The", "beam", "It", "bends", "in", "the", "middle.", "One", "Two", "three",
+                "four", "outer", "inner", "word", "quoted"
             ]
         );
         let long = scan(&"é".repeat(MAX_PROSE)).prose;

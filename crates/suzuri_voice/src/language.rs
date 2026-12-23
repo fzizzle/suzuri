@@ -2,7 +2,8 @@ pub use suzuri_voice_helper::protocol::Language;
 
 use crate::context::scan::Scan;
 
-/// Words that hold a sentence together. Those of both languages are left out.
+/// Words that hold a sentence together. Those of both languages are left out,
+/// and so are `y` and `plus`, which are also said in an English formula.
 const ENGLISH: &[&str] = &[
     "the", "and", "of", "is", "are", "was", "were", "to", "in", "that", "this", "these", "with",
     "for", "it", "its", "as", "by", "at", "from", "which", "what", "why", "where", "when", "how",
@@ -12,8 +13,8 @@ const ENGLISH: &[&str] = &[
 const FRENCH: &[&str] = &[
     "le", "la", "les", "des", "du", "de", "et", "est", "sont", "était", "un", "une", "dans", "que",
     "qui", "quoi", "pour", "avec", "sur", "par", "au", "aux", "ce", "cette", "ces", "il", "elle",
-    "ils", "nous", "vous", "je", "ne", "pas", "plus", "donc", "mais", "où", "comment", "pourquoi",
-    "quand", "si", "alors", "être", "fait", "ça", "y", "se",
+    "ils", "nous", "vous", "je", "ne", "pas", "donc", "mais", "où", "comment", "pourquoi", "quand",
+    "si", "alors", "être", "fait", "ça", "se",
 ];
 /// French only in front of an apostrophe. Alone they are the letters of a
 /// formula, and after one the ending of an English word, as in "the beam's".
@@ -72,6 +73,7 @@ mod tests {
                 Language::French,
             ),
             ("Qu’est-ce que l’axe neutre ?", Language::French),
+            ("Il y a une erreur.", Language::French),
         ] {
             assert_eq!(language_of(text), Some(language), "{text:?}");
         }
@@ -107,6 +109,15 @@ mod tests {
             "Where is C and where is N?",
         ] {
             assert_eq!(language_of(text), Some(Language::English), "{text:?}");
+        }
+        for text in [
+            "Add y squared plus the constant.",
+            "M over E I y plus C.",
+            "So y'' equals M over E I, plus C.",
+            "Is x plus y zero?",
+            "Multiply y by two, plus C.",
+        ] {
+            assert_ne!(language_of(text), Some(Language::French), "{text:?}");
         }
     }
 

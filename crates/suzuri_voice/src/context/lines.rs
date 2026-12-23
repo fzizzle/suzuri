@@ -208,6 +208,8 @@ impl NoteLines {
             .sum::<usize>();
         if reported_bytes * 2 > note_bytes || reports.len() > MAX_LISTED_CHANGES {
             // Of a note that was too long to send whole, the rest stays unsent.
+            // Without a word about it, those lines would seem to be deleted.
+            let is_partly_unsent = self.lines.iter().any(|line| !line.sent && !line.is_blank());
             let known = self
                 .lines
                 .iter()
@@ -216,6 +218,10 @@ impl NoteLines {
             return Some(
                 iter::once("[The note changed a lot. It now reads:]".to_string())
                     .chain(known)
+                    .chain(
+                        is_partly_unsent
+                            .then(|| "(Lines you were not sent before are left out.)".to_string()),
+                    )
                     .collect::<Vec<_>>()
                     .join("\n"),
             );
@@ -655,7 +661,8 @@ mod tests {
         assert_eq!(
             rewritten,
             "[The note changed a lot. It now reads:]\n\
-             1| Everything\n2| is\n3| new\n4| in\n5a| note"
+             1| Everything\n2| is\n3| new\n4| in\n5a| note\n\
+             (Lines you were not sent before are left out.)"
         );
         assert_eq!(lines.unsent(&(0..=6)), Some(4..=6));
     }
