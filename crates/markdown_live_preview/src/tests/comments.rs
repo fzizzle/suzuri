@@ -1,5 +1,9 @@
 use super::*;
 use crate::comments::without_comments;
+use editor::{
+    MultiBufferOffset,
+    actions::{SelectAllMatches, SelectNext},
+};
 
 /// What the reader sees of `state`, with `ˇ` for the cursor.
 async fn shown(state: &str, cx: &mut EditorTestContext) -> String {
@@ -313,6 +317,52 @@ async fn test_block_ids_are_hidden_until_touched(cx: &mut TestAppContext) {
         shown("a paragraph ^firˇst\n", &mut cx).await,
         "a paragraph ^first\n"
     );
+}
+
+/// A match can start inside hidden lines and end where they do. The selection
+/// is read before the page is worked out again, so they are still hidden then.
+#[gpui::test]
+async fn test_a_match_at_the_end_of_hidden_lines_can_be_selected(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    for (note, query) in [
+        ("tˇop\n\n| a |\n| - |\n\nbb\n^name", "name"),
+        ("tˇop\n\n![[p.png]]\n\nbb\n^name", "name"),
+        ("tˇop\n\n> [!note] t\n> more\n\nbb\n^name", "name"),
+        ("tˇop\n\nbb\n^name\n| a |\n| - |\n", "name"),
+        ("tˇop\n\n| a |\n| - |\n\nbb\n%%secret%%", "secret%%"),
+        ("tˇop\n\n| a |\n| - |\n\nbb\n%%one\n\ntwo%%", "two%%"),
+    ] {
+        let display = shown(note, &mut cx).await;
+        assert!(!display.contains(query), "{note:?} shows {display:?}");
+        assert!(applied_block_count(&mut cx) > 0, "{note:?}");
+        cx.update_editor(|editor, window, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let start = snapshot.text().rfind(query).expect("a match");
+            let range = MultiBufferOffset(start)..MultiBufferOffset(start + query.len());
+            let matches = [snapshot.anchor_after(range.start)..snapshot.anchor_before(range.end)];
+            editor.activate_match(0, &matches, SearchToken::default(), window, cx);
+            let selected = editor
+                .selections
+                .newest::<MultiBufferOffset>(&editor.display_snapshot(cx));
+            assert_eq!(selected.range(), range, "{note:?}");
+        });
+        cx.executor().run_until_parked();
+        assert!(cx.display_text().contains(query), "{note:?}");
+    }
+}
+
+#[gpui::test]
+async fn test_more_matches_are_added_at_the_end_of_hidden_lines(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    shown("«nameˇ» x\n\n| a |\n| - |\n\nbb\n^name", &mut cx).await;
+    cx.dispatch_action(SelectNext::default());
+    cx.executor().run_until_parked();
+    cx.assert_editor_state("«nameˇ» x\n\n| a |\n| - |\n\nbb\n^«nameˇ»");
+
+    shown("\n%%é😀%%\n![a](a.png)\nˇ%%a%% %%b%%", &mut cx).await;
+    cx.dispatch_action(SelectAllMatches);
+    cx.executor().run_until_parked();
+    cx.assert_editor_state("\n«%%ˇ»é😀«%%ˇ»\n![a](a.png)\n«%%ˇ»a«%%ˇ» «%%ˇ»b«%%ˇ»");
 }
 
 #[test]

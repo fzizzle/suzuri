@@ -475,6 +475,27 @@ async fn test_selections_stay_out_from_under_the_sheet(cx: &mut TestAppContext) 
     cx.assert_editor_state("one\n\ntˇwo\n\nthree");
 }
 
+/// The selection is read before the sheet lifts.
+#[gpui::test]
+async fn test_a_match_at_the_end_of_the_covered_text_lifts_the_sheet(cx: &mut TestAppContext) {
+    let mut cx = open("| a |\n| - |\n\noneˇ\n\nlast", cx).await;
+    press(&mut cx, ToggleSheet);
+    assert!(!cx.display_text().contains("last"));
+    assert_eq!(applied_block_count(&mut cx), 1);
+    let last_word = Point::new(5, 0)..Point::new(5, 4);
+    cx.update_editor(|editor, window, cx| {
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([last_word.clone()]);
+        });
+        let snapshot = editor.display_snapshot(cx);
+        let selected = editor.selections.newest::<Point>(&snapshot);
+        assert_eq!(selected.range(), last_word);
+    });
+    cx.executor().run_until_parked();
+    assert_eq!(sheet(&mut cx), None);
+    cx.assert_editor_state("| a |\n| - |\n\none\n\n«lastˇ»");
+}
+
 #[gpui::test]
 async fn test_a_jump_to_a_covered_row_lifts_the_sheet(cx: &mut TestAppContext) {
     let mut cx = open(DERIVATION, cx).await;
