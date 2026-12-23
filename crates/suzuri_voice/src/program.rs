@@ -130,12 +130,14 @@ pub(crate) mod tests {
         command
     }
 
+    /// A process that has ended but was not waited for still has an id. It does
+    /// not count.
+    #[cfg(not(target_os = "macos"))]
     fn is_alive(id: u32) -> bool {
         // SAFETY: signal 0 only asks whether the process exists.
         if unsafe { libc::kill(id as i32, 0) } != 0 {
             return false;
         }
-        // A process that has ended but was not waited for still has an id.
         if cfg!(target_os = "linux") {
             let Ok(stat) = std::fs::read_to_string(format!("/proc/{id}/stat")) else {
                 return false;
@@ -147,6 +149,23 @@ pub(crate) mod tests {
             return !matches!(state, Some('Z' | 'X') | None);
         }
         true
+    }
+
+    #[cfg(target_os = "macos")]
+    fn is_alive(id: u32) -> bool {
+        let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
+        // SAFETY: the buffer is as large as it is said to be, and is not read. The
+        // system fills it only for a process that has not ended.
+        let size = unsafe {
+            libc::proc_pidinfo(
+                id as i32,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                info.as_mut_ptr().cast(),
+                size_of::<libc::proc_bsdinfo>() as i32,
+            )
+        };
+        size > 0
     }
 
     pub(crate) fn is_gone_within(id: u32, wait: Duration) -> bool {
