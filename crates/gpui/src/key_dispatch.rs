@@ -2151,23 +2151,23 @@ mod tests {
     fn test_a_modifier_held_for_text_of_an_input_method_is_no_tap(cx: &mut TestAppContext) {
         let (_, cx) = setup_altgr_test(cx);
         let (observed_keystrokes, _subscription) = capture_observed_keystrokes(cx);
-        for is_marked in [false, true] {
+        for (is_marked, text, taps) in [(false, "A", 0), (true, "A", 0), (true, "", 1)] {
+            observed_keystrokes.borrow_mut().clear();
             cx.simulate_modifiers_change(Modifiers::shift());
             let mut platform_window = cx.test_window(cx.window_handle());
             let mut input_handler = platform_window
                 .take_input_handler()
                 .expect("the view takes text");
             if is_marked {
-                input_handler.replace_and_mark_text_in_range(None, "A", None);
+                input_handler.replace_and_mark_text_in_range(None, text, None);
             } else {
-                input_handler.replace_text_in_range(None, "A");
+                input_handler.replace_text_in_range(None, text);
             }
             platform_window.set_input_handler(input_handler);
             cx.simulate_modifiers_change(Modifiers::none());
-            assert_eq!(*observed_keystrokes.borrow(), [], "marked: {is_marked}");
+            let seen = observed_keystrokes.borrow().len();
+            assert_eq!(seen, taps, "{text:?}, marked: {is_marked}");
         }
-        simulate_modifier_tap(cx, Modifiers::shift());
-        assert_eq!(observed_keystrokes.borrow().len(), 1);
     }
 
     #[crate::test]

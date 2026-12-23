@@ -2334,7 +2334,7 @@ impl PlatformInputHandler {
         self.cx
             .update(|window, cx| {
                 // SUZURI: See the function.
-                window.saw_text_input();
+                window.saw_text_input(text);
                 self.handler
                     .replace_text_in_range(replacement_range, text, window, cx);
             })
@@ -2350,7 +2350,7 @@ impl PlatformInputHandler {
         self.cx
             .update(|window, cx| {
                 // SUZURI: See the function.
-                window.saw_text_input();
+                window.saw_text_input(new_text);
                 self.handler.replace_and_mark_text_in_range(
                     range_utf16,
                     new_text,
