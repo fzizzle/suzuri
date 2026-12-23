@@ -103,12 +103,16 @@ fn register<A: gpui::Action>(editor: &mut Editor, transform: fn(&str, Range<usiz
                 return;
             }
             let weak_editor = cx.weak_entity();
-            window.on_action(TypeId::of::<A>(), move |_, phase, window, cx| {
+            window.on_action(TypeId::of::<A>(), move |action, phase, window, cx| {
                 if phase != DispatchPhase::Bubble {
                     return;
                 }
                 weak_editor
-                    .update(cx, |editor, cx| apply(editor, transform, window, cx))
+                    .update(cx, |editor, cx| {
+                        let command = action.downcast_ref::<A>().map(|action| action as _);
+                        editor.prepare_edit(command, window, cx);
+                        apply(editor, transform, window, cx);
+                    })
                     .log_err();
             });
         })

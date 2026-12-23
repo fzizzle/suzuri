@@ -450,3 +450,124 @@ async fn test_quote_linewise_boundaries_preserve_source(cx: &mut gpui::TestAppCo
         );
     }
 }
+
+/// The note after each of `cases`: where it starts, the keys, and what is
+/// left.
+async fn assert_edits(cases: &[(&str, &str, &str)], cx: &mut gpui::TestAppContext) {
+    let mut cx = markdown_context(cx, "ˇ").await;
+    let mut wrong = Vec::new();
+    for (state, keys, expected) in cases {
+        cx.set_state(state, Mode::Normal);
+        cx.executor().run_until_parked();
+        cx.simulate_keystrokes(keys);
+        cx.executor().run_until_parked();
+        let text = cx.buffer_text();
+        if text != *expected {
+            wrong.push(format!("{keys} in {state:?}: {text:?}, not {expected:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// All of a widget is one place on the page, and so is the line break above
+/// or below the lines that go.
+#[gpui::test]
+async fn test_lines_beside_a_widget_go_without_it(cx: &mut gpui::TestAppContext) {
+    const CODE: &str = "aa\none\n```\ncode\n```\nˇafter";
+    const CALLOUT: &str = "aa\n\n> [!note] t\n> more\nˇ\nafter";
+    assert_edits(
+        &[
+            (CODE, "d d", "aa\none\n```\ncode\n```"),
+            (CODE, "shift-v d", "aa\none\n```\ncode\n```"),
+            (CODE, "d shift-g", "aa\none\n```\ncode\n```"),
+            (CODE, "x", "aa\none\n```\ncode\n```\nfter"),
+            (CALLOUT, "d shift-g", "aa\n\n> [!note] t\n> more"),
+            (CALLOUT, "d b", "aa\n\n> [!note] t\n> \n\nafter"),
+            (CALLOUT, "d d", "aa\n\n> [!note] t\n> more\nafter"),
+            (
+                "ˇaa\n> [!note] t\n> more\n\nafter\nend",
+                "d d",
+                "> [!note] t\n> more\n\nafter\nend",
+            ),
+            (
+                "ˇaa\n> [!note] t\n> more\n\nafter\nend",
+                "y y shift-p",
+                "aa\naa\n> [!note] t\n> more\n\nafter\nend",
+            ),
+            // The paragraph goes on in the callout.
+            (
+                "ˇaa\n> [!note] t\n> more\n\nafter\nend",
+                "c i p x escape",
+                "x\n\nafter\nend",
+            ),
+        ],
+        cx,
+    )
+    .await;
+}
+
+/// The widget is the next row on the page, so a motion that lands on it takes
+/// all of it.
+#[gpui::test]
+async fn test_a_motion_onto_a_widget_takes_all_of_it(cx: &mut gpui::TestAppContext) {
+    const ABOVE_CALLOUT: &str = "ˇaa\n> [!note] t\n> more\n\nafter\nend";
+    const ABOVE_FORMULA: &str = "aa\nˇone\n$$\nx\n$$\nafter\nend\n";
+    const BELOW_FORMULA: &str = "aa\none\n$$\nx\n$$\nˇafter\nend\n";
+    assert_edits(
+        &[
+            (ABOVE_CALLOUT, "c j x escape", "x\n\nafter\nend"),
+            (ABOVE_CALLOUT, "d j", "\nafter\nend"),
+            (
+                ABOVE_CALLOUT,
+                "d j shift-p",
+                "aa\n> [!note] t\n> more\n\nafter\nend",
+            ),
+            (
+                ABOVE_CALLOUT,
+                "y j shift-p",
+                "aa\n> [!note] t\n> more\naa\n> [!note] t\n> more\n\nafter\nend",
+            ),
+            (ABOVE_FORMULA, "2 c c x escape", "aa\nx\nafter\nend\n"),
+            (ABOVE_FORMULA, "2 d d", "aa\nafter\nend\n"),
+            (ABOVE_FORMULA, "d j", "aa\nafter\nend\n"),
+            (
+                ABOVE_FORMULA,
+                "d j shift-p",
+                "aa\none\n$$\nx\n$$\nafter\nend\n",
+            ),
+            (BELOW_FORMULA, "d k", "aa\none\nend\n"),
+            (
+                "aa\n\nˇ| a |\n| - |\n| 1 |\n\nend\n",
+                "d d",
+                "aa\n\n\nend\n",
+            ),
+        ],
+        cx,
+    )
+    .await;
+}
+
+#[gpui::test]
+async fn test_a_motion_past_a_hidden_comment_leaves_it(cx: &mut gpui::TestAppContext) {
+    assert_edits(
+        &[
+            (
+                "one\ntwo\n%%secret%%\n\nthree\nfour\nˇ\nfive\n",
+                "d {",
+                "one\ntwo\n%%secret%%\n\nfive\n",
+            ),
+            (
+                "one\ntwo\n%%secret%%\nthree\nfour\nfiveˇ\nsix\n",
+                "3 d d",
+                "one\ntwo\n%%secret%%\nthree\nfour",
+            ),
+            (
+                "ˇone\ntwo\nthree\nfour\n%%secret%%\nfive\n",
+                "4 d d",
+                "%%secret%%\nfive\n",
+            ),
+        ],
+        cx,
+    )
+    .await;
+}

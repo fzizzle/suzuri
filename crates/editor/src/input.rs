@@ -43,7 +43,7 @@ impl Editor {
         }
 
         // SUZURI: Vim's repeat gets here without an editor action or a transaction.
-        self.prepare_edit(window, cx);
+        self.prepare_edit(None, window, cx);
         cx.emit(EditorEvent::InputHandled {
             utf16_range_to_replace: relative_utf16_range.clone(),
             text: text.into(),

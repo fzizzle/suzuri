@@ -1,139 +1,390 @@
-//! Puts source back on the page before a command edits the note.
+//! Puts source back on the page while a command edits or copies the note.
 //!
 //! The editor works out what a command changes from the rows on screen. A
 //! hidden line is on the row of the line beside it, and all the lines of a
 //! widget are in one place, so an edit beside either would take it along.
+//!
+//! A command can do that several times over for one key, so nothing is drawn
+//! anew for it: the same widgets go back where they were.
 
-use std::ops::Range;
+use std::{any::TypeId, cell::Cell, ops::Range};
 
 use collections::HashSet;
 use editor::{
-    Editor,
-    actions::{
-        Cut, CutToEndOfLine, DeleteToEndOfLine, DeleteToNextSubwordEnd, DeleteToNextWordEnd,
-        KillRingCut,
-    },
+    Editor, RowMotion,
+    actions::{Copy, CopyAndTrim, MoveLineDown, MoveLineUp},
+    display_map::{BlockId, Concealment, CustomBlockId, DisplaySnapshot},
 };
 use gpui::{Action, Context, Subscription, Window};
-use multi_buffer::{MultiBufferOffset, MultiBufferRow, MultiBufferSnapshot, ToPoint as _};
+use multi_buffer::{
+    Anchor, MultiBufferOffset, MultiBufferRow, MultiBufferSnapshot, ToOffset as _, ToPoint as _,
+};
 use text::Point;
 use util::ResultExt as _;
 
 use crate::{
-    LivePreviewAddon, apply_decorations, comments, selection_offset_ranges, selection_row_ranges,
-    sheet, still_page,
+    AppliedBlock, LivePreviewAddon, LivePreviewFoldTag, apply_decorations, blocks_reached_by,
+    comments, rows_intersect, selection_offset_ranges, selection_row_ranges, sheet, still_page,
 };
 
-/// See [`editor::Addon::before_edit`]. Typing gets here too, for every key.
-pub(crate) fn prepare_edit(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
-    sheet::prepare_edit(editor, window, cx);
-    show_hidden_text_nearby(editor, cx);
+/// What of the page is source for now, until the command is done.
+#[derive(Default)]
+pub(crate) struct SourceForCommand {
+    /// Which of [`LivePreviewAddon::applied_blocks`] are not on the page.
+    taken_off: HashSet<CustomBlockId>,
+    /// Which of [`crate::MarkerSet::hidden`] show.
+    shown: HashSet<Range<Anchor>>,
+    are_concealments_changed: bool,
+    is_restore_scheduled: bool,
+    /// The row motion Vim is about to make, for its operator if it has one.
+    motion: Cell<Option<RowMotion>>,
+    /// The widgets that motion ends in. A command opens more than one
+    /// transaction, and the first is before the motion.
+    landed_on: Option<HashSet<CustomBlockId>>,
+}
 
-    // One end of the selection is where the widget starts.
-    let snapshot = editor.buffer().read(cx).snapshot(cx);
-    let selected = selection_offset_ranges(editor, &snapshot)
-        .into_iter()
-        .filter(|selection| !selection.is_empty())
-        .map(|selection| MultiBufferOffset(selection.end).to_point(&snapshot))
-        .collect::<Vec<_>>();
-    if !selected.is_empty() {
-        remove_widgets(editor, |start| selected.contains(&start), cx);
+/// How far from the selections a command can work.
+enum Reach {
+    /// These rows and what is hidden between them.
+    Rows(Vec<Range<u32>>),
+    /// The selections, and what their ends are in. The text that is typed
+    /// over no selection stays on its line.
+    Selections,
+    /// Vim works out the motion of an operator later on.
+    Page,
+}
+
+/// See [`editor::Addon::before_edit`]. Typing gets here too, for every key.
+pub(crate) fn prepare_edit(
+    editor: &mut Editor,
+    command: Option<&dyn Action>,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    sheet::prepare_edit(editor, window, cx);
+    let Some(command) = command else {
+        let reach = if editor.input_enabled() {
+            Reach::Selections
+        } else {
+            Reach::Page
+        };
+        show_hidden_text(editor, &reach, false, cx);
+        take_widgets_off(editor, &reach, cx);
+        return;
+    };
+    let reach = Reach::Rows(rows_in_reach_of_selections(editor, cx));
+    show_hidden_text(editor, &reach, false, cx);
+    let command = command.as_any();
+    if command.is::<MoveLineUp>() || command.is::<MoveLineDown>() {
+        // A line moves past all of a widget, and takes one the cursor is on
+        // along. Selected lines can still end where the next widget starts.
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let ends = selection_offset_ranges(editor, &snapshot)
+            .into_iter()
+            .filter(|selection| !selection.is_empty())
+            .map(|selection| selection.end)
+            .collect::<Vec<_>>();
+        remove_widgets(
+            editor,
+            |block| ends.contains(&block.range.start.to_offset(&snapshot).0),
+            cx,
+        );
+    } else {
+        take_widgets_off(editor, &reach, cx);
     }
 }
 
-/// These can take the line break after the cursor, which puts the end of what
-/// they delete where the widget below starts. Typing must not get here: it
-/// would build that widget again for every key.
+/// Copying works its text out in the same way. It is no edit, so the sheet
+/// stays where it is.
 pub(crate) fn register(editor: &mut Editor, cx: &mut Context<Editor>) -> Vec<Subscription> {
     vec![
-        remove_widgets_below_before::<Cut>(editor, cx),
-        remove_widgets_below_before::<CutToEndOfLine>(editor, cx),
-        remove_widgets_below_before::<KillRingCut>(editor, cx),
-        remove_widgets_below_before::<DeleteToEndOfLine>(editor, cx),
-        remove_widgets_below_before::<DeleteToNextWordEnd>(editor, cx),
-        remove_widgets_below_before::<DeleteToNextSubwordEnd>(editor, cx),
+        show_source_before::<Copy>(editor, cx),
+        show_source_before::<CopyAndTrim>(editor, cx),
     ]
 }
 
-fn remove_widgets_below_before<A: Action>(
-    editor: &mut Editor,
-    cx: &mut Context<Editor>,
-) -> Subscription {
+fn show_source_before<A: Action>(editor: &mut Editor, cx: &mut Context<Editor>) -> Subscription {
     let weak_editor = cx.weak_entity();
     editor.register_action::<A>(move |_, _, cx| {
         weak_editor
             .update(cx, |editor, cx| {
-                let snapshot = editor.buffer().read(cx).snapshot(cx);
-                let rows = selection_row_ranges(editor, &snapshot);
-                remove_widgets(
-                    editor,
-                    |start| rows.iter().any(|rows| rows.end + 1 == start.row),
-                    cx,
-                );
+                let reach = Reach::Rows(rows_in_reach_of_selections(editor, cx));
+                show_hidden_text(editor, &reach, true, cx);
+                take_widgets_off(editor, &reach, cx);
             })
             .log_err();
         cx.propagate();
     })
 }
 
-/// The next pass over the page puts them back.
-fn remove_widgets(
-    editor: &mut Editor,
-    is_in_reach: impl Fn(Point) -> bool,
+/// Vim tells of a row motion before it knows what the motion is for.
+pub(crate) fn remember_motion(
+    addon: &LivePreviewAddon,
+    motion: RowMotion,
     cx: &mut Context<Editor>,
 ) {
-    let snapshot = editor.buffer().read(cx).snapshot(cx);
-    let Some(addon) = editor.addon::<LivePreviewAddon>() else {
+    addon.source_for_command.motion.set(Some(motion));
+    let editor = cx.weak_entity();
+    cx.defer(move |cx| {
+        editor
+            .update(cx, |editor, _| {
+                if let Some(addon) = editor.addon::<LivePreviewAddon>() {
+                    addon.source_for_command.motion.take();
+                }
+            })
+            // The editor was closed by the command.
+            .ok();
+    });
+}
+
+fn take_widgets_off(editor: &mut Editor, reach: &Reach, cx: &mut Context<Editor>) {
+    if editor
+        .addon::<LivePreviewAddon>()
+        .is_none_or(|addon| addon.applied_blocks.is_empty())
+    {
         return;
+    }
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    match reach {
+        Reach::Rows(reached) => {
+            let is_reached = |block: &AppliedBlock| {
+                rows_intersect(
+                    reached,
+                    block.range.start.to_point(&snapshot).row,
+                    block.range.end.to_point(&snapshot).row,
+                )
+            };
+            remove_widgets(editor, is_reached, cx);
+        }
+        Reach::Selections => {
+            let ends = selection_offset_ranges(editor, &snapshot)
+                .into_iter()
+                .flat_map(|selection| [selection.start, selection.end])
+                .collect::<Vec<_>>();
+            let holds_an_end = |block: &AppliedBlock| {
+                let start = block.range.start.to_offset(&snapshot).0;
+                let end = block.range.end.to_offset(&snapshot).0;
+                !block.below && ends.iter().any(|offset| (start..=end).contains(offset))
+            };
+            remove_widgets(editor, holds_an_end, cx);
+        }
+        Reach::Page => {
+            let landed_on = editor
+                .addon::<LivePreviewAddon>()
+                .and_then(|addon| addon.source_for_command.landed_on.clone())
+                .unwrap_or_else(|| widgets_landed_on(editor, cx));
+            if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+                addon.source_for_command.landed_on = Some(landed_on.clone());
+            }
+            restore_page_after_command(editor, cx);
+            remove_widgets(editor, |block| !landed_on.contains(&block.block_id), cx);
+        }
+    }
+}
+
+/// The widgets the motion of Vim's operator ends in. To the reader each is the
+/// next row, so the operator gets all of it.
+fn widgets_landed_on(editor: &Editor, cx: &mut Context<Editor>) -> HashSet<CustomBlockId> {
+    let Some(addon) = editor.addon::<LivePreviewAddon>() else {
+        return HashSet::default();
+    };
+    let motion = match addon.source_for_command.motion.get() {
+        // The row after the last one is where the line break leads.
+        Some(RowMotion::Linewise { rows }) => RowMotion::Linewise {
+            rows: rows.saturating_sub(1),
+        },
+        Some(motion) => motion,
+        None => return HashSet::default(),
     };
     let widgets = addon
         .applied_blocks
         .iter()
-        .filter(|block| !block.below && is_in_reach(block.range.start.to_point(&snapshot)))
+        .filter(|block| !block.below)
+        .map(|block| (block.range.clone(), block.block_id))
+        .collect();
+    blocks_reached_by(motion, widgets, editor, cx)
+        .into_iter()
+        .collect()
+}
+
+fn remove_widgets(
+    editor: &mut Editor,
+    is_in_reach: impl Fn(&AppliedBlock) -> bool,
+    cx: &mut Context<Editor>,
+) {
+    let Some(addon) = editor.addon::<LivePreviewAddon>() else {
+        return;
+    };
+    let in_reach = addon
+        .applied_blocks
+        .iter()
+        .filter(|block| is_in_reach(block))
         .map(|block| block.block_id)
         .collect::<HashSet<_>>();
-    if !widgets.is_empty() {
-        editor.remove_blocks(widgets, None, cx);
-        restore_page_after_edit(cx);
+    if in_reach.is_empty() {
+        return;
+    }
+    let display_snapshot = editor.display_snapshot(cx);
+    let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
+        return;
+    };
+    let mut widgets = HashSet::default();
+    for block in &mut addon.applied_blocks {
+        if in_reach.contains(&block.block_id)
+            && let Some(on_page) = display_snapshot.block_for_id(BlockId::Custom(block.block_id))
+        {
+            // It was measured since it was made.
+            block.properties.height = Some(on_page.height());
+            widgets.insert(block.block_id);
+        }
+    }
+    if widgets.is_empty() {
+        return;
+    }
+    addon
+        .source_for_command
+        .taken_off
+        .extend(widgets.iter().copied());
+    editor.remove_blocks(widgets, None, cx);
+    restore_page_after_command(editor, cx);
+}
+
+/// The next pass does this first, so that it finds the widgets it made.
+pub(crate) fn put_widgets_back(editor: &mut Editor, cx: &mut Context<Editor>) {
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
+        return;
+    };
+    let taken_off = std::mem::take(&mut addon.source_for_command.taken_off);
+    if taken_off.is_empty() {
+        return;
+    }
+    let (indices, properties): (Vec<_>, Vec<_>) = addon
+        .applied_blocks
+        .iter()
+        .enumerate()
+        .filter(|(_, block)| {
+            taken_off.contains(&block.block_id)
+                // Nothing is left of one that was deleted.
+                && block.range.start.to_offset(&snapshot) < block.range.end.to_offset(&snapshot)
+        })
+        .map(|(index, block)| (index, block.properties.clone()))
+        .unzip();
+    let block_ids = editor.insert_blocks(properties, None, cx);
+    let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
+        return;
+    };
+    for (index, block_id) in indices.into_iter().zip(block_ids) {
+        if let Some(block) = addon.applied_blocks.get_mut(index) {
+            block.block_id = block_id;
+        }
     }
 }
 
-fn show_hidden_text_nearby(editor: &mut Editor, cx: &mut Context<Editor>) {
-    let Some(markers) = editor
-        .addon::<LivePreviewAddon>()
-        .and_then(|addon| addon.markers.clone())
-        .filter(|markers| !markers.hidden.is_empty())
-    else {
+/// With `uncovers_line_break`, the line break the sheet covers first shows as
+/// well. All that is covered is otherwise at the end of the last line showing.
+fn show_hidden_text(
+    editor: &mut Editor,
+    reach: &Reach,
+    uncovers_line_break: bool,
+    cx: &mut Context<Editor>,
+) {
+    let Some(addon) = editor.addon::<LivePreviewAddon>() else {
         return;
     };
+    let Some(markers) = addon.markers.clone() else {
+        return;
+    };
+    let sheet = addon.sheet.clone().filter(|_| uncovers_line_break);
+    if markers.hidden.is_empty() && sheet.is_none() {
+        return;
+    }
     let snapshot = editor.buffer().read(cx).snapshot(cx);
-    let hidden = markers.hidden_offsets(&snapshot);
-    let reached = selection_row_ranges(editor, &snapshot)
-        .into_iter()
-        .map(|rows| rows_in_reach(rows, &hidden, &snapshot))
-        .collect::<Vec<_>>();
+    let selected_rows;
+    let reached = match reach {
+        Reach::Rows(reached) => Some(reached),
+        Reach::Selections => {
+            if selection_offset_ranges(editor, &snapshot)
+                .iter()
+                .all(|selection| selection.is_empty())
+            {
+                return;
+            }
+            selected_rows = rows_in_reach_of_selections(editor, cx);
+            Some(&selected_rows)
+        }
+        Reach::Page => None,
+    };
     let shown = markers
         .hidden
         .iter()
         .filter(|range| {
-            let rows = range.start.to_point(&snapshot).row..range.end.to_point(&snapshot).row;
-            reached
-                .iter()
-                .any(|reached| reached.start <= rows.end && rows.start <= reached.end)
+            reached.is_none_or(|reached| {
+                rows_intersect(
+                    reached,
+                    range.start.to_point(&snapshot).row,
+                    range.end.to_point(&snapshot).row,
+                )
+            })
         })
         .cloned()
-        .collect::<Vec<_>>();
+        .collect::<HashSet<_>>();
     let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
         return;
     };
-    if addon.shown_for_edit == shown {
+    if addon.source_for_command.shown == shown && sheet.is_none() {
         return;
     }
-    addon.shown_for_edit = shown;
-    if still_page::selections_need_a_pass(editor, cx) {
-        apply_decorations(editor, cx);
+    let mut concealments = addon
+        .concealments
+        .iter()
+        .filter(|concealment| !shown.contains(&concealment.range))
+        .cloned()
+        .collect::<Vec<Concealment>>();
+    addon.source_for_command.shown = shown;
+    addon.source_for_command.are_concealments_changed = true;
+    if let Some(sheet) = sheet
+        && let Some(cover) = concealments
+            .iter_mut()
+            .find(|concealment| concealment.range.start == sheet.from)
+    {
+        let from = MultiBufferOffset(sheet.from.to_offset(&snapshot).0 + '\n'.len_utf8());
+        cover.range.start = snapshot.anchor_after(from.min(snapshot.len()));
     }
-    restore_page_after_edit(cx);
+    editor.set_concealments(TypeId::of::<LivePreviewFoldTag>(), concealments, cx);
+    restore_page_after_command(editor, cx);
+}
+
+fn rows_in_reach_of_selections(editor: &Editor, cx: &mut Context<Editor>) -> Vec<Range<u32>> {
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let hidden = editor
+        .addon::<LivePreviewAddon>()
+        .and_then(|addon| addon.markers.as_ref())
+        .map(|markers| markers.hidden_offsets(&snapshot))
+        .unwrap_or_default();
+    let display_snapshot = editor.display_snapshot(cx);
+    selection_row_ranges(editor, &snapshot)
+        .into_iter()
+        .map(|rows| {
+            let rows = with_folded_rows(rows, &display_snapshot, &snapshot);
+            rows_in_reach(rows, &hidden, &snapshot)
+        })
+        .collect()
+}
+
+/// What the reader folded away is on the row of the line before it.
+fn with_folded_rows(
+    rows: Range<u32>,
+    display_snapshot: &DisplaySnapshot,
+    snapshot: &MultiBufferSnapshot,
+) -> Range<u32> {
+    let end = Point::new(rows.end, snapshot.line_len(MultiBufferRow(rows.end)));
+    display_snapshot
+        .folds_in_range(Point::new(rows.start, 0)..end)
+        .fold(rows, |rows, fold| {
+            rows.start.min(fold.range.start.to_point(snapshot).row)
+                ..rows.end.max(fold.range.end.to_point(snapshot).row)
+        })
 }
 
 /// The first and last row a command can reach from `rows`. No command goes
@@ -159,16 +410,31 @@ fn rows_in_reach(
     above.map_or(0, |row| row + 1)..below.map_or(last_row, |row| row - 1)
 }
 
-/// Hides again what a command left alone, before the next frame is drawn. A
-/// command that turns out to have nothing to do causes no pass of its own.
-fn restore_page_after_edit(cx: &mut Context<Editor>) {
+/// Before the next frame is drawn. A command that turns out to have nothing to
+/// do causes no pass of its own.
+fn restore_page_after_command(editor: &mut Editor, cx: &mut Context<Editor>) {
+    let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
+        return;
+    };
+    if std::mem::replace(&mut addon.source_for_command.is_restore_scheduled, true) {
+        return;
+    }
     let editor = cx.weak_entity();
     cx.defer(move |cx| {
         editor
             .update(cx, |editor, cx| {
                 if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-                    addon.shown_for_edit.clear();
+                    let source = &mut addon.source_for_command;
+                    source.is_restore_scheduled = false;
+                    source.shown.clear();
+                    source.landed_on = None;
+                    if std::mem::take(&mut source.are_concealments_changed) {
+                        let owner = TypeId::of::<LivePreviewFoldTag>();
+                        let concealments = addon.concealments.clone();
+                        editor.set_concealments(owner, concealments, cx);
+                    }
                 }
+                put_widgets_back(editor, cx);
                 if still_page::selections_need_a_pass(editor, cx) {
                     apply_decorations(editor, cx);
                 }

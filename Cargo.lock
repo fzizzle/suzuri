@@ -11116,6 +11116,7 @@ dependencies = [
  "lsp",
  "managed_resources",
  "markdown",
+ "markdown_writing",
  "math_render",
  "menu",
  "mermaid_render",

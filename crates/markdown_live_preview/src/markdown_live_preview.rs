@@ -51,6 +51,7 @@ use ui::{Checkbox, ContextMenu, ContextMenuEntry, ToggleState, prelude::*};
 use util::ResultExt as _;
 
 pub use ask_again::AskMeLater;
+use before_edit::SourceForCommand;
 use callout_title::CalloutTitle;
 
 actions!(
@@ -823,7 +824,8 @@ fn attach_live_preview(
         sheet: None,
         last_piece: None,
         uncovered_piece: None,
-        shown_for_edit: Vec::new(),
+        concealments: Vec::new(),
+        source_for_command: Default::default(),
         image_cache,
         image_files: Default::default(),
         pdf_pages: pdf_page::PageStore::new(
@@ -969,9 +971,9 @@ struct LivePreviewAddon {
     sheet: Option<Sheet>,
     last_piece: Option<LastPiece>,
     uncovered_piece: Option<UncoveredPiece>,
-    /// The parts of [`MarkerSet::hidden`] that show while a command beside
-    /// them edits the note. See [`before_edit::prepare_edit`].
-    shown_for_edit: Vec<Range<Anchor>>,
+    /// What the last pass concealed.
+    concealments: Vec<Concealment>,
+    source_for_command: SourceForCommand,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1027,6 +1029,112 @@ fn reveal_editable_blocks_toward(editor: &mut Editor, upward: bool, cx: &mut Con
     }
 }
 
+/// Which of `candidates` a motion from the selections lands in.
+fn blocks_reached_by(
+    motion: RowMotion,
+    candidates: Vec<(Range<Anchor>, CustomBlockId)>,
+    editor: &Editor,
+    cx: &mut Context<Editor>,
+) -> Vec<CustomBlockId> {
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let snapshot = editor.display_snapshot(cx);
+    let selections = editor.selections.all::<Point>(&snapshot);
+    match motion {
+        RowMotion::Vertical {
+            row_delta,
+            display_lines,
+            inclusive_selection,
+        } => {
+            if row_delta == 0 {
+                return Vec::new();
+            }
+            let fold_row = |point: Point, bias: text::Bias| {
+                snapshot
+                    .fold_snapshot()
+                    .to_fold_point(snapshot.inlay_snapshot().to_inlay_point(point), bias)
+                    .row()
+            };
+            let targets = selections
+                .into_iter()
+                .map(|selection| {
+                    let head = if inclusive_selection
+                        && !selection.reversed
+                        && !selection.is_empty()
+                    {
+                        editor::movement::left(&snapshot, selection.end.to_display_point(&snapshot))
+                            .to_point(&snapshot)
+                    } else {
+                        selection.head()
+                    };
+                    let (row, max_row) = if display_lines {
+                        (
+                            snapshot
+                                .point_to_display_point(head, text::Bias::Left)
+                                .row()
+                                .0,
+                            snapshot.max_point().row().0,
+                        )
+                    } else {
+                        (
+                            fold_row(head, text::Bias::Left),
+                            snapshot.fold_snapshot().max_point().row(),
+                        )
+                    };
+                    i64::from(row)
+                        .saturating_add(row_delta)
+                        .clamp(0, i64::from(max_row)) as u32
+                })
+                .collect::<Vec<_>>();
+            candidates
+                .into_iter()
+                .filter_map(|(range, id)| {
+                    let lands_inside = if display_lines {
+                        let row = editor.row_for_block(id, cx)?;
+                        let block = snapshot.block_for_id(BlockId::Custom(id))?;
+                        let end = row.0.saturating_add(block.height());
+                        targets
+                            .iter()
+                            .any(|target| *target >= row.0 && *target < end)
+                    } else {
+                        let start = fold_row(range.start.to_point(&snapshot), text::Bias::Left);
+                        let end = fold_row(range.end.to_point(&snapshot), text::Bias::Right);
+                        targets
+                            .iter()
+                            .any(|target| *target >= start && *target <= end)
+                    };
+                    lands_inside.then_some(id)
+                })
+                .collect()
+        }
+        RowMotion::Linewise { rows } => {
+            let ranges = selections
+                .into_iter()
+                .map(|selection| {
+                    let end_row = if !selection.is_empty() && selection.end.column == 0 {
+                        selection.end.row.saturating_sub(1)
+                    } else {
+                        selection.end.row
+                    };
+                    selection.start.row..=end_row.saturating_add(rows)
+                })
+                .collect::<Vec<_>>();
+            candidates
+                .into_iter()
+                .filter_map(|(range, id)| {
+                    let start = range.start.to_point(&snapshot).row;
+                    let end = range.end.to_point(&snapshot).row;
+                    ranges
+                        .iter()
+                        .any(|range| start <= *range.end() && end >= *range.start())
+                        .then_some(id)
+                })
+                .collect()
+        }
+    }
+}
+
 impl Addon for LivePreviewAddon {
     fn before_edit(&self) -> Option<editor::BeforeEdit> {
         self.markers
@@ -1040,107 +1148,9 @@ impl Addon for LivePreviewAddon {
         editor: &Editor,
         cx: &mut Context<Editor>,
     ) -> Vec<CustomBlockId> {
+        before_edit::remember_motion(self, *motion, cx);
         let candidates = self.editable_replacement_blocks();
-        if candidates.is_empty() {
-            return Vec::new();
-        }
-        let snapshot = editor.display_snapshot(cx);
-        let selections = editor.selections.all::<Point>(&snapshot);
-        match *motion {
-            RowMotion::Vertical {
-                row_delta,
-                display_lines,
-                inclusive_selection,
-            } => {
-                if row_delta == 0 {
-                    return Vec::new();
-                }
-                let fold_row = |point: Point, bias: text::Bias| {
-                    snapshot
-                        .fold_snapshot()
-                        .to_fold_point(snapshot.inlay_snapshot().to_inlay_point(point), bias)
-                        .row()
-                };
-                let targets = selections
-                    .into_iter()
-                    .map(|selection| {
-                        let head = if inclusive_selection
-                            && !selection.reversed
-                            && !selection.is_empty()
-                        {
-                            editor::movement::left(
-                                &snapshot,
-                                selection.end.to_display_point(&snapshot),
-                            )
-                            .to_point(&snapshot)
-                        } else {
-                            selection.head()
-                        };
-                        let (row, max_row) = if display_lines {
-                            (
-                                snapshot
-                                    .point_to_display_point(head, text::Bias::Left)
-                                    .row()
-                                    .0,
-                                snapshot.max_point().row().0,
-                            )
-                        } else {
-                            (
-                                fold_row(head, text::Bias::Left),
-                                snapshot.fold_snapshot().max_point().row(),
-                            )
-                        };
-                        i64::from(row)
-                            .saturating_add(row_delta)
-                            .clamp(0, i64::from(max_row)) as u32
-                    })
-                    .collect::<Vec<_>>();
-                candidates
-                    .into_iter()
-                    .filter_map(|(range, id)| {
-                        let lands_inside = if display_lines {
-                            let row = editor.row_for_block(id, cx)?;
-                            let block = snapshot.block_for_id(BlockId::Custom(id))?;
-                            let end = row.0.saturating_add(block.height());
-                            targets
-                                .iter()
-                                .any(|target| *target >= row.0 && *target < end)
-                        } else {
-                            let start = fold_row(range.start.to_point(&snapshot), text::Bias::Left);
-                            let end = fold_row(range.end.to_point(&snapshot), text::Bias::Right);
-                            targets
-                                .iter()
-                                .any(|target| *target >= start && *target <= end)
-                        };
-                        lands_inside.then_some(id)
-                    })
-                    .collect()
-            }
-            RowMotion::Linewise { rows } => {
-                let ranges = selections
-                    .into_iter()
-                    .map(|selection| {
-                        let end_row = if !selection.is_empty() && selection.end.column == 0 {
-                            selection.end.row.saturating_sub(1)
-                        } else {
-                            selection.end.row
-                        };
-                        selection.start.row..=end_row.saturating_add(rows)
-                    })
-                    .collect::<Vec<_>>();
-                candidates
-                    .into_iter()
-                    .filter_map(|(range, id)| {
-                        let start = range.start.to_point(&snapshot).row;
-                        let end = range.end.to_point(&snapshot).row;
-                        ranges
-                            .iter()
-                            .any(|range| start <= *range.end() && end >= *range.start())
-                            .then_some(id)
-                    })
-                    .collect()
-            }
-        }
+        blocks_reached_by(*motion, candidates, editor, cx)
     }
 
     fn to_any(&self) -> &dyn std::any::Any {
@@ -1657,6 +1667,8 @@ struct AppliedBlock {
     /// See `BlockMarker::held`.
     held: bool,
     block_id: CustomBlockId,
+    /// To put it back as it was. See [`before_edit::put_widgets_back`].
+    properties: BlockProperties<Anchor>,
 }
 
 struct CalloutBody {
@@ -1806,7 +1818,6 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
         return;
     };
     addon.markers = markers.clone();
-    addon.shown_for_edit.clear();
     if !addon.embed_keys.is_empty()
         || markers.as_ref().is_some_and(|markers| {
             markers
@@ -2249,6 +2260,7 @@ struct DesiredBlock<'a> {
 }
 
 fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
+    before_edit::put_widgets_back(editor, cx);
     let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
         return;
     };
@@ -2528,7 +2540,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     if let Some(sheet) = &sheet {
         sheet.cover(&mut concealments, &mut concealed_math, &snapshot);
     }
-    editor.set_concealments(TypeId::of::<LivePreviewFoldTag>(), concealments, cx);
+    editor.set_concealments(TypeId::of::<LivePreviewFoldTag>(), concealments.clone(), cx);
     if !quote_gap_ranges.is_empty() {
         let theme_settings = theme_settings::ThemeSettings::get_global(cx);
         let base_line_height = (theme_settings.buffer_font_size(cx)
@@ -3257,23 +3269,29 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         editor.remove_blocks(block_ids_to_remove, autoscroll, cx);
     }
     if !blocks_to_insert.is_empty() {
-        let block_ids = editor.insert_blocks(blocks_to_insert, block_autoscroll.take(), cx);
+        let block_ids = editor.insert_blocks(blocks_to_insert.clone(), block_autoscroll.take(), cx);
         for (
             (
-                embed,
-                image_file,
-                math_keys,
-                held,
-                range,
-                source,
-                below,
-                collapsed,
-                kind,
-                height_estimate,
-                indent_columns,
+                (
+                    embed,
+                    image_file,
+                    math_keys,
+                    held,
+                    range,
+                    source,
+                    below,
+                    collapsed,
+                    kind,
+                    height_estimate,
+                    indent_columns,
+                ),
+                block_id,
             ),
-            block_id,
-        ) in pending_applied.into_iter().zip(block_ids)
+            properties,
+        ) in pending_applied
+            .into_iter()
+            .zip(block_ids)
+            .zip(blocks_to_insert)
         {
             new_applied_blocks.push(AppliedBlock {
                 embed,
@@ -3288,6 +3306,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 collapsed,
                 held,
                 block_id,
+                properties,
             });
         }
     }
@@ -3394,6 +3413,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
         addon.image_files = image_files;
         addon.concealed_math = concealed_math;
+        addon.concealments = concealments;
         addon.applied_blocks = new_applied_blocks;
         addon.last_reveal = Some(reveal);
         addon.last_pass_at = cx.background_executor().now();
@@ -3539,6 +3559,7 @@ fn clear_decorations(
     editor.clear_highlights(HighlightKey::MarkdownLivePreview(QUOTE_PARAGRAPH_GAP), cx);
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
         addon.concealed_math.clear();
+        addon.concealments.clear();
         // Nothing left is drawn, so there is no page to cover.
         addon.sheet = None;
         addon.last_piece = None;

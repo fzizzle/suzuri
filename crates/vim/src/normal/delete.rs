@@ -41,15 +41,16 @@ impl Vim {
                             &text_layout_details,
                             forced_motion,
                         );
-                        ranges_to_copy
-                            .push(selection.start.to_point(map)..selection.end.to_point(map));
+                        // SUZURI: All the lines of a block that replaces them are in one
+                        // place. The motion took the block, so its last line counts.
+                        let end = map.display_point_to_point(selection.end, Bias::Right);
+                        ranges_to_copy.push(selection.start.to_point(map)..end);
 
                         // When deleting line-wise, we always want to delete a newline.
                         // If there is one after the current line, it goes; otherwise we
                         // pick the one before.
                         if kind == Some(MotionKind::Linewise) {
                             let start = selection.start.to_point(map);
-                            let end = selection.end.to_point(map);
                             if end.row < map.buffer_snapshot().max_point().row {
                                 selection.end = Point::new(end.row + 1, 0).to_display_point(map)
                             } else if start.row > 0 {

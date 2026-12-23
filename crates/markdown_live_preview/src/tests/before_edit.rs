@@ -1,10 +1,12 @@
 use super::*;
 use editor::actions::{
-    Backspace, Cut, CutToEndOfLine, Delete, DeleteLine, DeleteToBeginningOfLine, DeleteToEndOfLine,
-    DeleteToNextSubwordEnd, DeleteToNextWordEnd, DeleteToPreviousSubwordStart,
-    DeleteToPreviousWordStart, DuplicateLineDown, DuplicateLineUp, JoinLines, KillRingCut,
-    MoveLineDown, MoveLineUp, Newline, NewlineAbove, NewlineBelow, Transpose,
+    Backspace, Backtab, Copy, CopyAndTrim, Cut, CutToEndOfLine, Delete, DeleteLine,
+    DeleteToBeginningOfLine, DeleteToEndOfLine, DeleteToNextSubwordEnd, DeleteToNextWordEnd,
+    DeleteToPreviousSubwordStart, DeleteToPreviousWordStart, DuplicateLineDown, DuplicateLineUp,
+    HandleInput, JoinLines, KillRingCut, MoveLineDown, MoveLineUp, MoveToEndOfLine, Newline,
+    NewlineAbove, NewlineBelow, Paste, SelectLine, Tab, ToggleBlockComments, Transpose,
 };
+use zed_actions::editor::MoveDown;
 
 fn commands() -> Vec<Box<dyn gpui::Action>> {
     vec![
@@ -47,10 +49,14 @@ fn run(
         addon.enabled_override = Some(is_drawn);
         recompute(editor, cx);
     });
-    cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("clip".into()));
     cx.set_state(note);
     cx.executor().run_until_parked();
-    cx.update(|window, cx| window.dispatch_action(command.boxed_clone(), cx));
+    if let Some(HandleInput(text)) = command.as_any().downcast_ref() {
+        cx.simulate_input(text);
+    } else {
+        cx.update(|window, cx| window.dispatch_action(command.boxed_clone(), cx));
+    }
     cx.executor().run_until_parked();
     let copied = cx.read_from_clipboard().and_then(|item| item.text());
     (cx.buffer_text(), copied)
@@ -63,9 +69,19 @@ fn assert_edits_match_the_source(
     other: Option<&dyn gpui::Action>,
     cx: &mut EditorTestContext,
 ) {
+    assert_same_as_in_the_source(notes, commands(), other, cx);
+}
+
+fn assert_same_as_in_the_source(
+    notes: &[impl AsRef<str>],
+    commands: Vec<Box<dyn gpui::Action>>,
+    other: Option<&dyn gpui::Action>,
+    cx: &mut EditorTestContext,
+) {
     let mut wrong = Vec::new();
     for note in notes {
-        for command in commands() {
+        let note = note.as_ref();
+        for command in &commands {
             if other.is_some_and(|other| other.partial_eq(command.as_ref())) {
                 continue;
             }
@@ -153,4 +169,381 @@ async fn test_a_comment_is_hidden_again_after_an_edit(cx: &mut TestAppContext) {
     cx.dispatch_action(Backspace);
     cx.executor().run_until_parked();
     assert_eq!(cx.display_text(), "\nafter");
+}
+
+/// Every kind of widget, each with blank lines around it where it is used.
+const WIDGETS: [&str; 14] = [
+    "> [!note] t\n> more",
+    "> quoted\n> more",
+    "```\nlet a = 1;\n```",
+    "```mermaid\ngraph TD\nA-->B\n```",
+    "$$\nx\n$$",
+    "| a | b |\n| - | - |\n| 1 | 2 |",
+    "![a](a.png)",
+    "![[other]]",
+    "---",
+    "<!-- a\nb -->",
+    "<div>\nx\n</div>",
+    "::: {.callout-note}\nmore\n:::",
+    "Title\n=====",
+    "---\ntitle: x\n---",
+];
+
+/// The front matter has nothing above it.
+fn with_text_above(widget: &str) -> String {
+    if widget.starts_with("---\n") {
+        widget.to_string()
+    } else {
+        format!("aa\n\n{widget}")
+    }
+}
+
+/// All that edits, but for moving a line, which moves past all of a widget.
+fn commands_beside_a_widget() -> Vec<Box<dyn gpui::Action>> {
+    let mut commands = commands();
+    commands
+        .retain(|command| !command.partial_eq(&MoveLineUp) && !command.partial_eq(&MoveLineDown));
+    commands.extend([
+        Box::new(HandleInput("x".into())) as Box<dyn gpui::Action>,
+        Box::new(Tab),
+        Box::new(Backtab),
+        Box::new(Paste),
+        Box::new(Copy),
+        Box::new(CopyAndTrim),
+        Box::new(ToggleBlockComments),
+        Box::new(markdown_writing::ToggleBold),
+        Box::new(markdown_writing::ToggleHeading1),
+    ]);
+    commands
+}
+
+async fn context_with_formatting(cx: &mut TestAppContext) -> EditorTestContext {
+    cx.update(markdown_writing::init);
+    markdown_test_context(cx).await
+}
+
+/// The row above, or the line break at its end, is all of the widget to the
+/// editor.
+#[gpui::test]
+async fn test_deleting_below_a_widget_leaves_it_alone(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    let notes = WIDGETS
+        .into_iter()
+        .flat_map(|widget| {
+            let above = with_text_above(widget);
+            [
+                format!("{above}\nˇ\nafter\n"),
+                format!("{above}\nwordˇ after\n"),
+                format!("{above}\nˇ\nafter «6ˇ»\n"),
+            ]
+        })
+        .chain(["<!-- a\nb -->\nˇ## Head «6ˇ»\n".into()])
+        .collect::<Vec<_>>();
+    let mut commands = commands_that_delete_backwards();
+    assert_same_as_in_the_source(&notes, commands, None, &mut cx);
+
+    // And the second time the cursor has only the line break before it.
+    commands = commands_that_delete_backwards();
+    commands.truncate(3);
+    for command in commands {
+        cx.set_state("$$\nx\n$$\nwordˇ after");
+        cx.executor().run_until_parked();
+        for _ in 0..2 {
+            cx.update(|window, cx| window.dispatch_action(command.boxed_clone(), cx));
+            cx.executor().run_until_parked();
+        }
+        assert_eq!(cx.buffer_text(), "$$\nx\n$$ after", "{}", command.name());
+    }
+}
+
+fn commands_that_delete_backwards() -> Vec<Box<dyn gpui::Action>> {
+    vec![
+        Box::new(DeleteToPreviousWordStart::default()),
+        Box::new(DeleteToPreviousSubwordStart::default()),
+        Box::new(DeleteToBeginningOfLine::default()),
+        Box::new(Backspace),
+        Box::new(Cut),
+        Box::new(JoinLines),
+    ]
+}
+
+#[gpui::test]
+async fn test_editing_below_a_widget_leaves_it_alone(cx: &mut TestAppContext) {
+    let mut cx = context_with_formatting(cx).await;
+    let notes =
+        [WIDGETS[0], WIDGETS[4], WIDGETS[5]].map(|widget| format!("aa\n\n{widget}\nˇ\nafter\n"));
+    assert_same_as_in_the_source(&notes, commands_beside_a_widget(), None, &mut cx);
+}
+
+/// With no line break after it, a line goes with the one above it.
+#[gpui::test]
+async fn test_editing_the_last_line_leaves_the_widget_above_it(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    let notes = WIDGETS
+        .into_iter()
+        .flat_map(|widget| {
+            let above = with_text_above(widget);
+            [format!("{above}\nˇ"), format!("{above}\n\nlaˇst")]
+        })
+        .chain([
+            "aa\n```\ncode\n```\nlaˇst".into(),
+            "aa\n$$\nx\n$$\nˇafter".into(),
+            "> quote\n- laˇst".into(),
+        ])
+        .collect::<Vec<_>>();
+    let mut commands = commands_that_delete_backwards();
+    commands.push(Box::new(DeleteLine));
+    assert_same_as_in_the_source(&notes, commands, None, &mut cx);
+}
+
+/// These stay drawn with the cursor on them.
+#[gpui::test]
+async fn test_editing_on_a_widget_edits_its_source(cx: &mut TestAppContext) {
+    let mut cx = context_with_formatting(cx).await;
+    let mut notes = Vec::new();
+    for widget in [
+        "| a | b |\n| - | - |\n| 1 | 2 |",
+        "![a](a.png)",
+        "---\ntitle: x\n---",
+    ] {
+        let above = with_text_above("");
+        let above = if widget.starts_with("---\n") {
+            ""
+        } else {
+            above.as_str()
+        };
+        notes.push(format!("{above}ˇ{widget}\n\nbb\n"));
+        notes.push(format!("{above}{widget}ˇ\n\nbb\n"));
+        notes.push(format!("{above}{widget}ˇ"));
+        let middle = widget.len() / 2;
+        let (start, end) = widget.split_at(middle);
+        notes.push(format!("{above}{start}ˇ{end}\n\nbb\n"));
+    }
+    assert_same_as_in_the_source(&notes, commands_beside_a_widget(), None, &mut cx);
+}
+
+#[gpui::test]
+async fn test_formatting_above_a_widget_leaves_it_alone(cx: &mut TestAppContext) {
+    let mut cx = context_with_formatting(cx).await;
+    let notes = WIDGETS
+        .into_iter()
+        .filter(|widget| !widget.starts_with("---\n"))
+        .flat_map(|widget| {
+            [
+                format!("aa\n\n«one\n\nˇ»{widget}\n\nafter\n"),
+                format!("aa\n\nˇ\n{widget}\n\nafter\n"),
+            ]
+        })
+        .collect::<Vec<_>>();
+    let commands: Vec<Box<dyn gpui::Action>> = vec![
+        Box::new(markdown_writing::ToggleBold),
+        Box::new(markdown_writing::ToggleHeading1),
+        Box::new(HandleInput("x".into())),
+        Box::new(Copy),
+        Box::new(CopyAndTrim),
+        Box::new(ToggleBlockComments),
+    ];
+    assert_same_as_in_the_source(&notes, commands, None, &mut cx);
+}
+
+/// The cursor lands on the image as the last bracket is typed, or before that.
+#[gpui::test]
+async fn test_an_image_link_can_be_typed_and_pasted(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state("a\n\nˇ");
+    cx.executor().run_until_parked();
+    for character in "![[p.png]]".chars() {
+        cx.simulate_input(&character.to_string());
+        cx.executor().run_until_parked();
+    }
+    assert_eq!(cx.buffer_text(), "a\n\n![[p.png]]");
+
+    for source in ["![alt](pic.png)", "| a |\n| - |\n| 1 |"] {
+        cx.set_state("a\n\nˇ");
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(source.into()));
+        cx.dispatch_action(Paste);
+        cx.executor().run_until_parked();
+        cx.dispatch_action(Newline);
+        cx.executor().run_until_parked();
+        assert_eq!(cx.buffer_text(), format!("a\n\n{source}\n"));
+    }
+
+    cx.set_state("aˇ\n![alt](pic.png)\nb");
+    cx.executor().run_until_parked();
+    cx.dispatch_action(MoveDown);
+    cx.executor().run_until_parked();
+    cx.simulate_input("x");
+    cx.executor().run_until_parked();
+    let text = cx.buffer_text();
+    assert_eq!(text.replacen('x', "", 1), "a\n![alt](pic.png)\nb");
+}
+
+/// A formula whose source shows has its drawing below that.
+#[gpui::test]
+async fn test_cutting_to_the_end_of_an_open_formula_joins_the_next_line(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    assert_edits_match_the_source(
+        &["$$\nx\n$$ˇ\nafter", "$$ x_3 $$ˇ\n", "$$\nxˇ\n$$\nafter"],
+        None,
+        &mut cx,
+    );
+}
+
+/// A widget taken off the page for a command is the same one after it, so
+/// that nothing is typeset, parsed or measured anew.
+#[gpui::test]
+async fn test_a_widget_beside_an_edit_is_not_drawn_anew(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state("aa\n\n```\nlet a = 1;\n```\nwordˇ\n\n| a |\n| - |\n\nend");
+    cx.executor().run_until_parked();
+    let drawn = |cx: &mut EditorTestContext| {
+        cx.update_editor(|editor, _, cx| {
+            let snapshot = editor.display_snapshot(cx);
+            let addon = editor.addon::<LivePreviewAddon>().unwrap();
+            let mut blocks = addon
+                .applied_blocks
+                .iter()
+                .map(|block| {
+                    let on_page = snapshot
+                        .block_for_id(BlockId::Custom(block.block_id))
+                        .expect("on the page");
+                    (Arc::as_ptr(&block.properties.render), on_page.height())
+                })
+                .collect::<Vec<_>>();
+            blocks.sort_by_key(|(render, _)| render.addr());
+            blocks
+        })
+    };
+    let before = drawn(&mut cx);
+    assert_eq!(before.len(), 2);
+    for command in [
+        Box::new(Newline) as Box<dyn gpui::Action>,
+        Box::new(Backspace),
+        Box::new(DeleteToPreviousWordStart::default()),
+    ] {
+        cx.update(|window, cx| window.dispatch_action(command, cx));
+        // Nothing has been parsed yet.
+        assert_eq!(drawn(&mut cx), before);
+        cx.executor().run_until_parked();
+        assert_eq!(drawn(&mut cx), before);
+    }
+    assert_eq!(
+        cx.buffer_text(),
+        "aa\n\n```\nlet a = 1;\n```\n\n\n| a |\n| - |\n\nend"
+    );
+}
+
+/// What is hidden beside the cursor costs nothing while a word is typed.
+#[gpui::test]
+async fn test_editing_beside_a_hidden_comment_needs_no_more_passes(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    let mut passes_after = |note: &str, press: &dyn Fn(&mut EditorTestContext)| {
+        cx.set_state(note);
+        cx.executor().run_until_parked();
+        let passes = |cx: &mut EditorTestContext| {
+            cx.update_editor(|editor, _, _| {
+                let addon = editor.addon::<LivePreviewAddon>().unwrap();
+                addon.decoration_passes
+            })
+        };
+        let before = passes(&mut cx);
+        press(&mut cx);
+        cx.executor().run_until_parked();
+        passes(&mut cx) - before
+    };
+    for press in [
+        &(|cx: &mut EditorTestContext| cx.simulate_input("x")) as &dyn Fn(&mut EditorTestContext),
+        &|cx: &mut EditorTestContext| cx.dispatch_action(Backspace),
+        &|cx: &mut EditorTestContext| cx.dispatch_action(Newline),
+    ] {
+        let far = passes_after("%%one%%\n\n1\n\n2\n\n3\n\noneˇ\n\n4\n\n5\n", press);
+        let beside = passes_after("1\n\n2\n\n3\n\n%%one%%\noneˇ\n\n4\n\n5\n", press);
+        assert_eq!(beside, far);
+    }
+}
+
+/// Copying is no edit, so the sheet stays, and what it covers stays out of the
+/// clipboard.
+#[gpui::test]
+async fn test_copying_under_a_sheet_copies_only_the_line(cx: &mut TestAppContext) {
+    let mut cx = context_with_formatting(cx).await;
+    for piece in WIDGETS.into_iter().chain(["plain\nlines"]) {
+        if piece.starts_with("---\n") {
+            continue;
+        }
+        let note = format!("one\n\n{piece}\n\nlast\n\n%%secret%%\n");
+        for command in [
+            Box::new(Copy) as Box<dyn gpui::Action>,
+            Box::new(CopyAndTrim),
+        ] {
+            for to_end in [false, true] {
+                cx.set_state(&note.replacen("one", "oˇne", 1));
+                cx.executor().run_until_parked();
+                cx.dispatch_action(ToggleSheet);
+                cx.dispatch_action(MoveDown);
+                if to_end {
+                    cx.dispatch_action(MoveToEndOfLine {
+                        stop_at_soft_wraps: true,
+                    });
+                }
+                cx.executor().run_until_parked();
+                let page = cx.display_text();
+                let row = cx.update_editor(|editor, _, cx| {
+                    let snapshot = editor.buffer().read(cx).snapshot(cx);
+                    let cursor = editor.selections.newest_anchor().head();
+                    cursor.to_point(&snapshot).row as usize
+                });
+                cx.update(|window, cx| window.dispatch_action(command.boxed_clone(), cx));
+                assert_eq!(cx.display_text(), page);
+                cx.executor().run_until_parked();
+                let copied = cx.read_from_clipboard().and_then(|item| item.text());
+                let line = note.lines().nth(row).unwrap();
+                assert_eq!(copied, Some(format!("{line}\n")), "{piece} {to_end}");
+                assert_eq!(cx.display_text(), page);
+                assert!(!page.contains("last"));
+            }
+        }
+    }
+}
+
+#[gpui::test]
+async fn test_formatting_under_a_sheet_does_not_reach_what_it_covers(cx: &mut TestAppContext) {
+    let mut cx = context_with_formatting(cx).await;
+    for piece in ["> [!note] Title\n> body", "$$\nx\n$$", "| a |\n| - |"] {
+        let covered = "\n\nlast\n\n%%secret%%\n";
+        for command in [
+            Box::new(markdown_writing::ToggleBold) as Box<dyn gpui::Action>,
+            Box::new(markdown_writing::ToggleItalic),
+            Box::new(markdown_writing::ToggleInlineCode),
+            Box::new(markdown_writing::InsertLink),
+            Box::new(markdown_writing::ToggleHeading1),
+        ] {
+            cx.set_state(&format!("oˇne\n\n{piece}{covered}"));
+            cx.executor().run_until_parked();
+            cx.dispatch_action(ToggleSheet);
+            cx.dispatch_action(MoveDown);
+            cx.executor().run_until_parked();
+            cx.update(|window, cx| window.dispatch_action(command.boxed_clone(), cx));
+            cx.executor().run_until_parked();
+            let text = cx.buffer_text();
+            assert!(text.ends_with(covered), "{}: {text}", command.name());
+        }
+    }
+}
+
+#[gpui::test]
+async fn test_a_selected_line_is_formatted_and_copied_without_the_widget_below(
+    cx: &mut TestAppContext,
+) {
+    let mut cx = context_with_formatting(cx).await;
+    cx.set_state("oˇne\n![alt](pic.png)\n");
+    cx.executor().run_until_parked();
+    cx.dispatch_action(SelectLine);
+    cx.executor().run_until_parked();
+    cx.dispatch_action(Copy);
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("one\n"));
+    cx.dispatch_action(markdown_writing::ToggleBold);
+    cx.executor().run_until_parked();
+    assert_eq!(cx.buffer_text(), "**one**\n![alt](pic.png)\n");
 }

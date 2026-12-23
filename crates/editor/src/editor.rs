@@ -784,6 +784,7 @@ impl BufferSerialization {
 // through their replacement rows. The addon decides which blocks; the editor only removes them,
 // so the reasoning stays out of vendor code. Editor motions reach this through the addon's own
 // `register_action` listeners; Vim's motions bypass editor actions and call these directly.
+#[derive(Clone, Copy)]
 pub enum RowMotion {
     Vertical {
         row_delta: i64,
@@ -829,19 +830,30 @@ impl Editor {
 
     /// Lets the addons get ready for an edit while the ranges it will touch have yet to be worked
     /// out. Commands work them out from the display, before they open a transaction or inside it.
-    pub(crate) fn prepare_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Typing, Vim's commands and edits made from code come without a `command`.
+    pub fn prepare_edit(
+        &mut self,
+        command: Option<&dyn Action>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let hooks = self
             .addons
             .values()
             .filter_map(|addon| addon.before_edit())
             .collect::<Vec<_>>();
         for hook in hooks {
-            hook(self, window, cx);
+            hook(self, command, window, cx);
         }
+    }
+
+    /// Off while Vim takes the keys as commands.
+    pub fn input_enabled(&self) -> bool {
+        self.input_enabled
     }
 }
 
-pub type BeforeEdit = fn(&mut Editor, &mut Window, &mut Context<Editor>);
+pub type BeforeEdit = fn(&mut Editor, Option<&dyn Action>, &mut Window, &mut Context<Editor>);
 // SUZURI: end
 
 /// Addons allow storing per-editor state in other crates (e.g. Vim)
@@ -8973,7 +8985,7 @@ impl Editor {
     ) -> Option<TransactionId> {
         self.end_selection(window, cx);
         // SUZURI: Vim's commands and the mouse get here without an editor action.
-        self.prepare_edit(window, cx);
+        self.prepare_edit(None, window, cx);
         if let Some(tx_id) = self
             .buffer
             .update(cx, |buffer, cx| buffer.start_transaction_at(now, cx))

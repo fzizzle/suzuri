@@ -677,7 +677,8 @@ impl Vim {
                 if line_mode && vim.mode != Mode::VisualBlock {
                     editor.change_selections(Default::default(), window, cx, |s| {
                         s.move_with(&mut |map, selection| {
-                            let end = selection.end.to_point(map);
+                            // SUZURI: As in `delete_motion`.
+                            let end = map.display_point_to_point(selection.end, Bias::Right);
                             let start = selection.start.to_point(map);
                             if end.row < map.buffer_snapshot().max_point().row {
                                 selection.end = Point::new(end.row + 1, 0).to_display_point(map)

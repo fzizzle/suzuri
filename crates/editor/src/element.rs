@@ -11824,11 +11824,10 @@ fn register_editing_action<T: Action>(
 ) {
     let editor = editor.clone();
     window.on_action(TypeId::of::<T>(), move |action, phase, window, cx| {
+        let action = action.downcast_ref::<T>().unwrap();
         editor.update(cx, |editor, cx| match phase {
-            DispatchPhase::Capture => editor.prepare_edit(window, cx),
-            DispatchPhase::Bubble => {
-                listener(editor, action.downcast_ref().unwrap(), window, cx);
-            }
+            DispatchPhase::Capture => editor.prepare_edit(Some(action), window, cx),
+            DispatchPhase::Bubble => listener(editor, action, window, cx),
         })
     })
 }
