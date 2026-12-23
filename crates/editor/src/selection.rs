@@ -1168,12 +1168,13 @@ impl Editor {
             SelectMode::Line(_) => 3,
             SelectMode::All => 4,
         });
-        // SUZURI: See the function.
-        let position = before_hidden_lines(
-            position,
-            tail.to_point(display_map.buffer_snapshot()),
-            &display_map,
-        );
+        // SUZURI: See the function. The word or line to extend to is the one at the place itself.
+        let position = if click_count == 1 {
+            let tail = tail.to_point(display_map.buffer_snapshot());
+            before_hidden_lines(position, tail, &display_map)
+        } else {
+            position
+        };
         self.begin_selection(position, false, click_count, window, cx);
 
         let tail_anchor = display_map.buffer_snapshot().anchor_before(tail);

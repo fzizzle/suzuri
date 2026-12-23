@@ -319,6 +319,29 @@ async fn test_selecting_columns_leaves_the_comment_above_a_line(cx: &mut TestApp
     cx.assert_editor_state("aa\n%%secret%%\nˇone\nˇbbb\ncc");
 }
 
+/// The place a word or a line is selected to is on the line itself, whatever is
+/// hidden above it.
+#[gpui::test]
+async fn test_words_and_lines_are_selected_past_a_hidden_comment(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    let none = Modifiers::none();
+    set_note("ˇaa\n%%secret%%\none\nbb", true, &mut cx);
+    let [on_text, beside_text, _] = left_edges(&mut cx);
+    for hidden in ["%%secret%%", "^name", "%%se\ncret%%"] {
+        for (click_count, selected) in [
+            (2, format!("«aa\n{hidden}\noneˇ»\nbb")),
+            (3, format!("«aa\n{hidden}\none\nˇ»bb")),
+        ] {
+            for x in [on_text, beside_text] {
+                set_note(&format!("ˇaa\n{hidden}\none\nbb"), true, &mut cx);
+                drag((on_text, "aa"), (on_text, "aa"), click_count, none, &mut cx);
+                drag((x, "one"), (x, "one"), 1, Modifiers::shift(), &mut cx);
+                cx.assert_editor_state(&selected);
+            }
+        }
+    }
+}
+
 /// The press can fold rows away above the place it is on. The columns start
 /// from that place all the same.
 #[gpui::test]
