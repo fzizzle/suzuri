@@ -354,9 +354,18 @@ fn find_literal(text: &str, lines: &mut [Line]) -> Vec<Range<usize>> {
     while index < lines.len() {
         if lines[index].region.is_none()
             && let Some(formula) = dollar_formula(text, lines, index)
+            // A formula that opens after other text on a line can end here.
+            && !literal
+                .iter()
+                .any(|range| range.start < formula.start && formula.start < range.end)
         {
             mark_region(text, lines, &formula);
             index = last_line(text, lines, &formula);
+            // Markdown missed this one, and took its end for a beginning.
+            literal.retain(|range| {
+                let begins_inside = formula.start < range.start && range.start < formula.end;
+                !(begins_inside && formula.end < range.end)
+            });
             blocks.push(formula);
         }
         index += 1;
@@ -837,6 +846,31 @@ code ^nope
         }
         for missing in ["^2", "^nope", "^"] {
             assert_eq!(section(note, missing), None, "{missing:?}");
+        }
+    }
+
+    #[test]
+    fn a_comment_between_two_formulas_is_left_out() {
+        for (note, shown) in [
+            (
+                "The load is $$\nq = 4\n$$\n%%ask about this%%\n$$\nF = 2\n$$\n",
+                "The load is $$\nq = 4\n$$\n$$\nF = 2\n$$\n",
+            ),
+            (
+                "- The load is $$\n  q = 4\n  $$\n  %%ask%%\n  $$\n  F = 2\n  $$\n",
+                "- The load is $$\n  q = 4\n  $$\n  $$\n  F = 2\n  $$\n",
+            ),
+            (
+                "The load is $$\nq = 4\n$$\n%%ask%%\nand so\n$$\nF = 2\n$$\n",
+                "The load is $$\nq = 4\n$$\nand so\n$$\nF = 2\n$$\n",
+            ),
+            // Markdown pairs the first closing `$$` with the next opening one.
+            (
+                "$$\na\n- b\n$$\nso %%ask%%\n$$\nc %%d%%\n$$\n",
+                "$$\na\n- b\n$$\nso\n$$\nc %%d%%\n$$\n",
+            ),
+        ] {
+            assert_eq!(Note::new(note).shown(), shown, "{note}");
         }
     }
 
