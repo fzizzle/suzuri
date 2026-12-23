@@ -57,6 +57,8 @@ pub enum SoundEvent {
     },
     NoSoundArriving,
     SoundArriving,
+    /// A loudspeaker is open after `Problem(NoSpeaker)`.
+    LoudspeakerBack,
     Problem(SoundProblem),
 }
 
@@ -381,10 +383,14 @@ impl Keeper {
             Ok(device) => {
                 self.device = Some(device);
                 self.opened_at = now;
-                self.told = None;
-                if self.side == Side::Microphone {
-                    self.last_call = now;
-                    self.send(SoundEvent::Listening);
+                let was_told = self.told.take().is_some();
+                match self.side {
+                    Side::Microphone => {
+                        self.last_call = now;
+                        self.send(SoundEvent::Listening);
+                    }
+                    Side::Speaker if was_told => self.send(SoundEvent::LoudspeakerBack),
+                    Side::Speaker => {}
                 }
             }
             Err(problem) => {
@@ -1003,11 +1009,12 @@ mod tests {
             speaker.failures = [SoundProblem::NoSpeaker, SoundProblem::NoSpeaker].into();
             speaker.lose(SoundProblem::NoSpeaker);
         }
-        wait_for(|| (devices.0.speaker.lock().openings == 4).then_some(()));
         assert_eq!(
-            talk.events(),
-            [SoundEvent::Problem(SoundProblem::NoSpeaker)]
+            talk.next_event(),
+            SoundEvent::Problem(SoundProblem::NoSpeaker)
         );
+        assert_eq!(talk.next_event(), SoundEvent::LoudspeakerBack);
+        assert_eq!(devices.0.speaker.lock().openings, 4);
 
         // Lost as soon as it was open, so the next try has to wait.
         timings.retry = Duration::from_secs(60);
@@ -1021,6 +1028,21 @@ mod tests {
             SoundEvent::Problem(SoundProblem::NoSpeaker)
         );
         assert_eq!(devices.0.speaker.lock().openings, 1);
+    }
+
+    #[test]
+    fn test_a_loudspeaker_that_comes_back() {
+        let devices = FakeDevices::default();
+        devices.0.speaker.lock().failures =
+            [SoundProblem::NoSpeaker, SoundProblem::NoSpeaker].into();
+        let mut talk = devices.start();
+        assert_eq!(talk.next_event(), SoundEvent::Listening);
+        assert_eq!(
+            talk.next_event(),
+            SoundEvent::Problem(SoundProblem::NoSpeaker)
+        );
+        assert_eq!(talk.next_event(), SoundEvent::LoudspeakerBack);
+        assert_eq!(devices.0.speaker.lock().openings, 3);
     }
 
     #[test]
