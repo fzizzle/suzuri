@@ -8522,6 +8522,43 @@ async fn test_the_arrow_keys_get_past_a_widget_at_an_end_of_the_note(cx: &mut Te
     );
 }
 
+/// A notebook goes to the cell beside this one when an arrow key has nowhere
+/// left to go in it.
+#[gpui::test]
+async fn test_a_notebook_cell_passes_on_the_arrow_keys_at_a_widget(cx: &mut TestAppContext) {
+    use zed_actions::editor::{MoveDown, MoveUp};
+
+    let mut cx = markdown_test_context(cx).await;
+    let editor = cx.editor.clone();
+    cx.update(|window, cx| crate::reveal_source_only_while_focused(&editor, window, cx));
+    cx.executor().run_until_parked();
+    let passed_on = Rc::new(Cell::new(0));
+    cx.update(|_, cx| {
+        let count = passed_on.clone();
+        cx.on_action(move |_: &MoveDown, _| count.set(count.get() + 1));
+        let count = passed_on.clone();
+        cx.on_action(move |_: &MoveUp, _| count.set(count.get() + 1));
+    });
+
+    for widget in ["![a](a.png)", "| a | b |\n| - | - |\n| 1 | 2 |"] {
+        // In each of them the third press is the first with nowhere to go.
+        for (cell, step) in [
+            (format!("ˇone\n\n{widget}"), &MoveDown as &dyn gpui::Action),
+            (format!("{widget}\n\noneˇ"), &MoveUp),
+        ] {
+            cx.set_state(&cell);
+            cx.executor().run_until_parked();
+            passed_on.set(0);
+            let counts = [0; 6].map(|_| {
+                cx.update(|window, cx| window.dispatch_action(step.boxed_clone(), cx));
+                cx.executor().run_until_parked();
+                passed_on.get()
+            });
+            assert_eq!(counts, [0, 0, 1, 2, 3, 4], "{} in {cell:?}", step.name());
+        }
+    }
+}
+
 #[gpui::test]
 async fn test_commonmark_quote_structure_and_reveal(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;

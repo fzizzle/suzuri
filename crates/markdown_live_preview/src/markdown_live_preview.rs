@@ -1100,7 +1100,8 @@ fn step_past_edge_widget(
         return false;
     };
     // What the sheet covers is on the last row, and only the reader lifts it.
-    if addon.sheet.is_some() {
+    // In a notebook a step with nowhere left to go is for the next cell.
+    if addon.sheet.is_some() || addon.reveal_requires_focus {
         return false;
     }
     let widgets = addon
