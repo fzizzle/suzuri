@@ -49,13 +49,6 @@ impl Place {
     pub(crate) fn distance(self, other: Self) -> f32 {
         (self.x - other.x).hypot(self.y - other.y)
     }
-
-    pub(crate) fn toward(self, other: Self, amount: f32) -> Self {
-        place(
-            self.x + (other.x - self.x) * amount,
-            self.y + (other.y - self.y) * amount,
-        )
-    }
 }
 
 /// `x' = a x + c y + e`, `y' = b x + d y + f`, as in SVG.

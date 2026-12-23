@@ -154,6 +154,7 @@ impl Diagram {
         self.values.iter().position(|shown| shown == value)
     }
 
+    #[cfg(test)]
     pub(crate) fn shapes(&self, setting: usize) -> impl Iterator<Item = &Shape> {
         self.placed(setting)
             .iter()
@@ -220,11 +221,13 @@ impl Diagram {
         self.paints.get(shape.paint as usize)
     }
 
+    #[cfg(test)]
     pub(crate) fn distinct_shape_count(&self) -> usize {
         self.shapes.len()
     }
 
     /// What the diagram takes up in memory, apart from what the allocator adds.
+    #[cfg(test)]
     pub(crate) fn byte_size(&self) -> usize {
         let text_bytes = |texts: &[SharedString]| -> usize {
             size_of_val(texts) + texts.iter().map(|text| text.len()).sum::<usize>()

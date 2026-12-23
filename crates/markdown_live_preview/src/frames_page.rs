@@ -3,26 +3,37 @@
 //!
 //! Such a page is an HTML file with a script element whose id is `frames`. Its
 //! JSON gives the settings and an SVG for each. Nothing in the page is run.
+//!
+//! A page without them is one quiet line that opens it in the browser.
 
+mod block;
 mod colors;
 mod diagram;
 mod drawing;
 mod geometry;
 mod glide;
+mod lines;
+mod on_paper;
 mod reading;
 mod store;
+mod view;
+
+pub(crate) use block::{
+    NoteDiagrams, PageBlock, files_changed, look_beside_picture, register, render_page_block,
+    replace_pictures,
+};
+pub(crate) use lines::{PageLine, iframes};
+pub use on_paper::ExportedPage;
 
 #[cfg(test)]
-pub(crate) use colors::note_colors;
-pub(crate) use diagram::Diagram;
-#[cfg(test)]
-pub(crate) use diagram::{Color, Kind};
-#[cfg(test)]
-pub(crate) use drawing::Mark;
-pub(crate) use drawing::{DiagramPainter, Surroundings, height_at};
-#[cfg(test)]
-pub(crate) use geometry::Command;
-#[cfg(test)]
-pub(crate) use glide::{Between, shapes_at};
-pub(crate) use reading::{Unusable, read_diagram};
-pub(crate) use store::{DiagramState, DiagramStore, ShownPage};
+pub(crate) use {
+    colors::note_colors,
+    diagram::{Color, Diagram, Kind},
+    drawing::{DiagramPainter, Mark, Surroundings, height_at},
+    geometry::Command,
+    glide::{Between, shapes_at},
+    lines::PageSource,
+    reading::{Unusable, drawing_as_written, read_diagram},
+    store::{DiagramState, DiagramStore, ShownPage, has_store},
+    view::DiagramView,
+};

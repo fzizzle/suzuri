@@ -6,7 +6,7 @@
 
 use std::{borrow::Cow, fmt, ops::Range};
 
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use gpui::SharedString;
 use serde::Deserialize;
 use usvg::roxmltree::{Document, Node, NodeType, ParsingOptions};
@@ -65,6 +65,28 @@ pub(crate) fn read_diagram(page: &[u8]) -> Result<Diagram, Unusable> {
     }
     let frames = find_frames(page).ok_or(Unusable::NoFrames)?;
     read_frames(frames).map_err(|error| Unusable::Refused(format!("{error:#}").into()))
+}
+
+/// The drawing of a setting as the page has it, once the page is known to be
+/// fit to be shown. `value` finds the setting again if the page has changed.
+pub(crate) fn drawing_as_written(page: &[u8], setting: usize, value: &str) -> Result<String> {
+    let diagram = read_diagram(page).map_err(|reason| anyhow!("{reason}"))?;
+    let setting = if diagram
+        .values
+        .get(setting)
+        .is_some_and(|shown| shown == value)
+    {
+        setting
+    } else {
+        diagram
+            .setting_with_value(value)
+            .context("the page no longer has this setting")?
+    };
+    let json = find_frames(page).context("the page has no frames")?;
+    let mut frames: Frames = serde_json::from_slice(json)?;
+    let drawings = Drawings::new(&mut frames)?;
+    let mut joined = String::new();
+    Ok(drawings.get(setting, &mut joined)?.to_string())
 }
 
 /// The text of the script element whose id is `frames`. What only looks like

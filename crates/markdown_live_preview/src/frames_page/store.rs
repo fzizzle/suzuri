@@ -14,7 +14,7 @@ use gpui::{App, AppContext as _, AsyncApp, Context, Entity, Global, Task, WeakEn
 use project::{FS_WATCH_LATENCY, Fs};
 
 use super::{
-    diagram::Diagram,
+    diagram::{Canvas, Diagram},
     reading::{MAX_BYTES, Unusable, read_diagram},
 };
 
@@ -27,7 +27,16 @@ const SECOND_LOOK: Duration = Duration::from_millis(500);
 pub(crate) enum DiagramState {
     Reading,
     Ready(Arc<Diagram>),
-    Unusable(Unusable),
+    /// See [`super::reading::Unusable`] for the reasons.
+    Unusable,
+}
+
+/// What is remembered of a page after it was let go of, to give it its height
+/// before it is read again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum PageShape {
+    Diagram { canvas: Canvas, has_caption: bool },
+    Unusable,
 }
 
 /// A page that is being shown. Observe it to hear when its state changes.
@@ -73,6 +82,7 @@ struct Kept {
 pub(crate) struct DiagramStore {
     fs: Arc<dyn Fs>,
     kept: HashMap<PathBuf, Kept>,
+    shapes: HashMap<PathBuf, PageShape>,
     unseen: mpsc::UnboundedSender<PathBuf>,
     _unseen: Task<()>,
 }
@@ -83,11 +93,11 @@ impl Global for GlobalDiagramStore {}
 
 impl DiagramStore {
     /// The one that every note in the app shares.
-    pub(crate) fn global(cx: &mut App) -> Entity<Self> {
+    pub(crate) fn global(fs: &Arc<dyn Fs>, cx: &mut App) -> Entity<Self> {
         if let Some(store) = cx.try_global::<GlobalDiagramStore>() {
             return store.0.clone();
         }
-        let store = Self::new(<dyn Fs>::global(cx), cx);
+        let store = Self::new(fs.clone(), cx);
         cx.set_global(GlobalDiagramStore(store.clone()));
         store
     }
@@ -98,6 +108,7 @@ impl DiagramStore {
             Self {
                 fs,
                 kept: HashMap::default(),
+                shapes: HashMap::default(),
                 unseen,
                 _unseen: cx.spawn(async move |this: WeakEntity<Self>, cx| {
                     while let Some(path) = paths.next().await {
@@ -119,7 +130,7 @@ impl DiagramStore {
             let reading = cx.spawn({
                 let page = page.downgrade();
                 let path = path.to_path_buf();
-                async move |_, cx| follow(page, fs, path, cx).await
+                async move |store, cx| follow(store, page, fs, path, cx).await
             });
             Kept {
                 page,
@@ -135,6 +146,15 @@ impl DiagramStore {
             path: path.to_path_buf(),
             unseen: self.unseen.clone(),
         }
+    }
+
+    /// What the page looked like when it was last read.
+    pub(crate) fn shape(&self, path: &Path) -> Option<PageShape> {
+        self.shapes.get(path).copied()
+    }
+
+    pub(crate) fn fs(&self) -> &Arc<dyn Fs> {
+        &self.fs
     }
 
     fn hide(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -158,7 +178,13 @@ impl DiagramStore {
 }
 
 /// Reads the page, and again after every change to its file.
-async fn follow(page: WeakEntity<DiagramPage>, fs: Arc<dyn Fs>, path: PathBuf, cx: &mut AsyncApp) {
+async fn follow(
+    store: WeakEntity<DiagramStore>,
+    page: WeakEntity<DiagramPage>,
+    fs: Arc<dyn Fs>,
+    path: PathBuf,
+    cx: &mut AsyncApp,
+) {
     loop {
         // Anew after each change: the file may have been replaced, and the old
         // one is what was being watched. Before it is read, so that no change
@@ -184,6 +210,17 @@ async fn follow(page: WeakEntity<DiagramPage>, fs: Arc<dyn Fs>, path: PathBuf, c
                 .background_spawn(read_file(fs.clone(), path.clone()))
                 .await;
         }
+        let shape = match &read {
+            Ok(diagram) => PageShape::Diagram {
+                canvas: diagram.canvas,
+                has_caption: !diagram.says_setting,
+            },
+            Err(_) => PageShape::Unusable,
+        };
+        let remembered = store.update(cx, |store, _| store.shapes.insert(path.clone(), shape));
+        if remembered.is_err() {
+            return;
+        }
         let updated = page.update(cx, |page, cx| {
             page.state = match read {
                 Ok(diagram) => DiagramState::Ready(Arc::new(diagram)),
@@ -191,7 +228,7 @@ async fn follow(page: WeakEntity<DiagramPage>, fs: Arc<dyn Fs>, path: PathBuf, c
                     if reason != Unusable::NoFrames {
                         log::warn!("{}: {reason}", path.display());
                     }
-                    DiagramState::Unusable(reason)
+                    DiagramState::Unusable
                 }
             };
             cx.notify();
@@ -217,4 +254,9 @@ async fn read_file(fs: Arc<dyn Fs>, path: PathBuf) -> Result<Diagram, Unusable> 
     }
     let page = fs.load_bytes(&path).await.map_err(unreadable)?;
     read_diagram(&page)
+}
+
+#[cfg(test)]
+pub(crate) fn has_store(cx: &App) -> bool {
+    cx.has_global::<GlobalDiagramStore>()
 }

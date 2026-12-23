@@ -11,7 +11,7 @@ use std::{borrow::Cow, sync::Arc};
 use gpui::{
     App, Bounds, ContentMask, FillOptions, FillRule, Font, FontWeight, Hsla, LineCap, LineJoin,
     Path, PathBuilder, PathStyle, Pixels, Point, ShapedLine, SharedString, StrokeOptions,
-    TextAlign, TextRun, Window, fill, point, px, size,
+    TextAlign, TextRun, Window, fill, point, px,
 };
 use util::ResultExt as _;
 
@@ -156,7 +156,7 @@ pub(crate) fn height_at(diagram: &Diagram, width: Pixels) -> Pixels {
     width * (diagram.canvas.height / diagram.canvas.width)
 }
 
-fn label_font(fallback: &Font, window: &Window) -> Font {
+pub(super) fn label_font(fallback: &Font, window: &Window) -> Font {
     let wanted = Font {
         family: SharedString::new_static(DRAWING_FONT),
         ..fallback.clone()

@@ -54,6 +54,7 @@ use util::ResultExt as _;
 pub use ask_again::AskMeLater;
 use before_edit::SourceForCommand;
 use callout_title::CalloutTitle;
+pub use frames_page::ExportedPage;
 
 actions!(
     markdown,
@@ -629,6 +630,7 @@ fn attach_live_preview(
         subscriptions.extend(before_edit::register(editor, cx));
         subscriptions.extend(ask_again::register(editor, cx));
         subscriptions.extend(sheet::register(editor, window, cx));
+        subscriptions.extend(frames_page::register(editor, cx));
     }
 
     // Local images are cached by path, so overwriting a file in place (say,
@@ -676,6 +678,7 @@ fn attach_live_preview(
                     return;
                 };
                 pdf_page::files_changed(editor, &worktree, changes, cx);
+                frames_page::files_changed(editor, changes, cx);
                 let (
                     changed_images,
                     images_moved,
@@ -847,6 +850,12 @@ fn attach_live_preview(
                 .map(|project| project.read(cx).fs().clone()),
             cx,
         ),
+        diagrams: frames_page::NoteDiagrams::new(
+            editor
+                .project()
+                .map(|project| project.read(cx).fs().clone()),
+            cx,
+        ),
         markers: None,
         applied_blocks: Vec::new(),
         last_reveal: None,
@@ -900,6 +909,7 @@ struct LivePreviewAddon {
     image_cache: Entity<RetainAllImageCache>,
     image_files: note_files::ImageFiles,
     pdf_pages: Entity<pdf_page::PageStore>,
+    diagrams: Entity<frames_page::NoteDiagrams>,
     markers: Option<Arc<MarkerSet>>,
     applied_blocks: Vec<AppliedBlock>,
     /// What the selections revealed in the last pass of `apply_decorations`
@@ -1552,6 +1562,9 @@ enum BlockRenderKind {
         page_index: usize,
         display_width: Option<f32>,
     },
+    /// A page of drawings with a slider, or the line that stands for a page
+    /// without them.
+    SliderPage(frames_page::PageLine),
     /// An Obsidian note transclusion (`![[Note]]`, `![[Note#Heading]]`),
     /// rendered as a card holding the target note's markdown. The body is
     /// loaded asynchronously and reaches the widget through [`EmbedCache`].
@@ -2000,6 +2013,7 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
                 }
                 markers.definitions.push_str(&outer_definitions);
             }
+            frames_page::replace_pictures(&mut markers, editor, cx);
             attach_citation_rendering(&mut markers, editor, cx);
             still_page::keep_formulas(&mut markers, editor, cx);
             Arc::new(markers)
@@ -2465,6 +2479,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     }
     let image_cache = addon.image_cache.clone();
     let pdf_pages = addon.pdf_pages.clone();
+    let diagrams = addon.diagrams.clone();
     let mut image_files = std::mem::take(&mut addon.image_files);
     let callout_collapse = addon.callout_collapse.clone();
     let applied_blocks = std::mem::take(&mut addon.applied_blocks);
@@ -2784,12 +2799,15 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             });
             if matches!(
                 marker.kind,
-                BlockRenderKind::Math { .. } | BlockRenderKind::PdfPage { .. }
+                BlockRenderKind::Math { .. }
+                    | BlockRenderKind::PdfPage { .. }
+                    | BlockRenderKind::SliderPage(_)
             ) {
                 // Editing display math keeps the rendering on screen: the
                 // widget moves below the revealed source and live-updates
-                // as the formula is typed, following Obsidian. A PDF page
-                // does too: collapsing one would move a screenful of text.
+                // as the formula is typed, following Obsidian. A PDF page and
+                // a diagram do too: collapsing one would move a screenful of
+                // text.
                 below = true;
             } else if !marker.kind.stays_drawn_when_selected() || explicitly_revealed {
                 continue;
@@ -2891,6 +2909,9 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             }
             BlockRenderKind::PdfPage { target, .. } => {
                 image_files.find(target, project.as_ref(), weak_editor.clone(), cx)
+            }
+            BlockRenderKind::SliderPage(line) => {
+                line.find_file(&mut image_files, project.as_ref(), weak_editor.clone(), cx)
             }
             _ => None,
         };
@@ -3018,6 +3039,16 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 );
                 pdf_pages.read(cx).rows(&weak_editor, page.as_ref())
             }
+            BlockRenderKind::SliderPage(_) => {
+                let page = frames_page::PageBlock::new(
+                    &marker.kind,
+                    image_file.as_ref(),
+                    marker.indent_columns,
+                );
+                diagrams.update(cx, |diagrams, cx| {
+                    diagrams.rows(&weak_editor, page.as_ref(), cx)
+                })
+            }
             _ => marker.height_estimate,
         };
         let mut block_math = Vec::new();
@@ -3059,6 +3090,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 project: project.clone(),
                 image_cache: image_cache.clone(),
                 pdf_pages: pdf_pages.clone(),
+                diagrams: diagrams.clone(),
             }
         };
         let render = match &marker.kind {
@@ -3236,7 +3268,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                         cx,
                     )
                 });
-                render_image_block(
+                let render = render_image_block(
                     markdown,
                     weak_editor.clone(),
                     marker.range.clone(),
@@ -3246,12 +3278,31 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     image_destination(destination.as_deref(), &source).map(Cow::into_owned),
                     SharedString::from(alt.clone()),
                     image_cache.clone(),
+                );
+                frames_page::look_beside_picture(
+                    render,
+                    image_file.as_ref(),
+                    &diagrams,
+                    weak_editor.clone(),
                 )
             }
             BlockRenderKind::PdfPage { target, .. } => pdf_page::render_page_block(
                 pdf_pages.clone(),
                 pdf_page::PageBlock::new(&marker.kind, image_file.as_ref(), marker.indent_columns),
                 SharedString::from(target.clone()),
+                image_file == Some(note_files::Lookup::Missing),
+                weak_editor.clone(),
+                marker.range.clone(),
+                marker.indent_columns,
+            ),
+            BlockRenderKind::SliderPage(line) => frames_page::render_page_block(
+                diagrams.clone(),
+                line,
+                frames_page::PageBlock::new(
+                    &marker.kind,
+                    image_file.as_ref(),
+                    marker.indent_columns,
+                ),
                 image_file == Some(note_files::Lookup::Missing),
                 weak_editor.clone(),
                 marker.range.clone(),
@@ -9218,6 +9269,7 @@ struct CalloutBodyEditor {
     project: Option<Entity<Project>>,
     image_cache: Entity<RetainAllImageCache>,
     pdf_pages: Entity<pdf_page::PageStore>,
+    diagrams: Entity<frames_page::NoteDiagrams>,
 }
 
 /// Where the text of an embedded body editor lives in `editor`.
@@ -9388,6 +9440,7 @@ impl CalloutBodyEditor {
             if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
                 addon.image_cache = self.image_cache.clone();
                 addon.pdf_pages = self.pdf_pages.clone();
+                addon.diagrams = self.diagrams.clone();
             }
             editor
         });
@@ -11213,6 +11266,38 @@ impl Extraction<'_> {
         (start_row, end_row)
     }
 
+    fn are_rows_blank(&self, rows: Range<u32>) -> bool {
+        rows.into_iter()
+            .all(|row| self.snapshot.is_line_blank(MultiBufferRow(row)))
+    }
+
+    /// Pushes the pages an HTML block begins with, and returns how many rows
+    /// they take.
+    fn iframe_blocks(&mut self, node: tree_sitter::Node) -> u32 {
+        let line_start = node.start_byte() - node.start_position().column;
+        let (Some(before), Some(html)) = (
+            self.text.get(line_start..node.start_byte()),
+            self.text.get(node.byte_range()),
+        ) else {
+            return 0;
+        };
+        if !before.trim().is_empty() {
+            return 0;
+        }
+        let first_row = node.start_position().row as u32;
+        let mut rows_taken = 0;
+        for (rows, line) in frames_page::iframes(html) {
+            self.push_block_rows(
+                first_row + rows.start,
+                first_row + rows.end - 1,
+                1,
+                BlockRenderKind::SliderPage(line),
+            );
+            rows_taken = rows.end;
+        }
+        rows_taken
+    }
+
     /// Remembers the heading block just pushed when it names the reference
     /// list. The last such heading wins, matching where a reference list
     /// sits in a manuscript.
@@ -11410,7 +11495,12 @@ impl Extraction<'_> {
                     );
                 }
                 "html_block" => {
-                    let (start_row, end_row) = self.node_rows(node);
+                    let (mut start_row, end_row) = self.node_rows(node);
+                    let page_rows = self.iframe_blocks(node);
+                    if page_rows > 0 && self.are_rows_blank(start_row + page_rows..end_row + 1) {
+                        continue;
+                    }
+                    start_row += page_rows;
                     self.push_block_rows(
                         start_row,
                         end_row,
@@ -11857,7 +11947,8 @@ impl Extraction<'_> {
     /// `![[photo.png|640]]` width syntax) becomes an image block, resolved
     /// like a regular markdown image destination — relative to the buffer's
     /// directory. One that names a PDF (`![[sheet.pdf#page=3]]`) shows that
-    /// page. Anything else is a note transclusion (`![[Some Note]]`,
+    /// page, and one that names a web page (`![[figure.html]]`) its diagram.
+    /// Anything else is a note transclusion (`![[Some Note]]`,
     /// `![[Some Note#Part]]`), whose target is a note name resolved against
     /// the whole project rather than a path.
     fn embed_block(&mut self, embed_start: usize, embed_end: usize, inner: &str) {
@@ -11892,6 +11983,10 @@ impl Extraction<'_> {
                     display_width,
                 },
             );
+            return;
+        }
+        if let Some(line) = frames_page::PageLine::embed(target, display_width) {
+            self.push_block_rows(row, row, 1, BlockRenderKind::SliderPage(line));
             return;
         }
         let is_image = Path::new(target)
@@ -12381,7 +12476,20 @@ impl Extraction<'_> {
         if self.is_alone_on_line(node) {
             let row = node.start_position().row as u32;
             let kind = self.image_kind(node);
-            self.push_block_rows(row, row, 8, kind);
+            let page = match &kind {
+                BlockRenderKind::Image {
+                    display_width,
+                    destination: Some(destination),
+                    ..
+                } => frames_page::PageLine::embed(destination, *display_width),
+                _ => None,
+            };
+            match page {
+                Some(page) => {
+                    self.push_block_rows(row, row, 1, BlockRenderKind::SliderPage(page));
+                }
+                None => self.push_block_rows(row, row, 8, kind),
+            }
         }
     }
 }
@@ -13252,8 +13360,6 @@ mod before_edit;
 mod callout_title;
 mod comments;
 mod diagram_tab;
-// The block that shows them in a note is not there yet.
-#[allow(dead_code, unused_imports)]
 mod frames_page;
 mod note_files;
 mod number_check;

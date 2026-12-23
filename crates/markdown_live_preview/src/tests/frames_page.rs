@@ -13,11 +13,11 @@ use util::path;
 
 const PAPER: &str = r##"<rect width="200" height="100" fill="#fafafa"/>"##;
 
-fn svg(content: &str) -> String {
+pub(super) fn svg(content: &str) -> String {
     format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">{content}</svg>"#)
 }
 
-fn page(frames: serde_json::Value) -> String {
+pub(super) fn page(frames: serde_json::Value) -> String {
     // As it stands in a page: no `<` that could end the script.
     let json = frames.to_string().replace('<', "\\u003c");
     format!(
@@ -28,7 +28,7 @@ fn page(frames: serde_json::Value) -> String {
 }
 
 /// A page whose settings are 0, 1, 2 and so on, each with one of the drawings.
-fn page_of(drawings: &[&str]) -> String {
+pub(super) fn page_of(drawings: &[&str]) -> String {
     let svgs = drawings
         .iter()
         .map(|content| svg(content))
@@ -982,12 +982,12 @@ fn show(store: &Entity<DiagramStore>, file: &str, cx: &mut TestAppContext) -> Sh
     shown
 }
 
-/// How many settings the page has, or why it has none.
+/// How many settings the page has.
 fn state(shown: &ShownPage, cx: &TestAppContext) -> String {
     shown.page().read_with(cx, |page, _| match page.state() {
         DiagramState::Reading => "reading".to_string(),
         DiagramState::Ready(diagram) => format!("{} settings", diagram.setting_count()),
-        DiagramState::Unusable(reason) => reason.to_string(),
+        DiagramState::Unusable => "no diagram".to_string(),
     })
 }
 
@@ -1003,11 +1003,11 @@ async fn a_page_is_read_in_the_background(cx: &mut TestAppContext) {
     assert_eq!(first.page(), second.page());
 
     let plain = show(&store, "plain.html", cx);
-    assert_eq!(state(&plain, cx), "the page has no frames to move through");
+    assert_eq!(state(&plain, cx), "no diagram");
     let missing = show(&store, "missing.html", cx);
-    assert!(state(&missing, cx).contains("it is not there"));
+    assert_eq!(state(&missing, cx), "no diagram");
     let folder = show(&store, "folder.html", cx);
-    assert!(state(&folder, cx).contains("it is not a file"));
+    assert_eq!(state(&folder, cx), "no diagram");
 }
 
 #[gpui::test]
@@ -1048,7 +1048,7 @@ async fn a_changed_file_is_read_again(cx: &mut TestAppContext) {
     write("<p>now an ordinary page</p>").await;
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
-    assert_eq!(state(&shown, cx), "the page has no frames to move through");
+    assert_eq!(state(&shown, cx), "no diagram");
 }
 
 #[gpui::test]

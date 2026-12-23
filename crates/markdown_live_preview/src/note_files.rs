@@ -363,6 +363,25 @@ fn files_on_disk(root: PathBuf) -> FilesByName {
     files
 }
 
+/// The file a line of a note names, looked for as [`ImageFiles::find_page`]
+/// does but at once and without an index. For work in the background.
+pub(crate) fn find_on_disk(destination: &str, note_directory: &Path) -> Option<PathBuf> {
+    let target = decoded(destination);
+    let path = Path::new(&target);
+    if let Some(found) = existing_file(&note_directory.join(path)) {
+        return Some(found);
+    }
+    let name = path.file_name()?.to_string_lossy();
+    let target = if path.is_absolute() {
+        &name
+    } else {
+        target.as_str()
+    };
+    let files = files_on_disk(enclosing_root(note_directory)?);
+    let found = best_match(files.get(&name_key(&name))?, target, Some(note_directory))?;
+    Some(found.to_path_buf())
+}
+
 fn finish_scan(root: &Root, files: FilesByName, cx: &mut App) {
     let now = cx.background_executor().now();
     // Nothing is left to update once the last editor using the folder closed.
@@ -520,6 +539,36 @@ impl ImageFiles {
             self.found.insert(destination.to_string(), path.clone());
         }
         Some(lookup)
+    }
+
+    /// [`Self::find`] for a page of drawings. A note has the full path of one,
+    /// which leads nowhere on another computer, so then its name is looked up.
+    pub(crate) fn find_page(
+        &mut self,
+        destination: &str,
+        project: Option<&Entity<Project>>,
+        editor: WeakEntity<Editor>,
+        cx: &mut App,
+    ) -> Option<Lookup> {
+        let lookup = self.find(destination, project, editor.clone(), cx)?;
+        let path = decoded(destination);
+        let path = Path::new(&path);
+        if lookup != Lookup::Missing || !path.is_absolute() {
+            return Some(lookup);
+        }
+        let name = path.file_name()?.to_string_lossy();
+        let lookup = find_file(&name, self.directory.as_deref(), project, editor, cx);
+        if let Lookup::Found(path) = &lookup {
+            self.found.insert(destination.to_string(), path.clone());
+        }
+        Some(lookup)
+    }
+
+    /// Says where the note is before its first pass.
+    pub(crate) fn start_in(&mut self, directory: Option<PathBuf>) {
+        if self.directory.is_none() {
+            self.directory = directory;
+        }
     }
 }
 
