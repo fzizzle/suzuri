@@ -102,6 +102,9 @@ impl Talking {
     fn download_has_failed(&mut self, problem: DownloadProblem, cx: &mut Context<Self>) {
         log::error!("The speech files could not be fetched: {problem:?}");
         self.take_news_off(cx);
+        if let Some(running) = &mut self.running {
+            running.speech.offers_files = true;
+        }
         self.tell_about_files(&Condition::DownloadFailed(problem), cx);
         self.let_go_of_note(cx);
     }
@@ -111,7 +114,7 @@ impl Talking {
             // The news of a download may not get the place, and then the page must
             // not count it as shown.
             if !matches!(condition, Condition::Downloading { .. }) {
-                running.page.tell(condition, cx);
+                running.page.tell_meanwhile(condition, cx);
                 return;
             }
         } else if let Some(note) = self.wanted.as_ref().and_then(|talk| talk.note.upgrade()) {

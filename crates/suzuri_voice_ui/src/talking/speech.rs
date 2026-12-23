@@ -52,6 +52,9 @@ pub(super) struct Speech {
     ended_at: Option<Instant>,
     /// Looks at the files on the disk.
     looks: Option<Task<()>>,
+    /// The files were damaged or could not be fetched. When speech is wanted and
+    /// they are missing they are offered again, as the notice that did so has gone.
+    pub(super) offers_files: bool,
     /// What came of an output. The talk is told when all of them are carried out.
     pub(super) next_input: Option<Input>,
 }
@@ -95,6 +98,7 @@ impl Speech {
             last_given: 0,
             ended_at: None,
             looks: None,
+            offers_files: false,
             next_input: None,
         }
     }
@@ -431,13 +435,14 @@ impl Talking {
                     && !matches!(running.talk.state(), State::Away | State::Stuck)
                 {
                     let missing = Condition::Talk(Notice::NeedsSpeechFiles);
-                    running.page.tell(&missing, cx);
+                    running.page.tell_meanwhile(&missing, cx);
                 }
             })
             .log_err();
         });
         if let Some(running) = &mut self.running {
             running.speech.looks = Some(looks);
+            running.speech.offers_files = true;
         }
     }
 
@@ -469,17 +474,18 @@ impl Talking {
         let Some(running) = &mut self.running else {
             return;
         };
-        if otherwise == WithoutFiles::OpenField {
+        let offers_files = running.speech.offers_files && has_program && self.download.is_none();
+        if otherwise == WithoutFiles::OpenField && !offers_files {
             if let Some(note) = running.note.upgrade() {
                 open_question_field(&note, &self.view, cx);
             }
         } else if !has_program {
-            running.page.tell(&Condition::NoSpeechProgram, cx);
+            running.page.tell_meanwhile(&Condition::NoSpeechProgram, cx);
         } else if self.download.is_some() {
             self.show_download(cx);
         } else {
             let missing = Condition::Talk(Notice::NeedsSpeechFiles);
-            running.page.tell(&missing, cx);
+            running.page.tell_meanwhile(&missing, cx);
         }
     }
 }
@@ -537,6 +543,8 @@ async fn hand_over(
                 Some(event) => hand_over_one(event, &player, round),
                 None => return,
             },
+            // The events can also end above, among those of before.
+            complete => return,
         }
     }
 }
@@ -625,5 +633,25 @@ mod tests {
             drop(events);
         };
         futures::join!(work, afterwards);
+    }
+
+    #[gpui::test]
+    async fn test_a_program_that_ends_at_a_pause_is_let_go_of() {
+        let (events, received_events) = unbounded();
+        let (orders, received_orders) = unbounded();
+        let (others, mut received_others) = unbounded();
+        let gone = HelperEvent::Gone {
+            before_ready: false,
+        };
+        events
+            .unbounded_send(gone.clone())
+            .expect("it is listened to");
+        orders
+            .unbounded_send(Order::ForgetHeard)
+            .expect("it is listened to");
+        drop((events, orders));
+        hand_over(received_events, received_orders, others).await;
+        assert_eq!(received_others.next().await, Some((1, gone)));
+        assert_eq!(received_others.next().await, None);
     }
 }

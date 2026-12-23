@@ -1,18 +1,20 @@
 //! The only place that knows both the talk and the page: what the talk shows
 //! becomes words and notices, and what the student does becomes its input.
 
-use gpui::{App, Entity};
+use gpui::{App, Entity, Task};
 use markdown_live_preview::TextPart;
 use suzuri_voice::{
     partner::ModelChoice,
     reply::{Piece, Sentence},
     talk::{Input, Show, State},
 };
+use util::ResultExt as _;
 
 use crate::{
     TalkView, UserRequest,
     line::LineLook,
     sentences::{Condition, notice},
+    timings::NOTICE_STAYS,
     words::Words,
 };
 
@@ -47,6 +49,8 @@ pub(crate) struct Page {
     /// of that, and would bring it back after a notice.
     put_away: Option<String>,
     has_written_answer: bool,
+    /// The written answer that a notice stands in place of, and what shows it again.
+    displaced: Option<(Words, Task<()>)>,
     /// Something was shown since the talk began.
     was_used: bool,
 }
@@ -60,6 +64,7 @@ impl Page {
             question: None,
             put_away: None,
             has_written_answer: false,
+            displaced: None,
             was_used: false,
         }
     }
@@ -135,6 +140,27 @@ impl Page {
         tell(&self.view, condition, &self.model, cx);
     }
 
+    /// Tells what the talk itself does not know of. The talk shows a written answer
+    /// again after its own notices, and would leave it off the page after this one.
+    pub(crate) fn tell_meanwhile(&mut self, condition: &Condition, cx: &mut App) {
+        let words = self.view.read(cx).words.as_ref();
+        let answer = words
+            .filter(|words| words.stays() && !words.fade.is_leaving())
+            .map(|words| words.words().clone())
+            .or_else(|| self.displaced.take().map(|(answer, _)| answer));
+        self.tell(condition, cx);
+        self.displaced = answer.map(|answer| {
+            let words = answer.clone();
+            let view = self.view.downgrade();
+            let comes_back = cx.spawn(async move |cx| {
+                cx.background_executor().timer(NOTICE_STAYS).await;
+                view.update(cx, |view, cx| view.show_words(words, cx))
+                    .log_err();
+            });
+            (answer, comes_back)
+        });
+    }
+
     /// Nothing more is said for now, so that the words can leave.
     pub(crate) fn turn_is_over(&mut self, cx: &mut App) {
         self.view.update(cx, |view, cx| view.words_finished(cx));
@@ -142,6 +168,7 @@ impl Page {
 
     /// Call it before something else takes the place of what is shown.
     fn make_room(&mut self, cx: &App) {
+        self.displaced = None;
         if let Some(question) = self.question.take() {
             let words = self.view.read(cx).words.as_ref();
             // Until something comes in its place, only the student takes it away.
