@@ -68,11 +68,13 @@ impl Default for EndpointConfig {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VoiceFile {
     pub language: Language,
     pub model: PathBuf,
     pub config: PathBuf,
+    /// Added to everything this voice says, because the voices are not equally loud.
+    pub gain_decibels: f32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
