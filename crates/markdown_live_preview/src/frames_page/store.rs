@@ -1,0 +1,220 @@
+//! The diagrams that are being shown. A page is read in the background when it
+//! is first asked for, once for everyone who shows it, read again when its file
+//! changes, and let go of when nobody has shown it for a while.
+
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+use collections::HashMap;
+use futures::{StreamExt as _, channel::mpsc};
+use gpui::{App, AppContext as _, AsyncApp, Context, Entity, Global, Task, WeakEntity};
+use project::{FS_WATCH_LATENCY, Fs};
+
+use super::{
+    diagram::Diagram,
+    reading::{MAX_BYTES, Unusable, read_diagram},
+};
+
+/// Enough to scroll away and back without a page being read again.
+const KEPT_UNSEEN: Duration = Duration::from_secs(30);
+/// A file caught halfway through being written is whole after this.
+const SECOND_LOOK: Duration = Duration::from_millis(500);
+
+#[derive(Clone, Debug)]
+pub(crate) enum DiagramState {
+    Reading,
+    Ready(Arc<Diagram>),
+    Unusable(Unusable),
+}
+
+/// A page that is being shown. Observe it to hear when its state changes.
+pub(crate) struct DiagramPage {
+    state: DiagramState,
+}
+
+impl DiagramPage {
+    pub(crate) fn state(&self) -> &DiagramState {
+        &self.state
+    }
+}
+
+/// Keeps a page for as long as it is shown. To be dropped when the page is out
+/// of sight.
+pub(crate) struct ShownPage {
+    page: Entity<DiagramPage>,
+    path: PathBuf,
+    unseen: mpsc::UnboundedSender<PathBuf>,
+}
+
+impl ShownPage {
+    pub(crate) fn page(&self) -> &Entity<DiagramPage> {
+        &self.page
+    }
+}
+
+impl Drop for ShownPage {
+    fn drop(&mut self) {
+        // It fails only once the store itself is gone, and with it the page.
+        self.unseen.unbounded_send(self.path.clone()).ok();
+    }
+}
+
+struct Kept {
+    page: Entity<DiagramPage>,
+    shown_count: usize,
+    /// Lets go of the page when its time is up.
+    leaving: Option<Task<()>>,
+    _reading: Task<()>,
+}
+
+pub(crate) struct DiagramStore {
+    fs: Arc<dyn Fs>,
+    kept: HashMap<PathBuf, Kept>,
+    unseen: mpsc::UnboundedSender<PathBuf>,
+    _unseen: Task<()>,
+}
+
+struct GlobalDiagramStore(Entity<DiagramStore>);
+
+impl Global for GlobalDiagramStore {}
+
+impl DiagramStore {
+    /// The one that every note in the app shares.
+    pub(crate) fn global(cx: &mut App) -> Entity<Self> {
+        if let Some(store) = cx.try_global::<GlobalDiagramStore>() {
+            return store.0.clone();
+        }
+        let store = Self::new(<dyn Fs>::global(cx), cx);
+        cx.set_global(GlobalDiagramStore(store.clone()));
+        store
+    }
+
+    pub(crate) fn new(fs: Arc<dyn Fs>, cx: &mut App) -> Entity<Self> {
+        cx.new(|cx| {
+            let (unseen, mut paths) = mpsc::unbounded();
+            Self {
+                fs,
+                kept: HashMap::default(),
+                unseen,
+                _unseen: cx.spawn(async move |this: WeakEntity<Self>, cx| {
+                    while let Some(path) = paths.next().await {
+                        if this.update(cx, |this, cx| this.hide(path, cx)).is_err() {
+                            return;
+                        }
+                    }
+                }),
+            }
+        })
+    }
+
+    pub(crate) fn show(&mut self, path: &Path, cx: &mut Context<Self>) -> ShownPage {
+        let fs = self.fs.clone();
+        let kept = self.kept.entry(path.to_path_buf()).or_insert_with(|| {
+            let page = cx.new(|_| DiagramPage {
+                state: DiagramState::Reading,
+            });
+            let reading = cx.spawn({
+                let page = page.downgrade();
+                let path = path.to_path_buf();
+                async move |_, cx| follow(page, fs, path, cx).await
+            });
+            Kept {
+                page,
+                shown_count: 0,
+                leaving: None,
+                _reading: reading,
+            }
+        });
+        kept.shown_count += 1;
+        kept.leaving = None;
+        ShownPage {
+            page: kept.page.clone(),
+            path: path.to_path_buf(),
+            unseen: self.unseen.clone(),
+        }
+    }
+
+    fn hide(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let Some(kept) = self.kept.get_mut(&path) else {
+            return;
+        };
+        kept.shown_count = kept.shown_count.saturating_sub(1);
+        if kept.shown_count > 0 {
+            return;
+        }
+        kept.leaving = Some(cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            cx.background_executor().timer(KEPT_UNSEEN).await;
+            this.update(cx, |this, _| this.kept.remove(&path)).ok();
+        }));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn kept_count(&self) -> usize {
+        self.kept.len()
+    }
+}
+
+/// Reads the page, and again after every change to its file.
+async fn follow(page: WeakEntity<DiagramPage>, fs: Arc<dyn Fs>, path: PathBuf, cx: &mut AsyncApp) {
+    loop {
+        // Anew after each change: the file may have been replaced, and the old
+        // one is what was being watched. Before it is read, so that no change
+        // is missed.
+        let (mut events, _watcher) = cx
+            .background_spawn({
+                let fs = fs.clone();
+                let path = path.clone();
+                async move { fs.watch(&path, FS_WATCH_LATENCY).await }
+            })
+            .await;
+        let mut read = cx
+            .background_spawn(read_file(fs.clone(), path.clone()))
+            .await;
+        let Ok(was_ready) =
+            page.read_with(cx, |page, _| matches!(page.state, DiagramState::Ready(_)))
+        else {
+            return;
+        };
+        if read.is_err() && was_ready {
+            cx.background_executor().timer(SECOND_LOOK).await;
+            read = cx
+                .background_spawn(read_file(fs.clone(), path.clone()))
+                .await;
+        }
+        let updated = page.update(cx, |page, cx| {
+            page.state = match read {
+                Ok(diagram) => DiagramState::Ready(Arc::new(diagram)),
+                Err(reason) => {
+                    if reason != Unusable::NoFrames {
+                        log::warn!("{}: {reason}", path.display());
+                    }
+                    DiagramState::Unusable(reason)
+                }
+            };
+            cx.notify();
+        });
+        if updated.is_err() || events.next().await.is_none() {
+            return;
+        }
+    }
+}
+
+async fn read_file(fs: Arc<dyn Fs>, path: PathBuf) -> Result<Diagram, Unusable> {
+    let unreadable = |error: anyhow::Error| Unusable::Unreadable(format!("{error:#}").into());
+    let metadata = fs
+        .metadata(&path)
+        .await
+        .map_err(unreadable)?
+        .ok_or_else(|| Unusable::Unreadable("it is not there".into()))?;
+    if metadata.is_dir || metadata.is_fifo {
+        return Err(Unusable::Unreadable("it is not a file".into()));
+    }
+    if metadata.len > MAX_BYTES as u64 {
+        return Err(Unusable::TooLarge);
+    }
+    let page = fs.load_bytes(&path).await.map_err(unreadable)?;
+    read_diagram(&page)
+}

@@ -13252,6 +13252,9 @@ mod before_edit;
 mod callout_title;
 mod comments;
 mod diagram_tab;
+// The block that shows them in a note is not there yet.
+#[allow(dead_code, unused_imports)]
+mod frames_page;
 mod note_files;
 mod number_check;
 mod pdf_page;
