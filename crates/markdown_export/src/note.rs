@@ -359,7 +359,10 @@ fn find_literal(text: &str, lines: &mut [Line]) -> Vec<Range<usize>> {
                 .iter()
                 .any(|range| range.start < formula.start && formula.start < range.end)
         {
-            mark_region(text, lines, &formula);
+            // Quotes and lists are left as they are read line by line.
+            if text[lines[index].start..formula.start].trim().is_empty() {
+                mark_region(text, lines, &formula);
+            }
             index = last_line(text, lines, &formula);
             // Markdown missed this one, and took its end for a beginning.
             literal.retain(|range| {
@@ -404,25 +407,51 @@ fn last_line(text: &str, lines: &[Line], block: &Range<usize>) -> usize {
 }
 
 /// The `$$` formula that opens on line `first`, unless text follows it on that
-/// line.
+/// line. In a quote or a list it opens after their marks.
 fn dollar_formula(text: &str, lines: &[Line], first: usize) -> Option<Range<usize>> {
     let line = &lines[first];
-    let content = line.text.trim_start();
-    let source = content.strip_prefix("$$")?;
-    let start = line.start + line.text.len() - content.len();
+    let quoted = split_quote_prefix(line.text).map(|(_, content)| content);
+    let mut content = quoted.unwrap_or(line.text).trim();
+    let mut item_indent = None;
+    while let Some((_, item)) = list_item_content(content) {
+        content = item;
+        item_indent = Some(indentation(line.text));
+    }
+    if !content.starts_with("$$") {
+        return None;
+    }
+    let start = line.start + line.text.find("$$")?;
     let source_start = start + 2;
+    let source = &text[source_start..line.start + line.text.len()];
     if let Some(closing) = source.find("$$") {
         let after = source[closing + 2..].trim();
-        let fills_line =
-            after.is_empty() || trailing_block_id(after).is_some_and(|id| id.start == 0);
+        let fills_line = after.is_empty()
+            || after.starts_with(COMMENT_MARK)
+            || trailing_block_id(after).is_some_and(|id| id.start == 0);
         return fills_line.then_some(start..source_start + closing + 2);
     }
-    let paragraph_end = lines[first..]
+    let goes_on = |line: &&Line| {
+        let content = match quoted {
+            Some(_) => match split_quote_prefix(line.text) {
+                Some((_, content)) => content,
+                None => return false,
+            },
+            None => line.text,
+        };
+        !content.trim().is_empty()
+            && item_indent.is_none_or(|indent| indentation(line.text) > indent)
+    };
+    let closing = lines[first + 1..]
         .iter()
-        .find(|line| line.is_blank())
-        .map_or(text.len(), |line| line.start);
-    let closing = text[source_start..paragraph_end].find("$$")?;
-    Some(start..source_start + closing + 2)
+        .take_while(goes_on)
+        .find_map(|line| Some(line.start + line.text.find("$$")?))?;
+    Some(start..closing + 2)
+}
+
+/// How far in the text of a line is, after the marks of a quote.
+fn indentation(line: &str) -> usize {
+    let before = &line[..line.len() - unquoted(line).trim_start().len()];
+    before.len() - before.trim_end_matches([' ', '\t']).len()
 }
 
 /// What a comment has to begin and end in. Values like `50%%` can stand in a
@@ -868,6 +897,31 @@ code ^nope
             (
                 "$$\na\n- b\n$$\nso %%ask%%\n$$\nc %%d%%\n$$\n",
                 "$$\na\n- b\n$$\nso\n$$\nc %%d%%\n$$\n",
+            ),
+            (
+                "$$\na\n- b\n$$\n$$ c $$ %%ask%%\n$$\nd\n$$\n",
+                "$$\na\n- b\n$$\n$$ c $$\n$$\nd\n$$\n",
+            ),
+            // And in a callout, a quote or a list as it does outside them.
+            (
+                "> [!note] t\n> $$\n> a\n> - b\n> $$\n> %%ask%%\n> $$\n> c\n> $$\n",
+                "> [!note] t\n> $$\n> a\n> - b\n> $$\n> $$\n> c\n> $$\n",
+            ),
+            (
+                "- $$\n  a\n  - b\n  $$\n  %%ask%%\n  $$\n  c\n  $$\n",
+                "- $$\n  a\n  - b\n  $$\n  $$\n  c\n  $$\n",
+            ),
+            (
+                "- so\n\n  $$\n  a\n  - b\n  $$\n  %%ask%%\n  $$\n  c\n  $$\n",
+                "- so\n\n  $$\n  a\n  - b\n  $$\n  $$\n  c\n  $$\n",
+            ),
+            (
+                "> - $$\n>   a\n>   - b\n>   $$\n>   %%ask%%\n>   $$\n>   c %%d%%\n>   $$\n",
+                "> - $$\n>   a\n>   - b\n>   $$\n>   $$\n>   c %%d%%\n>   $$\n",
+            ),
+            (
+                "> $$ a $$ %%ask%%\n> $$\n> - b\n> $$\n> %%why%%\n> $$\n> c\n> $$\n",
+                "> $$ a $$\n> $$\n> - b\n> $$\n> $$\n> c\n> $$\n",
             ),
         ] {
             assert_eq!(Note::new(note).shown(), shown, "{note}");
