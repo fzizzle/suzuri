@@ -30,7 +30,7 @@ const MOST_MEMORY_KILOBYTES: u64 = 1_500_000;
 const ENGLISH: &str =
     "The bending moment is largest in the middle of the beam when the load is in the middle.";
 const FRENCH: &str =
-    "La contrainte σ est la plus grande au milieu de la poutre quand la charge est au milieu.";
+    "Le moment fléchissant est le plus grand au milieu quand la charge est placée au milieu.";
 const LONG_FRENCH: &str = "Le moment fléchissant est le plus grand au milieu de la poutre quand la \
      charge est placée exactement au milieu entre les deux appuis de cette poutre.";
 
@@ -320,7 +320,6 @@ fn resampled(samples: &[i16], rate: u32) -> Vec<i16> {
 
 fn words(text: &str) -> Vec<String> {
     text.to_lowercase()
-        .replace('σ', "sigma")
         .split(|character: char| !character.is_alphanumeric())
         .filter(|word| !word.is_empty())
         .map(str::to_string)
@@ -358,7 +357,7 @@ fn assert_understood(said: &str, heard: &Heard) {
     assert!(share >= 0.8);
 }
 
-fn says_and_hears(text: &str, language: Language) -> Vec<Heard> {
+fn says_and_hears(text: &str, language: Language) {
     let mut program = Program::start(language);
     let speech = program.say(text, language);
     println!(
@@ -372,7 +371,6 @@ fn says_and_hears(text: &str, language: Language) -> Vec<Heard> {
     assert_eq!(heard.len(), 1);
     assert_eq!(heard[0].language, language);
     assert_understood(text, &heard[0]);
-    heard
 }
 
 #[test]
@@ -382,7 +380,7 @@ fn test_compares_words() {
         0.75
     );
     assert_eq!(share_understood("one two", "two one"), 0.5);
-    assert_eq!(share_understood("la flèche σ", "La flèche Sigma."), 1.0);
+    assert_eq!(share_understood("la flèche", "La Flèche."), 1.0);
     assert_eq!(share_understood("one", ""), 0.0);
 }
 
@@ -422,13 +420,17 @@ fn test_says_and_hears_english() {
 #[test]
 #[ignore = "needs the speech program and its files"]
 fn test_says_and_hears_french() {
-    let heard = says_and_hears(FRENCH, Language::French);
-    // It is often written down as another word, but it was not passed over.
-    assert_eq!(
-        words(&heard[0].text).len(),
-        words(FRENCH).len(),
-        "a Greek letter was not spoken"
-    );
+    says_and_hears(FRENCH, Language::French);
+}
+
+/// Without espeak-ng's Greek dictionary it would be passed over in silence.
+#[test]
+#[ignore = "needs the speech program and its files"]
+fn test_the_french_voice_says_a_greek_letter() {
+    let mut program = Program::start(Language::French);
+    let speech = program.say("σ", Language::French);
+    println!("{:.1} s of sound", speech.seconds());
+    assert!(speech.seconds() > 0.3);
 }
 
 #[test]
