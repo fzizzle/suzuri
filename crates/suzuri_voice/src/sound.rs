@@ -1,6 +1,8 @@
 pub mod capture;
 pub mod devices;
 pub mod echo;
+#[cfg(target_os = "macos")]
+mod permission;
 pub mod playback;
 pub mod resample;
 

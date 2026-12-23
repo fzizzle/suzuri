@@ -68,6 +68,22 @@ fn find_in(path: Option<&OsStr>, home: &Path) -> Option<PathBuf> {
     .find(|program| program.is_file())
 }
 
+/// An npm package is a script for the `node` that stands beside it, and an app
+/// started from the Finder may not have that folder on its `PATH`.
+fn command_for(program: &Path, path: Option<OsString>) -> Command {
+    let mut command = util::command::new_std_command(program);
+    let mut folders: Vec<PathBuf> = path.iter().flat_map(std::env::split_paths).collect();
+    if let Some(folder) = program.parent()
+        && !folders.iter().any(|known| known == folder)
+    {
+        folders.push(folder.to_path_buf());
+        if let Some(path) = std::env::join_paths(folders).log_err() {
+            command.env("PATH", path);
+        }
+    }
+    command
+}
+
 /// Signs in to Claude Code in a terminal, which closes when that went well.
 pub fn sign_in_task(program: &Path) -> SpawnInTerminal {
     let label = "Claude Code".to_string();
@@ -110,7 +126,7 @@ pub(crate) fn open(
     opening: Opening,
     cx: &mut App,
 ) -> (Box<dyn Partner>, PartnerEvents) {
-    let command = find().map(util::command::new_std_command);
+    let command = find().map(|program| command_for(&program, std::env::var_os("PATH")));
     let folder = empty_folder(folder_for_running(), util::paths::home_dir());
     open_with(command, folder, model, opening, cx)
 }
@@ -1649,6 +1665,27 @@ mod tests {
             Some(program.clone())
         );
         assert_eq!(find_in(None, home.path()), Some(program));
+    }
+
+    #[test]
+    fn what_stands_beside_claude_is_on_its_path() {
+        let path_given = |path: &[&str]| {
+            let path = std::env::join_paths(path).expect("no separator in it");
+            let command = command_for(Path::new("/tools/bin/claude"), Some(path));
+            command
+                .get_envs()
+                .find(|(name, _)| *name == "PATH")
+                .and_then(|(_, path)| Some(std::env::split_paths(path?).collect::<Vec<_>>()))
+        };
+        assert_eq!(
+            path_given(&["/usr/bin", "/bin"]),
+            Some(
+                ["/usr/bin", "/bin", "/tools/bin"]
+                    .map(PathBuf::from)
+                    .to_vec()
+            )
+        );
+        assert_eq!(path_given(&["/tools/bin", "/usr/bin"]), None);
     }
 
     #[test]

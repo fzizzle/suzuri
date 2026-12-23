@@ -102,6 +102,10 @@ impl Devices for SystemDevices {
         make: Box<dyn FnOnce(Format) -> Hear>,
         lost: Lost,
     ) -> Result<Box<dyn Any>, SoundProblem> {
+        #[cfg(target_os = "macos")]
+        if !super::permission::may_use_microphone() {
+            return Err(SoundProblem::MicrophoneRefused);
+        }
         let stream = open_microphone(self.microphone.as_ref(), make, lost);
         self.opened(Side::Microphone, stream)
     }

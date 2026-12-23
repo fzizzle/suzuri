@@ -94,7 +94,8 @@ fn spawn(mut command: Command) -> Result<(Process, u32, Pipes)> {
 }
 
 /// For the case that the app is killed and no code of ours runs any more.
-/// Elsewhere the program has to end when its stdin ends.
+/// Elsewhere the program has to end when its stdin ends. On the Mac the speech
+/// program also watches the app itself.
 #[cfg(target_os = "linux")]
 fn die_with_this_thread(command: &mut Command) {
     use std::os::unix::process::CommandExt as _;
