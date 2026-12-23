@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Fetches the speech files the app downloads for the student into a folder:
+#   script/fetch-speech-files <folder>
+# For the tests of the speech program. A file that is there and whole stays.
+set -euo pipefail
+
+[[ $# -eq 1 && -n "$1" ]] || { echo "usage: ${0##*/} <folder>" >&2; exit 1; }
+list="$(dirname "${BASH_SOURCE[0]}")/../crates/suzuri_voice/src/helper/speech_files.json"
+mkdir -p "$1"
+
+is_whole() {
+  [[ -f "$1" && "$(stat -c %s "$1")" == "$2" ]] && echo "$3  $1" | sha256sum --check --status
+}
+
+files=$(jq -r '.[] | [.name, .bytes, .sha256, .url] | @tsv' "$list")
+while IFS=$'\t' read -r name bytes sha256 url; do
+  file="$1/$name"
+  if is_whole "$file" "$bytes" "$sha256"; then
+    echo "$name is there"
+    continue
+  fi
+  curl --fail --location --silent --show-error --retry 5 --retry-all-errors \
+    --proto '=https' --max-filesize "$bytes" --output "$file.part" "$url"
+  is_whole "$file.part" "$bytes" "$sha256" || { echo "$name is not the file in the list" >&2; exit 1; }
+  mv "$file.part" "$file"
+  echo "$name fetched"
+done <<< "$files"

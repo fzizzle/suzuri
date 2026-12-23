@@ -2,10 +2,18 @@
 //! standard input and output, everything else to standard error. What was said
 //! is never written anywhere but into a message.
 
+#[cfg(suzuri_speech)]
+mod engines;
+
 use std::io::Write;
 
 use anyhow::{Context as _, Result, anyhow};
-use suzuri_voice_helper::{protocol::PROTOCOL, server, stand_in};
+use suzuri_voice_helper::{protocol::PROTOCOL, server};
+
+#[cfg(suzuri_speech)]
+use engines::{NAME, speech_engines as load_engines};
+#[cfg(not(suzuri_speech))]
+use suzuri_voice_helper::stand_in::{NAME, stand_in_engines as load_engines};
 
 fn main() {
     let result = match std::env::args().nth(1).as_deref() {
@@ -38,11 +46,7 @@ fn serve() -> Result<()> {
         std::process::abort();
     }));
     let messages = take_standard_output()?;
-    server::run(
-        std::io::stdin().lock(),
-        messages,
-        stand_in::stand_in_engines,
-    )
+    server::run(std::io::stdin().lock(), messages, load_engines)
 }
 
 /// Speech libraries print to standard output, which would break the messages.
@@ -65,11 +69,13 @@ fn take_standard_output() -> Result<std::io::Stdout> {
 }
 
 fn check() -> Result<()> {
+    let mut output = take_standard_output()?;
+    #[cfg(suzuri_speech)]
+    engines::check()?;
     let description = serde_json::json!({
-        "engines": stand_in::NAME,
+        "engines": NAME,
         "protocol": PROTOCOL,
     });
-    let mut output = std::io::stdout();
     writeln!(output, "{description}")?;
     output.flush()?;
     Ok(())
@@ -79,7 +85,10 @@ struct StandardError;
 
 impl log::Log for StandardError {
     fn enabled(&self, metadata: &log::Metadata) -> bool {
-        metadata.level() <= log::max_level()
+        // The library tells at length how it loads its models.
+        let is_chatter =
+            metadata.target() == "transcribe_cpp" && metadata.level() > log::Level::Warn;
+        metadata.level() <= log::max_level() && !is_chatter
     }
 
     fn log(&self, record: &log::Record) {
