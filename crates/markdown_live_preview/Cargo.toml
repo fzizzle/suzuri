@@ -80,3 +80,10 @@ release_channel.workspace = true
 remote = { workspace = true, features = ["test-support"] }
 remote_server = { workspace = true, features = ["test-support"] }
 semver.workspace = true
+# For examples/look.rs
+assets.workspace = true
+fs.workspace = true
+gpui_platform = { workspace = true, features = ["wayland"] }
+grammars.workspace = true
+session = { workspace = true, features = ["test-support"] }
+tree-sitter-python.workspace = true
