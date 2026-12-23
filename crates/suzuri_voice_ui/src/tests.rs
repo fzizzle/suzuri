@@ -7,6 +7,7 @@ use gpui::{
     Action, BorrowAppContext as _, Entity, Subscription, TestAppContext, UpdateGlobal as _,
     VisualTestContext,
 };
+use language::{Language, LanguageConfig};
 use project::Project;
 use serde_json::json;
 use settings::{RootUserSettings as _, Settings as _, SettingsStore};
@@ -26,6 +27,18 @@ pub(crate) struct TestDesk {
     pub(crate) file_system: Arc<FakeFs>,
     requests: Rc<RefCell<Vec<UserRequest>>>,
     _subscription: Subscription,
+}
+
+/// Formulas are found in the tree of this one.
+fn markdown_inline_lang() -> Arc<Language> {
+    Arc::new(Language::new(
+        LanguageConfig {
+            name: "Markdown-Inline".into(),
+            hidden: true,
+            ..LanguageConfig::default()
+        },
+        Some(tree_sitter_md::INLINE_LANGUAGE.into()),
+    ))
 }
 
 impl TestDesk {
@@ -54,6 +67,7 @@ impl TestDesk {
         let project = Project::test(file_system.clone(), [path!("/notes").as_ref()], cx).await;
         project.read_with(cx, |project, _| {
             project.languages().add(language::markdown_lang());
+            project.languages().add(markdown_inline_lang());
             project.languages().add(language::rust_lang());
         });
         let (root, cx) =
@@ -88,6 +102,21 @@ impl TestDesk {
             .expect("the file opens");
         draw(cx);
         item.downcast::<Editor>().expect("in an editor")
+    }
+
+    /// Opens a note that says this.
+    pub(crate) async fn open_text(
+        &self,
+        name: &str,
+        text: &str,
+        cx: &mut VisualTestContext,
+    ) -> Entity<Editor> {
+        let path = Path::new(path!("/notes")).join(name);
+        self.file_system
+            .insert_file(path, text.as_bytes().to_vec())
+            .await;
+        cx.run_until_parked();
+        self.open(name, cx).await
     }
 
     /// Stands in for whoever runs the talk, which starts it on request.

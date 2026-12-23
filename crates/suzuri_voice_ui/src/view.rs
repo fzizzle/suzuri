@@ -3,15 +3,35 @@
 
 use std::rc::Rc;
 
-use editor::{Editor, TextOverlayContext};
+use editor::{Editor, EditorEvent, TextOverlayContext};
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement as _,
-    SharedString, WeakEntity, Window, WindowId, div,
+    AnyElement, App, Context, DispatchPhase, Entity, EventEmitter, HitboxBehavior,
+    InteractiveElement as _, IntoElement as _, MouseButton, MouseDownEvent, ParentElement as _,
+    Pixels, Point, SharedString, Styled as _, Subscription, Task, WeakEntity, Window, WindowId,
+    canvas, div,
 };
-use markdown_live_preview::{LayerElements, PageLayer, set_page_layer};
+use markdown_live_preview::{
+    LayerElements, PageLayer, Thing, ThingKind, bounds_of, set_page_layer, thing_at,
+    thing_containing, thing_nearest, thing_of_attention,
+};
+use multi_buffer::{MultiBufferSnapshot, ToOffset as _};
+use ui::ActiveTheme as _;
+use util::ResultExt as _;
+
+use crate::{
+    line::{Line, LineDrawing, LineLook, LinePlace},
+    timings::{LEVEL_EVERY, SCROLL_SETTLES},
+};
 
 /// The voice's part of a note, for tests to find.
 pub(crate) const PAGE: &str = "suzuri-voice-page";
+
+/// All that the voice draws has the colour of this player, which is neither
+/// that of the cursor nor that of links.
+const VOICE_PLAYER: usize = 2;
+
+/// How far down the page one reads when nothing says where.
+const READING_HEIGHT: f32 = 0.4;
 
 /// What the student did, for whoever runs the talk.
 #[derive(Clone, Debug, PartialEq)]
@@ -44,8 +64,28 @@ pub enum StartedBy {
 pub struct TalkView {
     note: Option<WeakEntity<Editor>>,
     window: Option<WindowId>,
+    note_events: Option<Subscription>,
     is_talking: bool,
     is_speaking: bool,
+    line: Line,
+    /// Moves the line along with the microphone, only while it bends.
+    follows_level: Option<Task<()>>,
+    subject: Subject,
+    /// Runs from a scroll until the page has come to rest.
+    scroll_settles: Option<Task<()>>,
+}
+
+/// What is being talked about, which the line lies beside.
+#[derive(Default)]
+struct Subject {
+    beside: Option<Thing>,
+    clicked: Option<Thing>,
+    pointed_at: Option<Thing>,
+    /// Finding a thing reads the whole note, so it is done only after something
+    /// has happened, and in the frame that shows it.
+    is_stale: bool,
+    was_edited: bool,
+    has_cursor_moved: bool,
 }
 
 impl EventEmitter<UserRequest> for TalkView {}
@@ -56,8 +96,11 @@ impl TalkView {
         self.detach(cx);
         self.note = Some(note.downgrade());
         self.window = Some(window.window_handle().window_id());
+        self.note_events = Some(cx.subscribe(note, Self::note_event));
+        self.subject.is_stale = true;
+        let layer = TalkLayer(cx.weak_entity());
         note.update(cx, |note, cx| {
-            set_page_layer(note, Some(Rc::new(TalkLayer)), cx)
+            set_page_layer(note, Some(Rc::new(layer)), cx)
         });
         cx.notify();
     }
@@ -67,6 +110,11 @@ impl TalkView {
             return;
         };
         self.window = None;
+        self.note_events = None;
+        self.follows_level = None;
+        self.scroll_settles = None;
+        self.subject = Subject::default();
+        self.line.forget_page();
         if let Some(note) = note.upgrade() {
             note.update(cx, |note, cx| set_page_layer(note, None, cx));
         }
@@ -86,6 +134,63 @@ impl TalkView {
             self.is_speaking = is_speaking;
             self.offers_changed(cx);
         }
+    }
+
+    /// What the line says. `None` takes it off the page.
+    pub fn set_look(&mut self, look: Option<LineLook>, cx: &mut Context<Self>) {
+        if self.line.look() == look {
+            return;
+        }
+        self.line.set_look(look, cx.background_executor().now());
+        self.subject.is_stale = true;
+        if look.is_none() {
+            self.follows_level = None;
+            self.scroll_settles = None;
+        }
+        self.redraw(cx);
+    }
+
+    /// What the microphone hears, from 0 to 1, as often as it is known.
+    pub fn set_level(&mut self, level: f32, cx: &mut Context<Self>) {
+        if self.note.is_none() || self.line.look().is_none() || cx.reduce_motion() {
+            return;
+        }
+        self.line.set_level(level);
+        if self.follows_level.is_some() || !self.line.follows_level() {
+            return;
+        }
+        self.follows_level = Some(cx.spawn(async move |view, cx| {
+            loop {
+                cx.background_executor().timer(LEVEL_EVERY).await;
+                let goes_on = view.update(cx, |view, cx| {
+                    view.line.step_level();
+                    view.redraw(cx);
+                    let goes_on = view.line.follows_level();
+                    if !goes_on {
+                        view.follows_level = None;
+                    }
+                    goes_on
+                });
+                if !matches!(goes_on, Ok(true)) {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// What Claude is talking about, if it is in this note.
+    pub fn point_at(&mut self, thing: Option<Thing>, cx: &mut Context<Self>) {
+        self.subject.pointed_at = thing;
+        self.find_subject_again(cx);
+    }
+
+    /// What the student means by "this", which is what the line lies beside.
+    pub fn this(&self, cx: &mut App) -> Option<Thing> {
+        let is_shown = self.line.look().is_some() && !self.subject.is_stale;
+        if is_shown && self.subject.beside.is_some() {
+            return self.subject.beside.clone();
+        }
+        self.find_subject(&self.note()?, cx)
     }
 
     /// The note that is drawn on.
@@ -141,6 +246,7 @@ impl TalkView {
         }
         self.set_speaking(false, cx);
         self.set_talking(false, cx);
+        self.set_look(None, cx);
         self.detach(cx);
     }
 
@@ -149,22 +255,267 @@ impl TalkView {
         cx.notify();
         cx.refresh_windows();
     }
+
+    /// A pane keeps what it has drawn until its own note changes, and not when
+    /// something does that the note has only read.
+    fn redraw(&self, cx: &mut App) {
+        if let Some(note) = &self.note {
+            cx.notify(note.entity_id());
+        }
+    }
+
+    fn find_subject_again(&mut self, cx: &mut Context<Self>) {
+        self.subject.is_stale = true;
+        self.redraw(cx);
+    }
+
+    fn note_event(&mut self, _: Entity<Editor>, event: &EditorEvent, cx: &mut Context<Self>) {
+        match event {
+            EditorEvent::SelectionsChanged { .. } => {
+                self.subject.has_cursor_moved = true;
+                self.find_subject_again(cx);
+            }
+            EditorEvent::BufferEdited | EditorEvent::Reparsed(_) => {
+                self.subject.was_edited = true;
+                self.find_subject_again(cx);
+            }
+            EditorEvent::ScrollPositionChanged { .. } if self.line.look().is_some() => {
+                self.scroll_settles = Some(cx.spawn(async move |view, cx| {
+                    cx.background_executor().timer(SCROLL_SETTLES).await;
+                    view.update(cx, |view, cx| {
+                        view.scroll_settles = None;
+                        view.find_subject_again(cx);
+                    })
+                    .log_err();
+                }));
+            }
+            _ => {}
+        }
+    }
+
+    fn clicked(&mut self, note: &Entity<Editor>, at: Point<Pixels>, cx: &mut Context<Self>) {
+        self.subject.clicked = thing_at(note, at, cx);
+        self.find_subject_again(cx);
+    }
+
+    /// The first of these that is on screen: what is selected, what was clicked
+    /// last, what the cursor is in, what Claude pointed at last, and what is
+    /// nearest to where one reads. While Claude speaks, what it points at comes
+    /// before all of them.
+    fn find_subject(&self, note: &Entity<Editor>, cx: &mut App) -> Option<Thing> {
+        let attention = thing_of_attention(note, cx);
+        let on_screen = |thing: &Option<Thing>| {
+            thing
+                .clone()
+                .filter(|thing| bounds_of(note, thing, cx).is_some())
+        };
+        let pointed_at = on_screen(&self.subject.pointed_at);
+        if self.line.look() == Some(LineLook::Speaking) && pointed_at.is_some() {
+            return pointed_at;
+        }
+        if attention
+            .as_ref()
+            .is_some_and(|thing| is_selected(note, thing, cx))
+        {
+            return attention;
+        }
+        on_screen(&self.subject.clicked)
+            .or(attention)
+            .or(pointed_at)
+            .or_else(|| {
+                let page = note.read(cx).drawn_text()?.bounds();
+                thing_nearest(note, page.top() + page.size.height * READING_HEIGHT, cx)
+            })
+    }
+
+    /// Brings what was clicked and pointed at up to date with the note.
+    fn keep_up(&mut self, note: &Entity<Editor>, cx: &mut App) {
+        let subject = &mut self.subject;
+        if std::mem::take(&mut subject.was_edited) {
+            for thing in [&mut subject.clicked, &mut subject.pointed_at] {
+                *thing = thing.take().and_then(|thing| found_again(note, thing, cx));
+            }
+        }
+        // A click puts the cursor where it was made. Once the cursor goes on
+        // from there, the click is what the student was at before.
+        if std::mem::take(&mut subject.has_cursor_moved)
+            && let Some(clicked) = &subject.clicked
+            && let Some(attention) = thing_of_attention(note, cx)
+            && !overlap(clicked, &attention, &text_of(note, cx))
+        {
+            subject.clicked = None;
+        }
+    }
+
+    /// Finds what the line lies beside. Returns whether that is another thing
+    /// than before.
+    fn choose_subject(&mut self, note: &Entity<Editor>, cx: &mut App) -> bool {
+        let subject = self.find_subject(note, cx);
+        let is_same = match (&self.subject.beside, &subject) {
+            (Some(before), Some(subject)) => before.is_same(subject, &text_of(note, cx)),
+            (before, subject) => before.is_none() && subject.is_none(),
+        };
+        self.subject.beside = subject;
+        !is_same
+    }
+
+    fn draw_line(
+        &mut self,
+        page: &TextOverlayContext,
+        note: &Entity<Editor>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<LineDrawing> {
+        let now = cx.background_executor().now();
+        let is_stale = std::mem::take(&mut self.subject.is_stale);
+        if is_stale {
+            self.keep_up(note, cx);
+        }
+        if self.line.look().is_some() {
+            let mut is_another_thing = is_stale && self.choose_subject(note, cx);
+            let mut place = self.place_of_line(page, note, cx);
+            // It can also get out of sight without a scroll, in a smaller window.
+            if place.is_none()
+                && !is_stale
+                && self.scroll_settles.is_none()
+                && self.subject.beside.is_some()
+            {
+                is_another_thing = self.choose_subject(note, cx);
+                place = self.place_of_line(page, note, cx);
+            }
+            self.line.lie_at(place, is_another_thing, now);
+        }
+        let reduce_motion = cx.reduce_motion();
+        if self.line.needs_frame(now, reduce_motion) {
+            window.request_animation_frame();
+        }
+        self.line.at(now, reduce_motion)
+    }
+
+    fn place_of_line(
+        &self,
+        page: &TextOverlayContext,
+        note: &Entity<Editor>,
+        cx: &App,
+    ) -> Option<LinePlace> {
+        let thing = self.subject.beside.as_ref()?;
+        let bounds = bounds_of(note, thing, cx)?;
+        let room = bounds.left() - page.text_bounds.left();
+        let edge = note
+            .read(cx)
+            .last_bounds()
+            .map_or(page.text_bounds.left(), |bounds| bounds.left());
+        Some(LinePlace::beside(bounds, thing.kind, room, edge))
+    }
+
+    fn draw(
+        &mut self,
+        page: &TextOverlayContext,
+        note: &Entity<Editor>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> LayerElements {
+        let line = self.draw_line(page, note, window, cx);
+        LayerElements {
+            over_page: Some(self.over_page(line, page, note, cx)),
+            foot: None,
+        }
+    }
+
+    /// The line, on an element that sees clicks and lets them through.
+    fn over_page(
+        &self,
+        line: Option<LineDrawing>,
+        page: &TextOverlayContext,
+        note: &Entity<Editor>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let view = cx.weak_entity();
+        let note = note.clone();
+        let players = &cx.theme().players().0;
+        // A theme need not have three.
+        let color = players
+            .get(VOICE_PLAYER)
+            .or(players.first())
+            .map(|player| player.cursor);
+        let drawing = canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |_, hitbox, window, _| {
+                if let (Some(line), Some(color)) = (line, color) {
+                    line.paint(color, window);
+                }
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture
+                        && event.button == MouseButton::Left
+                        && hitbox.is_hovered(window)
+                    {
+                        view.update(cx, |view, cx| view.clicked(&note, event.position, cx))
+                            .log_err();
+                    }
+                });
+            },
+        )
+        .size_full();
+        div()
+            .debug_selector(|| PAGE.into())
+            .w(page.text_bounds.size.width)
+            .h(page.text_bounds.size.height)
+            .child(drawing)
+            .into_any_element()
+    }
 }
 
-struct TalkLayer;
+fn text_of(note: &Entity<Editor>, cx: &App) -> MultiBufferSnapshot {
+    note.read(cx).buffer().read(cx).snapshot(cx)
+}
+
+fn overlap(thing: &Thing, other: &Thing, text: &MultiBufferSnapshot) -> bool {
+    thing.range.start.to_offset(text) <= other.range.end.to_offset(text)
+        && other.range.start.to_offset(text) <= thing.range.end.to_offset(text)
+}
+
+/// Whether the student has selected something in the thing they are at, or the
+/// thing itself.
+fn is_selected(note: &Entity<Editor>, attention: &Thing, cx: &App) -> bool {
+    let text = text_of(note, cx);
+    let selection = note.read(cx).selections.newest_anchor().range();
+    let start = selection.start.to_offset(&text);
+    let end = selection.end.to_offset(&text);
+    // The cursor stays where it was when a picture or a cell is selected.
+    let is_cursor_elsewhere = start < attention.range.start.to_offset(&text)
+        || attention.range.end.to_offset(&text) < end;
+    let is_widget = matches!(attention.kind, ThingKind::Picture | ThingKind::Table);
+    start != end || is_widget && is_cursor_elsewhere
+}
+
+/// The thing after an edit. What is typed at the end of a paragraph or a row
+/// has joined it, also when it is the next one.
+fn found_again(note: &Entity<Editor>, thing: Thing, cx: &App) -> Option<Thing> {
+    let text = text_of(note, cx);
+    let start = thing.range.start;
+    if start.to_offset(&text) >= thing.range.end.to_offset(&text) {
+        return None;
+    }
+    match thing.kind {
+        ThingKind::Text | ThingKind::FormulaRow { .. } => thing_containing(note, start..start, cx),
+        _ => Some(thing),
+    }
+}
+
+struct TalkLayer(WeakEntity<TalkView>);
 
 impl PageLayer for TalkLayer {
     fn draw(
         &self,
-        _page: &TextOverlayContext,
-        _note: &Entity<Editor>,
-        _window: &mut Window,
-        _cx: &mut App,
+        page: &TextOverlayContext,
+        note: &Entity<Editor>,
+        window: &mut Window,
+        cx: &mut App,
     ) -> LayerElements {
-        LayerElements {
-            over_page: Some(page()),
-            foot: None,
-        }
+        self.0
+            .update(cx, |view, cx| view.draw(page, note, window, cx))
+            .log_err()
+            .unwrap_or_default()
     }
 
     fn dismiss(&self, _window: &mut Window, _cx: &mut App) -> bool {
@@ -172,6 +523,464 @@ impl PageLayer for TalkLayer {
     }
 }
 
-fn page() -> AnyElement {
-    div().debug_selector(|| PAGE.into()).into_any_element()
+#[cfg(test)]
+mod tests {
+    use std::{cell::Cell, ops::Range, time::Duration};
+
+    use editor::SelectionEffects;
+    use gpui::{Bounds, Modifiers, TestAppContext, VisualTestContext, point, px, size};
+    use multi_buffer::{Anchor, MultiBufferOffset};
+
+    use super::*;
+    use crate::{
+        tests::{TestDesk, draw, set_user_settings},
+        timings::{LINE_APPEARS, LINE_MOVES},
+    };
+
+    const FRAME: Duration = Duration::from_millis(16);
+
+    /// Paragraphs of one line, far more than fit in a window.
+    fn long_note() -> String {
+        (0..120)
+            .map(|number| format!("Paragraph {number}.\n\n"))
+            .collect()
+    }
+
+    async fn open<'a>(
+        text: &str,
+        cx: &'a mut TestAppContext,
+    ) -> (TestDesk, Entity<Editor>, &'a mut VisualTestContext) {
+        let (desk, cx) = TestDesk::new(cx).await;
+        let note = desk.open_text("Made up.md", text, cx).await;
+        (desk, note, cx)
+    }
+
+    /// A talk that listens, with its line at rest.
+    async fn listen<'a>(
+        text: &str,
+        cx: &'a mut TestAppContext,
+    ) -> (TestDesk, Entity<Editor>, &'a mut VisualTestContext) {
+        let (desk, note, cx) = open(text, cx).await;
+        desk.start(&note, cx);
+        look(LineLook::Listening, &desk, cx);
+        rest(cx);
+        (desk, note, cx)
+    }
+
+    fn look(look: LineLook, desk: &TestDesk, cx: &mut VisualTestContext) {
+        desk.update_view(cx, |view, _, cx| view.set_look(Some(look), cx));
+    }
+
+    fn wait(time: Duration, cx: &mut VisualTestContext) {
+        cx.executor().advance_clock(time);
+        draw(cx);
+    }
+
+    /// Long enough for the page to have settled and for the line to have come
+    /// to rest.
+    fn rest(cx: &mut VisualTestContext) {
+        wait(SCROLL_SETTLES, cx);
+        wait(LINE_MOVES, cx);
+    }
+
+    fn range_of(text: &str, note: &Entity<Editor>, cx: &mut VisualTestContext) -> Range<Anchor> {
+        cx.read(|cx| {
+            let snapshot = text_of(note, cx);
+            let start = snapshot.text().find(text).expect("it is in the note");
+            snapshot.anchor_after(MultiBufferOffset(start))
+                ..snapshot.anchor_before(MultiBufferOffset(start + text.len()))
+        })
+    }
+
+    fn thing(text: &str, note: &Entity<Editor>, cx: &mut VisualTestContext) -> Thing {
+        let range = range_of(text, note, cx);
+        cx.read(|cx| thing_containing(note, range, cx))
+            .unwrap_or_else(|| panic!("{text:?} is no thing"))
+    }
+
+    fn bounds(text: &str, note: &Entity<Editor>, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+        let thing = thing(text, note, cx);
+        cx.read(|cx| bounds_of(note, &thing, cx))
+            .unwrap_or_else(|| panic!("{text:?} is not on screen"))
+    }
+
+    fn select(range: Range<Anchor>, note: &Entity<Editor>, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            note.update(cx, |note, cx| {
+                note.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+                    selections.select_ranges([range])
+                });
+            });
+        });
+        draw(cx);
+    }
+
+    fn put_cursor(text: &str, note: &Entity<Editor>, cx: &mut VisualTestContext) {
+        let range = range_of(text, note, cx);
+        select(range.start..range.start, note, cx);
+    }
+
+    fn scroll_to(row: f64, note: &Entity<Editor>, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            note.update(cx, |note, cx| {
+                note.set_scroll_position(point(0., row), window, cx);
+            });
+        });
+        draw(cx);
+    }
+
+    fn click(at: Point<Pixels>, cx: &mut VisualTestContext) {
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        cx.simulate_click(at, Modifiers::none());
+        draw(cx);
+    }
+
+    fn line(desk: &TestDesk, cx: &mut VisualTestContext) -> Option<LineDrawing> {
+        cx.read(|cx| {
+            let now = cx.background_executor().now();
+            desk.view.read(cx).line.at(now, cx.reduce_motion())
+        })
+    }
+
+    #[track_caller]
+    fn assert_beside(
+        text: &str,
+        desk: &TestDesk,
+        note: &Entity<Editor>,
+        cx: &mut VisualTestContext,
+    ) {
+        let bounds = bounds(text, note, cx);
+        let line = line(desk, cx).expect("the line is on the page");
+        assert!(
+            bounds.top() <= line.start.y && line.end.y <= bounds.bottom(),
+            "{line:?} is not beside {text:?} at {bounds:?}"
+        );
+        assert!(line.start.x < bounds.left());
+        let thing = thing(text, note, cx);
+        let this = this(desk, cx).expect("there is something to talk about");
+        assert!(cx.read(|cx| this.is_same(&thing, &text_of(note, cx))));
+    }
+
+    fn this(desk: &TestDesk, cx: &mut VisualTestContext) -> Option<Thing> {
+        desk.view.update(cx, |view, cx| view.this(cx))
+    }
+
+    fn frames(cx: &mut VisualTestContext) -> usize {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let frames = window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+            frames
+        })
+    }
+
+    #[gpui::test]
+    async fn test_no_frame_is_asked_for_at_rest(cx: &mut TestAppContext) {
+        let (desk, note, cx) = open(&long_note(), cx).await;
+        desk.start(&note, cx);
+        frames(cx);
+        look(LineLook::Listening, &desk, cx);
+        assert!(frames(cx) > 0, "it grows");
+        cx.executor().advance_clock(LINE_APPEARS);
+        frames(cx);
+        for _ in 0..3 {
+            assert_eq!(frames(cx), 0);
+            cx.executor().advance_clock(FRAME);
+        }
+        assert!(line(&desk, cx).is_some());
+
+        look(LineLook::Thinking, &desk, cx);
+        assert!(frames(cx) > 0, "it reads");
+        look(LineLook::Speaking, &desk, cx);
+        frames(cx);
+        assert_eq!(frames(cx), 0);
+    }
+
+    #[gpui::test]
+    async fn test_the_line_follows_the_level_at_most_thirty_times_a_second(
+        cx: &mut TestAppContext,
+    ) {
+        let (desk, note, cx) = listen(&long_note(), cx).await;
+        // The blinking cursor redraws the note too.
+        set_user_settings(serde_json::json!({ "cursor_blink": false }), cx);
+        look(LineLook::Hearing, &desk, cx);
+        frames(cx);
+        let redraws = Rc::new(Cell::new(0));
+        let _observed = cx.update(|_, cx| {
+            let redraws = redraws.clone();
+            cx.observe(&note, move |_, _| redraws.set(redraws.get() + 1))
+        });
+        for tick in 0..200 {
+            let level = 0.5 + 0.4 * (tick as f32 / 9.).sin();
+            desk.view.update(cx, |view, cx| view.set_level(level, cx));
+            cx.executor().advance_clock(Duration::from_millis(5));
+            cx.run_until_parked();
+        }
+        assert!((25..=31).contains(&redraws.get()), "{}", redraws.get());
+        let bent = line(&desk, cx).expect("the line is on the page");
+        assert!(bent.control.x < bent.start.x);
+
+        desk.view.update(cx, |view, cx| view.set_level(0., cx));
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        let straight = line(&desk, cx).expect("the line is on the page");
+        assert_eq!(straight.control.x, straight.start.x);
+        redraws.set(0);
+        cx.executor().advance_clock(Duration::from_secs(5));
+        cx.run_until_parked();
+        assert_eq!(redraws.get(), 0);
+        assert!(cx.read(|cx| desk.view.read(cx).follows_level.is_none()));
+        frames(cx);
+        assert_eq!(frames(cx), 0);
+    }
+
+    const NOTE: &str = indoc::indoc! {r"
+        The first paragraph.
+
+        $$
+        \begin{aligned}
+        a &= b \\
+          &= c + d
+        \end{aligned}
+        $$
+
+        > [!note] Remember
+        > The rod is long.
+        >
+        > The plate is wide.
+
+        The last paragraph.
+    "};
+
+    /// On the first sign of what this text is in.
+    fn click_on(text: &str, note: &Entity<Editor>, cx: &mut VisualTestContext) {
+        let bounds = bounds(text, note, cx);
+        click(bounds.origin + point(px(4.), bounds.size.height / 2.), cx);
+    }
+
+    #[gpui::test]
+    async fn test_the_line_lies_beside_what_was_clicked(cx: &mut TestAppContext) {
+        let (desk, note, cx) = listen(NOTE, cx).await;
+        assert_beside("The first", &desk, &note, cx);
+        let row = thing("&= c + d", &note, cx);
+        assert_eq!(row.kind, ThingKind::FormulaRow { index: 1 });
+        // The cursor alone would be in the formula as a whole.
+        click_on("&= c + d", &note, cx);
+        rest(cx);
+        assert_beside("&= c + d", &desk, &note, cx);
+        click_on("The last", &note, cx);
+        rest(cx);
+        assert_beside("The last", &desk, &note, cx);
+        click_on("The plate", &note, cx);
+        rest(cx);
+        assert_beside("The plate", &desk, &note, cx);
+
+        // From here on the student is somewhere else.
+        put_cursor("The first", &note, cx);
+        rest(cx);
+        assert_beside("The first", &desk, &note, cx);
+    }
+
+    #[gpui::test]
+    async fn test_the_selection_comes_first(cx: &mut TestAppContext) {
+        let (desk, note, cx) = listen(NOTE, cx).await;
+        click_on("The plate", &note, cx);
+        let last = range_of("last", &note, cx);
+        select(last, &note, cx);
+        rest(cx);
+        assert_beside("The last", &desk, &note, cx);
+    }
+
+    #[gpui::test]
+    async fn test_the_cursor_off_screen_is_passed_over(cx: &mut TestAppContext) {
+        let (desk, note, cx) = listen(&long_note(), cx).await;
+        put_cursor("Paragraph 3.", &note, cx);
+        rest(cx);
+        assert_beside("Paragraph 3.", &desk, &note, cx);
+
+        scroll_to(100., &note, cx);
+        rest(cx);
+        let page = cx.read(|cx| note.read(cx).drawn_text().expect("drawn").bounds());
+        let line = line(&desk, cx).expect("the line is on the page");
+        let height = (line.start.y - page.top()) / page.size.height;
+        assert!(
+            (height - READING_HEIGHT).abs() < 0.05,
+            "at {height} of the page"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_what_claude_points_at(cx: &mut TestAppContext) {
+        let (desk, note, cx) = listen(&long_note(), cx).await;
+        let sixth = thing("Paragraph 6.", &note, cx);
+        desk.update_view(cx, |view, _, cx| view.point_at(Some(sixth), cx));
+        rest(cx);
+        assert_beside("Paragraph 0.", &desk, &note, cx);
+
+        look(LineLook::Speaking, &desk, cx);
+        let before = line(&desk, cx).expect("the line is on the page");
+        rest(cx);
+        assert_beside("Paragraph 6.", &desk, &note, cx);
+        assert_ne!(line(&desk, cx), Some(before), "it travelled");
+
+        // What the student means is not what Claude was at, also before the
+        // next frame.
+        let first = thing("Paragraph 0.", &note, cx);
+        let meant = desk.view.update(cx, |view, cx| {
+            view.set_look(Some(LineLook::Hearing), cx);
+            view.this(cx)
+        });
+        let meant = meant.expect("there is something to talk about");
+        assert!(cx.read(|cx| meant.is_same(&first, &text_of(&note, cx))));
+        look(LineLook::Speaking, &desk, cx);
+
+        // Out of sight it is passed over, and the page stays where it is.
+        let far = thing("Paragraph 110.", &note, cx);
+        desk.update_view(cx, |view, _, cx| view.point_at(Some(far), cx));
+        rest(cx);
+        assert_beside("Paragraph 0.", &desk, &note, cx);
+        let scrolled = note.update(cx, |note, cx| note.scroll_position(cx));
+        assert_eq!(scrolled, point(0., 0.));
+
+        // What it pointed at last still counts when nothing else is here.
+        look(LineLook::Listening, &desk, cx);
+        let row = cx.read(|cx| {
+            let snapshot = text_of(&note, cx);
+            snapshot
+                .text()
+                .find("Paragraph 110.")
+                .map(|start| snapshot.offset_to_point(MultiBufferOffset(start)).row)
+        });
+        scroll_to(f64::from(row.expect("it is in the note")) - 1., &note, cx);
+        rest(cx);
+        assert_beside("Paragraph 110.", &desk, &note, cx);
+    }
+
+    #[gpui::test]
+    async fn test_the_line_waits_until_scrolling_stops(cx: &mut TestAppContext) {
+        let (desk, note, cx) = listen(&long_note(), cx).await;
+        put_cursor("Paragraph 1.", &note, cx);
+        rest(cx);
+        let before = line(&desk, cx).expect("the line is on the page");
+        scroll_to(1., &note, cx);
+        let along = line(&desk, cx).expect("the line is on the page");
+        assert!(along.start.y < before.start.y, "it goes with the text");
+
+        let beside = |cx: &mut VisualTestContext| {
+            cx.read(|cx| desk.view.read(cx).subject.beside.clone())
+                .expect("the line has a thing")
+        };
+        let first = beside(cx);
+        scroll_to(60., &note, cx);
+        wait(Duration::from_millis(249), cx);
+        assert!(cx.read(|cx| beside_is(&desk, &first, &note, cx)));
+        assert_eq!(line(&desk, cx), None, "it went out of sight with the text");
+        wait(Duration::from_millis(1), cx);
+        assert!(!cx.read(|cx| beside_is(&desk, &first, &note, cx)));
+        wait(LINE_APPEARS, cx);
+        assert!(line(&desk, cx).is_some());
+    }
+
+    fn beside_is(desk: &TestDesk, thing: &Thing, note: &Entity<Editor>, cx: &App) -> bool {
+        let beside = desk.view.read(cx).subject.beside.as_ref();
+        beside.is_some_and(|beside| beside.is_same(thing, &text_of(note, cx)))
+    }
+
+    #[gpui::test]
+    async fn test_a_paragraph_that_is_split_is_followed_by_its_start(cx: &mut TestAppContext) {
+        let (desk, note, cx) = listen("One paragraph.\n\nAnother here.\n", cx).await;
+        let other = thing("Another", &note, cx);
+        desk.update_view(cx, |view, _, cx| view.point_at(Some(other), cx));
+        look(LineLook::Speaking, &desk, cx);
+        let end = range_of("Another here.", &note, cx).end;
+        cx.update(|_, cx| note.update(cx, |note, cx| note.edit([(end..end, "\n\nA third.")], cx)));
+        draw(cx);
+        rest(cx);
+        assert_beside("Another", &desk, &note, cx);
+    }
+
+    #[gpui::test]
+    async fn test_a_smaller_window_does_not_lose_the_line(cx: &mut TestAppContext) {
+        let (desk, note, cx) = listen(&long_note(), cx).await;
+        put_cursor("Paragraph 12.", &note, cx);
+        rest(cx);
+        assert_beside("Paragraph 12.", &desk, &note, cx);
+        cx.simulate_resize(size(px(900.), px(300.)));
+        draw(cx);
+        rest(cx);
+        assert!(line(&desk, cx).is_some());
+    }
+
+    #[gpui::test]
+    async fn test_with_reduced_motion_nothing_travels(cx: &mut TestAppContext) {
+        let (desk, note, cx) = listen(&long_note(), cx).await;
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        put_cursor("Paragraph 4.", &note, cx);
+        assert_beside("Paragraph 4.", &desk, &note, cx);
+        frames(cx);
+        assert_eq!(frames(cx), 0);
+
+        look(LineLook::Hearing, &desk, cx);
+        desk.update_view(cx, |view, _, cx| view.set_level(1., cx));
+        assert!(cx.read(|cx| desk.view.read(cx).follows_level.is_none()));
+        let hearing = line(&desk, cx).expect("the line is on the page");
+        assert_eq!(hearing.width, px(3.5));
+        assert_eq!(hearing.control.x, hearing.start.x);
+
+        desk.update_view(cx, |view, _, cx| view.set_look(None, cx));
+        assert_eq!(line(&desk, cx), None);
+        frames(cx);
+        assert_eq!(frames(cx), 0);
+    }
+
+    fn places(note: &Entity<Editor>, cx: &mut VisualTestContext) -> Vec<Bounds<Pixels>> {
+        cx.read(|cx| {
+            let drawn = note.read(cx).drawn_text().expect("drawn");
+            let rows = drawn.visible_rows();
+            (rows.start.0..rows.end.0)
+                .filter_map(|row| drawn.row_bounds(editor::display_map::DisplayRow(row)))
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    async fn test_the_note_does_not_move_when_the_line_comes_and_goes(cx: &mut TestAppContext) {
+        let (desk, note, cx) = open(&long_note(), cx).await;
+        let before = places(&note, cx);
+        assert!(before.len() > 5);
+        desk.start(&note, cx);
+        look(LineLook::Listening, &desk, cx);
+        assert_eq!(places(&note, cx), before);
+        rest(cx);
+        assert!(line(&desk, cx).is_some());
+        assert_eq!(places(&note, cx), before);
+
+        desk.update_view(cx, |view, _, cx| view.set_look(None, cx));
+        assert!(line(&desk, cx).is_some(), "it fades");
+        rest(cx);
+        assert_eq!(line(&desk, cx), None);
+        desk.update_view(cx, |view, _, cx| view.close(cx));
+        assert_eq!(places(&note, cx), before);
+    }
+
+    #[gpui::test]
+    async fn test_a_level_costs_nothing_when_voice_is_off(cx: &mut TestAppContext) {
+        let (desk, note, cx) = open(&long_note(), cx).await;
+        let set_level = |cx: &mut VisualTestContext| {
+            desk.view.update(cx, |view, cx| view.set_level(1., cx));
+            cx.read(|cx| desk.view.read(cx).follows_level.is_some())
+        };
+        assert!(!set_level(cx));
+        assert_eq!(cx.debug_bounds(PAGE), None);
+
+        desk.start(&note, cx);
+        assert!(!set_level(cx), "a talk in writing has no line");
+        look(LineLook::Hearing, &desk, cx);
+        assert!(set_level(cx));
+        desk.update_view(cx, |view, _, cx| view.close(cx));
+        assert!(!set_level(cx));
+        assert_eq!(cx.debug_bounds(PAGE), None);
+        frames(cx);
+        assert_eq!(frames(cx), 0);
+    }
 }
