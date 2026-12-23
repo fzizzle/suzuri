@@ -20,7 +20,10 @@ use ui::prelude::*;
 use unicode_normalization::UnicodeNormalization as _;
 use workspace::Workspace;
 
-use super::{LivePreviewAddon, apply_decorations, is_note_extension, jump_to_heading};
+use super::{
+    LivePreviewAddon, apply_decorations, buffer_base_directory, is_note_extension, jump_to_heading,
+    resolve_embed_target,
+};
 
 /// How long an index is trusted when a name is not in it. A note opened on its
 /// own has no project watching its folder, so looking again is the only way to
@@ -492,10 +495,7 @@ impl ImageFiles {
         editor: WeakEntity<Editor>,
         cx: &mut App,
     ) -> Option<Lookup> {
-        if ["data:", "http://", "https://"]
-            .iter()
-            .any(|scheme| destination.starts_with(scheme))
-        {
+        if is_not_a_file(destination) {
             return None;
         }
         if let Some(path) = self.found.get(destination) {
@@ -524,6 +524,13 @@ impl ImageFiles {
 }
 
 /// Markdown links percent-encode spaces; the filesystem stores them raw.
+/// Whether an image is on the web, or written out in the note itself.
+fn is_not_a_file(destination: &str) -> bool {
+    ["data:", "http://", "https://"]
+        .iter()
+        .any(|scheme| destination.starts_with(scheme))
+}
+
 fn decoded(destination: &str) -> String {
     urlencoding::decode(destination)
         .map_or_else(|_| destination.to_string(), |decoded| decoded.into_owned())
@@ -643,6 +650,56 @@ pub(crate) fn find_file_for_click(
         scan.await;
         cx.update(|cx| find(cx))
     })
+}
+
+/// What a link of a note names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinkedFile {
+    /// A wikilink's note, as written. A `#heading` after it plays no part.
+    Note(String),
+    /// Where any other link or figure leads, as written.
+    File(String),
+}
+
+/// The file a link of the note leads to, looked for the way a click on it
+/// does. `None` when there is none on this machine.
+pub fn find_linked_file(
+    editor: &Entity<Editor>,
+    link: LinkedFile,
+    cx: &mut App,
+) -> Task<Option<PathBuf>> {
+    let (project, note_directory) = {
+        let editor = editor.read(cx);
+        (editor.project().cloned(), buffer_base_directory(editor, cx))
+    };
+    let Some(project) = project.filter(|project| !is_remote(Some(project), cx)) else {
+        return Task::ready(None);
+    };
+    let targets = match link {
+        LinkedFile::Note(name) => {
+            let name = name
+                .split_once('#')
+                .map_or(name.as_str(), |(name, _)| name)
+                .trim();
+            if name.is_empty() {
+                return Task::ready(None);
+            }
+            // As in `open_wikilink`, a note of the opened folder comes first.
+            if let Some((_, path)) =
+                resolve_embed_target(&project, note_directory.as_deref(), name, cx)
+            {
+                return Task::ready(Some(path));
+            }
+            note_names(name)
+        }
+        LinkedFile::File(destination) => {
+            if destination.is_empty() || is_not_a_file(&destination) {
+                return Task::ready(None);
+            }
+            vec![decoded(&destination)]
+        }
+    };
+    find_file_for_click(targets, note_directory, project, editor.downgrade(), cx)
 }
 
 /// Opens a file a link leads to. One inside the project opens as its own;

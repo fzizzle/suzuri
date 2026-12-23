@@ -55,7 +55,9 @@ pub use ask_again::AskMeLater;
 use before_edit::SourceForCommand;
 use callout_title::CalloutTitle;
 pub use formula_text::{FormulaText, TextPart, display_formula, set_layer_formulas};
+pub use note_files::{LinkedFile, find_linked_file};
 pub use page_layer::{LayerElements, PageLayer, TextColumn, set_page_layer, text_column};
+pub use sheet::covered_from;
 
 actions!(
     markdown,
