@@ -502,8 +502,8 @@ impl TalkView {
         &mut self,
         page: &TextOverlayContext,
         note: &Entity<Editor>,
-        window: &Window,
-        cx: &App,
+        window: &mut Window,
+        cx: &mut App,
     ) -> Option<AnyElement> {
         let now = cx.background_executor().now();
         let words = self.words.as_mut()?;
