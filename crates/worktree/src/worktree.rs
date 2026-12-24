@@ -10,8 +10,8 @@ use file_content::{
     ByteContent, DecodingReader, decode_byte_header, detect_encoding, encode_text, read_byte_header,
 };
 use fs::{
-    Fs, MTime, PathEvent, PathEventKind, RemoveOptions, TrashId, Watcher, copy_recursive,
-    read_dir_items,
+    CreateOptions, Fs, MTime, PathEvent, PathEventKind, RemoveOptions, TrashId, Watcher,
+    copy_recursive, read_dir_items,
 };
 use futures::{
     FutureExt as _, Stream, StreamExt,
@@ -1823,11 +1823,30 @@ impl LocalWorktree {
         let path_excluded = self.settings.is_path_excluded(&path);
         let fs = self.fs.clone();
         let task_abs_path = abs_path.clone();
+        let task_path = path.clone();
         let write = cx.background_spawn(async move {
             if is_dir {
                 fs.create_dir(&task_abs_path)
                     .await
                     .with_context(|| format!("creating directory {task_abs_path:?}"))
+            // SUZURI: begin. Writing would empty a file that is there already. The caller has
+            // looked for its name, but a disk that ignores capitals finds `L05.md` as `l05.md`.
+            } else if content.is_none() {
+                if let Some(parent) = task_abs_path.parent() {
+                    fs.create_dir(parent)
+                        .await
+                        .with_context(|| format!("creating directory {parent:?}"))?;
+                }
+                let created = fs.create_file(&task_abs_path, CreateOptions::default());
+                if let Err(error) = created.await {
+                    if fs.metadata(&task_abs_path).await?.is_some() {
+                        let name = task_path.file_name().unwrap_or_default();
+                        anyhow::bail!("'{name}' already exists. Please choose a different name.");
+                    }
+                    return Err(error);
+                }
+                Ok(())
+            // SUZURI: end
             } else {
                 fs.write(&task_abs_path, content.as_deref().unwrap_or(&[]))
                     .await
