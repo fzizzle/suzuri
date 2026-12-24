@@ -939,6 +939,7 @@ async fn test_every_press_that_opens_a_callout_ends(cx: &mut TestAppContext) {
     for (button, modifiers) in [
         (MouseButton::Left, Modifiers::none()),
         (MouseButton::Middle, Modifiers::none()),
+        (MouseButton::Left, shift(Modifiers::none())),
         (MouseButton::Left, shift(Modifiers::alt())),
         (MouseButton::Left, shift(secondary)),
     ] {
@@ -956,7 +957,9 @@ async fn test_every_press_that_opens_a_callout_ends(cx: &mut TestAppContext) {
             assert_eq!(editors(&mut vault).len(), 2, "it is open: {case}");
             let note_editor = active(&mut vault);
             for body in bodies.iter().filter(|body| **body != note_editor) {
-                let is_pressed = body.read_with(vault.cx, |body, _| body.has_pending_selection());
+                let is_pressed = body.read_with(vault.cx, |body, _| {
+                    body.has_pending_selection() || body.selections.is_extending()
+                });
                 assert!(!is_pressed, "{case}");
             }
             // The button coming up would paste what was selected last.
