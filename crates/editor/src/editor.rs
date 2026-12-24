@@ -59,6 +59,7 @@ mod edit_prediction_tests;
 mod editor_block_comment_tests;
 #[cfg(test)]
 mod editor_tests;
+mod new_note; // SUZURI
 mod note_place; // SUZURI
 mod page; // SUZURI
 mod page_column; // SUZURI
@@ -3246,12 +3247,14 @@ impl Editor {
     ) -> Task<Result<Entity<Editor>>> {
         let project = workspace.project().clone();
         let create = project.update(cx, |project, cx| project.create_buffer(None, true, cx));
+        let language = new_note::language_of_new_page(&project, cx); // SUZURI
 
         cx.spawn_in(window, async move |workspace, cx| {
             let buffer = create.await?;
             buffer.update(cx, |buffer, _| {
                 buffer.set_content_language_detection_enabled(true);
             });
+            new_note::set_language(&buffer, language.await, cx); // SUZURI
             workspace.update_in(cx, |workspace, window, cx| {
                 let editor =
                     cx.new(|cx| Editor::for_buffer(buffer, Some(project.clone()), window, cx));
@@ -3296,12 +3299,14 @@ impl Editor {
     ) {
         let project = workspace.project().clone();
         let create = project.update(cx, |project, cx| project.create_buffer(None, true, cx));
+        let language = new_note::language_of_new_page(&project, cx); // SUZURI
 
         cx.spawn_in(window, async move |workspace, cx| {
             let buffer = create.await?;
             buffer.update(cx, |buffer, _| {
                 buffer.set_content_language_detection_enabled(true);
             });
+            new_note::set_language(&buffer, language.await, cx); // SUZURI
             workspace.update_in(cx, move |workspace, window, cx| {
                 workspace.split_item(
                     direction,

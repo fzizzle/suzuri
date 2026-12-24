@@ -4879,11 +4879,12 @@ mod tests {
     #[gpui::test]
     async fn test_open_and_save_new_file(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
+        // SUZURI: a folder of code, since a new file is a note in an empty one.
         app_state
             .fs
-            .create_dir(Path::new(path!("/root")))
-            .await
-            .unwrap();
+            .as_fake()
+            .insert_tree(path!("/root"), json!({ "main.rs": "" }))
+            .await;
 
         let project = Project::test(app_state.fs.clone(), [path!("/root").as_ref()], cx).await;
         project.update(cx, |project, _| {
@@ -5070,14 +5071,16 @@ mod tests {
         window
             .update(cx, |_, window, cx| {
                 editor.update(cx, |editor, cx| {
-                    assert!(Arc::ptr_eq(
-                        &editor
+                    // SUZURI: a note, where nothing is open that says otherwise.
+                    assert_eq!(
+                        editor
                             .buffer()
                             .read(cx)
                             .language_at(MultiBufferOffset(0), cx)
-                            .unwrap(),
-                        &languages::PLAIN_TEXT
-                    ));
+                            .unwrap()
+                            .name(),
+                        "Markdown"
+                    );
                     editor.handle_input("hi", window, cx);
                     assert!(editor.is_dirty(cx));
                 });

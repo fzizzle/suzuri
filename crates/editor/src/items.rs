@@ -773,6 +773,10 @@ impl Item for Editor {
     }
 
     fn suggested_filename(&self, cx: &App) -> SharedString {
+        // SUZURI
+        if let Some(name) = crate::new_note::suggested_filename(self, cx) {
+            return name;
+        }
         let multi_buffer = self.buffer.read(cx);
         let title = multi_buffer.title(cx);
         if let Some(buffer) = multi_buffer.as_singleton() {

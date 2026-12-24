@@ -2484,6 +2484,13 @@ impl Pane {
                     return Ok(false);
                 };
 
+                // SUZURI: in a folder of notes, a name without an ending is a note's.
+                let Some(new_path) =
+                    crate::note_ending::path_to_save(item, &project, new_path, cx).await?
+                else {
+                    return Ok(false);
+                };
+
                 let project_path = pane.update(cx, |pane, cx| {
                     pane.project
                         .update(cx, |project, cx| {

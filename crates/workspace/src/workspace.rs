@@ -7,6 +7,7 @@ mod modal_layer;
 mod multi_workspace;
 #[cfg(test)]
 mod multi_workspace_tests;
+mod note_ending; // SUZURI
 pub mod notifications;
 pub mod pane;
 pub mod pane_group;
