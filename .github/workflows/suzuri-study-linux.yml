@@ -267,9 +267,9 @@ jobs:
           change('--target "${target_triple}" --package cli\n', '--target "${target_triple}" --package zed --package cli --bin cli\n')
           server = '"${target_dir}/${remote_server_triple}/release/remote-server"'
           change('cargo --config .cargo/bundle-config.toml build --release --target "${remote_server_triple}" --package remote_server\n', "")
-          change(f'llvm-objcopy --only-keep-debug {server} "${{target_dir}}/${{remote_server_triple}}/release/remote-server.dbg"\n', "")
+          change("llvm-objcopy --only-keep-debug " + server + " " + server[:-1] + '.dbg"\n', "")
           change(f"if ldd {server} | grep -q 'libcrypto\\|libssl'; then", "if false; then")
-          change(f'llvm-objcopy --strip-debug --discard-all {server} "${{temp_dir}}/remote_server"\n', "")
+          change("llvm-objcopy --strip-debug --discard-all " + server + ' "${temp_dir}/remote_server"\n', "")
           change('gzip -f --stdout --best "${temp_dir}/remote_server" > "${target_dir}/zed-remote-server-linux-${arch}.gz"\n', "")
           open(path, "w").write(text)
           END
