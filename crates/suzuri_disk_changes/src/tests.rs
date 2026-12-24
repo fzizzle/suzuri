@@ -713,6 +713,40 @@ async fn a_note_also_open_for_reading_is_told(cx: &mut TestAppContext) {
     assert_eq!(file(&fs).await, page(&reading, cx));
 }
 
+struct Reading;
+
+impl editor::Addon for Reading {
+    fn is_page(&self) -> bool {
+        true
+    }
+
+    fn to_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+#[gpui::test]
+async fn a_note_in_reading_mode_is_told_and_saved(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let cx = &mut cx;
+    write(&editor, "Second.", "Mine.", cx);
+    write_elsewhere(&fs, &NOTE.replace("Second.", "Theirs."), cx).await;
+    editor.update(cx, |editor, cx| {
+        editor.register_addon(Reading);
+        editor.page_changed(cx);
+    });
+    wait(SETTLED, cx);
+    assert!(is_told(&workspace, &editor, cx));
+
+    answer(&editor, keep_both, cx);
+    let both = NOTE.replace("Second.", "Mine.\n\nTheirs.");
+    assert_eq!(file(&fs).await, both);
+    assert_eq!(page(&editor, cx), both);
+    assert!(!is_told(&workspace, &editor, cx));
+    let undo = cx.read(|cx| undo_name(&editor, cx));
+    assert_eq!(undo, "Out of reading mode, Undo");
+}
+
 #[gpui::test]
 async fn whoever_writes_on_is_told_again(cx: &mut TestAppContext) {
     let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;

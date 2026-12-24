@@ -474,7 +474,7 @@ impl Keeper {
                 })?;
                 if is_on_page {
                     save(item.as_ref(), project, cx).await?;
-                    return cx.update(|_, cx| versions.message(&note_name(item.as_ref(), cx)));
+                    return cx.update(|_, cx| versions.message(item.as_ref(), cx));
                 }
             }
         });
@@ -489,7 +489,8 @@ impl Keeper {
                 // again then.
                 (!item.has_conflict(cx)).then(|| {
                     let name = note_name(item.as_ref(), cx);
-                    format!("“{name}” is now the other version. Undo brings yours back.").into()
+                    let undo = undo_name(item.as_ref(), cx);
+                    format!("“{name}” is now the other version. {undo} brings yours back.").into()
                 })
             })
         });
@@ -571,7 +572,7 @@ async fn look_at_change(
                         if is_on_page {
                             keeper.run(key, window, cx, async move |item, project, _, cx| {
                                 save(item.as_ref(), project, cx).await?;
-                                cx.update(|_, cx| versions.message(&note_name(item.as_ref(), cx)))
+                                cx.update(|_, cx| versions.message(item.as_ref(), cx))
                             });
                         }
                         is_on_page
@@ -708,19 +709,21 @@ impl Versions {
         })
     }
 
-    fn message(&self, name: &str) -> Option<SharedString> {
+    fn message(&self, item: &dyn ItemHandle, cx: &App) -> Option<SharedString> {
         if self.edits.is_empty() {
             return None;
         }
+        let name = note_name(item, cx);
+        let undo = undo_name(item, cx);
         let message = if self.joined.is_clean {
             format!(
                 "“{name}” was also changed somewhere else. Both changes are on this page now. \
-                 Undo takes the other one out."
+                 {undo} takes the other one out."
             )
         } else {
             format!(
                 "Both versions are in “{name}” now. Where they differ, yours comes first. \
-                 Undo takes the other one out."
+                 {undo} takes the other one out."
             )
         };
         Some(message.into())
@@ -771,6 +774,15 @@ fn note_name(item: &dyn ItemHandle, cx: &App) -> SharedString {
         .iter()
         .find_map(|extension| name.strip_suffix(*extension))
         .map_or_else(|| name.clone(), |name| name.to_string().into())
+}
+
+/// Nothing on a page in reading mode can be undone before it is left.
+fn undo_name(item: &dyn ItemHandle, cx: &App) -> &'static str {
+    if item.is_page(cx) {
+        "Out of reading mode, Undo"
+    } else {
+        "Undo"
+    }
 }
 
 fn trouble(item: &dyn ItemHandle, cx: &App) -> Option<Trouble> {
