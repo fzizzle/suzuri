@@ -20,7 +20,7 @@ use zed_actions::{
 use super::{is_reading, place};
 use crate::{
     LivePreviewAddon, commit_active_cell, commit_active_property, frames_page, note_editor,
-    page_layer, question_strip, range_in_note, sheet,
+    page_layer, question_strip, range_in_note, selection_offset_ranges, sheet,
 };
 
 const LINES_PER_KEY: f64 = 3.;
@@ -375,14 +375,15 @@ fn selected_text(editor: &Editor, cx: &mut App) -> Option<String> {
             if !has_selection(body) {
                 return selected_text(body, cx);
             }
-            let map = body.display_snapshot(cx);
-            let texts = body
-                .selections
-                .all::<MultiBufferOffset>(&map)
+            // A selection that ends where a drawn formula begins has nothing of the formula.
+            let snapshot = body.buffer().read(cx).snapshot(cx);
+            let texts = selection_offset_ranges(body, &snapshot)
                 .into_iter()
-                .map(|selection| {
-                    map.buffer_snapshot()
-                        .text_for_range(selection.start..selection.end)
+                .map(|range| {
+                    snapshot
+                        .text_for_range(
+                            MultiBufferOffset(range.start)..MultiBufferOffset(range.end),
+                        )
                         .collect::<String>()
                 })
                 .collect::<Vec<_>>();

@@ -18,8 +18,8 @@ use util::ResultExt as _;
 
 use crate::{
     AskMeLater, BlockRenderKind, InlineKind, LinkDestination, LivePreviewAddon, MARKDOWN,
-    MarkerSet, OpenIn, RENDERED_WIKILINK_SCHEME, ToggleSheet, ask_again, open_link_in, reading,
-    sheet,
+    MarkerSet, OpenIn, RENDERED_WIKILINK_SCHEME, TableUnit, ToggleSheet, ask_again,
+    copy_selected_in_table, cut_selected_in_table, fresh_table_at, open_link_in, reading, sheet,
 };
 
 /// What was clicked.
@@ -215,7 +215,32 @@ pub(crate) fn open_for_cell(
                 return;
             }
 
-            let can_copy = !is_body && is_read && reading::has_selected_text(editor, cx);
+            let is_of_this_table = |table: &Range<Anchor>| {
+                let start = cell.start.to_offset(&snapshot);
+                !is_body
+                    && (table.start.to_offset(&snapshot)..=table.end.to_offset(&snapshot))
+                        .contains(&start)
+            };
+            // Cells that the mouse was dragged over, or a row or a column selected by its handle.
+            let has_cells = addon
+                .selected_cells
+                .as_ref()
+                .is_some_and(|cells| is_of_this_table(&cells.table_range));
+            let unit = addon
+                .selected_table_unit
+                .as_ref()
+                .filter(|selected| is_of_this_table(&selected.table_range));
+            let has_selected = has_cells || unit.is_some();
+            // The only column of a table cannot be deleted.
+            let can_cut = !is_read
+                && (has_cells
+                    || unit.is_some_and(|selected| {
+                        matches!(selected.unit, TableUnit::Row(_))
+                            || fresh_table_at(editor, &selected.table_range, cx)
+                                .is_some_and(|(_, table)| table.header.len() > 1)
+                    }));
+            let can_copy =
+                has_selected || !is_body && is_read && reading::has_selected_text(editor, cx);
             let is_plain = drawn.is_none();
             let can_cover =
                 is_plain && (has_sheet || sheet::sheet_below(editor, cell.start, cx).is_some());
@@ -242,7 +267,12 @@ pub(crate) fn open_for_cell(
             let menu = ContextMenu::build(window, cx, move |menu, _, _| {
                 let menu = menu
                     .context(focus_handle)
-                    .when(can_copy, |menu| menu.action("Copy", Box::new(Copy)))
+                    .when(has_selected, |menu| {
+                        lines_for_selected(menu, can_cut, weak_editor.clone())
+                    })
+                    .when(can_copy && !has_selected, |menu| {
+                        menu.action("Copy", Box::new(Copy))
+                    })
                     .when(
                         can_copy && (!is_plain || can_cover || ask.is_some()),
                         |menu| menu.separator(),
@@ -268,6 +298,19 @@ pub(crate) fn open_for_cell(
             cx.notify();
         })
         .log_err();
+}
+
+/// For the selected cells, row or column of a table.
+fn lines_for_selected(menu: ContextMenu, can_cut: bool, editor: WeakEntity<Editor>) -> ContextMenu {
+    let cut_editor = editor.clone();
+    menu.when(can_cut, |menu| {
+        menu.entry("Cut", Some(Box::new(Cut)), move |_, cx| {
+            cut_selected_in_table(&cut_editor, cx);
+        })
+    })
+    .entry("Copy", Some(Box::new(Copy)), move |_, cx| {
+        copy_selected_in_table(&editor, cx);
+    })
 }
 
 fn is_selected(editor: &Editor, offset: MultiBufferOffset, cx: &mut App) -> bool {

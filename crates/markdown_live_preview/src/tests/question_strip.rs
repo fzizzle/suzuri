@@ -1338,4 +1338,147 @@ fn test_a_question_written_as_tasks_has_no_boxes() {
     let text = question_for(note, &questions, "so").expect("it is a question");
     assert!(!text.contains('['), "{text}");
     assert!(text.contains("Find the force $F$.") && text.contains("Show that $a = b$."));
+
+    let note =
+        "## Exercise 3\n1. [ ] Find the force $F$.\n2) [x] Show that $a = b$.\n\n## Solution\nso\n";
+    let questions = crate::question_strip::questions(note);
+    assert_eq!(
+        question_for(note, &questions, "so"),
+        Some("1. Find the force $F$. 2) Show that $a = b$.")
+    );
+}
+
+#[test]
+fn test_a_plan_is_no_question() {
+    for tasks in [
+        "- [ ] Write the plan",
+        "- [ ] Write the plan\n- [x] Find the book\n\n* [X] Draw the beam",
+        "1. [ ] Write the plan\n2. [ ] Find the book",
+        "- [ ] Write the plan\n\n---\n\n- [ ] Find the book",
+        "- [ ] Write the plan\n  - [ ] Find the book\n  - Draw the beam\n- [ ]",
+    ] {
+        for after in [
+            "### Log",
+            "## Notes\n\n### Solution",
+            "### Exercise 4\n\n### Solution",
+            "#### Solution of exercise 4",
+        ] {
+            let note = format!("### Exercise 3\n{tasks}\n\n{after}\nwork\n");
+            assert!(questions(&note).is_empty(), "{note}");
+        }
+        let note = format!("### Exercise 3\n{tasks}\n");
+        assert!(questions(&note).is_empty(), "{note}");
+        // It is one with its solution below it.
+        for after in [
+            "### Solution",
+            "### 4. Solutions",
+            "### Model answer",
+            "### Réponse",
+            "### Corrigé",
+            "#### Solution",
+            "#### Solution of exercise 3",
+            "### Log\n\n#### Answer",
+        ] {
+            let note = format!("### Exercise 3\n{tasks}\n\n#### Sketch\n\n{after}\nwork\n");
+            let questions = questions(&note);
+            let text = question_for(&note, &questions, "work").expect("it is a question");
+            assert!(text.contains("Write the plan"), "{text}");
+        }
+    }
+
+    // With text of its own it is one, and so is a heading that asks.
+    for note in [
+        "### Exercise 3\nA beam of 5 m.\n\n- [ ] Find its weight.\n\n### Log\nwork\n",
+        "### Exercise 3\n- [ ] Draw the beam.\n- Find its weight.\n\n### Log\nwork\n",
+        "### Exercise 3: is it stable?\n- [ ] Write the plan\n\n### Log\nwork\n",
+    ] {
+        let questions = questions(note);
+        assert!(question_for(note, &questions, "work").is_some(), "{note}");
+    }
+}
+
+#[test]
+fn test_tasks_with_work_on_one_of_them_are_a_question() {
+    let tasks = "- [ ] (a) Find the force.\n- [ ] (b) Show that it is stable.";
+    for after in [
+        "#### (a) The force",
+        "### (a) The force",
+        "### Log\n\n#### b) Stable",
+    ] {
+        let note = format!("### Exercise 3\n{tasks}\n\n{after}\nwork\n");
+        let questions = questions(&note);
+        assert!(question_for(&note, &questions, "work").is_some(), "{note}");
+    }
+    for (title, after) in [
+        ("Exercise 3", "### (c) The mass"),
+        ("Exercise 3", "## (a) The force"),
+        ("Exercise 3", "### Exercise 4\n\n#### (a) The force"),
+        ("(d) Exercise 3", "### (a) The force"),
+        ("Exercise 3", "### Exercise 4 (a)"),
+    ] {
+        let note = format!("### {title}\n{tasks}\n\n{after}\nwork\n");
+        assert!(questions(&note).is_empty(), "{note}");
+    }
+}
+
+/// Such a heading can also begin the next question.
+#[test]
+fn test_tasks_with_work_under_a_question_heading_are_a_question() {
+    let named = "- [ ] (a) Find the force.\n- [ ] (b) Show that it is stable.";
+    let numbered = "1. [ ] Find the force.\n2. [ ] Show that it is stable.";
+    let plain = "- [ ] Find the force.\n- [ ] Show that it is stable.";
+    for (tasks, after) in [
+        (named, "#### Question a\nwork"),
+        (named, "### Question a\nwork"),
+        (named, "#### Exercise 3 (a)\nwork"),
+        (numbered, "#### Question 1\nwork"),
+        (plain, "#### Question 1\nwork\n\n### Solution\nso"),
+        (plain, "#### Exercise 3, again\nwork\n\n### Solution\nso"),
+    ] {
+        let note = format!("### Exercise 3\n{tasks}\n\n{after}\n");
+        let questions = questions(&note);
+        let text = question_for(&note, &questions, "work").expect("it is a question");
+        assert!(text.contains("Find the force"), "{note}: {text}");
+    }
+    let note = format!("### Exercise 3\n{plain}\n\n#### Question 1\nHow?\n\n### Solution\nso\n");
+    assert_eq!(texts(&questions(&note)), ["How?"]);
+
+    // The solution is that of the callout.
+    let note = format!(
+        "### Exercise 3\n{plain}\n\n### Theory\n> [!question] Why does it hold?\n\n### Solution\nso\n"
+    );
+    assert_eq!(texts(&questions(&note)), ["Why does it hold?"]);
+}
+
+#[test]
+fn test_tasks_beside_something_to_look_at_are_a_question() {
+    for thing in [
+        "![[beam.png]]",
+        "![beam](beam.png)",
+        "| a | b |\n| - | - |\n| 1 | 2 |",
+        "```\nlet a = 1;\n```",
+        "> [!note] Box\n> The beam is light.",
+    ] {
+        for body in [
+            format!("{thing}\n\n- [ ] Find its weight."),
+            format!("- [ ] Find its weight.\n\n{thing}\n\n- [ ] Draw the beam."),
+        ] {
+            let note = format!("### Exercise 3\n{body}\n\n### Log\nwork\n");
+            let questions = questions(&note);
+            assert!(question_for(&note, &questions, "work").is_some(), "{note}");
+        }
+    }
+}
+
+#[test]
+fn test_a_plan_ends_the_question_before_it() {
+    let note = "### Exercise 2\nHow?\n\n### Exercise 3\n- [ ] Write the plan\n\n### Log\nwork\n";
+    let questions = questions(note);
+    assert_eq!(texts(&questions), ["How?"]);
+    assert_eq!(question_for(note, &questions, "- [ ]"), None);
+    assert_eq!(question_for(note, &questions, "work"), None);
+
+    let note = "## Problem\n- [ ] Write the plan\n\n### Question 1\nHow?\n\nwork\n";
+    let questions = crate::question_strip::questions(note);
+    assert_eq!(texts(&questions), ["How?"]);
 }

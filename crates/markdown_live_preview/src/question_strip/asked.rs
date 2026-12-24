@@ -871,13 +871,20 @@ struct Block {
     text: String,
     indent: usize,
     is_item: bool,
+    is_task: bool,
 }
 
 /// The paragraphs and list items of a question, each on one line, without what
 /// is not part of its text: figures, tables, rules, code, and callouts, which
 /// can hold the answer. A displayed formula belongs to the sentence before it.
 fn blocks(markdown: &str) -> Vec<Block> {
+    read_blocks(markdown).0
+}
+
+/// The [`blocks`], and whether a figure, a table, code or a callout was left out.
+fn read_blocks(markdown: &str) -> (Vec<Block>, bool) {
     let mut blocks: Vec<Block> = Vec::new();
+    let mut has_others = false;
     // Whether the next line goes on with the last block.
     let mut is_open = false;
     let mut lines = markdown.lines().peekable();
@@ -888,6 +895,7 @@ fn blocks(markdown: &str) -> Vec<Block> {
                 .is_some()
             {}
             is_open = false;
+            has_others = true;
             continue;
         }
         let (quote_depth, line) = unquoted(line, usize::MAX);
@@ -909,12 +917,14 @@ fn blocks(markdown: &str) -> Vec<Block> {
                 }
             }
             is_open = false;
+            has_others = true;
             continue;
         }
         let is_figure = content.starts_with("![") && content.ends_with([')', ']']);
         let is_table_row = content.len() > 1 && content.starts_with('|') && content.ends_with('|');
         if is_figure || is_table_row || is_rule(content) || heading(content).is_some() {
             is_open = false;
+            has_others |= is_figure || is_table_row;
             continue;
         }
 
@@ -929,7 +939,7 @@ fn blocks(markdown: &str) -> Vec<Block> {
                 }
             }
         }
-        let item = item_text(&text).map(str::to_string);
+        let item = item_text(&text);
         // "Find:" is often on the line right under what is given.
         is_open &= !starts_with_introduction(&text);
         let is_formula = text.starts_with("$$") || text.starts_with(r"\[");
@@ -947,29 +957,61 @@ fn blocks(markdown: &str) -> Vec<Block> {
             }
             None => blocks.push(Block {
                 is_item: item.is_some(),
+                is_task: task(content).is_some(),
                 text: item.unwrap_or(text),
                 indent,
             }),
         }
         is_open = true;
     }
-    blocks
+    (blocks, has_others)
 }
 
 /// A list item without its bullet and the box of a task. The name of a part
 /// makes an item too, and stays.
-fn item_text(line: &str) -> Option<&str> {
+fn item_text(line: &str) -> Option<String> {
+    if let Some((marker, text)) = task(line) {
+        let number = marker.trim_start_matches(['-', '*', '+']);
+        return Some(format!("{number} {text}").trim().to_string());
+    }
     ["- ", "* ", "+ "]
         .into_iter()
         .find_map(|bullet| line.strip_prefix(bullet))
         .map(str::trim_start)
-        .map(|item| {
-            ["[ ] ", "[x] ", "[X] "]
-                .into_iter()
-                .find_map(|tick| item.strip_prefix(tick))
-                .unwrap_or(item)
-        })
         .or_else(|| label_at_start(line.trim_start_matches(['*', '_'])).map(|_| line))
+        .map(str::to_string)
+}
+
+/// The bullet or the number of an item with a box to tick, and what is after the box.
+fn task(line: &str) -> Option<(&str, &str)> {
+    let numbered = || {
+        line.trim_start_matches(|character: char| character.is_ascii_digit())
+            .strip_prefix(['.', ')'])
+            .filter(|_| line.starts_with(|character: char| character.is_ascii_digit()))
+    };
+    let item = line
+        .strip_prefix(['-', '*', '+'])
+        .or_else(numbered)
+        .filter(|item| item.starts_with(char::is_whitespace))?;
+    let marker = line.strip_suffix(item)?;
+    let item = item.trim_start();
+    let text = ["[ ]", "[x]", "[X]"]
+        .into_iter()
+        .find_map(|tick| item.strip_prefix(tick))
+        .filter(|text| text.is_empty() || text.starts_with(char::is_whitespace))?;
+    Some((marker, text.trim_start()))
+}
+
+/// Whether there is nothing but tasks, and text or lists under each of them.
+pub(super) fn is_only_tasks(markdown: &str) -> bool {
+    let (blocks, has_others) = read_blocks(markdown);
+    let Some(first) = blocks.first().filter(|block| block.is_task) else {
+        return false;
+    };
+    !has_others
+        && blocks
+            .iter()
+            .all(|block| block.is_task || block.indent > first.indent)
 }
 
 fn starts_with_introduction(line: &str) -> bool {

@@ -519,9 +519,7 @@ fn attach_live_preview(
     let weak_editor = cx.weak_entity();
     subscriptions.push(
         editor.register_action::<editor::actions::Copy>(move |_, _window, cx| {
-            if !copy_selected_table_cells(&weak_editor, cx)
-                && !copy_selected_table_unit(&weak_editor, cx)
-            {
+            if !copy_selected_in_table(&weak_editor, cx) {
                 cx.propagate();
             }
         }),
@@ -529,12 +527,7 @@ fn attach_live_preview(
     let weak_editor = cx.weak_entity();
     subscriptions.push(
         editor.register_action::<editor::actions::Cut>(move |_, _window, cx| {
-            let cut_cells = copy_selected_table_cells(&weak_editor, cx)
-                && clear_selected_table_cells(&weak_editor, cx);
-            if !cut_cells
-                && !(copy_selected_table_unit(&weak_editor, cx)
-                    && delete_selected_table_unit(&weak_editor, cx))
-            {
+            if !cut_selected_in_table(&weak_editor, cx) {
                 cx.propagate();
             }
         }),
@@ -5950,6 +5943,7 @@ fn record_drag_source(
         .update(cx, |editor, cx| {
             if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
                 addon.selected_table_unit = None;
+                addon.selected_cells = None;
                 addon.drag_source = Some(TableUnitSelection {
                     table_range: table_range.clone(),
                     unit,
@@ -6097,6 +6091,20 @@ fn delete_adjacent_citation(weak_editor: &WeakEntity<Editor>, forward: bool, cx:
         });
         true
     })
+}
+
+/// Copies the selected cells, or else the selected row or column. Returns false when there are
+/// none.
+fn copy_selected_in_table(weak_editor: &WeakEntity<Editor>, cx: &mut App) -> bool {
+    copy_selected_table_cells(weak_editor, cx) || copy_selected_table_unit(weak_editor, cx)
+}
+
+/// Like [`copy_selected_in_table`]. Cells are emptied, a row or a column is deleted.
+fn cut_selected_in_table(weak_editor: &WeakEntity<Editor>, cx: &mut App) -> bool {
+    let cut_cells =
+        copy_selected_table_cells(weak_editor, cx) && clear_selected_table_cells(weak_editor, cx);
+    cut_cells
+        || copy_selected_table_unit(weak_editor, cx) && delete_selected_table_unit(weak_editor, cx)
 }
 
 /// The selected cell rectangle with its table re-parsed from live text.
@@ -6595,15 +6603,17 @@ fn apply_table_structural_change(
             }
         }
         TableStructuralChange::DeleteColumn(index) => {
-            if header.len() > 1 && index < header.len() {
-                header.remove(index);
-                if index < alignments.len() {
-                    alignments.remove(index);
-                }
-                for row in &mut rows {
-                    if index < row.len() {
-                        row.remove(index);
-                    }
+            // The last column stays, and the source as it is written.
+            if header.len() <= 1 || index >= header.len() {
+                return;
+            }
+            header.remove(index);
+            if index < alignments.len() {
+                alignments.remove(index);
+            }
+            for row in &mut rows {
+                if index < row.len() {
+                    row.remove(index);
                 }
             }
         }
@@ -9989,14 +9999,10 @@ impl CalloutBodyEditor {
                     .log_err();
                 // The source takes the place of this editor, which then never hears that the
                 // button came up. It would end the press at the next click anywhere, once it is
-                // drawn again, and bring the cursor back here.
+                // drawn again, and bring the cursor back here. This runs again for the change, when
+                // no press is left to end.
                 if has_pending_selection {
-                    body_editor.update(cx, |body, cx| {
-                        let effects = editor::SelectionEffects::no_scroll();
-                        body.change_selections(effects, window, cx, |selections| {
-                            selections.select_ranges([head..head]);
-                        });
-                    });
+                    body_editor.update(cx, |body, cx| body.end_unheard_press(window, cx));
                 }
             })
             .detach();
