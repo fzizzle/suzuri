@@ -14,6 +14,7 @@ path = "src/markdown_export.rs"
 [dependencies]
 anyhow.workspace = true
 citations.workspace = true
+db.workspace = true
 editor.workspace = true
 github_releases.workspace = true
 gpui.workspace = true
@@ -24,6 +25,8 @@ paths.workspace = true
 project.workspace = true
 pulldown-cmark.workspace = true
 settings.workspace = true
+sha2.workspace = true
+suzuri_notes.workspace = true
 tempfile.workspace = true
 typeset_preview.workspace = true
 util.workspace = true
@@ -31,6 +34,13 @@ which.workspace = true
 workspace.workspace = true
 
 [dev-dependencies]
+db = { workspace = true, features = ["test-support"] }
+editor = { workspace = true, features = ["test-support"] }
+fs = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
+project = { workspace = true, features = ["test-support"] }
 settings = { workspace = true, features = ["test-support"] }
 smol.workspace = true
+theme.workspace = true
+theme_settings.workspace = true
+workspace = { workspace = true, features = ["test-support"] }

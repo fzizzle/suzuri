@@ -274,8 +274,9 @@ const READER: &str = "markdown+mark+hard_line_breaks+autolink_bare_uris\
 /// Runs one conversion. The rewritten markdown and the CSL style are staged in
 /// a temporary directory rather than beside the note, so an export never adds
 /// files to the user's vault, not even briefly. Only the drawings that a LaTeX
-/// document names are put beside that document, once it is written.
-pub async fn convert(conversion: Conversion, tools: Tools) -> Result<()> {
+/// document names are put beside that document, once it is written. Says which
+/// files it wrote.
+pub async fn convert(conversion: Conversion, tools: Tools) -> Result<Vec<PathBuf>> {
     let staging = tempfile::tempdir().context("creating a temporary directory for the export")?;
     let input = staging.path().join("document.md");
     let drawing_folder = drawing_folder(conversion.format, &conversion.output);
@@ -365,20 +366,22 @@ pub async fn convert(conversion: Conversion, tools: Tools) -> Result<()> {
         .await
         .with_context(|| format!("running {}", tools.pandoc.display()))?;
     if output.status.success() {
+        let mut written = Vec::new();
         if let Some(folder) = drawing_folder {
-            keep_drawings(
+            written = keep_drawings(
                 &staging.path().join(&folder),
                 &conversion.output.with_file_name(&folder),
             )?;
         }
-        return Ok(());
+        written.push(conversion.output);
+        return Ok(written);
     }
     bail!("{}", failure_message(&output.stderr, &output.stdout));
 }
 
 /// The folder beside a LaTeX document that holds its drawings. The document
 /// only names them, where the other formats have them inside.
-fn drawing_folder(format: Format, output: &Path) -> Option<String> {
+pub fn drawing_folder(format: Format, output: &Path) -> Option<String> {
     if format != Format::Latex {
         return None;
     }
@@ -397,17 +400,20 @@ fn drawing_folder(format: Format, output: &Path) -> Option<String> {
 }
 
 /// Copies the drawings out of the staging folder, if there are any.
-fn keep_drawings(staged: &Path, folder: &Path) -> Result<()> {
+fn keep_drawings(staged: &Path, folder: &Path) -> Result<Vec<PathBuf>> {
+    let mut kept = Vec::new();
     if !staged.exists() {
-        return Ok(());
+        return Ok(kept);
     }
     let writing = || format!("writing the drawings to {}", folder.display());
     std::fs::create_dir_all(folder).with_context(writing)?;
     for drawing in std::fs::read_dir(staged).with_context(writing)? {
         let drawing = drawing.with_context(writing)?;
-        std::fs::copy(drawing.path(), folder.join(drawing.file_name())).with_context(writing)?;
+        let file = folder.join(drawing.file_name());
+        std::fs::copy(drawing.path(), &file).with_context(writing)?;
+        kept.push(file);
     }
-    Ok(())
+    Ok(kept)
 }
 
 /// Writes the drawings the document shows to the staging folder, or to `folder`

@@ -14,9 +14,11 @@
 
 use std::path::{Path, PathBuf};
 
+use db::kvp::KeyValueStore;
 use editor::Editor;
 use gpui::{
-    App, AppContext as _, Context, Entity, InteractiveElement as _, TaskExt as _, Window, actions,
+    App, AppContext as _, Context, Entity, InteractiveElement as _, PromptLevel, TaskExt as _,
+    Window, actions,
 };
 use project::Project;
 use settings::{RegisterSetting, Settings as _};
@@ -25,11 +27,13 @@ use workspace::notifications::NotificationId;
 use workspace::{Toast, Workspace};
 
 mod note;
+mod output;
 mod pandoc;
 mod preprocess;
 
 pub use pandoc::Format;
 
+use output::Place;
 use pandoc::CslInput;
 use preprocess::{Drawing, Preprocessed, Vault};
 
@@ -153,6 +157,7 @@ fn markdown_path(editor: &Editor, cx: &App) -> Option<PathBuf> {
 /// Everything one export needs, gathered while the main thread still has the
 /// project to read it from.
 struct Request {
+    note: PathBuf,
     format: Format,
     source: String,
     drawings: Vec<Drawing>,
@@ -192,8 +197,8 @@ fn export(
                 move |window, cx| {
                     let request = request.clone_for_retry();
                     handle
-                        .update(cx, |workspace, cx| {
-                            run(workspace, request, window, cx);
+                        .update(cx, |_, cx| {
+                            run(request, window, cx);
                         })
                         .ok();
                 },
@@ -202,7 +207,7 @@ fn export(
         );
         return;
     }
-    run(workspace, request, window, cx);
+    run(request, window, cx);
 }
 
 impl Request {
@@ -210,6 +215,7 @@ impl Request {
     /// gone, so the request has to be owned by the callback.
     fn clone_for_retry(&self) -> Self {
         Self {
+            note: self.note.clone(),
             format: self.format,
             source: self.source.clone(),
             drawings: self.drawings.clone(),
@@ -275,6 +281,7 @@ fn build_request(
         source,
         drawings,
         output: path.with_extension(format.extension()),
+        note: path,
         resource_directory: source_directory.unwrap_or_else(|| PathBuf::from(".")),
         bibliography,
         csl,
@@ -310,14 +317,67 @@ fn is_markdown(path: &Path) -> bool {
         .is_some_and(|extension| matches!(extension.as_str(), "md" | "markdown" | "mdx"))
 }
 
-fn run(
+/// Exports to where nothing is lost: what is there and was not made by exporting
+/// this note is only replaced when the user says so.
+fn run(request: Request, window: &mut Window, cx: &mut Context<Workspace>) {
+    let records = KeyValueStore::global(cx);
+    cx.spawn_in(window, async move |workspace, cx| {
+        let find_place = |cx: &gpui::AsyncApp| {
+            let (format, output) = (request.format, request.output.clone());
+            let (drawings, note) = (request.drawings.clone(), request.note.clone());
+            let records = records.clone();
+            cx.background_spawn(async move {
+                output::place(format, &output, &drawings, &note, &records)
+            })
+        };
+        let output = match find_place(cx).await {
+            Place::Ours(output) => output,
+            Place::Taken { name, .. } => {
+                let answer = cx.update(|window, cx| {
+                    window.prompt(
+                        PromptLevel::Warning,
+                        &format!("“{name}” is there already."),
+                        Some(
+                            "It was not made by exporting this note, or it was changed since. \
+                             Keep both puts the new document beside it, with a number in its name.",
+                        ),
+                        &["Keep both", "Replace", "Cancel"],
+                        cx,
+                    )
+                })?;
+                match answer.await {
+                    // Something may have come there while the question was open.
+                    Ok(0) => match find_place(cx).await {
+                        Place::Ours(output) | Place::Taken { beside: output, .. } => output,
+                    },
+                    Ok(1) => request.output.clone(),
+                    _ => return Ok(()),
+                }
+            }
+        };
+        workspace.update_in(cx, |workspace, window, cx| {
+            write(
+                workspace,
+                Request { output, ..request },
+                records,
+                window,
+                cx,
+            );
+        })
+    })
+    .detach_and_log_err(cx);
+}
+
+fn write(
     workspace: &mut Workspace,
     request: Request,
+    records: KeyValueStore,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
     let format = request.format;
     let output = request.output.clone();
+    let note = request.note;
     let missing_embeds = request.missing_embeds.clone();
     let pdf_engine = request.pdf_engine.clone();
 
@@ -343,7 +403,10 @@ fn run(
     };
     let task = cx.background_spawn(async move {
         let tools = pandoc::ensure_tools(format, &pdf_engine, http).await?;
-        pandoc::convert(conversion, tools).await
+        let written = pandoc::convert(conversion, tools).await?;
+        // The document is there. Without this the next export only asks again.
+        output::remember(&written, &note, &records).await.log_err();
+        anyhow::Ok(())
     });
 
     cx.spawn_in(window, async move |workspace, cx| match task.await {
@@ -647,5 +710,85 @@ mod tests {
             MarkdownExportSettings::get_global(cx).pdf_engine,
             DEFAULT_PDF_ENGINE
         );
+    }
+
+    /// A document of somebody else has the name an export takes: the teacher's
+    /// beside the student's note. Goes through Pandoc.
+    #[gpui::test]
+    async fn a_file_that_is_no_export_is_asked_about(cx: &mut gpui::TestAppContext) {
+        if which::which("pandoc").is_err() {
+            return;
+        }
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            let store = settings::SettingsStore::test(cx);
+            cx.set_global(store);
+            cx.set_global(db::AppDatabase::test_new());
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+            init(cx);
+        });
+        let folder = tempfile::tempdir().expect("a folder");
+        // The project knows the folder by the name it has without links.
+        let root = folder.path().canonicalize().expect("its name");
+        let written = |name: &str| std::fs::read_to_string(root.join(name)).unwrap_or_default();
+        std::fs::write(root.join("L05.md"), "# Gauss points\n").expect("a note");
+        std::fs::write(root.join("L05.html"), "of the teacher").expect("a file");
+
+        let fs = fs::RealFs::new(None, cx.executor());
+        let project = Project::test(fs, [root.as_path()], cx).await;
+        let (multi_workspace, cx) = cx
+            .add_window_view(|window, cx| workspace::MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |multi, _| multi.workspace().clone());
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.open_abs_path(root.join("L05.md"), Default::default(), window, cx)
+            })
+            .await
+            .expect("the note opens");
+        cx.run_until_parked();
+        // Pandoc takes its time, which the clock of a test knows nothing of.
+        let wait = |cx: &mut gpui::VisualTestContext,
+                    done: &dyn Fn(&gpui::VisualTestContext) -> bool| {
+            for _ in 0..1500 {
+                cx.run_until_parked();
+                if done(cx) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("nothing happened");
+        };
+
+        cx.dispatch_action(ExportToHtml);
+        wait(cx, &|cx| cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(written("L05.html"), "of the teacher");
+
+        cx.dispatch_action(ExportToHtml);
+        wait(cx, &|cx| cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Keep both");
+        wait(cx, &|_| written("L05 2.html").contains("</html>"));
+        assert_eq!(written("L05.html"), "of the teacher");
+
+        // The same note again: its own document follows it, without a question.
+        wait(cx, &|cx| {
+            let records = cx.read(KeyValueStore::global);
+            output::is_remembered(&root.join("L05 2.html"), &root.join("L05.md"), &records)
+        });
+        workspace.update_in(cx, |workspace, window, cx| {
+            let editor = workspace.active_item_as::<Editor>(cx).expect("the note");
+            editor.update(cx, |editor, cx| {
+                editor.set_text("# Shape functions\n", window, cx)
+            });
+        });
+        cx.dispatch_action(ExportToHtml);
+        wait(cx, &|cx| {
+            assert!(!cx.has_pending_prompt());
+            written("L05 2.html").contains("Shape functions")
+        });
+        assert_eq!(written("L05.html"), "of the teacher");
+        assert!(!root.join("L05 3.html").exists());
     }
 }
