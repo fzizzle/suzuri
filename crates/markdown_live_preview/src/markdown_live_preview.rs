@@ -11277,6 +11277,7 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
         prose_regions: Vec::new(),
         code_spans: Vec::new(),
         literal_regions: Vec::new(),
+        quotes: Vec::new(),
         comments: Vec::new(),
         hidden: Vec::new(),
         heading_regions: Vec::new(),
@@ -11447,6 +11448,8 @@ struct Extraction<'a> {
     code_spans: Vec<Range<usize>>,
     /// Code blocks, `$` formulas and properties, where `%%` and `^id` are text.
     literal_regions: Vec<Range<usize>>,
+    /// Quotes and callouts, one in another as well.
+    quotes: Vec<Range<usize>>,
     /// `%%comments%%`, sorted and disjoint. They are in `code_spans` as well.
     comments: Vec<Range<usize>>,
     /// See [`MarkerSet::hidden`].
@@ -11526,6 +11529,23 @@ fn collect_bracket_math_delimiters(
             }
             _ => push_children(node, &mut stack),
         }
+    }
+}
+
+impl<'a> Extraction<'a> {
+    /// The LaTeX between two delimiters, without the marks of the quote it is
+    /// written in. The text of a drawn callout has none of them either.
+    fn formula_source(&self, range: Range<usize>) -> Option<Cow<'a, str>> {
+        let source = self.text.get(range.clone())?;
+        if !source.contains('\n') {
+            return Some(Cow::Borrowed(source));
+        }
+        let depth = self
+            .quotes
+            .iter()
+            .filter(|quote| quote.contains(&range.start))
+            .count();
+        Some(aim::without_quote_marks(source, depth))
     }
 }
 
@@ -11609,7 +11629,7 @@ impl Extraction<'_> {
             return;
         }
 
-        let Some(source) = self.text.get(open.end_byte()..close.start_byte()) else {
+        let Some(source) = self.formula_source(open.end_byte()..close.start_byte()) else {
             return;
         };
         if source.trim().is_empty() {
@@ -11633,7 +11653,7 @@ impl Extraction<'_> {
                 end_row,
                 DISPLAY_MATH_ROWS,
                 BlockRenderKind::Math {
-                    source: source.to_string(),
+                    source: source.into_owned(),
                 },
             );
             return;
@@ -11642,7 +11662,7 @@ impl Extraction<'_> {
         self.inline.push(InlineMarker {
             range: self.anchor_range(node.byte_range()),
             kind: InlineKind::Math {
-                source: SharedString::from(source.to_string()),
+                source: SharedString::from(source.into_owned()),
                 // Mid-line `$$...$$` also uses inline (text) style: display
                 // style stacks limits and full-size fractions, which cannot
                 // fit within a fixed-height editor line.
@@ -11735,7 +11755,7 @@ impl Extraction<'_> {
         display: bool,
     ) -> bool {
         let construct = open.start..close.end;
-        let Some(source) = self.text.get(open.end..close.start) else {
+        let Some(source) = self.formula_source(open.end..close.start) else {
             return false;
         };
         if source.trim().is_empty() {
@@ -11754,14 +11774,14 @@ impl Extraction<'_> {
                 end_row,
                 DISPLAY_MATH_ROWS,
                 BlockRenderKind::Math {
-                    source: source.to_string(),
+                    source: source.into_owned(),
                 },
             );
         } else {
             self.inline.push(InlineMarker {
                 range: self.anchor_range(construct.clone()),
                 kind: InlineKind::Math {
-                    source: SharedString::from(source.to_string()),
+                    source: SharedString::from(source.into_owned()),
                     style: MathStyle::Inline,
                 },
             });
@@ -12072,6 +12092,7 @@ impl Extraction<'_> {
                     );
                 }
                 "block_quote" => {
+                    self.quotes.push(node.byte_range());
                     let (start_row, end_row) = self.node_rows(node);
                     let line_start = node.start_byte() - node.start_position().column;
                     // A widget takes whole lines, and without its marker a

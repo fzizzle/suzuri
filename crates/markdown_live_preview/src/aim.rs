@@ -1,13 +1,13 @@
 //! A press on a sign of a drawn formula puts the cursor at that sign in the source: before it when
 //! the left half was pressed, after it when it was the right half.
 
-use std::{cell::Cell, ops::Range, rc::Rc};
+use std::{borrow::Cow, cell::Cell, ops::Range, rc::Rc};
 
 use editor::Editor;
 use gpui::{App, Bounds, MouseDownEvent, Pixels, Point, SharedString, WeakEntity, Window};
 use multi_buffer::{Anchor, ToOffset as _};
 
-use crate::{MathKey, cell_math_ranges, note_editor, reading, sheet};
+use crate::{MathKey, cell_math_ranges, note_editor, question_strip, reading, sheet};
 
 /// A formula as it is drawn in this frame.
 #[derive(Clone)]
@@ -81,19 +81,9 @@ impl DrawnFormula {
             .update(cx, |editor, cx| {
                 let snapshot = editor.buffer().read(cx).snapshot(cx);
                 let text: String = snapshot.text_for_range(range.clone()).collect();
-                // `None` once the text was edited after the formula was drawn, and for one of
-                // several lines in a quote, whose source leaves out the marks before them.
-                let start = text
-                    .match_indices(self.key.source.as_ref())
-                    .map(|(start, _)| start)
-                    .find(|start| {
-                        let before = &text[..*start];
-                        ["$", "\\(", "\\["]
-                            .iter()
-                            .any(|delimiter| before.ends_with(delimiter))
-                    });
-                if let Some(start) = start {
-                    let place = range.start.to_offset(&snapshot) + (start + offset);
+                // `None` once the text was edited after the formula was drawn.
+                if let Some(place) = place_in_text(&text, &self.key.source, offset) {
+                    let place = range.start.to_offset(&snapshot) + place;
                     editor.aim_press(event.position, snapshot.anchor_before(place));
                 }
             })
@@ -110,6 +100,54 @@ impl DrawnFormula {
             index,
             offset,
         })
+    }
+}
+
+/// Takes up to `depth` quote marks off every line of a formula but the first, which has them before
+/// the formula. A mark more than that is mathematics.
+pub(crate) fn without_quote_marks(formula: &str, depth: usize) -> Cow<'_, str> {
+    if depth == 0 {
+        return Cow::Borrowed(formula);
+    }
+    let mut lines = formula.split_inclusive('\n');
+    let mut text = lines.next().unwrap_or_default().to_string();
+    for line in lines {
+        text.push_str(question_strip::unquoted(line, depth).1);
+    }
+    Cow::Owned(text)
+}
+
+/// Where the sign at `offset` of a formula with this source is in the text it is written in. The
+/// source of one in a quote leaves out the marks at the start of its lines.
+fn place_in_text(text: &str, source: &str, offset: usize) -> Option<usize> {
+    let mut depth = 0;
+    loop {
+        let unquoted = without_quote_marks(text, depth);
+        let start = unquoted
+            .match_indices(source)
+            .map(|(start, _)| start)
+            .find(|start| {
+                let before = &unquoted[..*start];
+                ["$", "\\(", "\\["]
+                    .iter()
+                    .any(|delimiter| before.ends_with(delimiter))
+            });
+        if let Some(start) = start {
+            let place = start + offset;
+            let line = unquoted[..place].matches('\n').count();
+            let marks = text
+                .split_inclusive('\n')
+                .zip(unquoted.split_inclusive('\n'))
+                .take(line + 1)
+                .map(|(written, unquoted)| written.len() - unquoted.len())
+                .sum::<usize>();
+            return Some(place + marks);
+        }
+        // Without another mark to take off there is nothing left to try.
+        if depth > 0 && without_quote_marks(text, depth - 1).len() == unquoted.len() {
+            return None;
+        }
+        depth += 1;
     }
 }
 

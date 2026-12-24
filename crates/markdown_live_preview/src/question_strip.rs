@@ -720,7 +720,7 @@ fn outline(text: &str) -> Outline<'_> {
 
 /// Takes up to `depth` quote marks off the start of a line, and tells how many
 /// there were.
-fn unquoted(line: &str, depth: usize) -> (usize, &str) {
+pub(crate) fn unquoted(line: &str, depth: usize) -> (usize, &str) {
     let mut rest = line;
     for taken in 0..depth {
         let marked = rest.trim_start_matches(' ');

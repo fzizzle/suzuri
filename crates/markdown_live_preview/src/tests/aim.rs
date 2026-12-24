@@ -245,6 +245,56 @@ async fn test_a_click_on_a_sign_in_a_callout(cx: &mut TestAppContext) {
     ));
 }
 
+/// With the source of a callout open the formulas in it are drawn from the note, where every line
+/// has the marks of the quote.
+#[gpui::test]
+async fn test_no_quote_marks_in_a_formula_of_an_open_callout(cx: &mut TestAppContext) {
+    let sources = |cx: &mut EditorTestContext| {
+        cx.update_editor(|editor, _, _| {
+            let addon = editor.addon::<LivePreviewAddon>().expect("live preview");
+            let keys = addon.math_keys.iter();
+            let mut sources = keys.map(|key| key.source.to_string()).collect::<Vec<_>>();
+            sources.sort();
+            sources
+        })
+    };
+    let mut cx = markdown_test_context(cx).await;
+    for (note, expected) in [
+        (
+            "> [!note] Beam\n> teˇxt\n>\n> $$\n> a\n> = b\n> $$\n> end\n",
+            "\na\n= b\n",
+        ),
+        ("> teˇxt\n>\n> $$\n> a\n> = b\n> $$\n", "\na\n= b\n"),
+        ("> teˇxt\n>\n> so \\(a\n> = b\\) here\n", "a\n= b"),
+        (
+            "> teˇxt\n>\n> > in\n> > $$\n> > a\n> > = b\n> > $$\n",
+            "\na\n= b\n",
+        ),
+        ("teˇxt\n\n$$\na\n\\> 0\n$$\n", "\na\n\\> 0\n"),
+        ("teˇxt so $a\n= b$ here\n", "a\n= b"),
+    ] {
+        cx.set_state(note);
+        draw(&mut cx);
+        assert_eq!(sources(&mut cx), [expected], "in {note}");
+    }
+}
+
+#[gpui::test]
+async fn test_a_click_on_a_sign_in_an_open_callout(cx: &mut TestAppContext) {
+    let quoted = ALIGNED.replace('\n', "\n> ");
+    let mut cx = open(
+        &format!("top\n\n> [!note] Beam\n> teˇxt\n>\n> $${quoted}$$\n"),
+        cx,
+    )
+    .await;
+    let sign = nth(ALIGNED, "-", 2);
+    click(ALIGNED, MathStyle::Inline, sign, Left, &mut cx);
+    let (before, after) = quoted.split_at(nth(&quoted, "-", 2));
+    cx.assert_editor_state(&format!(
+        "top\n\n> [!note] Beam\n> text\n>\n> $${before}ˇ{after}$$\n"
+    ));
+}
+
 #[gpui::test]
 async fn test_a_click_on_a_sign_in_the_title_of_a_callout(cx: &mut TestAppContext) {
     let mut cx = open("ˇtop\n\n> [!note] Case $n-e$ here\n> text\n", cx).await;
