@@ -257,6 +257,34 @@ async fn test_an_open_field_leaves_alone_what_another_program_wrote(cx: &mut Tes
         assert_eq!(finished_note(&mut vault), written.replace(before, after));
     }
 }
+
+/// The window comes back with the click, so the field has not had the keys again in between.
+#[gpui::test]
+async fn test_a_field_closes_when_the_window_comes_back_with_a_click_elsewhere(
+    cx: &mut TestAppContext,
+) {
+    let mut vault = open(cx, "").await;
+    let note = format!("---\ntitle: One\n---\n\n{NOTE}");
+    for is_cell in [true, false] {
+        set_note(&mut vault, &note);
+        open_field(&mut vault, is_cell);
+        vault.cx.deactivate_window();
+        draw(&mut vault);
+        let focus_handle = vault
+            .editor
+            .read_with(vault.cx, |editor, cx| editor.focus_handle(cx));
+        vault.cx.update(|window, cx| {
+            window.activate_window();
+            window.focus(&focus_handle, cx);
+        });
+        draw(&mut vault);
+        vault.editor.read_with(vault.cx, |editor, _| {
+            let addon = editor.addon::<LivePreviewAddon>().expect("it is a note");
+            assert!(addon.active_cell.is_none() && addon.active_property.is_none());
+        });
+    }
+}
+
 #[gpui::test]
 async fn test_a_double_click_on_a_column_handle_selects_the_column(cx: &mut TestAppContext) {
     let mut vault = open(cx, "").await;

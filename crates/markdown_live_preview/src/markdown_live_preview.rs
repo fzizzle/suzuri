@@ -6061,7 +6061,13 @@ fn start_cell_edit(
     });
 
     let mut subscriptions = Vec::new();
-    main_editor.update(cx, |_, cx| {
+    main_editor.update(cx, |editor, cx| {
+        // A click elsewhere that brings the window back takes the keys before
+        // the cell has them again, so the cell hears of no blur.
+        let focus_handle = editor.focus_handle(cx);
+        subscriptions.push(cx.on_focus(&focus_handle, window, |editor, _, cx| {
+            commit_active_cell(editor, cx);
+        }));
         subscriptions.push(cx.subscribe_in(
             &cell_editor,
             window,
@@ -11185,7 +11191,12 @@ fn install_property_editor(
     cx: &mut App,
 ) {
     let mut subscriptions = Vec::new();
-    main_editor.update(cx, |_, cx| {
+    main_editor.update(cx, |editor, cx| {
+        // As for a cell in `start_cell_edit`.
+        let focus_handle = editor.focus_handle(cx);
+        subscriptions.push(cx.on_focus(&focus_handle, window, |editor, _, cx| {
+            commit_active_property(editor, cx);
+        }));
         subscriptions.push(cx.subscribe_in(
             &property_editor,
             window,
