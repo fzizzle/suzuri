@@ -1,9 +1,11 @@
 use super::frames_page::svg;
 use super::note_files::Vault;
 use super::playing_page::{click_mark, frame, frames, hide_scrollbars, is_playing};
-use super::slider_page::{bounds, click, draw, draw_changes, five, open, place, put_cursor, step};
+use super::slider_page::{
+    bounds, click, draw, draw_changes, five, open, place, press, put_cursor, step,
+};
 use super::*;
-use gpui::px;
+use gpui::{Modifiers, MouseButton, px};
 
 const NONE: [usize; 0] = [];
 
@@ -21,7 +23,7 @@ fn scroll_to(vault: &mut Vault, row: f64) {
     frames(vault, 2);
 }
 
-fn replace_in_line(vault: &mut Vault, old: &str, new: &str) {
+pub(super) fn replace_in_line(vault: &mut Vault, old: &str, new: &str) {
     vault.editor.update_in(vault.cx, |editor, window, cx| {
         let start = editor.text(cx).find(old).expect("it is in the note");
         editor.change_selections(Default::default(), window, cx, |selections| {
@@ -218,4 +220,30 @@ async fn test_with_reduced_motion_nothing_starts_by_itself(cx: &mut TestAppConte
     draw(&mut vault);
     frame(&mut vault, 50);
     assert_eq!(playing(&mut vault, 1), [0]);
+}
+
+#[gpui::test]
+async fn test_one_the_reader_has_moved_does_not_start(cx: &mut TestAppContext) {
+    let good = five("a");
+    let note = "Intro\n\n![[x.html|autoplay]]\n\n![[y.html|60|autoplay]]\n\n\
+                ![[z.html|60|autoplay]]\n\nEnd\n";
+    let files = [("x.html", &*good), ("y.html", &good), ("z.html", &good)];
+    let mut vault = open(cx, note, &files).await;
+    frames(&mut vault, 3);
+    let by_key = bounds(&mut vault, "mdlp-page-y").origin + gpui::point(px(30.), px(10.));
+    click(&mut vault, by_key);
+    press(&mut vault, "right");
+    let held = bounds(&mut vault, "mdlp-page-z").origin + gpui::point(px(30.), px(10.));
+    let moved = held + gpui::point(px(20.), px(0.));
+    let none = Modifiers::default();
+    vault.cx.simulate_mouse_down(held, MouseButton::Left, none);
+    vault
+        .cx
+        .simulate_mouse_move(moved, Some(MouseButton::Left), none);
+    vault.cx.simulate_mouse_up(moved, MouseButton::Left, none);
+    frames(&mut vault, 3);
+    assert_eq!(playing(&mut vault, 3), [0]);
+    click_mark(&mut vault, "mdlp-page-x");
+    frames(&mut vault, 3);
+    assert_eq!(playing(&mut vault, 3), NONE);
 }

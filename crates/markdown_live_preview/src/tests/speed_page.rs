@@ -1,3 +1,4 @@
+use super::autoplay::replace_in_line;
 use super::note_files::Vault;
 use super::playing_page::{assert_at, click_mark, frame, frames, is_playing};
 use super::slider_page::{
@@ -175,6 +176,12 @@ async fn test_the_speed_is_chosen_from_a_menu(cx: &mut TestAppContext) {
     frames(&mut vault, 3);
     assert!(is_playing(&mut vault, 0));
     assert!(!is_focused(&mut vault, 0));
+    // The same click takes it away again.
+    click(&mut vault, word);
+    frames(&mut vault, 3);
+    assert_eq!(vault.cx.debug_bounds("MENU_ITEM-0.5×"), None);
+    click(&mut vault, word);
+    frames(&mut vault, 3);
     choose(&mut vault, "MENU_ITEM-0.5×");
     assert_eq!(speed(&mut vault), "0.5×");
     assert!(is_playing(&mut vault, 0));
@@ -258,6 +265,37 @@ async fn test_a_narrow_row_has_no_speed(cx: &mut TestAppContext) {
     move_pointer(&mut vault, submenu);
     draw(&mut vault);
     bounds(&mut vault, "MENU_ITEM-0.25×");
+}
+
+#[gpui::test]
+async fn test_the_line_of_the_note_says_how_fast(cx: &mut TestAppContext) {
+    let wide = five("a").replace("0 0 200 100", "0 0 400 100");
+    let note = "Intro\n\n![[x.html|autoplay|0.5x]]\n\n![2×](y.html)\n\nEnd\n";
+    let files = [("x.html", &*wide), ("y.html", &wide)];
+    let mut vault = open(cx, note, &files).await;
+    frames(&mut vault, 3);
+    assert!(is_playing(&mut vault, 0));
+    let second = views(&mut vault)[1].clone();
+    let second = second.read_with(vault.cx, |view, cx| view.speed(cx).label());
+    assert_eq!(second, "2×");
+    assert_eq!(seen_speed(&mut vault).as_deref(), Some("0.5×"));
+    let before = place(&mut vault, 0).1;
+    frames(&mut vault, 4);
+    assert_at(&mut vault, before + 0.2);
+
+    // Another one counts once the cursor has left the line.
+    let write = |vault: &mut Vault, old: &str, new: &str| {
+        replace_in_line(vault, old, new);
+        let while_writing = speed(vault);
+        put_cursor(vault, Point::new(6, 0));
+        frames(vault, 1);
+        while_writing
+    };
+    assert_eq!(write(&mut vault, "0.5x", "2x"), "0.5×");
+    assert_eq!(speed(&mut vault), "2×");
+    assert!(is_playing(&mut vault, 0), "it plays on");
+    write(&mut vault, "|autoplay|2x", "");
+    assert_eq!(speed(&mut vault), "1×");
 }
 
 #[gpui::test]

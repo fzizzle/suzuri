@@ -125,6 +125,10 @@ impl DiagramView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // It closes on a press outside of it, also on the word it hangs from.
+        if self.speeds.is_menu_open() {
+            return;
+        }
         let entries = self.speed_entries(cx);
         let menu = ContextMenu::build(window, cx, |menu, _, _| entries(menu));
         self.speeds.menu = Some(menu.downgrade());
