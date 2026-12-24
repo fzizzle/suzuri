@@ -346,3 +346,58 @@ async fn test_typing_never_moves_the_column_sideways(cx: &mut TestAppContext) {
         assert_eq!(now, lines, "after {index} signs");
     }
 }
+
+/// Where the middle of the line of `text` is.
+fn middle_of(vault: &mut Vault, text: &str) -> f32 {
+    let (top, bottom) = line_of(vault, text);
+    (top + bottom) / 2.
+}
+
+/// The first line of a note stands as high on the page as when it is written, and does not move
+/// when the note is read and written again.
+async fn assert_title_stands_still(cx: &mut TestAppContext, note: &str) {
+    let mut vault = open(cx, note).await;
+    let written = line_of(&mut vault, "Title");
+    toggle_reading(&mut vault);
+    let on_page = line_of(&mut vault, "Title");
+    assert_near(
+        (written.0 + written.1) / 2.,
+        (on_page.0 + on_page.1) / 2.,
+        "the middle of the title in writing and on the page",
+    );
+    toggle_reading(&mut vault);
+    assert_eq!(line_of(&mut vault, "Title"), written);
+}
+
+#[gpui::test]
+async fn test_a_title_stands_where_it_is_read(cx: &mut TestAppContext) {
+    assert_title_stands_still(cx, "# Title\n\nText\n").await;
+}
+
+#[gpui::test]
+async fn test_a_small_title_stands_where_it_is_read(cx: &mut TestAppContext) {
+    assert_title_stands_still(cx, "### Title\nText\n").await;
+}
+
+#[gpui::test]
+async fn test_a_first_line_stands_where_it_is_read(cx: &mut TestAppContext) {
+    assert_title_stands_still(cx, "Title\n\nText\n").await;
+}
+
+#[gpui::test]
+async fn test_properties_stand_where_they_were(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "---\nkey: value\n---\n\nText\n").await;
+    // Without a column nothing is put above the first line.
+    show_gutter(&mut vault, true);
+    let without = middle_of(&mut vault, "Text");
+    show_gutter(&mut vault, false);
+    assert_near(
+        middle_of(&mut vault, "Text"),
+        without,
+        "the line below them",
+    );
+    let written = line_of(&mut vault, "Text");
+    toggle_reading(&mut vault);
+    toggle_reading(&mut vault);
+    assert_eq!(line_of(&mut vault, "Text"), written);
+}

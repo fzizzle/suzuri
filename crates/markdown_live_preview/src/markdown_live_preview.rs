@@ -2166,6 +2166,7 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
         reading::page::mark_done_tasks(editor, markers, cx);
     }
     apply_heading_line_styles(editor, markers.as_deref(), cx);
+    reading::page::set_room_above_title(editor, markers.as_deref(), cx);
     question_strip::refresh(editor, cx);
     apply_decorations(editor, cx);
     ask_again::refresh(editor, cx);
