@@ -1208,6 +1208,7 @@ pub struct Editor {
     is_over_page_link: bool,         // SUZURI: see `page`
     page_column: Option<PageColumn>, // SUZURI
     aimed_press: Option<aim::AimedPress>, // SUZURI
+    first_press: Option<aim::FirstPress>, // SUZURI
     columnar_selection_state: Option<ColumnarSelectionState>,
     add_selections_state: Option<AddSelectionsState>,
     select_next_state: Option<SelectNextState>,
@@ -2602,6 +2603,7 @@ impl Editor {
             is_over_page_link: false,  // SUZURI
             page_column: None,         // SUZURI
             aimed_press: None,         // SUZURI
+            first_press: None,         // SUZURI
             last_focused_descendant: None,
             buffer: multi_buffer.clone(),
             display_map: display_map.clone(),

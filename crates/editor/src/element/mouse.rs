@@ -762,7 +762,11 @@ impl EditorElement {
             }
         }
 
-        let position = point_for_position.nearest_valid;
+        let mut position = point_for_position.nearest_valid;
+        // SUZURI: See the function. A click in the gutter counts as three.
+        if text_hitbox.is_hovered(window) {
+            position = editor.place_of_press(event.position, click_count, position, cx);
+        }
         if let Some(mode) = Editor::columnar_selection_mode(&modifiers, cx) {
             editor.select(
                 SelectPhase::BeginColumnar {

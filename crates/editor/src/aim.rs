@@ -4,8 +4,9 @@
 
 use gpui::{Context, Pixels, Point, Window, px};
 use multi_buffer::Anchor;
+use text::Bias;
 
-use crate::{Editor, SelectMode, SelectionEffects};
+use crate::{DisplayPoint, Editor, SelectMode, SelectionEffects, display_map::ToDisplayPoint as _};
 
 /// How far the mouse goes before an aimed press becomes the selecting of text. The press shows the
 /// text in place of the drawing, so other text is under the mouse at once, and a hand that is not
@@ -19,7 +20,47 @@ pub(crate) struct AimedPress {
     unaimed: Option<Anchor>,
 }
 
+/// What the first press of a double click was on.
+pub(crate) struct FirstPress {
+    at: Point<Pixels>,
+    place: Anchor,
+    /// Of the text then, since a place in text that was put in anew means nothing.
+    edit_count: usize,
+}
+
 impl Editor {
+    /// Where a press at `at` belongs that is the `click_count`th at one place. The first of them
+    /// can show marks, such as the stars around a bold word, which put other text under the mouse.
+    /// Those after it are about what the first was on.
+    pub(crate) fn place_of_press(
+        &mut self,
+        at: Point<Pixels>,
+        click_count: usize,
+        position: DisplayPoint,
+        cx: &mut Context<Self>,
+    ) -> DisplayPoint {
+        let map = self.display_snapshot(cx);
+        if click_count > 1 {
+            return self
+                .first_press
+                .as_ref()
+                .filter(|first| {
+                    (at - first.at).magnitude() < f64::from(STILL_DISTANCE)
+                        && first.edit_count == map.buffer_snapshot().edit_count()
+                })
+                .map_or(position, |first| first.place.to_display_point(&map));
+        }
+        let place = map
+            .buffer_snapshot()
+            .anchor_after(position.to_offset(&map, Bias::Left));
+        self.first_press = Some(FirstPress {
+            at,
+            place,
+            edit_count: map.buffer_snapshot().edit_count(),
+        });
+        position
+    }
+
     /// Says where a press at `at` puts the cursor. What is drawn calls it when it is pressed, which
     /// is before the editor hears of the press.
     pub fn aim_press(&mut self, at: Point<Pixels>, place: Anchor) {
@@ -51,6 +92,10 @@ impl Editor {
         };
         aim.unaimed = unaimed;
         let place = aim.place;
+        // What the next press of a double click is about.
+        if let Some(first) = &mut self.first_press {
+            first.place = place;
+        }
         self.put_pending_cursor(place, window, cx);
     }
 

@@ -442,3 +442,71 @@ async fn test_a_click_on_a_sign_in_the_column(cx: &mut TestAppContext) {
         }
     }
 }
+
+/// Presses and releases `at` as the `click_count`th click of a row. The press shows the marks of
+/// the text under it, which moves what is drawn.
+fn click_again(at: gpui::Point<Pixels>, click_count: usize, cx: &mut EditorTestContext) {
+    cx.cx.simulate_event(gpui::MouseDownEvent {
+        position: at,
+        button: MouseButton::Left,
+        modifiers: Modifiers::none(),
+        click_count,
+        first_mouse: false,
+    });
+    draw(cx);
+    cx.cx.simulate_event(gpui::MouseUpEvent {
+        position: at,
+        button: MouseButton::Left,
+        modifiers: Modifiers::none(),
+        click_count,
+    });
+    draw(cx);
+}
+
+const MARKED: &str = "top\n\nsome **work** here and *there*\n";
+
+/// The middle of the sign at `column` of the line "some work here and there", as it is drawn with
+/// the marks hidden. A point worked out from the text with its marks lies somewhere else.
+fn in_sign(column: f32, cx: &mut EditorTestContext) -> gpui::Point<Pixels> {
+    let start = cx.pixel_position("top\n\nˇsome **work** here and *there*\n");
+    let next = cx.pixel_position("top\n\nsˇome **work** here and *there*\n");
+    gpui::point(start.x + (next.x - start.x) * (column + 0.5), start.y)
+}
+
+#[gpui::test]
+async fn test_a_double_click_on_a_marked_word_selects_the_word(cx: &mut TestAppContext) {
+    let mut cx = open(&format!("ˇ{MARKED}"), cx).await;
+    assert!(cx.display_text().contains("some work here"));
+    // On the first letter, before the stars are shown.
+    let at = in_sign(5., &mut cx);
+    click_again(at, 1, &mut cx);
+    click_again(at, 2, &mut cx);
+    cx.assert_editor_state("top\n\nsome **«workˇ»** here and *there*\n");
+    click_again(at, 3, &mut cx);
+    cx.assert_editor_state("top\n\n«some **work** here and *there*\nˇ»");
+}
+
+#[gpui::test]
+async fn test_a_double_click_on_a_word_in_italics_selects_the_word(cx: &mut TestAppContext) {
+    let mut cx = open(&format!("ˇ{MARKED}"), cx).await;
+    let at = in_sign(19., &mut cx);
+    click_again(at, 1, &mut cx);
+    click_again(at, 2, &mut cx);
+    cx.assert_editor_state("top\n\nsome **work** here and *«thereˇ»*\n");
+}
+
+#[gpui::test]
+async fn test_a_double_click_in_the_title_of_a_callout_selects_the_word(cx: &mut TestAppContext) {
+    let mut cx = open("ˇtop\n\n> [!note] Some **bold** title\n> text\n", cx).await;
+    let title = cx
+        .cx
+        .debug_bounds("mdlp-callout-title-Some **bold** title-piece-0")
+        .expect("the title is drawn");
+    let at = gpui::point(
+        title.left() + title.size.width * (5.3 / 15.),
+        title.center().y,
+    );
+    click_again(at, 1, &mut cx);
+    click_again(at, 2, &mut cx);
+    cx.assert_editor_state("top\n\n> [!note] Some **«boldˇ»** title\n> text\n");
+}
