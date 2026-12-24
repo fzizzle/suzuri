@@ -1414,10 +1414,40 @@ fn test_tasks_with_work_on_one_of_them_are_a_question() {
         ("Exercise 3", "## (a) The force"),
         ("Exercise 3", "### Exercise 4\n\n#### (a) The force"),
         ("(d) Exercise 3", "### (a) The force"),
+        ("Exercise 3", "### Exercise 4 (a)"),
     ] {
         let note = format!("### {title}\n{tasks}\n\n{after}\nwork\n");
         assert!(questions(&note).is_empty(), "{note}");
     }
+}
+
+/// Such a heading can also begin the next question.
+#[test]
+fn test_tasks_with_work_under_a_question_heading_are_a_question() {
+    let named = "- [ ] (a) Find the force.\n- [ ] (b) Show that it is stable.";
+    let numbered = "1. [ ] Find the force.\n2. [ ] Show that it is stable.";
+    let plain = "- [ ] Find the force.\n- [ ] Show that it is stable.";
+    for (tasks, after) in [
+        (named, "#### Question a\nwork"),
+        (named, "### Question a\nwork"),
+        (named, "#### Exercise 3 (a)\nwork"),
+        (numbered, "#### Question 1\nwork"),
+        (plain, "#### Question 1\nwork\n\n### Solution\nso"),
+        (plain, "#### Exercise 3, again\nwork\n\n### Solution\nso"),
+    ] {
+        let note = format!("### Exercise 3\n{tasks}\n\n{after}\n");
+        let questions = questions(&note);
+        let text = question_for(&note, &questions, "work").expect("it is a question");
+        assert!(text.contains("Find the force"), "{note}: {text}");
+    }
+    let note = format!("### Exercise 3\n{plain}\n\n#### Question 1\nHow?\n\n### Solution\nso\n");
+    assert_eq!(texts(&questions(&note)), ["How?"]);
+
+    // The solution is that of the callout.
+    let note = format!(
+        "### Exercise 3\n{plain}\n\n### Theory\n> [!question] Why does it hold?\n\n### Solution\nso\n"
+    );
+    assert_eq!(texts(&questions(&note)), ["Why does it hold?"]);
 }
 
 #[test]

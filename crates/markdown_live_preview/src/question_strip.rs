@@ -901,6 +901,14 @@ enum ProblemKind {
     Callout,
 }
 
+/// What a heading and the text under it ask. The whole question can be in the heading itself.
+fn asked_under(title: &str, statement: &Statement) -> Option<String> {
+    statement.asked().or_else(|| {
+        let (name, asked) = title.split_once([':', '—', '–', '·'])?;
+        (is_question_heading(name) && is_asking(asked)).then(|| title.to_string())
+    })
+}
+
 fn candidates(text: &str, headings: &[Heading], callouts: Vec<QuestionCallout>) -> Vec<Candidate> {
     let section_level = |heading: &Heading| {
         part_name(heading.title)
@@ -944,6 +952,16 @@ fn candidates(text: &str, headings: &[Heading], callouts: Vec<QuestionCallout>) 
         .iter()
         .map(|candidate| candidate.source.start)
         .collect();
+    let body_of = |index: usize| {
+        let end = headings
+            .get(index + 1)
+            .map_or(text.len(), |next| next.start);
+        headings
+            .get(index)
+            .and_then(|heading| text.get(heading.end..end))
+            .unwrap_or_default()
+            .trim_end()
+    };
 
     for (index, heading) in headings.iter().enumerate() {
         if !is_question_heading(heading.title) {
@@ -962,20 +980,8 @@ fn candidates(text: &str, headings: &[Heading], callouts: Vec<QuestionCallout>) 
             continue;
         }
 
-        let body_end = following.first().map_or(text.len(), |next| next.start);
-        let body = text
-            .get(heading.end..body_end)
-            .unwrap_or_default()
-            .trim_end();
+        let body = body_of(index);
         let mut statement = Statement::new(body);
-        // `Solution of exercise 3` does not end `Exercise 3`.
-        let is_next_question = |next: &Heading| {
-            let next_title = fold(next.title);
-            let number = exercise_number(&next_title).filter(|number| !number.is_empty());
-            is_question_heading(next.title)
-                && !(names_solution(next.title)
-                    && (number.is_none() || number == exercise_number(&title)))
-        };
         // A list of tasks is a plan, unless what comes after it answers it.
         let answers = |next: &Heading| {
             // Beside a heading with a number or a letter of its own stand sections of the note.
@@ -984,19 +990,36 @@ fn candidates(text: &str, headings: &[Heading], callouts: Vec<QuestionCallout>) 
                     .is_some_and(|name| statement.part_at([&name].into_iter()).is_some());
             names_part || names_solution(next.title)
         };
+        // `Question 1`, `Exercise 3 (a)` and `Solution of exercise 3` can be work on `Exercise 3`.
+        let is_next_question = |next_index: usize, next: &Heading| {
+            if !is_question_heading(next.title) {
+                return false;
+            }
+            let next_title = fold(next.title);
+            let number = exercise_number(&next_title).filter(|number| !number.is_empty());
+            let is_same_exercise = number.is_some() && number == exercise_number(&title);
+            let answers = (number.is_none() || is_same_exercise) && answers(next);
+            let is_inside = next.level > heading.level
+                && (is_same_exercise || names_question(&next_title, "question"));
+            !answers
+                && !(is_inside
+                    && asked_under(next.title, &Statement::new(body_of(next_index))).is_none())
+        };
         let is_plan = is_only_tasks(body)
-            && !following
-                .iter()
-                .take_while(|next| next.level >= heading.level && !is_next_question(next))
-                .any(answers);
+            && !(index + 1..)
+                .zip(following)
+                .take_while(|(next_index, next)| {
+                    next.level >= heading.level
+                        && !is_next_question(*next_index, next)
+                        && !callout_starts
+                            .iter()
+                            .any(|start| (heading.end..next.start).contains(start))
+                })
+                .any(|(_, next)| answers(next));
         if is_plan {
             statement = Statement::new("");
         }
-        // The whole question can be in the heading itself.
-        let asked = statement.asked().or_else(|| {
-            let (name, asked) = heading.title.split_once([':', '—', '–', '·'])?;
-            (is_question_heading(name) && is_asking(asked)).then(|| heading.title.to_string())
-        });
+        let asked = asked_under(heading.title, &statement);
         let is_work = problems
             .iter()
             .filter(|problem| problem.work.contains(&heading.start))
