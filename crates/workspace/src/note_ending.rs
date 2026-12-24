@@ -33,7 +33,7 @@ pub(crate) async fn path_to_save(
     if is_there(project, &chosen, cx).await == Some(File) {
         return Ok(Some(chosen));
     }
-    if is_there(project, &note, cx).await.is_none() {
+    if !is_taken(project, &note, cx).await {
         return Ok(Some(note));
     }
 
@@ -52,7 +52,7 @@ pub(crate) async fn path_to_save(
             let mut number = 2;
             loop {
                 let beside = suzuri_notes::numbered_path(&note, number);
-                if is_there(project, &beside, cx).await.is_none() {
+                if !is_taken(project, &beside, cx).await {
                     return Ok(Some(beside));
                 }
                 number += 1;
@@ -66,6 +66,17 @@ pub(crate) async fn path_to_save(
 fn with_note_ending(path: &Path) -> Option<PathBuf> {
     let name = RelPath::from_unix_str(path.file_name()?.to_str()?).ok()?;
     Some(path.with_file_name(suzuri_notes::with_note_ending(name).as_unix_str()))
+}
+
+/// Whether a note is called `path` already. One made in the finder is only open until it is saved
+/// for the first time, and saving another under its name would close it with what is in it.
+async fn is_taken(project: &Entity<Project>, path: &Path, cx: &mut AsyncWindowContext) -> bool {
+    let is_open = project.read_with(cx, |project, cx| {
+        project
+            .find_project_path(path, cx)
+            .is_some_and(|path| project.get_open_buffer(&path, cx).is_some())
+    });
+    is_open || is_there(project, path, cx).await.is_some()
 }
 
 /// What is at a path.

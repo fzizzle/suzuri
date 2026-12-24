@@ -219,6 +219,39 @@ mod tests {
         assert_eq!(on_disk(&fs, "L05.md").await.unwrap(), "newest");
     }
 
+    /// A note made in the finder is not on the disk before it is saved. Its tab was closed, with
+    /// what was in it, when another page was saved under its name without the ending.
+    #[gpui::test]
+    async fn test_a_name_without_an_ending_leaves_an_unsaved_note(cx: &mut TestAppContext) {
+        let (fs, workspace, mut cx) = open_folder(json!({ "L05.md": "old" }), cx).await;
+        let cx = &mut cx;
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                let project = workspace.project().read(cx);
+                let path = project
+                    .find_project_path(path!("/folder/L06.md"), cx)
+                    .unwrap();
+                workspace.open_path(path, None, true, window, cx)
+            })
+            .await
+            .unwrap();
+        let unsaved = active_editor(&workspace, cx);
+        unsaved.update_in(cx, |note, window, cx| note.insert("unsaved", window, cx));
+
+        write(&workspace, "new", cx);
+        save_as(&workspace, "L06", Some("Keep both"), cx).await;
+        assert_eq!(on_disk(&fs, "L06 2.md").await.unwrap(), "new");
+        assert!(on_disk(&fs, "L06.md").await.is_none());
+        workspace.update(cx, |workspace, cx| {
+            assert!(
+                workspace
+                    .items_of_type::<Editor>(cx)
+                    .any(|item| item == unsaved)
+            );
+        });
+        assert_eq!(unsaved.read_with(cx, |note, cx| note.text(cx)), "unsaved");
+    }
+
     #[gpui::test]
     async fn test_a_new_page_among_code_stays_as_it_was(cx: &mut TestAppContext) {
         let (fs, workspace, mut cx) = open_folder(json!({ "main.rs": "" }), cx).await;
