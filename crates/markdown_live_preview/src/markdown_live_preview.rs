@@ -3263,6 +3263,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                             quarto,
                             starts_in_comment: false,
                             reading: is_reading,
+                            kind: None,
                         },
                     )
                 });
@@ -3443,6 +3444,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                                 quarto: is_quarto_path(absolute),
                                 starts_in_comment: false,
                                 reading: is_reading,
+                                kind: None,
                             },
                         ))
                     }
@@ -3464,6 +3466,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                                 quarto,
                                 starts_in_comment: false,
                                 reading: is_reading,
+                                kind: None,
                             },
                         ))
                     }
@@ -3527,6 +3530,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                                     quarto,
                                     starts_in_comment,
                                     reading: is_reading,
+                                    kind: Some(*kind),
                                 },
                             )
                         })
@@ -9579,6 +9583,8 @@ struct CalloutParent {
     starts_in_comment: bool,
     /// Whether the note is being read. See [`reading`].
     reading: bool,
+    /// What the callout is, if it is one.
+    kind: Option<CalloutKind>,
 }
 
 impl CalloutParent {
