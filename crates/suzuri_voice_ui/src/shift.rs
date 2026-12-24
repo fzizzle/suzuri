@@ -514,10 +514,13 @@ mod tests {
         );
         // Files are looked for on the disk itself and read through the project.
         let folder = tempfile::tempdir().expect("a folder for the test");
-        let path = folder.path().join("slider.html");
+        // The folder for temporary files is a link on a Mac, and the note's diagram is read from
+        // where the link leads.
+        let place = folder.path().canonicalize().expect("the folder is there");
+        let path = place.join("slider.html");
         std::fs::write(&path, &diagram).expect("the file is written");
         desk.file_system
-            .create_dir(folder.path())
+            .create_dir(&place)
             .await
             .expect("a folder");
         desk.file_system
