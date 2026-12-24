@@ -4754,6 +4754,33 @@ async fn test_clicking_a_callout_body_puts_the_cursor_there(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+async fn test_the_click_after_one_in_a_callout_counts(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state("plain liˇne\n\n> [!note] Outer\n> Some words.\n");
+    cx.executor().run_until_parked();
+    let line = cx.pixel_position("plˇain line\n\n> [!note] Outer\n> Some words.\n");
+    let title = cx
+        .cx
+        .debug_bounds("mdlp-callout-title-Outer")
+        .expect("the title is drawn");
+    let body = title.bottom_left() + gpui::point(gpui::px(30.), gpui::px(14.));
+    for (place, line_of_cursor) in [(body, 3), (line, 0)] {
+        let none = gpui::Modifiers::none();
+        cx.cx
+            .simulate_mouse_down(place, gpui::MouseButton::Left, none);
+        cx.executor().run_until_parked();
+        cx.cx
+            .simulate_mouse_up(place, gpui::MouseButton::Left, none);
+        cx.executor().run_until_parked();
+        let cursor = cx.update_editor(|editor, _, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            editor.selections.newest_anchor().head().to_point(&snapshot)
+        });
+        assert_eq!(cursor.row, line_of_cursor);
+    }
+}
+
+#[gpui::test]
 async fn test_toggling_a_task_in_a_callout_edits_the_note(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;
     cx.set_state(indoc::indoc! {"

@@ -9756,6 +9756,21 @@ impl CalloutBodyEditor {
                 if reading::is_reading(body.read(cx)) {
                     return reading::body_selected(&body, window, cx);
                 }
+                // Its source takes the place of the body before the button is let go, so
+                // the body would end this selection at the next click somewhere else, and
+                // take the cursor back from there. What is selected here now comes next.
+                if body.read(cx).has_pending_selection() {
+                    body.update(cx, |body, cx| {
+                        let place = body.selections.newest_anchor().head();
+                        body.change_selections(
+                            editor::SelectionEffects::no_scroll(),
+                            window,
+                            cx,
+                            |selections| selections.select_anchor_ranges([place..place]),
+                        );
+                    });
+                    return;
+                }
                 let body = body.read(cx);
                 let Some(parent) = body
                     .addon::<LivePreviewAddon>()
