@@ -1350,8 +1350,9 @@ fn test_a_plan_is_no_question() {
     ] {
         for after in [
             "### Log",
-            "#### Answer\nshort\n\n### Log",
             "## Notes\n\n### Solution",
+            "### Exercise 4\n\n### Solution",
+            "#### Solution of exercise 4",
         ] {
             let note = format!("### Exercise 3\n{tasks}\n\n{after}\nwork\n");
             assert!(questions(&note).is_empty(), "{note}");
@@ -1360,13 +1361,16 @@ fn test_a_plan_is_no_question() {
         assert!(questions(&note).is_empty(), "{note}");
         // It is one with its solution below it.
         for after in [
-            "Solution",
-            "4. Solutions",
-            "Model answer",
-            "Réponse",
-            "Corrigé",
+            "### Solution",
+            "### 4. Solutions",
+            "### Model answer",
+            "### Réponse",
+            "### Corrigé",
+            "#### Solution",
+            "#### Solution of exercise 3",
+            "### Log\n\n#### Answer",
         ] {
-            let note = format!("### Exercise 3\n{tasks}\n\n#### Sketch\n\n### {after}\nwork\n");
+            let note = format!("### Exercise 3\n{tasks}\n\n#### Sketch\n\n{after}\nwork\n");
             let questions = questions(&note);
             let text = question_for(&note, &questions, "work").expect("it is a question");
             assert!(text.contains("Write the plan"), "{text}");

@@ -968,21 +968,26 @@ fn candidates(text: &str, headings: &[Heading], callouts: Vec<QuestionCallout>) 
             .unwrap_or_default()
             .trim_end();
         let mut statement = Statement::new(body);
+        // `Solution of exercise 3` does not end `Exercise 3`.
+        let is_next_question = |next: &Heading| {
+            let next_title = fold(next.title);
+            let number = exercise_number(&next_title).filter(|number| !number.is_empty());
+            is_question_heading(next.title)
+                && !(names_solution(next.title)
+                    && (number.is_none() || number == exercise_number(&title)))
+        };
         // A list of tasks is a plan, unless what comes after it answers it.
         let answers = |next: &Heading| {
             // Beside a heading with a number or a letter of its own stand sections of the note.
-            next.level > section_level(heading)
+            let names_part = next.level > section_level(heading)
                 && part_name(next.title)
-                    .is_some_and(|name| statement.part_at([&name].into_iter()).is_some())
+                    .is_some_and(|name| statement.part_at([&name].into_iter()).is_some());
+            names_part || names_solution(next.title)
         };
         let is_plan = is_only_tasks(body)
             && !following
                 .iter()
-                .find(|next| next.level <= heading.level)
-                .is_some_and(|next| next.level == heading.level && names_solution(next.title))
-            && !following
-                .iter()
-                .take_while(|next| next.level >= heading.level && !is_question_heading(next.title))
+                .take_while(|next| next.level >= heading.level && !is_next_question(next))
                 .any(answers);
         if is_plan {
             statement = Statement::new("");
