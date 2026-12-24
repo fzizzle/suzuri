@@ -472,7 +472,8 @@ actions!(
         ToggleCenteredLayout,
         /// Toggles edit prediction feature globally for all files.
         ToggleEditPrediction,
-        /// Toggles the left dock.
+        // SUZURI: in the words of someone who looks for it in the command list.
+        /// Shows or hides the side bar (sidebar) with the list of files.
         ToggleLeftDock,
         /// Toggles the right dock.
         ToggleRightDock,

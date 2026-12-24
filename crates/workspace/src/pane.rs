@@ -107,7 +107,8 @@ pub enum SaveIntent {
 #[action(namespace = pane)]
 pub struct ActivateItem(pub usize);
 
-/// Closes the currently active item in the pane.
+// SUZURI: in the words of someone who looks for it in the command list.
+/// Closes the open note, or whatever else is in the active tab.
 #[derive(Clone, PartialEq, Debug, Deserialize, JsonSchema, Default, Action)]
 #[action(namespace = pane)]
 #[serde(deny_unknown_fields)]
