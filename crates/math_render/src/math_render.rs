@@ -30,6 +30,7 @@
 //! the editor.
 
 mod cover_rows;
+mod literal_text;
 mod number_check;
 mod units;
 
@@ -140,7 +141,7 @@ fn render_weighted(
     theme: &MathTheme,
     weight_em: f64,
 ) -> Result<RenderedMath> {
-    let nodes = ratex_parser::parse(source)
+    let nodes = literal_text::parse(source)
         .map_err(|error| anyhow::anyhow!("{}", error.message))
         .context("parsing LaTeX math")?;
 
