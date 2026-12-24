@@ -21,8 +21,14 @@ env:
 jobs:
   tests:
     if: github.repository == 'fzizzle/suzuri'
+    # Each part builds all the tests, which the cache makes short, and runs a
+    # quarter of them.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
     runs-on: ubuntu-22.04
-    timeout-minutes: 180
+    timeout-minutes: 120
     defaults:
       run:
         shell: bash
@@ -37,8 +43,9 @@ jobs:
       - run: ./script/linux
       - uses: Swatinem/rust-cache@v2
         with:
-          key: checks-tests
+          shared-key: checks-tests
           cache-on-failure: true
+          save-if: ${{ matrix.part == 1 }}
       - uses: taiki-e/install-action@a6b2e2dcd845ddd7f509ce4f3ed3d922b80cc5d9
         with:
           tool: nextest
@@ -56,9 +63,12 @@ jobs:
           echo "CRATES=${args[*]}" | tee -a "$GITHUB_ENV"
       - name: Build the tests
         run: cargo nextest run --locked $CRATES --no-run
+      # These machines are slow: what takes 20 seconds at home takes a minute here.
       - name: Tests
         run: |
-          cargo nextest run --locked $CRATES --no-fail-fast --no-tests=warn 2>&1 | tee tests.log
+          sed -i 's/period = "60s"/period = "240s"/; s/period = "300s"/period = "600s"/' .config/nextest.toml
+          cargo nextest run --locked $CRATES --no-fail-fast --no-tests=warn \
+            --partition count:${{ matrix.part }}/4 2>&1 | tee tests.log
       # These fail in the original as well.
       - name: Name the tests that fail
         if: ${{ !cancelled() }}
@@ -82,7 +92,7 @@ jobs:
       - uses: actions/upload-artifact@v6
         if: ${{ !cancelled() }}
         with:
-          name: tests-log
+          name: tests-log-${{ matrix.part }}
           retention-days: 7
           path: |
             tests.log
