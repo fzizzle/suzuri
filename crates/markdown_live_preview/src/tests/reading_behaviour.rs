@@ -912,6 +912,28 @@ async fn test_every_press_that_opens_a_callout_ends(cx: &mut TestAppContext) {
     assert_eq!(text(&mut vault), note);
 }
 
+/// A cursor in a callout that is drawn stands for all of it, but nothing was selected.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[gpui::test]
+async fn test_a_click_on_a_callout_leaves_what_was_selected_before(cx: &mut TestAppContext) {
+    let note = "alpha\n\n> [!note] Box\n> gamma delta\n\nomega\n";
+    let mut vault = read(cx, &[("Note.md", note)], "Note.md").await;
+    vault
+        .cx
+        .update(|_, cx| cx.write_to_primary(ClipboardItem::new_string("pasted ".into())));
+    let (x, y) = place(&mut vault, "gamma delta");
+    let at = gpui::point(gpui::px(x), gpui::px(y));
+    vault
+        .cx
+        .simulate_mouse_down(at, MouseButton::Middle, Modifiers::none());
+    vault.cx.run_until_parked();
+    let selected = vault.cx.update(|_, cx| cx.read_from_primary());
+    assert_eq!(
+        selected.and_then(|item| item.text()).as_deref(),
+        Some("pasted ")
+    );
+}
+
 #[gpui::test]
 async fn test_the_search_marks_what_is_drawn(cx: &mut TestAppContext) {
     let note = format!(

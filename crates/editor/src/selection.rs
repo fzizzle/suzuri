@@ -1571,9 +1571,10 @@ impl Editor {
         // Copy selections to primary selection buffer
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         if local {
+            // SUZURI: A cursor inside what is drawn in place of text has selected none of it.
             let selections = self
                 .selections
-                .all::<MultiBufferOffset>(&self.display_snapshot(cx));
+                .all_unexpanded::<MultiBufferOffset>(&self.display_snapshot(cx));
             let buffer_handle = self.buffer.read(cx).read(cx);
 
             let mut text = String::new();
