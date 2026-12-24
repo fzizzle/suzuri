@@ -8,6 +8,7 @@ use std::{
 };
 
 use fuzzy::CharBag;
+use nucleo::Utf32Str;
 use nucleo::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
 
 pub use paths::{
@@ -115,6 +116,34 @@ impl Query {
     }
 }
 
+/// SUZURI: The letters of `text`, each with the place it begins at. An accent stored apart from
+/// its letter, as in names of files made on a Mac, is joined to it, as it is when it is typed.
+fn letters(text: &str) -> impl Iterator<Item = (usize, char)> {
+    let mut chars = text.char_indices().peekable();
+    std::iter::from_fn(move || {
+        let (start, mut letter) = chars.next()?;
+        while let Some((_, next)) = chars.peek()
+            && !next.is_ascii()
+            && let Some(joined) = unicode_normalization::char::compose(letter, *next)
+        {
+            letter = joined;
+            chars.next();
+        }
+        Some((start, letter))
+    })
+}
+
+/// SUZURI: `text` for the matcher, whose answers are then places in [`letters`]. Its own
+/// `Utf32Str::new` leaves out accents that stand apart, so that `é` does not find them.
+pub(crate) fn haystack<'a>(text: &'a str, buf: &'a mut Vec<char>) -> Utf32Str<'a> {
+    if text.is_ascii() {
+        return Utf32Str::Ascii(text.as_bytes());
+    }
+    buf.clear();
+    buf.extend(letters(text).map(|(_, letter)| letter));
+    Utf32Str::Unicode(buf)
+}
+
 #[inline]
 pub(crate) fn count_case_mismatches(
     query_chars: Option<&[char]>,
@@ -129,7 +158,7 @@ pub(crate) fn count_case_mismatches(
         return 0;
     }
     candidate_chars.clear();
-    candidate_chars.extend(candidate.chars());
+    candidate_chars.extend(letters(candidate).map(|(_, letter)| letter)); // SUZURI
     let mut mismatches: u32 = 0;
     for (&query_char, &pos) in query_chars.iter().zip(matched_chars) {
         if let Some(&candidate_char) = candidate_chars.get(pos as usize)
@@ -153,12 +182,13 @@ pub(crate) fn case_penalty(mismatches: u32) -> f64 {
     }
 }
 
-/// Reconstruct byte-offset match positions from a list of matched char offsets
+/// Reconstruct byte-offset match positions from a list of matched letter offsets
 /// that is already sorted ascending and deduplicated.
 pub(crate) fn positions_from_sorted(s: &str, sorted_char_indices: &[u32]) -> Vec<usize> {
     let mut iter = sorted_char_indices.iter().copied().peekable();
     let mut out = Vec::with_capacity(sorted_char_indices.len());
-    for (char_offset, (byte_offset, _)) in s.char_indices().enumerate() {
+    for (char_offset, (byte_offset, _)) in letters(s).enumerate() {
+        // SUZURI
         if iter.peek().is_none() {
             break;
         }

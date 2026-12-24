@@ -283,6 +283,31 @@ async fn test_a_new_name_becomes_a_note_in_the_folder_that_was_meant(cx: &mut Te
 }
 
 #[gpui::test]
+async fn test_accents_need_not_be_typed(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = open_folder(
+        json!({
+            "Résumé.md": "",
+            // As a Mac may write it: the accents stand apart from their letters.
+            "Cours": { "E\u{301}le\u{301}ment fini.md": "" },
+            "Recent results.md": "",
+        }),
+        cx,
+    )
+    .await;
+    let cx = &mut cx;
+    for (typed, note) in [
+        ("resume", "Résumé.md"),
+        ("element", "Cours/E\u{301}le\u{301}ment fini.md"),
+        ("élément", "Cours/E\u{301}le\u{301}ment fini.md"),
+    ] {
+        let picker = find(&workspace, typed, cx);
+        assert_eq!(chosen(&picker, cx), note, "{typed}");
+        cx.dispatch_action(menu::Cancel);
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
 async fn test_a_folder_of_code_keeps_the_ways_of_code(cx: &mut TestAppContext) {
     let (workspace, mut cx) = open_folder(
         json!({

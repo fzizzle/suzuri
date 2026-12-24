@@ -7030,6 +7030,7 @@ dependencies = [
  "gpui",
  "gpui_util",
  "log",
+ "nucleo-matcher",
  "path",
 ]
 
@@ -7044,6 +7045,7 @@ dependencies = [
  "nucleo-matcher",
  "parking_lot",
  "path",
+ "unicode-normalization",
 ]
 
 [[package]]

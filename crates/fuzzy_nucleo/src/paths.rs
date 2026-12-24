@@ -8,15 +8,14 @@ use std::{
     },
 };
 
-use nucleo::Utf32Str;
 use nucleo::pattern::Pattern;
 
 use fuzzy::CharBag;
 
 use crate::matcher::{self, LENGTH_PENALTY};
 use crate::{
-    Cancelled, Case, MaxResults, Query, case_penalty, count_case_mismatches, is_cancelled,
-    positions_from_sorted,
+    Cancelled, Case, MaxResults, Query, case_penalty, count_case_mismatches, haystack,
+    is_cancelled, positions_from_sorted,
 };
 
 #[derive(Clone, Debug)]
@@ -147,7 +146,7 @@ fn get_filename_match_bonus(
         return 0.0;
     };
     let mut buf = Vec::new();
-    let haystack = Utf32Str::new(filename, &mut buf);
+    let haystack = haystack(filename, &mut buf); // SUZURI
     let score: u32 = pattern
         .atoms
         .iter()
@@ -212,7 +211,7 @@ fn path_match_helper<'a>(
             candidate_buf.push_str(candidate.path.as_unix_str());
         }
 
-        let haystack = Utf32Str::new(&candidate_buf, &mut buf);
+        let haystack = haystack(&candidate_buf, &mut buf); // SUZURI
 
         let Some(score) = query.pattern.indices(haystack, matcher, &mut matched_chars) else {
             continue;
@@ -480,6 +479,59 @@ mod tests {
             PathStyle::Unix,
         );
         assert!(cancelled.is_empty());
+    }
+
+    /// SUZURI: The accents of the second name stand apart from their letters.
+    #[test]
+    fn test_names_with_accents_are_found_without_them() {
+        let names = [
+            "Résumé.md",
+            "E\u{301}le\u{301}ment fini.md",
+            "Cours/Élément fini.md",
+            "notes.md",
+        ];
+        let found = |query: &str| {
+            let mut found = match_fixed_path_set(
+                candidates(&names),
+                0,
+                None,
+                query,
+                Default::default(),
+                PathStyle::Unix,
+            );
+            found.sort_by_key(|found| {
+                names
+                    .iter()
+                    .position(|name| *name == found.path.as_unix_str())
+            });
+            found
+                .iter()
+                .map(|found| {
+                    let name = found.path.as_unix_str();
+                    let letters = found
+                        .positions
+                        .iter()
+                        .filter_map(|&at| name[at..].chars().next());
+                    (name.to_string(), letters.collect::<String>())
+                })
+                .collect::<Vec<_>>()
+        };
+        let expect = |answers: &[(&str, &str)]| {
+            answers
+                .iter()
+                .map(|(name, letters)| (name.to_string(), letters.to_string()))
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(found("resume"), expect(&[(names[0], "Résumé")]));
+        assert_eq!(found("resu"), expect(&[(names[0], "Résu")]));
+        assert_eq!(found("RÉSUMÉ"), expect(&[(names[0], "Résumé")]));
+        let elements = expect(&[(names[1], "Element"), (names[2], "Élément")]);
+        assert_eq!(found("element"), elements);
+        assert_eq!(found("élément"), elements);
+        // Someone who types the accent means it.
+        assert!(found("nôtes").is_empty());
+        assert!(found("xyz").is_empty());
     }
 
     #[gpui::test]
