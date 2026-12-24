@@ -7653,9 +7653,6 @@ fn render_table_block(
         } else {
             gpui::px(0.)
         };
-        // The grid needs its explicit content width: fixed-width cells only
-        // overflow their rows visually, so without it the scroll container
-        // measures no overflow and refuses to scroll.
         // What is being written in a cell is not in the note yet, so its
         // column is made as wide as that text asks, not the saved one.
         let mut column_metrics = column_metrics.clone();
@@ -7696,6 +7693,9 @@ fn render_table_block(
             .iter()
             .fold(gpui::px(0.), |total, width| total + *width)
             + gpui::px(if look.is_reading() { 1. } else { 0. });
+        // The grid needs its explicit content width: fixed-width cells only
+        // overflow their rows visually, so without it the scroll container
+        // measures no overflow and refuses to scroll.
         let grid_width = handle_width + table_width;
         let table_left = room.left + ((room.width - table_width) / 2.).max(gpui::px(0.)).floor();
 
@@ -8738,9 +8738,6 @@ fn image_width_range(image_markdown: &str) -> Option<Range<usize>> {
     Some(alt_start + width.start..alt_start + width.end)
 }
 
-/// An Obsidian-style image widget: click to select, showing a border, a
-/// corner drag handle that resizes by rewriting `|width` into the source,
-/// and a code button that reveals the raw markdown.
 /// Selects a picture that was pressed. The cursor goes after it on its line, or what is typed next
 /// would go to where the cursor was before. A callout's body shows a copy, which has none.
 fn select_image(
@@ -8766,6 +8763,9 @@ fn select_image(
     });
 }
 
+/// An Obsidian-style image widget: click to select, showing a border, a
+/// corner drag handle that resizes by rewriting `|width` into the source,
+/// and a code button that reveals the raw markdown.
 fn render_image_block(
     markdown: Entity<Markdown>,
     editor: WeakEntity<Editor>,
