@@ -1,5 +1,6 @@
 mod header;
 mod mouse;
+mod row_baseline; // SUZURI
 
 #[cfg(test)]
 pub(crate) use header::StickyHeader;
@@ -63,6 +64,7 @@ use multi_buffer::{
     Anchor, ExcerptRange, ExpandExcerptDirection, ExpandInfo, MultiBufferOffset, MultiBufferPoint,
     MultiBufferRow, MultiBufferSnapshot, RowInfo, ToOffset,
 };
+use row_baseline::RowBaseline;
 
 use project::{
     debugger::breakpoint_store::{Breakpoint, BreakpointSessionState},
@@ -1348,6 +1350,11 @@ impl EditorElement {
                                 }],
                                 None,
                             );
+                            // SUZURI: The character stays where the row has it.
+                            let shaped = match cursor_row_layout.baseline() {
+                                Some(baseline) => baseline.align(shaped),
+                                None => shaped,
+                            };
                             if !is_ascii_whitespace_only {
                                 block_width = block_width.max(shaped.width);
                             }
@@ -7872,6 +7879,8 @@ impl LineWithInvisibles {
         let mut font_size = text_style.font_size.to_pixels(window.rem_size());
         // SUZURI: Native line typography must share row geometry with editor input and painting.
         let mut line_height = text_style.line_height_in_pixels(window.rem_size());
+        // SUZURI: See `row_baseline`.
+        let mut baseline = RowBaseline::new(text_style, font_size, window);
         let min_contrast = EditorSettings::get_global(cx).minimum_contrast_for_highlights;
 
         let ellipsis = SharedString::from("⋯");
@@ -7910,7 +7919,7 @@ impl LineWithInvisibles {
                     width += shaped_line.width;
                     len += shaped_line.len;
 
-                    fragments.push(LineFragment::Text(shaped_line));
+                    fragments.push(LineFragment::Text(baseline.align(shaped_line)));
                     line.clear();
                     styles.clear();
                 }
@@ -7986,7 +7995,7 @@ impl LineWithInvisibles {
                         width += line_layout.width;
                         len += highlighted_chunk.text.len();
                         line_byte_offset += highlighted_chunk.text.len();
-                        fragments.push(LineFragment::Text(line_layout))
+                        fragments.push(LineFragment::Text(baseline.align(line_layout)))
                     }
                 }
             } else {
@@ -8007,7 +8016,7 @@ impl LineWithInvisibles {
                         width += shaped_line.width;
                         len += shaped_line.len;
 
-                        fragments.push(LineFragment::Text(shaped_line));
+                        fragments.push(LineFragment::Text(baseline.align(shaped_line)));
                         layouts.push(Self {
                             width: mem::take(&mut width),
                             len: mem::take(&mut len),
@@ -8030,10 +8039,15 @@ impl LineWithInvisibles {
                         if row == max_line_count {
                             return layouts;
                         }
-                        row_style = style_for_row(row);
+                        let next_style = style_for_row(row);
+                        let changes_size = next_style.text.font_size != text_style.font_size;
+                        row_style = next_style;
                         text_style = &row_style.text;
                         font_size = text_style.font_size.to_pixels(window.rem_size());
                         line_height = text_style.line_height_in_pixels(window.rem_size());
+                        if changes_size {
+                            baseline = RowBaseline::new(text_style, font_size, window);
+                        }
                     }
 
                     if !line_chunk.is_empty() && !line_exceeded_max_len {
@@ -8114,6 +8128,14 @@ impl LineWithInvisibles {
         }
 
         layouts
+    }
+
+    // SUZURI: See `row_baseline`.
+    fn baseline(&self) -> Option<RowBaseline> {
+        self.fragments.iter().find_map(|fragment| match fragment {
+            LineFragment::Text(line) => Some(RowBaseline::of(line)),
+            LineFragment::Element { .. } => None,
+        })
     }
 
     fn add_point_diagnostic(&mut self, point_diagnostic: PointDiagnostic) {

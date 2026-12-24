@@ -6764,7 +6764,7 @@ fn render_cell_pieces(
     space: gpui::AbsoluteLength,
     pieces: &[CellPiece],
     math_color: Hsla,
-    markdown_element: &dyn Fn(&Entity<Markdown>) -> MarkdownElement,
+    markdown_element: &dyn Fn(&Entity<Markdown>) -> AnyElement,
 ) -> AnyElement {
     // `min_w_0` is load-bearing: as a flex item the markdown container would
     // otherwise take its min-content width, which for text measured without a
@@ -7326,7 +7326,25 @@ fn render_table_block(
                             colors.editor_foreground,
                             &|markdown| {
                                 let style = header_style.as_ref().filter(|_| is_header);
-                                cell_markdown_element(markdown, style.unwrap_or(&style_of_rows))
+                                let style = style.unwrap_or(&style_of_rows);
+                                let cx = &*block_cx.app;
+                                let mut font = look.font(cx);
+                                if is_header {
+                                    font.weight = match look {
+                                        Look::Writing => FontWeight::BOLD,
+                                        Look::Reading => TABLE_HEADER_WEIGHT,
+                                    };
+                                }
+                                let source = markdown.read(cx).source();
+                                level_text::on_baseline(
+                                    cell_markdown_element(markdown, style).into_any_element(),
+                                    source,
+                                    &level_text::fonts_of(source, &font, look, cx),
+                                    look.text_size(cx),
+                                    look,
+                                    block_cx.window,
+                                    cx,
+                                )
                             },
                         ),
                         &editor,
@@ -13696,6 +13714,7 @@ mod callout_title;
 mod comments;
 mod diagram_tab;
 mod frames_page;
+mod level_text;
 mod note_files;
 mod number_check;
 mod pdf_page;
