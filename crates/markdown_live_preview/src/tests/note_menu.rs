@@ -454,3 +454,36 @@ async fn the_menu_of_what_is_in_a_cell(is_reading: bool, cx: &mut TestAppContext
     assert_eq!(lines(&mut cx.cx), ["Open", "Open Beside"]);
     assert_eq!(cx.buffer_text(), format!("top\n\n{TABLE}\nend\n"));
 }
+
+/// How far the first line of the open menu is from the mouse.
+fn menu_from(
+    at: gpui::Point<Pixels>,
+    line: &'static str,
+    cx: &mut VisualTestContext,
+) -> (f32, f32) {
+    let bounds = cx
+        .debug_bounds(line)
+        .unwrap_or_else(|| panic!("{line} is not in the menu"));
+    (
+        f32::from(bounds.left() - at.x),
+        f32::from(bounds.top() - at.y),
+    )
+}
+
+#[gpui::test]
+async fn test_the_menu_of_a_page_opens_at_the_mouse(cx: &mut TestAppContext) {
+    let mut vault = read(cx, &[("Note.md", &long_note())], "Note.md").await;
+    vault
+        .cx
+        .simulate_resize(gpui::size(gpui::px(1400.), gpui::px(800.)));
+    frames(&mut vault);
+    switch(&mut vault);
+    let y = y_of(&mut vault, "para003");
+    let word = gpui::point(gpui::px(420.), gpui::px(y + 8.));
+    click(word, MouseButton::Right, vault.cx);
+    let (x, y) = menu_from(word, "MENU_ITEM-Cover the Page Below", vault.cx);
+    assert!(
+        (0. ..20.).contains(&x) && (0. ..20.).contains(&y),
+        "{x} {y}"
+    );
+}
