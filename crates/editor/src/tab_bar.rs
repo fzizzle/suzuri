@@ -87,10 +87,15 @@ mod tests {
         let project = Project::test(fs, [path!("/notes").as_ref()], cx).await;
         let (workspace, cx) =
             cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
-        show(TabBarVisibility::WhenSeveral, cx);
 
+        // The path says that a file is unsaved only where no tab does.
+        let names_unsaved = |editor: &Entity<Editor>, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| !is_item_below_tab_bar(editor, cx))
+        };
         let mut editors = Vec::new();
         for path in [path!("/notes/a.txt"), path!("/notes/b.txt")] {
+            // The command below changes it.
+            show(TabBarVisibility::WhenSeveral, cx);
             let buffer = project
                 .update(cx, |project, cx| project.open_local_buffer(path, cx))
                 .await
@@ -110,6 +115,7 @@ mod tests {
                     editor.breadcrumb_prefix(window, cx).is_some()
                 });
                 assert_eq!(has_icon, is_alone);
+                assert_eq!(names_unsaved(editor, cx), is_alone);
             }
 
             let editor = editors.last().expect("an open file");
@@ -129,6 +135,25 @@ mod tests {
                 written.contains(&format!("\"show\": {is_alone}")),
                 "{written}"
             );
+        }
+
+        // A file alone in the other half of the window, where the keys are.
+        show(TabBarVisibility::WhenSeveral, cx);
+        let alone = workspace.update_in(cx, |workspace, window, cx| {
+            let pane = workspace.active_pane().clone();
+            let other_pane =
+                workspace.split_pane(pane, workspace::SplitDirection::Right, window, cx);
+            let buffer = editors[0].read(cx).buffer().clone();
+            let editor =
+                cx.new(|cx| build_editor_with_project(project.clone(), buffer, window, cx));
+            let item = Box::new(editor.clone());
+            workspace.add_item(other_pane, item, None, true, true, window, cx);
+            editor
+        });
+        cx.run_until_parked();
+        assert!(names_unsaved(&alone, cx));
+        for editor in &editors {
+            assert!(!names_unsaved(editor, cx));
         }
     }
 }
