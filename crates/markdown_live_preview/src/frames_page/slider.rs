@@ -131,7 +131,13 @@ impl SliderRow {
     ) {
         let colors = cx.theme().colors();
         let (muted, text, accent) = (colors.text_muted, colors.text, colors.text_accent);
-        let (background, border) = (colors.editor_background, colors.border);
+        let background = colors.editor_background;
+        // Some have the lines between panes taken away, which are this color.
+        let track_color = if colors.border.a < 0.1 {
+            muted.opacity(0.3)
+        } else {
+            colors.border
+        };
         self.row = Some(row);
 
         let mut font = label_font.clone();
@@ -261,7 +267,7 @@ impl SliderRow {
             window.paint_quad(fill(bounds, color).corner_radii(radius));
         };
         let dot = point(across(state.position), middle);
-        paint_round(track, border, window);
+        paint_round(track, track_color, window);
         paint_round(
             Bounds::from_corners(track.origin, point(dot.x, track.bottom())),
             accent,
