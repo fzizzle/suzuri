@@ -31,7 +31,7 @@ use workspace::{ItemHandle, Workspace};
 
 use super::{
     BlockRenderKind, LivePreviewAddon, note_editor,
-    note_files::{self, Lookup},
+    note_files::{self, Lookup, OpenIn},
     reveal_source_on_mouse_down,
 };
 
@@ -692,7 +692,7 @@ fn render_page(
             let page = page.clone();
             window
                 .spawn(cx, async move |cx| {
-                    open_page(&workspace, page.path, page.index, cx).await
+                    open_page(&workspace, page.path, page.index, OpenIn::Place, cx).await
                 })
                 .detach_and_log_err(cx);
         })
@@ -703,11 +703,12 @@ async fn open_page(
     workspace: &Entity<Workspace>,
     path: PathBuf,
     page_index: usize,
+    place: OpenIn,
     cx: &mut AsyncWindowContext,
 ) -> anyhow::Result<()> {
     let item = workspace
         .update_in(cx, |workspace, window, cx| {
-            note_files::open_file(workspace, path, window, cx)
+            note_files::open_file(workspace, path, place, window, cx)
         })?
         .await?;
     cx.update(|window, cx| show_page(item.as_ref(), page_index, window, cx))
@@ -724,9 +725,11 @@ pub(crate) fn show_page(
 
 /// Opens the PDF a wikilink names. Unlike a note it may be in no project, as
 /// next to a note opened on its own.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn open_wikilinked_page(
     file: &str,
     page_index: usize,
+    place: OpenIn,
     note_directory: Option<PathBuf>,
     workspace: Entity<Workspace>,
     editor: WeakEntity<Editor>,
@@ -759,7 +762,7 @@ pub(crate) fn open_wikilinked_page(
                 });
                 return anyhow::Ok(());
             };
-            open_page(&workspace, path, page_index, cx).await
+            open_page(&workspace, path, page_index, place, cx).await
         })
         .detach_and_log_err(cx);
 }

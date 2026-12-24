@@ -19,6 +19,7 @@ mod comments;
 mod frames_page;
 mod mouse_before_paint;
 mod note_files;
+mod note_menu;
 mod number_check;
 mod pdf_page;
 mod playing_page;

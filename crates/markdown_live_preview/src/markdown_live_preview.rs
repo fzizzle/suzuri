@@ -56,6 +56,7 @@ pub use ask_again::AskMeLater;
 use before_edit::SourceForCommand;
 use callout_title::CalloutTitle;
 pub use frames_page::ExportedPage;
+use note_files::OpenIn;
 use reading::{
     measures::{CODE_SCALE, Measures, TABLE_HEADER_WEIGHT},
     page::{Look, Typesetting},
@@ -1371,6 +1372,10 @@ impl Addon for LivePreviewAddon {
 
     fn is_page(&self) -> bool {
         self.reading.on
+    }
+
+    fn context_menu(&self) -> Option<editor::AddonContextMenu> {
+        Some(note_menu::build)
     }
 
     fn link_at(
@@ -8381,8 +8386,15 @@ fn render_image_block(
                         {
                             addon.selected_image = Some(range);
                         }
-                        let menu =
-                            image_context_menu(image_path, editor.project().cloned(), window, cx);
+                        let project = editor.project().cloned();
+                        let menu = image_context_menu(
+                            cx.weak_entity(),
+                            menu_range.clone(),
+                            image_path,
+                            project,
+                            window,
+                            cx,
+                        );
                         editor.deploy_mouse_context_menu(event.position, menu, window, cx);
                         cx.notify();
                     })
@@ -8866,6 +8878,7 @@ fn open_rendered_link(
         _ => destination.to_string(),
     };
     open_markdown_link_from(
+        OpenIn::Place,
         editor,
         &destination,
         source_note.parent().map(Path::to_path_buf),
@@ -8880,10 +8893,20 @@ fn open_link(
     window: &mut Window,
     cx: &mut App,
 ) {
+    open_link_in(OpenIn::Place, editor, destination, window, cx);
+}
+
+fn open_link_in(
+    place: OpenIn,
+    editor: &WeakEntity<Editor>,
+    destination: &LinkDestination,
+    window: &mut Window,
+    cx: &mut App,
+) {
     match destination {
-        LinkDestination::Wikilink(target) => open_wikilink(editor, target, window, cx),
+        LinkDestination::Wikilink(target) => open_wikilink_in(place, editor, target, window, cx),
         LinkDestination::Markdown(destination) => {
-            open_markdown_link(editor, destination, window, cx)
+            open_markdown_link_from(place, editor, destination, None, window, cx)
         }
     }
 }
@@ -8899,12 +8922,13 @@ fn open_markdown_link(
     window: &mut Window,
     cx: &mut App,
 ) {
-    open_markdown_link_from(editor, destination, None, window, cx);
+    open_markdown_link_from(OpenIn::Place, editor, destination, None, window, cx);
 }
 
 /// `open_markdown_link`, resolving a relative path against `base_directory`
 /// instead of the editor's note when one is given.
 fn open_markdown_link_from(
+    place: OpenIn,
     editor: &WeakEntity<Editor>,
     destination: &str,
     base_directory: Option<PathBuf>,
@@ -9063,7 +9087,7 @@ fn open_markdown_link_from(
                 if let Some(target) = remote_target {
                     return workspace.open_resolved_path(target, window, cx);
                 }
-                note_files::open_file(workspace, path, window, cx)
+                note_files::open_file(workspace, path, place, window, cx)
             })?;
             let item = open.await?;
             if let Some(page_index) = pdf_page_index {
@@ -9088,6 +9112,16 @@ fn open_markdown_link_from(
 /// and only moves the cursor. A name no note answers to is reported in a
 /// toast rather than silently doing nothing.
 fn open_wikilink(editor: &WeakEntity<Editor>, target: &str, window: &mut Window, cx: &mut App) {
+    open_wikilink_in(OpenIn::Place, editor, target, window, cx);
+}
+
+fn open_wikilink_in(
+    place: OpenIn,
+    editor: &WeakEntity<Editor>,
+    target: &str,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let source_note = editor_source_note(editor, cx);
     let body_directory = callout_parent(editor, cx).and_then(|parent| parent.base_directory);
     let editor = &note_editor(editor, cx);
@@ -9113,6 +9147,7 @@ fn open_wikilink(editor: &WeakEntity<Editor>, target: &str, window: &mut Window,
         pdf_page::open_wikilinked_page(
             file,
             page_index,
+            place,
             source_directory,
             workspace,
             editor.clone(),
@@ -9143,6 +9178,7 @@ fn open_wikilink(editor: &WeakEntity<Editor>, target: &str, window: &mut Window,
             note_files::open_note_by_name(
                 note,
                 section,
+                place,
                 source_directory,
                 workspace,
                 editor.clone(),
@@ -9155,7 +9191,8 @@ fn open_wikilink(editor: &WeakEntity<Editor>, target: &str, window: &mut Window,
     };
 
     let open = workspace.update(cx, |workspace, cx| {
-        workspace.open_path(path, None, true, window, cx)
+        let pane = place.pane(workspace, window, cx);
+        workspace.open_path(path, pane, true, window, cx)
     });
     let origin = editor.clone();
     window
@@ -9217,7 +9254,7 @@ fn open_embedded_note(
         return;
     };
     workspace.update(cx, |workspace, cx| {
-        note_files::open_file(workspace, path, window, cx).detach_and_log_err(cx);
+        note_files::open_file(workspace, path, OpenIn::Place, window, cx).detach_and_log_err(cx);
     });
 }
 
@@ -10992,9 +11029,11 @@ fn local_image_path(destination: &str, base_directory: Option<&Path>) -> Option<
     std::fs::canonicalize(&path).ok()
 }
 
-/// The right-click menu for an image widget. Its reveal entry targets the
-/// image file, where the editor's default menu would target the note.
+/// The right-click menu for an image widget. What it copies is the image's
+/// line of the note, which shows the same image where it is pasted.
 fn image_context_menu(
+    editor: WeakEntity<Editor>,
+    range: Range<Anchor>,
     image_path: Option<PathBuf>,
     project: Option<Entity<Project>>,
     window: &mut Window,
@@ -11002,8 +11041,17 @@ fn image_context_menu(
 ) -> Entity<ContextMenu> {
     ContextMenu::build(window, cx, |menu, _, _| {
         let reveal_path = image_path.clone();
-        menu.item(
-            ContextMenuEntry::new(ui::utils::reveal_in_file_manager_label(false))
+        menu.entry("Copy", None, move |_, cx| {
+            let source = editor.read_with(cx, |editor, cx| {
+                let snapshot = editor.buffer().read(cx).snapshot(cx);
+                snapshot.text_for_range(range.clone()).collect::<String>()
+            });
+            if let Some(source) = source.log_err() {
+                cx.write_to_clipboard(ClipboardItem::new_string(source));
+            }
+        })
+        .item(
+            ContextMenuEntry::new("Show in Folder")
                 .disabled(image_path.is_none())
                 .handler(move |_, cx| {
                     let Some(path) = reveal_path.as_deref() else {
@@ -13774,6 +13822,7 @@ mod comments;
 mod diagram_tab;
 mod frames_page;
 mod note_files;
+mod note_menu;
 mod number_check;
 mod pdf_page;
 mod question_strip;

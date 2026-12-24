@@ -866,6 +866,19 @@ impl Editor {
         }
     }
 
+    pub(crate) fn addon_context_menu(
+        &mut self,
+        point: DisplayPoint,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<ui::ContextMenu>> {
+        let menu = self
+            .addons
+            .values()
+            .find_map(|addon| addon.context_menu())?;
+        menu(self, point, window, cx)
+    }
+
     /// Off while Vim takes the keys as commands.
     pub fn input_enabled(&self) -> bool {
         self.input_enabled
@@ -874,6 +887,12 @@ impl Editor {
 
 pub type BeforeEdit = fn(&mut Editor, Option<&dyn Action>, &mut Window, &mut Context<Editor>);
 pub type BeforeSelection = fn(&mut Editor, &mut Context<Editor>);
+pub type AddonContextMenu = fn(
+    &mut Editor,
+    DisplayPoint,
+    &mut Window,
+    &mut Context<Editor>,
+) -> Option<Entity<ui::ContextMenu>>;
 // SUZURI: end
 
 /// Addons allow storing per-editor state in other crates (e.g. Vim)
@@ -903,6 +922,12 @@ pub trait Addon: 'static {
     // `Editor::is_page`.
     fn is_page(&self) -> bool {
         false
+    }
+
+    // SUZURI: The menu of a right click, where the editor's own is not what is wanted. When the
+    // function gives none, the editor shows its own.
+    fn context_menu(&self) -> Option<AddonContextMenu> {
+        None
     }
 
     // SUZURI: What a plain click on the text of a page opens.
