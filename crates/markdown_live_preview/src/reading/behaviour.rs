@@ -111,6 +111,15 @@ pub(crate) fn register(
         }
         true
     }));
+    // The menu of the keyboard is about the line of the cursor.
+    subscriptions.push(on_page_if::<keys::OpenContextMenu>(
+        editor,
+        cx,
+        |editor, window, cx| {
+            place::settle_cursor(editor, place::Wanted::Anything, window, cx);
+            false
+        },
+    ));
     // The search starts from the cursor.
     subscriptions.push(on_page_if::<buffer_search::Deploy>(
         editor,
@@ -294,6 +303,11 @@ pub(super) fn bodies(editor: &Editor) -> Vec<Entity<Editor>> {
         .flat_map(|addon| &addon.callout_bodies)
         .filter_map(|body| body.state.lock().editor.clone())
         .collect()
+}
+
+/// Whether there is anything on the page to copy.
+pub(crate) fn has_selected_text(editor: &Editor, cx: &mut App) -> bool {
+    has_selection(editor) || selected_text(editor, cx).is_some()
 }
 
 /// The source of what is selected in a callout, a quote or an embedded note.

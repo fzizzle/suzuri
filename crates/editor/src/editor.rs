@@ -11391,7 +11391,10 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.request_autoscroll(Autoscroll::newest(), cx);
+        // SUZURI: Nobody sees the cursor of a page, so the menu does not go to it.
+        if !self.is_page() {
+            self.request_autoscroll(Autoscroll::newest(), cx);
+        }
         let position = self
             .selections
             .newest_display(&self.display_snapshot(cx))

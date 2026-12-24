@@ -1,7 +1,10 @@
 //! Where the text of a note is on the screen, through the callouts that draw a part of it, and
 //! the way to keep it there while everything around it is drawn anew.
 
-use std::ops::Range;
+use std::{
+    ops::Range,
+    time::{Duration, Instant},
+};
 
 use editor::{
     DisplayPoint, Editor,
@@ -19,9 +22,11 @@ use crate::{AppliedBlock, BodyMapping, CalloutParent, LivePreviewAddon, question
 const FRAMES_TO_SETTLE: usize = 5;
 
 /// A note that is being opened has to be parsed first, and the pictures in it are read from the
-/// disk. It is looked after for this long, or until nothing has moved for a while.
-const FRAMES_TO_OPEN: usize = 120;
-const FRAMES_WITHOUT_CHANGE: usize = 20;
+/// disk, which can take a while after everything else has come to rest. It is looked after for
+/// this long, or until the student does something in it.
+const TIME_TO_OPEN: Duration = Duration::from_secs(4);
+/// Until then the cursor is put to its own place too.
+const TIME_TO_PUT_CURSOR: Duration = Duration::from_secs(1);
 
 /// A text on the screen.
 #[derive(Clone)]
@@ -157,7 +162,7 @@ pub(super) fn line_height(editor: &mut Editor, window: &Window, cx: &Context<Edi
 
 /// Where the text at `position` is, from the top of the window, as it was drawn last. A folded
 /// callout stands for all that is in it.
-pub(super) fn screen_y(
+pub(crate) fn screen_y(
     editor: &mut Editor,
     position: Anchor,
     window: &Window,
@@ -242,30 +247,37 @@ pub(crate) fn first_text_on_screen(
 /// Shows the text a note is opened at where it was on the screen. The editor sees to that for its
 /// own lines, not for those that a callout draws.
 pub(crate) fn settle_opened_place(_: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
-    settle_opened_over_frames(FRAMES_TO_OPEN, 0, window, cx);
+    let opened = cx.background_executor().now();
+    settle_opened_over_frames(opened, None, window, cx);
 }
 
 fn settle_opened_over_frames(
-    left: usize,
-    unchanged: usize,
-    window: &mut Window,
+    opened: Instant,
+    cursor: Option<Range<Anchor>>,
+    window: &Window,
     cx: &mut Context<Editor>,
 ) {
-    if left == 0 || unchanged == FRAMES_WITHOUT_CHANGE {
-        return;
-    }
-    cx.on_next_frame(window, move |editor, window, cx| {
-        let unchanged = match opened_text_on_screen(editor, window, cx) {
-            OpenedText::NotDrawn => 0,
+    // A note that is closed meanwhile is let go.
+    after_frame(1, window, cx, move |_, editor, window, cx| {
+        let elapsed = cx
+            .background_executor()
+            .now()
+            .saturating_duration_since(opened);
+        let cursor_now = editor.selections.newest_anchor().range();
+        // What a click opens is not to move away from the pointer.
+        let is_moved = cursor.as_ref().is_some_and(|cursor| *cursor != cursor_now);
+        if elapsed >= TIME_TO_OPEN || (is_moved && elapsed >= TIME_TO_PUT_CURSOR) {
+            return;
+        }
+        match opened_text_on_screen(editor, window, cx) {
             OpenedText::OffBy(distance) if distance.abs() > px(1.) => {
                 let lines = distance / line_height(editor, window, cx);
                 editor.correct_opened_place(f64::from(lines), window, cx);
-                0
             }
-            OpenedText::OffBy(_) => unchanged + 1,
+            OpenedText::OffBy(_) | OpenedText::NotDrawn => {}
             OpenedText::Settled => return,
-        };
-        settle_opened_over_frames(left - 1, unchanged, window, cx);
+        }
+        settle_opened_over_frames(opened, Some(cursor_now), window, cx);
     });
 }
 

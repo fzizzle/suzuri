@@ -122,6 +122,11 @@ impl Editor {
         );
     }
 
+    /// Where the lines start, from the left edge of the window, as the editor was drawn last.
+    pub fn window_x_of_lines(&self) -> Option<gpui::Pixels> {
+        Some(self.last_position_map.as_ref()?.text_hitbox.left())
+    }
+
     /// Where the text at `position` starts, from the top of the window, and the height of its
     /// line, as the editor was drawn last. Inside a block it is the block.
     pub fn window_y_of_text(

@@ -9843,6 +9843,14 @@ impl CalloutBodyEditor {
         // the parent is a callout's body too.
         window
             .subscribe(&editor, cx, |body, event, window, cx| {
+                // A right click, and the menu it opens, give this editor the
+                // keys, which would be typed into nothing.
+                if matches!(event, EditorEvent::Focused) && !reading::is_reading(body.read(cx)) {
+                    note_editor(&body.downgrade(), cx)
+                        .update(cx, |note, cx| refocus_main_editor(note, window, cx))
+                        .log_err();
+                    return;
+                }
                 if !matches!(event, EditorEvent::SelectionsChanged { .. }) {
                     return;
                 }

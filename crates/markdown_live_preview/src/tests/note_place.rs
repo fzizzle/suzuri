@@ -285,3 +285,23 @@ async fn test_a_note_left_while_reading_opens_there(cx: &mut TestAppContext) {
         }
     }
 }
+
+/// A picture above the text can take longer to load than everything else on the page.
+#[gpui::test]
+async fn test_what_grows_late_does_not_move_the_text(cx: &mut TestAppContext) {
+    let boxed = callout("Long box", 0..60);
+    let tail = long_note().replace("para", "tail");
+    let note = format!("{}{boxed}\n{tail}", long_note());
+    let mut vault = open(cx, &[("Note.md", &note)]).await;
+    put_cursor(&mut vault, 0);
+    show(&mut vault, "line030", 90.);
+    let first = first_visible(&mut vault);
+    let y = y_of(&mut vault, &first);
+    close(&mut vault).await;
+    open_file(&mut vault, "Note.md").await;
+    active(&mut vault).update_in(vault.cx, |note, window, cx| {
+        note.correct_opened_place(-5., window, cx)
+    });
+    frames(&mut vault);
+    assert_at(&mut vault, &first, y);
+}

@@ -574,6 +574,15 @@ fn cursor_row_bounds(
         .style(cx)
         .text
         .line_height_in_pixels(window.rem_size());
+    // The cursor of a page is not drawn.
+    if reading::is_reading(editor) {
+        let head = editor.selections.newest_anchor().head();
+        if let Some(x) = editor.window_x_of_lines()
+            && let Some(y) = reading::screen_y(editor, head, window, cx)
+        {
+            return Bounds::new(point(x, y.start), size(px(0.), line_height));
+        }
+    }
     let cursor = editor.pixel_position_of_cursor(cx).unwrap_or_default();
     let snapshot = editor.snapshot(window, cx);
     let head = editor.selections.newest_display(&snapshot).head();

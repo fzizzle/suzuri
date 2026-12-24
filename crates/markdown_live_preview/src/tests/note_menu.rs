@@ -1,6 +1,7 @@
 //! The right-click menu of a note has what a student uses, and at most eight lines.
 
 use super::note_files::Vault;
+use super::reading_behaviour::{frames, long_note, read, switch, y_of};
 use super::*;
 use crate::reading::ToggleReadingMode;
 use gpui::{MouseButton, VisualTestContext};
@@ -82,6 +83,25 @@ fn choose(line: &'static str, cx: &mut VisualTestContext) {
 
 fn clipboard(cx: &mut VisualTestContext) -> Option<String> {
     cx.read_from_clipboard().and_then(|item| item.text())
+}
+
+/// In the first letter of `text`. No cursor has to be drawn there.
+pub(super) fn place_of(
+    text: &str,
+    editor: &Entity<Editor>,
+    cx: &mut VisualTestContext,
+) -> gpui::Point<Pixels> {
+    editor.update_in(cx, |editor, window, cx| {
+        let map = editor.display_snapshot(cx);
+        let start = editor.text(cx).find(text).expect("in the note");
+        let start = map.buffer_snapshot().anchor_after(MultiBufferOffset(start));
+        let y = editor.window_y_of_text(start, &map, window, cx);
+        let x = editor.window_x_of_lines().expect("the note is drawn");
+        gpui::point(
+            x + gpui::px(4.),
+            y.expect("the note is drawn").start + gpui::px(4.),
+        )
+    })
 }
 
 async fn open(note: &str, cx: &mut TestAppContext) -> EditorTestContext {
@@ -249,7 +269,104 @@ async fn test_a_page_that_is_read_is_not_cut(cx: &mut TestAppContext) {
     cx.dispatch_action(ToggleReadingMode);
     draw(&mut cx.cx);
     right_click_on("mdlp-formula-a-b", &mut cx.cx);
-    assert_eq!(lines(&mut cx.cx), ["Copy", "Copy LaTeX"]);
+    assert_eq!(lines(&mut cx.cx), ["Copy LaTeX"]);
+    choose("MENU_ITEM-Copy LaTeX", &mut cx.cx);
+
+    // Copy is there once there is something to copy.
+    cx.set_state("top\n\n«some wordsˇ» here\n\nend\n");
+    draw(&mut cx.cx);
+    let editor = cx.editor.clone();
+    let words = place_of("some words", &editor, &mut cx.cx);
+    click(words, MouseButton::Right, &mut cx.cx);
+    assert_eq!(lines(&mut cx.cx), ["Copy", "Cover the Page Below"]);
+    choose("MENU_ITEM-Copy", &mut cx.cx);
+    assert_eq!(clipboard(&mut cx.cx).as_deref(), Some("some words"));
+}
+
+#[gpui::test]
+async fn test_a_formula_is_cut_and_copied_whole(cx: &mut TestAppContext) {
+    let mut cx = open("ˇtop\n\n$$\na-b\n$$\n\nend\n", cx).await;
+    right_click_on("mdlp-formula-\na-b\n", &mut cx.cx);
+    choose("MENU_ITEM-Copy", &mut cx.cx);
+    assert_eq!(clipboard(&mut cx.cx).as_deref(), Some("$$\na-b\n$$"));
+    cx.assert_editor_state("top\n\nˇ$$\na-b\n$$\n\nend\n");
+
+    cx.set_state("ˇtop\n\n$$\na-b\n$$\n\nend\n");
+    draw(&mut cx.cx);
+    right_click_on("mdlp-formula-\na-b\n", &mut cx.cx);
+    choose("MENU_ITEM-Cut", &mut cx.cx);
+    assert_eq!(clipboard(&mut cx.cx).as_deref(), Some("$$\na-b\n$$"));
+    cx.assert_editor_state("top\n\nˇ\n\nend\n");
+}
+
+#[gpui::test]
+async fn test_the_keys_go_on_to_the_note_after_the_menu_of_a_callout(cx: &mut TestAppContext) {
+    let mut cx = open("topˇ\n\n> [!note] Box\n> with $e-f$ in it\n", cx).await;
+    cx.update(|window, _| window.activate_window());
+    draw(&mut cx.cx);
+    let body = only_callout_body(&mut cx);
+    right_click_on("mdlp-formula-e-f", &mut cx.cx);
+    choose("MENU_ITEM-Copy LaTeX", &mut cx.cx);
+    cx.simulate_input("x");
+    cx.assert_editor_state("topxˇ\n\n> [!note] Box\n> with $e-f$ in it\n");
+
+    // Its text has no menu.
+    let bounds = body.read_with(&cx.cx, |body, _| {
+        *body.last_bounds().expect("the callout is drawn")
+    });
+    let word = bounds.origin + gpui::point(gpui::px(8.), gpui::px(8.));
+    click(word, MouseButton::Right, &mut cx.cx);
+    cx.simulate_input("y");
+    cx.assert_editor_state("topxyˇ\n\n> [!note] Box\n> with $e-f$ in it\n");
+}
+
+#[gpui::test]
+async fn test_only_what_has_something_below_is_covered(cx: &mut TestAppContext) {
+    let mut cx = open("ˇtop\n\nend\n", cx).await;
+    let end = cx.pixel_position("top\n\neˇnd\n");
+    click(end, MouseButton::Right, &mut cx.cx);
+    assert_eq!(lines(&mut cx.cx), ["Cut", "Copy", "Paste"]);
+}
+
+#[gpui::test]
+async fn test_the_question_box_opens_at_the_line_of_a_page(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_global(db::AppDatabase::test_new()));
+    let mut vault = read(cx, &[("Note.md", &long_note())], "Note.md").await;
+    switch(&mut vault);
+    let line = y_of(&mut vault, "para006");
+    let left = vault.editor.read_with(vault.cx, |editor, _| {
+        f32::from(editor.window_x_of_lines().expect("the page is drawn"))
+    });
+    let word = gpui::point(gpui::px(left + 8.), gpui::px(line + 8.));
+    click(word, MouseButton::Right, vault.cx);
+    choose("MENU_ITEM-Ask Me About This Line…", vault.cx);
+    let question = vault
+        .cx
+        .debug_bounds("mdlp-question-box")
+        .expect("the box is open");
+    assert!(
+        (f32::from(question.left()) - left).abs() < 2.,
+        "{question:?}"
+    );
+    assert!(
+        (f32::from(question.bottom()) - line).abs() < 2.,
+        "{question:?}"
+    );
+}
+
+#[gpui::test]
+async fn test_the_menu_key_leaves_the_page_where_it_is(cx: &mut TestAppContext) {
+    let mut vault = read(cx, &[("Note.md", &long_note())], "Note.md").await;
+    switch(&mut vault);
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        editor.set_scroll_position(gpui::point(0., 40.), window, cx);
+    });
+    frames(&mut vault);
+    let before = y_of(&mut vault, "para030");
+    vault.cx.dispatch_action(editor::actions::OpenContextMenu);
+    frames(&mut vault);
+    assert!(lines(vault.cx).contains(&"Cover the Page Below"));
+    assert_eq!(y_of(&mut vault, "para030"), before);
 }
 
 #[gpui::test]
