@@ -7127,6 +7127,19 @@ fn push_cell_text<'a>(segments: &mut Vec<CellSegment<'a>>, text: &'a str) {
     });
 }
 
+/// The style of a cell's text with the alignment of its column. A Markdown
+/// element takes its alignment from the style, not from the box around it, so
+/// only this puts the lines of a text that wraps where the column asks.
+fn aligned(style: &MarkdownStyle, alignment: CellAlignment) -> MarkdownStyle {
+    let mut style = style.clone();
+    style.base_text_style.text_align = match alignment {
+        CellAlignment::Center => gpui::TextAlign::Center,
+        CellAlignment::Right => gpui::TextAlign::Right,
+        CellAlignment::Left | CellAlignment::None => gpui::TextAlign::Left,
+    };
+    style
+}
+
 /// What a table cell draws: its Markdown runs and the formulas between them.
 enum CellPiece {
     Text {
@@ -7144,6 +7157,7 @@ fn render_cell_pieces(
     pieces: &[CellPiece],
     on_formula_press: OnFormulaPress,
     math_color: Hsla,
+    alignment: CellAlignment,
     markdown_element: &dyn Fn(&Entity<Markdown>) -> AnyElement,
 ) -> AnyElement {
     // `min_w_0` is load-bearing: as a flex item the markdown container would
@@ -7160,6 +7174,12 @@ fn render_cell_pieces(
     h_flex()
         .min_w_0()
         .flex_wrap()
+        // The rows of pieces that wrap stand where the cell's text does.
+        .map(|this| match alignment {
+            CellAlignment::Center => this.justify_center(),
+            CellAlignment::Right => this.justify_end(),
+            _ => this,
+        })
         .children(pieces.iter().enumerate().map(|(index, piece)| {
             match piece {
                 CellPiece::Text {
@@ -7747,9 +7767,11 @@ fn render_table_block(
                             pieces,
                             on_formula_press.clone(),
                             colors.editor_foreground,
+                            alignment,
                             &|markdown| {
                                 let style = header_style.as_ref().filter(|_| is_header);
-                                let style = style.unwrap_or(&style_of_rows);
+                                let style = aligned(style.unwrap_or(&style_of_rows), alignment);
+                                let style = &style;
                                 let cx = &*block_cx.app;
                                 let mut font = look.font(cx);
                                 if is_header {
