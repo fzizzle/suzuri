@@ -298,14 +298,23 @@ jobs:
           cd target/release
           sha256sum suzuri-linux-x86_64.tar.gz | tee SHA256SUMS
 
-      - uses: actions/upload-artifact@v6
-        with:
+      - id: upload
+        continue-on-error: true
+        uses: actions/upload-artifact@v6
+        with: &app
           name: suzuri-study-linux-x86_64
           retention-days: 14
           if-no-files-found: error
           path: |
             target/release/suzuri-linux-x86_64.tar.gz
             target/release/SHA256SUMS
+          overwrite: true
+      # The network of these machines fails now and then, and the build is too long to lose.
+      - if: steps.upload.outcome == 'failure'
+        run: sleep 90
+      - if: steps.upload.outcome == 'failure'
+        uses: actions/upload-artifact@v6
+        with: *app
 
       # The program has to find all it needs in the tarball, here and on a system
       # with nothing else on it. The editor must not find any of that, because

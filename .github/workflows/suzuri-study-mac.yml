@@ -303,14 +303,23 @@ jobs:
           mv Zed-aarch64.dmg Suzuri-Study.dmg
           shasum -a 256 Suzuri-Study.dmg > SHA256SUMS
           cat SHA256SUMS
-      - uses: actions/upload-artifact@v6
-        with:
+      - id: upload
+        continue-on-error: true
+        uses: actions/upload-artifact@v6
+        with: &app
           name: Suzuri-Study-arm64${{ env.HAS_SPEECH != 'true' && '-without-speech' || '' }}
           retention-days: 14
           if-no-files-found: error
           path: |
             target/aarch64-apple-darwin/release/Suzuri-Study.dmg
             target/aarch64-apple-darwin/release/SHA256SUMS
+          overwrite: true
+      # The network of these machines fails now and then, and the build is too long to lose.
+      - if: steps.upload.outcome == 'failure'
+        run: sleep 90
+      - if: steps.upload.outcome == 'failure'
+        uses: actions/upload-artifact@v6
+        with: *app
 
       # From the disk image, which is all that the student gets. It comes after
       # the upload: a failure here is no reason to lose the app.

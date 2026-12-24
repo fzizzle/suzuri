@@ -15,7 +15,8 @@ jobs:
   voice-tests:
     if: github.repository == 'fzizzle/suzuri'
     # Nothing in it depends on the processor, and GitHub hardly ever has a Mac with
-    # Apple Silicon free.
+    # Apple Silicon free. It keeps nothing for the next run: it runs seldom, and
+    # the 10 GB that GitHub stores are needed for the apps.
     runs-on: macos-15-intel
     timeout-minutes: 120
     concurrency:
@@ -34,16 +35,10 @@ jobs:
           [ -n "$xcode" ] || { echo "no Xcode 26 on this runner image"; exit 1; }
           sudo xcode-select -s "$xcode"
           echo "using $xcode, macOS SDK $(xcrun --sdk macosx --show-sdk-version)"
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: voice-tests
       - uses: taiki-e/install-action@a6b2e2dcd845ddd7f509ce4f3ed3d922b80cc5d9
         with:
           tool: nextest
       - run: cargo nextest run --locked --no-run -p suzuri_voice -p suzuri_voice_ui
-      # Only a build that got through is worth keeping: what is stored under a name
-      # is never replaced.
-      - run: echo CACHE_ON_FAILURE=true >> "$GITHUB_ENV"
       - run: cargo nextest run --locked --no-fail-fast -p suzuri_voice
       - if: ${{ !cancelled() }}
         run: cargo nextest run --locked --no-fail-fast -p suzuri_voice_ui
