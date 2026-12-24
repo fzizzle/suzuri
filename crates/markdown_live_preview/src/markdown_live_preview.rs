@@ -515,9 +515,14 @@ fn attach_live_preview(
         editor.register_action::<editor::actions::Paste>(move |_, window, cx| {
             let handled = weak_editor
                 .update(cx, |editor, cx| {
-                    if is_selected_in_table(editor) {
+                    if is_selected_in_table(editor, cx) {
                         let text = cx.read_from_clipboard().and_then(|item| item.text());
                         return type_over_selected_cells(editor, text.as_deref(), window, cx);
+                    }
+                    if let Some(room) = beside::room_at_cursor(editor, cx)
+                        && cx.read_from_clipboard().is_some()
+                    {
+                        room.make(editor, window, cx);
                     }
                     editor::items::paste_clipboard_image(editor, cx)
                 })
@@ -530,7 +535,13 @@ fn attach_live_preview(
 
     subscriptions.extend([
         ignore_with_selected_cells::<editor::actions::Newline>(editor, cx),
+        ignore_with_selected_cells::<editor::actions::NewlineAbove>(editor, cx),
+        ignore_with_selected_cells::<editor::actions::NewlineBelow>(editor, cx),
         ignore_with_selected_cells::<editor::actions::Tab>(editor, cx),
+        ignore_with_selected_cells::<editor::actions::Backtab>(editor, cx),
+        ignore_with_selected_cells::<editor::actions::DeleteLine>(editor, cx),
+        ignore_with_selected_cells::<editor::actions::DeleteToPreviousWordStart>(editor, cx),
+        ignore_with_selected_cells::<editor::actions::DeleteToNextWordEnd>(editor, cx),
     ]);
 
     // Copy/Cut take a selected table row/column as text; cell editing and
@@ -910,6 +921,7 @@ fn attach_live_preview(
         decoration_passes: 0,
         markdown_blocks: HashMap::default(),
         callout_bodies: Vec::new(),
+        table_cells: Vec::new(),
         body_cache: Default::default(),
         selected_image: None,
         active_cell: None,
@@ -973,6 +985,12 @@ struct LivePreviewAddon {
     decoration_passes: usize,
     markdown_blocks: HashMap<(usize, usize), (String, Entity<Markdown>, Subscription)>,
     callout_bodies: Vec<Arc<CalloutBody>>,
+    /// The Markdown of the text in each table's cells, by where the table
+    /// starts, then by the data row (`None` for the header), the column and
+    /// the piece of the cell. Kept from one pass to the next, so that a table
+    /// drawn again after an edit does not show its cells empty until they are
+    /// parsed again.
+    table_cells: Vec<(Anchor, TableCells)>,
     body_cache: Arc<parking_lot::Mutex<CalloutBodyCache>>,
     /// The image widget currently selected (Obsidian-style click state),
     /// identified by its marker range.
@@ -1488,8 +1506,13 @@ impl Addon for LivePreviewAddon {
     }
 
     fn typed_text(&self) -> Option<editor::TypedText> {
-        let is_selected = self.selected_cells.is_some() || self.selected_table_unit.is_some();
-        is_selected.then_some(type_over_selected_cells as editor::TypedText)
+        if self.selected_cells.is_some() || self.selected_table_unit.is_some() {
+            return Some(type_over_selected_cells);
+        }
+        self.applied_blocks
+            .iter()
+            .any(|block| beside::has_ends_of_its_own(&block.kind))
+            .then_some(beside::type_beside_widget as editor::TypedText)
     }
 
     fn blocks_to_reveal_before(
@@ -2014,6 +2037,10 @@ impl TableStructure {
 struct ActiveTableCell {
     cell_range: Range<Anchor>,
     editor: Entity<Editor>,
+    /// What the field said when it was opened or last written into the note.
+    /// While it still says that, the note is left alone: another program can
+    /// have changed it since.
+    written: String,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -2021,6 +2048,8 @@ struct ActivePropertyEdit {
     frontmatter_range: Range<Anchor>,
     target: PropertyEditTarget,
     editor: Entity<Editor>,
+    /// As in [`ActiveTableCell`].
+    written: String,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -2729,6 +2758,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     let applied_blocks = std::mem::take(&mut addon.applied_blocks);
     let mut markdown_blocks = std::mem::take(&mut addon.markdown_blocks);
     let callout_bodies = std::mem::take(&mut addon.callout_bodies);
+    let table_cells = std::mem::take(&mut addon.table_cells);
     let body_cache = addon.body_cache.clone();
     let sheet = addon.sheet.clone();
 
@@ -2772,6 +2802,19 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             (start, body)
         })
         .filter(|(start, _)| callout_starts.contains(start))
+        .collect::<HashMap<_, _>>();
+
+    // The cells of a table that is still there, drawn again or not.
+    let table_starts = markers
+        .blocks
+        .iter()
+        .filter(|marker| matches!(marker.kind, BlockRenderKind::Table(_)))
+        .map(|marker| marker.range.start.to_offset(&snapshot))
+        .collect::<HashSet<_>>();
+    let mut table_cells = table_cells
+        .into_iter()
+        .map(|(start, cells)| (start.to_offset(&snapshot), cells))
+        .filter(|(start, _)| table_starts.contains(start))
         .collect::<HashMap<_, _>>();
 
     // Session restore can resurrect concealments saved as folds by older
@@ -3225,6 +3268,10 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         .collect::<HashSet<_>>();
     let mut new_applied_blocks = Vec::new();
     let mut block_ids_to_remove = HashSet::default();
+    // What a table that is drawn again was on the page, for the new one to
+    // start at, so that nothing below it moves for a frame.
+    let mut removed_tables = HashMap::default();
+    let mut display_snapshot = None;
     for mut applied in applied_blocks {
         let start = applied.range.start.to_offset(&snapshot).0;
         let end = applied.range.end.to_offset(&snapshot).0;
@@ -3256,6 +3303,24 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             continue;
         }
 
+        if let BlockRenderKind::Table(structure) = &applied.kind {
+            let display_snapshot =
+                display_snapshot.get_or_insert_with(|| editor.display_snapshot(cx));
+            let measured = display_snapshot
+                .block_for_id(BlockId::Custom(applied.block_id))
+                .map(|block| block.height())
+                .filter(|height| *height > 0);
+            if let Some(measured) = measured {
+                removed_tables.insert(
+                    start,
+                    RemovedTable {
+                        rows: structure.rows.len(),
+                        measured,
+                        estimate: applied.height_estimate,
+                    },
+                );
+            }
+        }
         block_ids_to_remove.insert(applied.block_id);
     }
 
@@ -3324,6 +3389,17 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 diagrams.update(cx, |diagrams, cx| {
                     diagrams.rows(&weak_editor, page.as_ref(), cx)
                 })
+            }
+            BlockRenderKind::Table(structure) => {
+                let start = marker.range.start.to_offset(&snapshot).0;
+                match removed_tables.get(&start) {
+                    Some(old) if old.rows == structure.rows.len() => old.measured,
+                    // Rows came or went, which the estimate knows the size of.
+                    Some(old) => {
+                        (old.measured + marker.height_estimate).saturating_sub(old.estimate)
+                    }
+                    None => marker.height_estimate,
+                }
             }
             _ => marker.height_estimate,
         };
@@ -3462,62 +3538,94 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 )
             }
             BlockRenderKind::Table(structure) => {
-                let cell_markdown = |text: &str, cx: &mut Context<Editor>| {
-                    cx.new(|cx| {
-                        // A pipe table row cannot contain a newline, so `<br>`
-                        // is the only way to break a line inside a cell; that
-                        // needs the HTML parser other blocks already enable.
-                        Markdown::new_with_options(
-                            SharedString::from(text.to_string()),
-                            language_registry.clone(),
-                            None,
-                            markdown::MarkdownOptions {
-                                parse_html: true,
-                                ..Default::default()
-                            },
-                            cx,
-                        )
-                    })
-                };
-                let mut cell_pieces = |range: &Range<Anchor>, cx: &mut Context<Editor>| {
-                    let start = range.start.to_offset(&snapshot);
-                    let end = range.end.to_offset(&snapshot);
-                    let text: String = snapshot.text_for_range(start..end).collect();
-                    let text = comments::without_comments(text.trim());
-                    let text = wikilink_link_text(text.trim()).into_owned();
-                    split_cell_math(&text)
-                        .into_iter()
-                        .map(|piece| match piece {
-                            CellSegment::Text {
-                                text,
-                                space_before,
-                                space_after,
-                            } => CellPiece::Text {
-                                markdown: cell_markdown(text, cx),
-                                space_before,
-                                space_after,
-                            },
-                            CellSegment::Math(source) => {
-                                let key = MathKey {
-                                    source: SharedString::from(source.to_string()),
-                                    style: MathStyle::Inline,
-                                };
-                                block_math.push(key.clone());
-                                CellPiece::Math(key)
+                let table_start = marker.range.start.to_offset(&snapshot);
+                let mut kept_cells = table_cells.remove(&table_start).unwrap_or_default();
+                let mut used_cells = TableCells::default();
+                // A cell keeps its Markdown through an edit: a new one is empty
+                // until it is parsed, which would show the cell blank for a
+                // frame. Reset to other text, the old parse stays in view
+                // until the new one is ready.
+                let mut cell_markdown =
+                    |text: &str, key: (Option<usize>, usize, usize), cx: &mut Context<Editor>| {
+                        let markdown = match kept_cells.remove(&key) {
+                            Some(markdown) => {
+                                markdown.update(cx, |markdown, cx| {
+                                    markdown.reset(SharedString::from(text.to_string()), cx)
+                                });
+                                markdown
                             }
-                        })
-                        .collect::<Vec<_>>()
-                };
+                            None => cx.new(|cx| {
+                                // A pipe table row cannot contain a newline, so `<br>`
+                                // is the only way to break a line inside a cell; that
+                                // needs the HTML parser other blocks already enable.
+                                Markdown::new_with_options(
+                                    SharedString::from(text.to_string()),
+                                    language_registry.clone(),
+                                    None,
+                                    markdown::MarkdownOptions {
+                                        parse_html: true,
+                                        ..Default::default()
+                                    },
+                                    cx,
+                                )
+                            }),
+                        };
+                        used_cells.insert(key, markdown.clone());
+                        markdown
+                    };
+                let mut cell_pieces =
+                    |range: &Range<Anchor>,
+                     row: Option<usize>,
+                     column: usize,
+                     cx: &mut Context<Editor>| {
+                        let start = range.start.to_offset(&snapshot);
+                        let end = range.end.to_offset(&snapshot);
+                        let text: String = snapshot.text_for_range(start..end).collect();
+                        let text = comments::without_comments(text.trim());
+                        let text = wikilink_link_text(text.trim()).into_owned();
+                        split_cell_math(&text)
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, piece)| match piece {
+                                CellSegment::Text {
+                                    text,
+                                    space_before,
+                                    space_after,
+                                } => CellPiece::Text {
+                                    markdown: cell_markdown(text, (row, column, index), cx),
+                                    space_before,
+                                    space_after,
+                                },
+                                CellSegment::Math(source) => {
+                                    let key = MathKey {
+                                        source: SharedString::from(source.to_string()),
+                                        style: MathStyle::Inline,
+                                    };
+                                    block_math.push(key.clone());
+                                    CellPiece::Math(key)
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                    };
                 let header_markdown: Vec<Vec<CellPiece>> = structure
                     .header
                     .iter()
-                    .map(|range| cell_pieces(range, cx))
+                    .enumerate()
+                    .map(|(column, range)| cell_pieces(range, None, column, cx))
                     .collect();
                 let rows_markdown: Vec<Vec<Vec<CellPiece>>> = structure
                     .rows
                     .iter()
-                    .map(|row| row.iter().map(|range| cell_pieces(range, cx)).collect())
+                    .enumerate()
+                    .map(|(row, cells)| {
+                        cells
+                            .iter()
+                            .enumerate()
+                            .map(|(column, range)| cell_pieces(range, Some(row), column, cx))
+                            .collect()
+                    })
                     .collect();
+                table_cells.insert(table_start, used_cells);
                 let column_metrics = table_column_metrics(structure, &snapshot);
                 render_table_block(
                     structure.clone(),
@@ -3949,6 +4057,10 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         addon.last_pass_at = cx.background_executor().now();
         addon.markdown_blocks = markdown_blocks;
         addon.callout_bodies = callout_bodies.into_values().collect();
+        addon.table_cells = table_cells
+            .into_iter()
+            .map(|(start, cells)| (snapshot.anchor_before(start), cells))
+            .collect();
     }
     if let Some(page_plan) = page_plan {
         page_plan.apply(editor, cx);
@@ -4038,9 +4150,10 @@ impl gpui::Element for ClipLeft {
         let mask = self.mask(window);
         window.with_content_mask(Some(mask), |window| {
             let hitbox = self.beside.as_ref().map(|beside| {
+                let bottom = beside.foot.unwrap_or(bounds.bottom());
                 let line = gpui::Bounds::from_corners(
                     gpui::point(self.text_left, bounds.top()),
-                    gpui::point(beside.right, bounds.bottom()),
+                    gpui::point(beside.right, bottom.max(bounds.bottom())),
                 );
                 window.insert_hitbox(line, gpui::HitboxBehavior::Normal)
             });
@@ -4053,14 +4166,14 @@ impl gpui::Element for ClipLeft {
         &mut self,
         _id: Option<&gpui::GlobalElementId>,
         _inspector_id: Option<&gpui::InspectorElementId>,
-        _bounds: gpui::Bounds<gpui::Pixels>,
+        bounds: gpui::Bounds<gpui::Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
         hitbox: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
         if let Some((beside, hitbox)) = self.beside.take().zip(hitbox.take()) {
-            beside.listen(hitbox, window);
+            beside.listen(hitbox, bounds.bottom(), window);
         }
         let mask = self.mask(window);
         window.with_content_mask(Some(mask), |window| self.child.paint(window, cx));
@@ -5712,6 +5825,21 @@ struct TableColumnMetrics {
 const MIN_TABLE_COLUMN_CHARACTERS: f32 = 3.;
 const MAX_TABLE_COLUMN_CHARACTERS: f32 = 60.;
 
+impl TableColumnMetrics {
+    /// Makes room for the text of one more cell of the column.
+    fn take_in(&mut self, text: &str) {
+        let length = text.trim().chars().count() as f32;
+        let longest_word = longest_unbreakable_run(text) as f32;
+        self.length = self.length.max(length);
+        self.natural = self
+            .natural
+            .max(length.clamp(MIN_TABLE_COLUMN_CHARACTERS, MAX_TABLE_COLUMN_CHARACTERS));
+        self.minimum = self
+            .minimum
+            .max(longest_word.clamp(MIN_TABLE_COLUMN_CHARACTERS, MAX_TABLE_COLUMN_CHARACTERS));
+    }
+}
+
 fn table_column_metrics(
     structure: &TableStructure,
     snapshot: &MultiBufferSnapshot,
@@ -5737,16 +5865,8 @@ fn table_column_metrics(
             let start = range.start.to_offset(snapshot);
             let end = range.end.to_offset(snapshot);
             let text: String = snapshot.text_for_range(start..end).collect();
-            let length = text.trim().chars().count() as f32;
-            let longest_word = longest_unbreakable_run(&text) as f32;
             if let Some(column) = metrics.get_mut(index) {
-                column.length = column.length.max(length);
-                column.natural = column
-                    .natural
-                    .max(length.clamp(MIN_TABLE_COLUMN_CHARACTERS, MAX_TABLE_COLUMN_CHARACTERS));
-                column.minimum = column.minimum.max(
-                    longest_word.clamp(MIN_TABLE_COLUMN_CHARACTERS, MAX_TABLE_COLUMN_CHARACTERS),
-                );
+                column.take_in(&text);
             }
         }
     };
@@ -5860,8 +5980,9 @@ fn fit_table_column_widths(
     widths
 }
 
-/// Starts editing a table cell: mounts a focused single-line editor over it,
-/// committing on enter/tab/blur and cancelling on escape.
+/// Starts editing a table cell: mounts a focused editor over it, in the
+/// note's own letter and wrapping at the cell's width, committing on
+/// enter/tab/blur and cancelling on escape.
 ///
 /// The cursor goes to the sign of a formula that was `pressed` in it.
 fn start_cell_edit(
@@ -5917,8 +6038,19 @@ fn start_cell_edit(
     let end = cell_range.end.to_offset(&snapshot);
     let text: String = snapshot.text_for_range(start..end).collect();
 
+    let is_header = structure.header.contains(&cell_range);
     let cell_editor = cx.new(|cx| {
-        let mut editor = Editor::single_line(window, cx);
+        // Not a single line, which scrolls sideways and shows only the end of
+        // what is written. Its line breaks are never made: Enter ends the cell.
+        let mut editor = Editor::auto_height_unbounded(1, window, cx);
+        editor.set_soft_wrap_mode(SoftWrap::EditorWidth, cx);
+        // Else room is kept at the right, and the text wraps too early.
+        editor.set_page_column(Some(editor::PageColumn::FULL), cx);
+        let mut style = Look::Writing.text_style(cx);
+        if is_header {
+            style.font_weight = Some(FontWeight::BOLD);
+        }
+        editor.set_text_style_refinement(style);
         editor.set_text(text.trim(), window, cx);
         if let Some(place) = pressed.and_then(|pressed| pressed.place_in(text.trim())) {
             let place = MultiBufferOffset(place);
@@ -5930,11 +6062,23 @@ fn start_cell_edit(
     });
 
     let mut subscriptions = Vec::new();
-    main_editor.update(cx, |_, cx| {
+    main_editor.update(cx, |editor, cx| {
+        // A click elsewhere that brings the window back takes the keys before
+        // the cell has them again, so the cell hears of no blur.
+        let focus_handle = editor.focus_handle(cx);
+        subscriptions.push(cx.on_focus(&focus_handle, window, |editor, _, cx| {
+            commit_active_cell(editor, cx);
+        }));
         subscriptions.push(cx.subscribe_in(
             &cell_editor,
             window,
             |editor, blurred, event: &EditorEvent, window, cx| {
+                // The column grows with what is written, so the table is
+                // drawn again at each letter.
+                if matches!(event, EditorEvent::BufferEdited) {
+                    cx.notify();
+                    return;
+                }
                 // Only commit if this editor is still the active cell: when
                 // Tab moves editing to the next cell, the old editor's blur
                 // must not commit (and clear) the new one.
@@ -6013,6 +6157,7 @@ fn start_cell_edit(
             addon.selected_cells = None;
             addon.active_cell = Some(ActiveTableCell {
                 cell_range,
+                written: cell_editor.read(cx).text(cx),
                 editor: cell_editor,
                 _subscriptions: subscriptions,
             });
@@ -6401,10 +6546,26 @@ fn clear_selected_table_cells(weak_editor: &WeakEntity<Editor>, cx: &mut App) ->
     })
 }
 
-fn is_selected_in_table(editor: &Editor) -> bool {
-    editor
-        .addon::<LivePreviewAddon>()
-        .is_some_and(|addon| addon.typed_text().is_some())
+/// Whether cells, a row or a column of a table are selected, and the table is
+/// still drawn. While it is not, nothing shows that keys are for them.
+fn is_selected_in_table(editor: &Editor, cx: &App) -> bool {
+    let Some(addon) = editor.addon::<LivePreviewAddon>() else {
+        return false;
+    };
+    let cells = addon
+        .selected_cells
+        .as_ref()
+        .map(|cells| &cells.table_range);
+    let unit = addon.selected_table_unit.as_ref();
+    let Some(table) = cells.or(unit.map(|unit| &unit.table_range)) else {
+        return false;
+    };
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let start = table.start.to_offset(&snapshot);
+    addon.applied_blocks.iter().any(|block| {
+        matches!(block.kind, BlockRenderKind::Table(_))
+            && block.range.start.to_offset(&snapshot) == start
+    })
 }
 
 /// Writes text over the selected cells, in the first of them, which opens for more. The cursor is
@@ -6418,7 +6579,7 @@ fn type_over_selected_cells(
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> bool {
-    if !is_selected_in_table(editor) {
+    if !is_selected_in_table(editor, cx) {
         return false;
     }
     let first = selected_cells_in_table(editor, cx).and_then(|(rows, columns, structure)| {
@@ -6447,7 +6608,7 @@ fn ignore_with_selected_cells<A: Action>(
     let weak_editor = cx.weak_entity();
     editor.register_action::<A>(move |_, _, cx| {
         let is_ignored = weak_editor
-            .read_with(cx, |editor, _| is_selected_in_table(editor))
+            .read_with(cx, |editor, cx| is_selected_in_table(editor, cx))
             .unwrap_or(false);
         if !is_ignored {
             cx.propagate();
@@ -6558,7 +6719,11 @@ fn write_active_cell(editor: &mut Editor, cx: &mut Context<Editor>) {
     else {
         return;
     };
-    let text = active.editor.read(cx).text(cx).replace('\n', " ");
+    let field = active.editor.read(cx).text(cx);
+    if field.trim() == active.written.trim() {
+        return;
+    }
+    let text = field.replace('\n', " ");
     let snapshot = editor.buffer().read(cx).snapshot(cx);
     let start = active.cell_range.start.to_offset(&snapshot);
     let end = active.cell_range.end.to_offset(&snapshot);
@@ -6591,6 +6756,7 @@ fn write_active_cell(editor: &mut Editor, cx: &mut Context<Editor>) {
         && let Some(active) = &mut addon.active_cell
     {
         active.cell_range = written;
+        active.written = field;
     }
     cx.notify();
 }
@@ -7128,6 +7294,32 @@ fn push_cell_text<'a>(segments: &mut Vec<CellSegment<'a>>, text: &'a str) {
     });
 }
 
+/// The style of a cell's text with the alignment of its column. A Markdown
+/// element takes its alignment from the style, not from the box around it, so
+/// only this puts the lines of a text that wraps where the column asks.
+fn aligned(style: &MarkdownStyle, alignment: CellAlignment) -> MarkdownStyle {
+    let mut style = style.clone();
+    style.base_text_style.text_align = match alignment {
+        CellAlignment::Center => gpui::TextAlign::Center,
+        CellAlignment::Right => gpui::TextAlign::Right,
+        CellAlignment::Left | CellAlignment::None => gpui::TextAlign::Left,
+    };
+    style
+}
+
+/// A table's block as it was on the page, when a new one takes its place.
+struct RemovedTable {
+    rows: usize,
+    /// Its height in rows, as the page measured it.
+    measured: u32,
+    /// The height it was first drawn at, before it was measured.
+    estimate: u32,
+}
+
+/// The Markdown of the texts in one table's cells: the data row (`None` for the
+/// header), the column, and the index of the piece in the cell.
+type TableCells = HashMap<(Option<usize>, usize, usize), Entity<Markdown>>;
+
 /// What a table cell draws: its Markdown runs and the formulas between them.
 enum CellPiece {
     Text {
@@ -7145,6 +7337,7 @@ fn render_cell_pieces(
     pieces: &[CellPiece],
     on_formula_press: OnFormulaPress,
     math_color: Hsla,
+    alignment: CellAlignment,
     markdown_element: &dyn Fn(&Entity<Markdown>) -> AnyElement,
 ) -> AnyElement {
     // `min_w_0` is load-bearing: as a flex item the markdown container would
@@ -7161,6 +7354,12 @@ fn render_cell_pieces(
     h_flex()
         .min_w_0()
         .flex_wrap()
+        // The rows of pieces that wrap stand where the cell's text does.
+        .map(|this| match alignment {
+            CellAlignment::Center => this.justify_center(),
+            CellAlignment::Right => this.justify_end(),
+            _ => this,
+        })
         .children(pieces.iter().enumerate().map(|(index, piece)| {
             match piece {
                 CellPiece::Text {
@@ -7455,9 +7654,25 @@ fn render_table_block(
         } else {
             gpui::px(0.)
         };
-        // The grid needs its explicit content width: fixed-width cells only
-        // overflow their rows visually, so without it the scroll container
-        // measures no overflow and refuses to scroll.
+        // What is being written in a cell is not in the note yet, so its
+        // column is made as wide as that text asks, not the saved one.
+        let mut column_metrics = column_metrics.clone();
+        if let (Some(snapshot), Some(active), Some(active_editor)) =
+            (&resolved, &active_range, &active_editor)
+        {
+            let column = std::iter::once(&structure.header)
+                .chain(&structure.rows)
+                .find_map(|cells| {
+                    cells.iter().position(|cell| {
+                        let start = cell.start.to_offset(snapshot).0;
+                        let end = cell.end.to_offset(snapshot).0;
+                        *active == (start..end)
+                    })
+                });
+            if let Some(column) = column.and_then(|column| column_metrics.get_mut(column)) {
+                column.take_in(&active_editor.read(block_cx.app).text(block_cx.app));
+            }
+        }
         let column_widths = match &measures {
             None => fit_table_column_widths(&column_metrics, room.width, column_width),
             Some(measures) => {
@@ -7479,6 +7694,9 @@ fn render_table_block(
             .iter()
             .fold(gpui::px(0.), |total, width| total + *width)
             + gpui::px(if look.is_reading() { 1. } else { 0. });
+        // The grid needs its explicit content width: fixed-width cells only
+        // overflow their rows visually, so without it the scroll container
+        // measures no overflow and refuses to scroll.
         let grid_width = handle_width + table_width;
         let table_left = room.left + ((room.width - table_width) / 2.).max(gpui::px(0.)).floor();
 
@@ -7721,7 +7939,11 @@ fn render_table_block(
                 cell = cell
                     .when(editable, |this| {
                         this.on_mouse_up(MouseButton::Middle, move |_, window, cx| {
-                            if let Some(text) = middle_click_text(cx) {
+                            // Pressed in the text, it has been selecting there.
+                            let is_selecting = paste_editor
+                                .read_with(cx, |editor, _| editor.has_pending_selection())
+                                .unwrap_or(true);
+                            if !is_selecting && let Some(text) = middle_click_text(cx) {
                                 cx.stop_propagation();
                                 let cell = paste_range.clone();
                                 write_in_cell(&paste_editor, cell, &text, window, cx);
@@ -7748,9 +7970,11 @@ fn render_table_block(
                             pieces,
                             on_formula_press.clone(),
                             colors.editor_foreground,
+                            alignment,
                             &|markdown| {
                                 let style = header_style.as_ref().filter(|_| is_header);
-                                let style = style.unwrap_or(&style_of_rows);
+                                let style = aligned(style.unwrap_or(&style_of_rows), alignment);
+                                let style = &style;
                                 let cx = &*block_cx.app;
                                 let mut font = look.font(cx);
                                 if is_header {
@@ -8515,9 +8739,6 @@ fn image_width_range(image_markdown: &str) -> Option<Range<usize>> {
     Some(alt_start + width.start..alt_start + width.end)
 }
 
-/// An Obsidian-style image widget: click to select, showing a border, a
-/// corner drag handle that resizes by rewriting `|width` into the source,
-/// and a code button that reveals the raw markdown.
 /// Selects a picture that was pressed. The cursor goes after it on its line, or what is typed next
 /// would go to where the cursor was before. A callout's body shows a copy, which has none.
 fn select_image(
@@ -8543,6 +8764,9 @@ fn select_image(
     });
 }
 
+/// An Obsidian-style image widget: click to select, showing a border, a
+/// corner drag handle that resizes by rewriting `|width` into the source,
+/// and a code button that reveals the raw markdown.
 fn render_image_block(
     markdown: Entity<Markdown>,
     editor: WeakEntity<Editor>,
@@ -10984,7 +11208,12 @@ fn install_property_editor(
     cx: &mut App,
 ) {
     let mut subscriptions = Vec::new();
-    main_editor.update(cx, |_, cx| {
+    main_editor.update(cx, |editor, cx| {
+        // As for a cell in `start_cell_edit`.
+        let focus_handle = editor.focus_handle(cx);
+        subscriptions.push(cx.on_focus(&focus_handle, window, |editor, _, cx| {
+            commit_active_property(editor, cx);
+        }));
         subscriptions.push(cx.subscribe_in(
             &property_editor,
             window,
@@ -11064,6 +11293,7 @@ fn install_property_editor(
             addon.active_property = Some(ActivePropertyEdit {
                 frontmatter_range,
                 target,
+                written: property_editor.read(cx).text(cx),
                 editor: property_editor,
                 _subscriptions: subscriptions,
             });
@@ -11119,6 +11349,10 @@ fn write_active_value(editor: &mut Editor, cx: &mut Context<Editor>) {
     let PropertyEditTarget::Value { key } = &active.target else {
         return;
     };
+    let field = active.editor.read(cx).text(cx);
+    if field.trim() == active.written.trim() {
+        return;
+    }
     let text = property_text(active, cx);
     let snapshot = editor.buffer().read(cx).snapshot(cx);
     let Some((span, current)) =
@@ -11144,6 +11378,11 @@ fn write_active_value(editor: &mut Editor, cx: &mut Context<Editor>) {
             cx,
         );
     });
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
+        && let Some(active) = &mut addon.active_property
+    {
+        active.written = field;
+    }
     cx.notify();
 }
 

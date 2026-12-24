@@ -314,3 +314,48 @@ async fn test_a_box_has_its_own_middle(cx: &mut TestAppContext) {
         toggle_reading(&mut vault);
     }
 }
+
+#[test]
+fn test_a_cell_takes_the_alignment_of_its_column() {
+    let style = MarkdownStyle::default();
+    for (alignment, expected) in [
+        (CellAlignment::Right, gpui::TextAlign::Right),
+        (CellAlignment::Center, gpui::TextAlign::Center),
+        (CellAlignment::Left, gpui::TextAlign::Left),
+        (CellAlignment::None, gpui::TextAlign::Left),
+    ] {
+        assert_eq!(
+            aligned(&style, alignment).base_text_style.text_align,
+            expected,
+            "{alignment:?}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn test_the_rows_of_a_wrapped_cell_stand_where_its_column_aligns_them(
+    cx: &mut TestAppContext,
+) {
+    // The first text fills a row of the narrow cell, so the formula and the
+    // short text after it are on a row of their own, with room beside them.
+    let words = "many words that fill a whole row of this narrow cell and then more";
+    let note = format!("| Name | Number |\n| --- | ---: |\n| x | {words} $a$ end |\n");
+    let mut vault = open(cx, &note).await;
+    resize(&mut vault, 300.);
+    for mode in ["writing", "reading"] {
+        let cell = bounds(&mut vault, "mdlp-cell-0-1");
+        let last = bounds(&mut vault, "mdlp-cell-0-1-piece-2");
+        let first = bounds(&mut vault, "mdlp-cell-0-1-piece-0");
+        assert!(
+            last.top() >= first.bottom() - px(1.),
+            "{mode}: the last piece is on a row below the first: {first:?} {last:?}"
+        );
+        let beside = cell.right() - last.right();
+        assert!(
+            beside >= px(-1.) && beside < px(20.),
+            "{mode}: the last row ends at the right of the cell, not {beside} before it: \
+             {cell:?} {last:?}"
+        );
+        toggle_reading(&mut vault);
+    }
+}

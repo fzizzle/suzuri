@@ -4,7 +4,10 @@ use super::beside::{finished_note, set_note, type_text};
 use super::column::{bounds, draw, open};
 use super::note_files::Vault;
 use super::*;
-use editor::actions::{Backspace, MoveLeft, MoveRight, Newline, Paste};
+use editor::actions::{
+    Backspace, DeleteLine, DeleteToNextWordEnd, DeleteToPreviousWordStart, MoveLeft, MoveRight,
+    Newline, NewlineBelow, Paste,
+};
 use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, point, px};
 use zed_actions::editor::{MoveDown, MoveUp};
 
@@ -87,6 +90,100 @@ async fn test_typing_with_a_selected_column_writes_nothing(cx: &mut TestAppConte
     assert_eq!(finished_note(&mut vault), NOTE.replace("top", "xop"));
 }
 
+/// The cursor is somewhere else in the note, where nobody looks.
+#[gpui::test]
+async fn test_no_key_changes_the_text_elsewhere_while_cells_are_selected(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    set_note(&mut vault, NOTE);
+    put_cursor(&mut vault, 1);
+    drag_over_cells(&mut vault);
+    vault
+        .cx
+        .dispatch_action(DeleteToPreviousWordStart::default());
+    vault.cx.dispatch_action(DeleteToNextWordEnd::default());
+    vault.cx.dispatch_action(NewlineBelow);
+    vault.cx.dispatch_action(DeleteLine);
+    draw(&mut vault);
+    assert_eq!(text(&mut vault), NOTE);
+}
+
+/// What was selected in a table does not keep the keys once the table is gone from the page.
+#[gpui::test]
+async fn test_typing_goes_to_the_cursor_once_no_table_is_drawn(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    set_note(&mut vault, NOTE);
+    click(&mut vault, "mdlp-column-handle-1");
+    vault.cx.dispatch_action(ToggleLivePreview);
+    draw(&mut vault);
+    type_text(&mut vault, "x");
+    assert_eq!(text(&mut vault), format!("x{NOTE}"));
+}
+
+fn put_cursor(vault: &mut Vault, place: usize) {
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([MultiBufferOffset(place)..MultiBufferOffset(place)]);
+        });
+    });
+    draw(vault);
+}
+
+/// At the start of a table, or after its last `|`, a letter would break it or not be shown.
+#[gpui::test]
+async fn test_what_is_typed_at_an_end_of_a_widget_gets_a_line_of_its_own(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    let table = "| a | b |\n| - | - |\n| 1 | 2 |";
+
+    let first = format!("{table}\n\nend\n");
+    set_note(&mut vault, &first);
+    put_cursor(&mut vault, first.len() - 2);
+    for _ in 0..3 {
+        vault.cx.dispatch_action(MoveUp);
+        draw(&mut vault);
+    }
+    type_text(&mut vault, "xy");
+    assert_eq!(text(&mut vault), format!("xy\n\n{first}"));
+
+    let last = format!("top\n\n{table}");
+    set_note(&mut vault, &last);
+    for _ in 0..3 {
+        vault.cx.dispatch_action(MoveDown);
+        draw(&mut vault);
+    }
+    type_text(&mut vault, "xy");
+    assert_eq!(text(&mut vault), format!("{last}\n\nxy"));
+
+    set_note(&mut vault, &first);
+    vault
+        .cx
+        .update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("word".into())));
+    vault.cx.dispatch_action(Paste);
+    draw(&mut vault);
+    assert_eq!(text(&mut vault), format!("word\n\n{first}"));
+
+    let properties = "---\ntitle: One\n---";
+    set_note(&mut vault, &format!("{properties}\n\nend\n"));
+    type_text(&mut vault, "xy");
+    assert_eq!(text(&mut vault), format!("{properties}\n\nxy\n\nend\n"));
+}
+
+/// A table is drawn from its second line on, while the rest of it is still being typed.
+#[gpui::test]
+async fn test_a_table_can_be_typed_by_hand(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    let lines = ["| a | b |", "| - | - |", "|1|2|", "| 3 | 4 |"];
+    set_note(&mut vault, "");
+    for (index, line) in lines.iter().enumerate() {
+        if index > 0 {
+            vault.cx.dispatch_action(Newline);
+        }
+        for letter in line.chars() {
+            type_text(&mut vault, &letter.to_string());
+        }
+    }
+    assert_eq!(text(&mut vault), lines.join("\n"));
+}
+
 #[gpui::test]
 async fn test_a_field_stays_open_while_another_window_is_in_front(cx: &mut TestAppContext) {
     let mut vault = open(cx, "").await;
@@ -96,24 +193,7 @@ async fn test_a_field_stays_open_while_another_window_is_in_front(cx: &mut TestA
         (false, "title: OneAB\n", "title: OneABCD\n"),
     ] {
         set_note(&mut vault, &note);
-        if is_cell {
-            click(&mut vault, "mdlp-cell-0-0");
-        } else {
-            let weak_editor = vault.editor.downgrade();
-            let range = vault.editor.read_with(vault.cx, |editor, _| {
-                let addon = editor.addon::<LivePreviewAddon>().expect("it is a note");
-                addon
-                    .applied_blocks
-                    .iter()
-                    .find(|applied| applied.kind == BlockRenderKind::Frontmatter)
-                    .map(|applied| applied.range.clone())
-                    .expect("the properties are drawn")
-            });
-            vault.cx.update(|window, cx| {
-                start_property_edit(weak_editor, range, "title".into(), window, cx);
-            });
-            draw(&mut vault);
-        }
+        open_field(&mut vault, is_cell);
         vault.cx.dispatch_action(editor::actions::MoveToEndOfLine {
             stop_at_soft_wraps: true,
         });
@@ -130,6 +210,78 @@ async fn test_a_field_stays_open_while_another_window_is_in_front(cx: &mut TestA
         let written = finished_note(&mut vault);
         assert!(written.contains(back), "{written}");
         assert_eq!(written.matches("CD").count(), 1);
+    }
+}
+
+/// Opens the first cell below the header, or the title of the properties.
+fn open_field(vault: &mut Vault, is_cell: bool) {
+    if is_cell {
+        return click(vault, "mdlp-cell-0-0");
+    }
+    let weak_editor = vault.editor.downgrade();
+    let range = vault.editor.read_with(vault.cx, |editor, _| {
+        let addon = editor.addon::<LivePreviewAddon>().expect("it is a note");
+        addon
+            .applied_blocks
+            .iter()
+            .find(|applied| applied.kind == BlockRenderKind::Frontmatter)
+            .map(|applied| applied.range.clone())
+            .expect("the properties are drawn")
+    });
+    vault.cx.update(|window, cx| {
+        start_property_edit(weak_editor, range, "title".into(), window, cx);
+    });
+    draw(vault);
+}
+
+#[gpui::test]
+async fn test_an_open_field_leaves_alone_what_another_program_wrote(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    let note = format!("---\ntitle: One\n---\n\n{NOTE}");
+    for (is_cell, before, after) in [
+        (true, "| 1AB |", "| other |"),
+        (false, "title: OneAB\n", "title: other\n"),
+    ] {
+        set_note(&mut vault, &note);
+        open_field(&mut vault, is_cell);
+        vault.cx.dispatch_action(editor::actions::MoveToEndOfLine {
+            stop_at_soft_wraps: true,
+        });
+        type_text(&mut vault, "AB");
+        vault.cx.deactivate_window();
+        draw(&mut vault);
+        let written = text(&mut vault);
+        rewrite(&mut vault, before, after);
+        vault.cx.update(|window, _| window.activate_window());
+        draw(&mut vault);
+        assert_eq!(finished_note(&mut vault), written.replace(before, after));
+    }
+}
+
+/// The window comes back with the click, so the field has not had the keys again in between.
+#[gpui::test]
+async fn test_a_field_closes_when_the_window_comes_back_with_a_click_elsewhere(
+    cx: &mut TestAppContext,
+) {
+    let mut vault = open(cx, "").await;
+    let note = format!("---\ntitle: One\n---\n\n{NOTE}");
+    for is_cell in [true, false] {
+        set_note(&mut vault, &note);
+        open_field(&mut vault, is_cell);
+        vault.cx.deactivate_window();
+        draw(&mut vault);
+        let focus_handle = vault
+            .editor
+            .read_with(vault.cx, |editor, cx| editor.focus_handle(cx));
+        vault.cx.update(|window, cx| {
+            window.activate_window();
+            window.focus(&focus_handle, cx);
+        });
+        draw(&mut vault);
+        vault.editor.read_with(vault.cx, |editor, _| {
+            let addon = editor.addon::<LivePreviewAddon>().expect("it is a note");
+            assert!(addon.active_cell.is_none() && addon.active_property.is_none());
+        });
     }
 }
 
@@ -208,4 +360,241 @@ async fn test_the_arrow_keys_step_over_a_table(cx: &mut TestAppContext) {
     }
     type_text(&mut vault, "x");
     assert_eq!(text(&mut vault), NOTE.replace("end", "enxd"));
+}
+
+const SMALL_TABLE: &str = "| a | b |\n| - | - |\n| CH4 | 2 |\n";
+
+/// The editor the cell that is being written is in.
+fn cell_editor(vault: &mut Vault) -> Entity<Editor> {
+    vault.editor.read_with(vault.cx, |editor, _| {
+        let addon = editor.addon::<LivePreviewAddon>().expect("it is a note");
+        addon
+            .active_cell
+            .as_ref()
+            .expect("a cell is open")
+            .editor
+            .clone()
+    })
+}
+
+#[gpui::test]
+async fn test_a_cell_that_is_written_grows_and_wraps_in_the_letter_of_the_note(
+    cx: &mut TestAppContext,
+) {
+    let mut vault = open(cx, "").await;
+    vault.cx.update(|_, cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.markdown_preview.get_or_insert_default().font_family =
+                    Some(settings::FontFamilyName("Avenir Next".into()));
+            });
+        });
+    });
+    set_note(&mut vault, SMALL_TABLE);
+    let closed = bounds(&mut vault, "mdlp-cell-0-0");
+
+    click(&mut vault, "mdlp-cell-0-0");
+    vault.cx.dispatch_action(editor::actions::MoveToEndOfLine {
+        stop_at_soft_wraps: true,
+    });
+    type_text(&mut vault, " and some more words");
+    let open = bounds(&mut vault, "mdlp-cell-0-0");
+    assert!(
+        open.size.width > closed.size.width,
+        "the column grows while the cell is open: {closed:?} {open:?}"
+    );
+    let (family, interface) = cell_editor(&mut vault).update(vault.cx, |editor, cx| {
+        let family = editor.style(cx).text.font_family.clone();
+        let interface = theme_settings::ThemeSettings::get_global(cx)
+            .ui_font
+            .family
+            .clone();
+        (family, interface)
+    });
+    let note_family = vault.cx.update(|_, cx| Look::Writing.font(cx).family);
+    assert_eq!(family, note_family, "the letter of the note");
+    assert_ne!(family, interface, "not the letter of the interface");
+
+    // What does not fit in the widest column goes on in a second line, and
+    // Enter ends the cell without making a line of the note.
+    let long = "word ".repeat(30);
+    type_text(&mut vault, &long);
+    let wrapped = bounds(&mut vault, "mdlp-cell-0-0");
+    assert!(
+        wrapped.size.height > closed.size.height,
+        "the cell is taller: {closed:?} {wrapped:?}"
+    );
+    vault.cx.dispatch_action(Newline);
+    draw(&mut vault);
+    let written = text(&mut vault);
+    assert_eq!(written.lines().count(), SMALL_TABLE.lines().count());
+    assert!(
+        written.contains(&format!("and some more words{}", long.trim_end())),
+        "{written}"
+    );
+    assert_eq!(finished_note(&mut vault), written);
+}
+
+/// Rows with line breaks, so that the table is taller than its estimate.
+const TALL_NOTE: &str = "top\n\n| a | b |\n| - | - |\n| 1<br>x<br>y | 2 |\n| 3 | 4 |\n\nend\n";
+
+struct DrawnTable {
+    block: editor::display_map::CustomBlockId,
+    /// As the page measured it.
+    height: u32,
+    /// What it was made with, before it was measured again.
+    made_at: u32,
+    /// How tall it was guessed to be, before it was on the page.
+    estimate: u32,
+    /// The Markdown of each cell: what it is, whether it is being parsed, and
+    /// whether what it shows is empty.
+    cells: Vec<(gpui::EntityId, bool, bool)>,
+}
+
+fn drawn_table(vault: &mut Vault) -> DrawnTable {
+    vault.editor.update(vault.cx, |editor, cx| {
+        let addon = editor.addon::<LivePreviewAddon>().expect("it is a note");
+        let (block, estimate, made_at) = addon
+            .applied_blocks
+            .iter()
+            .find(|applied| matches!(applied.kind, BlockRenderKind::Table(_)))
+            .map(|applied| {
+                let made_at = applied.properties.height.expect("it has a height");
+                (applied.block_id, applied.height_estimate, made_at)
+            })
+            .expect("a table is drawn");
+        let cells = addon
+            .table_cells
+            .iter()
+            .flat_map(|(_, cells)| cells.values())
+            .map(|markdown| {
+                let id = markdown.entity_id();
+                let markdown = markdown.read(cx);
+                let shown = markdown.parsed_markdown_snapshot();
+                (id, markdown.is_parsing(), shown.source().is_empty())
+            })
+            .collect();
+        let height = editor
+            .display_snapshot(cx)
+            .block_for_id(BlockId::Custom(block))
+            .expect("it is on the page")
+            .height();
+        DrawnTable {
+            block,
+            height,
+            made_at,
+            estimate,
+            cells,
+        }
+    })
+}
+
+/// Writes into the note and has the addon draw it, with no time for the
+/// parsing of the new text in between: a frame drawn now sees what is there.
+fn rewrite(vault: &mut Vault, from: &str, to: &str) {
+    vault.editor.update(vault.cx, |editor, cx| {
+        let at = editor.text(cx).find(from).expect("it is in the note");
+        editor.buffer().update(cx, |buffer, cx| {
+            buffer.edit(
+                [(
+                    MultiBufferOffset(at)..MultiBufferOffset(at + from.len()),
+                    to,
+                )],
+                None,
+                cx,
+            )
+        });
+        recompute(editor, cx);
+    });
+}
+
+/// What a table that was drawn again has to be like: made new, with the
+/// Markdown of its cells and its height as they were, apart from what the
+/// change itself changes.
+#[track_caller]
+fn assert_drawn_again(
+    vault: &mut Vault,
+    before: &DrawnTable,
+    grown: u32,
+    parsing: usize,
+    what: &str,
+) {
+    let after = drawn_table(vault);
+    assert!(
+        after.block != before.block,
+        "{what}: the table is drawn again"
+    );
+    // The page measures the new block at once, so what shows is the height it
+    // was made with. Rows that came or went change it by what the estimate says.
+    assert_eq!(
+        after.estimate - before.estimate,
+        grown,
+        "{what}: the estimate"
+    );
+    assert_eq!(
+        after.made_at,
+        before.height + after.estimate - before.estimate,
+        "{what}: the height it is made with"
+    );
+    let kept = after
+        .cells
+        .iter()
+        .filter(|(id, ..)| before.cells.iter().any(|(old, ..)| old == id))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        kept.len(),
+        before.cells.len(),
+        "{what}: every cell keeps its Markdown"
+    );
+    assert!(
+        kept.iter().all(|(_, _, is_empty)| !is_empty),
+        "{what}: no cell is shown empty"
+    );
+    assert_eq!(
+        kept.iter().filter(|(_, is_parsing, _)| *is_parsing).count(),
+        parsing,
+        "{what}: only what was changed is parsed again"
+    );
+}
+
+#[gpui::test]
+async fn test_a_table_drawn_again_keeps_its_cells_and_its_height(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    set_note(&mut vault, TALL_NOTE);
+    let drawn = drawn_table(&mut vault);
+    assert_eq!(drawn.cells.len(), 6);
+    assert!(
+        drawn
+            .cells
+            .iter()
+            .all(|(_, parsing, empty)| !parsing && !empty)
+    );
+
+    // One letter in a cell.
+    rewrite(&mut vault, "| 3 |", "| 33 |");
+    assert_drawn_again(&mut vault, &drawn, 0, 1, "a letter");
+    draw(&mut vault);
+
+    // The text of a cell, put in by Enter.
+    let drawn = drawn_table(&mut vault);
+    click(&mut vault, "mdlp-cell-1-1");
+    vault.cx.dispatch_action(editor::actions::MoveToEndOfLine {
+        stop_at_soft_wraps: true,
+    });
+    type_text(&mut vault, " and more");
+    vault.cx.update(|window, cx| {
+        let newline: &dyn gpui::Action = &Newline;
+        window.dispatch_action(newline.boxed_clone(), cx)
+    });
+    vault
+        .editor
+        .update(vault.cx, |editor, cx| recompute(editor, cx));
+    assert_drawn_again(&mut vault, &drawn, 0, 1, "Enter");
+    assert!(text(&mut vault).contains("4 and more"));
+    draw(&mut vault);
+
+    // A row at the end, which is a row taller than it was.
+    let drawn = drawn_table(&mut vault);
+    rewrite(&mut vault, "and more |\n", "and more |\n| 5 | 6 |\n");
+    assert_drawn_again(&mut vault, &drawn, 1, 0, "a row");
 }

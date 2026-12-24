@@ -317,6 +317,9 @@ async fn test_editing_the_last_line_leaves_the_widget_above_it(cx: &mut TestAppC
 async fn test_editing_on_a_widget_edits_its_source(cx: &mut TestAppContext) {
     let mut cx = context_with_formatting(cx).await;
     let mut notes = Vec::new();
+    // What is typed or pasted there gets a line of its own, or it would break the widget. See
+    // `test_what_is_typed_at_an_end_of_a_widget_gets_a_line_of_its_own`.
+    let mut notes_without_text = Vec::new();
     for widget in [
         "| a | b |\n| - | - |\n| 1 | 2 |",
         "![a](a.png)",
@@ -328,14 +331,23 @@ async fn test_editing_on_a_widget_edits_its_source(cx: &mut TestAppContext) {
         } else {
             above.as_str()
         };
-        notes.push(format!("{above}ˇ{widget}\n\nbb\n"));
-        notes.push(format!("{above}{widget}ˇ\n\nbb\n"));
-        notes.push(format!("{above}{widget}ˇ"));
+        let ends = if widget.starts_with("![") {
+            &mut notes
+        } else {
+            &mut notes_without_text
+        };
+        ends.push(format!("{above}ˇ{widget}\n\nbb\n"));
+        ends.push(format!("{above}{widget}ˇ\n\nbb\n"));
+        ends.push(format!("{above}{widget}ˇ"));
         let middle = widget.len() / 2;
         let (start, end) = widget.split_at(middle);
         notes.push(format!("{above}{start}ˇ{end}\n\nbb\n"));
     }
     assert_same_as_in_the_source(&notes, commands_beside_a_widget(), None, &mut cx);
+    let mut commands = commands_beside_a_widget();
+    commands
+        .retain(|command| !command.as_any().is::<HandleInput>() && !command.as_any().is::<Paste>());
+    assert_same_as_in_the_source(&notes_without_text, commands, None, &mut cx);
 }
 
 #[gpui::test]

@@ -248,6 +248,7 @@ impl CalloutTitle {
                         &[CellPiece::Math(key.clone())],
                         self.on_formula_press(editor),
                         style.text.color,
+                        CellAlignment::None,
                         &|markdown| {
                             MarkdownElement::new(markdown.clone(), MarkdownStyle::default())
                                 .into_any_element()
