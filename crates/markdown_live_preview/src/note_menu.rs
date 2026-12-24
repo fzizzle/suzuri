@@ -19,8 +19,7 @@ use util::ResultExt as _;
 use crate::{
     AskMeLater, BlockRenderKind, InlineKind, LinkDestination, LivePreviewAddon, MARKDOWN,
     MarkerSet, OpenIn, RENDERED_WIKILINK_SCHEME, TableUnit, ToggleSheet, ask_again,
-    copy_selected_table_unit, delete_selected_table_unit, fresh_table_at, open_link_in, reading,
-    sheet,
+    copy_selected_in_table, cut_selected_in_table, fresh_table_at, open_link_in, reading, sheet,
 };
 
 /// What was clicked.
@@ -216,23 +215,32 @@ pub(crate) fn open_for_cell(
                 return;
             }
 
-            // A row or a column of this table that is selected by its handle.
-            let has_unit = !is_body
-                && addon.selected_table_unit.as_ref().is_some_and(|unit| {
-                    let start = cell.start.to_offset(&snapshot);
-                    let table = &unit.table_range;
-                    (table.start.to_offset(&snapshot)..=table.end.to_offset(&snapshot))
+            let is_of_this_table = |table: &Range<Anchor>| {
+                let start = cell.start.to_offset(&snapshot);
+                !is_body
+                    && (table.start.to_offset(&snapshot)..=table.end.to_offset(&snapshot))
                         .contains(&start)
-                });
+            };
+            // Cells that the mouse was dragged over, or a row or a column selected by its handle.
+            let has_cells = addon
+                .selected_cells
+                .as_ref()
+                .is_some_and(|cells| is_of_this_table(&cells.table_range));
+            let unit = addon
+                .selected_table_unit
+                .as_ref()
+                .filter(|selected| is_of_this_table(&selected.table_range));
+            let has_selected = has_cells || unit.is_some();
             // The only column of a table cannot be deleted.
-            let can_cut_unit = !is_read
-                && addon.selected_table_unit.as_ref().is_some_and(|selected| {
-                    matches!(selected.unit, TableUnit::Row(_))
-                        || fresh_table_at(editor, &selected.table_range, cx)
-                            .is_some_and(|(_, table)| table.header.len() > 1)
-                });
+            let can_cut = !is_read
+                && (has_cells
+                    || unit.is_some_and(|selected| {
+                        matches!(selected.unit, TableUnit::Row(_))
+                            || fresh_table_at(editor, &selected.table_range, cx)
+                                .is_some_and(|(_, table)| table.header.len() > 1)
+                    }));
             let can_copy =
-                has_unit || !is_body && is_read && reading::has_selected_text(editor, cx);
+                has_selected || !is_body && is_read && reading::has_selected_text(editor, cx);
             let is_plain = drawn.is_none();
             let can_cover =
                 is_plain && (has_sheet || sheet::sheet_below(editor, cell.start, cx).is_some());
@@ -259,10 +267,10 @@ pub(crate) fn open_for_cell(
             let menu = ContextMenu::build(window, cx, move |menu, _, _| {
                 let menu = menu
                     .context(focus_handle)
-                    .when(has_unit, |menu| {
-                        table_unit_lines(menu, can_cut_unit, weak_editor.clone())
+                    .when(has_selected, |menu| {
+                        lines_for_selected(menu, can_cut, weak_editor.clone())
                     })
-                    .when(can_copy && !has_unit, |menu| {
+                    .when(can_copy && !has_selected, |menu| {
                         menu.action("Copy", Box::new(Copy))
                     })
                     .when(
@@ -292,18 +300,16 @@ pub(crate) fn open_for_cell(
         .log_err();
 }
 
-/// For the selected row or column of a table.
-fn table_unit_lines(menu: ContextMenu, can_cut: bool, editor: WeakEntity<Editor>) -> ContextMenu {
+/// For the selected cells, row or column of a table.
+fn lines_for_selected(menu: ContextMenu, can_cut: bool, editor: WeakEntity<Editor>) -> ContextMenu {
     let cut_editor = editor.clone();
     menu.when(can_cut, |menu| {
         menu.entry("Cut", Some(Box::new(Cut)), move |_, cx| {
-            if copy_selected_table_unit(&cut_editor, cx) {
-                delete_selected_table_unit(&cut_editor, cx);
-            }
+            cut_selected_in_table(&cut_editor, cx);
         })
     })
     .entry("Copy", Some(Box::new(Copy)), move |_, cx| {
-        copy_selected_table_unit(&editor, cx);
+        copy_selected_in_table(&editor, cx);
     })
 }
 

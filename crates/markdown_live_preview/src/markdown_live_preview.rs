@@ -519,9 +519,7 @@ fn attach_live_preview(
     let weak_editor = cx.weak_entity();
     subscriptions.push(
         editor.register_action::<editor::actions::Copy>(move |_, _window, cx| {
-            if !copy_selected_table_cells(&weak_editor, cx)
-                && !copy_selected_table_unit(&weak_editor, cx)
-            {
+            if !copy_selected_in_table(&weak_editor, cx) {
                 cx.propagate();
             }
         }),
@@ -529,12 +527,7 @@ fn attach_live_preview(
     let weak_editor = cx.weak_entity();
     subscriptions.push(
         editor.register_action::<editor::actions::Cut>(move |_, _window, cx| {
-            let cut_cells = copy_selected_table_cells(&weak_editor, cx)
-                && clear_selected_table_cells(&weak_editor, cx);
-            if !cut_cells
-                && !(copy_selected_table_unit(&weak_editor, cx)
-                    && delete_selected_table_unit(&weak_editor, cx))
-            {
+            if !cut_selected_in_table(&weak_editor, cx) {
                 cx.propagate();
             }
         }),
@@ -6097,6 +6090,20 @@ fn delete_adjacent_citation(weak_editor: &WeakEntity<Editor>, forward: bool, cx:
         });
         true
     })
+}
+
+/// Copies the selected cells, or else the selected row or column. Returns false when there are
+/// none.
+fn copy_selected_in_table(weak_editor: &WeakEntity<Editor>, cx: &mut App) -> bool {
+    copy_selected_table_cells(weak_editor, cx) || copy_selected_table_unit(weak_editor, cx)
+}
+
+/// Like [`copy_selected_in_table`]. Cells are emptied, a row or a column is deleted.
+fn cut_selected_in_table(weak_editor: &WeakEntity<Editor>, cx: &mut App) -> bool {
+    let cut_cells =
+        copy_selected_table_cells(weak_editor, cx) && clear_selected_table_cells(weak_editor, cx);
+    cut_cells
+        || copy_selected_table_unit(weak_editor, cx) && delete_selected_table_unit(weak_editor, cx)
 }
 
 /// The selected cell rectangle with its table re-parsed from live text.
