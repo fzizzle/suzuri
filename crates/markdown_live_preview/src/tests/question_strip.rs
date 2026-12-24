@@ -1346,6 +1346,7 @@ fn test_a_plan_is_no_question() {
         "- [ ] Write the plan",
         "- [ ] Write the plan\n- [x] Find the book\n\n* [X] Draw the beam",
         "1. [ ] Write the plan\n2. [ ] Find the book",
+        "- [ ] Write the plan\n\n---\n\n- [ ] Find the book",
         "- [ ] Write the plan\n  - [ ] Find the book\n  - Draw the beam\n- [ ]",
     ] {
         for after in [
@@ -1408,6 +1409,26 @@ fn test_tasks_with_work_on_one_of_them_are_a_question() {
     ] {
         let note = format!("### {title}\n{tasks}\n\n{after}\nwork\n");
         assert!(questions(&note).is_empty(), "{note}");
+    }
+}
+
+#[test]
+fn test_tasks_beside_something_to_look_at_are_a_question() {
+    for thing in [
+        "![[beam.png]]",
+        "![beam](beam.png)",
+        "| a | b |\n| - | - |\n| 1 | 2 |",
+        "```\nlet a = 1;\n```",
+        "> [!note] Box\n> The beam is light.",
+    ] {
+        for body in [
+            format!("{thing}\n\n- [ ] Find its weight."),
+            format!("- [ ] Find its weight.\n\n{thing}\n\n- [ ] Draw the beam."),
+        ] {
+            let note = format!("### Exercise 3\n{body}\n\n### Log\nwork\n");
+            let questions = questions(&note);
+            assert!(question_for(&note, &questions, "work").is_some(), "{note}");
+        }
     }
 }
 

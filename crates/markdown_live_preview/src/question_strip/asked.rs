@@ -878,7 +878,13 @@ struct Block {
 /// is not part of its text: figures, tables, rules, code, and callouts, which
 /// can hold the answer. A displayed formula belongs to the sentence before it.
 fn blocks(markdown: &str) -> Vec<Block> {
+    read_blocks(markdown).0
+}
+
+/// The [`blocks`], and whether a figure, a table, code or a callout was left out.
+fn read_blocks(markdown: &str) -> (Vec<Block>, bool) {
     let mut blocks: Vec<Block> = Vec::new();
+    let mut has_others = false;
     // Whether the next line goes on with the last block.
     let mut is_open = false;
     let mut lines = markdown.lines().peekable();
@@ -889,6 +895,7 @@ fn blocks(markdown: &str) -> Vec<Block> {
                 .is_some()
             {}
             is_open = false;
+            has_others = true;
             continue;
         }
         let (quote_depth, line) = unquoted(line, usize::MAX);
@@ -910,12 +917,14 @@ fn blocks(markdown: &str) -> Vec<Block> {
                 }
             }
             is_open = false;
+            has_others = true;
             continue;
         }
         let is_figure = content.starts_with("![") && content.ends_with([')', ']']);
         let is_table_row = content.len() > 1 && content.starts_with('|') && content.ends_with('|');
         if is_figure || is_table_row || is_rule(content) || heading(content).is_some() {
             is_open = false;
+            has_others |= is_figure || is_table_row;
             continue;
         }
 
@@ -955,7 +964,7 @@ fn blocks(markdown: &str) -> Vec<Block> {
         }
         is_open = true;
     }
-    blocks
+    (blocks, has_others)
 }
 
 /// A list item without its bullet and the box of a task. The name of a part
@@ -995,13 +1004,14 @@ fn is_task(line: &str) -> bool {
 
 /// Whether there is nothing but tasks, and what is written under each of them.
 pub(super) fn is_only_tasks(markdown: &str) -> bool {
-    let blocks = blocks(markdown);
+    let (blocks, has_others) = read_blocks(markdown);
     let Some(first) = blocks.first().filter(|block| block.is_task) else {
         return false;
     };
-    blocks
-        .iter()
-        .all(|block| block.is_task || block.indent > first.indent)
+    !has_others
+        && blocks
+            .iter()
+            .all(|block| block.is_task || block.indent > first.indent)
 }
 
 fn starts_with_introduction(line: &str) -> bool {
