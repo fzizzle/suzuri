@@ -9762,7 +9762,7 @@ impl Element for EditorElement {
                     )
                     .width;
 
-                    let scrollbar_layout_information = ScrollbarLayoutInformation::new(
+                    let mut scrollbar_layout_information = ScrollbarLayoutInformation::new(
                         text_hitbox.bounds,
                         glyph_grid_cell,
                         size(
@@ -9776,6 +9776,12 @@ impl Element for EditorElement {
                         EditorSettings::get_global(cx),
                         scroll_beyond_last_line,
                     );
+                    // SUZURI: The rows of a column are wrapped to fit it, so there is nothing beside it to scroll to.
+                    // A row that was never drawn can be measured wider than it is.
+                    if snapshot.page_column.is_some() {
+                        let width = &mut scrollbar_layout_information.scroll_range.width;
+                        *width = (*width).min(editor_width);
+                    }
 
                     let mut scroll_width = scrollbar_layout_information.scroll_range.width;
 

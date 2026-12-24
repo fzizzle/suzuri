@@ -314,3 +314,35 @@ async fn test_a_box_has_its_own_middle(cx: &mut TestAppContext) {
         toggle_reading(&mut vault);
     }
 }
+
+#[gpui::test]
+async fn test_typing_never_moves_the_column_sideways(cx: &mut TestAppContext) {
+    // A paragraph of formulas that was never on the screen is measured much wider than the
+    // column, since the width of a formula is only known once it was drawn. The formula in the
+    // typed line is needed too: the signs of the test font have one width, and without it the
+    // typed row would be the longest one.
+    let far = "a $b+c+d+e+f+g+h+i+j$ ".repeat(80);
+    let short = "short\n\n".repeat(100);
+    let note = format!("{short}{far}\n\n{short}Start $b+c+d+e+f+g+h+i+j$ ");
+    let mut vault = open(cx, &note).await;
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        editor.move_to_end(&editor::actions::MoveToEnd, window, cx);
+        window.focus(&editor.focus_handle(cx), cx);
+    });
+    draw(&mut vault);
+    let state = |vault: &mut Vault| {
+        vault.editor.update(vault.cx, |editor, cx| {
+            (editor.scroll_position(cx).x, editor.window_x_of_lines())
+        })
+    };
+    let (_, lines) = state(&mut vault);
+    for index in 0..160 {
+        vault
+            .cx
+            .simulate_input(if index % 2 == 0 { " " } else { "m" });
+        draw(&mut vault);
+        let (scrolled, now) = state(&mut vault);
+        assert_eq!(scrolled, 0., "after {index} signs");
+        assert_eq!(now, lines, "after {index} signs");
+    }
+}
