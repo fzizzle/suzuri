@@ -132,6 +132,14 @@ impl Editor {
         let viewport_height = bounds.size.height;
         let visible_lines = ScrollOffset::from(viewport_height / line_height);
         let display_map = self.display_map.update(cx, |map, cx| map.snapshot(cx));
+        // SUZURI: See the function.
+        if autoscroll_request.is_none()
+            && self.expect_bounds_change.is_none()
+            && self.scroll_manager.opened_at.is_some()
+        {
+            let was_scrolled = self.hold_opened_place(&display_map, max_scroll_top, window, cx);
+            return (NeedsHorizontalAutoscroll(false), was_scrolled);
+        }
         let mut scroll_position = self.scroll_manager.scroll_position(&display_map, cx);
         let original_y = scroll_position.y;
         if let Some(last_bounds) = self.expect_bounds_change.take()
@@ -501,6 +509,7 @@ impl Editor {
     }
 
     pub fn request_autoscroll(&mut self, autoscroll: Autoscroll, cx: &mut Context<Self>) {
+        self.leave_opened_place(); // SUZURI
         self.scroll_manager.autoscroll_request = Some((autoscroll, true));
         cx.notify();
     }
@@ -510,6 +519,7 @@ impl Editor {
         autoscroll: Autoscroll,
         cx: &mut Context<Self>,
     ) {
+        self.leave_opened_place(); // SUZURI
         self.scroll_manager.autoscroll_request = Some((autoscroll, false));
         cx.notify();
     }

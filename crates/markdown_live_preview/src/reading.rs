@@ -29,6 +29,7 @@ use workspace::Workspace;
 
 pub(crate) use behaviour::{body_selected, leave_widget, press_widget, register as register_keys};
 pub(crate) use links::{jump_to, link_at, link_text, passes_over_missing};
+pub(crate) use place::{first_text_on_screen, settle_opened_place};
 pub(crate) use search::{marked, marked_title, redraw as mark_matches};
 
 actions!(
@@ -283,12 +284,11 @@ fn follow(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
         behaviour::take_keys(editor, window, cx);
     }
     recompute(editor, cx);
-    let Some(place) = place else {
-        return;
-    };
-    place.clone().restore(editor, window, cx);
+    if let Some(place) = place.clone() {
+        place.restore(editor, window, cx);
+    }
     if is_in_use {
-        place.keep(editor, window, cx);
+        place::keep(place, editor, window, cx);
     }
 }
 

@@ -6,7 +6,11 @@ use crate::reading::{is_reading, measures::Measures};
 use gpui::{Modifiers, VisualTestContext};
 use workspace::{Item as _, ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView};
 
-async fn read<'a>(cx: &'a mut TestAppContext, files: &[(&str, &str)], note: &str) -> Vault<'a> {
+pub(super) async fn read<'a>(
+    cx: &'a mut TestAppContext,
+    files: &[(&str, &str)],
+    note: &str,
+) -> Vault<'a> {
     let mut vault = Vault::open(cx, files, note, "").await;
     vault.cx.update(|_, cx| {
         let bindings = settings::KeymapFile::load_asset_allow_partial_failure(
@@ -23,7 +27,7 @@ async fn read<'a>(cx: &'a mut TestAppContext, files: &[(&str, &str)], note: &str
     vault
 }
 
-fn switch(vault: &mut Vault) {
+pub(super) fn switch(vault: &mut Vault) {
     press(
         vault,
         if cfg!(target_os = "macos") {
@@ -34,13 +38,13 @@ fn switch(vault: &mut Vault) {
     );
 }
 
-fn press(vault: &mut Vault, keys: &str) {
+pub(super) fn press(vault: &mut Vault, keys: &str) {
     vault.cx.simulate_keystrokes(keys);
     frames(vault);
 }
 
 /// Long enough for everything that takes a few frames.
-fn frames(vault: &mut Vault) {
+pub(super) fn frames(vault: &mut Vault) {
     for _ in 0..25 {
         frame(vault);
     }
@@ -56,7 +60,7 @@ fn frame(vault: &mut Vault) {
     vault.cx.run_until_parked();
 }
 
-fn active(vault: &mut Vault) -> Entity<Editor> {
+pub(super) fn active(vault: &mut Vault) -> Entity<Editor> {
     vault.workspace.read_with(vault.cx, |workspace, cx| {
         workspace
             .active_item_as::<Editor>(cx)
@@ -110,7 +114,7 @@ fn editors(vault: &mut Vault) -> Vec<Entity<Editor>> {
 }
 
 /// Where the line of `text` is on the screen, wherever it is drawn.
-fn y_of(vault: &mut Vault, text: &str) -> f32 {
+pub(super) fn y_of(vault: &mut Vault, text: &str) -> f32 {
     editors(vault)
         .into_iter()
         .find_map(|editor| {
@@ -143,7 +147,7 @@ fn left(vault: &mut Vault) -> f32 {
     })
 }
 
-fn put_cursor(vault: &mut Vault, row: u32) {
+pub(super) fn put_cursor(vault: &mut Vault, row: u32) {
     active(vault).update_in(vault.cx, |editor, window, cx| {
         editor.change_selections(
             editor::SelectionEffects::no_scroll(),
@@ -155,7 +159,7 @@ fn put_cursor(vault: &mut Vault, row: u32) {
     frames(vault);
 }
 
-fn cursor_row(vault: &mut Vault) -> u32 {
+pub(super) fn cursor_row(vault: &mut Vault) -> u32 {
     active(vault).update(vault.cx, |editor, cx| {
         let map = editor.display_snapshot(cx);
         editor.selections.newest::<Point>(&map).head().row
@@ -163,7 +167,7 @@ fn cursor_row(vault: &mut Vault) -> u32 {
 }
 
 /// Paragraphs with something to hide in each.
-fn long_note() -> String {
+pub(super) fn long_note() -> String {
     (0..60)
         .map(|index| format!("para{index:03} with **bold** and `code`\n\n"))
         .collect()
@@ -338,12 +342,15 @@ async fn test_the_place_stays_when_switching(cx: &mut TestAppContext) {
                 (before - after).abs() <= allowed,
                 "{first} went from {before} to {after}"
             );
+            if !active(&mut vault).read_with(vault.cx, |editor, _| is_reading(editor)) {
+                assert_cursor_in_view(&mut vault);
+            }
         }
     }
 }
 
 /// The first line of the note's own words on the screen.
-fn first_visible(vault: &mut Vault) -> String {
+pub(super) fn first_visible(vault: &mut Vault) -> String {
     let top = active(vault).read_with(vault.cx, |editor, _| {
         f32::from(editor.last_bounds().expect("the note is drawn").top())
     });
@@ -390,6 +397,46 @@ async fn test_the_cursor_waits_or_goes_where_the_reader_is(cx: &mut TestAppConte
         .map(str::to_string)
         .expect("the cursor is in the note");
     assert!(line.starts_with(&first), "{line} instead of {first}");
+}
+
+#[track_caller]
+fn assert_cursor_in_view(vault: &mut Vault) {
+    let (y, bounds) = active(vault).update_in(vault.cx, |editor, window, cx| {
+        let map = editor.display_snapshot(cx);
+        let cursor = editor.selections.newest_anchor().head();
+        let y = editor.window_y_of_text(cursor, &map, window, cx);
+        y.zip(editor.last_bounds().copied())
+            .expect("the note is drawn")
+    });
+    assert!(
+        y.start >= bounds.top() - gpui::px(1.) && y.end <= bounds.bottom() + gpui::px(1.),
+        "the cursor is at {y:?} in {bounds:?}"
+    );
+}
+
+/// The cursor can be at the bottom of the page, which has more lines on it than the screen has
+/// while the note is written.
+#[gpui::test]
+async fn test_the_cursor_is_in_view_when_the_reader_goes_on_writing(cx: &mut TestAppContext) {
+    let mut vault = read(cx, &[("Note.md", &long_note())], "Note.md").await;
+    for scrolled in [0., 30.] {
+        switch(&mut vault);
+        scroll_to(&mut vault, scrolled);
+        let first = first_visible(&mut vault);
+        let y = y_of(&mut vault, &first);
+        let last = (0..60)
+            .filter(|index| y_of(&mut vault, &format!("para{index:03}")) + 24. <= 600.)
+            .last()
+            .expect("the page is not empty");
+        put_cursor(&mut vault, last * 2);
+
+        switch(&mut vault);
+        assert_eq!(cursor_row(&mut vault), last * 2, "that is where it was");
+        assert_cursor_in_view(&mut vault);
+        // The text has made room for it, and no more than that.
+        assert!(y_of(&mut vault, &first) < y);
+        assert!(y_of(&mut vault, &format!("para{last:03}")) > 540.);
+    }
 }
 
 /// A cursor in a formula or a callout opens its source, and what is below moves.

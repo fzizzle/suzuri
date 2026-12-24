@@ -304,6 +304,7 @@
   "default_open_behavior": "existing_window",
   // Whether to attempt to restore previous file's state when opening it again.
   // The state is stored per pane.
+  // SUZURI: The place in the file is stored for all panes, and from one start to the next.
   // When disabled, defaults are applied instead of the state restoration.
   //
   // E.g. for editors, selections, folds and scroll positions are restored, if the same file is closed and, later, opened again in the same pane.

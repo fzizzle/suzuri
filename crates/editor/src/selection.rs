@@ -1699,6 +1699,10 @@ impl Editor {
         }
 
         cx.emit(EditorEvent::SelectionsChanged { local });
+        // SUZURI: See `note_place.rs`.
+        if local {
+            self.place_changed(window, cx);
+        }
 
         let selections = &self.selections.disjoint_anchors_arc();
         if local && let Some(buffer_snapshot) = buffer.as_singleton() {

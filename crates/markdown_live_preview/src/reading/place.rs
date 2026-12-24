@@ -11,11 +11,17 @@ use gpui::{Context, Entity, Pixels, Window, px};
 use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
 use text::{Bias, Point};
 
-use crate::{BodyMapping, CalloutParent, LivePreviewAddon, question_strip};
+use super::is_reading;
+use crate::{AppliedBlock, BodyMapping, CalloutParent, LivePreviewAddon, question_strip};
 
 /// Widgets are measured while they are drawn, so where a text ends up is only known after a frame
 /// or two.
 const FRAMES_TO_SETTLE: usize = 5;
+
+/// A note that is being opened has to be parsed first, and the pictures in it are read from the
+/// disk. It is looked after for this long, or until nothing has moved for a while.
+const FRAMES_TO_OPEN: usize = 120;
+const FRAMES_WITHOUT_CHANGE: usize = 20;
 
 /// A text on the screen.
 #[derive(Clone)]
@@ -51,22 +57,41 @@ impl Place {
         });
         editor.scroll_text_to_window_y(self.text, self.y - inside_widget.unwrap_or_default(), cx);
     }
+}
 
-    /// Goes on putting it back while the widgets around it are measured.
-    pub(super) fn keep(self, editor: &mut Editor, window: &Window, cx: &mut Context<Editor>) {
-        over_frames(editor, window, cx, move |editor, window, cx| {
-            let Some(bounds) = editor.last_bounds().copied() else {
-                return;
-            };
+/// Goes on putting `place` back while the widgets around it are measured. `None` is the very top of
+/// the note. For someone who goes on writing the line of the cursor is in view as well: the lines
+/// are not as high as on the page, and the cursor may have been at the edge of that.
+pub(super) fn keep(
+    place: Option<Place>,
+    editor: &mut Editor,
+    window: &Window,
+    cx: &mut Context<Editor>,
+) {
+    over_frames(editor, window, cx, move |editor, window, cx| {
+        let Some(bounds) = editor.last_bounds().copied() else {
+            return;
+        };
+        let distance = match &place {
             // Not under the bars that are above the editor now.
-            let target = self.y.max(bounds.top());
-            if let Some(y) = screen_y(editor, self.text, window, cx)
-                && (y.start - target).abs() > px(1.)
-            {
-                scroll_by(editor, y.start - target, window, cx);
+            Some(place) => screen_y(editor, place.text, window, cx)
+                .map(|y| y.start - place.y.max(bounds.top())),
+            None => {
+                let scrolled = super::behaviour::scrolled(editor, cx);
+                Some(line_height(editor, window, cx) * -scrolled as f32)
             }
-        });
-    }
+        };
+        let Some(mut distance) = distance else {
+            return;
+        };
+        if !is_reading(editor) {
+            let cursor = editor.selections.newest_anchor().head();
+            distance += past_edge(editor, cursor, distance, window, cx).unwrap_or_default();
+        }
+        if distance.abs() > px(1.) {
+            scroll_by(editor, distance, window, cx);
+        }
+    });
 }
 
 /// Calls `act` after each of the next frames that are drawn, unless the reader moves the page
@@ -82,6 +107,7 @@ pub(super) fn over_frames(
     };
     addon.reading.movements += 1;
     let movement = addon.reading.movements;
+    editor.leave_opened_place();
     after_frame(
         FRAMES_TO_SETTLE,
         window,
@@ -158,13 +184,27 @@ pub(super) fn is_on_screen(
     window: &Window,
     cx: &mut Context<Editor>,
 ) -> bool {
-    let Some(bounds) = editor.last_bounds().copied() else {
-        return false;
-    };
+    past_edge(editor, position, px(0.), window, cx).is_some_and(|distance| distance.abs() <= px(1.))
+}
+
+/// How far the page has to be scrolled for all of the line at `position` to be seen, once it has
+/// been scrolled by `scrolled`.
+fn past_edge(
+    editor: &mut Editor,
+    position: Anchor,
+    scrolled: Pixels,
+    window: &Window,
+    cx: &mut Context<Editor>,
+) -> Option<Pixels> {
+    let bounds = editor.last_bounds().copied()?;
     let top = bounds.top() + question_strip::covered(editor);
-    screen_y(editor, position, window, cx).is_some_and(|y| {
-        let end = y.end.min(y.start + line_height(editor, window, cx));
-        y.start >= top - px(1.) && end <= bounds.bottom() + px(1.)
+    let y = screen_y(editor, position, window, cx)?;
+    let start = y.start - scrolled;
+    let end = start + (y.end - y.start).min(line_height(editor, window, cx));
+    Some(if start < top {
+        start - top
+    } else {
+        (end - bounds.bottom()).max(px(0.))
     })
 }
 
@@ -188,6 +228,107 @@ pub(super) fn bring_into_view(
     });
 }
 
+/// For `editor::Addon`: a note that is left in the middle of a callout, or while it is read, is
+/// found there again.
+pub(crate) fn first_text_on_screen(
+    editor: &mut Editor,
+    window: &Window,
+    cx: &mut Context<Editor>,
+) -> Option<(Anchor, Pixels)> {
+    let place = first_text(editor, Wanted::Anything, window, cx)?;
+    (place.widget_top.is_some() || is_reading(editor)).then_some((place.text, place.y))
+}
+
+/// Shows the text a note is opened at where it was on the screen. The editor sees to that for its
+/// own lines, not for those that a callout draws.
+pub(crate) fn settle_opened_place(_: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    settle_opened_over_frames(FRAMES_TO_OPEN, 0, window, cx);
+}
+
+fn settle_opened_over_frames(
+    left: usize,
+    unchanged: usize,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    if left == 0 || unchanged == FRAMES_WITHOUT_CHANGE {
+        return;
+    }
+    cx.on_next_frame(window, move |editor, window, cx| {
+        let unchanged = match opened_text_on_screen(editor, window, cx) {
+            OpenedText::NotDrawn => 0,
+            OpenedText::OffBy(distance) if distance.abs() > px(1.) => {
+                let lines = distance / line_height(editor, window, cx);
+                editor.correct_opened_place(f64::from(lines), window, cx);
+                0
+            }
+            OpenedText::OffBy(_) => unchanged + 1,
+            OpenedText::Settled => return,
+        };
+        settle_opened_over_frames(left - 1, unchanged, window, cx);
+    });
+}
+
+enum OpenedText {
+    NotDrawn,
+    OffBy(Pixels),
+    /// Somebody has moved the page, or the editor has the text where it belongs.
+    Settled,
+}
+
+fn opened_text_on_screen(
+    editor: &mut Editor,
+    window: &Window,
+    cx: &mut Context<Editor>,
+) -> OpenedText {
+    let (Some(opened), Some(addon)) = (editor.opened_text(), editor.addon::<LivePreviewAddon>())
+    else {
+        return OpenedText::Settled;
+    };
+    let is_parsed = addon.markers.is_some()
+        || editor
+            .buffer()
+            .read(cx)
+            .as_singleton()
+            .is_some_and(|buffer| {
+                let buffer = buffer.read(cx);
+                buffer.language().is_some() && !buffer.is_parsing()
+            });
+    let Some(bounds) = editor.last_bounds().copied().filter(|_| is_parsed) else {
+        return OpenedText::NotDrawn;
+    };
+
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let position = opened.text.to_point(&snapshot);
+    if let Some(widget) = widget_at(addon, position, &snapshot) {
+        let start = widget.range.start.to_offset(&snapshot);
+        let Some((parent, body)) = addon.callout_bodies.iter().find_map(|body| {
+            let state = body.state.lock();
+            (state.parent.range.start.to_offset(&snapshot) == start)
+                .then(|| (state.parent.clone(), state.editor.clone()))
+        }) else {
+            return OpenedText::Settled;
+        };
+        let has_text = !widget.collapsed
+            && !matches!(parent.mapping, BodyMapping::Embed)
+            && position_in(&parent, position, &snapshot).is_some();
+        if !has_text {
+            return OpenedText::Settled;
+        }
+        if body.is_none_or(|body| body.read(cx).last_bounds().is_none()) {
+            return OpenedText::NotDrawn;
+        }
+    } else if opened.is_top_line {
+        return OpenedText::Settled;
+    }
+
+    let target = bounds.top() + line_height(editor, window, cx) * opened.lines as f32;
+    match screen_y(editor, opened.text, window, cx) {
+        Some(y) => OpenedText::OffBy(y.start - target),
+        None => OpenedText::NotDrawn,
+    }
+}
+
 /// Puts the cursor into the first text on the screen unless it is on the screen already. While
 /// a note is read nobody sees the cursor, so it stays behind when the page moves.
 pub(super) fn settle_cursor(
@@ -200,7 +341,10 @@ pub(super) fn settle_cursor(
     if is_on_screen(editor, head, window, cx) {
         return;
     }
-    if let Some(place) = first_text(editor, wanted, window, cx) {
+    // There may be nothing but a widget on the screen.
+    let place = first_text(editor, wanted, window, cx)
+        .or_else(|| first_text(editor, Wanted::Anything, window, cx));
+    if let Some(place) = place {
         super::behaviour::put_cursor(editor, place.text, window, cx);
     }
 }
@@ -208,8 +352,7 @@ pub(super) fn settle_cursor(
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Wanted {
     Anything,
-    /// Not what a widget draws, unless there is nothing else. A cursor there would open its source,
-    /// which nobody has asked for.
+    /// Not what a widget draws. A cursor there would open its source, which nobody has asked for.
     Paragraph,
 }
 
@@ -255,17 +398,16 @@ fn first_text_within(
             if y >= screen.end {
                 break;
             }
+            if wanted == Wanted::Paragraph {
+                continue;
+            }
             let widget = Place {
                 text: range.start,
                 y,
                 widget_top: None,
             };
-            if y >= screen.start && wanted == Wanted::Anything {
+            if y >= screen.start {
                 return Some(widget);
-            }
-            if wanted == Wanted::Paragraph {
-                second_choice.get_or_insert(widget);
-                continue;
             }
             let start = range.start.to_offset(snapshot);
             let inside = body_at(editor, start, snapshot).and_then(|(parent, body)| {
@@ -342,18 +484,26 @@ pub(super) fn body_at(
         })
 }
 
+/// The widget that is drawn in place of the line at `position`.
+fn widget_at<'a>(
+    addon: &'a LivePreviewAddon,
+    position: Point,
+    snapshot: &MultiBufferSnapshot,
+) -> Option<&'a AppliedBlock> {
+    addon.applied_blocks.iter().find(|block| {
+        !block.below
+            && block.range.start.to_point(snapshot).row <= position.row
+            && position.row <= block.range.end.to_point(snapshot).row
+    })
+}
+
 /// Where a position of `editor` is in the body that draws it.
 pub(super) fn position_in_body(
     editor: &Editor,
     position: Point,
     snapshot: &MultiBufferSnapshot,
 ) -> Option<(Entity<Editor>, Point)> {
-    let addon = editor.addon::<LivePreviewAddon>()?;
-    let widget = addon.applied_blocks.iter().find(|block| {
-        !block.below
-            && block.range.start.to_point(snapshot).row <= position.row
-            && position.row <= block.range.end.to_point(snapshot).row
-    })?;
+    let widget = widget_at(editor.addon::<LivePreviewAddon>()?, position, snapshot)?;
     if widget.collapsed {
         return None;
     }

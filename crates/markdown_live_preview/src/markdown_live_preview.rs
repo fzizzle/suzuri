@@ -1372,6 +1372,16 @@ impl Addon for LivePreviewAddon {
         self.reading.on
     }
 
+    fn first_text_on_screen(&self) -> Option<editor::FirstTextOnScreen> {
+        self.markers
+            .is_some()
+            .then_some(reading::first_text_on_screen as editor::FirstTextOnScreen)
+    }
+
+    fn settle_opened_place(&self) -> Option<editor::SettleOpenedPlace> {
+        Some(reading::settle_opened_place)
+    }
+
     fn link_at(
         &self,
         offset: MultiBufferOffset,

@@ -1,0 +1,287 @@
+//! A note opens where it was left, also in the middle of a callout.
+
+use super::note_files::Vault;
+use super::reading_behaviour::{
+    active, cursor_row, first_visible, frames, long_note, press, put_cursor, read, switch, y_of,
+};
+use super::*;
+use workspace::CloseActiveItem;
+
+async fn open<'a>(cx: &'a mut TestAppContext, files: &[(&str, &str)]) -> Vault<'a> {
+    cx.update(|cx| cx.set_global(db::AppDatabase::test_new()));
+    read(cx, files, files[0].0).await
+}
+
+/// Closes the note and has its pane forget it, as when Suzuri is started again.
+async fn close(vault: &mut Vault<'_>) {
+    vault
+        .workspace
+        .update_in(vault.cx, |workspace, window, cx| {
+            workspace.active_pane().update(cx, |pane, cx| {
+                pane.close_active_item(&CloseActiveItem::default(), window, cx)
+            })
+        })
+        .await
+        .expect("the note closes");
+    vault.workspace.update(vault.cx, |workspace, cx| {
+        workspace.active_pane().update(cx, |pane, _| {
+            pane.project_item_restoration_data.clear();
+        });
+    });
+    frames(vault);
+}
+
+async fn open_file(vault: &mut Vault<'_>, path: &str) {
+    let path = vault.folder.join(path);
+    vault
+        .workspace
+        .update_in(vault.cx, |workspace, window, cx| {
+            workspace.open_abs_path(path, Default::default(), window, cx)
+        })
+        .await
+        .expect("the note opens");
+    // What it held on to is closed, and would still follow its window.
+    vault.editor = active(vault);
+    settle(vault);
+}
+
+/// Until nothing in a note that was just opened moves any more.
+fn settle(vault: &mut Vault) {
+    for _ in 0..3 {
+        frames(vault);
+    }
+}
+
+/// Scrolls until the line of `text` is `y` below the top of the window.
+fn show(vault: &mut Vault, text: &str, y: f32) {
+    let note = active(vault);
+    let row = note.read_with(vault.cx, |note, cx| {
+        let source = note.text(cx);
+        source[..source.find(text).expect("in the note")]
+            .matches('\n')
+            .count() as u32
+    });
+    for _ in 0..4 {
+        note.update_in(vault.cx, |note, window, cx| {
+            let map = note.display_snapshot(cx);
+            let point =
+                editor::display_map::ToDisplayPoint::to_display_point(&Point::new(row, 0), &map);
+            note.set_scroll_position(gpui::point(0., f64::from(point.row().0)), window, cx);
+        });
+        frames(vault);
+    }
+    for _ in 0..3 {
+        let distance = f64::from((y_of(vault, text) - y) / 20.);
+        note.update_in(vault.cx, |note, window, cx| {
+            let position = note.scroll_position(cx).y;
+            let map = note.display_snapshot(cx);
+            let position = map.row_for_visual_y(map.visual_y_for_row(position) + distance);
+            note.set_scroll_position(gpui::point(0., position), window, cx);
+        });
+        frames(vault);
+    }
+}
+
+fn callout(title: &str, lines: std::ops::Range<usize>) -> String {
+    let lines = lines
+        .map(|index| format!("> line{index:03} of the *box*\n>\n"))
+        .collect::<String>();
+    format!("> [!note] {title}\n{lines}")
+}
+
+fn top(vault: &mut Vault) -> f32 {
+    active(vault).read_with(vault.cx, |note, _| {
+        f32::from(note.last_bounds().expect("the note is drawn").top())
+    })
+}
+
+#[track_caller]
+fn assert_at(vault: &mut Vault, text: &str, y: f32) {
+    let now = y_of(vault, text);
+    assert!((now - y).abs() <= 1.5, "{text} is at {now} and was at {y}");
+}
+
+#[gpui::test]
+async fn test_a_note_opens_in_the_middle_of_a_callout(cx: &mut TestAppContext) {
+    let tail = long_note().replace("para", "tail");
+    let boxed = callout("Long box", 0..60);
+    let note = format!("{}{boxed}\n{tail}", long_note());
+    let mut vault = open(cx, &[("Note.md", &note)]).await;
+    put_cursor(&mut vault, 0);
+    show(&mut vault, "line030", 90.);
+    let first = first_visible(&mut vault);
+    assert!(first.starts_with("line"), "{first} is in the box");
+    let y = y_of(&mut vault, &first);
+
+    for _ in 0..3 {
+        close(&mut vault).await;
+        open_file(&mut vault, "Note.md").await;
+        assert_eq!(first_visible(&mut vault), first);
+        assert_at(&mut vault, &first, y);
+    }
+
+    // More was written above, before the box and in it.
+    close(&mut vault).await;
+    let changed = note.replace("para010 ", "New words.\n\npara010 ").replace(
+        "> line003 ",
+        "> New words.\n>\n> More of them.\n>\n> line003 ",
+    );
+    vault.write("Note.md", &changed).await;
+    settle(&mut vault);
+    open_file(&mut vault, "Note.md").await;
+    assert_eq!(first_visible(&mut vault), first);
+    assert_at(&mut vault, &first, y);
+
+    // The page is the student's again.
+    let note = active(&mut vault);
+    note.update_in(vault.cx, |note, window, cx| {
+        note.set_scroll_position(gpui::point(0., 3.), window, cx);
+    });
+    settle(&mut vault);
+    let position = note.update(vault.cx, |note, cx| note.scroll_position(cx).y);
+    assert_eq!(position, 3.);
+}
+
+#[gpui::test]
+async fn test_a_note_opens_in_a_callout_at_its_end(cx: &mut TestAppContext) {
+    let note = format!("Words.\n\n{}", callout("Solution", 0..120));
+    let mut vault = open(cx, &[("Note.md", &note)]).await;
+    put_cursor(&mut vault, 0);
+    show(&mut vault, "line100", 90.);
+    let first = first_visible(&mut vault);
+    let y = y_of(&mut vault, &first);
+    for _ in 0..2 {
+        close(&mut vault).await;
+        open_file(&mut vault, "Note.md").await;
+        assert_eq!(first_visible(&mut vault), first);
+        assert_at(&mut vault, &first, y);
+    }
+}
+
+#[gpui::test]
+async fn test_a_note_behind_another_is_in_place_when_it_is_shown(cx: &mut TestAppContext) {
+    let tail = long_note().replace("para", "tail");
+    let note = format!("{}{}\n{tail}", long_note(), callout("Long box", 0..60));
+    let mut vault = open(cx, &[("Note.md", &note), ("Other.md", "Words.\n")]).await;
+    put_cursor(&mut vault, 0);
+    show(&mut vault, "line030", 90.);
+    let first = first_visible(&mut vault);
+    let y = y_of(&mut vault, &first);
+    let path = vault.workspace.read_with(vault.cx, |workspace, cx| {
+        let item = workspace.active_item(cx).expect("the note is open");
+        item.project_path(cx).expect("it is a file")
+    });
+    close(&mut vault).await;
+    open_file(&mut vault, "Other.md").await;
+
+    vault
+        .workspace
+        .update_in(vault.cx, |workspace, window, cx| {
+            workspace.open_path_preview(path, None, false, false, false, window, cx)
+        })
+        .await
+        .expect("the note opens");
+    // Longer than a note is looked after once it is drawn.
+    settle(&mut vault);
+    settle(&mut vault);
+    vault
+        .workspace
+        .update_in(vault.cx, |workspace, window, cx| {
+            workspace.active_pane().update(cx, |pane, cx| {
+                pane.activate_item(1, true, true, window, cx);
+            });
+        });
+    settle(&mut vault);
+    assert_at(&mut vault, &first, y);
+}
+
+#[gpui::test]
+async fn test_a_link_to_a_heading_goes_to_the_heading(cx: &mut TestAppContext) {
+    let boxed = callout("Long box", 0..60);
+    let tail = long_note().replace("para", "tail");
+    let note = format!("{}{boxed}\n{tail}\n## Goal\n\nThe end.\n", long_note());
+    let mut vault = open(
+        cx,
+        &[("Note.md", &note), ("Other.md", "[[Note]] [[Note#Goal]]\n")],
+    )
+    .await;
+    put_cursor(&mut vault, 0);
+    show(&mut vault, "line030", 90.);
+    let first = first_visible(&mut vault);
+    let y = y_of(&mut vault, &first);
+    close(&mut vault).await;
+    open_file(&mut vault, "Other.md").await;
+
+    for is_reading in [false, true] {
+        for (target, expected) in [("Note", first.as_str()), ("Note#Goal", "## Goal")] {
+            if is_reading {
+                switch(&mut vault);
+            }
+            let link = active(&mut vault).downgrade();
+            vault
+                .cx
+                .update(|window, cx| open_wikilink(&link, target, window, cx));
+            settle(&mut vault);
+            let now = y_of(&mut vault, expected);
+            assert!(
+                (0. ..600.).contains(&now),
+                "{target} shows {expected}: {now}"
+            );
+            if target == "Note" && !is_reading {
+                assert_at(&mut vault, expected, y);
+            }
+            // The heading is not where the student stopped the next time.
+            show_again(&mut vault, &first, y, is_reading).await;
+        }
+    }
+}
+
+/// Leaves the note at the first place again and goes back to the other one.
+async fn show_again(vault: &mut Vault<'_>, first: &str, y: f32, is_reading: bool) {
+    if is_reading {
+        switch(vault);
+    }
+    put_cursor(vault, 0);
+    show(vault, first, y);
+    close(vault).await;
+}
+
+#[gpui::test]
+async fn test_a_note_left_while_reading_opens_there(cx: &mut TestAppContext) {
+    let boxed = callout("Long box", 0..60);
+    let tail = long_note().replace("para", "tail");
+    let note = format!("{}{boxed}\n{tail}", long_note());
+    let mut vault = open(cx, &[("Note.md", &note), ("Other.md", "Words.\n")]).await;
+    put_cursor(&mut vault, 0);
+    for target in ["para030", "line030"] {
+        switch(&mut vault);
+        show(&mut vault, target, 90.);
+        let first = first_visible(&mut vault);
+        let y = y_of(&mut vault, &first);
+        let page_top = top(&mut vault);
+        close(&mut vault).await;
+        open_file(&mut vault, "Note.md").await;
+        assert_at(&mut vault, &first, y);
+        close(&mut vault).await;
+        open_file(&mut vault, "Other.md").await;
+        switch(&mut vault);
+        close(&mut vault).await;
+
+        // Now to write in it. The bars above the note are back, and its lines have another height.
+        open_file(&mut vault, "Note.md").await;
+        let below_top = y_of(&mut vault, &first) - top(&mut vault);
+        assert!(
+            (below_top - (y - page_top)).abs() < 5.,
+            "{first} is {below_top} below the top and was at {y}"
+        );
+        // An arrow key does not lead back to where the cursor was last seen. It only makes room for
+        // the lines that are kept above the cursor.
+        assert!(cursor_row(&mut vault) > 40, "at {target}");
+        if target == "para030" {
+            let y = y_of(&mut vault, &first);
+            press(&mut vault, "down");
+            let moved = y_of(&mut vault, &first) - y;
+            assert!((0. ..75.).contains(&moved), "{first} moved by {moved}");
+        }
+    }
+}

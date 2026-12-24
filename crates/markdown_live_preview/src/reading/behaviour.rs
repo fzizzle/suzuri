@@ -171,7 +171,7 @@ fn has_selection(editor: &Editor) -> bool {
 }
 
 /// How far the page is scrolled, in lines.
-fn scrolled(editor: &Editor, cx: &mut Context<Editor>) -> f64 {
+pub(super) fn scrolled(editor: &Editor, cx: &mut Context<Editor>) -> f64 {
     let row = editor.scroll_position(cx).y;
     editor.display_snapshot(cx).visual_y_for_row(row)
 }
