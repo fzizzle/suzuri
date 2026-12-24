@@ -119,6 +119,9 @@ jobs:
   voice-helper-newest:
     needs: voice-helper
     runs-on: macos-26
+    # GitHub often has no such computer free. That says nothing about the program
+    # and must not make the whole run a failed one.
+    continue-on-error: true
     timeout-minutes: 30
     defaults:
       run:
