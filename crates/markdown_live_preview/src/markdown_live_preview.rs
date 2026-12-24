@@ -2661,6 +2661,8 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     let mut inline_math = Vec::new();
     if let Some(page_plan) = &page_plan {
         page_plan.conceal(&mut concealments, &weak_editor, cx);
+    } else {
+        list_hang::conceal(&markers, &snapshot, &mut concealments);
     }
     for (index, marker) in markers.inline.iter().enumerate() {
         let start = marker.range.start.to_point(&snapshot);
@@ -4965,6 +4967,7 @@ fn fold_placeholder(
         merge_adjacent: false,
         type_tag: Some(TypeId::of::<LivePreviewFoldTag>()),
         collapsed_text,
+        ..FoldPlaceholder::default()
     }
 }
 
@@ -4989,6 +4992,7 @@ fn soft_break_placeholder(look: Look) -> FoldPlaceholder {
         merge_adjacent: false,
         type_tag: Some(TypeId::of::<LivePreviewFoldTag>()),
         collapsed_text: Some(SharedString::new_static(" ")),
+        ..FoldPlaceholder::default()
     }
 }
 
@@ -4999,6 +5003,7 @@ fn hidden_placeholder() -> FoldPlaceholder {
         merge_adjacent: false,
         type_tag: Some(TypeId::of::<LivePreviewFoldTag>()),
         collapsed_text: Some(SharedString::new_static("")),
+        ..FoldPlaceholder::default()
     }
 }
 
@@ -13717,6 +13722,7 @@ mod comments;
 mod diagram_tab;
 mod frames_page;
 mod level_text;
+mod list_hang;
 mod math_rows;
 mod note_files;
 mod number_check;

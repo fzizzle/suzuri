@@ -21,7 +21,7 @@ fn toggle(cx: &mut EditorTestContext) {
 
 /// Where the first `text` of the note is drawn. A place is the start of its line and the top of
 /// its row.
-fn place_of(text: &str, cx: &mut EditorTestContext) -> Point<Pixels> {
+pub(super) fn place_of(text: &str, cx: &mut EditorTestContext) -> Point<Pixels> {
     let offset = cx.update_editor(|editor, _, cx| {
         let note = editor.buffer().read(cx).snapshot(cx).text();
         note.find(text).expect("the text is in the note")
@@ -29,7 +29,7 @@ fn place_of(text: &str, cx: &mut EditorTestContext) -> Point<Pixels> {
     place_at(offset, cx)
 }
 
-fn place_at(offset: usize, cx: &mut EditorTestContext) -> Point<Pixels> {
+pub(super) fn place_at(offset: usize, cx: &mut EditorTestContext) -> Point<Pixels> {
     cx.update_editor(|editor, window, cx| {
         let details = editor.text_layout_details(window, cx);
         let line_height = editor
@@ -44,7 +44,7 @@ fn place_at(offset: usize, cx: &mut EditorTestContext) -> Point<Pixels> {
     })
 }
 
-fn assert_near(actual: Pixels, expected: f32, what: &str) {
+pub(super) fn assert_near(actual: Pixels, expected: f32, what: &str) {
     assert!(
         (actual - px(expected)).abs() < px(1.),
         "{what}: {actual:?} instead of {expected}"

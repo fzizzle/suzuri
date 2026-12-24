@@ -1043,6 +1043,7 @@ impl Editor {
                 merge_adjacent: false,
                 type_tag: Some(type_id),
                 collapsed_text: None,
+                hangs_line: false,
             };
             let creases = new_newlines
                 .into_iter()

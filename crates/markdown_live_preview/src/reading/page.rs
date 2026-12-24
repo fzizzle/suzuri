@@ -311,6 +311,12 @@ pub(crate) struct ListItem {
     depth: usize,
 }
 
+impl ListItem {
+    pub(crate) fn words_start(&self) -> Anchor {
+        self.marker.end
+    }
+}
+
 impl Extraction<'_> {
     pub(crate) fn list_item(&mut self, node: tree_sitter::Node) {
         let mut marker = None;

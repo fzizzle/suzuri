@@ -18,6 +18,7 @@ mod comments;
 mod frames_page;
 mod note_files;
 mod number_check;
+mod on_one_line;
 mod pdf_page;
 mod question_strip;
 mod reading;

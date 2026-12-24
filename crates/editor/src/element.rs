@@ -28,6 +28,7 @@ use crate::{
         MinimapThumbBorder, ScrollBeyondLastLine, ScrollbarAxes, ScrollbarDiagnostics, ShowMinimap,
     },
     git::blame::{BlameRenderer, GitBlame, GlobalBlameRenderer},
+    hanging_lines,
     hover_popover::{
         self, HOVER_POPOVER_GAP, MIN_POPOVER_CHARACTER_WIDTH, MIN_POPOVER_LINE_HEIGHT,
         POPOVER_RIGHT_OFFSET,
@@ -7954,6 +7955,22 @@ impl LineWithInvisibles {
                             window,
                             cx,
                         );
+                        // SUZURI: See `hanging_lines`.
+                        let size = if renderer.hangs_line {
+                            let run = text_style.to_run(1);
+                            let space = window.text_system().shape_line(
+                                SharedString::new_static(" "),
+                                font_size,
+                                &[run],
+                                None,
+                            );
+                            gpui::size(
+                                hanging_lines::placeholder_width(width, space.width),
+                                size.height,
+                            )
+                        } else {
+                            size
+                        };
 
                         width += size.width;
                         len += highlighted_chunk.text.len();

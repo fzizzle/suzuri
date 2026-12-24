@@ -6,6 +6,7 @@ use super::{
     tab_map::{self, TabEdit, TabPoint, TabSnapshot},
 };
 
+use crate::hanging_lines;
 use collections::HashMap;
 use futures_lite::future::yield_now;
 use gpui::{
@@ -817,6 +818,8 @@ impl WrapSnapshot {
                 );
                 let mut edit_transforms = Vec::<Transform>::new();
                 for (i, _) in (edit.new_rows.start..edit.new_rows.end).enumerate() {
+                    // SUZURI: See `hanging_lines`.
+                    let mut indent_adjustment = indent_adjustment;
                     while let Some(chunk) = remaining.take().or_else(|| chunks.next()) {
                         // SUZURI: See `push_fragments_in_family`.
                         let family = chunk.highlight_style.and_then(|style| style.font_family);
@@ -858,6 +861,13 @@ impl WrapSnapshot {
                                     .unwrap_or_else(|| fragment_builder.text_width(chunk.text));
                                 line_fragments
                                     .push(gpui::LineFragment::element(width, chunk.text.len()));
+                                if renderer.hangs_line {
+                                    indent_adjustment = hanging_lines::indentation(
+                                        &line_fragments,
+                                        fragment_builder.text_width(" "),
+                                        |text| fragment_builder.text_width(text),
+                                    );
+                                }
                             } else if let Some(family) = family {
                                 fragment_builder.push_fragments_in_family(
                                     &mut line_fragments,
