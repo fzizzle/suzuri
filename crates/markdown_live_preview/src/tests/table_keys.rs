@@ -4,7 +4,10 @@ use super::beside::{finished_note, set_note, type_text};
 use super::column::{bounds, draw, open};
 use super::note_files::Vault;
 use super::*;
-use editor::actions::{Backspace, MoveLeft, MoveRight, Newline, Paste};
+use editor::actions::{
+    Backspace, DeleteLine, DeleteToNextWordEnd, DeleteToPreviousWordStart, MoveLeft, MoveRight,
+    Newline, NewlineBelow, Paste,
+};
 use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, point, px};
 use zed_actions::editor::{MoveDown, MoveUp};
 
@@ -87,6 +90,43 @@ async fn test_typing_with_a_selected_column_writes_nothing(cx: &mut TestAppConte
     assert_eq!(finished_note(&mut vault), NOTE.replace("top", "xop"));
 }
 
+/// The cursor is somewhere else in the note, where nobody looks.
+#[gpui::test]
+async fn test_no_key_changes_the_text_elsewhere_while_cells_are_selected(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    set_note(&mut vault, NOTE);
+    put_cursor(&mut vault, 1);
+    drag_over_cells(&mut vault);
+    vault
+        .cx
+        .dispatch_action(DeleteToPreviousWordStart::default());
+    vault.cx.dispatch_action(DeleteToNextWordEnd::default());
+    vault.cx.dispatch_action(NewlineBelow);
+    vault.cx.dispatch_action(DeleteLine);
+    draw(&mut vault);
+    assert_eq!(text(&mut vault), NOTE);
+}
+
+/// What was selected in a table does not keep the keys once the table is gone from the page.
+#[gpui::test]
+async fn test_typing_goes_to_the_cursor_once_no_table_is_drawn(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    set_note(&mut vault, NOTE);
+    click(&mut vault, "mdlp-column-handle-1");
+    vault.cx.dispatch_action(ToggleLivePreview);
+    draw(&mut vault);
+    type_text(&mut vault, "x");
+    assert_eq!(text(&mut vault), format!("x{NOTE}"));
+}
+
+fn put_cursor(vault: &mut Vault, place: usize) {
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([MultiBufferOffset(place)..MultiBufferOffset(place)]);
+        });
+    });
+    draw(vault);
+}
 #[gpui::test]
 async fn test_a_field_stays_open_while_another_window_is_in_front(cx: &mut TestAppContext) {
     let mut vault = open(cx, "").await;

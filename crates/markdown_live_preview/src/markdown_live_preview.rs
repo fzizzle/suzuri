@@ -514,7 +514,7 @@ fn attach_live_preview(
         editor.register_action::<editor::actions::Paste>(move |_, window, cx| {
             let handled = weak_editor
                 .update(cx, |editor, cx| {
-                    if is_selected_in_table(editor) {
+                    if is_selected_in_table(editor, cx) {
                         let text = cx.read_from_clipboard().and_then(|item| item.text());
                         return type_over_selected_cells(editor, text.as_deref(), window, cx);
                     }
@@ -529,7 +529,13 @@ fn attach_live_preview(
 
     subscriptions.extend([
         ignore_with_selected_cells::<editor::actions::Newline>(editor, cx),
+        ignore_with_selected_cells::<editor::actions::NewlineAbove>(editor, cx),
+        ignore_with_selected_cells::<editor::actions::NewlineBelow>(editor, cx),
         ignore_with_selected_cells::<editor::actions::Tab>(editor, cx),
+        ignore_with_selected_cells::<editor::actions::Backtab>(editor, cx),
+        ignore_with_selected_cells::<editor::actions::DeleteLine>(editor, cx),
+        ignore_with_selected_cells::<editor::actions::DeleteToPreviousWordStart>(editor, cx),
+        ignore_with_selected_cells::<editor::actions::DeleteToNextWordEnd>(editor, cx),
     ]);
 
     // Copy/Cut take a selected table row/column as text; cell editing and
@@ -6515,10 +6521,26 @@ fn clear_selected_table_cells(weak_editor: &WeakEntity<Editor>, cx: &mut App) ->
     })
 }
 
-fn is_selected_in_table(editor: &Editor) -> bool {
-    editor
-        .addon::<LivePreviewAddon>()
-        .is_some_and(|addon| addon.typed_text().is_some())
+/// Whether cells, a row or a column of a table are selected, and the table is
+/// still drawn. While it is not, nothing shows that keys are for them.
+fn is_selected_in_table(editor: &Editor, cx: &App) -> bool {
+    let Some(addon) = editor.addon::<LivePreviewAddon>() else {
+        return false;
+    };
+    let cells = addon
+        .selected_cells
+        .as_ref()
+        .map(|cells| &cells.table_range);
+    let unit = addon.selected_table_unit.as_ref();
+    let Some(table) = cells.or(unit.map(|unit| &unit.table_range)) else {
+        return false;
+    };
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let start = table.start.to_offset(&snapshot);
+    addon.applied_blocks.iter().any(|block| {
+        matches!(block.kind, BlockRenderKind::Table(_))
+            && block.range.start.to_offset(&snapshot) == start
+    })
 }
 
 /// Writes text over the selected cells, in the first of them, which opens for more. The cursor is
@@ -6532,7 +6554,7 @@ fn type_over_selected_cells(
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> bool {
-    if !is_selected_in_table(editor) {
+    if !is_selected_in_table(editor, cx) {
         return false;
     }
     let first = selected_cells_in_table(editor, cx).and_then(|(rows, columns, structure)| {
@@ -6561,7 +6583,7 @@ fn ignore_with_selected_cells<A: Action>(
     let weak_editor = cx.weak_entity();
     editor.register_action::<A>(move |_, _, cx| {
         let is_ignored = weak_editor
-            .read_with(cx, |editor, _| is_selected_in_table(editor))
+            .read_with(cx, |editor, cx| is_selected_in_table(editor, cx))
             .unwrap_or(false);
         if !is_ignored {
             cx.propagate();
