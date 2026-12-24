@@ -156,6 +156,13 @@ pub struct EditorSettingsContent {
     ///
     /// Default: select
     pub double_click_in_multibuffer: Option<DoubleClickInMultibuffer>,
+
+    /// SUZURI: Whether typing in a list of results (a folder search, references,
+    /// diagnostics, git changes) changes the files the results come from.
+    ///
+    /// Default: false
+    pub edit_in_results: Option<bool>,
+
     /// Whether the editor search results will loop
     ///
     /// Default: true

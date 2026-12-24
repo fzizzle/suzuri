@@ -49,6 +49,8 @@ pub struct EditorSettings {
     pub excerpt_context_lines: u32,
     pub middle_click_paste: bool,
     pub double_click_in_multibuffer: DoubleClickInMultibuffer,
+    // SUZURI: See `Editor::set_is_results_list`.
+    pub edit_in_results: bool,
     pub search_wrap: bool,
     pub search: SearchSettings,
     pub auto_signature_help: bool,
@@ -316,6 +318,8 @@ impl Settings for EditorSettings {
             excerpt_context_lines: editor.excerpt_context_lines.unwrap(),
             middle_click_paste: editor.middle_click_paste.unwrap(),
             double_click_in_multibuffer: editor.double_click_in_multibuffer.unwrap(),
+            // SUZURI: See `Editor::set_is_results_list`.
+            edit_in_results: editor.edit_in_results.unwrap(),
             search_wrap: editor.search_wrap.unwrap(),
             search: SearchSettings {
                 button: search.button.unwrap(),

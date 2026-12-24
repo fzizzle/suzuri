@@ -1937,6 +1937,64 @@ mod tests {
         assert_eq!(text, "foo\n");
     }
 
+    // SUZURI: The list shows the files themselves, see `Editor::set_is_results_list`.
+    // That restoring still works there is what the test above shows.
+    #[gpui::test]
+    async fn test_typing_over_changes_changes_no_file(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/notes"),
+            json!({ ".git": {}, "book.md": "a bar\n", "exercise.md": "a rod\n" }),
+        )
+        .await;
+        let project = Project::test(fs.clone(), [path!("/notes").as_ref()], cx).await;
+        fs.set_head_and_index_for_repo(
+            path!("/notes/.git").as_ref(),
+            &[
+                ("book.md", "a beam\n".into()),
+                ("exercise.md", "a beam\n".into()),
+            ],
+        );
+        cx.run_until_parked();
+
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |window, _| window.workspace().clone());
+        workspace.update_in(cx, |workspace, window, cx| {
+            ProjectDiff::deploy_at(workspace, None, window, cx);
+        });
+        cx.run_until_parked();
+        let editor = workspace.read_with(cx, |workspace, cx| {
+            let diff = workspace.active_item_as::<ProjectDiff>(cx).unwrap();
+            diff.read(cx).editor(cx).read(cx).rhs_editor().clone()
+        });
+        editor.update_in(cx, |editor, window, cx| {
+            assert_eq!(editor.buffer().read(cx).all_buffers().len(), 2);
+            window.focus(&editor.focus_handle(cx), cx);
+        });
+
+        cx.simulate_input("typed");
+        cx.dispatch_action(editor::actions::SelectAll);
+        cx.simulate_input("typed");
+        cx.dispatch_action(editor::actions::Backspace);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(3));
+        cx.run_until_parked();
+        for (path, text) in [
+            ("/notes/book.md", "a bar\n"),
+            ("/notes/exercise.md", "a rod\n"),
+        ] {
+            assert_eq!(fs.read_file_sync(path).unwrap(), text.as_bytes());
+        }
+        editor.update(cx, |editor, cx| {
+            for buffer in editor.buffer().read(cx).all_buffers() {
+                assert!(!buffer.read(cx).is_dirty());
+            }
+        });
+    }
+
     #[gpui::test]
     async fn test_scroll_to_beginning_with_deletion(cx: &mut TestAppContext) {
         init_test(cx);

@@ -492,7 +492,8 @@ impl Editor {
     }
 
     pub fn git_restore(&mut self, _: &Restore, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only(cx) {
+        // SUZURI: Not `read_only`, restoring is asked for by name.
+        if self.is_locked(cx) {
             return;
         }
         let selections = self
@@ -868,7 +869,8 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.read_only(cx) {
+        // SUZURI: Not `read_only`, restoring is asked for by name.
+        if self.is_locked(cx) {
             return;
         }
         let mut buffer_ids = HashSet::default();
@@ -897,7 +899,8 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.read_only(cx) {
+        // SUZURI: Not `read_only`, restoring is asked for by name.
+        if self.is_locked(cx) {
             return;
         }
         let selections = self
@@ -1765,7 +1768,8 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.read_only(cx) {
+        // SUZURI: Not `read_only`, restoring is asked for by name.
+        if self.is_locked(cx) {
             return;
         }
         let mut restorable_hunks = Vec::new();

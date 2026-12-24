@@ -886,6 +886,13 @@ impl EditorElement {
                     cx.propagate();
                 }
             });
+        } else if !editor.read(cx).is_locked(cx) {
+            // SUZURI: A list of results. Enter goes to the file, and a replace can be undone.
+            register_action(editor, window, |editor, _: &crate::Newline, window, cx| {
+                editor.open_excerpts(&crate::OpenExcerpts, window, cx);
+            });
+            register_editing_action(editor, window, Editor::undo);
+            register_editing_action(editor, window, Editor::redo);
         }
     }
 

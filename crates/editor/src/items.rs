@@ -953,7 +953,8 @@ impl Item for Editor {
     }
 
     fn can_save(&self, cx: &App) -> bool {
-        if self.read_only(cx) {
+        // SUZURI: Not `read_only`, what was replaced in a list of results has to be saved.
+        if self.is_locked(cx) {
             return false;
         }
         let buffer = &self.buffer().read(cx);
@@ -971,7 +972,8 @@ impl Item for Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
-        if self.read_only(cx) {
+        // SUZURI: As in `can_save`.
+        if self.is_locked(cx) {
             return Task::ready(Ok(()));
         }
         // Add meta data tracking # of auto saves
@@ -1994,7 +1996,7 @@ impl SearchableItem for Editor {
 
         if let Some(replacement) = replacement {
             self.transact(window, cx, |this, _, cx| {
-                this.edit([(identifier.clone(), replacement)], cx);
+                this.replace_ranges(vec![(identifier.clone(), replacement)], cx); // SUZURI
             });
         }
     }
@@ -2027,7 +2029,7 @@ impl SearchableItem for Editor {
 
         if !edits.is_empty() {
             self.transact(window, cx, |this, _, cx| {
-                this.edit(edits, cx);
+                this.replace_ranges(edits, cx); // SUZURI
             });
         }
     }

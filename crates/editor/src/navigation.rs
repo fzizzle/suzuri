@@ -2263,6 +2263,10 @@ impl Editor {
                     cx,
                 );
                 editor.lookup_key = Some(Box::new(key));
+                // SUZURI: `All` is the command that opens selections in order to edit them.
+                if matches!(multibuffer_selection_mode, MultibufferSelectionMode::First) {
+                    editor.set_is_results_list();
+                }
                 editor
             })
         });

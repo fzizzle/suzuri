@@ -857,6 +857,13 @@
   //         "double_click_in_multibuffer": "open",
   // For the case of "open", regular selection behavior can be achieved by holding `alt` when double clicking.
   "double_click_in_multibuffer": "select",
+  // SUZURI: Whether typing in a list of results changes the files the results
+  // come from. A folder search, references, diagnostics, bookmarks, git changes
+  // and an agent's changes all show the files themselves. When this is off, what
+  // is typed over the results of a search goes into the search box, and Enter
+  // opens the file at the cursor. The replace row of the search, undo, and
+  // restoring a git change work either way.
+  "edit_in_results": false,
   "gutter": {
     // Whether to show line numbers in the gutter.
     "line_numbers": true,
