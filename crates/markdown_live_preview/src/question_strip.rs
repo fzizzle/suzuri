@@ -14,7 +14,7 @@ use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 mod asked;
 
 use super::*;
-use asked::{PartPath, Statement, fold, is_asking, is_part_name, part_name};
+use asked::{PartPath, Statement, fold, is_asking, is_only_tasks, is_part_name, part_name};
 use page_layer::{TextColumn, text_column};
 
 actions!(
@@ -831,6 +831,26 @@ fn names_question(folded_title: &str, word: &str) -> bool {
     })
 }
 
+/// `Solution`, `4. Solution` or `Model answer`.
+fn names_solution(title: &str) -> bool {
+    fold(title)
+        .split(|character: char| !character.is_alphanumeric())
+        .any(|word| {
+            matches!(
+                word,
+                "solution"
+                    | "solutions"
+                    | "answer"
+                    | "answers"
+                    | "reponse"
+                    | "reponses"
+                    | "corrige"
+                    | "corriges"
+                    | "correction"
+            )
+        })
+}
+
 /// The `3` of `Exercise 3 (a)`.
 fn exercise_number(folded_title: &str) -> Option<&str> {
     let (_, after) = folded_title
@@ -947,7 +967,13 @@ fn candidates(text: &str, headings: &[Heading], callouts: Vec<QuestionCallout>) 
             .get(heading.end..body_end)
             .unwrap_or_default()
             .trim_end();
-        let statement = Statement::new(body);
+        // A list of tasks is a plan, unless what comes after it answers it.
+        let is_plan = is_only_tasks(body)
+            && !following
+                .iter()
+                .find(|next| next.level <= heading.level)
+                .is_some_and(|next| next.level == heading.level && names_solution(next.title));
+        let statement = Statement::new(if is_plan { "" } else { body });
         // The whole question can be in the heading itself.
         let asked = statement.asked().or_else(|| {
             let (name, asked) = heading.title.split_once([':', '—', '–', '·'])?;
@@ -979,7 +1005,9 @@ fn candidates(text: &str, headings: &[Heading], callouts: Vec<QuestionCallout>) 
         // The questions before it are done.
         problems
             .retain(|problem| problem.level < heading.level || problem.work.start > heading.start);
-        let kind = if is_problem {
+        let kind = if is_plan && asked.is_none() {
+            None
+        } else if is_problem {
             Some(ProblemKind::Stated)
         } else {
             // `Question 2` is no part of a `Question 1` that has a list.

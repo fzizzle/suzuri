@@ -871,6 +871,7 @@ struct Block {
     text: String,
     indent: usize,
     is_item: bool,
+    is_task: bool,
 }
 
 /// The paragraphs and list items of a question, each on one line, without what
@@ -947,6 +948,7 @@ fn blocks(markdown: &str) -> Vec<Block> {
             }
             None => blocks.push(Block {
                 is_item: item.is_some(),
+                is_task: is_task(content),
                 text: item.unwrap_or(text),
                 indent,
             }),
@@ -970,6 +972,36 @@ fn item_text(line: &str) -> Option<&str> {
                 .unwrap_or(item)
         })
         .or_else(|| label_at_start(line.trim_start_matches(['*', '_'])).map(|_| line))
+}
+
+/// Whether an item has a box to tick.
+fn is_task(line: &str) -> bool {
+    let numbered = || {
+        line.trim_start_matches(|character: char| character.is_ascii_digit())
+            .strip_prefix(['.', ')'])
+            .filter(|_| line.starts_with(|character: char| character.is_ascii_digit()))
+    };
+    line.strip_prefix(['-', '*', '+'])
+        .or_else(numbered)
+        .filter(|item| item.starts_with(char::is_whitespace))
+        .and_then(|item| {
+            let item = item.trim_start();
+            ["[ ]", "[x]", "[X]"]
+                .into_iter()
+                .find_map(|tick| item.strip_prefix(tick))
+        })
+        .is_some_and(|text| text.is_empty() || text.starts_with(char::is_whitespace))
+}
+
+/// Whether there is nothing but tasks, and what is written under each of them.
+pub(super) fn is_only_tasks(markdown: &str) -> bool {
+    let blocks = blocks(markdown);
+    let Some(first) = blocks.first().filter(|block| block.is_task) else {
+        return false;
+    };
+    blocks
+        .iter()
+        .all(|block| block.is_task || block.indent > first.indent)
 }
 
 fn starts_with_introduction(line: &str) -> bool {
