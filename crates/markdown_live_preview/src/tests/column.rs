@@ -266,6 +266,21 @@ async fn test_figures_formulas_and_tables_stand_in_the_middle(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+async fn test_a_picture_made_narrower_leaves_no_room_under_it(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "Above\n\n![[wide.svg]]\n\nBelow\n").await;
+    let picture = r#"<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="800"/>"#;
+    vault.write("wide.svg", picture).await;
+    resize(&mut vault, 901.);
+    for mode in ["writing", "reading"] {
+        let picture = bounds(&mut vault, "MDLP-IMAGE-wide.svg").size;
+        // The line that shows it is selected goes around it.
+        assert_near(f32::from(picture.width), 704., mode);
+        assert_near(f32::from(picture.height), 404., mode);
+        toggle_reading(&mut vault);
+    }
+}
+
+#[gpui::test]
 async fn test_a_box_has_its_own_middle(cx: &mut TestAppContext) {
     let mut vault = open(
         cx,

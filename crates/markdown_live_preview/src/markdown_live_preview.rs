@@ -8178,7 +8178,14 @@ fn render_image_block(
                 };
                 gpui::img(source)
                     .id(("mdlp-image", f32::from(max_width) as u64))
-                    .max_w_full()
+                    // Not `max_w_full`: a share of its container makes a picture
+                    // narrower and leaves its box as tall as the file, with the
+                    // difference as empty room under it.
+                    .max_w(if content_width.is_some() {
+                        max_width
+                    } else {
+                        widest
+                    })
                     .rounded_sm()
                     // The explicit width goes on the image itself, as an
                     // absolute length, and the bordered container shrink-wraps
