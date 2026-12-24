@@ -13,7 +13,10 @@ use language::{BufferSnapshot, LanguageName};
 use multi_buffer::MultiBufferOffset;
 use util::ResultExt as _;
 
+use emphasis::Emphasis;
+
 mod carry_line;
+mod emphasis;
 mod word_count;
 
 pub use word_count::{WordCount, WordCountSettings};
@@ -21,11 +24,11 @@ pub use word_count::{WordCount, WordCountSettings};
 actions!(
     markdown,
     [
-        /// Makes the selection or the word under the cursor bold, or removes
-        /// the bold it already has.
+        /// Makes the selection or the word under the cursor bold, or takes the
+        /// bold off the passage it is in.
         ToggleBold,
-        /// Makes the selection or the word under the cursor italic, or removes
-        /// the italic it already has.
+        /// Makes the selection or the word under the cursor italic, or takes
+        /// the italic off the passage it is in.
         ToggleItalic,
         /// Strikes through the selection or the word under the cursor, or
         /// removes the strikethrough it already has.
@@ -73,17 +76,17 @@ fn register_editor(editor: &mut Editor, _window: Option<&mut Window>, _cx: &mut 
     // note opened that way would otherwise never get the commands. The
     // listeners are attached per render instead, and only while the buffer is
     // markdown, so the Format menu greys out everywhere else.
-    register::<ToggleBold>(editor, |text, selection| {
-        toggle_emphasis(text, selection, Emphasis::Bold)
+    register_command::<ToggleBold>(editor, |editor, window, cx| {
+        emphasis::toggle_in_editor(editor, Emphasis::Bold, window, cx)
     });
-    register::<ToggleItalic>(editor, |text, selection| {
-        toggle_emphasis(text, selection, Emphasis::Italic)
+    register_command::<ToggleItalic>(editor, |editor, window, cx| {
+        emphasis::toggle_in_editor(editor, Emphasis::Italic, window, cx)
     });
     register::<ToggleStrikethrough>(editor, |text, selection| {
-        toggle_emphasis(text, selection, Emphasis::Strikethrough)
+        toggle_wrapping(text, selection, Wrapping::Strikethrough)
     });
     register::<ToggleInlineCode>(editor, |text, selection| {
-        toggle_emphasis(text, selection, Emphasis::Code)
+        toggle_wrapping(text, selection, Wrapping::Code)
     });
     register::<InsertLink>(editor, toggle_link);
     register::<ToggleHeading1>(editor, |text, selection| set_heading(text, selection, 1));
@@ -97,6 +100,15 @@ fn register_editor(editor: &mut Editor, _window: Option<&mut Window>, _cx: &mut 
 }
 
 fn register<A: gpui::Action>(editor: &mut Editor, transform: fn(&str, Range<usize>) -> Change) {
+    register_command::<A>(editor, move |editor, window, cx| {
+        apply(editor, transform, window, cx)
+    });
+}
+
+fn register_command<A: gpui::Action>(
+    editor: &mut Editor,
+    run: impl Fn(&mut Editor, &mut Window, &mut Context<Editor>) + Copy + 'static,
+) {
     editor
         .register_action_renderer(move |editor, window, cx| {
             if !is_markdown(editor, cx) {
@@ -111,7 +123,7 @@ fn register<A: gpui::Action>(editor: &mut Editor, transform: fn(&str, Range<usiz
                     .update(cx, |editor, cx| {
                         let command = action.downcast_ref::<A>().map(|action| action as _);
                         editor.prepare_edit(command, window, cx);
-                        apply(editor, transform, window, cx);
+                        run(editor, window, cx);
                     })
                     .log_err();
             });
@@ -205,54 +217,44 @@ struct Change {
     selection: Range<usize>,
 }
 
+/// The formatting that is put around text without regard to what is in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Emphasis {
-    Bold,
-    Italic,
+enum Wrapping {
     Strikethrough,
     Code,
 }
 
-impl Emphasis {
-    /// What this command writes. Underscore forms are recognized when
-    /// removing emphasis but never written, since `_` inside a word is not
-    /// emphasis in CommonMark and `*` always is.
+impl Wrapping {
     fn marker(self) -> &'static str {
         match self {
-            Emphasis::Bold => "**",
-            Emphasis::Italic => "*",
-            Emphasis::Strikethrough => "~~",
-            Emphasis::Code => "`",
+            Wrapping::Strikethrough => "~~",
+            Wrapping::Code => "`",
         }
     }
 
     /// Whether `count` copies of `character` on both sides of some text
-    /// already apply this emphasis. Three stars mean bold and italic at once,
-    /// so they count as both.
+    /// already are this formatting.
     fn applied_by(self, character: char, count: usize) -> bool {
         match self {
-            Emphasis::Bold => matches!(character, '*' | '_') && count >= 2,
-            Emphasis::Italic => matches!(character, '*' | '_') && (count == 1 || count == 3),
-            Emphasis::Strikethrough => character == '~' && count >= 2,
-            Emphasis::Code => character == '`' && count >= 1,
+            Wrapping::Strikethrough => character == '~' && count >= 2,
+            Wrapping::Code => character == '`' && count >= 1,
         }
     }
 
     /// How many delimiter characters to strip from each side when removing
-    /// this emphasis from a run of `count`.
+    /// this formatting from a run of `count`.
     fn removal(self, count: usize) -> usize {
         match self {
-            Emphasis::Bold | Emphasis::Strikethrough => 2,
-            Emphasis::Italic => 1,
-            Emphasis::Code => count,
+            Wrapping::Strikethrough => 2,
+            Wrapping::Code => count,
         }
     }
 }
 
-const DELIMITERS: [char; 4] = ['*', '_', '~', '`'];
+const DELIMITERS: [char; 2] = ['~', '`'];
 
 /// The run of one delimiter character that `text` starts with, capped at
-/// three, which is as deep as markdown emphasis nests.
+/// three.
 fn leading_run(text: &str) -> Option<(char, usize)> {
     let first = text.chars().next().filter(|c| DELIMITERS.contains(c))?;
     let count = text.chars().take_while(|&c| c == first).take(3).count();
@@ -281,21 +283,21 @@ fn enclosing(before: &str, after: &str) -> Option<(char, usize)> {
     (left == right).then_some((left, left_count.min(right_count)))
 }
 
-fn toggle_emphasis(text: &str, selection: Range<usize>, emphasis: Emphasis) -> Change {
+fn toggle_wrapping(text: &str, selection: Range<usize>, wrapping: Wrapping) -> Change {
     if selection.is_empty() {
-        return toggle_at_cursor(text, selection.start, emphasis);
+        return toggle_at_cursor(text, selection.start, wrapping);
     }
-    toggle_range(text, selection, emphasis)
+    toggle_range(text, selection, wrapping)
 }
 
-fn toggle_range(text: &str, selection: Range<usize>, emphasis: Emphasis) -> Change {
+fn toggle_range(text: &str, selection: Range<usize>, wrapping: Wrapping) -> Change {
     // Whitespace at the edges is never part of the formatting: select-all and
     // triple-click both take a trailing newline, which would otherwise hide
     // the markers the selection is wrapped in.
     let untrimmed = &text[selection.clone()];
     let leading = untrimmed.len() - untrimmed.trim_start().len();
     if leading == untrimmed.len() {
-        return insert_pair(selection.end, emphasis.marker(), emphasis.marker());
+        return insert_pair(selection.end, wrapping.marker(), wrapping.marker());
     }
     let trailing = untrimmed.len() - untrimmed.trim_end().len();
     let selection = selection.start + leading..selection.end - trailing;
@@ -303,9 +305,9 @@ fn toggle_range(text: &str, selection: Range<usize>, emphasis: Emphasis) -> Chan
 
     // The markers are part of the selection: `**word**` selected whole.
     if let Some((character, count)) = enclosing(selected, selected)
-        && emphasis.applied_by(character, count)
+        && wrapping.applied_by(character, count)
     {
-        let strip = emphasis.removal(count);
+        let strip = wrapping.removal(count);
         if selected.len() >= strip * 2 {
             let inner = selected[strip..selected.len() - strip].to_string();
             let length = inner.len();
@@ -319,9 +321,9 @@ fn toggle_range(text: &str, selection: Range<usize>, emphasis: Emphasis) -> Chan
 
     // The markers sit just outside it: `word` selected inside `**word**`.
     if let Some((character, count)) = enclosing(&text[..selection.start], &text[selection.end..])
-        && emphasis.applied_by(character, count)
+        && wrapping.applied_by(character, count)
     {
-        let strip = emphasis.removal(count);
+        let strip = wrapping.removal(count);
         return Change {
             range: selection.start - strip..selection.end + strip,
             text: selected.to_string(),
@@ -329,7 +331,7 @@ fn toggle_range(text: &str, selection: Range<usize>, emphasis: Emphasis) -> Chan
         };
     }
 
-    wrap(text, selection, emphasis.marker(), emphasis.marker())
+    wrap(text, selection, wrapping.marker(), wrapping.marker())
 }
 
 /// Wraps a selection in `open`/`close`. Whitespace at its edges stays outside
@@ -401,14 +403,14 @@ fn insert_pair(offset: usize, open: &str, close: &str) -> Change {
 /// way word processors behave, and keeps the cursor where it was in that
 /// word. Between two empty markers it removes them, so pressing the key twice
 /// undoes itself. Anywhere else it inserts an empty pair to type into.
-fn toggle_at_cursor(text: &str, offset: usize, emphasis: Emphasis) -> Change {
+fn toggle_at_cursor(text: &str, offset: usize, wrapping: Wrapping) -> Change {
     if let Some((character, count)) = enclosing(&text[..offset], &text[offset..])
-        && emphasis.applied_by(character, count)
+        && wrapping.applied_by(character, count)
     {
-        let strip = emphasis.removal(count);
+        let strip = wrapping.removal(count);
         let outside_before = text[..offset - strip].chars().next_back();
         let outside_after = text[offset + strip..].chars().next();
-        // `**a**|**b**` has markers on both sides too, but they close one span
+        // `~~a~~|~~b~~` has markers on both sides too, but they close one span
         // and open another; only a pair with nothing inside is removed.
         if !outside_before.is_some_and(is_word_character)
             && !outside_after.is_some_and(is_word_character)
@@ -423,7 +425,7 @@ fn toggle_at_cursor(text: &str, offset: usize, emphasis: Emphasis) -> Change {
 
     if let Some(word) = word_at(text, offset) {
         let cursor = offset - word.start;
-        let change = toggle_range(text, word, emphasis);
+        let change = toggle_range(text, word, wrapping);
         // Place the cursor at the same spot in the word, wherever the
         // markers moved it.
         let word_start_in_text = change.selection.start;
@@ -434,7 +436,7 @@ fn toggle_at_cursor(text: &str, offset: usize, emphasis: Emphasis) -> Change {
         };
     }
 
-    insert_pair(offset, emphasis.marker(), emphasis.marker())
+    insert_pair(offset, wrapping.marker(), wrapping.marker())
 }
 
 pub(crate) fn is_cjk(character: char) -> bool {
@@ -909,15 +911,9 @@ mod tests {
         (without_open.replacen('»', "", 1), start..end)
     }
 
-    fn bold(marked: &str) -> String {
+    fn strike(marked: &str) -> String {
         run(marked, |text, selection| {
-            toggle_emphasis(text, selection, Emphasis::Bold)
-        })
-    }
-
-    fn italic(marked: &str) -> String {
-        run(marked, |text, selection| {
-            toggle_emphasis(text, selection, Emphasis::Italic)
+            toggle_wrapping(text, selection, Wrapping::Strikethrough)
         })
     }
 
@@ -967,72 +963,10 @@ mod tests {
     }
 
     #[test]
-    fn bold_wraps_a_selection_and_keeps_it_selected() {
-        assert_eq!(bold("a «word» here"), "a **«word»** here");
-    }
-
-    #[test]
-    fn bold_removes_markers_just_outside_the_selection() {
-        assert_eq!(bold("a **«word»** here"), "a «word» here");
-    }
-
-    #[test]
-    fn bold_removes_markers_inside_the_selection() {
-        assert_eq!(bold("a «**word**» here"), "a «word» here");
-        assert_eq!(bold("a «__word__» here"), "a «word» here");
-    }
-
-    #[test]
-    fn whitespace_at_the_edges_stays_outside_the_markers() {
-        assert_eq!(bold("a «word »here"), "a **«word»** here");
-    }
-
-    #[test]
-    fn a_selection_taking_the_trailing_newline_still_finds_the_markers() {
-        assert_eq!(bold("«**hello world**\n»"), "«hello world»\n");
-        assert_eq!(bold("«hello world\n»"), "**«hello world»**\n");
-    }
-
-    #[test]
-    fn bold_with_no_selection_applies_to_the_word_under_the_cursor() {
-        assert_eq!(bold("a woˇrd here"), "a **woˇrd** here");
-        assert_eq!(bold("a **woˇrd** here"), "a woˇrd here");
-    }
-
-    #[test]
-    fn bold_between_words_inserts_a_pair_and_a_second_press_removes_it() {
-        assert_eq!(bold("a ˇ here"), "a **ˇ** here");
-        assert_eq!(bold("a **ˇ** here"), "a ˇ here");
-    }
-
-    #[test]
-    fn adjacent_spans_are_not_mistaken_for_an_empty_pair() {
-        assert_eq!(bold("**a**ˇ**b**"), "**a****ˇ****b**");
-    }
-
-    #[test]
-    fn italic_and_bold_nest_instead_of_undoing_each_other() {
-        assert_eq!(italic("**«word»**"), "***«word»***");
-        assert_eq!(bold("*«word»*"), "***«word»***");
-        assert_eq!(italic("***«word»***"), "**«word»**");
-        assert_eq!(bold("***«word»***"), "*«word»*");
-    }
-
-    #[test]
-    fn italic_does_not_strip_bold() {
-        assert_eq!(italic("«**word**»"), "*«**word**»*");
-    }
-
-    #[test]
     fn strikethrough_and_code_toggle() {
-        let strike = |marked: &str| {
-            run(marked, |text, selection| {
-                toggle_emphasis(text, selection, Emphasis::Strikethrough)
-            })
-        };
         let code = |marked: &str| {
             run(marked, |text, selection| {
-                toggle_emphasis(text, selection, Emphasis::Code)
+                toggle_wrapping(text, selection, Wrapping::Code)
             })
         };
         assert_eq!(strike("«gone»"), "~~«gone»~~");
@@ -1043,22 +977,22 @@ mod tests {
 
     #[test]
     fn a_selection_across_paragraphs_is_wrapped_per_paragraph() {
-        assert_eq!(bold("«one\n\ntwo»"), "«**one**\n\n**two**»");
+        assert_eq!(strike("«one\n\ntwo»"), "«~~one~~\n\n~~two~~»");
     }
 
     #[test]
     fn a_selection_across_lines_of_one_paragraph_is_wrapped_once() {
-        assert_eq!(bold("«one\ntwo»"), "**«one\ntwo»**");
+        assert_eq!(strike("«one\ntwo»"), "~~«one\ntwo»~~");
     }
 
     #[test]
     fn cjk_text_is_not_treated_as_one_word() {
-        assert_eq!(bold("中文ˇ文本"), "中文**ˇ**文本");
+        assert_eq!(strike("中文ˇ文本"), "中文~~ˇ~~文本");
     }
 
     #[test]
     fn multibyte_words_keep_the_cursor_on_a_character_boundary() {
-        assert_eq!(bold("naïˇve"), "**naïˇve**");
+        assert_eq!(strike("naïˇve"), "~~naïˇve~~");
     }
 
     #[test]
