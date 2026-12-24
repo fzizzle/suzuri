@@ -1466,6 +1466,7 @@ impl Editor {
         let head = self.selections.newest_anchor().head();
         self.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
             selections.select_ranges([head..head]);
+            selections.set_is_extending(false);
         });
     }
 
