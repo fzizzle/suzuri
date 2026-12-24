@@ -2427,6 +2427,16 @@ fn apply_heading_line_styles(
     for key in unused_keys {
         editor.clear_highlights(key, cx);
     }
+    // Bold words and headings are wider than the plain text rows are measured in.
+    let headings = (1..=6).map(|level| HEADING_STYLE_BASE + level);
+    let faces = [ITALIC, BOLD]
+        .into_iter()
+        .chain(headings)
+        .map(HighlightKey::MarkdownLivePreview)
+        .collect::<Vec<_>>();
+    editor.display_map.update(cx, |display_map, cx| {
+        display_map.refresh_wrap_faces(&faces, cx);
+    });
 }
 
 /// Key range for the line styles of rows holding tall inline math, one key per

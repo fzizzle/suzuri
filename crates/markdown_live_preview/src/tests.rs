@@ -10026,7 +10026,8 @@ fn test_diagram_png_is_sharper_than_inline(cx: &mut TestAppContext) {
 
 const WIDE_CODE_FONT: &str = "Wide Code";
 
-/// The test text system, except that `WIDE_CODE_FONT` is twice as wide and its letters are lower.
+/// The test text system, except that bold and `WIDE_CODE_FONT` are twice as wide and their letters
+/// are lower.
 struct WideCodeTextSystem(gpui::NoopTextSystem);
 
 impl gpui::PlatformTextSystem for WideCodeTextSystem {
@@ -10039,7 +10040,7 @@ impl gpui::PlatformTextSystem for WideCodeTextSystem {
     }
 
     fn font_id(&self, descriptor: &Font) -> anyhow::Result<gpui::FontId> {
-        if descriptor.family == WIDE_CODE_FONT {
+        if descriptor.family == WIDE_CODE_FONT || descriptor.weight == FontWeight::BOLD {
             Ok(gpui::FontId(2))
         } else {
             self.0.font_id(descriptor)
@@ -10262,6 +10263,78 @@ fn test_inline_code_is_drawn_and_wrapped_in_the_code_font() {
             assert_eq!(style.inline_code.font_family, wide);
             assert_eq!(style.code_block.text.font_family, wide);
         });
+    });
+    cx.quit();
+}
+
+#[test]
+fn test_bold_words_wrap_at_their_own_width() {
+    let cx = TestAppContext::build_with_text_system(
+        gpui::TestDispatcher::new(0),
+        None,
+        Arc::new(WideCodeTextSystem(gpui::NoopTextSystem)),
+    );
+    let mut test_cx = cx.clone();
+    cx.foreground_executor().clone().block_test(async move {
+        let mut cx = markdown_test_context(&mut test_cx).await;
+        let columns = 36;
+        cx.cx.update(|_window, cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |content| {
+                    let defaults = &mut content.project.all_languages.defaults;
+                    defaults.soft_wrap = Some(language::language_settings::SoftWrap::Bounded);
+                    defaults.preferred_line_length = Some(columns);
+                });
+            });
+        });
+        let character = cx.update_editor(|editor, window, cx| {
+            let font_id = window
+                .text_system()
+                .resolve_font(&editor.style(cx).text.font());
+            let font_size = theme_settings::ThemeSettings::get_global(cx).buffer_font_size(cx);
+            f32::from(window.text_system().layout_width(font_id, font_size, 'm'))
+        });
+        let row_count = |cx: &mut EditorTestContext| {
+            cx.executor().run_until_parked();
+            let rows = display_rows(cx);
+            for (text, width) in &rows {
+                let trailing = text.chars().rev().take_while(|c| *c == ' ').count() as f32;
+                assert!(
+                    width - trailing * 2. * character <= columns as f32 * character + 0.01,
+                    "{text:?} is {width} wide"
+                );
+            }
+            rows.len()
+        };
+        let rewraps = |cx: &mut EditorTestContext| {
+            cx.update_editor(|editor, _, cx| editor.display_map.read(cx).rewrap_count(cx))
+        };
+
+        cx.set_state("ˇtop\n\none two three four five six\n");
+        let plain = row_count(&mut cx);
+        cx.set_state("ˇtop\n\none **two three four five** six\n");
+        let bold = row_count(&mut cx);
+        assert!(bold > plain, "the bold words no longer fit on one row");
+
+        // A letter, a line above and a new bold word wrap their own rows again, not the note.
+        let before = rewraps(&mut cx);
+        cx.update_editor(|editor, window, cx| editor.insert("new line\n", window, cx));
+        assert_eq!(row_count(&mut cx), bold + 1);
+        let text = cx.buffer_text();
+        let end = text.find("** six").expect("it is in the note");
+        for letters in [" and", " more", " of", " them"] {
+            cx.update_editor(|editor, window, cx| {
+                editor.change_selections(Default::default(), window, cx, |selections| {
+                    selections.select_ranges([MultiBufferOffset(end)..MultiBufferOffset(end)]);
+                });
+                editor.insert(letters, window, cx);
+            });
+            row_count(&mut cx);
+        }
+        assert_eq!(rewraps(&mut cx), before);
+
+        cx.set_state("ˇtop\n\none two three four five six\n");
+        assert_eq!(row_count(&mut cx), plain);
     });
     cx.quit();
 }
