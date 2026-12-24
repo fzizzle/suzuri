@@ -2,7 +2,7 @@
 //! is drawn as a whole.
 
 use super::note_files::Vault;
-use super::reading_behaviour::{active, frames, open_result, read, switch};
+use super::reading_behaviour::{active, frames, open_result, press, read, switch, y_of};
 use super::*;
 
 /// Where the page is on the screen.
@@ -149,4 +149,30 @@ async fn test_a_hit_in_code_is_brought_into_view(cx: &mut TestAppContext) {
         let place = line_at(&mut vault, line);
         assert_in_view(&mut vault, place, &format!("line {line} of the list"));
     }
+}
+
+#[gpui::test]
+async fn test_going_to_the_same_hit_again_stays_there(cx: &mut TestAppContext) {
+    let lines = (0..80)
+        .map(|line| format!("> line{line:03} of the box\n>\n"))
+        .collect::<String>();
+    let note = format!(
+        "{}> [!note] Tall\n{lines}\n{}",
+        paragraphs(8),
+        paragraphs(40)
+    );
+    let mut vault = read(cx, &[("Note.md", &note)], "Note.md").await;
+    switch(&mut vault);
+    go_to(&mut vault, "line060");
+    let first = y_of(&mut vault, "line060");
+    assert_in_view(&mut vault, first..first + 20., "the first time");
+    for time in 2..4 {
+        go_to(&mut vault, "line060");
+        let y = y_of(&mut vault, "line060");
+        assert_in_view(&mut vault, y..y + 20., &format!("time {time}"));
+    }
+    press(&mut vault, "end");
+    go_to(&mut vault, "line060");
+    let y = y_of(&mut vault, "line060");
+    assert_in_view(&mut vault, y..y + 20., "after scrolling away");
 }
