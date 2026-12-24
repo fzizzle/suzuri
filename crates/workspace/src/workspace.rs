@@ -1716,6 +1716,7 @@ pub struct Workspace {
     status_bar: Entity<StatusBar>,
     pub(crate) modal_layer: Entity<ModalLayer>,
     toast_layer: Entity<ToastLayer>,
+    notice_strip: Option<AnyView>, // SUZURI
     titlebar_item: Option<AnyView>,
     window_tabs_item: Option<AnyView>,
     titlebar_focus_handle: FocusHandle,
@@ -2234,6 +2235,7 @@ impl Workspace {
             status_bar,
             modal_layer,
             toast_layer,
+            notice_strip: None, // SUZURI
             titlebar_item: None,
             window_tabs_item: None,
             titlebar_focus_handle: cx.focus_handle(),
@@ -7261,6 +7263,13 @@ impl Workspace {
         self.update_window_edited(window, cx);
     }
 
+    // SUZURI: A line between the panes and the status bar, for what has to be said for as long as
+    // it lasts. A notification would lie over the text for that long.
+    pub fn set_notice_strip(&mut self, strip: AnyView, cx: &mut Context<Self>) {
+        self.notice_strip = Some(strip);
+        cx.notify();
+    }
+
     fn render_notifications(&self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<Div> {
         if self.notifications.is_empty() {
             None
@@ -10757,6 +10766,7 @@ impl Render for Workspace {
                             }))
                             .children(self.render_notifications(window, cx)),
                     )
+                    .children(self.notice_strip.clone()) // SUZURI
                     .when(self.status_bar_visible(cx), |parent| {
                         parent.child(self.status_bar.clone())
                     })

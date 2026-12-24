@@ -23,6 +23,7 @@ imara-diff.workspace = true
 language.workspace = true
 log.workspace = true
 project.workspace = true
+ui.workspace = true
 util.workspace = true
 workspace.workspace = true
 

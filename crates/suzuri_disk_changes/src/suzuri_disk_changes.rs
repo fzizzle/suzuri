@@ -23,14 +23,13 @@ use join::{Base, Joined};
 use language::{Buffer, BufferEvent, DiskState, File as _, TransactionId, text_diff};
 use project::{File, MTime, Project};
 use std::{ops::Range, rc::Rc, sync::Arc, time::Duration};
+use ui::prelude::*;
 use util::{ResultExt as _, rel_path::RelPath};
 use workspace::{
     AutosaveSetting, ItemHandle, Pane, Save, SaveIntent, SaveWithoutFormat, Toast, WeakItemHandle,
     Workspace,
     item::{ItemBufferKind, SaveOptions},
-    notifications::{
-        DetachAndPromptErr as _, NotificationId, simple_message_notification::MessageNotification,
-    },
+    notifications::{DetachAndPromptErr as _, NotificationId},
     pane::{Event as PaneEvent, KeepsBoth},
 };
 
@@ -52,6 +51,7 @@ pub fn init(cx: &mut App) {
             let this = cx.entity();
             let panes = workspace.panes().to_vec();
             let keeper = cx.new(|cx| Keeper::new(&this, &panes, window, cx));
+            workspace.set_notice_strip(keeper.clone().into(), cx);
             workspace.register_action_renderer(move |div, workspace, _, cx| {
                 let Some(item) = workspace.active_item(cx).filter(|item| {
                     note_buffer(item.as_ref(), cx)
@@ -138,6 +138,8 @@ struct Note {
     saved_version: clock::Global,
     /// The step that put another version on the page, for as long as it was not undone.
     joined_in: Option<TransactionId>,
+    /// What is said about it below the page.
+    notice: Option<Notice>,
     /// Runs until the trouble is told, mended or gone.
     watch: Option<Task<()>>,
     /// An answer is being carried out. What the page looks like meanwhile means nothing.
@@ -223,8 +225,8 @@ impl Keeper {
             .map(|(key, _)| *key)
             .collect::<Vec<_>>();
         for key in closed {
-            self.notes.remove(&key);
             self.withdraw_notice(key, cx);
+            self.notes.remove(&key);
         }
         for (key, item) in items {
             self.check(key, item.as_ref(), window, cx);
@@ -246,7 +248,7 @@ impl Keeper {
         cx: &mut Context<Self>,
     ) {
         let trouble = trouble(item, cx);
-        let is_told = self.is_told(key, cx);
+        let is_told = self.is_told(key);
         let buffer = note_buffer(item, cx);
         let is_in_step = buffer
             .as_ref()
@@ -265,6 +267,7 @@ impl Keeper {
                 buffer.read(cx).saved_version().clone()
             }),
             joined_in: None,
+            notice: None,
             watch: None,
             is_busy: false,
             _buffer_events: buffer.map(|buffer| Self::watch_buffer(key, &buffer, window, cx)),
@@ -293,8 +296,6 @@ impl Keeper {
     ) -> Subscription {
         cx.subscribe_in(buffer, window, move |keeper, buffer, event, window, cx| {
             match event {
-                // Whoever goes on writing is told again, even after all the notices were
-                // swept away.
                 BufferEvent::Edited { .. } => {
                     keeper.check_note(key, window, cx);
                     let undone = buffer.read(cx).peek_redo_stack();
@@ -440,20 +441,17 @@ impl Keeper {
         note.base_is_known.then(|| note.read.clone())
     }
 
-    fn is_told(&self, key: EntityId, cx: &App) -> bool {
-        self.workspace
-            .read_with(cx, |workspace, _| {
-                workspace.has_notification(&notice_id(key))
-            })
-            .unwrap_or(false)
+    fn is_told(&self, key: EntityId) -> bool {
+        self.notes
+            .get(&key)
+            .is_some_and(|note| note.notice.is_some())
     }
 
-    fn withdraw_notice(&self, key: EntityId, cx: &mut Context<Self>) {
-        self.workspace
-            .update(cx, |workspace, cx| {
-                workspace.dismiss_notification(&notice_id(key), cx)
-            })
-            .log_err();
+    fn withdraw_notice(&mut self, key: EntityId, cx: &mut Context<Self>) {
+        if let Some(note) = self.notes.get_mut(&key) {
+            note.notice = None;
+            cx.notify();
+        }
     }
 
     fn tell(&mut self, key: EntityId, notice: Notice, cx: &mut Context<Self>) {
@@ -472,19 +470,14 @@ impl Keeper {
                 }
             });
         }
-        let name = note_name(item.as_ref(), cx);
-        let is_note = item
-            .project_path(cx)
-            .is_some_and(|path| is_markdown(&path.path));
-        let kind = if is_note { "note" } else { "file" };
-        let keeper = cx.weak_entity();
-        self.workspace
-            .update(cx, |workspace, cx| {
-                workspace.show_notification(notice_id(key), cx, |cx| {
-                    cx.new(|cx| notice.into_notification(key, name, kind, keeper, cx))
-                })
-            })
-            .log_err();
+        if let Some(note) = self.notes.get_mut(&key) {
+            note.notice = Some(notice);
+            cx.notify();
+        }
+        let in_front = self.item_in_front(cx);
+        if in_front.is_some_and(|in_front| in_front.item_id() == item.item_id()) {
+            make_room_below_cursor(item.as_ref(), cx);
+        }
     }
 
     fn say(&self, key: EntityId, message: SharedString, cx: &mut Context<Self>) {
@@ -628,7 +621,7 @@ impl Keeper {
         if self.notes.get(&key).is_some_and(|note| note.is_busy) {
             return;
         }
-        let is_told = self.is_told(key, cx);
+        let is_told = self.is_told(key);
         self.run(key, window, cx, async move |item, project, keeper, cx| {
             put_both_together(
                 item.as_ref(),
@@ -659,7 +652,7 @@ impl Keeper {
             }
             keeper.update_in(cx, |keeper, window, cx| {
                 keeper.check_all(window, cx);
-                let is_told = keeper.is_told(key, cx);
+                let is_told = keeper.is_told(key);
                 keeper.run(key, window, cx, async move |item, project, keeper, cx| {
                     let item = item.as_ref();
                     put_both_together(item, project, keeper, key, is_told, false, cx).await?;
@@ -1123,17 +1116,16 @@ fn is_markdown(path: &RelPath) -> bool {
     })
 }
 
-fn notice_id(key: EntityId) -> NotificationId {
-    struct NotBeingSaved;
-
-    NotificationId::composite::<NotBeingSaved>(("note", key))
-}
-
 fn toast_id(key: EntityId) -> NotificationId {
     struct Mended;
 
     NotificationId::composite::<Mended>(("note", key))
 }
+
+type Answer = (
+    &'static str,
+    fn(&mut Keeper, EntityId, &mut Window, &mut Context<Keeper>),
+);
 
 impl Notice {
     fn not_saved(error: &anyhow::Error) -> Self {
@@ -1144,72 +1136,156 @@ impl Notice {
         }
     }
 
-    /// Cannot be closed, as the note is not being saved until there is an answer.
-    fn into_notification(
-        self,
-        key: EntityId,
-        name: SharedString,
-        kind: &str,
-        keeper: WeakEntity<Keeper>,
-        cx: &mut App,
-    ) -> MessageNotification {
-        let answer = |answer: fn(&mut Keeper, EntityId, &mut Window, &mut Context<Keeper>)| {
-            let keeper = keeper.clone();
-            move |window: &mut Window, cx: &mut Context<MessageNotification>| {
-                keeper
-                    .update(cx, |keeper, cx| answer(keeper, key, window, cx))
-                    .log_err();
-            }
-        };
-        let notification = match self {
-            Self::Changed { at, can_keep_both } => {
+    fn message(&self, kind: &str) -> String {
+        match self {
+            Self::Changed { at, .. } => {
                 let when = at.map_or_else(String::new, |at| {
                     format!(", {}", when(at.timestamp_for_user().into(), Local::now()))
                 });
-                let notification = MessageNotification::new(
-                    format!(
-                        "What you wrote is safe on this page. The {kind} was also changed \
-                         somewhere else{when}. What you write now is not saved until you choose."
-                    ),
-                    cx,
-                );
-                if can_keep_both {
-                    notification
-                        .primary_message("Keep both")
-                        .primary_on_click(answer(|keeper, key, window, cx| {
-                            keeper.keep_both(key, true, window, cx)
-                        }))
-                } else {
-                    notification
-                        .primary_message("Keep this one")
-                        .primary_on_click(answer(Keeper::keep_this))
-                }
-                .secondary_message("Take the other one")
-                .secondary_on_click(answer(Keeper::take_the_other))
+                format!("Not being saved: the {kind} was also changed somewhere else{when}.")
             }
-            Self::Gone => MessageNotification::new(
-                format!(
-                    "What you wrote is still on this page, but the {kind} was deleted. \
-                     What you write now is not saved."
-                ),
-                cx,
-            )
-            .primary_message("Keep it")
-            .primary_on_click(answer(Keeper::keep_this)),
-            Self::NotSaved { reason } => MessageNotification::new(
-                format!(
-                    "What you wrote is safe on this page, but it could not be saved: {reason}."
-                ),
-                cx,
-            )
-            .primary_message("Try again")
-            .primary_on_click(answer(Keeper::try_again)),
-        };
-        notification
-            .with_title(name)
-            .show_close_button(false)
-            .show_suppress_button(false)
+            Self::Gone => format!("Not being saved: the {kind} was deleted somewhere else."),
+            Self::NotSaved { reason } => format!("Could not be saved: {reason}."),
+        }
     }
+
+    fn answers(&self) -> Vec<Answer> {
+        match self {
+            Self::Changed { can_keep_both, .. } => {
+                let keep: Answer = if *can_keep_both {
+                    ("Keep both", |keeper, key, window, cx| {
+                        keeper.keep_both(key, true, window, cx)
+                    })
+                } else {
+                    ("Keep this one", Keeper::keep_this)
+                };
+                vec![keep, ("Take the other one", Keeper::take_the_other)]
+            }
+            Self::Gone => vec![("Keep it", Keeper::keep_this)],
+            Self::NotSaved { .. } => vec![("Try again", Keeper::try_again)],
+        }
+    }
+}
+
+/// One line below the panes. It is about the note in front, and cannot be closed, as that is not
+/// being saved until there is an answer.
+impl Render for Keeper {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().children(self.strip(cx))
+    }
+}
+
+impl Keeper {
+    fn strip(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let in_front = self.item_in_front(cx).map(|item| note_key(&*item, cx));
+        let told = |key: &EntityId| self.notes.get(key)?.notice.as_ref();
+        let mut others = self
+            .notes
+            .keys()
+            .filter(|key| Some(**key) != in_front && told(key).is_some())
+            .copied()
+            .collect::<Vec<_>>();
+        others.sort();
+
+        let (key, message, answers) = match in_front.and_then(|key| Some((key, told(&key)?))) {
+            Some((key, notice)) => {
+                let is_note = self.notes[&key].item.upgrade().is_some_and(|item| {
+                    let path = item.project_path(cx);
+                    path.is_some_and(|path| is_markdown(&path.path))
+                });
+                let mut message = notice.message(if is_note { "note" } else { "file" });
+                match others.len() {
+                    0 => {}
+                    1 => message.push_str(" 1 more note is not being saved either."),
+                    more => {
+                        message.push_str(&format!(" {more} more notes are not being saved either."))
+                    }
+                }
+                (key, message, notice.answers())
+            }
+            None => {
+                let key = *others.first()?;
+                let name = note_name(self.notes.get(&key)?.item.upgrade()?.as_ref(), cx);
+                let message = match others.len() - 1 {
+                    0 => format!("“{name}” is not being saved."),
+                    more => format!("“{name}” and {more} more are not being saved."),
+                };
+                (key, message, vec![("Show it", Self::show_note as _)])
+            }
+        };
+
+        let colors = cx.theme().colors();
+        Some(
+            h_flex()
+                .debug_selector(|| "suzuri-not-being-saved".into())
+                .w_full()
+                .px_2()
+                .py_0p5()
+                .gap_2()
+                .border_t_1()
+                .border_color(colors.border_variant)
+                .bg(colors.status_bar_background)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Label::new(message).size(LabelSize::Small)),
+                )
+                .children(answers.into_iter().enumerate().map(|(index, answer)| {
+                    let (label, answer) = answer;
+                    div()
+                        .flex_none()
+                        .when(index == 0, |this| {
+                            this.debug_selector(|| "suzuri-not-being-saved-answer".into())
+                        })
+                        .child(
+                            Button::new(label, label)
+                                .label_size(LabelSize::Small)
+                                .when(index == 0, |button| button.style(ButtonStyle::Filled))
+                                .on_click(cx.listener(move |keeper, _, window, cx| {
+                                    answer(keeper, key, window, cx)
+                                })),
+                        )
+                })),
+        )
+    }
+
+    fn item_in_front(&self, cx: &App) -> Option<Box<dyn ItemHandle>> {
+        self.workspace.upgrade()?.read(cx).active_item(cx)
+    }
+
+    fn show_note(&mut self, key: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let item = self.notes.get(&key).and_then(|note| note.item.upgrade());
+        if let Some(item) = item {
+            self.workspace
+                .update(cx, |workspace, cx| {
+                    workspace.activate_item(item.as_ref(), true, true, window, cx)
+                })
+                .log_err();
+        }
+    }
+}
+
+/// The page gets lower by the height of the notice, which is not to push the line that is being
+/// written out of it.
+fn make_room_below_cursor(item: &dyn ItemHandle, cx: &mut App) {
+    const NEAR_THE_END: f64 = 4.;
+
+    let Some(editor) = item.downcast::<Editor>() else {
+        return;
+    };
+    editor.update(cx, |editor, cx| {
+        let Some(lines) = editor.visible_line_count().filter(|_| !editor.is_page()) else {
+            return;
+        };
+        let map = editor.display_snapshot(cx);
+        let top = map.visual_y_for_row(editor.scroll_position(cx).y);
+        let row = editor.selections.newest_display(&map).head().row();
+        let cursor = map.visual_y_for_row(f64::from(row.0)) - top;
+        if (lines - NEAR_THE_END..lines).contains(&cursor) {
+            editor.request_autoscroll(Autoscroll::fit(), cx);
+        }
+    });
 }
 
 fn when(time: DateTime<Local>, now: DateTime<Local>) -> String {
