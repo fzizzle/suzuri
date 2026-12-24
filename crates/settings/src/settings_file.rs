@@ -4,6 +4,7 @@ use fs::{Fs, PathEventKind};
 use futures::{StreamExt, channel::mpsc};
 use gpui::{App, BackgroundExecutor, ReadGlobal};
 use std::{path::PathBuf, sync::Arc, time::Duration};
+use util::ResultExt as _;
 
 #[cfg(test)]
 mod tests {
@@ -93,6 +94,49 @@ mod tests {
         fs.insert_file(&target_settings_path, b"B".to_vec()).await;
         assert_eq!(rx.next().await.as_deref(), Some("B"));
     }
+
+    // SUZURI: An atomic write puts another file in the place of the one that is watched.
+    #[gpui::test]
+    async fn test_watch_config_file_goes_on_after_the_file_was_replaced(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let folder = tempfile::tempdir().expect("a folder for the test");
+        let path = folder.path().join("settings.json");
+        std::fs::write(&path, "A").expect("the file is written");
+        let fs = fs::RealFs::new(None, cx.executor());
+        let (mut contents, _task) =
+            watch_config_file(&cx.background_executor, fs.clone(), path.clone());
+        let executor = cx.executor();
+        let mut wait_for = async |expected: &str| {
+            let read = async {
+                // A write in place can be read half done, or twice.
+                while contents.next().await.as_deref() != Some(expected) {}
+            };
+            futures::select_biased! {
+                _ = futures::FutureExt::fuse(Box::pin(read)) => {}
+                _ = futures::FutureExt::fuse(executor.timer(Duration::from_secs(10))) => {
+                    panic!("{expected} is not noticed")
+                }
+            }
+        };
+
+        wait_for("A").await;
+        for replaced in ["B", "C"] {
+            fs.atomic_write(path.clone(), replaced.into())
+                .await
+                .expect("the file is replaced");
+            wait_for(replaced).await;
+        }
+        std::fs::write(&path, "D").expect("the file is written");
+        wait_for("D").await;
+
+        std::fs::remove_file(&path).expect("the file is removed");
+        // Long enough for that to be noticed by itself.
+        std::thread::sleep(Duration::from_millis(300));
+        std::fs::write(&path, "E").expect("the file is made again");
+        wait_for("E").await;
+        std::fs::write(&path, "F").expect("the file is written");
+        wait_for("F").await;
+    }
 }
 
 pub const EMPTY_THEME_NAME: &str = "empty-theme";
@@ -176,7 +220,7 @@ pub fn watch_config_file(
     let (tx, rx) = mpsc::unbounded();
     let task = executor.spawn(async move {
         let path = fs.canonicalize(&path).await.unwrap_or_else(|_| path);
-        let (events, _) = fs.watch(&path, Duration::from_millis(100)).await;
+        let (events, watcher) = fs.watch(&path, Duration::from_millis(100)).await;
         futures::pin_mut!(events);
 
         let contents = fs.load(&path).await.unwrap_or_default();
@@ -188,6 +232,16 @@ pub fn watch_config_file(
             if events.next().await.is_none() {
                 break;
             }
+
+            // SUZURI: begin. A file that is replaced, as by every atomic write, is another file
+            // to Linux, which stops watching with the old one. Watched anew before it is read, so
+            // that no change falls in between.
+            if !fs.is_file(&path).await {
+                // Only a path that is not known waits for a file to be made there.
+                watcher.remove(&path).log_err();
+            }
+            watcher.add(&path).log_err();
+            // SUZURI: end
 
             if let Ok(contents) = fs.load(&path).await
                 && tx.unbounded_send(contents).is_err()

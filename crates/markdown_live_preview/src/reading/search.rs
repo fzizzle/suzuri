@@ -29,8 +29,9 @@ const RESULT: HighlightKey = HighlightKey::MarkdownLivePreview(199);
 pub(super) struct Matches {
     /// Those the page is marked for.
     drawn: Option<Arc<[Range<Anchor>]>>,
-    /// The selection the page was last looked at with.
-    selection: Option<Range<Anchor>>,
+    /// The selection the page was last looked at with, by its number, since going to a match that
+    /// is selected already selects it anew, and the editor scrolls to it by itself.
+    selection: Option<(usize, Range<Anchor>)>,
     /// What a list of results has led to, until there is a page to show it on.
     result: Option<Range<Anchor>>,
     /// Waits for the next key while a result is marked.
@@ -108,7 +109,8 @@ pub(super) fn forget_result(editor: &mut Editor, cx: &mut Context<Editor>) {
 pub(super) fn follow(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     go_to_result(editor, window, cx);
     let found = found(editor).map(|(_, ranges)| ranges.clone());
-    let newest = editor.selections.newest_anchor().range();
+    let newest = editor.selections.newest_anchor();
+    let (newest_id, newest) = (newest.id, newest.range());
     let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
         return;
     };
@@ -126,8 +128,9 @@ pub(super) fn follow(editor: &mut Editor, window: &mut Window, cx: &mut Context<
         }
         return;
     };
-    let is_new = matches.selection.as_ref() != Some(&newest);
-    matches.selection = Some(newest.clone());
+    let selection = Some((newest_id, newest.clone()));
+    let is_new = matches.selection != selection;
+    matches.selection = selection;
     if !is_drawn {
         draw(editor, cx);
     }

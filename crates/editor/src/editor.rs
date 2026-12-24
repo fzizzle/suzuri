@@ -953,6 +953,11 @@ pub trait Addon: 'static {
         None
     }
 
+    // SUZURI: What is selected on a page, for `Editor::selection_to_search`.
+    fn selected_on_page(&self, _: &Editor, _: &mut App) -> Option<Range<Point>> {
+        None
+    }
+
     // SUZURI: What a plain click on the text of a page opens.
     fn link_at(&self, _: MultiBufferOffset, _: &MultiBufferSnapshot) -> Option<PageLink> {
         None

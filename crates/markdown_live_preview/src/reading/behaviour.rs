@@ -345,6 +345,18 @@ pub fn selected_on_page(editor: &Editor, cx: &mut App) -> Option<Range<Point>> {
     })
 }
 
+/// What a search on a page starts with. That is also a word in a callout that was found before,
+/// where the note's own selection takes in all of the callout once it is resolved on the page.
+pub(crate) fn selected_for_search(editor: &Editor, cx: &mut App) -> Option<Range<Point>> {
+    if !has_selection(editor) {
+        return selected_on_page(editor, cx);
+    }
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let selection = editor.selections.newest_anchor();
+    let selected = selection.start.to_point(&snapshot)..selection.end.to_point(&snapshot);
+    (!is_whole_widget(editor, &selected, &snapshot)).then_some(selected)
+}
+
 /// Whether the student has selected something that they can see, or has several cursors. The
 /// editor's own answer takes a cursor inside a drawn widget for a selection of all of it.
 pub(crate) fn is_selecting(editor: &Editor, cx: &mut App) -> bool {
