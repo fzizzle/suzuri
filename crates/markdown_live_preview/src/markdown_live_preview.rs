@@ -51,6 +51,7 @@ use text::Point;
 use ui::{Checkbox, ContextMenu, ContextMenuEntry, ToggleState, prelude::*};
 use util::ResultExt as _;
 
+use aim::{DrawnFormula, OnFormulaPress, PressedSign};
 pub use ask_again::AskMeLater;
 use before_edit::SourceForCommand;
 use callout_title::CalloutTitle;
@@ -3538,7 +3539,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     .flatten();
                 render_callout_block(
                     *kind,
-                    CalloutTitle::new(title, collapsed, &mut block_math),
+                    CalloutTitle::new(title, collapsed, marker.range.clone(), &mut block_math),
                     body,
                     weak_editor.clone(),
                     marker.range.clone(),
@@ -4901,8 +4902,11 @@ fn fold_placeholder(
         InlineKind::Math { source, style } => {
             let source = source.clone();
             let style = *style;
+            let range = marker.range.clone();
             Arc::new(move |fold_id, _, cx| {
                 let source = source.clone();
+                let editor = editor.clone();
+                let range = range.clone();
                 let is_read = reading::is_read(&editor, cx);
                 at_editor_font_size(move |font_size, cx| {
                     let text_color = cx.theme().colors().editor_foreground;
@@ -4929,14 +4933,21 @@ fn fold_placeholder(
                                 look,
                                 cx,
                             );
+                            let formula = DrawnFormula::new(key.clone(), *width_em, *height_em);
+                            let selector = formula.selector();
                             div()
                                 .relative()
                                 .h(layout.element_height())
                                 .w(layout.width)
                                 .pt(layout.pad_top)
                                 .pb(layout.pad_bottom)
+                                .on_children_prepainted(formula.follow())
+                                .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                                    formula.aim(&editor, &range, event, window, cx)
+                                })
                                 .child(
                                     svg()
+                                        .debug_selector(selector)
                                         .data(document)
                                         .text_color(text_color)
                                         .h(layout.height)
@@ -5630,9 +5641,12 @@ fn fit_table_column_widths(
 
 /// Starts editing a table cell: mounts a focused single-line editor over it,
 /// committing on enter/tab/blur and cancelling on escape.
+///
+/// The cursor goes to the sign of a formula that was `pressed` in it.
 fn start_cell_edit(
     weak_editor: WeakEntity<Editor>,
     cell_range: Range<Anchor>,
+    pressed: Option<PressedSign>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -5646,9 +5660,12 @@ fn start_cell_edit(
     // note: moving the cursor there is handed on by `callout_body_editor`.
     if callout_parent(&weak_editor, cx).is_some() {
         main_editor.update(cx, |editor, cx| {
-            let cell_start = cell_range.start;
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let cell: String = snapshot.text_for_range(cell_range.clone()).collect();
+            let place = pressed.and_then(|pressed| pressed.place_in(&cell));
+            let cursor = cell_range.start.to_offset(&snapshot) + place.unwrap_or(0);
             editor.change_selections(Default::default(), window, cx, |selections| {
-                selections.select_anchor_ranges([cell_start..cell_start]);
+                selections.select_ranges([cursor..cursor]);
             });
         });
         return;
@@ -5682,6 +5699,12 @@ fn start_cell_edit(
     let cell_editor = cx.new(|cx| {
         let mut editor = Editor::single_line(window, cx);
         editor.set_text(text.trim(), window, cx);
+        if let Some(place) = pressed.and_then(|pressed| pressed.place_in(text.trim())) {
+            let place = MultiBufferOffset(place);
+            editor.change_selections(Default::default(), window, cx, |selections| {
+                selections.select_ranges([place..place]);
+            });
+        }
         editor
     });
 
@@ -5733,7 +5756,7 @@ fn start_cell_edit(
                 })
                 .log_err();
                 match next {
-                    Some(next) => start_cell_edit(weak.clone(), next, window, cx),
+                    Some(next) => start_cell_edit(weak.clone(), next, None, window, cx),
                     None => {
                         weak.update(cx, |editor, cx| refocus_main_editor(editor, window, cx))
                             .log_err();
@@ -6767,6 +6790,7 @@ fn render_cell_pieces(
     look: Look,
     space: gpui::AbsoluteLength,
     pieces: &[CellPiece],
+    on_formula_press: OnFormulaPress,
     math_color: Hsla,
     markdown_element: &dyn Fn(&Entity<Markdown>) -> MarkdownElement,
 ) -> AnyElement {
@@ -6805,6 +6829,12 @@ fn render_cell_pieces(
                 CellPiece::Math(key) => {
                     let key = key.clone();
                     let piece_id = SharedString::from(format!("{cell_id}-piece-{index}"));
+                    let on_formula_press = on_formula_press.clone();
+                    let index_among_same = pieces
+                        .iter()
+                        .take(index)
+                        .filter(|piece| matches!(piece, CellPiece::Math(other) if *other == key))
+                        .count();
                     at_editor_font_size(move |font_size, cx| {
                         match cx
                             .try_global::<MathCache>()
@@ -6830,6 +6860,8 @@ fn render_cell_pieces(
                                     look,
                                     cx,
                                 );
+                                let formula = DrawnFormula::new(key.clone(), *width_em, *height_em);
+                                let selector = formula.selector();
                                 div()
                                     .debug_selector(move || piece_id.to_string())
                                     .relative()
@@ -6838,8 +6870,19 @@ fn render_cell_pieces(
                                     .w(layout.width)
                                     .pt(layout.pad_top)
                                     .pb(layout.pad_bottom)
+                                    .on_children_prepainted(formula.follow())
+                                    .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                                        on_formula_press(
+                                            &formula,
+                                            index_among_same,
+                                            event,
+                                            window,
+                                            cx,
+                                        )
+                                    })
                                     .child(
                                         svg()
+                                            .debug_selector(selector)
                                             .data(document)
                                             .text_color(math_color)
                                             .h(layout.height)
@@ -6932,6 +6975,11 @@ fn render_table_block(
         let colors = block_cx.app.theme().colors().clone();
         let style_of_rows = style;
         let text_pressed = Rc::new(std::cell::Cell::new(false));
+        let pressed_sign = Rc::new(std::cell::Cell::new(None));
+        let on_formula_press: OnFormulaPress = Rc::new({
+            let pressed_sign = pressed_sign.clone();
+            move |formula, index, event, _, _| pressed_sign.set(formula.pressed(index, event))
+        });
         let is_read = look.is_reading();
         let cell_markdown_element = |markdown: &Entity<Markdown>, style: &MarkdownStyle| {
             let editor = editor.clone();
@@ -7292,7 +7340,8 @@ fn render_table_block(
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         cx.stop_propagation();
                         if !editable {
-                            start_cell_edit(weak.clone(), normalize_range.clone(), window, cx);
+                            let table = normalize_range.clone();
+                            start_cell_edit(weak.clone(), table, None, window, cx);
                             return;
                         }
                         weak.update(cx, |editor, cx| {
@@ -7327,6 +7376,7 @@ fn render_table_block(
                             look,
                             space,
                             pieces,
+                            on_formula_press.clone(),
                             colors.editor_foreground,
                             &|markdown| {
                                 let style = header_style.as_ref().filter(|_| is_header);
@@ -7340,8 +7390,10 @@ fn render_table_block(
                     .cursor_text()
                     .on_mouse_down(MouseButton::Left, {
                         let text_pressed = text_pressed.clone();
+                        let pressed_sign = pressed_sign.clone();
                         move |_, window, cx| {
                             cx.stop_propagation();
+                            let pressed = pressed_sign.take();
                             // The cell's markdown sees the press first and
                             // claims any press on its text. One it did not
                             // report as plain text landed on a link, which it
@@ -7350,7 +7402,7 @@ fn render_table_block(
                             if window.default_prevented() && !pressed_plain_text {
                                 return;
                             }
-                            start_cell_edit(weak.clone(), cell_range.clone(), window, cx);
+                            start_cell_edit(weak.clone(), cell_range.clone(), pressed, window, cx);
                         }
                     });
             }
@@ -10012,6 +10064,7 @@ fn render_math_block(
         };
 
         let is_read = reading::is_read(&editor, cx);
+        let mut drawn = None;
         let content = match cx
             .try_global::<MathCache>()
             .and_then(|cache| cache.entries.get(&key))
@@ -10034,10 +10087,13 @@ fn render_math_block(
                 if !is_covered {
                     *last_drawing.lock() = Some(drawing);
                 }
+                let formula = DrawnFormula::new(key.clone(), *width_em, *height_em);
+                drawn = Some(formula.clone());
                 div()
                     .relative()
                     .flex_none()
-                    .child(element)
+                    .on_children_prepainted(formula.follow())
+                    .child(element.debug_selector(formula.selector()))
                     // Below its own source the formula is still being written.
                     .children(number_check::mismatch_line(
                         block_cx.block_id,
@@ -10083,6 +10139,13 @@ fn render_math_block(
             .flex()
             .justify_center()
             .items_center()
+            .when_some(drawn, |this, formula| {
+                let editor = editor.clone();
+                let range = range.clone();
+                this.on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                    formula.aim(&editor, &range, event, window, cx)
+                })
+            })
             .when(!below, |this| {
                 this.cursor(reading::widget_cursor(&editor, cx))
                     .on_mouse_down(
@@ -13703,6 +13766,7 @@ fn heading_level(node: tree_sitter::Node) -> u32 {
     6
 }
 
+mod aim;
 mod ask_again;
 mod before_edit;
 mod callout_title;

@@ -17,6 +17,8 @@ pub(crate) struct CalloutTitle {
     /// group, and is cut short instead of wrapped.
     words: Vec<Vec<TitlePiece>>,
     collapsed: bool,
+    /// The callout, which the title is the first line of.
+    range: Range<Anchor>,
 }
 
 #[derive(Clone)]
@@ -53,7 +55,12 @@ struct TitleStyle {
 
 impl CalloutTitle {
     /// Adds the title's formulas to `math`, which the caller has typeset.
-    pub(crate) fn new(title: &str, collapsed: bool, math: &mut Vec<MathKey>) -> Self {
+    pub(crate) fn new(
+        title: &str,
+        collapsed: bool,
+        range: Range<Anchor>,
+        math: &mut Vec<MathKey>,
+    ) -> Self {
         let pieces = title_pieces(title);
         math.extend(pieces.iter().filter_map(|piece| match &piece.content {
             TitleContent::Math(key) => Some(key.clone()),
@@ -70,6 +77,7 @@ impl CalloutTitle {
             selector: SharedString::from(format!("mdlp-callout-title-{title}")),
             words,
             collapsed,
+            range,
         }
     }
 
@@ -182,6 +190,14 @@ impl CalloutTitle {
         line.into_any_element()
     }
 
+    fn on_formula_press(&self, editor: &WeakEntity<Editor>) -> OnFormulaPress {
+        let editor = editor.clone();
+        let range = self.range.clone();
+        Rc::new(move |formula, _, event, window, cx| {
+            formula.aim(&editor, &range, event, window, cx)
+        })
+    }
+
     fn render_piece(
         &self,
         piece: &TitlePiece,
@@ -204,6 +220,7 @@ impl CalloutTitle {
                     style.look,
                     gpui::px(0.).into(),
                     &[CellPiece::Math(key.clone())],
+                    self.on_formula_press(editor),
                     style.text.color,
                     &|markdown| MarkdownElement::new(markdown.clone(), MarkdownStyle::default()),
                 ))

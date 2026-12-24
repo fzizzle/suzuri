@@ -11249,6 +11249,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "gpui",
+ "ratex-font",
  "ratex-layout",
  "ratex-parser",
  "ratex-svg",

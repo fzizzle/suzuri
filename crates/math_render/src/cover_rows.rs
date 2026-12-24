@@ -243,7 +243,7 @@ fn split_labels(cell: &str) -> CellContent {
 }
 
 #[derive(Clone, Copy)]
-enum Token<'a> {
+pub(crate) enum Token<'a> {
     Open,
     Close,
     Begin(&'a str),
@@ -256,13 +256,13 @@ enum Token<'a> {
     Other,
 }
 
-struct Tokens<'a> {
+pub(crate) struct Tokens<'a> {
     source: &'a str,
-    position: usize,
+    pub(crate) position: usize,
 }
 
 impl<'a> Tokens<'a> {
-    fn new(source: &'a str) -> Self {
+    pub(crate) fn new(source: &'a str) -> Self {
         Self {
             source,
             position: 0,

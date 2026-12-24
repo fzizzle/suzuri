@@ -49,6 +49,7 @@ pub mod semantic_tokens;
 mod split;
 pub mod split_editor_view;
 
+mod aim; // SUZURI
 mod bookmarks;
 #[cfg(test)]
 mod code_completion_tests;
@@ -1153,6 +1154,7 @@ pub struct Editor {
     hide_local_cursors: bool,        // SUZURI: see `set_show_local_cursors`
     is_over_page_link: bool,         // SUZURI: see `page`
     page_column: Option<PageColumn>, // SUZURI
+    aimed_press: Option<aim::AimedPress>, // SUZURI
     columnar_selection_state: Option<ColumnarSelectionState>,
     add_selections_state: Option<AddSelectionsState>,
     select_next_state: Option<SelectNextState>,
@@ -2545,6 +2547,7 @@ impl Editor {
             hide_local_cursors: false, // SUZURI
             is_over_page_link: false,  // SUZURI
             page_column: None,         // SUZURI
+            aimed_press: None,         // SUZURI
             last_focused_descendant: None,
             buffer: multi_buffer.clone(),
             display_map: display_map.clone(),

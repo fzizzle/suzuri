@@ -1,0 +1,342 @@
+//! A click on a sign of a drawn formula puts the cursor at that sign in the source.
+
+use super::*;
+use crate::reading::ToggleReadingMode;
+use gpui::{MouseButton, VisualTestContext};
+
+const FORMULA: &str = "M(x) = -P(L-x)";
+const ALIGNED: &str = "\n\\begin{aligned}\nM &= P(x-L) \\\\\n  &= -(PL-Px)\n\\end{aligned}\n";
+
+#[derive(Clone, Copy)]
+enum Half {
+    Left,
+    Right,
+}
+use Half::{Left, Right};
+
+async fn open(note: &str, cx: &mut TestAppContext) -> EditorTestContext {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state(note);
+    draw(&mut cx);
+    cx
+}
+
+fn draw(cx: &mut EditorTestContext) {
+    for _ in 0..3 {
+        cx.executor().run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+    cx.executor().run_until_parked();
+}
+
+/// A point near the middle of the sign that is written at `sign` of the formula, on the given
+/// side of that middle.
+fn point_on(
+    source: &'static str,
+    style: MathStyle,
+    sign: usize,
+    half: Half,
+    cx: &mut VisualTestContext,
+) -> gpui::Point<Pixels> {
+    let bounds = cx
+        .debug_bounds(Box::leak(format!("mdlp-formula-{source}").into_boxed_str()))
+        .expect("the formula is drawn");
+    let (width_em, height_em) = cx.update(|_, cx| {
+        let entry = cx.try_global::<MathCache>().and_then(|cache| {
+            cache.entries.get(&MathKey {
+                source: source.into(),
+                style,
+            })
+        });
+        match entry {
+            Some(MathEntry::Ready {
+                width_em,
+                height_em,
+                ..
+            }) => (*width_em, *height_em),
+            _ => panic!("the formula is typeset"),
+        }
+    });
+    let place = match half {
+        Left => sign,
+        Right => sign + 1,
+    };
+    const STEPS: usize = 120;
+    let mut found = Vec::new();
+    for row in 1..12 {
+        let y = row as f32 / 12.;
+        for column in 0..=STEPS {
+            let x = column as f32 / STEPS as f32;
+            let leads_to = math_render::source_position(source, style, x * width_em, y * height_em);
+            if leads_to == Some(place) {
+                found.push((x, y));
+            }
+        }
+    }
+    // The sign beside it leads to the same place from its other half.
+    let (x, y) = found
+        .into_iter()
+        .reduce(|one, other| match half {
+            Left if other.0 > one.0 => other,
+            Right if other.0 < one.0 => other,
+            _ => one,
+        })
+        .expect("the sign is drawn");
+    gpui::point(
+        bounds.left() + bounds.size.width * x,
+        bounds.top() + bounds.size.height * y,
+    )
+}
+
+fn press(at: gpui::Point<Pixels>, cx: &mut EditorTestContext) {
+    cx.cx
+        .simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+}
+
+fn release(at: gpui::Point<Pixels>, cx: &mut EditorTestContext) {
+    cx.cx
+        .simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    draw(cx);
+}
+
+fn click(
+    source: &'static str,
+    style: MathStyle,
+    sign: usize,
+    half: Half,
+    cx: &mut EditorTestContext,
+) {
+    let at = point_on(source, style, sign, half, &mut cx.cx);
+    press(at, cx);
+    release(at, cx);
+}
+
+fn nth(text: &str, sign: &str, index: usize) -> usize {
+    text.match_indices(sign)
+        .nth(index)
+        .expect("the sign is in the formula")
+        .0
+}
+
+#[gpui::test]
+async fn test_a_click_on_a_sign_in_a_sentence(cx: &mut TestAppContext) {
+    let note = format!("ˇtop\n\nSo ${FORMULA}$ holds.\n");
+    let mut cx = open(&note, cx).await;
+
+    click(
+        FORMULA,
+        MathStyle::Inline,
+        nth(FORMULA, "-", 0),
+        Left,
+        &mut cx,
+    );
+    cx.assert_editor_state("top\n\nSo $M(x) = ˇ-P(L-x)$ holds.\n");
+
+    cx.set_state(&note);
+    draw(&mut cx);
+    click(
+        FORMULA,
+        MathStyle::Inline,
+        nth(FORMULA, "-", 0),
+        Right,
+        &mut cx,
+    );
+    cx.assert_editor_state("top\n\nSo $M(x) = -ˇP(L-x)$ holds.\n");
+
+    cx.set_state(&note);
+    draw(&mut cx);
+    click(
+        FORMULA,
+        MathStyle::Inline,
+        nth(FORMULA, "-", 1),
+        Left,
+        &mut cx,
+    );
+    cx.assert_editor_state("top\n\nSo $M(x) = -P(Lˇ-x)$ holds.\n");
+
+    // The student corrects it right away.
+    cx.update_editor(|editor, window, cx| {
+        editor.delete(&editor::actions::Delete, window, cx);
+        editor.insert("+", window, cx);
+    });
+    cx.assert_editor_state("top\n\nSo $M(x) = -P(L+ˇx)$ holds.\n");
+}
+
+/// The source only shows when the button comes up, and ending the click looks at what is drawn.
+#[gpui::test]
+async fn test_a_click_on_a_sign_from_another_part_of_the_window(cx: &mut TestAppContext) {
+    let mut cx = open(&format!("ˇtop\n\nSo ${FORMULA}$ holds.\n"), cx).await;
+    cx.update(|window, _| window.activate_window());
+    let editor = cx.editor.clone();
+    cx.update(|window, cx| crate::reveal_source_only_while_focused(&editor, window, cx));
+    draw(&mut cx);
+    cx.update(|window, cx| window.blur(cx));
+    draw(&mut cx);
+    draw(&mut cx);
+
+    let at = point_on(
+        FORMULA,
+        MathStyle::Inline,
+        nth(FORMULA, "-", 0),
+        Right,
+        &mut cx.cx,
+    );
+    press(at, &mut cx);
+    draw(&mut cx);
+    release(at, &mut cx);
+    cx.assert_editor_state("top\n\nSo $M(x) = -ˇP(L-x)$ holds.\n");
+}
+
+#[gpui::test]
+async fn test_a_click_on_a_sign_of_a_formula_on_its_own(cx: &mut TestAppContext) {
+    let note = format!("ˇtop\n\n$${ALIGNED}$$\n\nend\n");
+    let mut cx = open(&note, cx).await;
+    for (index, half) in [(0, Left), (0, Right), (1, Left), (1, Right), (2, Left)] {
+        let sign = nth(ALIGNED, "-", index);
+        click(ALIGNED, MathStyle::Display, sign, half, &mut cx);
+        let place = match half {
+            Left => sign,
+            Right => sign + 1,
+        };
+        let (before, after) = ALIGNED.split_at(place);
+        cx.assert_editor_state(&format!("top\n\n$${before}ˇ{after}$$\n\nend\n"));
+        cx.set_state(&note);
+        draw(&mut cx);
+    }
+}
+
+/// While the source is open the formula is drawn below it, and the next sign is a click away too.
+#[gpui::test]
+async fn test_a_click_on_the_drawing_below_open_source(cx: &mut TestAppContext) {
+    let mut cx = open(&format!("top\n\n$$ˇ{ALIGNED}$$\n\nend\n"), cx).await;
+    let sign = nth(ALIGNED, "-", 1);
+    click(ALIGNED, MathStyle::Display, sign, Right, &mut cx);
+    let (before, after) = ALIGNED.split_at(sign + 1);
+    cx.assert_editor_state(&format!("top\n\n$${before}ˇ{after}$$\n\nend\n"));
+}
+
+#[gpui::test]
+async fn test_a_click_on_a_sign_in_a_callout(cx: &mut TestAppContext) {
+    let quoted = ALIGNED.replace('\n', "\n> ");
+    let note = format!("ˇtop\n\n> [!note] Beam\n> So ${FORMULA}$ holds.\n>\n> $${quoted}$$\n");
+    let mut cx = open(&note, cx).await;
+    only_callout_body(&mut cx);
+    click(
+        FORMULA,
+        MathStyle::Inline,
+        nth(FORMULA, "-", 0),
+        Right,
+        &mut cx,
+    );
+    cx.assert_editor_state(&format!(
+        "top\n\n> [!note] Beam\n> So $M(x) = -ˇP(L-x)$ holds.\n>\n> $${quoted}$$\n"
+    ));
+
+    cx.set_state(&note);
+    only_callout_body(&mut cx);
+    let sign = nth(ALIGNED, "-", 2);
+    click(ALIGNED, MathStyle::Display, sign, Left, &mut cx);
+    let (before, after) = quoted.split_at(nth(&quoted, "-", 2));
+    cx.assert_editor_state(&format!(
+        "top\n\n> [!note] Beam\n> So ${FORMULA}$ holds.\n>\n> $${before}ˇ{after}$$\n"
+    ));
+}
+
+#[gpui::test]
+async fn test_a_click_on_a_sign_in_the_title_of_a_callout(cx: &mut TestAppContext) {
+    let mut cx = open("ˇtop\n\n> [!note] Case $n-e$ here\n> text\n", cx).await;
+    click("n-e", MathStyle::Inline, 1, Right, &mut cx);
+    cx.assert_editor_state("top\n\n> [!note] Case $n-ˇe$ here\n> text\n");
+}
+
+#[gpui::test]
+async fn test_a_click_on_a_sign_in_a_table_cell(cx: &mut TestAppContext) {
+    let table = "| a | b |\n| - | - |\n| one | so $u-v$ and $v-u$ |\n";
+    let mut cx = open(&format!("ˇtop\n\n{table}"), cx).await;
+    click("v-u", MathStyle::Inline, 1, Right, &mut cx);
+    let cell = cx.update_editor(|editor, _, _| {
+        let cell = editor.addon::<LivePreviewAddon>()?.active_cell.as_ref()?;
+        Some(cell.editor.clone())
+    });
+    let cell = cell.expect("the cell is being edited");
+    let cursor = cell.update_in(&mut cx.cx, |cell, _, cx| {
+        let snapshot = cell.buffer().read(cx).snapshot(cx);
+        let cursor = cell.selections.newest_anchor().head();
+        snapshot
+            .text_for_range(Anchor::Min..cursor)
+            .collect::<String>()
+    });
+    assert_eq!(cursor, "so $u-v$ and $v-");
+}
+
+#[gpui::test]
+async fn test_a_click_on_a_sign_in_a_table_cell_of_a_callout(cx: &mut TestAppContext) {
+    let mut cx = open(
+        "ˇtop\n\n> [!note] Table\n> | a | b |\n> | - | - |\n> | one | so $u-v$ |\n",
+        cx,
+    )
+    .await;
+    only_callout_body(&mut cx);
+    click("u-v", MathStyle::Inline, 1, Left, &mut cx);
+    cx.assert_editor_state(
+        "top\n\n> [!note] Table\n> | a | b |\n> | - | - |\n> | one | so $uˇ-v$ |\n",
+    );
+}
+
+/// The press shows the source, which puts other text under the mouse.
+#[gpui::test]
+async fn test_a_hand_that_shakes_selects_nothing(cx: &mut TestAppContext) {
+    let mut cx = open(&format!("ˇtop\n\nSo ${FORMULA}$ holds.\n"), cx).await;
+    let sign = nth(FORMULA, "-", 0);
+    let at = point_on(FORMULA, MathStyle::Inline, sign, Left, &mut cx.cx);
+    press(at, &mut cx);
+    draw(&mut cx);
+    let nudged = at + gpui::point(gpui::px(2.), gpui::px(1.));
+    cx.cx
+        .simulate_mouse_move(nudged, MouseButton::Left, Modifiers::none());
+    release(nudged, &mut cx);
+    cx.assert_editor_state("top\n\nSo $M(x) = ˇ-P(L-x)$ holds.\n");
+}
+
+#[gpui::test]
+async fn test_dragging_from_a_formula_still_selects(cx: &mut TestAppContext) {
+    let mut cx = open(&format!("ˇtop\n\nSo ${FORMULA}$ holds.\n"), cx).await;
+    let sign = nth(FORMULA, "-", 0);
+    let at = point_on(FORMULA, MathStyle::Inline, sign, Left, &mut cx.cx);
+    press(at, &mut cx);
+    draw(&mut cx);
+    let end = cx.pixel_position("top\n\nSo $M(x) = -P(L-x)$ holˇds.\n");
+    cx.cx
+        .simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+    release(end, &mut cx);
+    cx.assert_editor_state("top\n\nSo «$M(x) = -P(L-x)$ holˇ»ds.\n");
+}
+
+/// The page stays drawn under a sheet and while it is read, so the cursor has no place in it.
+#[gpui::test]
+async fn test_a_click_on_a_formula_that_stays_drawn(cx: &mut TestAppContext) {
+    let mut cx = open(
+        &format!("tˇop\n\nSo ${FORMULA}$ holds.\n\nend\n\nlast\n"),
+        cx,
+    )
+    .await;
+    cx.set_state(&format!("top\n\nSo ${FORMULA}$ holds.\n\neˇnd\n\nlast\n"));
+    draw(&mut cx);
+    cx.dispatch_action(ToggleSheet);
+    draw(&mut cx);
+    let sign = nth(FORMULA, "-", 0);
+    click(FORMULA, MathStyle::Inline, sign, Right, &mut cx);
+    cx.assert_editor_state(&format!("top\n\nSo ˇ${FORMULA}$ holds.\n\nend\n\nlast\n"));
+    cx.dispatch_action(ToggleSheet);
+    draw(&mut cx);
+
+    cx.set_state(&format!("tˇop\n\nSo ${FORMULA}$ holds.\n\nend\n\nlast\n"));
+    cx.dispatch_action(ToggleReadingMode);
+    draw(&mut cx);
+    let page = cx.display_text();
+    click(FORMULA, MathStyle::Inline, sign, Right, &mut cx);
+    assert_eq!(cx.display_text(), page);
+}
