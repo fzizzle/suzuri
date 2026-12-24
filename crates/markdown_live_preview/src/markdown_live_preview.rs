@@ -5943,6 +5943,7 @@ fn record_drag_source(
         .update(cx, |editor, cx| {
             if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
                 addon.selected_table_unit = None;
+                addon.selected_cells = None;
                 addon.drag_source = Some(TableUnitSelection {
                     table_range: table_range.clone(),
                     unit,

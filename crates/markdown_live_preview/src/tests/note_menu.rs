@@ -501,6 +501,34 @@ async fn test_cells_the_mouse_was_dragged_over_are_cut_and_copied(cx: &mut TestA
     assert!(text.contains("| Name | Value |") && text.contains("[[two]]"));
 }
 
+/// Moving a row selects it, and nothing else is selected then.
+#[gpui::test]
+async fn test_a_row_that_was_moved_is_cut_and_not_the_cells_before_it(cx: &mut TestAppContext) {
+    let mut cx = open(&format!("topˇ\n\n{TABLE}\nend\n"), cx).await;
+    let mut drag = |from: &'static str, to: &'static str| {
+        let from = cx.cx.debug_bounds(from).expect("it is drawn").center();
+        let to = cx.cx.debug_bounds(to).expect("it is drawn");
+        let to = to.center() + gpui::point(gpui::px(0.), to.size.height * 0.3);
+        let (left, none) = (MouseButton::Left, Modifiers::none());
+        cx.cx.simulate_mouse_down(from, left, none);
+        let start = from + gpui::point(gpui::px(0.), gpui::px(6.));
+        cx.cx.simulate_mouse_move(start, left, none);
+        cx.cx.simulate_mouse_move(to, left, none);
+        cx.cx.simulate_mouse_up(to, left, none);
+        draw(&mut cx.cx);
+    };
+    drag("mdlp-cell-0-0", "mdlp-cell-1-0");
+    drag("mdlp-row-handle-0", "mdlp-cell-1-0");
+    let text = cx.buffer_text();
+    assert!(text.find("| one") > text.find("| two"), "{text}");
+
+    right_click_on("mdlp-cell-1-0", &mut cx.cx);
+    choose("MENU_ITEM-Cut", &mut cx.cx);
+    assert_eq!(clipboard(&mut cx.cx).as_deref(), Some("one\t$k-1$"));
+    let text = cx.buffer_text();
+    assert!(!text.contains("one") && text.contains("| two"), "{text}");
+}
+
 #[gpui::test]
 async fn test_the_only_column_of_a_table_is_not_cut(cx: &mut TestAppContext) {
     let note = "topˇ\n\n|Name|\n|-|\n|one|\n\nend\n";
