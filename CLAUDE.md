@@ -429,7 +429,9 @@ and AltGr+0 types `}` on German and similar layouts, so a `ctrl-alt-0` binding w
 fire on every brace. The citation and heading shortcuts bind `cmd-alt-*` on macOS and
 `ctrl-alt-*` on Linux only. Also taken: `cmd-1`…`cmd-9` (pane switching) and
 `ctrl-1`…`ctrl-9` (tab switching), which is why headings use Google Docs'
-`cmd-alt` digits rather than Typora's `cmd` digits.
+`cmd-alt` digits rather than Typora's `cmd` digits. `cmd-b` and `ctrl-b` belong to
+the left side bar, in a note too, so bold is `cmd-ctrl-shift-b` on macOS (`cmd-ctrl-b`
+is the branch picker) and `alt-b` on Linux and Windows.
 
 ## Adding a setting
 
