@@ -17,9 +17,9 @@ use gpui::{
 use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _, ToPoint as _};
 
 use crate::{
-    AppliedBlock, BlockRenderKind, FrontmatterValue, LivePreviewAddon, column::TextRoom,
-    fresh_table_at, page, parse_frontmatter_properties, reading::is_reading, start_cell_edit,
-    start_property_edit, still_page::selections_open_source,
+    AppliedBlock, BlockRenderKind, FrontmatterValue, LivePreviewAddon, active_cell_editor,
+    column::TextRoom, fresh_table_at, page, parse_frontmatter_properties, reading::is_reading,
+    start_cell_edit, start_property_edit, still_page::selections_open_source,
 };
 
 /// A drawing and the room beside it, in this frame.
@@ -62,6 +62,28 @@ impl Beside {
             text,
             ..
         } = self;
+        let middle_editor = editor.clone();
+        let middle_hitbox = hitbox.clone();
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            if phase.bubble()
+                && event.button == MouseButton::Middle
+                && middle_hitbox.is_hovered(window)
+                && stays_drawn(&middle_editor, widget, cx)
+            {
+                cx.stop_propagation();
+            }
+        });
+        let middle_editor = editor.clone();
+        let middle_hitbox = hitbox.clone();
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+            if phase.bubble()
+                && event.button == MouseButton::Middle
+                && middle_hitbox.is_hovered(window)
+                && stays_drawn(&middle_editor, widget, cx)
+            {
+                keep_from_pasting(&middle_editor, window, cx);
+            }
+        });
         let pressed_editor = editor.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
             if phase.bubble()
@@ -97,6 +119,31 @@ fn find_widget(editor: &Editor, widget: CustomBlockId) -> Option<&AppliedBlock> 
         .applied_blocks
         .iter()
         .find(|applied| applied.block_id == widget && !applied.below)
+}
+
+fn stays_drawn(editor: &WeakEntity<Editor>, widget: CustomBlockId, cx: &App) -> bool {
+    editor.upgrade().is_some_and(|editor| {
+        find_widget(editor.read(cx), widget)
+            .is_some_and(|applied| applied.kind.stays_drawn_when_selected())
+    })
+}
+
+/// The middle button pastes where it is let go. The editor knows no place in a drawing, so it would
+/// paste before the first sign of its source.
+fn keep_from_pasting(editor: &WeakEntity<Editor>, window: &mut Window, cx: &mut App) {
+    editor
+        .update(cx, |editor, cx| {
+            // Text was selected with the button, and the editor pastes nothing then.
+            if editor.has_pending_nonempty_selection() {
+                return;
+            }
+            if editor.has_pending_selection() {
+                editor.end_unheard_press(window, cx);
+            }
+            cx.stop_propagation();
+        })
+        // The editor was closed.
+        .ok();
 }
 
 /// Aims a press that nothing in the drawing took at the line it is beside.
@@ -197,10 +244,7 @@ fn open_field(editor: &Entity<Editor>, line: WrittenLine, window: &mut Window, c
     let field_editor = match field {
         Field::Cell(cell) => {
             start_cell_edit(editor.downgrade(), cell, None, window, cx);
-            let addon = editor.read(cx).addon::<LivePreviewAddon>();
-            addon
-                .and_then(|addon| addon.active_cell.as_ref())
-                .map(|active| active.editor.clone())
+            active_cell_editor(editor.read(cx))
         }
         Field::Property(key) => {
             start_property_edit(editor.downgrade(), line.range, key, window, cx);

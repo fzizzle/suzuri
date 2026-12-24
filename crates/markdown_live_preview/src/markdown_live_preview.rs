@@ -5906,6 +5906,46 @@ fn start_cell_edit(
     });
 }
 
+fn active_cell_editor(editor: &Editor) -> Option<Entity<Editor>> {
+    let active = editor.addon::<LivePreviewAddon>()?.active_cell.as_ref()?;
+    Some(active.editor.clone())
+}
+
+/// Writes text at the end of a cell, which stays open.
+fn write_in_cell(
+    weak_editor: &WeakEntity<Editor>,
+    cell_range: Range<Anchor>,
+    text: &str,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    start_cell_edit(weak_editor.clone(), cell_range, None, window, cx);
+    let cell_editor = weak_editor
+        .upgrade()
+        .and_then(|editor| active_cell_editor(editor.read(cx)));
+    let Some(cell_editor) = cell_editor else {
+        return;
+    };
+    beside::put_cursor_at_end(&cell_editor, true, window, cx);
+    // A cell is one line.
+    let text = text.lines().collect::<Vec<_>>().join(" ");
+    cell_editor.update(cx, |cell_editor, cx| cell_editor.insert(&text, window, cx));
+}
+
+/// The text that the middle button pastes.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+fn middle_click_text(cx: &App) -> Option<String> {
+    if !editor::EditorSettings::get_global(cx).middle_click_paste {
+        return None;
+    }
+    cx.read_from_primary()?.text()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+fn middle_click_text(_: &App) -> Option<String> {
+    None
+}
+
 fn refocus_main_editor(editor: &Editor, window: &mut Window, cx: &mut Context<Editor>) {
     let focus_handle = editor.focus_handle(cx);
     window.focus(&focus_handle, cx);
@@ -7490,7 +7530,18 @@ fn render_table_block(
                 let menu_editor = editor.clone();
                 let menu_range = cell_range.clone();
                 let right_clicked = right_clicked.clone();
+                let paste_editor = editor.clone();
+                let paste_range = cell_range.clone();
                 cell = cell
+                    .when(editable, |this| {
+                        this.on_mouse_up(MouseButton::Middle, move |_, window, cx| {
+                            if let Some(text) = middle_click_text(cx) {
+                                cx.stop_propagation();
+                                let cell = paste_range.clone();
+                                write_in_cell(&paste_editor, cell, &text, window, cx);
+                            }
+                        })
+                    })
                     // `min_w_0` is load-bearing: as a flex item the markdown
                     // container would otherwise take its min-content width,
                     // which for text measured without a definite width is the

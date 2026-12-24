@@ -47,6 +47,21 @@ pub(super) fn type_text(vault: &mut Vault, text: &str) {
     draw(vault);
 }
 
+fn middle_click(vault: &mut Vault, at: Point<Pixels>) {
+    for press in [true, false] {
+        if press {
+            vault
+                .cx
+                .simulate_mouse_down(at, MouseButton::Middle, Modifiers::none());
+        } else {
+            vault
+                .cx
+                .simulate_mouse_up(at, MouseButton::Middle, Modifiers::none());
+        }
+        draw(vault);
+    }
+}
+
 /// In the margin of the page, at a part of the height of the only widget in the note.
 #[track_caller]
 fn margin_beside(vault: &mut Vault, side: Side, part: f32) -> Point<Pixels> {
@@ -196,4 +211,54 @@ async fn test_a_press_on_a_widget_that_nothing_takes_selects_none_of_it(cx: &mut
             }
         });
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[gpui::test]
+async fn test_the_middle_button_pastes_into_a_cell_and_over_no_widget(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    let paste_at = |vault: &mut Vault, note: &str, at: &dyn Fn(&mut Vault) -> Point<Pixels>| {
+        set_note(vault, note);
+        vault
+            .cx
+            .update(|_, cx| cx.write_to_primary(ClipboardItem::new_string("word".into())));
+        let at = at(vault);
+        middle_click(vault, at);
+        finished_note(vault)
+    };
+
+    let note = format!("top\n\n{TABLE}\n\nend\n");
+    assert_eq!(
+        paste_at(&mut vault, &note, &|vault| {
+            bounds(vault, "mdlp-cell-0-1").center()
+        }),
+        note.replace("| 2 |", "| 2word |")
+    );
+    assert_eq!(
+        paste_at(&mut vault, &note, &|vault| margin_beside(vault, Right, 0.8)),
+        note
+    );
+
+    // The table of a callout is a copy of what the note has.
+    let note = "top\n\n> [!note] Title\n> | a | b |\n> | - | - |\n> | 1 | 2 |\n\nend\n";
+    assert_eq!(
+        paste_at(&mut vault, note, &|vault| {
+            bounds(vault, "mdlp-cell-0-1").center()
+        }),
+        note
+    );
+
+    let note = "top\n\n![shot](a.png)\n\nend\n";
+    assert_eq!(
+        paste_at(&mut vault, note, &|vault| {
+            bounds(vault, "MDLP-IMAGE-a.png").center()
+        }),
+        note
+    );
+
+    let note = format!("{PROPERTIES}\n\nend\n");
+    assert_eq!(
+        paste_at(&mut vault, &note, &|vault| margin_beside(vault, Right, 0.5)),
+        note
+    );
 }
