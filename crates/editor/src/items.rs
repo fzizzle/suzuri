@@ -2524,6 +2524,11 @@ fn restore_serialized_buffer_contents(
     } else if buffer.saved_mtime().is_some() && buffer.text() != contents {
         buffer.set_conflict();
     }
+    // SUZURI: A file that cannot be written gives a buffer that cannot be typed in or saved, and
+    // that says nothing about the unsaved text in it.
+    if buffer.capability() == Capability::Read && buffer.text() != contents {
+        buffer.set_capability(Capability::ReadWrite, cx);
+    }
     buffer.set_text(contents, cx);
     if let Some(entry) = buffer.peek_undo_stack() {
         buffer.forget_transaction(entry.transaction_id());

@@ -210,6 +210,25 @@ async fn restart(
     cx: &mut VisualTestContext,
     while_closed: impl AsyncFnOnce(&FakeFs, &VisualTestContext),
 ) -> (Entity<Workspace>, Entity<Editor>, VisualTestContext) {
+    restart_in(
+        path!("/notes").as_ref(),
+        workspace,
+        editor,
+        fs.clone(),
+        cx,
+        async |cx: &VisualTestContext| while_closed(&fs, cx).await,
+    )
+    .await
+}
+
+async fn restart_in(
+    folder: &Path,
+    workspace: Entity<Workspace>,
+    editor: Entity<Editor>,
+    fs: Arc<dyn project::Fs>,
+    cx: &mut VisualTestContext,
+    while_closed: impl AsyncFnOnce(&VisualTestContext),
+) -> (Entity<Workspace>, Entity<Editor>, VisualTestContext) {
     workspace.update(cx, |workspace, _| workspace.set_random_database_id());
     workspace
         .update_in(cx, |workspace, window, cx| {
@@ -218,20 +237,18 @@ async fn restart(
         .await;
     let item_id = editor.entity_id().as_u64();
     let workspace_id = workspace.read_with(cx, |workspace, _| workspace.database_id().unwrap());
-    workspace
-        .update(cx, |workspace, cx| {
-            editor.update(cx, |editor, cx| {
-                editor.serialize(workspace, item_id, true, cx).unwrap()
-            })
+    let serialized = workspace.update(cx, |workspace, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.serialize(workspace, item_id, true, cx).unwrap()
         })
-        .await
-        .unwrap();
+    });
+    serialized.await.unwrap();
     cx.update(|window, _| window.remove_window());
     drop((workspace, editor));
     cx.run_until_parked();
-    while_closed(&fs, cx).await;
+    while_closed(cx).await;
 
-    let project = Project::test(fs, [path!("/notes").as_ref()], &mut cx.cx).await;
+    let project = Project::test(fs, [folder], &mut cx.cx).await;
     let window = cx
         .cx
         .add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
@@ -1190,4 +1207,56 @@ async fn an_answer_that_comes_late_changes_nothing(cx: &mut TestAppContext) {
     close.await.unwrap();
     assert_eq!(file(&fs).await, both);
     assert!(!has_tabs(&workspace, cx));
+}
+
+/// A note that could not be written when it was closed comes back read-only.
+#[cfg(unix)]
+#[gpui::test]
+async fn a_note_that_cannot_be_saved_is_told_after_a_restart(cx: &mut TestAppContext) {
+    use std::{fs, os::unix::fs::PermissionsExt as _};
+
+    async fn wait_until(cx: &VisualTestContext, is_so: impl Fn() -> bool) {
+        for _ in 0..200 {
+            wait(Duration::from_millis(100), cx);
+            if is_so() {
+                break;
+            }
+            cx.background_executor
+                .spawn(async { std::thread::sleep(Duration::from_millis(5)) })
+                .await;
+        }
+    }
+
+    init_test(cx);
+    cx.executor().allow_parking();
+    let folder = TempTree::new(json!({ "note.md": NOTE }));
+    let path = folder.path().join("note.md");
+    let real_fs = RealFs::new(None, cx.executor());
+    let (workspace, editor, mut cx) =
+        open_window(real_fs.clone(), folder.path(), "note.md", cx).await;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+    write(&editor, "Second.", "Mine.", &mut cx);
+    let (workspace, editor, mut cx) = restart_in(
+        folder.path(),
+        workspace,
+        editor,
+        real_fs,
+        &mut cx,
+        async |_: &VisualTestContext| {},
+    )
+    .await;
+    let cx = &mut cx;
+    wait_until(cx, || is_told(&workspace, &editor, cx)).await;
+    assert!(is_told(&workspace, &editor, cx));
+    assert_eq!(fs::read_to_string(&path).unwrap(), NOTE);
+
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    answer(&editor, Keeper::try_again, cx);
+    wait_until(cx, || {
+        !is_told(&workspace, &editor, cx) && fs::read_to_string(&path).unwrap() != NOTE
+    })
+    .await;
+    assert_eq!(fs::read_to_string(&path).unwrap(), page(&editor, cx));
+    assert!(page(&editor, cx).contains("Mine."));
+    assert!(!is_told(&workspace, &editor, cx));
 }
