@@ -32,21 +32,6 @@ impl Editor {
         cx.notify();
     }
 
-    /// The height that is left for the cursor when an addon draws over the foot of the text. It is
-    /// one line at least.
-    pub(crate) fn height_above_foot(&self, height: Pixels, line_height: Pixels) -> Pixels {
-        let covered = self
-            .addons
-            .values()
-            .map(|addon| addon.covered_foot())
-            .fold(Pixels::ZERO, Pixels::max);
-        if covered > Pixels::ZERO {
-            (height - covered).max(line_height)
-        } else {
-            height
-        }
-    }
-
     /// Where the text was drawn in the last frame, or `None` before the first one. Inside a
     /// [`TextOverlay`] it is where the text is drawn in this frame.
     pub fn drawn_text(&self) -> Option<DrawnText> {

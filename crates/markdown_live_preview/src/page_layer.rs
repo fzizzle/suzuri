@@ -2,12 +2,12 @@
 //! editor has room for one overlay, and Escape has to reach the topmost thing
 //! first, so both go through here.
 
-use editor::{SoftWrap, TextOverlayContext, scroll::Autoscroll};
+use editor::{SoftWrap, TextOverlayContext};
 use gpui::{Bounds, canvas, px};
 
 use super::*;
 use question_strip::DrawnStrip;
-use reading::{is_reading, measures::Measures, page::Look};
+use reading::{measures::Measures, page::Look};
 
 /// What a layer draws, each laid out with the whole text area to itself.
 #[derive(Default)]
@@ -171,25 +171,8 @@ pub(crate) fn draw(
         .addon::<LivePreviewAddon>()?
         .covered_foot
         .clone();
-    let covered_before = covered.replace(px(0.));
-    let foot = foot.map(|foot| {
-        let weak_editor = editor.downgrade();
-        let cursor_end = page.cursor_y.map(|y| y + page.line_height);
-        let page_height = page.text_bounds.size.height;
-        at_the_foot(foot, move |height, window, cx| {
-            covered.set(height);
-            // Only when it is the foot that has come to the cursor: who has scrolled the cursor
-            // under it, or away, is not pulled back.
-            let hides_cursor = height > covered_before
-                && cursor_end.is_some_and(|end| end - (page_height - height) > px(0.5));
-            if hides_cursor {
-                weak_editor
-                    .update(cx, |_, cx| cx.defer_in(window, keep_cursor_above_foot))
-                    // The editor was closed.
-                    .ok();
-            }
-        })
-    });
+    covered.set(px(0.));
+    let foot = foot.map(|foot| at_the_foot(foot, covered));
     let mut elements = [over_page, top, foot]
         .into_iter()
         .flatten()
@@ -206,20 +189,10 @@ pub(crate) fn draw(
     elements.pop()
 }
 
-fn keep_cursor_above_foot(editor: &mut Editor, _: &mut Window, cx: &mut Context<Editor>) {
-    // Nobody sees the cursor of a page.
-    if !is_reading(editor) {
-        editor.request_autoscroll(Autoscroll::fit(), cx);
-    }
-}
-
-/// `on_measured` is told how high the element is.
-fn at_the_foot(
-    element: AnyElement,
-    on_measured: impl FnOnce(Pixels, &mut Window, &mut App) + 'static,
-) -> AnyElement {
+/// `covered` is told how high the element is.
+fn at_the_foot(element: AnyElement, covered: Rc<Cell<Pixels>>) -> AnyElement {
     let measure = canvas(
-        move |bounds, window, cx| on_measured(bounds.size.height, window, cx),
+        move |bounds, _, _| covered.set(bounds.size.height),
         |_, _, _, _| {},
     );
     v_flex()

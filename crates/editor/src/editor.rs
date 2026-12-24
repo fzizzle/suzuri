@@ -955,12 +955,6 @@ pub trait Addon: 'static {
         None
     }
 
-    // SUZURI: How much of the foot of the editor lies under something that the addon draws over
-    // the text. The cursor is kept above it. See `Editor::height_above_foot`.
-    fn covered_foot(&self) -> Pixels {
-        Pixels::ZERO
-    }
-
     // SUZURI: What a plain click on the text of a page opens.
     fn link_at(&self, _: MultiBufferOffset, _: &MultiBufferSnapshot) -> Option<PageLink> {
         None

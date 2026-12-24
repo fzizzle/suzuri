@@ -9158,22 +9158,15 @@ impl Element for EditorElement {
 
                     // The max scroll position for the top of the window.
                     let scroll_beyond_last_line = self.editor.read(cx).scroll_beyond_last_line(cx);
-                    // SUZURI: What is drawn over the foot of the text is no room for the last line.
-                    let uncovered_visual_rows = f64::from(
-                        self.editor
-                            .read(cx)
-                            .height_above_foot(bounds.size.height, line_height)
-                            / line_height,
-                    );
                     let max_scroll_top = match scroll_beyond_last_line {
                         ScrollBeyondLastLine::OnePage => max_row,
                         ScrollBeyondLastLine::Off => snapshot.row_for_visual_y(
-                            (document_visual_rows - uncovered_visual_rows).max(0.0),
+                            (document_visual_rows - height_in_visual_rows).max(0.0),
                         ),
                         ScrollBeyondLastLine::VerticalScrollMargin => {
                             let settings = EditorSettings::get_global(cx);
                             snapshot.row_for_visual_y(
-                                (document_visual_rows - uncovered_visual_rows
+                                (document_visual_rows - height_in_visual_rows
                                     + settings.vertical_scroll_margin)
                                     .max(0.0),
                             )

@@ -129,10 +129,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Editor>,
     ) -> (NeedsHorizontalAutoscroll, WasScrolled) {
-        // SUZURI: The cursor does not go under what is drawn over the foot of the text.
-        let viewport_height = self.height_above_foot(bounds.size.height, line_height);
-        self.scroll_manager.covered_line_count =
-            f64::from((bounds.size.height - viewport_height) / line_height);
+        let viewport_height = bounds.size.height;
         let visible_lines = ScrollOffset::from(viewport_height / line_height);
         let display_map = self.display_map.update(cx, |map, cx| map.snapshot(cx));
         // SUZURI: See the function.
