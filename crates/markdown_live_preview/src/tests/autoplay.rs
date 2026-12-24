@@ -75,9 +75,10 @@ async fn test_the_topmost_that_asks_for_it_plays(cx: &mut TestAppContext) {
     }
     // Each was stopped, and stays so.
     assert_eq!(playing(&mut vault, 5), NONE);
+    put_cursor(&mut vault, Point::new(0, 0));
     step(&mut vault, ToggleLivePreview);
+    assert_eq!(vault.cx.debug_bounds("mdlp-page-frame"), None);
     step(&mut vault, ToggleLivePreview);
-    draw(&mut vault);
     frames(&mut vault, 3);
     assert_eq!(playing(&mut vault, 5), NONE);
     click_mark(&mut vault, "mdlp-page-frame");
