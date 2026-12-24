@@ -608,13 +608,13 @@
     },
   },
   // SUZURI: formatting shortcuts writers expect in a note, only inside
-  // markdown editors, and not in Vim's normal mode where ctrl-b and ctrl-i
-  // are motions.
+  // markdown editors, and not in Vim's normal mode where ctrl-i is a motion.
+  // Bold leaves ctrl-b to the left side bar.
   {
     "context": "Editor && extension == md && !VimControl",
     "use_key_equivalents": true,
     "bindings": {
-      "ctrl-b": "markdown::ToggleBold",
+      "alt-b": "markdown::ToggleBold",
       "ctrl-i": "markdown::ToggleItalic",
     },
   },
