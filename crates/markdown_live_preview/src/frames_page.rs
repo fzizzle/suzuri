@@ -14,13 +14,15 @@ mod geometry;
 mod glide;
 mod lines;
 mod on_paper;
+mod playing;
 mod reading;
+mod slider;
 mod store;
 mod view;
 
 pub(crate) use block::{
-    NoteDiagrams, PageBlock, files_changed, look_beside_picture, register, render_page_block,
-    replace_pictures,
+    NoteDiagrams, PageBlock, files_changed, leave_focused, look_beside_picture, register,
+    render_page_block, replace_pictures,
 };
 pub(crate) use lines::{PageLine, iframes};
 pub use on_paper::ExportedPage;

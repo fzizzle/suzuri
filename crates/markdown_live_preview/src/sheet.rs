@@ -20,7 +20,7 @@ use zed_actions::editor::MoveDown;
 use crate::{
     BlockMarker, BlockRenderKind, InlineKind, LivePreviewAddon, MarkerSet, MathCache, MathEntry,
     MathKey, ToggleSheet, apply_decorations, apply_heading_line_styles, ask_again,
-    hidden_placeholder, render_math_entry,
+    hidden_placeholder, reading, render_math_entry,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -78,6 +78,10 @@ pub(crate) fn keeps_page_drawn(editor: &Editor) -> bool {
 impl Sheet {
     pub(crate) fn covers(&self, position: &Anchor, snapshot: &MultiBufferSnapshot) -> bool {
         position.to_offset(snapshot) >= self.from.to_offset(snapshot)
+    }
+
+    pub(crate) fn first_covered(&self, snapshot: &MultiBufferSnapshot) -> usize {
+        self.from.to_offset(snapshot).0
     }
 
     /// Replaces what a pass would conceal under the sheet with the sheet.
@@ -183,6 +187,7 @@ pub(crate) fn register(
             weak_editor
                 .update(cx, |editor, cx| {
                     if !lift_sheet(editor, cx) {
+                        reading::settle_cursor(editor, window, cx);
                         let cursor = editor.selections.newest_anchor().head();
                         lay_sheet(editor, cursor, window, cx);
                     }
@@ -346,6 +351,10 @@ fn put_sheet_away(editor: &mut Editor, cx: &mut Context<Editor>) {
 pub(crate) fn prepare_edit(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     follow_selections(editor, window, cx);
     put_sheet_away(editor, cx);
+}
+
+pub(crate) fn is_laid(editor: &Editor) -> bool {
+    sheet(editor).is_some()
 }
 
 fn sheet(editor: &Editor) -> Option<Sheet> {

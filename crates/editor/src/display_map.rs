@@ -75,6 +75,7 @@ mod custom_highlights;
 mod fold_map;
 mod inlay_map;
 mod invisibles;
+mod row_layout; // SUZURI
 mod tab_map;
 mod wrap_map;
 
@@ -92,6 +93,7 @@ pub use fold_map::{
 pub use inlay_map::{InlayOffset, InlayPoint};
 use invisibles::is_standalone_grapheme;
 pub use invisibles::{is_invisible, replacement};
+pub use row_layout::RowSpace; // SUZURI
 pub use wrap_map::{WrapPoint, WrapRow, WrapSnapshot};
 
 use collections::{HashMap, HashSet, IndexSet};
@@ -235,6 +237,7 @@ pub struct DisplayMap {
     text_highlights: TextHighlights,
     // SUZURI: Native line typography must share row geometry with editor input and painting.
     line_styles: LineStyles,
+    row_layout: row_layout::RowLayout, // SUZURI
     /// Regions of inlays that should be highlighted.
     inlay_highlights: InlayHighlights,
     /// The semantic tokens from the language server.
@@ -414,6 +417,7 @@ impl DisplayMap {
             text_highlights: Default::default(),
             // SUZURI: Native line typography must share row geometry with editor input and painting.
             line_styles: Default::default(),
+            row_layout: Default::default(), // SUZURI
             inlay_highlights: Default::default(),
             semantic_token_highlights: Default::default(),
             clip_at_line_ends: false,
@@ -657,15 +661,15 @@ impl DisplayMap {
                 .ok()
         });
         // SUZURI: Native line typography must share row geometry with editor input and painting.
-        let line_style_map = Arc::new(LineStyleMap::new(&block_snapshot, &self.line_styles));
-        let visual_row_map = Arc::new(VisualRowMap::new(&block_snapshot, &line_style_map));
+        let row_maps =
+            self.row_layout
+                .resolve(&block_snapshot, self.block_map.version(), &self.line_styles);
 
         DisplaySnapshot {
             display_map_id: self.entity_id,
             companion_display_snapshot,
             block_snapshot,
-            visual_row_map,
-            line_style_map,
+            row_maps,
             diagnostics_max_severity: self.diagnostics_max_severity,
             crease_snapshot: self.crease_map.snapshot(),
             text_highlights: self.text_highlights.clone(),
@@ -686,15 +690,15 @@ impl DisplayMap {
             .read(wrap_snapshot, wrap_edits, None)
             .snapshot;
         // SUZURI: Native line typography must share row geometry with editor input and painting.
-        let line_style_map = Arc::new(LineStyleMap::new(&block_snapshot, &self.line_styles));
-        let visual_row_map = Arc::new(VisualRowMap::new(&block_snapshot, &line_style_map));
+        let row_maps =
+            self.row_layout
+                .resolve(&block_snapshot, self.block_map.version(), &self.line_styles);
 
         DisplaySnapshot {
             display_map_id: self.entity_id,
             companion_display_snapshot: None,
             block_snapshot,
-            visual_row_map,
-            line_style_map,
+            row_maps,
             diagnostics_max_severity: self.diagnostics_max_severity,
             crease_snapshot: self.crease_map.snapshot(),
             text_highlights: self.text_highlights.clone(),
@@ -1781,24 +1785,14 @@ struct VisualBlock {
 }
 
 impl VisualRowMap {
-    fn new(_snapshot: &block_map::BlockSnapshot, line_styles: &LineStyleMap) -> Self {
-        let mut extents: Vec<(f64, f64, f64)> = Vec::new();
-        for span in &line_styles.spans {
-            let visual_rows = span.style.line_height as f64;
-            if !visual_rows.is_finite() || visual_rows <= 0.0 || visual_rows == 1.0 {
-                continue;
-            }
-            extents.extend(
-                (span.start_row.0..span.end_row.0).map(|row| (row as f64, 1.0, visual_rows)),
-            );
-        }
-        extents.sort_by(|left, right| left.0.total_cmp(&right.0));
-
+    /// Takes stretches of rows, sorted, as their first row, their number of rows and the number of
+    /// rows of text they are as high as.
+    fn new(extents: Vec<(f64, f64, f64)>) -> Self {
         let mut cumulative_delta = 0.0;
         let mut previous_end = 0.0;
         let mut blocks = Vec::with_capacity(extents.len());
         for (start_row, logical_rows, visual_rows) in extents {
-            if start_row < previous_end {
+            if start_row < previous_end || visual_rows <= 0.0 || visual_rows == logical_rows {
                 continue;
             }
             let end_row = start_row + logical_rows;
@@ -1860,8 +1854,7 @@ pub struct DisplaySnapshot {
     pub crease_snapshot: CreaseSnapshot,
     block_snapshot: BlockSnapshot,
     // SUZURI: begin. Native line typography must share row geometry with editor input and painting.
-    visual_row_map: Arc<VisualRowMap>,
-    line_style_map: Arc<LineStyleMap>,
+    row_maps: row_layout::RowMaps,
     // SUZURI: end
     text_highlights: TextHighlights,
     inlay_highlights: InlayHighlights,
@@ -1877,11 +1870,11 @@ pub struct DisplaySnapshot {
 
 impl DisplaySnapshot {
     pub fn visual_y_for_row(&self, row: f64) -> f64 {
-        self.visual_row_map.visual_y_for_row(row)
+        self.row_maps.rows.visual_y_for_row(row)
     }
 
     pub fn row_for_visual_y(&self, y: f64) -> f64 {
-        self.visual_row_map.row_for_visual_y(y)
+        self.row_maps.rows.row_for_visual_y(y)
     }
 
     // SUZURI: Keep row extents and scrolling in the same variable-height coordinate space.
@@ -1925,7 +1918,7 @@ impl DisplaySnapshot {
     }
 
     pub fn line_style_for_row(&self, row: DisplayRow) -> Option<LineStyle> {
-        self.line_style_map.style_for_row(row)
+        self.row_maps.line_styles.style_for_row(row)
     }
     pub fn companion_snapshot(&self) -> Option<&DisplaySnapshot> {
         self.companion_display_snapshot.as_deref()

@@ -40,7 +40,7 @@ pub(crate) enum DiagramState {
 /// before it is read again. Observe the store to hear of new ones.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum PageShape {
-    Diagram { canvas: Canvas, has_caption: bool },
+    Diagram { canvas: Canvas, has_slider: bool },
     Unusable,
 }
 
@@ -49,7 +49,7 @@ impl PageShape {
         match page {
             Ok(diagram) => Self::Diagram {
                 canvas: diagram.canvas,
-                has_caption: !diagram.says_setting,
+                has_slider: diagram.setting_count() > 1,
             },
             Err(_) => Self::Unusable,
         }

@@ -12,6 +12,7 @@ use gpui::{ClickEvent, px};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 use super::*;
+use crate::reading::measures::Measures;
 
 actions!(
     markdown,
@@ -78,6 +79,8 @@ pub(crate) struct QuestionStrip {
     words: HashMap<String, Vec<Word>>,
     /// The text of the pinned question that was drawn last.
     drawn: Option<String>,
+    /// How much of the top of the page is under a pinned question now.
+    covered: Pixels,
 }
 
 impl QuestionStrip {
@@ -112,7 +115,14 @@ pub(crate) fn attach(editor: &mut Editor, cx: &mut Context<Editor>) -> Subscript
             move |context, window, cx| {
                 let editor = weak_editor.upgrade()?;
                 sheet::keep_piece_in_view(&editor, window, cx);
-                render(&editor, context, window, cx)
+                let mut covered = px(0.);
+                let strip = render(&editor, context, &mut covered, window, cx);
+                editor.update(cx, |editor, _| {
+                    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+                        addon.question_strip.covered = covered;
+                    }
+                });
+                strip
             }
         })),
         cx,
@@ -186,10 +196,11 @@ pub(crate) fn show_asked_again(
 fn render(
     editor: &Entity<Editor>,
     context: &TextOverlayContext,
+    covered: &mut Pixels,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyElement> {
-    let strip = strip_at(editor, context.top_row, cx)?;
+    let strip = editor.update(cx, |editor, cx| strip_at(editor, context.top_row, cx))?;
     let words = editor
         .read(cx)
         .addon::<LivePreviewAddon>()?
@@ -211,7 +222,10 @@ fn render(
         Strip::PinnedQuestion(_) => Edge::Bottom,
         Strip::AskedAgain { .. } => Edge::Top,
     };
-    let mut element = draw(words, soft_wrap, border, on_click, context, window, cx);
+    let look = Look::of(editor.read(cx));
+    let mut element = draw(
+        words, look, soft_wrap, border, on_click, context, window, cx,
+    );
     let question = match &strip {
         // A note opens at its top with the cursor there, so at the foot this
         // one is clear of both.
@@ -234,8 +248,40 @@ fn render(
     // The row right below the strip is clear of it, give or take rounding.
     let covers_cursor = context
         .cursor_y
+        .filter(|_| !look.is_reading())
         .is_some_and(|cursor_y| height - STRIP_BORDER - cursor_y > px(0.5));
-    (!covers_cursor).then_some(element)
+    if covers_cursor {
+        return None;
+    }
+    *covered = height;
+    Some(element)
+}
+
+/// How much of the top of the page was under a pinned question when it was drawn last.
+pub(crate) fn covered(editor: &Editor) -> Pixels {
+    editor
+        .addon::<LivePreviewAddon>()
+        .map_or(px(0.), |addon| addon.question_strip.covered)
+}
+
+/// How much of a page of which `top_row` is the first row is under the strip, or how much could
+/// be if that question has not been drawn yet.
+pub(crate) fn covered_at(
+    editor: &mut Editor,
+    top_row: f64,
+    line_height: Pixels,
+    cx: &mut Context<Editor>,
+) -> Pixels {
+    let Some(strip) = strip_at(editor, top_row, cx) else {
+        return px(0.);
+    };
+    let drawn = editor
+        .addon::<LivePreviewAddon>()
+        .map(|addon| &addon.question_strip)
+        .filter(|drawn| drawn.covered > px(0.) && drawn.drawn.as_deref() == Some(&*strip.text()));
+    drawn.map_or(line_height * STRIP_ROWS + STRIP_BORDER, |drawn| {
+        drawn.covered
+    })
 }
 
 /// Asks for the formulas of a question the strip has started to show. They are
@@ -272,8 +318,8 @@ fn strip_height(context: &TextOverlayContext) -> Pixels {
 }
 
 /// What the strip shows while `top_row` is the first visible row.
-fn strip_at(editor: &Entity<Editor>, top_row: f64, cx: &mut App) -> Option<Strip> {
-    let addon = editor.read(cx).addon::<LivePreviewAddon>()?;
+fn strip_at(editor: &mut Editor, top_row: f64, cx: &mut Context<Editor>) -> Option<Strip> {
+    let addon = editor.addon::<LivePreviewAddon>()?;
     let strip = &addon.question_strip;
     if strip.asked_again.is_some() && addon.markers.is_some() {
         return strip.asked_again.clone();
@@ -282,7 +328,7 @@ fn strip_at(editor: &Entity<Editor>, top_row: f64, cx: &mut App) -> Option<Strip
         return None;
     }
 
-    let snapshot = editor.update(cx, |editor, cx| editor.display_snapshot(cx));
+    let snapshot = editor.display_snapshot(cx);
     let buffer = snapshot.buffer_snapshot();
     let top = DisplayPoint::new(
         DisplayRow((top_row + ROW_TOLERANCE) as u32).min(snapshot.max_point().row()),
@@ -291,7 +337,7 @@ fn strip_at(editor: &Entity<Editor>, top_row: f64, cx: &mut App) -> Option<Strip
     // Anywhere in a widget this is the widget's first line, so a question is in
     // view until all of the widget it is drawn in has gone.
     let top = snapshot.display_point_to_point(top, Bias::Left);
-    let strip = &editor.read(cx).addon::<LivePreviewAddon>()?.question_strip;
+    let strip = &editor.addon::<LivePreviewAddon>()?.question_strip;
     let question = question_at(&strip.questions, top.to_offset(buffer).0)?;
     let last_row = clipped(question.source.end, buffer).to_point(buffer).row;
     (top.row > last_row).then(|| Strip::PinnedQuestion(question.clone()))
@@ -317,6 +363,11 @@ pub(crate) fn go_to(
         Strip::AskedAgain { line, .. } => (line.to_offset(&buffer), Autoscroll::center()),
     };
     window.focus(&editor.focus_handle(cx), cx);
+    if matches!(strip, Strip::PinnedQuestion(_))
+        && reading::jump_to(editor, offset, true, window, cx)
+    {
+        return;
+    }
     let is_folded = editor
         .display_snapshot(cx)
         .folds_in_range(offset..offset)
@@ -359,8 +410,10 @@ enum Edge {
     Bottom,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw(
     words: &[Word],
+    look: Look,
     soft_wrap: SoftWrap,
     border: Edge,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -368,7 +421,7 @@ fn draw(
     window: &Window,
     cx: &App,
 ) -> AnyElement {
-    let font = note_font(cx);
+    let font = look.font(cx);
     let font_size = window.text_style().font_size.to_pixels(window.rem_size());
     let font_id = window.text_system().resolve_font(&font);
     let em = window.text_system().em_layout_width(font_id, font_size);
@@ -377,6 +430,9 @@ fn draw(
     let mut text_width = context.text_bounds.size.width - context.margin - em * 2.;
     if let SoftWrap::Bounded(columns) = soft_wrap {
         text_width = text_width.min(em * columns as f32);
+    }
+    if look.is_reading() {
+        text_width = text_width.min(Measures::new(cx).column_width());
     }
     let colors = cx.theme().colors();
     let color = colors.text_muted;
@@ -413,19 +469,19 @@ fn draw(
                     h_flex()
                         .flex_none()
                         .whitespace_nowrap()
-                        .children(word.iter().map(|piece| draw_piece(piece, color, cx)))
+                        .children(word.iter().map(|piece| draw_piece(piece, look, color, cx)))
                 })),
         )
         .into_any_element()
 }
 
-fn draw_piece(piece: &Piece, color: Hsla, cx: &App) -> AnyElement {
+fn draw_piece(piece: &Piece, look: Look, color: Hsla, cx: &App) -> AnyElement {
     match piece {
         Piece::Text { text, style } => div()
             .when(style.bold, |this| this.font_weight(FontWeight::BOLD))
             .when(style.italic, |this| this.italic())
             .when_some(
-                inline_code_font_family(cx).filter(|_| style.code),
+                inline_code_font_family(look, cx).filter(|_| style.code),
                 |this, family| this.font_family(family),
             )
             .child(text.clone())
@@ -449,6 +505,7 @@ fn draw_piece(piece: &Piece, color: Hsla, cx: &App) -> AnyElement {
                             *width_em,
                             *height_em,
                             font_size,
+                            look,
                             cx,
                         );
                         div()

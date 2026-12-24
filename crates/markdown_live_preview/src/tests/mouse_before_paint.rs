@@ -278,6 +278,52 @@ async fn test_dragged_text_drops_where_the_pointer_is(cx: &mut TestAppContext) {
     cx.assert_editor_state("new\nnew\naa \n\na lo«bbˇ»ng line\n\ncc");
 }
 
+/// A page finds the link under the pointer in the text of now, whose links the painted text may
+/// not have yet.
+#[gpui::test]
+async fn test_a_link_on_a_page_that_has_changed_is_found(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    let none = Modifiers::none();
+    set_note("ˇsee https://example.org/a here\n\ncc", true, &mut cx);
+    cx.dispatch_action(crate::reading::ToggleReadingMode);
+    cx.executor().run_until_parked();
+    let link = cx.update_editor(|editor, window, cx| {
+        let map = editor.display_snapshot(cx);
+        let y = editor.window_y_of_text(multi_buffer::Anchor::Min, &map, window, cx);
+        let bounds = editor.last_bounds().expect("the page is drawn");
+        let measures = crate::reading::measures::Measures::new(cx);
+        let margin =
+            ((bounds.size.width - measures.column_width()) / 2.).max(measures.least_side_margin());
+        gpui::point(
+            bounds.left() + margin + px(80.),
+            y.expect("the text is drawn").start + px(8.),
+        )
+    });
+    let editor = cx.editor.clone();
+    let change_the_links: Step = Box::new(move |_, cx| {
+        editor.update(cx, |editor, cx| {
+            let buffer = editor.buffer().clone();
+            buffer.update(cx, |buffer, cx| {
+                let start = MultiBufferOffset(0)..MultiBufferOffset(0);
+                buffer.edit([(start, "[**new**](b.md) and [^1]\n\n")], None, cx);
+            });
+            recompute(editor, cx);
+        });
+    });
+    let steps = [
+        change_the_links,
+        event(MouseMoveEvent {
+            position: link,
+            pressed_button: None,
+            modifiers: none,
+        }),
+        press(link, MouseButton::Left, 1, none),
+        release(link, MouseButton::Left, none),
+    ];
+    before_the_next_paint(steps, &mut cx);
+    assert_eq!(cx.cx.opened_url().as_deref(), Some("https://example.org/a"));
+}
+
 /// A drag does not count while the editor has yet to scroll to the cursor.
 #[gpui::test]
 async fn test_selected_text_let_go_elsewhere_before_a_drag_counts(cx: &mut TestAppContext) {

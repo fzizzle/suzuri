@@ -874,6 +874,11 @@ fn main() {
 
         let menus = app_menus(cx);
         cx.set_menus(menus);
+        // SUZURI: the tick beside "Reading Mode" is that of the window in front.
+        markdown_live_preview::reading::on_active_window_changed(cx, |cx| {
+            let menus = app_menus(cx);
+            cx.set_menus(menus);
+        });
 
         if let Some(mut crash_handler) = crash_handler {
             let crash_handler2 = block_on(poll_once(&mut crash_handler));

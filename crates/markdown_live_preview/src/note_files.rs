@@ -20,7 +20,7 @@ use ui::prelude::*;
 use unicode_normalization::UnicodeNormalization as _;
 use workspace::Workspace;
 
-use super::{LivePreviewAddon, apply_decorations, is_note_extension, jump_to_heading};
+use super::{LivePreviewAddon, apply_decorations, is_note_extension, jump_to_heading, reading};
 
 /// How long an index is trusted when a name is not in it. A note opened on its
 /// own has no project watching its folder, so looking again is the only way to
@@ -721,11 +721,15 @@ pub(crate) fn open_note_by_name(
     cx: &mut App,
 ) {
     let project = workspace.read(cx).project().clone();
+    let origin = editor.clone();
     let path = find_file_for_click(note_names(note), note_directory, project, editor, cx);
     let note = note.to_string();
     window
         .spawn(cx, async move |cx| {
             let Some(path) = path.await else {
+                if cx.update(|_, cx| reading::passes_over_missing(&origin, cx))? {
+                    return anyhow::Ok(());
+                }
                 workspace.update(cx, |workspace, cx| {
                     workspace.show_toast(
                         workspace::Toast::new(
@@ -748,8 +752,9 @@ pub(crate) fn open_note_by_name(
             if let Some(section) = section
                 && let Some(opened) = item.downcast::<Editor>()
             {
+                let leaves_here = origin == opened;
                 opened.update_in(cx, |editor, window, cx| {
-                    jump_to_heading(editor, &section, window, cx)
+                    jump_to_heading(editor, &section, leaves_here, window, cx)
                 })?;
             }
             anyhow::Ok(())

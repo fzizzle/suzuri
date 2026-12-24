@@ -188,3 +188,38 @@ async fn test_selections_opened_for_editing_stay_editable(cx: &mut TestAppContex
     cx.simulate_input("force");
     assert_eq!(cx.buffer_text(), SOURCE.replace("load", "force"));
 }
+
+/// A page of reading mode is read only as well, and nothing may be undone there unseen.
+#[gpui::test]
+async fn test_a_page_stays_locked(cx: &mut TestAppContext) {
+    struct Page;
+    impl Addon for Page {
+        fn to_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn is_page(&self) -> bool {
+            true
+        }
+    }
+
+    init_test(cx, |_| {});
+    let mut cx = EditorLspTestContext::new_rust(lsp::ServerCapabilities::default(), cx).await;
+    cx.set_state(&format!("ˇ{SOURCE}"));
+    cx.simulate_input("typed");
+    let typed = format!("typed{SOURCE}");
+    assert_eq!(cx.buffer_text(), typed);
+    cx.update_editor(|editor, _, cx| {
+        editor.register_addon(Page);
+        assert!(editor.is_locked(cx));
+        assert!(editor.can_save(cx));
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    cx.dispatch_action(Undo);
+    cx.dispatch_action(Redo);
+    cx.dispatch_action(Newline);
+    cx.simulate_input("more");
+    cx.run_until_parked();
+    assert_eq!(cx.buffer_text(), typed);
+}

@@ -99,7 +99,7 @@ fn register_editor(editor: &mut Editor, _window: Option<&mut Window>, _cx: &mut 
 fn register<A: gpui::Action>(editor: &mut Editor, transform: fn(&str, Range<usize>) -> Change) {
     editor
         .register_action_renderer(move |editor, window, cx| {
-            if !is_markdown(editor, cx) {
+            if !is_markdown(editor, cx) || editor.read_only(cx) {
                 return;
             }
             let weak_editor = cx.weak_entity();

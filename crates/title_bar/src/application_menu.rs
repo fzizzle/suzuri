@@ -131,7 +131,14 @@ impl ApplicationMenu {
         ContextMenu::build(window, cx, |menu, window, cx| {
             // Grab current focus handle so menu can shown items in context with the focused element
             let menu = menu.when_some(window.focused(cx), |menu, focused| menu.context(focused));
-            let sanitized_items = Self::sanitize_menu_items(entry.menu.items);
+            // SUZURI: the ticks as they are now. The entries are those of when the window opened.
+            let items = cx
+                .get_menus()
+                .into_iter()
+                .flatten()
+                .find(|menu| menu.name == entry.menu.name)
+                .map_or(entry.menu.items, |menu| menu.items);
+            let sanitized_items = Self::sanitize_menu_items(items);
 
             sanitized_items
                 .into_iter()
