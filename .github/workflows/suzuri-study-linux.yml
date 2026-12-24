@@ -60,13 +60,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: voice-helper-x86_64
           workspaces: |
             . -> target
             . -> target/voice-helper
-          cache-on-failure: true
 
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -83,6 +82,10 @@ jobs:
 
       - name: Build the speech program
         run: script/build-voice-helper voice-prefix
+
+      # Only a build that got through is worth keeping: what is stored under a name
+      # is never replaced.
+      - run: echo CACHE_ON_FAILURE=true >> "$GITHUB_ENV"
 
       # script/clippy never sees the real engines. With the settings of the build
       # above nothing has to be built twice.
@@ -202,10 +205,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --only-upgrade libstdc++6
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: study-linux-x86_64
-          cache-on-failure: true
 
       # Our own crates, which the cache above leaves out. Each is taken from the
       # last build as long as neither it nor anything it uses has changed. It is
@@ -273,8 +275,11 @@ jobs:
           change('gzip -f --stdout --best "${temp_dir}/remote_server" > "${target_dir}/zed-remote-server-linux-${arch}.gz"\n', "")
           open(path, "w").write(text)
           END
+          # Left in the cache by the server that was built before.
+          rm -rf target/x86_64-unknown-linux-musl
           ./script/bundle-linux --skip-sentry
           sccache --show-stats
+          echo CACHE_ON_FAILURE=true >> "$GITHUB_ENV"
 
       # GLIBCXX_3.4.35 is what Zed's own tarball bundles; anything older has
       # already failed on current Arch and Ubuntu (#136).

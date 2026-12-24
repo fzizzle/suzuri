@@ -11,6 +11,10 @@ import subprocess
 import tomllib
 from pathlib import Path
 
+# Raise it when the jobs that build the speech program change in a way that
+# matters: another system or another compiler.
+jobs = 1
+
 root = Path(__file__).resolve().parent.parent
 program = "suzuri_voice_helper"
 sources = [
@@ -42,6 +46,8 @@ for table in [manifest, *manifest.get("target", {}).values()]:
     for kind in ["dependencies", "dev-dependencies", "build-dependencies"]:
         used.update(table.get(kind, {}))
 settings = {
+    "jobs": jobs,
+    "package": workspace["workspace"]["package"],
     "dependencies": {name: workspace["workspace"]["dependencies"].get(name) for name in sorted(used)},
     "profiles": {name: workspace["profile"].get(name) for name in ["dev", "release"]},
     "patch": workspace.get("patch"),

@@ -67,13 +67,12 @@ jobs:
           sudo xcode-select -s "$xcode"
           echo "using $xcode, macOS SDK $(xcrun --sdk macosx --show-sdk-version)"
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: voice-helper-arm64
           workspaces: |
             . -> target
             . -> target/voice-helper
-          cache-on-failure: true
 
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -90,6 +89,10 @@ jobs:
 
       - name: Build the speech program
         run: script/build-voice-helper voice-prefix
+
+      # Only a build that got through is worth keeping: what is stored under a name
+      # is never replaced.
+      - run: echo CACHE_ON_FAILURE=true >> "$GITHUB_ENV"
 
       # script/clippy never sees the real engines. With the settings of the build
       # above nothing has to be built twice.
@@ -190,11 +193,10 @@ jobs:
           done
           nohup sudo rm -rf /tmp/unused-Xcode* > /dev/null 2>&1 &
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: study-mac-quick
           workspaces: . -> target
-          cache-on-failure: true
 
       # What the cache holds may come from an image with another Xcode, and some
       # packages remember the folder of the one they were built with.
@@ -288,6 +290,7 @@ jobs:
           if grep -n '/remote-server"' script/bundle-mac; then exit 1; fi
           ./script/bundle-mac aarch64-apple-darwin
           sccache --show-stats
+          echo CACHE_ON_FAILURE=true >> "$GITHUB_ENV"
       - name: Verify architecture, signatures and disk image
         run: |
           cd target/aarch64-apple-darwin/release

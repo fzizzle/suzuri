@@ -41,10 +41,9 @@ jobs:
           df -h /
           nohup sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL > /dev/null 2>&1 &
       - run: ./script/linux
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: checks-tests
-          cache-on-failure: true
+          key: checks-tests
           save-if: ${{ matrix.part == 1 }}
       - uses: taiki-e/install-action@a6b2e2dcd845ddd7f509ce4f3ed3d922b80cc5d9
         with:
@@ -62,16 +61,18 @@ jobs:
           [ ${#args[@]} -gt 0 ] || { echo "::error::No crate has changed."; exit 1; }
           echo "CRATES=${args[*]}" | tee -a "$GITHUB_ENV"
       - name: Build the tests
-        run: cargo nextest run --locked $CRATES --no-run
+        run: |
+          cargo nextest run --locked $CRATES --no-run
+          echo CACHE_ON_FAILURE=true >> "$GITHUB_ENV"
       # These machines are slow: what takes 20 seconds at home takes a minute here.
       - name: Tests
         run: |
           sed -i 's/period = "60s"/period = "240s"/; s/period = "300s"/period = "600s"/' .config/nextest.toml
           cargo nextest run --locked $CRATES --no-fail-fast --no-tests=warn \
-            --partition count:${{ matrix.part }}/4 2>&1 | tee tests.log
-      # These fail in the original as well.
+            --partition count:${{ matrix.part }}/4 2>&1 | tee tests.log ||
+            echo "Some fail, see below."
+      # Only a test that does not fail in the original counts.
       - name: Name the tests that fail
-        if: ${{ !cancelled() }}
         run: |
           cat > known.txt <<'END'
           test_save_prompt_when_dirty_multi_buffer_closed_with_some_of_its_dirty_items_not_present_in_the_pane
@@ -82,13 +83,16 @@ jobs:
           test_close_all_items
           test_markdown_injections_with_same_start_and_different_ends
           END
-          sed 's/\x1b\[[0-9;]*m//g' tests.log | grep -E '^ *(FAIL|TIMEOUT|SIG[A-Z]+|LEAK-FAIL) ' | sed -E 's/^ *[^]]*\] *(\([^)]*\) *)?//' | sort -u > failed.txt
+          sed 's/\x1b\[[0-9;]*m//g' tests.log > plain.log
+          sed -nE 's/^ *(FAIL|TIMEOUT|SIG[A-Z]+|LEAK-FAIL) +\[[^]]*\] *(\([^)]*\) *)?//p' plain.log | sort -u > failed.txt
           {
             echo "### Known before"
             grep -F -f known.txt failed.txt || true
             echo "### New"
             grep -v -F -f known.txt failed.txt || true
           } | tee -a "$GITHUB_STEP_SUMMARY"
+          grep -qE '^ *Summary \[' plain.log || { echo "::error::The tests did not get to their end."; exit 1; }
+          if grep -q -v -F -f known.txt failed.txt; then exit 1; fi
       - uses: actions/upload-artifact@v6
         if: ${{ !cancelled() }}
         with:
@@ -112,14 +116,15 @@ jobs:
       - name: Free disk space
         run: nohup sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL > /dev/null 2>&1 &
       - run: ./script/linux
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: checks-lint
-          cache-on-failure: true
       - *changed
       # The tests turn on helpers that the app does not have.
       - name: The app compiles without the helpers of the tests
-        run: cargo check --locked -p zed
+        run: |
+          cargo check --locked -p zed
+          echo CACHE_ON_FAILURE=true >> "$GITHUB_ENV"
       - name: Clippy
         if: ${{ !cancelled() && env.CRATES != '' }}
         run: cargo clippy --locked $CRATES --all-targets --keep-going -- -D warnings
