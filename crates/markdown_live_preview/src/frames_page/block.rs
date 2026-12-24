@@ -29,15 +29,22 @@ use ui::prelude::*;
 use super::{
     diagram::Canvas,
     lines::{PageLine, PageSource},
+    slider::ROW_HEIGHT,
     store::{DiagramState, DiagramStore, PageShape, ShownPage},
-    view::{CAPTION_HEIGHT, DiagramView, InSight, PageTarget, SLIDER_HEIGHT},
+    view::{DiagramView, InSight, PageTarget},
 };
 use crate::{
     AppliedBlock, BlockRenderKind, BodyMapping, LivePreviewAddon, MarkerSet, buffer_base_directory,
     callout_parent, comments, image_destination,
     note_files::{self, Lookup},
     pdf_page::{TextMetrics, UNKNOWN_METRICS},
-    range_in_callout_parent, recompute, reveal_source_on_mouse_down,
+    range_in_callout_parent,
+    reading::{
+        self, is_reading,
+        measures::Measures,
+        page::{Look, room_above},
+    },
+    recompute, reveal_source_on_mouse_down,
 };
 
 /// Close to most drawings, for a page that is still to be read.
@@ -167,6 +174,8 @@ pub(crate) struct NoteDiagrams {
     /// goes on drawing the picture has a reason to.
     pages_for_pictures: HashMap<PathBuf, HashSet<WeakEntity<Editor>>>,
     is_resize_scheduled: bool,
+    /// Only one plays at a time.
+    pub(super) last_played: Option<WeakEntity<DiagramView>>,
     #[cfg(test)]
     pub(crate) look_count: usize,
 }
@@ -183,6 +192,7 @@ impl NoteDiagrams {
             neighbors: HashMap::default(),
             pages_for_pictures: HashMap::default(),
             is_resize_scheduled: false,
+            last_played: None,
             #[cfg(test)]
             look_count: 0,
         })
@@ -218,21 +228,24 @@ impl NoteDiagrams {
                 store.update(cx, |store, cx| store.find_shape(page, cx));
             }
         }
-        self.present_rows(editor, block, cx)
+        self.present_rows(editor, block, 0., cx)
     }
 
     /// The height a block needs as far as is known, or that of the line of text
-    /// that stands in for a page without a diagram.
+    /// that stands in for a page without a diagram. `above` is the room above it, in rows.
     fn present_rows(
         &self,
         editor: &WeakEntity<Editor>,
         block: Option<&PageBlock>,
+        above: f32,
         cx: &mut Context<Self>,
     ) -> u32 {
         let metrics = self.editors.get(editor).copied().unwrap_or(UNKNOWN_METRICS);
         block
             .and_then(|block| self.diagram_size(block, &metrics, cx))
-            .map_or(1, |size| rows_for(size, &metrics))
+            .map_or((1. + above).ceil() as u32, |size| {
+                rows_for(size, above, &metrics)
+            })
     }
 
     /// `None` for the quiet line.
@@ -245,13 +258,10 @@ impl NoteDiagrams {
         let PageTarget::File(path) = &block.target else {
             return None;
         };
-        let (canvas, has_caption) = match self.store(cx)?.read(cx).shape(path) {
-            Some(PageShape::Diagram {
-                canvas,
-                has_caption,
-            }) => (canvas, has_caption),
+        let (canvas, has_slider) = match self.store(cx)?.read(cx).shape(path) {
+            Some(PageShape::Diagram { canvas, has_slider }) => (canvas, has_slider),
             Some(PageShape::Unusable) => return None,
-            None => (UNKNOWN_CANVAS, false),
+            None => (UNKNOWN_CANVAS, true),
         };
         let available = metrics.text_width - metrics.em_width * block.indent_columns as f32;
         let width = block
@@ -261,9 +271,9 @@ impl NoteDiagrams {
             .min(available)
             .round()
             .max(1.);
-        let height = width * (canvas.height / canvas.width) + SLIDER_HEIGHT;
-        let caption = if has_caption { CAPTION_HEIGHT } else { 0. };
-        Some(size(px(width), px((height + caption).ceil())))
+        let height = width * (canvas.height / canvas.width);
+        let row = if has_slider { ROW_HEIGHT } else { 0. };
+        Some(size(px(width), px((height + row).ceil())))
     }
 
     /// The view of a place, which stays the same however often the note is
@@ -504,14 +514,17 @@ fn recompute_later(editors: impl IntoIterator<Item = WeakEntity<Editor>>, cx: &m
     });
 }
 
-fn rows_for(size: Size<Pixels>, metrics: &TextMetrics) -> u32 {
-    ((f32::from(size.height) / metrics.line_height).ceil() as u32).max(1)
+fn rows_for(size: Size<Pixels>, above: f32, metrics: &TextMetrics) -> u32 {
+    ((f32::from(size.height) / metrics.line_height + above).ceil() as u32).max(1)
 }
 
 /// The size of the text in an editor none of whose diagrams has been drawn. The
 /// text may be narrower than this, which shows when one is.
-fn estimated_metrics(editor: &Editor) -> Option<TextMetrics> {
-    let size = editor.last_bounds()?.size;
+fn estimated_metrics(editor: &Editor, cx: &App) -> Option<TextMetrics> {
+    let mut size = editor.last_bounds()?.size;
+    if is_reading(editor) {
+        size.width = size.width.min(Measures::new(cx).column_width());
+    }
     let line_count = editor.visible_line_count().filter(|count| *count > 0.)?;
     Some(TextMetrics {
         text_width: f32::from(size.width),
@@ -528,10 +541,13 @@ fn resize_blocks(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edit
     let blocks = addon
         .applied_blocks
         .iter()
-        .filter_map(|block| Some((block.block_id, PageBlock::of(block)?)))
+        .filter_map(|block| {
+            let above = room_above(editor, block.block_id);
+            Some((block.block_id, PageBlock::of(block)?, above))
+        })
         .collect::<Vec<_>>();
     let weak_editor = cx.weak_entity();
-    let estimated_metrics = estimated_metrics(editor);
+    let estimated_metrics = estimated_metrics(editor, cx);
     let snapshot = editor.display_snapshot(cx);
     let heights = diagrams.update(cx, |diagrams, cx| {
         if let Some(metrics) = estimated_metrics {
@@ -543,9 +559,9 @@ fn resize_blocks(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edit
         }
         blocks
             .into_iter()
-            .filter_map(|(id, block)| {
+            .filter_map(|(id, block, above)| {
                 let height = snapshot.block_for_id(BlockId::Custom(id))?.height();
-                let rows = diagrams.present_rows(&weak_editor, Some(&block), cx);
+                let rows = diagrams.present_rows(&weak_editor, Some(&block), above, cx);
                 (rows != height).then_some((id, rows))
             })
             .collect::<HashMap<_, _>>()
@@ -559,13 +575,18 @@ fn resize_blocks(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edit
     let cut_block = heights.keys().copied().find_map(|id| {
         let rows = block_rows(editor, id, cx)?;
         let is_cut = (rows.start as f64) < position.y && position.y < rows.end as f64;
-        is_cut.then(|| (id, rows.end as f64 - position.y))
+        // The rows of a page are not all as high as a line.
+        let height_seen =
+            snapshot.visual_y_for_row(rows.end as f64) - snapshot.visual_y_for_row(position.y);
+        is_cut.then_some((id, height_seen))
     });
     editor.resize_blocks(heights, None, cx);
-    if let Some((id, rows_seen)) = cut_block
+    if let Some((id, height_seen)) = cut_block
         && let Some(rows) = block_rows(editor, id, cx)
     {
-        let top = (rows.end as f64 - rows_seen).max(0.);
+        let snapshot = editor.display_snapshot(cx);
+        let top = snapshot.visual_y_for_row(rows.end as f64) - height_seen;
+        let top = snapshot.row_for_visual_y(top.max(0.));
         editor.set_scroll_position(point(position.x, top), window, cx);
     }
 }
@@ -758,7 +779,7 @@ pub(crate) fn render_page_block(
                     .into_any_element();
                 (
                     content,
-                    diagram_size.map_or(1, |size| rows_for(size, &metrics)),
+                    diagram_size.map_or(1, |size| rows_for(size, 0., &metrics)),
                 )
             }
             None => {
@@ -767,14 +788,18 @@ pub(crate) fn render_page_block(
                 (name, 1)
             }
         };
-        if rows != block_cx.height {
+        // A page gives the block the height of what is in it, and room above.
+        let is_page = Look::of_weak(&editor, block_cx.app).is_reading();
+        if !is_page && rows != block_cx.height {
             diagrams.update(block_cx.app, |diagrams, cx| diagrams.schedule_resize(cx));
         }
         div()
             .pl(block_cx.margins.gutter.full_width() + block_cx.em_width * indent_columns as f32)
             .w(block_cx.max_width)
             // A pixel less, so that rounding cannot make it a row taller.
-            .h(line_height * block_cx.height as f32 - px(1.))
+            .when(!is_page, |this| {
+                this.h(line_height * block_cx.height as f32 - px(1.))
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 reveal_source_on_mouse_down(editor.clone(), range.start),
@@ -950,6 +975,30 @@ pub(crate) enum Way {
     ToText,
 }
 
+impl Way {
+    /// Whether a note being read moves on or back. There is no cursor to put anywhere, so for its
+    /// text it can stay as it is.
+    fn on_page(self) -> Option<bool> {
+        match self {
+            Self::Back => Some(false),
+            Self::Onward => Some(true),
+            Self::ToText => None,
+        }
+    }
+}
+
+/// Before the note takes the keys: a diagram that has them would later take them back.
+pub(crate) fn leave_focused(note: &Editor, window: &Window, cx: &mut App) {
+    let Some(addon) = note.addon::<LivePreviewAddon>() else {
+        return;
+    };
+    let views = addon.diagrams.read(cx).places.iter();
+    let views = views.map(|place| place.view.clone()).collect::<Vec<_>>();
+    for view in views {
+        view.update(cx, |view, _| view.leave_if_focused(window));
+    }
+}
+
 /// Goes from the diagram that is at `range` in the note to another, or puts the
 /// cursor in the text, at `column` if it came from one.
 pub(crate) fn leave(
@@ -960,6 +1009,11 @@ pub(crate) fn leave(
     window: &mut Window,
     cx: &mut App,
 ) {
+    if note.update(cx, |note, cx| {
+        reading::leave_widget(note, way.on_page(), window, cx)
+    }) {
+        return;
+    }
     let onward = way != Way::Back;
     let (next_row, next_page) = note.update(cx, |note, cx| {
         let mut next_row = row_beside(note, range, onward, cx);

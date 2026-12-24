@@ -98,8 +98,6 @@ pub(crate) struct Diagram {
     /// The settings as they are shown to a person, with their unit.
     pub(crate) values: Box<[SharedString]>,
     pub(crate) start: usize,
-    /// Whether every drawing already says which setting it shows.
-    pub(crate) says_setting: bool,
     pub(crate) canvas: Canvas,
     pub(crate) paper: Color,
     pub(crate) colors: Box<[Color]>,
@@ -136,7 +134,15 @@ impl Diagram {
         (position.round() as usize).min(self.settings.len().saturating_sub(1))
     }
 
-    /// The label and the value, for under the slider.
+    /// The label as it stands right before a value.
+    pub(crate) fn short_label(&self) -> SharedString {
+        match equation_label(&self.label) {
+            Some(label) => SharedString::new(label),
+            None => self.label.clone(),
+        }
+    }
+
+    /// The label and the value, for the name of a file.
     pub(crate) fn caption(&self, setting: usize) -> SharedString {
         let value = self.values.get(setting).cloned().unwrap_or_default();
         if self.label.is_empty() {
@@ -358,7 +364,6 @@ impl DiagramBuilder {
         label: SharedString,
         values: Vec<SharedString>,
         start: usize,
-        says_setting: bool,
         canvas: Canvas,
         paper: Color,
     ) -> Diagram {
@@ -366,7 +371,6 @@ impl DiagramBuilder {
             label,
             values: values.into(),
             start,
-            says_setting,
             canvas,
             paper,
             colors: self.colors.into(),

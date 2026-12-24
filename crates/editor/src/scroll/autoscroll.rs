@@ -100,6 +100,9 @@ pub enum AutoscrollStrategy {
     Top,
     Bottom,
     TopRelative(ScrollOffset),
+    /// SUZURI: The text of the target starts so many pixels from the top of the window, and
+    /// not above the editor.
+    WindowY(ScrollOffset),
 }
 
 impl Eq for AutoscrollStrategy {}
@@ -283,6 +286,14 @@ impl Editor {
             AutoscrollStrategy::TopRelative(lines) => {
                 scroll_position.y =
                     display_map.row_for_visual_y(target_top - lines as ScrollOffset);
+                self.set_scroll_position_internal(scroll_position, local, true, window, cx)
+            }
+            // SUZURI
+            AutoscrollStrategy::WindowY(y) => {
+                let above = display_map.row_space(target_point.row()).above;
+                let lines = (y - f64::from(bounds.top())) / f64::from(line_height);
+                scroll_position.y = display_map
+                    .row_for_visual_y((target_top + f64::from(above) - lines.max(0.)).max(0.));
                 self.set_scroll_position_internal(scroll_position, local, true, window, cx)
             }
         };

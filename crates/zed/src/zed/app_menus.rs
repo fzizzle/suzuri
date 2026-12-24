@@ -304,7 +304,7 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
             ],
         },
         // SUZURI: citations, previews and export for the current document.
-        document_menu::document_menu(),
+        document_menu::document_menu(cx),
         Menu {
             name: "Window".into(),
             disabled: false,

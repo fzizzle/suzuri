@@ -192,7 +192,8 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Task<Result<()>>> {
-        if self.read_only(cx) {
+        // SUZURI: Not `read_only`, a quick fix is chosen by name.
+        if self.is_locked(cx) {
             return None;
         }
 
