@@ -9,7 +9,7 @@ use std::ops::Range;
 
 use collections::{HashMap, HashSet};
 use editor::{
-    Editor, FoldPlaceholder, HighlightKey, PageColumn,
+    Editor, FoldPlaceholder, HighlightKey,
     display_map::{
         BlockContext, BlockId, Concealment, CustomBlockId, EditorMargins, LineStyle, RenderBlock,
         RowSpace,
@@ -32,8 +32,10 @@ use super::{
 };
 use crate::{
     BlockRenderKind, Extraction, HeadingMetrics, LivePreviewAddon, MATH_FONT_SCALE,
-    MarkdownHeadingStyle, MarkerSet, callout_parent, heading_metrics, heading_visual_rows,
-    note_font, sheet::Sheet,
+    MarkdownHeadingStyle, MarkerSet, callout_parent,
+    column::{self, TextRoom},
+    heading_metrics, heading_visual_rows, note_font,
+    sheet::Sheet,
 };
 
 /// The keys below 12 are the text's own, and a line takes the height of its lowest key.
@@ -214,7 +216,7 @@ pub(crate) struct PageState {
     insets: HashMap<CustomBlockId, Inset>,
 }
 
-/// Sets the text of `editor` and its column, if it is being read.
+/// Sets the text of `editor`, if it is being read.
 pub(crate) fn set_text(editor: &mut Editor, cx: &mut Context<Editor>) -> Typesetting {
     let is_read = is_reading(editor);
     let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
@@ -228,18 +230,8 @@ pub(crate) fn set_text(editor: &mut Editor, cx: &mut Context<Editor>) -> Typeset
     }
     let measures = Measures::new(cx);
     addon.reading.page.measures = Some(measures);
-    // The body of a callout is as wide as its callout, and has its text set where it is drawn.
-    let is_body = addon.callout.is_some();
-    let column = if is_body {
-        PageColumn::FULL
-    } else {
-        PageColumn {
-            width: measures.column_width(),
-            least_margin: measures.least_side_margin(),
-        }
-    };
-    editor.set_page_column(Some(column), cx);
-    if !is_body {
+    // The body of a callout has its text set where it is drawn.
+    if addon.callout.is_none() {
         editor.set_text_style_refinement(Look::Reading.text_style(cx));
         cx.notify();
     }
@@ -268,7 +260,6 @@ pub(super) fn changed(editor: &mut Editor, reading: bool, cx: &mut Context<Edito
     if reading {
         return;
     }
-    editor.set_page_column(None, cx);
     editor.set_row_spaces(Vec::new(), cx);
     editor.clear_highlights(HighlightKey::MarkdownLivePreview(DONE), cx);
     let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
@@ -801,35 +792,32 @@ pub(crate) fn draw_block(
         };
         reading.on.then(|| inset.unwrap_or_default())
     });
-    let Some(inset) = inset else {
-        return render(block_cx);
-    };
-    if inset.is_nothing {
+    if inset.is_some_and(|inset| inset.is_nothing) {
         return div().into_any_element();
     }
-    // Until the first frame the width of the pane is not known.
-    let column_end = editor
-        .upgrade()
-        .and_then(|editor| {
-            let bounds = editor.read(block_cx.app).last_bounds().copied()?;
-            Some(bounds.size.width - block_cx.margins.right)
-        })
-        .unwrap_or(block_cx.max_width);
-    let mut margins: EditorMargins = *block_cx.margins;
-    let spaces = if inset.depth > 0 {
-        indentation_spaces(inset.depth, block_cx.app)
+    let max_width = if column::current(editor, block_cx.app).is_some() {
+        let end_of_column = TextRoom::of(editor, 0, block_cx).right();
+        block_cx.max_width.min(end_of_column)
     } else {
-        0
+        block_cx.max_width
     };
     let text_size = Look::Reading.text_size(block_cx.app);
-    // The block adds the indentation of its source.
-    margins.gutter.margin += space_width(text_size, block_cx.app) * spaces as f32
-        - block_cx.em_width * indent_columns as f32;
+    let mut margins: EditorMargins = *block_cx.margins;
+    if let Some(inset) = inset {
+        let spaces = if inset.depth > 0 {
+            indentation_spaces(inset.depth, block_cx.app)
+        } else {
+            0
+        };
+        // The block adds the indentation of its source.
+        margins.gutter.margin += space_width(text_size, block_cx.app) * spaces as f32
+            - block_cx.em_width * indent_columns as f32;
+    }
     let child = render(&mut BlockContext {
         window: &mut *block_cx.window,
         app: &mut *block_cx.app,
         anchor_x: block_cx.anchor_x,
-        max_width: block_cx.max_width.min(column_end),
+        max_width,
         margins: &margins,
         em_width: block_cx.em_width,
         line_height: block_cx.line_height,
@@ -839,6 +827,9 @@ pub(crate) fn draw_block(
         editor_style: block_cx.editor_style,
         indent_guide_padding: block_cx.indent_guide_padding,
     });
+    let Some(inset) = inset else {
+        return child;
+    };
     let look = Look::Reading;
     div()
         .pt(block_cx.line_height * inset.above)

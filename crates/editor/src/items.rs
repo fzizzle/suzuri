@@ -641,6 +641,11 @@ impl Item for Editor {
         self.is_page()
     }
 
+    // SUZURI
+    fn is_in_column(&self, cx: &App) -> bool {
+        self.page_column(cx).is_some()
+    }
+
     fn handle_drop(
         &self,
         _active_pane: &workspace::Pane,

@@ -14,6 +14,7 @@ use workspace::searchable::{SearchToken, SearchableItem as _};
 mod ask_again;
 mod before_edit;
 mod callout_title;
+mod column;
 mod comments;
 mod frames_page;
 mod mouse_before_paint;
@@ -3089,7 +3090,7 @@ async fn test_horizontally_scrolled_block_stays_behind_gutter(cx: &mut TestAppCo
     });
     cx.executor().run_until_parked();
     cx.update_editor(|editor, window, cx| {
-        editor.set_scroll_position(gpui::point(40., 0.), window, cx);
+        editor.set_scroll_position(gpui::point(120., 0.), window, cx);
     });
     cx.executor().run_until_parked();
 

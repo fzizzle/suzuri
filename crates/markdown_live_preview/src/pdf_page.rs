@@ -30,7 +30,9 @@ use ui::prelude::*;
 use workspace::{ItemHandle, Workspace};
 
 use super::{
-    BlockRenderKind, LivePreviewAddon, note_editor,
+    BlockRenderKind, LivePreviewAddon,
+    column::TextRoom,
+    note_editor,
     note_files::{self, Lookup},
     reveal_source_on_mouse_down,
 };
@@ -115,18 +117,8 @@ pub(crate) struct TextMetrics {
 
 impl TextMetrics {
     pub(crate) fn of(editor: &WeakEntity<Editor>, block_cx: &BlockContext) -> Self {
-        let gutter_width = block_cx.margins.gutter.full_width();
-        // `max_width` grows with the longest line that is not wrapped, which
-        // would put the right side of a page off the screen.
-        let visible_width = editor
-            .upgrade()
-            .and_then(|editor| {
-                let bounds = *editor.read(block_cx.app).last_bounds()?;
-                Some(bounds.size.width - block_cx.margins.right)
-            })
-            .map_or(block_cx.max_width, |width| width.min(block_cx.max_width));
         Self {
-            text_width: f32::from(visible_width - gutter_width),
+            text_width: f32::from(TextRoom::of(editor, 0, block_cx).width),
             em_width: f32::from(block_cx.em_width),
             line_height: f32::from(block_cx.line_height),
         }
@@ -601,8 +593,8 @@ pub(crate) fn render_page_block(
     indent_columns: u32,
 ) -> RenderBlock {
     Arc::new(move |block_cx| {
-        let gutter_width = block_cx.margins.gutter.full_width();
         let metrics = TextMetrics::of(&editor, block_cx);
+        let room = TextRoom::of(&editor, indent_columns, block_cx);
         let content = match &block {
             Some(block) => render_page(&store, block, &editor, metrics, block_cx),
             None => {
@@ -611,20 +603,24 @@ pub(crate) fn render_page_block(
             }
         };
         let is_remeasured = store.read(block_cx.app).remeasured.contains_key(&editor);
-        div()
-            .pl(gutter_width + block_cx.em_width * indent_columns as f32)
-            .w(block_cx.max_width)
+        // A pixel less, so that rounding cannot make a block a row taller.
+        let whole_rows = |rows: u32| block_cx.line_height * rows as f32 - px(1.);
+        let content = room.in_the_middle(content);
+        let content = if is_remeasured {
             // Blocks that turn out shorter stay as they are until the frame is
-            // over, see `resize_blocks`. A pixel less, so that rounding cannot
-            // make one a row taller.
-            .when(is_remeasured, |this| {
-                this.min_h(block_cx.line_height * block_cx.height as f32 - px(1.))
-            })
+            // over, see `resize_blocks`.
+            let rows = store.read(block_cx.app).rows(&editor, block.as_ref());
+            div()
+                .min_h(whole_rows(block_cx.height))
+                .child(content.h(whole_rows(rows)))
+        } else {
+            content
+        };
+        content
             .on_mouse_down(
                 MouseButton::Left,
                 reveal_source_on_mouse_down(editor.clone(), range.start),
             )
-            .child(content)
             .into_any_element()
     })
 }

@@ -226,7 +226,7 @@ mod tests {
         cx.update_editor(|editor, _, cx| {
             let column = crate::PageColumn {
                 width: gpui::px(300.),
-                least_margin: gpui::px(20.),
+                ..crate::PageColumn::FULL
             };
             editor.set_page_column(Some(column), cx);
         });

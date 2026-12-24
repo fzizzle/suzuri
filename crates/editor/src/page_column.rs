@@ -1,27 +1,42 @@
-//! SUZURI: the text of an editor in a column of its own width in the middle. It is for a page (see
-//! `page`), which has nothing beside its text.
+//! SUZURI: the text of an editor in a column of its own width in the middle, for a page (see `page`)
+//! and for text that is written like one. While the gutter shows anything the text goes without it.
 
-use gpui::{Context, Pixels, px};
+use gpui::{App, Context, Pixels, px};
+use project::project_settings::ProjectSettings;
+use settings::{GitGutterSetting, Settings as _};
 
-use crate::Editor;
+use crate::{Editor, EditorSettings};
 
 /// While an editor has one of these, its text wraps at it, whatever the settings say.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PageColumn {
     pub width: Pixels,
-    /// What stays free on each side when the editor is narrower than the column.
+    /// What stays free on each side of the column at least, as a share of the editor's width.
+    pub margin_share: f32,
+    /// The bounds of that share.
     pub least_margin: Pixels,
+    pub most_margin: Pixels,
 }
 
 impl PageColumn {
     /// As wide as the editor.
     pub const FULL: Self = Self {
         width: Pixels::MAX,
+        margin_share: 0.,
         least_margin: px(0.),
+        most_margin: px(0.),
     };
 
     pub(crate) fn side_margin(&self, available: Pixels) -> Pixels {
-        ((available - self.width) / 2.).max(self.least_margin)
+        let share = (available * self.margin_share)
+            .min(self.most_margin)
+            .max(self.least_margin);
+        ((available - self.width) / 2.).max(share)
+    }
+
+    /// How wide the text is in an editor as wide as `available`.
+    pub fn text_width(&self, available: Pixels) -> Pixels {
+        (available - self.side_margin(available) * 2.).max(px(0.))
     }
 }
 
@@ -31,6 +46,31 @@ impl Editor {
             self.page_column = column;
             cx.notify();
         }
+    }
+
+    /// The column the text stands in now.
+    pub fn page_column(&self, cx: &App) -> Option<PageColumn> {
+        self.page_column.filter(|_| !self.shows_gutter(cx))
+    }
+
+    /// Whether there is anything in the gutter, as `EditorSnapshot::gutter_dimensions` has it.
+    fn shows_gutter(&self, cx: &App) -> bool {
+        if !self.show_gutter || self.is_page() {
+            return false;
+        }
+        let settings = EditorSettings::get_global(cx).gutter;
+        settings.folds
+            || self.show_line_numbers.unwrap_or(settings.line_numbers)
+            || self.show_runnables.unwrap_or(settings.runnables)
+            || self.show_breakpoints.unwrap_or(settings.breakpoints)
+            || self.show_bookmarks.unwrap_or(settings.bookmarks)
+            || self.show_git_diff_gutter.unwrap_or_else(|| {
+                matches!(
+                    ProjectSettings::get_global(cx).git.git_gutter,
+                    GitGutterSetting::TrackedFiles
+                )
+            })
+            || self.render_git_blame_gutter(cx)
     }
 }
 
@@ -52,9 +92,11 @@ mod tests {
         cx.update_editor(|editor, _, cx| editor.set_show_gutter(false, cx));
         let column = PageColumn {
             width: px(300.),
+            margin_share: 0.1,
             least_margin: px(20.),
+            most_margin: px(40.),
         };
-        for editor_width in [1000., 200.] {
+        for (editor_width, margin) in [(1000., 350.), (500., 100.), (350., 35.), (150., 20.)] {
             cx.cx
                 .simulate_resize(gpui::size(px(editor_width), px(600.)));
             cx.update_editor(|editor, _, cx| editor.set_page_column(Some(column), cx));
@@ -75,7 +117,7 @@ mod tests {
                     line_height,
                 )
             });
-            let margin = column.side_margin(bounds.size.width);
+            let margin = px(margin);
             let text_width = bounds.size.width - margin * 2.;
             assert!(
                 row_width <= text_width && row_width > text_width - px(60.),
