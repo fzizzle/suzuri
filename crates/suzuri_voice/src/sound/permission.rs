@@ -49,3 +49,30 @@ fn ask() -> bool {
     }
     answer.recv().unwrap_or(false)
 }
+
+#[cfg(test)]
+mod tests {
+    use block2::Block;
+    use objc2::sel;
+
+    use super::*;
+
+    /// Reading is all it does: nothing is asked and nothing is opened. A build
+    /// with debug assertions ends the app at a call that does not fit the system,
+    /// and a build without them does something unknown.
+    #[test]
+    fn test_the_calls_fit_the_system() {
+        // SAFETY: as in `may_use_microphone`.
+        let status: isize = unsafe {
+            msg_send![class!(AVCaptureDevice), authorizationStatusForMediaType: AVMediaTypeAudio]
+        };
+        assert!((NOT_ASKED_YET..=AUTHORIZED).contains(&status), "{status}");
+
+        class!(AVCaptureDevice)
+            .metaclass()
+            .verify_sel::<(*const AnyObject, &Block<dyn Fn(Bool)>), ()>(sel!(
+                requestAccessForMediaType:completionHandler:
+            ))
+            .expect("the question for the microphone");
+    }
+}

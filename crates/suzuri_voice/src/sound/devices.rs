@@ -38,6 +38,12 @@ pub type Lost = Box<dyn FnMut(SoundProblem) + Send>;
 /// Opens the microphone and the loudspeaker. Both may take long. What comes
 /// back is the open device, which closes when it is dropped.
 pub trait Devices: Send + 'static {
+    /// Whether the microphone may be opened at all. A system that has to ask the
+    /// student first returns when they have answered.
+    fn may_use_microphone(&mut self) -> bool {
+        true
+    }
+
     fn microphone(
         &mut self,
         make: Box<dyn FnOnce(Format) -> Hear>,
@@ -97,15 +103,16 @@ impl SystemDevices {
 }
 
 impl Devices for SystemDevices {
+    #[cfg(target_os = "macos")]
+    fn may_use_microphone(&mut self) -> bool {
+        super::permission::may_use_microphone()
+    }
+
     fn microphone(
         &mut self,
         make: Box<dyn FnOnce(Format) -> Hear>,
         lost: Lost,
     ) -> Result<Box<dyn Any>, SoundProblem> {
-        #[cfg(target_os = "macos")]
-        if !super::permission::may_use_microphone() {
-            return Err(SoundProblem::MicrophoneRefused);
-        }
         let stream = open_microphone(self.microphone.as_ref(), make, lost);
         self.opened(Side::Microphone, stream)
     }

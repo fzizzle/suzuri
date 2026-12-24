@@ -369,12 +369,19 @@ impl Keeper {
         self.opening += 1;
         let devices = self.shared.devices.clone();
         let mut devices = devices.lock();
-        // The end may have come while the other device was opening.
-        if *self.shared.closed.lock() {
+        let is_closed = || *self.shared.closed.lock();
+        if is_closed() {
+            return;
+        }
+        let is_allowed = self.side == Side::Speaker || devices.may_use_microphone();
+        // The end may have come while the other device was opening, or while the
+        // question for the microphone was on the screen.
+        if is_closed() {
             return;
         }
         let lost = self.lost();
         let result = match self.side {
+            Side::Microphone if !is_allowed => Err(SoundProblem::MicrophoneRefused),
             Side::Microphone => devices.microphone(self.hear(), lost),
             Side::Speaker => devices.speaker(self.speak(), lost),
         };
@@ -576,6 +583,10 @@ mod tests {
     struct FakeState {
         microphone: Mutex<FakeDevice<Hear>>,
         speaker: Mutex<FakeDevice<Speak>>,
+        /// The question whether the microphone may be used waits for this.
+        question: Mutex<()>,
+        was_asked: AtomicBool,
+        is_refused: AtomicBool,
         /// Opening the microphone waits for this.
         gate: Mutex<()>,
         /// Opening the loudspeaker waits for this.
@@ -638,6 +649,12 @@ mod tests {
     }
 
     impl Devices for FakeDevices {
+        fn may_use_microphone(&mut self) -> bool {
+            self.0.was_asked.store(true, Ordering::SeqCst);
+            drop(self.0.question.lock());
+            !self.0.is_refused.load(Ordering::SeqCst)
+        }
+
         fn microphone(
             &mut self,
             make: Box<dyn FnOnce(Format) -> Hear>,
@@ -874,6 +891,35 @@ mod tests {
         drop(gate);
         wait_for(|| (Arc::strong_count(&devices.0) == 1).then_some(()));
         assert_eq!(devices.0.speaker.lock().openings, 0);
+    }
+
+    /// The Mac asks in a window of its own, which can take the note out of sight
+    /// and so end the sound.
+    #[test]
+    fn test_a_yes_after_the_end_opens_nothing() {
+        let devices = FakeDevices::default();
+        let question = devices.0.question.lock();
+        let talk = devices.start();
+        wait_for(|| devices.0.was_asked.load(Ordering::SeqCst).then_some(()));
+        drop(talk.sound);
+        drop(question);
+        wait_for(|| (Arc::strong_count(&devices.0) == 1).then_some(()));
+        assert_eq!(devices.0.microphone.lock().openings, 0);
+        assert_eq!(devices.0.speaker.lock().openings, 0);
+    }
+
+    #[test]
+    fn test_a_microphone_that_is_allowed_later() {
+        let devices = FakeDevices::default();
+        devices.0.is_refused.store(true, Ordering::SeqCst);
+        let mut talk = devices.start();
+        assert_eq!(
+            talk.next_event(),
+            SoundEvent::Problem(SoundProblem::MicrophoneRefused)
+        );
+        assert_eq!(devices.0.microphone.lock().openings, 0);
+        devices.0.is_refused.store(false, Ordering::SeqCst);
+        assert_eq!(talk.next_event(), SoundEvent::Listening);
     }
 
     #[test]
