@@ -344,23 +344,24 @@ async fn one_undo_brings_the_note_back(cx: &mut gpui::TestAppContext) {
     cx.assert_editor_state(note);
 }
 
-/// The side bar's key works in a note as everywhere else, and bold's key does
-/// not take one that does something else there.
+/// The side bar's key works in a note as everywhere else. On macOS bold takes the
+/// branch picker's key, but only in a note.
 #[gpui::test]
 fn the_side_bar_keeps_its_key_in_a_note(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
-        let contexts: Vec<gpui::KeyContext> = [
-            "Workspace os=any",
-            "Pane",
-            "Editor mode=full extension=md vim_mode=insert",
-        ]
-        .into_iter()
-        .map(|context| gpui::KeyContext::parse(context).unwrap())
-        .collect();
-        for (platform, side_bar, bold) in [
-            ("macos", "cmd-b", "cmd-ctrl-shift-b"),
-            ("linux", "ctrl-b", "alt-b"),
-            ("windows", "ctrl-b", "alt-b"),
+        let contexts_of_file = |extension: &str| -> Vec<gpui::KeyContext> {
+            let editor = format!("Editor mode=full extension={extension} vim_mode=insert");
+            ["Workspace os=any", "Pane", editor.as_str()]
+                .into_iter()
+                .map(|context| gpui::KeyContext::parse(context).unwrap())
+                .collect()
+        };
+        let note = contexts_of_file("md");
+        let code = contexts_of_file("rs");
+        for (platform, side_bar, bold, bold_key_in_code) in [
+            ("macos", "cmd-b", "cmd-ctrl-b", Some("git::Branch")),
+            ("linux", "ctrl-b", "alt-b", None),
+            ("windows", "ctrl-b", "alt-b", None),
         ] {
             let bindings = settings::KeymapFile::load_asset_allow_partial_failure(
                 &format!("keymaps/default-{platform}.json"),
@@ -368,16 +369,14 @@ fn the_side_bar_keeps_its_key_in_a_note(cx: &mut gpui::TestAppContext) {
             )
             .unwrap();
             let keymap = gpui::Keymap::new(bindings);
-            let actions = |key: &'static str| {
+            let action = |key: &str, contexts: &[gpui::KeyContext]| {
                 let (bindings, _) =
-                    keymap.bindings_for_input(&[gpui::Keystroke::parse(key).unwrap()], &contexts);
-                bindings
-                    .iter()
-                    .map(|binding| binding.action().name())
-                    .collect::<Vec<_>>()
+                    keymap.bindings_for_input(&[gpui::Keystroke::parse(key).unwrap()], contexts);
+                bindings.first().map(|binding| binding.action().name())
             };
-            assert_eq!(actions(side_bar), ["workspace::ToggleLeftDock"]);
-            assert_eq!(actions(bold), ["markdown::ToggleBold"]);
+            assert_eq!(action(side_bar, &note), Some("workspace::ToggleLeftDock"));
+            assert_eq!(action(bold, &note), Some("markdown::ToggleBold"));
+            assert_eq!(action(bold, &code), bold_key_in_code);
         }
     });
 }
