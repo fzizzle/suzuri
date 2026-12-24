@@ -195,7 +195,9 @@ impl CalloutTitle {
         let editor = editor.clone();
         let range = self.range.clone();
         Rc::new(move |formula, _, event, window, cx| {
-            formula.aim(&editor, &range, event, window, cx)
+            if event.button == MouseButton::Left {
+                formula.aim(&editor, &range, event, window, cx)
+            }
         })
     }
 

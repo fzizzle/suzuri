@@ -35,6 +35,10 @@ impl DrawnFormula {
         move |children, _, _| bounds.set(children.first().copied())
     }
 
+    pub(crate) fn source(&self) -> SharedString {
+        self.key.source.clone()
+    }
+
     pub(crate) fn selector(&self) -> impl FnOnce() -> String + 'static {
         let source = self.key.source.clone();
         move || format!("mdlp-formula-{source}")
@@ -113,7 +117,7 @@ impl DrawnFormula {
     }
 }
 
-/// What a press on a formula does where it is drawn among other pieces of a line. The number says
+/// What a press of either button on a formula does where it is drawn among other pieces of a line. The number says
 /// how many before it are written like it.
 pub(crate) type OnFormulaPress =
     Rc<dyn Fn(&DrawnFormula, usize, &MouseDownEvent, &mut Window, &mut App)>;

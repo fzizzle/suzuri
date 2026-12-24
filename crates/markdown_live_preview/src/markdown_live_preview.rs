@@ -6631,15 +6631,17 @@ fn apply_table_structural_change(
             }
         }
         TableStructuralChange::DeleteColumn(index) => {
-            if header.len() > 1 && index < header.len() {
-                header.remove(index);
-                if index < alignments.len() {
-                    alignments.remove(index);
-                }
-                for row in &mut rows {
-                    if index < row.len() {
-                        row.remove(index);
-                    }
+            // The last column stays, and the source as it is written.
+            if header.len() <= 1 || index >= header.len() {
+                return;
+            }
+            header.remove(index);
+            if index < alignments.len() {
+                alignments.remove(index);
+            }
+            for row in &mut rows {
+                if index < row.len() {
+                    row.remove(index);
                 }
             }
         }
@@ -6965,7 +6967,7 @@ fn render_cell_pieces(
                                     .pt(layout.pad_top)
                                     .pb(layout.pad_bottom)
                                     .on_children_prepainted(formula.follow())
-                                    .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                                    .on_any_mouse_down(move |event, window, cx| {
                                         on_formula_press(
                                             &formula,
                                             index_among_same,
@@ -7055,15 +7057,26 @@ fn render_table_block(
         let style_of_rows = style;
         let text_pressed = Rc::new(std::cell::Cell::new(false));
         let pressed_sign = Rc::new(std::cell::Cell::new(None));
+        // What a right click is on, for the menu of its cell.
+        let right_clicked = Rc::new(std::cell::Cell::new(None));
         let on_formula_press: OnFormulaPress = Rc::new({
             let pressed_sign = pressed_sign.clone();
-            move |formula, index, event, _, _| pressed_sign.set(formula.pressed(index, event))
+            let right_clicked = right_clicked.clone();
+            move |formula, index, event, _, _| match event.button {
+                MouseButton::Left => pressed_sign.set(formula.pressed(index, event)),
+                MouseButton::Right => {
+                    right_clicked.set(Some(note_menu::Thing::drawn_formula(formula.source())))
+                }
+                _ => {}
+            }
         });
         let is_read = look.is_reading();
         let cell_markdown_element = |markdown: &Entity<Markdown>, style: &MarkdownStyle| {
             let editor = editor.clone();
             let text_pressed = text_pressed.clone();
-            MarkdownElement::new(markdown.clone(), style.clone())
+            let right_clicked = right_clicked.clone();
+            let pressed_markdown = markdown.clone();
+            let element = MarkdownElement::new(markdown.clone(), style.clone())
                 .on_url_click(move |url, window, cx| {
                     open_rendered_link(&editor, &url, None, window, cx)
                 })
@@ -7073,7 +7086,14 @@ fn render_table_block(
                 .on_source_click(move |_, _, _, _| {
                     text_pressed.set(!is_read);
                     !is_read
+                });
+            div()
+                .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+                    let link = pressed_markdown.read(cx).context_menu_link();
+                    right_clicked.set(link.map(|url| note_menu::Thing::drawn_link(url)));
                 })
+                .child(element)
+                .into_any_element()
         };
 
         let (active_range, active_editor) = editor
@@ -7435,6 +7455,9 @@ fn render_table_block(
             } else {
                 let weak = editor.clone();
                 let cell_range = cell_range.clone();
+                let menu_editor = editor.clone();
+                let menu_range = cell_range.clone();
+                let right_clicked = right_clicked.clone();
                 cell = cell
                     // `min_w_0` is load-bearing: as a flex item the markdown
                     // container would otherwise take its min-content width,
@@ -7484,6 +7507,17 @@ fn render_table_block(
                         block_cx.app,
                     ))
                     .cursor_text()
+                    .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                        let drawn = right_clicked.take();
+                        note_menu::open_for_cell(
+                            &menu_editor,
+                            &menu_range,
+                            drawn,
+                            event,
+                            window,
+                            cx,
+                        );
+                    })
                     .on_mouse_down(MouseButton::Left, {
                         let text_pressed = text_pressed.clone();
                         let pressed_sign = pressed_sign.clone();
@@ -9969,24 +10003,9 @@ impl CalloutBodyEditor {
                 if reading::is_reading(body.read(cx)) {
                     return reading::body_selected(&body, window, cx);
                 }
-                // Its source takes the place of the body before the button is let go, so
-                // the body would end this selection at the next click somewhere else, and
-                // take the cursor back from there. What is selected here now comes next.
-                if body.read(cx).has_pending_selection() {
-                    body.update(cx, |body, cx| {
-                        let snapshot = body.buffer().read(cx).snapshot(cx);
-                        // As an anchor it would go to the end of a formula that was pressed.
-                        let place = body.selections.newest_anchor().head().to_offset(&snapshot);
-                        body.change_selections(
-                            editor::SelectionEffects::no_scroll(),
-                            window,
-                            cx,
-                            |selections| selections.select_ranges([place..place]),
-                        );
-                    });
-                    return;
-                }
+                let body_editor = body.clone();
                 let body = body.read(cx);
+                let has_pending_selection = body.has_pending_selection();
                 let Some(parent) = body
                     .addon::<LivePreviewAddon>()
                     .and_then(|addon| addon.callout.clone())
@@ -10007,6 +10026,13 @@ impl CalloutBodyEditor {
                         window.focus(&focus_handle, cx);
                     })
                     .log_err();
+                // The source takes the place of this editor, which then never hears that the
+                // button came up. It would end the press at the next click anywhere, once it is
+                // drawn again, and bring the cursor back here. This runs again for the change, when
+                // no press is left to end.
+                if has_pending_selection {
+                    body_editor.update(cx, |body, cx| body.end_unheard_press(window, cx));
+                }
             })
             .detach();
         editor.update(cx, |editor, cx| recompute(editor, cx));

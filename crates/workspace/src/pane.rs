@@ -395,6 +395,20 @@ impl fmt::Debug for Event {
     }
 }
 
+// SUZURI: What puts both versions of a note on its page. The crate that does it depends on this
+// one, so it tells every pane of a window.
+pub trait KeepsBoth {
+    fn can_keep_both(&self, item: &dyn ItemHandle, cx: &App) -> bool;
+
+    /// Resolves to whether both are in the file.
+    fn keep_both(
+        &self,
+        item: Box<dyn ItemHandle>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<bool>>;
+}
+
 /// A container for 0 to many items that are open in the workspace.
 /// Treats all items uniformly via the [`ItemHandle`] trait, whether it's an editor, search results multibuffer, terminal or something else,
 /// responsible for managing item tabs, focus and zoom states and drag and drop features.
@@ -457,6 +471,7 @@ pub struct Pane {
     /// If a certain project item wants to get recreated with specific data, it can persist its data before the recreation here.
     pub project_item_restoration_data: HashMap<ProjectItemKind, Box<dyn Any + Send>>,
     welcome_page: Option<Entity<crate::welcome::WelcomePage>>,
+    keeps_both: Option<Rc<dyn KeepsBoth>>, // SUZURI
 }
 
 pub struct ActivationHistoryEntry {
@@ -627,6 +642,7 @@ impl Pane {
             diagnostic_summary_update: Task::ready(()),
             project_item_restoration_data: HashMap::default(),
             welcome_page: None,
+            keeps_both: None, // SUZURI
         }
     }
 
@@ -838,6 +854,11 @@ impl Pane {
 
     pub fn set_should_display_welcome_page(&mut self, should_display_welcome_page: bool) {
         self.should_display_welcome_page = should_display_welcome_page;
+    }
+
+    // SUZURI
+    pub fn set_keeps_both(&mut self, keeps_both: Rc<dyn KeepsBoth>) {
+        self.keeps_both = Some(keeps_both);
     }
 
     pub fn set_can_split(
@@ -2361,17 +2382,33 @@ impl Pane {
                 }
                 return Ok(true);
             } else {
+                // SUZURI: begin. Enter gives the first answer, and with both in the note nothing
+                // is lost.
+                let keeps_both = pane.read_with(cx, |pane, cx| {
+                    let keeps_both = pane.keeps_both.clone();
+                    keeps_both.filter(|keeps_both| keeps_both.can_keep_both(item, cx))
+                });
+                let mut answers = vec!["Keep this one", "Take the other one", "Cancel"];
+                if keeps_both.is_some() {
+                    answers.insert(0, "Keep both");
+                }
                 let answer = pane.update_in(cx, |pane, window, cx| {
                     pane.activate_item(item_ix, true, true, window, cx);
-                    window.prompt(
-                        PromptLevel::Warning,
-                        CONFLICT_MESSAGE,
-                        None,
-                        &["Keep this one", "Take the other one", "Cancel"], // SUZURI
-                        cx,
-                    )
+                    window.prompt(PromptLevel::Warning, CONFLICT_MESSAGE, None, &answers, cx)
                 })?;
-                match answer.await {
+                let answer = match (answer.await, keeps_both) {
+                    (Ok(0), Some(keeps_both)) => {
+                        return cx
+                            .update(|window, cx| {
+                                keeps_both.keep_both(item.boxed_clone(), window, cx)
+                            })?
+                            .await;
+                    }
+                    (Ok(answer), Some(_)) => Ok(answer - 1),
+                    (answer, _) => answer,
+                };
+                // SUZURI: end
+                match answer {
                     Ok(0) => {
                         pane.update_in(cx, |_, window, cx| {
                             item.save(

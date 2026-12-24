@@ -143,6 +143,34 @@ async fn test_a_note_opens_in_the_middle_of_a_callout(cx: &mut TestAppContext) {
     assert_eq!(position, 3.);
 }
 
+/// A click in the middle of a callout opens its source there without scrolling.
+#[gpui::test]
+async fn test_a_note_opens_in_the_source_of_a_callout(cx: &mut TestAppContext) {
+    let tail = long_note().replace("para", "tail");
+    let boxed = callout("Long box", 0..60);
+    let note = format!("{}{boxed}\n{tail}", long_note());
+    let row_of = |text: &str| {
+        let before = &note[..note.find(text).expect("in the note")];
+        before.matches('\n').count() as u32
+    };
+    let mut vault = open(cx, &[("Note.md", &note)]).await;
+    put_cursor(&mut vault, 0);
+    show(&mut vault, "line030", 90.);
+    put_cursor(&mut vault, row_of("line035"));
+    settle(&mut vault);
+    let first = first_visible(&mut vault);
+    let y = y_of(&mut vault, &first);
+    assert!((0. ..600.).contains(&y_of(&mut vault, "line035")));
+
+    for _ in 0..2 {
+        close(&mut vault).await;
+        open_file(&mut vault, "Note.md").await;
+        assert_eq!(first_visible(&mut vault), first);
+        assert_at(&mut vault, &first, y);
+        assert_eq!(cursor_row(&mut vault), row_of("line035"));
+    }
+}
+
 #[gpui::test]
 async fn test_a_note_opens_in_a_callout_at_its_end(cx: &mut TestAppContext) {
     let note = format!("Words.\n\n{}", callout("Solution", 0..120));

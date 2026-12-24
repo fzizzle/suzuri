@@ -424,22 +424,38 @@ pub(crate) fn register(editor: &mut Editor, cx: &mut Context<Editor>) -> Vec<Sub
 /// nothing.
 pub(crate) fn line_to_ask_about(editor: &Editor, cx: &App) -> Option<Anchor> {
     let addon = editor.addon::<LivePreviewAddon>()?;
-    addon.markers.as_ref()?;
     // The note's own cursor stays where it was while the reader types in one
     // of the note's properties, or in a cell of a table.
     if addon.active_property.is_some() {
         return None;
     }
-    local_file(editor, cx)?;
-    SuzuriAskedLinesDb::try_global(cx)?;
     let position = match &addon.active_cell {
         Some(cell) => cell.cell_range.start,
         None => editor.selections.newest_anchor().head(),
     };
+    line_to_ask_about_at(editor, position, cx)
+}
+
+/// The start of the line that holds `position`, if there can be a question about it.
+pub(crate) fn line_to_ask_about_at(editor: &Editor, position: Anchor, cx: &App) -> Option<Anchor> {
+    editor.addon::<LivePreviewAddon>()?.markers.as_ref()?;
+    local_file(editor, cx)?;
+    SuzuriAskedLinesDb::try_global(cx)?;
     let snapshot = editor.buffer().read(cx).snapshot(cx);
     let row = position.to_point(&snapshot).row;
     (!snapshot.is_line_blank(MultiBufferRow(row)))
         .then(|| snapshot.anchor_after(Point::new(row, 0)))
+}
+
+/// Opens the box for a line that is drawn at `row`, wherever the cursor is.
+pub(crate) fn ask_about(
+    editor: Entity<Editor>,
+    line: Anchor,
+    row: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    QuestionBox::open_at(editor, line, row, window, cx);
 }
 
 /// A modal rather than a part of the note's editor, where keys the box has no
@@ -457,9 +473,6 @@ struct QuestionBox {
 
 impl QuestionBox {
     fn open(editor: Entity<Editor>, window: &mut Window, cx: &mut App) {
-        let Some(workspace) = editor.read(cx).workspace() else {
-            return;
-        };
         let Some(line) = line_to_ask_about(editor.read(cx), cx) else {
             return;
         };
@@ -479,6 +492,19 @@ impl QuestionBox {
                 refocus_main_editor(editor, window, cx);
             });
         }
+        Self::open_at(editor, line, row, window, cx);
+    }
+
+    fn open_at(
+        editor: Entity<Editor>,
+        line: Anchor,
+        row: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(workspace) = editor.read(cx).workspace() else {
+            return;
+        };
         let Some(note) = Note::new(editor.read(cx), cx) else {
             return;
         };

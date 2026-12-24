@@ -15,7 +15,7 @@ mod asked;
 
 use super::*;
 use crate::callout_title::Marks;
-use asked::{PartPath, Statement, fold, is_asking, is_part_name, part_name};
+use asked::{PartPath, Statement, fold, is_asking, is_only_tasks, is_part_name, part_name};
 use page_layer::{TextColumn, text_column};
 
 actions!(
@@ -856,6 +856,26 @@ fn names_question(folded_title: &str, word: &str) -> bool {
     })
 }
 
+/// `Solution`, `4. Solution` or `Model answer`.
+fn names_solution(title: &str) -> bool {
+    fold(title)
+        .split(|character: char| !character.is_alphanumeric())
+        .any(|word| {
+            matches!(
+                word,
+                "solution"
+                    | "solutions"
+                    | "answer"
+                    | "answers"
+                    | "reponse"
+                    | "reponses"
+                    | "corrige"
+                    | "corriges"
+                    | "correction"
+            )
+        })
+}
+
 /// The `3` of `Exercise 3 (a)`.
 fn exercise_number(folded_title: &str) -> Option<&str> {
     let (_, after) = folded_title
@@ -972,7 +992,31 @@ fn candidates(text: &str, headings: &[Heading], callouts: Vec<QuestionCallout>) 
             .get(heading.end..body_end)
             .unwrap_or_default()
             .trim_end();
-        let statement = Statement::new(body);
+        let mut statement = Statement::new(body);
+        // `Solution of exercise 3` does not end `Exercise 3`.
+        let is_next_question = |next: &Heading| {
+            let next_title = fold(next.title);
+            let number = exercise_number(&next_title).filter(|number| !number.is_empty());
+            is_question_heading(next.title)
+                && !(names_solution(next.title)
+                    && (number.is_none() || number == exercise_number(&title)))
+        };
+        // A list of tasks is a plan, unless what comes after it answers it.
+        let answers = |next: &Heading| {
+            // Beside a heading with a number or a letter of its own stand sections of the note.
+            let names_part = next.level > section_level(heading)
+                && part_name(next.title)
+                    .is_some_and(|name| statement.part_at([&name].into_iter()).is_some());
+            names_part || names_solution(next.title)
+        };
+        let is_plan = is_only_tasks(body)
+            && !following
+                .iter()
+                .take_while(|next| next.level >= heading.level && !is_next_question(next))
+                .any(answers);
+        if is_plan {
+            statement = Statement::new("");
+        }
         // The whole question can be in the heading itself.
         let asked = statement.asked().or_else(|| {
             let (name, asked) = heading.title.split_once([':', '—', '–', '·'])?;
@@ -1004,7 +1048,9 @@ fn candidates(text: &str, headings: &[Heading], callouts: Vec<QuestionCallout>) 
         // The questions before it are done.
         problems
             .retain(|problem| problem.level < heading.level || problem.work.start > heading.start);
-        let kind = if is_problem {
+        let kind = if is_plan && asked.is_none() {
+            None
+        } else if is_problem {
             Some(ProblemKind::Stated)
         } else {
             // `Question 2` is no part of a `Question 1` that has a list.

@@ -1716,6 +1716,7 @@ pub struct Workspace {
     status_bar: Entity<StatusBar>,
     pub(crate) modal_layer: Entity<ModalLayer>,
     toast_layer: Entity<ToastLayer>,
+    notice_strip: Option<AnyView>, // SUZURI
     titlebar_item: Option<AnyView>,
     window_tabs_item: Option<AnyView>,
     titlebar_focus_handle: FocusHandle,
@@ -2234,6 +2235,7 @@ impl Workspace {
             status_bar,
             modal_layer,
             toast_layer,
+            notice_strip: None, // SUZURI
             titlebar_item: None,
             window_tabs_item: None,
             titlebar_focus_handle: cx.focus_handle(),
@@ -4101,6 +4103,41 @@ impl Workspace {
         state.task.clone().unwrap()
     }
 
+    // SUZURI: Asks nothing, and does not wait long for a slow disk.
+    async fn autosave_before_closing(
+        dirty_items: &[(Entity<Pane>, Box<dyn ItemHandle>)],
+        project: &Entity<Project>,
+        cx: &mut AsyncWindowContext,
+    ) {
+        const PATIENCE: Duration = Duration::from_secs(2);
+
+        let items = dirty_items
+            .iter()
+            .map(|(_, item)| item.boxed_clone())
+            .collect::<Vec<_>>();
+        let project = project.clone();
+        let saving = cx.spawn(async move |cx| {
+            for item in items {
+                let save = cx.update(|window, cx| {
+                    // One that is open in two panes was saved with the first.
+                    let is_due = item.can_autosave(cx)
+                        && item.workspace_settings(cx).autosave.should_save_on_close();
+                    is_due.then(|| Pane::autosave_item(item.as_ref(), project.clone(), window, cx))
+                });
+                if let Some(Some(save)) = save.log_err() {
+                    save.await.log_err();
+                }
+            }
+        });
+        let patience = cx.background_executor().timer(PATIENCE);
+        // A file that is half written when its task ends would stay that way.
+        if let futures::future::Either::Right((_, saving)) =
+            futures::future::select(saving, patience).await
+        {
+            saving.detach();
+        }
+    }
+
     fn save_all_internal(
         &mut self,
         mut save_intent: SaveIntent,
@@ -4132,6 +4169,9 @@ impl Workspace {
                 let mut serialize_tasks = Vec::new();
                 let mut remaining_dirty_items = Vec::new();
                 if allow_hot_exit_serialization {
+                    // SUZURI: What was typed in the last second goes to the file, too. Only this
+                    // app would know of it otherwise. What cannot be saved is kept here as before.
+                    Self::autosave_before_closing(&dirty_items, &project, cx).await;
                     workspace.update(cx, |workspace, cx| {
                         for (pane, item) in dirty_items {
                             if let Some(task) = item
@@ -4139,14 +4179,17 @@ impl Workspace {
                                 .and_then(|handle| handle.serialize(workspace, true, cx))
                             {
                                 serialize_tasks.push((pane, item, task));
-                            } else {
+                            // SUZURI: It may just have been saved.
+                            } else if item.is_dirty(cx) {
                                 remaining_dirty_items.push((pane, item));
                             }
                         }
                     })?;
 
                     for (pane, item, task) in serialize_tasks {
-                        if task.await.log_err().is_none() {
+                        if task.await.log_err().is_none() && cx.update(|_, cx| item.is_dirty(cx))?
+                        // SUZURI
+                        {
                             remaining_dirty_items.push((pane, item));
                         }
                     }
@@ -7259,6 +7302,13 @@ impl Workspace {
         let s = item.on_release(cx, on_release_callback);
         self.dirty_items.insert(item_id, s);
         self.update_window_edited(window, cx);
+    }
+
+    // SUZURI: A line between the panes and the status bar, for what has to be said for as long as
+    // it lasts. A notification would lie over the text for that long.
+    pub fn set_notice_strip(&mut self, strip: AnyView, cx: &mut Context<Self>) {
+        self.notice_strip = Some(strip);
+        cx.notify();
     }
 
     fn render_notifications(&self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<Div> {
@@ -10759,6 +10809,7 @@ impl Render for Workspace {
                             }))
                             .children(self.render_notifications(window, cx)),
                     )
+                    .children(self.notice_strip.clone()) // SUZURI
                     .when(self.status_bar_visible(cx), |parent| {
                         parent.child(self.status_bar.clone())
                     })

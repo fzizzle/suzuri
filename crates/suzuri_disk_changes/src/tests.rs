@@ -10,7 +10,10 @@ use std::{
     time::{Duration, SystemTime},
 };
 use util::{path, rel_path::rel_path, test::TempTree};
-use workspace::{MultiWorkspace, item::SerializableItem as _};
+use workspace::{
+    CloseIntent, MultiWorkspace,
+    item::{Item as _, SerializableItem as _},
+};
 
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(1000);
 /// By now a change from somewhere else is told or mended.
@@ -163,8 +166,15 @@ fn key(editor: &Entity<Editor>, cx: &VisualTestContext) -> EntityId {
 }
 
 fn is_told(workspace: &Entity<Workspace>, editor: &Entity<Editor>, cx: &VisualTestContext) -> bool {
-    let id = notice_id(key(editor, cx));
-    workspace.read_with(cx, |workspace, _| workspace.has_notification(&id))
+    let key = key(editor, cx);
+    cx.read(|cx| {
+        let keepers = &cx.global::<Keepers>().0;
+        keepers
+            .iter()
+            .filter_map(|keeper| keeper.upgrade())
+            .find(|keeper| keeper.read(cx).workspace == workspace.downgrade())
+            .is_some_and(|keeper| keeper.read(cx).is_told(key))
+    })
 }
 
 fn is_said_to_be_mended(
@@ -210,6 +220,25 @@ async fn restart(
     cx: &mut VisualTestContext,
     while_closed: impl AsyncFnOnce(&FakeFs, &VisualTestContext),
 ) -> (Entity<Workspace>, Entity<Editor>, VisualTestContext) {
+    restart_in(
+        path!("/notes").as_ref(),
+        workspace,
+        editor,
+        fs.clone(),
+        cx,
+        async |cx: &VisualTestContext| while_closed(&fs, cx).await,
+    )
+    .await
+}
+
+async fn restart_in(
+    folder: &Path,
+    workspace: Entity<Workspace>,
+    editor: Entity<Editor>,
+    fs: Arc<dyn project::Fs>,
+    cx: &mut VisualTestContext,
+    while_closed: impl AsyncFnOnce(&VisualTestContext),
+) -> (Entity<Workspace>, Entity<Editor>, VisualTestContext) {
     workspace.update(cx, |workspace, _| workspace.set_random_database_id());
     workspace
         .update_in(cx, |workspace, window, cx| {
@@ -218,20 +247,18 @@ async fn restart(
         .await;
     let item_id = editor.entity_id().as_u64();
     let workspace_id = workspace.read_with(cx, |workspace, _| workspace.database_id().unwrap());
-    workspace
-        .update(cx, |workspace, cx| {
-            editor.update(cx, |editor, cx| {
-                editor.serialize(workspace, item_id, true, cx).unwrap()
-            })
+    let serialized = workspace.update(cx, |workspace, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.serialize(workspace, item_id, true, cx).unwrap()
         })
-        .await
-        .unwrap();
+    });
+    serialized.await.unwrap();
     cx.update(|window, _| window.remove_window());
     drop((workspace, editor));
     cx.run_until_parked();
-    while_closed(&fs, cx).await;
+    while_closed(cx).await;
 
-    let project = Project::test(fs, [path!("/notes").as_ref()], &mut cx.cx).await;
+    let project = Project::test(fs, [folder], &mut cx.cx).await;
     let window = cx
         .cx
         .add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
@@ -269,6 +296,7 @@ async fn saving_undisturbed_says_nothing(cx: &mut TestAppContext) {
         write(&editor, "Second.", &format!("{word}Second."), cx);
         for _ in 0..30 {
             wait(Duration::from_millis(50), cx);
+            assert!(!is_told(&workspace, &editor, cx));
             assert!(
                 workspace.read_with(cx, |workspace, _| workspace.notification_ids().is_empty())
             );
@@ -432,6 +460,7 @@ async fn the_same_change_in_both_is_no_trouble(cx: &mut TestAppContext) {
     write(&editor, "Second.", "The same.", cx);
     write_elsewhere(&fs, &NOTE.replace("Second.", "The same."), cx).await;
     wait(SETTLED, cx);
+    assert!(!is_told(&workspace, &editor, cx));
     assert!(workspace.read_with(cx, |workspace, _| workspace.notification_ids().is_empty()));
     write(&editor, "Fourth.", "More.", cx);
     wait(SETTLED, cx);
@@ -805,14 +834,14 @@ async fn a_note_in_reading_mode_is_told_and_saved(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn whoever_writes_on_is_told_again(cx: &mut TestAppContext) {
+async fn sweeping_the_messages_away_leaves_the_notice(cx: &mut TestAppContext) {
     let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
     let cx = &mut cx;
     write(&editor, "Second.", "Mine.", cx);
     write_elsewhere(&fs, &NOTE.replace("Second.", "Theirs."), cx).await;
     wait(SETTLED, cx);
     workspace.update(cx, |workspace, cx| workspace.clear_all_notifications(cx));
-    assert!(!is_told(&workspace, &editor, cx));
+    assert!(is_told(&workspace, &editor, cx));
     write(&editor, "Fourth.", "More.", cx);
     wait(SETTLED, cx);
     assert!(is_told(&workspace, &editor, cx));
@@ -1124,4 +1153,292 @@ async fn accents_survive_another_encoding(cx: &mut TestAppContext) {
     assert!(is_told(&workspace, &editor, cx));
     answer(&editor, Keeper::take_the_other, cx);
     assert_eq!(page(&editor, cx), theirs);
+}
+
+fn close_tab(
+    workspace: &Entity<Workspace>,
+    cx: &mut VisualTestContext,
+) -> Task<anyhow::Result<()>> {
+    let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+    let close = pane.update_in(cx, |pane, window, cx| {
+        pane.close_active_item(&workspace::CloseActiveItem::default(), window, cx)
+    });
+    cx.run_until_parked();
+    close
+}
+
+fn has_tabs(workspace: &Entity<Workspace>, cx: &VisualTestContext) -> bool {
+    workspace.read_with(cx, |workspace, cx| workspace.active_item(cx).is_some())
+}
+
+#[gpui::test]
+async fn closing_a_tab_can_keep_both(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let cx = &mut cx;
+    write(&editor, "Second.", "Mine.", cx);
+    write_elsewhere(&fs, &NOTE.replace("Second.", "Theirs."), cx).await;
+    wait(SETTLED, cx);
+    let close = close_tab(&workspace, cx);
+    cx.simulate_prompt_answer("Keep both");
+    wait(SETTLED, cx);
+    close.await.unwrap();
+    let both = NOTE.replace("Second.", "Mine.\n\nTheirs.");
+    assert_eq!(file(&fs).await, both);
+    assert!(!has_tabs(&workspace, cx));
+}
+
+/// Closed at once, before what needs no answer was joined by itself.
+#[gpui::test]
+async fn closing_a_tab_at_once_joins_changes_in_different_blocks(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let cx = &mut cx;
+    write(&editor, "Third.", "Mine.", cx);
+    write_elsewhere(&fs, &NOTE.replace("First.", "Theirs."), cx).await;
+    let close = close_tab(&workspace, cx);
+    cx.simulate_prompt_answer("Keep both");
+    wait(SETTLED, cx);
+    close.await.unwrap();
+    let both = NOTE.replace("First.", "Theirs.").replace("Third.", "Mine.");
+    assert_eq!(file(&fs).await, both);
+    assert!(!has_tabs(&workspace, cx));
+}
+
+/// The question can stand there while the two versions are joined behind it.
+#[gpui::test]
+async fn an_answer_that_comes_late_changes_nothing(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let cx = &mut cx;
+    write(&editor, "Third.", "Mine.", cx);
+    write_elsewhere(&fs, &NOTE.replace("First.", "Theirs."), cx).await;
+    let close = close_tab(&workspace, cx);
+    wait(SETTLED, cx);
+    let both = NOTE.replace("First.", "Theirs.").replace("Third.", "Mine.");
+    assert_eq!(file(&fs).await, both);
+    cx.simulate_prompt_answer("Keep both");
+    wait(SETTLED, cx);
+    close.await.unwrap();
+    assert_eq!(file(&fs).await, both);
+    assert!(!has_tabs(&workspace, cx));
+}
+
+/// A note that could not be written when it was closed comes back read-only.
+#[cfg(unix)]
+#[gpui::test]
+async fn a_note_that_cannot_be_saved_is_told_after_a_restart(cx: &mut TestAppContext) {
+    use std::{fs, os::unix::fs::PermissionsExt as _};
+
+    async fn wait_until(cx: &VisualTestContext, is_so: impl Fn() -> bool) {
+        for _ in 0..200 {
+            wait(Duration::from_millis(100), cx);
+            if is_so() {
+                break;
+            }
+            cx.background_executor
+                .spawn(async { std::thread::sleep(Duration::from_millis(5)) })
+                .await;
+        }
+    }
+
+    init_test(cx);
+    cx.executor().allow_parking();
+    let folder = TempTree::new(json!({ "note.md": NOTE }));
+    let path = folder.path().join("note.md");
+    let real_fs = RealFs::new(None, cx.executor());
+    let (workspace, editor, mut cx) =
+        open_window(real_fs.clone(), folder.path(), "note.md", cx).await;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+    write(&editor, "Second.", "Mine.", &mut cx);
+    let (workspace, editor, mut cx) = restart_in(
+        folder.path(),
+        workspace,
+        editor,
+        real_fs,
+        &mut cx,
+        async |_: &VisualTestContext| {},
+    )
+    .await;
+    let cx = &mut cx;
+    wait_until(cx, || is_told(&workspace, &editor, cx)).await;
+    assert!(is_told(&workspace, &editor, cx));
+    assert_eq!(fs::read_to_string(&path).unwrap(), NOTE);
+
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    answer(&editor, Keeper::try_again, cx);
+    wait_until(cx, || {
+        !is_told(&workspace, &editor, cx) && fs::read_to_string(&path).unwrap() != NOTE
+    })
+    .await;
+    assert_eq!(fs::read_to_string(&path).unwrap(), page(&editor, cx));
+    assert!(page(&editor, cx).contains("Mine."));
+    assert!(!is_told(&workspace, &editor, cx));
+}
+
+const STRIP: &str = "suzuri-not-being-saved";
+
+fn draw(cx: &mut VisualTestContext) {
+    for _ in 0..2 {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+}
+
+/// What is being written stays in view, whatever has to be said about it.
+#[gpui::test]
+async fn the_notice_covers_nothing(cx: &mut TestAppContext) {
+    let note = (0..60)
+        .map(|index| format!("Sentence {index} of the note.\n\n"))
+        .collect::<String>();
+    let (fs, workspace, editor, mut cx) = open_note(&note, cx).await;
+    let cx = &mut cx;
+    cx.simulate_resize(gpui::size(gpui::px(760.), gpui::px(900.)));
+    write(&editor, "Sentence 59", "My sentence", cx);
+    editor.update_in(cx, |editor, window, cx| {
+        editor.move_to_end(&Default::default(), window, cx)
+    });
+    draw(cx);
+    assert!(cx.debug_bounds(STRIP).is_none());
+    let height_before = editor.read_with(cx, |editor, _| editor.last_bounds().unwrap().size.height);
+
+    let elsewhere = note.replace("Sentence 59", "Their sentence");
+    write_elsewhere(&fs, &elsewhere, cx).await;
+    wait(SETTLED, cx);
+    draw(cx);
+    assert!(is_told(&workspace, &editor, cx));
+    let strip = cx.debug_bounds(STRIP).expect("it is said");
+    let (page, cursor) = editor.read_with(cx, |editor, cx| {
+        let cursor = editor.pixel_position_of_cursor(cx).unwrap();
+        (*editor.last_bounds().unwrap(), cursor)
+    });
+    assert!(page.bottom() <= strip.top(), "{page:?} {strip:?}");
+    assert!(
+        cursor.y < strip.top() - gpui::px(5.),
+        "{cursor:?} {strip:?}"
+    );
+    let taken = height_before - page.size.height;
+    assert!(taken < gpui::px(50.), "it is one line, not {taken}");
+    assert!(
+        workspace.read_with(cx, |workspace, _| workspace.notification_ids().is_empty()),
+        "nothing lies over the page"
+    );
+
+    answer(&editor, keep_both, cx);
+    draw(cx);
+    assert!(cx.debug_bounds(STRIP).is_none());
+}
+
+/// However many notes are in trouble, there is one line, about the note in front.
+#[gpui::test]
+async fn one_notice_is_for_the_note_in_front(cx: &mut TestAppContext) {
+    let fs = notes(cx, NOTE).await;
+    let other_path = Path::new(path!("/notes/other.md"));
+    fs.write(other_path, NOTE.as_bytes()).await.unwrap();
+    let (workspace, note, mut cx) =
+        open_window(fs.clone(), path!("/notes").as_ref(), "note.md", cx).await;
+    let cx = &mut cx;
+    let worktree_id = cx.read(|cx| {
+        let project = workspace.read(cx).project().read(cx);
+        project.worktrees(cx).next().unwrap().read(cx).id()
+    });
+    let other = workspace
+        .update_in(cx, |workspace, window, cx| {
+            workspace.open_path((worktree_id, rel_path("other.md")), None, true, window, cx)
+        })
+        .await
+        .unwrap()
+        .downcast::<Editor>()
+        .unwrap();
+    write(&note, "Second.", "Mine.", cx);
+    write(&other, "Second.", "Mine.", cx);
+    let elsewhere = NOTE.replace("Second.", "Theirs.");
+    write_elsewhere(&fs, &elsewhere, cx).await;
+    fs.write(other_path, elsewhere.as_bytes()).await.unwrap();
+    wait(SETTLED, cx);
+    draw(cx);
+    let one = cx.debug_bounds(STRIP).expect("it is said");
+    assert!(one.size.height < gpui::px(50.), "{one:?}");
+
+    // The answer is for the note that is seen.
+    let keep_both = cx.debug_bounds("suzuri-not-being-saved-answer").unwrap();
+    cx.simulate_click(keep_both.center(), Default::default());
+    wait(SETTLED, cx);
+    let both = NOTE.replace("Second.", "Mine.\n\nTheirs.");
+    assert_eq!(fs.load(other_path).await.unwrap(), both);
+    assert_eq!(file(&fs).await, elsewhere);
+
+    // The other one is not forgotten. The line leads there.
+    draw(cx);
+    let show = cx.debug_bounds("suzuri-not-being-saved-answer").unwrap();
+    cx.simulate_click(show.center(), Default::default());
+    draw(cx);
+    let active = workspace.read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx));
+    assert_eq!(active.as_ref(), Some(&note));
+    let keep_both = cx.debug_bounds("suzuri-not-being-saved-answer").unwrap();
+    cx.simulate_click(keep_both.center(), Default::default());
+    wait(SETTLED, cx);
+    assert_eq!(file(&fs).await, both);
+    draw(cx);
+    assert!(cx.debug_bounds(STRIP).is_none());
+}
+
+async fn prepare_to_close(
+    intent: CloseIntent,
+    workspace: &Entity<Workspace>,
+    cx: &mut VisualTestContext,
+) {
+    workspace.update(cx, |workspace, _| {
+        if workspace.database_id().is_none() {
+            workspace.set_random_database_id();
+        }
+    });
+    // The database knows the window, as it does of one that has been open for a moment.
+    workspace
+        .update_in(cx, |workspace, window, cx| {
+            workspace.flush_serialization(window, cx)
+        })
+        .await;
+    let is_ready = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.prepare_to_close(intent, window, cx)
+    });
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    assert!(is_ready.await.unwrap());
+}
+
+/// So that nobody finds an old file who opens it elsewhere the next minute.
+#[gpui::test]
+async fn quitting_writes_the_file(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let cx = &mut cx;
+    write(&editor, "Second.", "Mine.", cx);
+    prepare_to_close(CloseIntent::Quit, &workspace, cx).await;
+    assert_eq!(file(&fs).await, NOTE.replace("Second.", "Mine."));
+
+    write(&editor, "Fourth.", "More.", cx);
+    prepare_to_close(CloseIntent::CloseWindow, &workspace, cx).await;
+    assert_eq!(file(&fs).await, page(&editor, cx));
+}
+
+#[gpui::test]
+async fn quitting_does_not_overwrite_another_version(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    fs.pause_events();
+    write(&editor, "Second.", "Mine.", &mut cx);
+    let mine = page(&editor, &cx);
+    let elsewhere = NOTE.replace("Second.", "Theirs.");
+    write_elsewhere(&fs, &elsewhere, &cx).await;
+    prepare_to_close(CloseIntent::Quit, &workspace, &mut cx).await;
+    assert_eq!(file(&fs).await, elsewhere);
+
+    let (workspace, editor, cx) = restart(
+        workspace,
+        editor,
+        fs.clone(),
+        &mut cx,
+        async |_: &FakeFs, _: &VisualTestContext| {},
+    )
+    .await;
+    wait(SETTLED, &cx);
+    assert!(is_told(&workspace, &editor, &cx));
+    assert_eq!(page(&editor, &cx), mine);
+    assert_eq!(file(&fs).await, elsewhere);
 }

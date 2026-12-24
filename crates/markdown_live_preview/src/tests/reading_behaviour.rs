@@ -823,6 +823,185 @@ async fn test_what_is_selected_is_copied_as_markdown(cx: &mut TestAppContext) {
     switch(&mut vault);
 }
 
+fn row_in(note: &str, text: &str) -> u32 {
+    let before = &note[..note.find(text).expect("in the note")];
+    before.matches('\n').count() as u32
+}
+
+/// A place in the line of `text`, wherever it is drawn.
+fn place(vault: &mut Vault, text: &str) -> (f32, f32) {
+    let y = y_of(vault, text) + 8.;
+    let left = editors(vault)
+        .iter()
+        .find_map(|editor| {
+            editor.read_with(vault.cx, |editor, cx| {
+                let is_there = editor.text(cx).contains(text);
+                is_there.then(|| f32::from(editor.last_bounds().expect("drawn").left()))
+            })
+        })
+        .expect("it is drawn");
+    (left + 40., y)
+}
+
+/// The press that opens a callout takes away what was pressed, which never hears of the release.
+#[gpui::test]
+async fn test_a_click_after_one_that_opened_a_callout(cx: &mut TestAppContext) {
+    let note = "alpha beta\n\n> [!note] Box\n> gamma delta\n\n> epsilon zeta\n\nomega\n";
+    let mut vault = read(cx, &[("Note.md", note)], "Note.md").await;
+    // A press in the gutter selects the line.
+    active(&mut vault).update(vault.cx, |editor, cx| editor.set_show_gutter(false, cx));
+    let row_of = |text: &str| row_in(note, text);
+    // As slow as a hand: what a press changes is drawn before the button comes up.
+    let slow_click = |vault: &mut Vault, (x, y): (f32, f32)| {
+        let at = gpui::point(gpui::px(x), gpui::px(y));
+        vault
+            .cx
+            .simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        frames(vault);
+        vault
+            .cx
+            .simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        frames(vault);
+    };
+    for text in ["gamma delta", "epsilon zeta"] {
+        for leaves_by_key in [false, true] {
+            put_cursor(&mut vault, 0);
+            assert_eq!(editors(&mut vault).len(), 3, "both are drawn");
+            let at = place(&mut vault, text);
+            slow_click(&mut vault, at);
+            assert_eq!(cursor_row(&mut vault), row_of(text));
+            assert_eq!(editors(&mut vault).len(), 2, "{text} is open");
+            if leaves_by_key {
+                put_cursor(&mut vault, 0);
+            }
+            let y = y_of(&mut vault, "omega") + 8.;
+            let left = place(&mut vault, "alpha").0;
+            slow_click(&mut vault, (left, y));
+            assert_eq!(cursor_row(&mut vault), row_of("omega"), "after {text}");
+            assert_eq!(editors(&mut vault).len(), 3);
+        }
+
+        let at = place(&mut vault, text);
+        slow_click(&mut vault, at);
+        let (_, y) = place(&mut vault, "alpha");
+        let left = place(&mut vault, "alpha").0 - 40.;
+        let point = |x: f32| gpui::point(gpui::px(x), gpui::px(y));
+        vault
+            .cx
+            .simulate_mouse_down(point(left + 1.), MouseButton::Left, Modifiers::none());
+        frames(&mut vault);
+        for x in [left + 200., left + 700.] {
+            vault
+                .cx
+                .simulate_mouse_move(point(x), MouseButton::Left, Modifiers::none());
+            frames(&mut vault);
+        }
+        vault
+            .cx
+            .simulate_mouse_up(point(left + 700.), MouseButton::Left, Modifiers::none());
+        frames(&mut vault);
+        assert_eq!(copied(&mut vault).as_deref(), Some("alpha beta"));
+    }
+    press(&mut vault, "x");
+    assert_eq!(text(&mut vault), note.replace("alpha beta", "x"));
+}
+
+/// Fails where an editor would go on selecting for ever.
+fn stop_endless_selecting(vault: &mut Vault) -> Vec<Subscription> {
+    let editors = editors(vault);
+    vault.cx.update(|_, cx| {
+        editors
+            .iter()
+            .map(|editor| {
+                let mut changes = 0;
+                cx.subscribe(editor, move |_, event: &EditorEvent, _| {
+                    if matches!(event, EditorEvent::SelectionsChanged { .. }) {
+                        changes += 1;
+                        assert!(changes < 100, "the selection changes without end");
+                    }
+                })
+            })
+            .collect()
+    })
+}
+
+/// A press that selects columns is not over when its selection is.
+#[gpui::test]
+async fn test_every_press_that_opens_a_callout_ends(cx: &mut TestAppContext) {
+    let note = "alpha beta\n\n> [!note] Box\n> gamma delta\n\n> epsilon zeta\n\nomega\n";
+    let mut vault = read(cx, &[("Note.md", note)], "Note.md").await;
+    active(&mut vault).update(vault.cx, |editor, cx| editor.set_show_gutter(false, cx));
+    let shift = |modifiers: Modifiers| Modifiers {
+        shift: true,
+        ..modifiers
+    };
+    let secondary = vault.cx.update(|_, cx| Modifiers::secondary_key(cx));
+    for (button, modifiers) in [
+        (MouseButton::Left, Modifiers::none()),
+        (MouseButton::Middle, Modifiers::none()),
+        (MouseButton::Left, shift(Modifiers::alt())),
+        (MouseButton::Left, shift(secondary)),
+    ] {
+        for text in ["gamma delta", "epsilon zeta"] {
+            let case = format!("{button:?} {modifiers:?} on {text}");
+            put_cursor(&mut vault, 0);
+            assert_eq!(editors(&mut vault).len(), 3, "both are drawn: {case}");
+            let bodies = editors(&mut vault);
+            let subscriptions = stop_endless_selecting(&mut vault);
+            let (x, y) = place(&mut vault, text);
+            let at = gpui::point(gpui::px(x), gpui::px(y));
+            vault.cx.simulate_mouse_down(at, button, modifiers);
+            frames(&mut vault);
+            assert_eq!(cursor_row(&mut vault), row_in(note, text), "{case}");
+            assert_eq!(editors(&mut vault).len(), 2, "it is open: {case}");
+            let note_editor = active(&mut vault);
+            for body in bodies.iter().filter(|body| **body != note_editor) {
+                let is_pressed = body.read_with(vault.cx, |body, _| body.has_pending_selection());
+                assert!(!is_pressed, "{case}");
+            }
+            // The button coming up would paste what was selected last.
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            vault
+                .cx
+                .update(|_, cx| cx.write_to_primary(ClipboardItem::new_string(String::new())));
+            vault.cx.simulate_mouse_up(at, button, modifiers);
+            frames(&mut vault);
+
+            // Once it is drawn again, dragging elsewhere has nothing to do with it.
+            put_cursor(&mut vault, 0);
+            let (x, y) = place(&mut vault, "alpha");
+            drag(&mut vault, (x - 39., y), (x + 700., y));
+            assert_eq!(cursor_row(&mut vault), 0, "{case}");
+            assert_eq!(editors(&mut vault).len(), 3, "both are drawn: {case}");
+            assert_eq!(copied(&mut vault).as_deref(), Some("alpha beta"), "{case}");
+            drop(subscriptions);
+        }
+    }
+    assert_eq!(text(&mut vault), note);
+}
+
+/// A cursor in a callout that is drawn stands for all of it, but nothing was selected.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[gpui::test]
+async fn test_a_click_on_a_callout_leaves_what_was_selected_before(cx: &mut TestAppContext) {
+    let note = "alpha\n\n> [!note] Box\n> gamma delta\n\nomega\n";
+    let mut vault = read(cx, &[("Note.md", note)], "Note.md").await;
+    vault
+        .cx
+        .update(|_, cx| cx.write_to_primary(ClipboardItem::new_string("pasted ".into())));
+    let (x, y) = place(&mut vault, "gamma delta");
+    let at = gpui::point(gpui::px(x), gpui::px(y));
+    vault
+        .cx
+        .simulate_mouse_down(at, MouseButton::Middle, Modifiers::none());
+    vault.cx.run_until_parked();
+    let selected = vault.cx.update(|_, cx| cx.read_from_primary());
+    assert_eq!(
+        selected.and_then(|item| item.text()).as_deref(),
+        Some("pasted ")
+    );
+}
+
 #[gpui::test]
 async fn test_the_search_marks_what_is_drawn(cx: &mut TestAppContext) {
     let note = format!(
