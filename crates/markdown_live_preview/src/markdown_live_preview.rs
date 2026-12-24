@@ -2692,7 +2692,7 @@ fn apply_math_line_styles(editor: &mut Editor, cx: &mut Context<Editor>) {
                 look,
                 cx,
             );
-            let rows = (layout.element_height() + clearance) / line_height;
+            let rows = (layout.typeset_height() + clearance) / line_height;
             if !rows.is_finite() || rows <= 1.0 {
                 continue;
             }
@@ -5037,6 +5037,9 @@ struct InlineMathLayout {
     height: Pixels,
     pad_top: Pixels,
     pad_bottom: Pixels,
+    /// The margin of the picture, top and bottom together, which only holds ink that reaches past
+    /// the typeset formula.
+    margin: Pixels,
 }
 
 impl InlineMathLayout {
@@ -5084,11 +5087,18 @@ impl InlineMathLayout {
             height,
             pad_top,
             pad_bottom,
+            margin: math_em * (2.0 * math_render::EDGE_EM as f32),
         }
     }
 
     fn element_height(&self) -> Pixels {
         self.height + self.pad_top + self.pad_bottom
+    }
+
+    /// The height that decides whether a row must grow: that of the typeset formula, so that its
+    /// margin does not grow a line that fitted before.
+    fn typeset_height(&self) -> Pixels {
+        self.element_height() - self.margin
     }
 }
 

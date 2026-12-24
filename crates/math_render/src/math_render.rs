@@ -20,7 +20,9 @@
 //!    `depth_em` alongside the SVG, so a caller can size and place the element
 //!    without rasterizing first. Inline math has to sit on the surrounding
 //!    text's baseline, and an SVG alone cannot say where within its box that
-//!    baseline falls; callers offset by `depth_em` to align it.
+//!    baseline falls; callers offset by `depth_em` to align it. Both include
+//!    a small margin ([`EDGE_EM`]) that is part of the picture, so that ink
+//!    reaching past the typesetter's box is not cut off.
 //! 3. Glyph outlines are stroked as well as filled, by [`GLYPH_WEIGHT_EM`], to
 //!    make up the weight a coverage-only rasterizer loses against a browser's
 //!    gamma-corrected text blending.
@@ -102,15 +104,18 @@ impl Default for MathTheme {
 pub struct RenderedMath {
     /// A standalone SVG document with glyphs as `<path>` outlines.
     pub svg: String,
-    /// Width of the formula, in em. Callers size the element with this rather
+    /// Width of the picture, in em, which includes a small margin on both
+    /// sides (see [`EDGE_EM`]). Callers size the element with this rather
     /// than rasterizing first to read the image's aspect ratio.
     pub width_em: f32,
-    /// Distance from the baseline to the top of the formula, in em.
+    /// Distance from the baseline to the top of the picture, in em, margin
+    /// included.
     pub height_em: f32,
-    /// Distance from the baseline to the bottom of the formula, in em.
+    /// Distance from the baseline to the bottom of the picture, in em, margin
+    /// included.
     ///
-    /// Zero for a formula that sits entirely on the baseline (`E = mc^2`);
-    /// positive when something descends below it (`\frac{a}{b}`).
+    /// Just the margin for a formula that sits entirely on the baseline
+    /// (`E = mc^2`); more when something descends below it (`\frac{a}{b}`).
     pub depth_em: f32,
     /// Where each row that [`row_starts`] finds in the source is drawn, top to
     /// bottom. Empty when the formula has no rows, or they cannot be told
@@ -168,22 +173,37 @@ fn render_weighted(
         &display_list,
         &SvgOptions {
             font_size: theme.font_size as f64,
-            // Padding would be baked into the raster and offset the baseline;
-            // callers add spacing with layout instead.
-            padding: 0.0,
+            // Ink reaches a little past the typesetter's box (curves, the
+            // thickened outlines) and the picture cuts it off at its edge.
+            // The margin is part of the picture, and every metric below says
+            // so, which keeps the baseline where `depth_em` puts it.
+            padding: EDGE_EM * theme.font_size as f64,
             embed_glyphs: true,
             ..Default::default()
         },
     );
 
+    let edge = EDGE_EM as f32;
+    let mut rows = row_places::row_places(source, &root, &display_list);
+    for row in &mut rows {
+        row.top_em += edge;
+        row.bottom_em += edge;
+        row.left_em += edge;
+    }
     Ok(RenderedMath {
         svg: thicken_outlines(&svg, weight_em * theme.font_size as f64),
-        width_em: display_list.width as f32,
-        height_em: display_list.height as f32,
-        depth_em: display_list.depth as f32,
-        rows: row_places::row_places(source, &root, &display_list),
+        width_em: display_list.width as f32 + 2.0 * edge,
+        height_em: display_list.height as f32 + edge,
+        depth_em: display_list.depth as f32 + edge,
+        rows,
     })
 }
+
+/// Margin around the typesetter's box on every side, in em, drawn as part of
+/// the picture. Measured over a wide range of formulas, ink reaches at most
+/// 0.042 em past the box (below it, for `\mathcal{F}` and `\nabla`), and at
+/// most 0.03 em on the other sides; this leaves a little more than that.
+pub const EDGE_EM: f64 = 0.05;
 
 /// Extra outline width, as a fraction of an em, added to every glyph.
 ///
@@ -372,8 +392,9 @@ mod tests {
         let descending = render_to_svg(r"\frac{a}{b}", MathStyle::Inline, &MathTheme::default())
             .expect("formula should render");
 
-        assert_eq!(flat.depth_em, 0.0);
-        assert!(descending.depth_em > 0.0);
+        // Only the margin is below the baseline.
+        assert_eq!(flat.depth_em, EDGE_EM as f32);
+        assert!(descending.depth_em > EDGE_EM as f32);
         assert!(descending.baseline_fraction() > flat.baseline_fraction());
     }
 
@@ -409,6 +430,141 @@ mod tests {
             let result = render_to_svg(source, MathStyle::Inline, &MathTheme::default());
             // Either outcome is fine; not unwinding is the point.
             drop(result);
+        }
+    }
+
+    /// Formulas whose ink reaches furthest past their box, and the usual ones.
+    const REACH_SOURCES: &[&str] = &[
+        r"M_{max} = \frac{qL^2}{8}",
+        r"\frac{1}{8}",
+        r"\frac{0}{S}",
+        r"\frac{a}{g}",
+        r"\frac{x}{y}",
+        r"\frac{8}{0}",
+        r"\int_0^\infty e^{-x^2}\,dx",
+        r"\int_{a}^{b} f(x)\,dx",
+        r"\int_{0}^{1} g",
+        r"\oint_S",
+        r"\iint_D",
+        r"\sum_{i=1}^{n} i",
+        r"\prod_{k=0}^{8} k",
+        r"\lim_{x \to 0} f(x)",
+        r"\max_{S} g",
+        r"x_i^2",
+        r"a_{8}",
+        r"x^{0}",
+        r"y_g",
+        r"e^{S}",
+        r"\sqrt{8}",
+        r"\sqrt{x^2+y^2}",
+        r"\sqrt[3]{S}",
+        r"\vec{v}",
+        r"\hat{x}",
+        r"\hat{y}",
+        r"\bar{g}",
+        r"\dot{f}",
+        r"\tilde{S}",
+        r"\widehat{ABC}",
+        r"\left( \frac{a}{b} \right)",
+        r"\left[ \sum_i x_i \right]",
+        r"\left\{ \frac{S}{8} \right\}",
+        r"\left| x \right|",
+        r"\begin{pmatrix} a & b \\ c & d \end{pmatrix}",
+        r"\begin{bmatrix} 8 & 0 \\ S & g \end{bmatrix}",
+        r"\begin{aligned} a &= b \\ &= \frac{c}{8} \end{aligned}",
+        r"\begin{cases} x & 8 \\ y & 0 \end{cases}",
+        r"\underbrace{a+b+c}_{S}",
+        r"\overbrace{a+b}^{8}",
+        r"\overline{AB}",
+        r"\underline{g}",
+        r"f",
+        r"j",
+        r"W",
+        r"f(x) = j W",
+        r"\mathcal{F}",
+        r"\mathbb{R}",
+        r"\mathbf{W}",
+        r"\mathrm{d}f",
+        r"\alpha \beta \gamma \delta",
+        r"\xi \zeta \psi \phi",
+        r"\Gamma \Psi \Omega",
+        r"\nabla \partial \hbar",
+        r"\infty",
+        r"\to \Rightarrow \mapsto",
+        r"\xrightarrow{8}",
+        r"\binom{n}{k}",
+        r"\boxed{S}",
+        r"\text{Sg} 8",
+        r"E = mc^2",
+        r"\sin\theta \cos\phi",
+        r"\ell \wp \Re",
+    ];
+
+    /// Whether the outermost pixels of the picture, rasterised at 200 pixels
+    /// to the em, are empty on each side: [left, top, right, bottom].
+    fn edges_are_empty(rendered: &RenderedMath) -> [bool; 4] {
+        let tree = usvg::Tree::from_str(&rendered.svg, &usvg::Options::default())
+            .expect("usvg should parse the SVG");
+        // The size is in points, which usvg takes as 4/3 pixels.
+        let scale = 200.0 / (MathTheme::default().font_size * 4.0 / 3.0);
+        let (width, height) = (
+            (tree.size().width() * scale).round() as u32,
+            (tree.size().height() * scale).round() as u32,
+        );
+        let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height).expect("non-empty pixmap");
+        resvg::render(
+            &tree,
+            resvg::tiny_skia::Transform::from_scale(
+                width as f32 / tree.size().width(),
+                height as f32 / tree.size().height(),
+            ),
+            &mut pixmap.as_mut(),
+        );
+        let alpha = |x: u32, y: u32| pixmap.pixel(x, y).expect("inside").alpha();
+        [
+            (0..height).all(|y| alpha(0, y) == 0),
+            (0..width).all(|x| alpha(x, 0) == 0),
+            (0..height).all(|y| alpha(width - 1, y) == 0),
+            (0..width).all(|x| alpha(x, height - 1) == 0),
+        ]
+    }
+
+    /// Curves and the thickened outlines reach past the typesetter's box, and
+    /// the picture used to end exactly there, so the last row of pixels was
+    /// cut (the foot of the 8 in `\frac{qL^2}{8}`).
+    #[test]
+    fn nothing_is_drawn_past_the_edge_of_the_picture() {
+        let theme = MathTheme::default();
+        for style in [MathStyle::Inline, MathStyle::Display] {
+            for source in REACH_SOURCES {
+                let rendered = render_to_svg(source, style, &theme).expect("formula should render");
+                assert_eq!(
+                    edges_are_empty(&rendered),
+                    [true; 4],
+                    "{source:?} ({style:?}) is cut at [left, top, right, bottom]"
+                );
+            }
+        }
+    }
+
+    /// The margin is part of the picture, so the baseline is placed by the
+    /// engine's depth plus the margin, and the engine's depth is unchanged.
+    #[test]
+    fn the_baseline_stays_where_the_engine_puts_it() {
+        let edge = EDGE_EM as f32;
+        for (source, depth) in [
+            (r"E = mc^2", 0.0),
+            (r"\sum_{i=1}^{n} i = \frac{n(n+1)}{2}", 1.357669),
+            (r"\begin{pmatrix} a & b \\ c & d \end{pmatrix}", 0.95003),
+        ] {
+            let rendered = render_to_svg(source, MathStyle::Display, &MathTheme::default())
+                .expect("formula should render");
+            let total = rendered.height_em + rendered.depth_em;
+            let below = rendered.baseline_fraction() * total - edge;
+            assert!(
+                (below - depth).abs() < 1e-4,
+                "{source}: {below} was {depth}"
+            );
         }
     }
 }

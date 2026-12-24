@@ -28,7 +28,8 @@ const SPACE_BEFORE: usize = 4096;
 /// How much of an accent's glyph is ink, from its top. The rest reaches down over the letter.
 const ACCENT_HEIGHT_EM: f64 = 0.25;
 
-/// The place in `source` for a point of its drawing, which is given in em from the top left. It is
+/// The place in `source` for a point of its picture, which is given in em from the top left of the
+/// picture, margin included (as `RenderedMath` measures). It is
 /// before the sign that is drawn there when the point is in the left half of that sign, and after
 /// it otherwise. Beside the signs it is the nearest one that counts, in the row of the point if
 /// the formula has rows.
@@ -36,6 +37,9 @@ const ACCENT_HEIGHT_EM: f64 = 0.25;
 /// `None` when the formula cannot be drawn, or nothing in it is known to belong to a place.
 pub fn source_position(source: &str, style: MathStyle, x_em: f32, y_em: f32) -> Option<usize> {
     let (signs, rows) = drawn_signs(source, style)?;
+    // The signs and rows here are measured from the typesetter's box, inside the margin.
+    let edge = crate::EDGE_EM as f32;
+    let (x_em, y_em) = (x_em - edge, y_em - edge);
     let (x, y) = (f64::from(x_em), f64::from(y_em));
     let rows_left = rows.iter().map(|row| row.left_em).reduce(f32::min);
     let is_left_of_rows = rows_left
@@ -818,7 +822,7 @@ mod tests {
             .expect("the formula is drawn");
         let last = signs(source).pop().expect("there are signs");
         assert!(
-            (last.right - f64::from(drawn.width_em)).abs() < 0.02,
+            (last.right - f64::from(drawn.width_em - 2.0 * crate::EDGE_EM as f32)).abs() < 0.02,
             "{last:?} ends a drawing {} em wide",
             drawn.width_em
         );

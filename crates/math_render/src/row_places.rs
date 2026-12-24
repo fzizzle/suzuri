@@ -6,7 +6,9 @@ use ratex_types::display_item::{DisplayItem, DisplayList};
 
 use crate::cover_rows::blank_rows_of_only_environment;
 
-/// Where a row of a formula is drawn, in em from the top left of the formula.
+/// Where a row of a formula is drawn, in em from the top left of the picture
+/// (margin included). `row_places` itself measures from the typesetter's box;
+/// `render_to_svg` adds the margin.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RowPlace {
     pub top_em: f32,
@@ -254,38 +256,42 @@ mod tests {
     }
 
     /// What the formulas gave before their rows were looked for. An engine
-    /// update may change the numbers, looking for rows may not.
+    /// update may change the numbers, looking for rows may not. The sizes are
+    /// the engine's own plus the margin, so they are compared without it. The
+    /// lengths of the svg were 9120, 18124, 8585 and 6188 before the margin;
+    /// it only adds the longer numbers it shifts.
     #[test]
     fn the_svg_is_unchanged() {
         for (source, width_em, height_em, depth_em, svg_len) in [
-            (r"E = mc^2", 3.8399456, 0.864108, 0.0, 9120),
+            (r"E = mc^2", 3.8399456, 0.864108, 0.0, 9174),
             (
                 r"\sum_{i=1}^{n} i = \frac{n(n+1)}{2}",
                 7.229427,
                 1.731397,
                 1.357669,
-                18124,
+                18175,
             ),
             (
                 r"\begin{pmatrix} a & b \\ c & d \end{pmatrix}",
                 3.5213,
                 1.45,
                 0.95003,
-                8585,
+                8611,
             ),
             (
                 r"\begin{aligned} a &= b \\ &= c \end{aligned}",
                 2.2946856,
                 1.6,
                 1.1,
-                6188,
+                6231,
             ),
         ] {
             let rendered = typeset(source);
+            let edge = crate::EDGE_EM as f32;
             for (now, before) in [
-                (rendered.width_em, width_em),
-                (rendered.height_em, height_em),
-                (rendered.depth_em, depth_em),
+                (rendered.width_em - 2.0 * edge, width_em),
+                (rendered.height_em - edge, height_em),
+                (rendered.depth_em - edge, depth_em),
             ] {
                 let difference: f32 = now - before;
                 assert!(difference.abs() < 1e-5, "{source}: {now} was {before}");
