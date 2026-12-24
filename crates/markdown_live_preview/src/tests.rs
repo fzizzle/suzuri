@@ -3538,11 +3538,11 @@ async fn test_display_math_renders_as_block(cx: &mut TestAppContext) {
 async fn test_failed_display_math_keeps_the_renderer_message(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;
 
-    // A double `_` is an error in strict LaTeX; this is #83's repro.
+    // A double `_` is an error in a formula. In a text, as in #83, it is drawn.
     cx.set_state(indoc::indoc! {r"
         ˇplain line
 
-        $$E(\text{Survived}) = \text{__ENTROPY__}$$
+        $$E(\text{Survived}) = x__1$$
     "});
     cx.executor().run_until_parked();
     assert_eq!(applied_block_count(&mut cx), 1);

@@ -832,7 +832,7 @@ fn an_arc_between_two_settings_is_an_arc() {
     }
 }
 
-fn contrast(color: Hsla, background: Hsla) -> f32 {
+pub(super) fn contrast(color: Hsla, background: Hsla) -> f32 {
     let light = |color: Hsla| {
         let channel = |value: f32| {
             if value <= 0.04045 {

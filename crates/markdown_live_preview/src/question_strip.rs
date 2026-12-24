@@ -11,8 +11,11 @@ use editor::{
 use gpui::{ClickEvent, px};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
+mod asked;
+
 use super::*;
 use crate::reading::measures::Measures;
+use asked::{PartPath, Statement, fold, is_asking, is_part_name, part_name};
 
 actions!(
     markdown,
@@ -22,10 +25,12 @@ actions!(
     ]
 );
 
+/// What is asked takes two rows at most. A third is only for the height of a
+/// formula in one of them.
 const STRIP_ROWS: f32 = 3.;
 const STRIP_BORDER: Pixels = px(1.);
 
-/// More than three rows of a wide window hold.
+/// More than the rows of a wide window hold.
 const MAX_WORDS: usize = 240;
 
 /// The scroll position is snapped to whole pixels, so a row that is just out
@@ -36,7 +41,7 @@ const ROW_TOLERANCE: f64 = 0.05;
 pub(crate) struct Question {
     /// Where the question stands in the note.
     pub source: Range<usize>,
-    /// Its Markdown, without `>` and the `[!question]` line's syntax.
+    /// What it asks, as Markdown, without what is given for it.
     pub text: String,
     /// Where the work on it ends.
     pub scope_end: usize,
@@ -76,11 +81,13 @@ pub(crate) struct QuestionStrip {
     /// Shown in place of a pinned question.
     pub(crate) asked_again: Option<Strip>,
     /// What to draw for each text the strip can show.
-    words: HashMap<String, Vec<Word>>,
+    words: HashMap<String, Rc<Vec<Word>>>,
     /// The text of the pinned question that was drawn last.
     drawn: Option<String>,
     /// How much of the top of the page is under a pinned question now.
     covered: Pixels,
+    /// How many words the strip had room for when it was drawn last.
+    pub(crate) fitting: usize,
 }
 
 impl QuestionStrip {
@@ -98,7 +105,7 @@ impl QuestionStrip {
             .map(|text| text.and_then(words_of))
             .into_iter()
             .flatten()
-            .flatten()
+            .flat_map(|words| words.iter())
             .flatten()
             .filter_map(|piece| match piece {
                 Piece::Math(key) => Some(key),
@@ -155,7 +162,7 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
             .as_ref()
             .map(|markers| markers.hidden_offsets(&snapshot))
             .unwrap_or_default();
-        let mut questions = questions_by_part(&comments::blank_ranges(&snapshot.text(), &hidden));
+        let mut questions = questions(&comments::blank_ranges(&snapshot.text(), &hidden));
         // A gap in place of a comment could split a word or undo its emphasis.
         for question in &mut questions {
             question
@@ -170,7 +177,7 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
         .iter()
         .map(|question| Cow::Borrowed(question.text.as_str()))
         .chain(strip.asked_again.iter().map(Strip::text))
-        .map(|text| (text.to_string(), words(&text)))
+        .map(|text| (text.to_string(), Rc::new(words(&text))))
         .collect();
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
         addon.question_strip.questions = questions;
@@ -207,7 +214,8 @@ fn render(
         .question_strip
         .words
         .get(strip.text().as_ref())
-        .filter(|words| !words.is_empty())?;
+        .filter(|words| !words.is_empty())?
+        .clone();
     let soft_wrap = editor.read(cx).soft_wrap_mode(cx);
     let on_click = {
         let editor = editor.downgrade();
@@ -223,8 +231,25 @@ fn render(
         Strip::AskedAgain { .. } => Edge::Top,
     };
     let look = Look::of(editor.read(cx));
+    let words = words_that_fit(editor, &words, cx, |words, cx| {
+        let height = draw(
+            words,
+            look,
+            soft_wrap,
+            Edge::Bottom,
+            |_, _, _| {},
+            context,
+            window,
+            cx,
+        )
+        .layout_as_root(context.text_bounds.size.into(), window, cx)
+        .height;
+        // Three rows are never lower than this, and two are only higher when
+        // both have a tall formula.
+        strip_height(context) - height > px(0.5)
+    });
     let mut element = draw(
-        words, look, soft_wrap, border, on_click, context, window, cx,
+        &words, look, soft_wrap, border, on_click, context, window, cx,
     );
     let question = match &strip {
         // A note opens at its top with the cursor there, so at the foot this
@@ -310,6 +335,82 @@ fn typeset_formulas(editor: &Entity<Editor>, question: &str, cx: &mut App) {
             })
             .log_err();
     });
+}
+
+/// The words the strip has room for, with an ellipsis when that is not all of
+/// them.
+fn words_that_fit<'a>(
+    editor: &Entity<Editor>,
+    words: &'a [Word],
+    cx: &mut App,
+    mut fits: impl FnMut(&[Word], &mut App) -> bool,
+) -> Cow<'a, [Word]> {
+    let mut has_room = |count: usize, cx: &mut App| fits(&cut_after(words, count), cx);
+    let last = editor
+        .read(cx)
+        .addon::<LivePreviewAddon>()
+        .map_or(0, |addon| addon.question_strip.fitting);
+    let mut fitting = last.clamp(1, words.len());
+    // From one frame to the next it is nearly always the same number.
+    let is_unchanged =
+        has_room(fitting, cx) && (fitting == words.len() || !has_room(fitting + 1, cx));
+    if !is_unchanged {
+        fitting = words.len();
+    }
+    if !is_unchanged && !has_room(fitting, cx) {
+        // At least one word shows, however tall it is.
+        let mut too_many = fitting;
+        fitting = 1;
+        while fitting + 1 < too_many {
+            let middle = (fitting + too_many) / 2;
+            if has_room(middle, cx) {
+                fitting = middle;
+            } else {
+                too_many = middle;
+            }
+        }
+    }
+    if fitting != last {
+        editor.update(cx, |editor, _| {
+            if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+                addon.question_strip.fitting = fitting;
+            }
+        });
+    }
+    cut_after(words, fitting)
+}
+
+/// The first `count` words, and an ellipsis for the others.
+pub(crate) fn cut_after(words: &[Word], count: usize) -> Cow<'_, [Word]> {
+    if count >= words.len() {
+        return Cow::Borrowed(words);
+    }
+    let written = |word: &Word| -> String {
+        word.iter()
+            .map(|piece| match piece {
+                Piece::Text { text, .. } => text.as_ref(),
+                Piece::Math(_) => "$",
+            })
+            .collect()
+    };
+    let mut words = words.get(..count).unwrap_or_default().to_vec();
+    // The name of a part says nothing without the part.
+    while words.len() > 1
+        && words
+            .last()
+            .is_some_and(|word| is_part_name(&written(word)))
+    {
+        words.pop();
+    }
+    let ellipsis = Piece::Text {
+        text: "…".into(),
+        style: PieceStyle::default(),
+    };
+    match words.last_mut() {
+        Some(word) if !written(word).ends_with(['.', '?', '!']) => word.push(ellipsis),
+        _ => words.push(vec![ellipsis]),
+    }
+    Cow::Owned(words)
 }
 
 /// The most the strip can take up.
@@ -611,7 +712,8 @@ fn outline(text: &str) -> Outline<'_> {
                 end = offset + content.len();
                 offset += line.len();
                 text.push('\n');
-                text.push_str(unquoted(content, depth).1);
+                // With a comment at its end, which tells such a line from a blank one.
+                text.push_str(unquoted(line.trim_end_matches(['\n', '\r']), depth).1);
             }
             outline.callouts.push(QuestionCallout {
                 source: start..end,
@@ -667,142 +769,308 @@ fn question_callout_title(line: &str) -> Option<&str> {
         .then(|| title.strip_prefix(['+', '-']).unwrap_or(title).trim())
 }
 
+/// Whether a heading stands above the text of a question.
 fn is_question_heading(title: &str) -> bool {
-    let title: String = title
-        .to_lowercase()
-        .chars()
-        // An accent can be a character of its own after the letter.
-        .filter(|character| !('\u{300}'..='\u{36f}').contains(character))
-        .map(|character| match character {
-            'é' | 'è' | 'ê' | 'ë' => 'e',
-            other => other,
-        })
-        .collect();
-    let words: Vec<&str> = title
+    let title = fold(title);
+    is_problem_heading(&title)
+        || ["question", "exercise", "exercice"]
+            .iter()
+            .any(|word| names_question(&title, word))
+}
+
+/// `Problem`, `Problem 2`, `Problem statement` or `Énoncé`, with or without a
+/// number before it.
+fn is_problem_heading(folded_title: &str) -> bool {
+    let is_number = |word: &&str| word.chars().all(|character| character.is_ascii_digit());
+    let words: Vec<&str> = folded_title
         .split(|character: char| !character.is_alphanumeric())
         .filter(|word| !word.is_empty())
+        .skip_while(|word| is_number(word) || *word == "the")
         .collect();
-    words
-        .iter()
-        .any(|word| matches!(*word, "question" | "exercise" | "exercice" | "enonce"))
+    let is_problem = matches!(words.first(), Some(&("problem" | "probleme")))
+        && words.get(1).is_none_or(is_number);
+    is_problem
+        || words.contains(&"enonce")
         || words
             .windows(2)
             .any(|pair| pair == ["problem", "statement"])
 }
 
-/// The note's questions, in order.
-pub(crate) fn questions(text: &str) -> Vec<Question> {
-    let Outline { headings, callouts } = outline(text);
-    // Each with the deepest heading level that ends the work on it, and where
-    // the work on the question before it ends. A question is often followed by
-    // headings of its own level that hold the work on it.
+/// Whether `word` names something to answer, as in `Exercise 3` and `The
+/// question`, and not in `Question finder`.
+fn names_question(folded_title: &str, word: &str) -> bool {
+    folded_title.match_indices(word).any(|(start, _)| {
+        let is_word = |text: &str, character: Option<char>| {
+            text.is_empty() || !character.is_some_and(char::is_alphanumeric)
+        };
+        let before = folded_title.get(..start).unwrap_or_default();
+        let after = folded_title.get(start + word.len()..).unwrap_or_default();
+        let next: &str = after
+            .trim_start_matches([' ', '*', '_'])
+            .split(|character: char| !character.is_alphanumeric())
+            .next()
+            .unwrap_or_default();
+        let is_name_or_link = next.len() <= 1
+            || next.contains(|character: char| character.is_ascii_digit())
+            || next.chars().all(|character| "ivx".contains(character))
+            || matches!(
+                next,
+                "of" | "on"
+                    | "about"
+                    | "to"
+                    | "for"
+                    | "from"
+                    | "in"
+                    | "with"
+                    | "is"
+                    | "are"
+                    | "and"
+                    | "de"
+                    | "du"
+                    | "des"
+                    | "sur"
+                    | "pour"
+                    | "et"
+            );
+        is_word(before, before.chars().next_back())
+            && is_word(after, after.chars().next())
+            && is_name_or_link
+    })
+}
+
+/// The `3` of `Exercise 3 (a)`.
+fn exercise_number(folded_title: &str) -> Option<&str> {
+    let (_, after) = folded_title
+        .split_once("exercise")
+        .or_else(|| folded_title.split_once("exercice"))?;
+    after
+        .trim_start()
+        .split(|character: char| !character.is_alphanumeric() && character != '.')
+        .next()
+        .map(|number| number.trim_end_matches('.'))
+}
+
+/// A place in the note that can hold a question, and what its text asks.
+struct Candidate {
+    source: Range<usize>,
+    /// What to show for the whole of it. Without it the note has moved on to
+    /// something that asks nothing, which still ends the question before it.
+    asked: Option<String>,
+    statement: Statement,
+    /// The deepest heading level that ends the work on it. A question is often
+    /// followed by headings of its own level that hold the work on it.
+    last_level: usize,
+    /// Where the outermost quote around it starts.
+    quote_start: usize,
+    /// The level of the heading around it when that one has a number or a
+    /// letter. Others of this level are then sections of the note, and not the
+    /// parts of the question.
+    section_level: usize,
+}
+
+/// A question that headings such as `Question 1a` below it can be the work on.
+struct Problem {
+    kind: ProblemKind,
+    /// The number of the exercise it is.
+    number: Option<String>,
+    /// Where the work on it goes on.
+    work: Range<usize>,
+    /// The level of its heading, or of the heading above a callout.
+    level: usize,
+    statement: Statement,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProblemKind {
+    /// Under a heading such as `Problem statement`. All the questions below are its own.
+    Stated,
+    Exercise,
+    Callout,
+}
+
+fn candidates(text: &str, headings: &[Heading], callouts: Vec<QuestionCallout>) -> Vec<Candidate> {
+    let section_level = |heading: &Heading| {
+        part_name(heading.title)
+            .map(|_| heading.level)
+            .unwrap_or_default()
+    };
+    let end_of = |start: usize, level: usize| {
+        headings
+            .iter()
+            .find(|heading| heading.start >= start && heading.level <= level)
+            .map_or(text.len(), |heading| heading.start)
+    };
+    let mut problems = Vec::new();
     let mut found = Vec::new();
-    for callout in &callouts {
-        let level = headings
+    for callout in callouts {
+        let heading = headings
             .iter()
             .take_while(|heading| heading.start < callout.source.start)
-            .last()
-            .map_or(0, |heading| heading.level - 1);
-        found.push((
-            callout.source.clone(),
-            callout.text.clone(),
+            .last();
+        let statement = Statement::with_title(&callout.text);
+        let level = heading.map_or(0, |heading| heading.level);
+        let last_level = level.saturating_sub(1);
+        problems.push(Problem {
+            kind: ProblemKind::Callout,
+            number: None,
+            work: callout.source.end..end_of(callout.source.end, last_level),
             level,
-            callout.quote_start,
-        ));
+            statement: statement.clone(),
+        });
+        found.push(Candidate {
+            source: callout.source,
+            // It is said to be a question, whatever its text is like.
+            asked: statement.asked().or(Some(callout.text)),
+            statement,
+            last_level,
+            quote_start: callout.quote_start,
+            section_level: heading.map(section_level).unwrap_or_default(),
+        });
     }
+    let callout_starts: Vec<usize> = found
+        .iter()
+        .map(|candidate| candidate.source.start)
+        .collect();
+
     for (index, heading) in headings.iter().enumerate() {
         if !is_question_heading(heading.title) {
             continue;
         }
+        let title = fold(heading.title);
+        let is_problem = is_problem_heading(&title);
         let following = headings.get(index + 1..).unwrap_or_default();
-        let section_end = following
-            .iter()
-            .find(|next| next.level <= heading.level)
-            .map_or(text.len(), |next| next.start);
-        if callouts
-            .iter()
-            .any(|callout| (heading.start..section_end).contains(&callout.source.start))
-        {
+        let section = heading.start..end_of(heading.end, heading.level);
+        let gives_way = callout_starts.iter().any(|start| section.contains(start))
+            || (!is_problem
+                && following.iter().any(|next| {
+                    section.contains(&next.start) && is_problem_heading(&fold(next.title))
+                }));
+        if gives_way {
             continue;
         }
+
         let body_end = following.first().map_or(text.len(), |next| next.start);
         let body = text
             .get(heading.end..body_end)
             .unwrap_or_default()
             .trim_end();
-        let question = match body.trim_start() {
-            // The whole question can be in the heading itself.
-            "" => heading.title,
-            body => body,
+        let statement = Statement::new(body);
+        // The whole question can be in the heading itself.
+        let asked = statement.asked().or_else(|| {
+            let (name, asked) = heading.title.split_once([':', '—', '–', '·'])?;
+            (is_question_heading(name) && is_asking(asked)).then(|| heading.title.to_string())
+        });
+        let is_work = problems
+            .iter()
+            .filter(|problem| problem.work.contains(&heading.start))
+            .max_by_key(|problem| problem.work.start)
+            .is_some_and(|problem| {
+                let names_part = part_name(heading.title)
+                    .is_some_and(|name| problem.statement.part_at([&name].into_iter()).is_some());
+                let is_inside = heading.level > problem.level;
+                names_part
+                    || (is_inside
+                        && match problem.kind {
+                            ProblemKind::Stated => true,
+                            ProblemKind::Exercise => {
+                                asked.is_none()
+                                    && (names_question(&title, "question")
+                                        || exercise_number(&title) == problem.number.as_deref())
+                            }
+                            ProblemKind::Callout => false,
+                        })
+            });
+        if is_work {
+            continue;
+        }
+        // The questions before it are done.
+        problems
+            .retain(|problem| problem.level < heading.level || problem.work.start > heading.start);
+        let kind = if is_problem {
+            Some(ProblemKind::Stated)
+        } else {
+            // `Question 2` is no part of a `Question 1` that has a list.
+            (!names_question(&title, "question") && asked.is_some())
+                .then_some(ProblemKind::Exercise)
         };
-        found.push((
-            heading.start..heading.end + body.len(),
-            question.to_string(),
-            heading.level - 1,
-            heading.start,
-        ));
+        problems.extend(kind.map(|kind| Problem {
+            kind,
+            number: exercise_number(&title).map(str::to_string),
+            work: heading.end..end_of(heading.end, heading.level - 1),
+            level: heading.level,
+            statement: statement.clone(),
+        }));
+        found.push(Candidate {
+            source: heading.start..heading.end + body.len(),
+            asked,
+            statement,
+            last_level: heading.level - 1,
+            quote_start: heading.start,
+            section_level: section_level(heading),
+        });
     }
-    found.sort_by_key(|(source, ..)| source.start);
-
-    let starts: Vec<(usize, usize)> = found
-        .iter()
-        .map(|(source, _, _, quote_start)| (source.start, *quote_start))
-        .collect();
+    found.sort_by_key(|candidate| candidate.source.start);
     found
-        .into_iter()
-        .enumerate()
-        .map(|(index, (source, body, last_level, _))| {
-            let next_question = match starts.get(index + 1) {
-                // Both can be inside the same callout.
-                Some((start, quote_start)) if *quote_start < source.end => *start,
-                Some((_, quote_start)) => *quote_start,
-                None => text.len(),
-            };
-            let scope_end = headings
-                .iter()
-                .find(|heading| heading.start >= source.end && heading.level <= last_level)
-                .map_or(next_question, |heading| heading.start.min(next_question));
-            Question {
-                source,
-                text: body,
-                scope_end,
-            }
-        })
-        .collect()
 }
 
-/// The note's questions, with each split at the headings that go from one of
-/// its parts to another. The pieces of one question follow each other.
-pub(crate) fn questions_by_part(text: &str) -> Vec<Question> {
-    let headings = outline(text).headings;
-    let mut split = Vec::new();
-    for question in questions(text) {
-        let mut current = question.clone();
-        // The parts named by the headings around this place, outermost first.
-        let mut parts: Vec<(usize, char)> = Vec::new();
-        for heading in &headings {
-            if !(question.source.end..question.scope_end).contains(&heading.start) {
-                continue;
+/// The note's questions, in order. One is here once for each of its parts that
+/// a heading below it names, and these follow each other.
+pub(crate) fn questions(text: &str) -> Vec<Question> {
+    let Outline { headings, callouts } = outline(text);
+    let candidates = candidates(text, &headings, callouts);
+    let mut questions = Vec::new();
+    for (index, candidate) in candidates.iter().enumerate() {
+        let next_question = match candidates.get(index + 1) {
+            // Both can be inside the same callout.
+            Some(next) if next.quote_start < candidate.source.end => next.source.start,
+            Some(next) => next.quote_start,
+            None => text.len(),
+        };
+        let work: Vec<&Heading> = headings
+            .iter()
+            .skip_while(|heading| heading.start < candidate.source.end)
+            .take_while(|heading| {
+                heading.level > candidate.last_level && heading.start < next_question
+            })
+            .collect();
+        let scope_end = headings
+            .iter()
+            .find(|heading| {
+                heading.start >= candidate.source.end && heading.level <= candidate.last_level
+            })
+            .map_or(next_question, |heading| heading.start.min(next_question));
+        let Some(asked) = candidate.asked.as_ref().filter(|asked| !asked.is_empty()) else {
+            continue;
+        };
+        let mut current = Question {
+            source: candidate.source.clone(),
+            text: asked.clone(),
+            scope_end,
+        };
+        // The names of the headings around this place, outermost first.
+        let mut names: Vec<(usize, PartPath)> = Vec::new();
+        for heading in work {
+            names.retain(|(level, _)| *level < heading.level);
+            if heading.level > candidate.section_level {
+                names.extend(part_name(heading.title).map(|name| (heading.level, name)));
             }
-            parts.retain(|(level, _)| *level < heading.level);
-            parts.extend(part_name(heading.title).map(|name| (heading.level, name)));
-            let text = parts
-                .iter()
-                .rev()
-                .find_map(|(_, name)| part_text(&question.text, *name))
-                .unwrap_or(&question.text);
+            let text = candidate
+                .statement
+                .part_at(names.iter().map(|(_, name)| name))
+                .and_then(|part| candidate.statement.asked_in(&part))
+                .unwrap_or_else(|| asked.clone());
             if text != current.text {
-                current.scope_end = heading.start;
-                split.push(current);
-                current = Question {
-                    text: text.to_string(),
-                    ..question.clone()
+                let next = Question {
+                    text,
+                    ..current.clone()
                 };
+                current.scope_end = heading.start;
+                questions.push(std::mem::replace(&mut current, next));
             }
         }
-        split.push(current);
+        questions.push(current);
     }
-    split
+    questions
 }
 
 /// The question being worked on at `offset`.
@@ -812,93 +1080,16 @@ pub(crate) fn question_at(questions: &[Question], offset: usize) -> Option<&Ques
         .find(|question| question.source.start <= offset && offset < question.scope_end)
 }
 
-/// The part of a question a heading names: `Part b`, `Exercise 1 (b)`, or
-/// `(b)` or `b)` at its start. Elsewhere a letter can be a symbol or a unit.
-pub(crate) fn part_name(heading: &str) -> Option<char> {
-    let words = heading
-        .split_whitespace()
-        .map(|word| word.trim_matches(['#', '*', '_', ':', '.', ',', '-', '–', '—']))
-        .filter(|word| !word.is_empty());
-    let mut after_part = false;
-    let mut after_number = false;
-    for (index, word) in words.enumerate() {
-        let closed = word.ends_with(')');
-        let letter = word.strip_prefix('(').unwrap_or(word);
-        let letter = letter.strip_suffix(')').unwrap_or(letter);
-        let mut characters = letter.chars();
-        if let (Some(name), None) = (characters.next(), characters.next())
-            && name.is_ascii_alphabetic()
-            && (after_part || (closed && (after_number || index == 0)))
-        {
-            return Some(name.to_ascii_lowercase());
-        }
-        after_part = word.eq_ignore_ascii_case("part");
-        after_number = word.ends_with(|character: char| character.is_ascii_digit());
-    }
-    None
-}
-
-/// The text of one part, from its `(b)` or `b)` up to the next part's.
-pub(crate) fn part_text(question: &str, part: char) -> Option<&str> {
-    let next = char::from_u32(part as u32 + 1)?;
-    // Parts can be mentioned before they start, as in "(a) and (b) are
-    // independent", so one that opens a sentence comes first.
-    [("(", true), ("", true), ("(", false), ("", false)]
-        .into_iter()
-        .find_map(|(open, opens_sentence)| {
-            let marker = part_marker(question, part, open, opens_sentence, 0)?;
-            let end = part_marker(question, next, open, opens_sentence, marker.end)
-                .or_else(|| part_marker(question, next, open, false, marker.end))
-                .map_or(question.len(), |marker| marker.start);
-            question.get(marker.start..end).map(str::trim)
-        })
-}
-
-/// Where a part starts after `from`: its marker, with the emphasis before it.
-fn part_marker(
-    question: &str,
-    part: char,
-    open: &str,
-    opens_sentence: bool,
-    from: usize,
-) -> Option<Range<usize>> {
-    let marker = format!("{open}{part})");
-    question
-        .to_ascii_lowercase()
-        .match_indices(&marker)
-        .filter(|(start, _)| *start >= from)
-        .find_map(|(start, _)| {
-            let before = question.get(..start)?.trim_end_matches(['*', '_']);
-            let end = start + marker.len();
-            let after = question.get(end..)?;
-            let stands_alone = (before.is_empty() || before.ends_with(char::is_whitespace))
-                && (after.is_empty()
-                    || after.starts_with(|character: char| {
-                        character.is_whitespace() || matches!(character, '*' | '_' | ':')
-                    }));
-            let line = before.rsplit('\n').next().unwrap_or_default();
-            // `b)` alone is also how "(see figure b)" ends.
-            let closes_aside = open.is_empty() && line.rfind('(') > line.rfind(')');
-            let is_part = stands_alone
-                && !closes_aside
-                && (!opens_sentence
-                    || !line.contains(char::is_alphanumeric)
-                    || line
-                        .trim_end_matches([' ', '\t', '*', '_'])
-                        .ends_with(['.', ':', ';', '?', '!']));
-            is_part.then_some(before.len()..end)
-        })
-}
-
 // --- Text to draw ---
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct PieceStyle {
     pub bold: bool,
     pub italic: bool,
     pub code: bool,
 }
 
+#[derive(Clone)]
 pub(crate) enum Piece {
     Text {
         text: SharedString,
@@ -914,7 +1105,7 @@ pub(crate) type Word = Vec<Piece>;
 const FORMULA_MARKS: RangeInclusive<char> = '\u{e000}'..='\u{f8ff}';
 
 /// A question as words that flow one after the other. The strip has room for
-/// three rows, so paragraphs, lists and displayed formulas all run on.
+/// two rows, so paragraphs, lists and displayed formulas all run on.
 pub(crate) fn words(markdown: &str) -> Vec<Word> {
     let text = on_one_line(markdown);
     let mut formulas = Vec::new();
