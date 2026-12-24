@@ -17,6 +17,11 @@ impl Pane {
         self.tab_bar_state.is_seen
     }
 
+    /// Whether the files in the pane are enough for the bar where it is there for several.
+    fn has_several(&self) -> bool {
+        self.items.len() > 1 || self.pinned_tab_count > 0
+    }
+
     pub(super) fn update_tab_bar_seen(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
         self.tab_bar_state.is_dragged_over &= cx.has_active_drag();
         let is_wanted = if let Some(should_display) = self.should_display_tab_bar.clone() {
@@ -26,9 +31,7 @@ impl Pane {
                 TabBarVisibility::Always => true,
                 TabBarVisibility::Never => false,
                 TabBarVisibility::WhenSeveral => {
-                    self.items.len() > 1
-                        || self.pinned_tab_count > 0
-                        || self.tab_bar_state.is_dragged_over
+                    self.has_several() || self.tab_bar_state.is_dragged_over
                 }
             }
         };
@@ -56,11 +59,18 @@ impl Workspace {
     /// Whether the bar with the open files is above the item now. For something inside an item
     /// the active pane answers.
     pub fn is_tab_bar_seen_above(&self, item_id: EntityId, cx: &App) -> bool {
+        self.pane_of_or_active(item_id, cx).is_tab_bar_seen()
+    }
+
+    /// Whether the bar would be above the item now if it were there for several files.
+    pub fn has_several_above(&self, item_id: EntityId, cx: &App) -> bool {
+        self.pane_of_or_active(item_id, cx).has_several()
+    }
+
+    fn pane_of_or_active<'a>(&self, item_id: EntityId, cx: &'a App) -> &'a Pane {
         self.pane_for_item_id(item_id)
-            .as_ref()
-            .unwrap_or_else(|| self.active_pane())
+            .unwrap_or_else(|| self.active_pane().clone())
             .read(cx)
-            .is_tab_bar_seen()
     }
 }
 
@@ -153,10 +163,16 @@ mod tests {
                 pane.toggle_pin_tab(&TogglePinTab, window, cx);
             });
         };
-        toggle_pin(cx);
-        assert!(is_seen(&pane, cx));
-        toggle_pin(cx);
-        assert!(!is_seen(&pane, cx));
+        for is_pinned in [true, false] {
+            toggle_pin(cx);
+            assert_eq!(is_seen(&pane, cx), is_pinned);
+            // What the command asks that brings the bar back.
+            let has_several = workspace.read_with(cx, |workspace, cx| {
+                let item = workspace.active_item(cx).expect("an open item");
+                workspace.has_several_above(item.item_id(), cx)
+            });
+            assert_eq!(has_several, is_pinned);
+        }
 
         show(TabBarVisibility::Always, cx);
         assert!(is_seen(&pane, cx));

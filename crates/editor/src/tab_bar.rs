@@ -3,6 +3,11 @@
 use super::*;
 use settings::TabBarVisibility;
 
+/// How the bar was shown before the command hid it.
+struct ShownBefore(TabBarVisibility);
+
+impl gpui::Global for ShownBefore {}
+
 impl Editor {
     /// Whether the bar with the open files is above this editor now.
     pub(crate) fn is_below_tab_bar(&self, cx: &Context<Self>) -> bool {
@@ -21,18 +26,27 @@ impl Editor {
         let Some(workspace) = self.workspace() else {
             return;
         };
-        let is_shown = match TabBarSettings::get_global(cx).show {
+        let show = TabBarSettings::get_global(cx).show;
+        let is_shown = match show {
             TabBarVisibility::Always => true,
             TabBarVisibility::Never => false,
             TabBarVisibility::WhenSeveral => self.is_below_tab_bar(cx),
         };
+        let was_always = cx
+            .try_global::<ShownBefore>()
+            .is_some_and(|before| before.0 == TabBarVisibility::Always);
+        let new_show = if is_shown {
+            cx.set_global(ShownBefore(show));
+            TabBarVisibility::Never
+        } else if !was_always && workspace.read(cx).has_several_above(cx.entity_id(), cx) {
+            // It comes back as it does by itself, and goes with the last but one of the files.
+            TabBarVisibility::WhenSeveral
+        } else {
+            TabBarVisibility::Always
+        };
         let fs = workspace.read(cx).app_state().fs.clone();
         update_settings_file(fs, cx, move |setting, _| {
-            setting.tab_bar.get_or_insert_default().show = Some(if is_shown {
-                TabBarVisibility::Never
-            } else {
-                TabBarVisibility::Always
-            });
+            setting.tab_bar.get_or_insert_default().show = Some(new_show);
         });
     }
 }
@@ -65,6 +79,26 @@ mod tests {
     use project::{FakeFs, Project};
     use settings::SettingsStore;
     use util::path;
+
+    /// Returns the settings that are written then.
+    async fn toggle(
+        editor: &Entity<Editor>,
+        workspace: &Entity<Workspace>,
+        cx: &mut VisualTestContext,
+    ) -> String {
+        editor.update_in(cx, |editor, window, cx| {
+            editor.toggle_tab_bar(&ToggleTabBar, window, cx);
+        });
+        cx.run_until_parked();
+        let fs = workspace.read_with(cx, |workspace, _| workspace.app_state().fs.clone());
+        let file = fs
+            .as_fake()
+            .files()
+            .into_iter()
+            .find(|file| file.ends_with("settings.json"))
+            .expect("a settings file");
+        fs.load(&file).await.expect("the settings are written")
+    }
 
     #[gpui::test]
     async fn test_what_goes_by_the_bar_asks_whether_it_is_seen(cx: &mut TestAppContext) {
@@ -119,22 +153,24 @@ mod tests {
             }
 
             let editor = editors.last().expect("an open file");
-            editor.update_in(cx, |editor, window, cx| {
-                editor.toggle_tab_bar(&ToggleTabBar, window, cx);
-            });
-            cx.run_until_parked();
-            let fs = workspace.read_with(cx, |workspace, _| workspace.app_state().fs.clone());
-            let file = fs
-                .as_fake()
-                .files()
-                .into_iter()
-                .find(|file| file.ends_with("settings.json"))
-                .expect("a settings file");
-            let written = fs.load(&file).await.expect("the settings are written");
+            let written = toggle(editor, &workspace, cx).await;
             assert!(
                 written.contains(&format!("\"show\": {is_alone}")),
                 "{written}"
             );
+        }
+
+        // It comes back as it was: among several not to stay with the last of them.
+        for (before, name) in [
+            (TabBarVisibility::Always, "true"),
+            (TabBarVisibility::WhenSeveral, "\"when_several\""),
+        ] {
+            show(before, cx);
+            let written = toggle(&editors[0], &workspace, cx).await;
+            assert!(written.contains("\"show\": false"), "{written}");
+            show(TabBarVisibility::Never, cx);
+            let written = toggle(&editors[0], &workspace, cx).await;
+            assert!(written.contains(&format!("\"show\": {name}")), "{written}");
         }
 
         // A file alone in the other half of the window, where the keys are.
