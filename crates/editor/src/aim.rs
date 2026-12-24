@@ -26,6 +26,8 @@ pub(crate) struct FirstPress {
     place: Anchor,
     /// Of the text then, since a place in text that was put in anew means nothing.
     edit_count: usize,
+    /// Whether other text was under the mouse at a press after it.
+    has_moved: bool,
 }
 
 impl Editor {
@@ -41,14 +43,16 @@ impl Editor {
     ) -> DisplayPoint {
         let map = self.display_snapshot(cx);
         if click_count > 1 {
-            return self
-                .first_press
-                .as_ref()
-                .filter(|first| {
-                    (at - first.at).magnitude() < f64::from(STILL_DISTANCE)
-                        && first.edit_count == map.buffer_snapshot().edit_count()
-                })
-                .map_or(position, |first| first.place.to_display_point(&map));
+            let first = self.first_press.as_mut().filter(|first| {
+                (at - first.at).magnitude() < f64::from(STILL_DISTANCE)
+                    && first.edit_count == map.buffer_snapshot().edit_count()
+            });
+            let Some(first) = first else {
+                return position;
+            };
+            let place = first.place.to_display_point(&map);
+            first.has_moved = place != position;
+            return place;
         }
         let place = map
             .buffer_snapshot()
@@ -57,6 +61,7 @@ impl Editor {
             at,
             place,
             edit_count: map.buffer_snapshot().edit_count(),
+            has_moved: false,
         });
         position
     }
@@ -99,14 +104,19 @@ impl Editor {
         self.put_pending_cursor(place, window, cx);
     }
 
-    /// Whether the mouse has stayed where it was pressed with an aim, so that nothing is selected
-    /// yet. Once it has not, the selection starts where it would without the aim.
+    /// Whether the mouse has stayed where it was pressed with an aim, or where a word was double
+    /// clicked that is not under it any more, so that nothing else is selected yet. Once it has
+    /// not, the selection starts where it would without the aim.
     pub(crate) fn is_still_aimed(
         &mut self,
         mouse: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if let Some(first) = self.first_press.as_mut().filter(|first| first.has_moved) {
+            first.has_moved = (mouse - first.at).magnitude() < f64::from(STILL_DISTANCE);
+            return first.has_moved;
+        }
         let Some(AimedPress {
             at,
             unaimed: Some(unaimed),

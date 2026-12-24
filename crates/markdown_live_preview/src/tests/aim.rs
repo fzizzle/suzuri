@@ -510,3 +510,61 @@ async fn test_a_double_click_in_the_title_of_a_callout_selects_the_word(cx: &mut
     click_again(at, 2, &mut cx);
     cx.assert_editor_state("top\n\n> [!note] Some **«boldˇ»** title\n> text\n");
 }
+
+#[gpui::test]
+async fn test_a_hand_that_shakes_in_a_double_click_selects_only_the_word(cx: &mut TestAppContext) {
+    let mut cx = open(&format!("ˇ{MARKED}"), cx).await;
+    let at = in_sign(5., &mut cx);
+    click_again(at, 1, &mut cx);
+    cx.cx.simulate_event(gpui::MouseDownEvent {
+        position: at,
+        button: MouseButton::Left,
+        modifiers: Modifiers::none(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    draw(&mut cx);
+    // The stars are under the mouse by now.
+    let beside = at + gpui::point(gpui::px(1.), gpui::px(1.));
+    cx.cx
+        .simulate_mouse_move(beside, MouseButton::Left, Modifiers::none());
+    draw(&mut cx);
+    cx.assert_editor_state("top\n\nsome **«workˇ»** here and *there*\n");
+    // A mouse that is really dragged goes on from the word.
+    let far = at + gpui::point(gpui::px(150.), gpui::px(0.));
+    cx.cx
+        .simulate_mouse_move(far, MouseButton::Left, Modifiers::none());
+    draw(&mut cx);
+    let selected = cx.update_editor(|editor, _, cx| {
+        let map = editor.display_snapshot(cx);
+        let range = editor.selections.newest::<Point>(&map).range();
+        editor
+            .buffer()
+            .read(cx)
+            .snapshot(cx)
+            .text_for_range(range)
+            .collect::<String>()
+    });
+    assert!(selected.starts_with("work** here"), "{selected}");
+}
+
+/// The first press keeps the selection, in case it is dragged, and only letting go ends it.
+#[gpui::test]
+async fn test_a_double_click_on_selected_text_selects_the_word(cx: &mut TestAppContext) {
+    let mut cx = open("top\n\n«some **work** here and *there*ˇ»\n", cx).await;
+    // The last letter, with the marks of both words shown.
+    let start = cx.pixel_position("top\n\nˇsome **work** here and *there*\n");
+    let next = cx.pixel_position("top\n\nsˇome **work** here and *there*\n");
+    cx.set_state("top\n\n«some **work** here and *there*ˇ»\n");
+    draw(&mut cx);
+    let shown = cx.display_text();
+    let line = shown.lines().nth(2).expect("the line is drawn");
+    let letter = line.rfind("re").expect("the word is drawn") + 1;
+    let at = gpui::point(
+        start.x + (next.x - start.x) * (letter as f32 + 0.3),
+        start.y,
+    );
+    click_again(at, 1, &mut cx);
+    click_again(at, 2, &mut cx);
+    cx.assert_editor_state("top\n\nsome **work** here and *«thereˇ»*\n");
+}
