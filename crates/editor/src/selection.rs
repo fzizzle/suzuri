@@ -1431,9 +1431,14 @@ impl Editor {
         self.columnar_selection_state.take();
         if let Some(pending_mode) = self.selections.pending_mode() {
             let snapshot = self.display_snapshot(cx);
+            let buffer = snapshot.buffer_snapshot();
+            let is_cursor = self.selections.pending_anchor().is_some_and(|selection| {
+                selection.start.to_offset(buffer) == selection.end.to_offset(buffer)
+            });
             // SUZURI: Whole lines end where the next one starts. Expanded, they would take in all of
-            // a block that is drawn in place of that one.
-            let selections = if matches!(pending_mode, SelectMode::Line(_)) {
+            // a block that is drawn in place of that one. A cursor in the text of such a block has
+            // selected none of it, and the next letter would replace it all.
+            let selections = if is_cursor || matches!(pending_mode, SelectMode::Line(_)) {
                 self.selections
                     .all_unexpanded::<MultiBufferOffset>(&snapshot)
             } else {

@@ -55,6 +55,7 @@ use util::ResultExt as _;
 use aim::{DrawnFormula, OnFormulaPress, PressedSign};
 pub use ask_again::AskMeLater;
 use before_edit::SourceForCommand;
+use beside::Beside;
 use callout_title::CalloutTitle;
 use column::TextRoom;
 pub use formula_text::{
@@ -3863,7 +3864,12 @@ fn clip_block_to_text_area(
                 .map(|bounds| bounds.left() + gutter_width)
         });
         match text_left {
-            Some(text_left) => ClipLeft { text_left, child }.into_any_element(),
+            Some(text_left) => ClipLeft {
+                text_left,
+                beside: Beside::new(&editor, indent_columns, block_cx),
+                child,
+            }
+            .into_any_element(),
             None => child,
         }
     })
@@ -3871,6 +3877,7 @@ fn clip_block_to_text_area(
 
 struct ClipLeft {
     text_left: gpui::Pixels,
+    beside: Option<Beside>,
     child: gpui::AnyElement,
 }
 
@@ -3886,7 +3893,7 @@ impl ClipLeft {
 
 impl gpui::Element for ClipLeft {
     type RequestLayoutState = ();
-    type PrepaintState = ();
+    type PrepaintState = Option<gpui::Hitbox>;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -3912,13 +3919,23 @@ impl gpui::Element for ClipLeft {
         &mut self,
         _id: Option<&gpui::GlobalElementId>,
         _inspector_id: Option<&gpui::InspectorElementId>,
-        _bounds: gpui::Bounds<gpui::Pixels>,
+        bounds: gpui::Bounds<gpui::Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
         let mask = self.mask(window);
-        window.with_content_mask(Some(mask), |window| self.child.prepaint(window, cx));
+        window.with_content_mask(Some(mask), |window| {
+            let hitbox = self.beside.as_ref().map(|beside| {
+                let line = gpui::Bounds::from_corners(
+                    gpui::point(self.text_left, bounds.top()),
+                    gpui::point(beside.right, bounds.bottom()),
+                );
+                window.insert_hitbox(line, gpui::HitboxBehavior::Normal)
+            });
+            self.child.prepaint(window, cx);
+            hitbox
+        })
     }
 
     fn paint(
@@ -3927,10 +3944,13 @@ impl gpui::Element for ClipLeft {
         _inspector_id: Option<&gpui::InspectorElementId>,
         _bounds: gpui::Bounds<gpui::Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
-        _prepaint: &mut Self::PrepaintState,
+        hitbox: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
+        if let Some((beside, hitbox)) = self.beside.take().zip(hitbox.take()) {
+            beside.listen(hitbox, window);
+        }
         let mask = self.mask(window);
         window.with_content_mask(Some(mask), |window| self.child.paint(window, cx));
     }
@@ -8257,6 +8277,31 @@ fn image_width_range(image_markdown: &str) -> Option<Range<usize>> {
 /// An Obsidian-style image widget: click to select, showing a border, a
 /// corner drag handle that resizes by rewriting `|width` into the source,
 /// and a code button that reveals the raw markdown.
+/// Selects a picture that was pressed. The cursor goes after it on its line, or what is typed next
+/// would go to where the cursor was before. A callout's body shows a copy, which has none.
+fn select_image(
+    editor: &mut Editor,
+    range: Range<Anchor>,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    if !editor.read_only(cx) {
+        refocus_main_editor(editor, window, cx);
+        let place = range.end.to_offset(&editor.buffer().read(cx).snapshot(cx));
+        let effects = editor::SelectionEffects::no_scroll();
+        editor.change_selections(effects, window, cx, |selections| {
+            selections.select_ranges([place..place]);
+        });
+    }
+    // Moving the cursor ends the selection of a picture.
+    cx.defer_in(window, move |editor, _, cx| {
+        if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+            addon.selected_image = Some(range);
+        }
+        cx.notify();
+    });
+}
+
 fn render_image_block(
     markdown: Entity<Markdown>,
     editor: WeakEntity<Editor>,
@@ -8317,6 +8362,7 @@ fn render_image_block(
                 })
                 .unwrap_or(false);
 
+        let read_editor = editor.clone();
         let select_editor = editor.clone();
         let select_range = range.clone();
         let reveal_editor = editor.clone();
@@ -8447,6 +8493,18 @@ fn render_image_block(
                         })
                     },
                 )
+            })
+            // Beside it a press is one beside text.
+            .when(!look.is_reading(), |this| {
+                this.cursor(reading::widget_cursor(&select_editor, block_cx.app))
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        cx.stop_propagation();
+                        select_editor
+                            .update(cx, |editor, cx| {
+                                select_image(editor, select_range.clone(), window, cx)
+                            })
+                            .log_err();
+                    })
             });
 
         if selected {
@@ -8519,20 +8577,14 @@ fn render_image_block(
             block_cx.app,
         );
         room.in_the_middle(content)
-            .cursor(reading::widget_cursor(&select_editor, block_cx.app))
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                cx.stop_propagation();
-                if reading::is_read(&select_editor, cx) {
-                    return reading::press_widget(&select_editor, window, cx);
-                }
-                select_editor
-                    .update(cx, |editor, cx| {
-                        if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-                            addon.selected_image = Some(select_range.clone());
-                        }
-                        cx.notify();
-                    })
-                    .log_err();
+            .when(look.is_reading(), |this| {
+                this.cursor(gpui::CursorStyle::Arrow).on_mouse_down(
+                    MouseButton::Left,
+                    move |_, window, cx| {
+                        cx.stop_propagation();
+                        reading::press_widget(&read_editor, window, cx);
+                    },
+                )
             })
             // The editor's own right-click menu acts on the markdown buffer,
             // so its "Reveal in Finder" would open the note's folder, not the
@@ -11005,7 +11057,14 @@ fn render_frontmatter_block(
 
             table = table.child(
                 h_flex()
+                    .relative()
                     .items_stretch()
+                    .children(page::table_row_place(
+                        &editor,
+                        index,
+                        block_cx.block_id,
+                        block_cx.app,
+                    ))
                     .child(
                         div()
                             .w(rems(9.))
@@ -11077,11 +11136,12 @@ fn render_frontmatter_block(
             .w(room.right())
             .pb(gpui::px(4.))
             .group("mdlp-frontmatter")
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
+            .when(is_read, |this| {
+                this.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             })
             .child(
                 v_flex()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     // Zed's markdown preview leaves generous air above the
                     // frontmatter table; without it the card hugs the tab
                     // bar. The padding lives on this opaquely-painted wrapper
@@ -14010,6 +14070,7 @@ fn heading_level(node: tree_sitter::Node) -> u32 {
 mod aim;
 mod ask_again;
 mod before_edit;
+mod beside;
 mod callout_title;
 mod column;
 mod comments;

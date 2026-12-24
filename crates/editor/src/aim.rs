@@ -30,6 +30,12 @@ impl Editor {
         });
     }
 
+    /// Where the button went down for the press that is aimed, and what it is aimed at. `None` once
+    /// the mouse has selected text with it.
+    pub fn aimed_press(&self) -> Option<(Point<Pixels>, Anchor)> {
+        self.aimed_press.as_ref().map(|aim| (aim.at, aim.place))
+    }
+
     /// Moves the cursor that a press at `at` has just put down to where the press was aimed.
     pub(crate) fn follow_aim(
         &mut self,

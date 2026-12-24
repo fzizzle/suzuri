@@ -15,6 +15,7 @@ mod aim;
 mod ask_again;
 mod autoplay;
 mod before_edit;
+mod beside;
 mod callout_title;
 mod column;
 mod comments;

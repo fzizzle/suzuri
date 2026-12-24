@@ -25,7 +25,8 @@ use text::Bias;
 
 use crate::{
     AppliedBlock, BlockMarker, BlockRenderKind, CalloutParent, CalloutSyntax, LivePreviewAddon,
-    MathCache, MathEntry, callout_body, plain_quote_body, quarto_callout_body,
+    MathCache, MathEntry, callout_body, parse_frontmatter_properties, plain_quote_body,
+    quarto_callout_body, quote_line_prefix_len,
     reading::{is_reading, marks_result, selected_on_page},
     sheet::pieces,
 };
@@ -269,8 +270,8 @@ pub(crate) fn placed_ink_within(
     placed(editor, Part::Ink { around }, child, block_id, cx)
 }
 
-/// Goes into a row of a table, over all of it, and records where the row is
-/// drawn. The header is the first one.
+/// Goes into a row of a table or of the properties, over all of it, and records
+/// where the row is drawn. The header of a table is the first one.
 pub(crate) fn table_row_place(
     editor: &WeakEntity<Editor>,
     index: usize,
@@ -314,6 +315,29 @@ pub(crate) fn drawn_block(
 ) -> Option<Bounds<Pixels>> {
     let places = addon.places.lock();
     places.drawn.blocks.get(&(editor, block))?.whole
+}
+
+/// The start or the end of the line that a widget draws at the height `y` of the window, or of the
+/// one nearest to it.
+pub(crate) fn end_of_line(
+    editor_id: EntityId,
+    editor: &Editor,
+    widget: &AppliedBlock,
+    y: Pixels,
+    is_start: bool,
+    cx: &App,
+) -> Option<text::Point> {
+    Some(Page::of(editor_id, editor, cx)?.end_of_line(widget, y, is_start))
+}
+
+/// Where the formula, picture or table of a block was drawn last.
+pub(crate) fn drawn_ink(
+    editor: EntityId,
+    addon: &LivePreviewAddon,
+    block: CustomBlockId,
+) -> Option<Bounds<Pixels>> {
+    let places = addon.places.lock();
+    places.drawn.blocks.get(&(editor, block))?.ink
 }
 
 /// Where the row of a formula with the text at `position` was drawn last, from the top of the
@@ -741,6 +765,83 @@ impl<'a> Page<'a> {
         })
     }
 
+    /// See [`end_of_line`].
+    fn end_of_line(&self, applied: &AppliedBlock, y: Pixels, is_start: bool) -> text::Point {
+        let place = self
+            .body_around(&self.offsets(&applied.range))
+            .and_then(|body| body.end_of_row(y, is_start));
+        if let Some(place) = place {
+            return place;
+        }
+        let row = self.row_in_widget(applied, y);
+        let line_len = self.snapshot.line_len(MultiBufferRow(row));
+        if !is_start {
+            return text::Point::new(row, line_len);
+        }
+        let line: String = self
+            .snapshot
+            .text_for_range(text::Point::new(row, 0)..text::Point::new(row, line_len))
+            .collect();
+        let start = applied.range.start.to_point(&self.snapshot);
+        let first_sign = match &applied.kind {
+            // What makes it a callout is not text to write before.
+            BlockRenderKind::Callout { .. } if row == start.row => line.len(),
+            BlockRenderKind::Callout { .. } | BlockRenderKind::Quote => {
+                quote_line_prefix_len(&line, applied.indent_columns)
+            }
+            _ => line.len() - line.trim_start().len(),
+        };
+        text::Point::new(row, first_sign as u32).max(start)
+    }
+
+    fn row_in_widget(&self, applied: &AppliedBlock, y: Pixels) -> u32 {
+        let start = applied.range.start.to_point(&self.snapshot).row;
+        let end = applied.range.end.to_point(&self.snapshot);
+        let end = if end.column == 0 && end.row > start {
+            end.row - 1
+        } else {
+            end.row
+        };
+        let index = self.nearest_table_row(applied, y);
+        let row = match &applied.kind {
+            BlockRenderKind::Table(_) => index.map(|index| match index {
+                0 => start,
+                // Below the header is the line that is not drawn.
+                _ => start + 1 + index as u32,
+            }),
+            BlockRenderKind::Frontmatter => index.and_then(|index| {
+                let source = self.text(self.offsets(&applied.range));
+                let property = parse_frontmatter_properties(&source)
+                    .into_iter()
+                    .nth(index)?;
+                let before = &source[..property.value_span.start];
+                Some(start + before.matches('\n').count() as u32)
+            }),
+            _ => None,
+        };
+        let row = row.or_else(|| {
+            let whole = self.place(applied)?.whole?;
+            let part = (y - whole.top()) / whole.size.height.max(px(1.));
+            Some(start + (part.max(0.) * (end + 1 - start) as f32) as u32)
+        });
+        row.map_or(start, |row| row.clamp(start, end))
+    }
+
+    /// Which row of a table, or of the properties, is drawn nearest to a height.
+    fn nearest_table_row(&self, applied: &AppliedBlock, y: Pixels) -> Option<usize> {
+        let rows = (0..).map_while(|index| {
+            drawn_table_row(self.editor_id, self.addon, applied.block_id, index)
+        });
+        let mut nearest = None;
+        for (index, row) in rows.enumerate() {
+            nearest = Some(index);
+            if y < row.end {
+                break;
+            }
+        }
+        nearest
+    }
+
     fn place(&self, applied: &AppliedBlock) -> Option<BlockPlace> {
         self.addon
             .places
@@ -1008,6 +1109,38 @@ struct Body<'a> {
 }
 
 impl Body<'_> {
+    /// The start or the end of the row drawn at a height of the window, in the editor that the body
+    /// is in. Lines of the source can go on in one row.
+    fn end_of_row(&self, y: Pixels, is_start: bool) -> Option<text::Point> {
+        let drawn = self.page.drawn.as_ref()?;
+        let text = drawn.bounds();
+        // The title is above the body.
+        if y < text.top() {
+            let row = self.parent.range.start.to_point(&self.parent_snapshot).row;
+            let line_len = self.parent_snapshot.line_len(MultiBufferRow(row));
+            return Some(text::Point::new(row, line_len));
+        }
+        let row = drawn.row_at(y.min(text.bottom() - px(1.)))?;
+        let offset = self.page.offset_of_row(row)?;
+        let snapshot = drawn.snapshot();
+        let place = if snapshot.is_block_line(row) {
+            let widget = self.page.addon.applied_blocks.iter().find(|applied| {
+                let range = self.page.offsets(&applied.range);
+                !applied.below && range.start <= offset && offset <= range.end
+            })?;
+            self.page.end_of_line(widget, y, is_start)
+        } else if is_start {
+            MultiBufferOffset(offset).to_point(&self.page.snapshot)
+        } else {
+            let end = DisplayPoint::new(row, snapshot.line_len(row));
+            let end = snapshot.display_point_to_point(end, Bias::Left);
+            // The body may have been edited since it was drawn.
+            let end = snapshot.buffer_snapshot().anchor_before(end);
+            end.to_point(&self.page.snapshot)
+        };
+        Some(self.parent.position(place, &self.parent_snapshot))
+    }
+
     /// Where the body has a range of the editor that the body is in.
     fn range(&self, outside: &Range<usize>) -> Option<Range<usize>> {
         let snapshot = &self.page.snapshot;

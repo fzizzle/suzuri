@@ -27,7 +27,7 @@ Below the table
 ";
 
 /// A note without anything in the gutter, whose text is 700 points wide where there is room for it.
-async fn open<'a>(cx: &'a mut TestAppContext, note: &str) -> Vault<'a> {
+pub(super) async fn open<'a>(cx: &'a mut TestAppContext, note: &str) -> Vault<'a> {
     let drawing = five("a");
     let files = [
         ("Note.md", note),
@@ -76,7 +76,7 @@ fn toggle_reading(vault: &mut Vault) {
     draw(vault);
 }
 
-fn draw(vault: &mut Vault) {
+pub(super) fn draw(vault: &mut Vault) {
     for _ in 0..3 {
         vault.cx.run_until_parked();
         vault.cx.update(|window, cx| {
@@ -89,7 +89,7 @@ fn draw(vault: &mut Vault) {
 }
 
 #[track_caller]
-fn bounds(vault: &mut Vault, selector: &'static str) -> Bounds<Pixels> {
+pub(super) fn bounds(vault: &mut Vault, selector: &'static str) -> Bounds<Pixels> {
     vault
         .cx
         .debug_bounds(selector)
