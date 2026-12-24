@@ -159,6 +159,18 @@ pub fn deploy_context_menu(
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
+    // SUZURI: begin. See `Addon::context_menu`. Text that is only shown, as in a callout, is left
+    // alone when there is no menu for it: with the focus it would show a cursor of its own.
+    let addon_menu = if editor.custom_context_menu.is_some() {
+        None
+    } else {
+        let menu = editor.addon_context_menu(point, window, cx);
+        if menu.is_none() && !editor.mode().is_full() && editor.read_only(cx) {
+            return;
+        }
+        menu
+    };
+    // SUZURI: end
     if !editor.is_focused(window) {
         window.focus(&editor.focus_handle(cx), cx);
     }
@@ -172,8 +184,7 @@ pub fn deploy_context_menu(
             return;
         };
         menu
-    // SUZURI: See `Addon::context_menu`.
-    } else if let Some(menu) = editor.addon_context_menu(point, window, cx) {
+    } else if let Some(menu) = addon_menu {
         menu
     } else {
         // Don't show context menu for inline editors (only applies to default menu)

@@ -487,3 +487,33 @@ async fn test_the_menu_of_a_page_opens_at_the_mouse(cx: &mut TestAppContext) {
         "{x} {y}"
     );
 }
+
+/// The text of a callout is not written in where it is drawn, so nothing may look as if it were.
+#[gpui::test]
+async fn test_a_right_click_on_the_text_of_a_callout_does_nothing(cx: &mut TestAppContext) {
+    let mut cx = open(
+        "topˇ\n\n> [!note] Box\n> with words in it\n>\n> | a |\n> |---|\n> | b |\n",
+        cx,
+    )
+    .await;
+    cx.update(|window, _| window.activate_window());
+    draw(&mut cx.cx);
+    let body = only_callout_body(&mut cx);
+    let focused = Rc::new(std::cell::Cell::new(0));
+    let _subscription = cx.update(|_, cx| {
+        let focused = focused.clone();
+        cx.subscribe(&body, move |_, event: &EditorEvent, _| {
+            if matches!(event, EditorEvent::Focused) {
+                focused.set(focused.get() + 1);
+            }
+        })
+    });
+    let word = place_of("with words", &body, &mut cx.cx);
+    let cell = cx.cx.debug_bounds("mdlp-cell-0-0").expect("it is drawn");
+    for at in [word, cell.center()] {
+        click(at, MouseButton::Right, &mut cx.cx);
+        assert_eq!(lines(&mut cx.cx), Vec::<&str>::new());
+        assert_eq!(focused.get(), 0, "the callout has no cursor of its own");
+        assert!(cx.update_editor(|editor, window, _| editor.is_focused(window)));
+    }
+}
