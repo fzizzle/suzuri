@@ -9992,7 +9992,7 @@ impl CalloutBodyEditor {
                 // drawn again, and bring the cursor back here.
                 if has_pending_selection {
                     body_editor.update(cx, |body, cx| {
-                        let effects = SelectionEffects::no_scroll();
+                        let effects = editor::SelectionEffects::no_scroll();
                         body.change_selections(effects, window, cx, |selections| {
                             selections.select_ranges([head..head]);
                         });

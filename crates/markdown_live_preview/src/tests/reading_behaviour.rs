@@ -760,6 +760,8 @@ async fn test_what_is_selected_is_copied_as_markdown(cx: &mut TestAppContext) {
 async fn test_a_click_after_one_that_opened_a_callout(cx: &mut TestAppContext) {
     let note = "alpha beta\n\n> [!note] Box\n> gamma delta\n\n> epsilon zeta\n\nomega\n";
     let mut vault = read(cx, &[("Note.md", note)], "Note.md").await;
+    // A press in the gutter selects the line.
+    active(&mut vault).update(vault.cx, |editor, cx| editor.set_show_gutter(false, cx));
     let row_of = |text: &str| {
         let before = &note[..note.find(text).expect("in the note")];
         before.matches('\n').count() as u32
