@@ -401,3 +401,15 @@ async fn test_properties_stand_where_they_were(cx: &mut TestAppContext) {
     toggle_reading(&mut vault);
     assert_eq!(line_of(&mut vault, "Text"), written);
 }
+
+#[gpui::test]
+async fn test_the_first_line_of_a_new_note_does_not_move(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        window.focus(&editor.focus_handle(cx), cx);
+    });
+    let empty = line_of(&mut vault, "");
+    vault.cx.simulate_input("T");
+    draw(&mut vault);
+    assert_eq!(line_of(&mut vault, "T"), empty);
+}

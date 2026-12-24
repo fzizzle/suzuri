@@ -305,7 +305,11 @@ pub(crate) fn set_room_above_title(
 
 /// In rows. `None` when the note does not begin with text.
 fn room_above_title(markers: &MarkerSet, snapshot: &MultiBufferSnapshot, cx: &App) -> Option<f32> {
-    if snapshot.is_line_blank(MultiBufferRow(0)) {
+    // A note without any text gets its first line soon, which should not move down then.
+    let last_row = snapshot.max_point().row;
+    if snapshot.is_line_blank(MultiBufferRow(0))
+        && (1..=last_row).any(|row| !snapshot.is_line_blank(MultiBufferRow(row)))
+    {
         return None;
     }
     let measures = Measures::new(cx);
