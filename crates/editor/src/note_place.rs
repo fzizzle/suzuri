@@ -499,11 +499,14 @@ impl Editor {
             Some(known) if self.scroll_manager.opened_at.is_some() => known.top.clone(),
             _ if scrolled <= 0. => None,
             _ => {
-                let scroll = self.scroll_manager.native_anchor(&map, cx);
+                // Not the line the page was scrolled to: when that was in a widget, a click there
+                // has put the source in its place since, whose lines are found on their own.
+                let top_row = DisplayPoint::new(DisplayRow(scrolled as u32), 0);
+                let line = map.clip_point(top_row, Bias::Left).to_point(&map);
                 Some(TopOfScreen {
-                    line: Spot::new(scroll.anchor.to_point(text), text),
-                    below_line: scroll.offset.y,
-                    right: scroll.offset.x,
+                    line: Spot::new(line, text),
+                    below_line: scrolled - line.to_display_point(&map).row().as_f64(),
+                    right: self.scroll_manager.native_anchor(&map, cx).offset.x,
                     text: first_text
                         .map(|(anchor, lines)| (Spot::new(anchor.to_point(text), text), lines)),
                 })
