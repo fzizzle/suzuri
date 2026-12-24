@@ -194,7 +194,9 @@ impl CalloutTitle {
         let editor = editor.clone();
         let range = self.range.clone();
         Rc::new(move |formula, _, event, window, cx| {
-            formula.aim(&editor, &range, event, window, cx)
+            if event.button == MouseButton::Left {
+                formula.aim(&editor, &range, event, window, cx)
+            }
         })
     }
 
@@ -222,7 +224,10 @@ impl CalloutTitle {
                     &[CellPiece::Math(key.clone())],
                     self.on_formula_press(editor),
                     style.text.color,
-                    &|markdown| MarkdownElement::new(markdown.clone(), MarkdownStyle::default()),
+                    &|markdown| {
+                        MarkdownElement::new(markdown.clone(), MarkdownStyle::default())
+                            .into_any_element()
+                    },
                 ))
                 .into_any_element(),
         };

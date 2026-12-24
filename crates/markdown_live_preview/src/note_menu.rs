@@ -7,7 +7,10 @@ use editor::{
     DisplayPoint, Editor, SelectionEffects,
     actions::{Copy, Cut, Paste},
 };
-use gpui::{App, ClipboardItem, Context, Entity, Focusable as _, SharedString, Window};
+use gpui::{
+    App, Bounds, ClipboardItem, Context, Entity, Focusable as _, MouseDownEvent, SharedString,
+    WeakEntity, Window, point, px, size,
+};
 use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _};
 use text::Bias;
 use ui::{ContextMenu, prelude::*};
@@ -15,11 +18,12 @@ use util::ResultExt as _;
 
 use crate::{
     AskMeLater, BlockRenderKind, InlineKind, LinkDestination, LivePreviewAddon, MARKDOWN,
-    MarkerSet, OpenIn, ToggleSheet, ask_again, open_link_in, reading, sheet,
+    MarkerSet, OpenIn, RENDERED_WIKILINK_SCHEME, ToggleSheet, ask_again, open_link_in, reading,
+    sheet,
 };
 
 /// What was clicked.
-enum Thing {
+pub(crate) enum Thing {
     Link(LinkDestination),
     Formula {
         source: SharedString,
@@ -27,6 +31,26 @@ enum Thing {
         block: Option<Range<MultiBufferOffset>>,
     },
     Line,
+    /// A table or the properties, which start here. The editor cannot tell what in them was
+    /// clicked, and a command that works at the cursor would take their first line. A cell of a
+    /// table has a menu of its own, see [`open_for_cell`].
+    Widget(Anchor),
+}
+
+impl Thing {
+    pub(crate) fn drawn_link(url: &str) -> Self {
+        Self::Link(match url.strip_prefix(RENDERED_WIKILINK_SCHEME) {
+            Some(target) => LinkDestination::Wikilink(target.to_string().into()),
+            None => LinkDestination::Markdown(url.to_string().into()),
+        })
+    }
+
+    pub(crate) fn drawn_formula(source: SharedString) -> Self {
+        Self::Formula {
+            source,
+            block: None,
+        }
+    }
 }
 
 /// `None` for an editor that is no note, which has the editor's own menu.
@@ -57,19 +81,22 @@ pub(crate) fn build(
 
     let map = editor.display_snapshot(cx);
     let offset = point.to_offset(&map, Bias::Left);
-    let thing = markers.as_ref().map_or(Thing::Line, |markers| {
-        thing_at(markers, offset, map.buffer_snapshot())
-    });
+    let is_selected = is_selected(editor, offset, cx);
+    let widget = editor
+        .addon::<LivePreviewAddon>()
+        .filter(|_| !is_selected)
+        .and_then(|addon| widget_at(addon, offset, map.buffer_snapshot()));
+    let thing = match (widget, &markers) {
+        (Some(start), _) => Thing::Widget(start),
+        (None, Some(markers)) => thing_at(markers, offset, map.buffer_snapshot()),
+        (None, None) => Thing::Line,
+    };
+    let is_widget = matches!(thing, Thing::Widget(_));
     // The text of a callout is a copy, whose cursor and selection are the note's.
-    if is_body && matches!(thing, Thing::Line) {
+    if is_body && (is_widget || matches!(thing, Thing::Line)) {
         return None;
     }
-    let is_selected = editor
-        .selections
-        .all::<MultiBufferOffset>(&map)
-        .iter()
-        .any(|selection| (selection.start..selection.end).contains(&offset));
-    if !is_body && !is_selected {
+    if !is_body && !is_selected && !is_widget {
         // What the menu does is done at the cursor.
         editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
             selections.select_ranges([offset..offset]);
@@ -78,8 +105,13 @@ pub(crate) fn build(
 
     let is_read = reading::is_reading(editor);
     // On a page the cursor has no line to copy.
-    let can_copy = !is_body && (!is_read || reading::has_selected_text(editor, cx));
-    let can_cut = !is_body && !is_read;
+    let can_copy = !is_body
+        && if is_read {
+            reading::has_selected_text(editor, cx)
+        } else {
+            !is_widget
+        };
+    let can_cut = !is_body && !is_read && !is_widget;
     // Without a selection the line of the cursor would be cut, which is only the first `$$`.
     let formula = match &thing {
         Thing::Formula {
@@ -92,9 +124,12 @@ pub(crate) fn build(
             .text_for_range(range)
             .collect::<String>()
     });
-    let cursor = editor.selections.newest_anchor().head();
-    let can_cover = has_sheet || sheet::sheet_below(editor, cursor, cx).is_some();
-    let can_ask = ask_again::line_to_ask_about(editor, cx).is_some();
+    let place = match thing {
+        Thing::Widget(start) => start,
+        _ => editor.selections.newest_anchor().head(),
+    };
+    let can_cover = has_sheet || sheet::sheet_below(editor, place, cx).is_some();
+    let can_ask = !is_widget && ask_again::line_to_ask_about(editor, cx).is_some();
     let weak_editor = cx.weak_entity();
     let focus_handle = editor.focus_handle(cx);
     Some(ContextMenu::build(window, cx, move |menu, _, _| {
@@ -122,50 +157,198 @@ pub(crate) fn build(
                 .when(can_cut, |menu| menu.action("Cut", Box::new(Cut)))
                 .when(can_copy, |menu| menu.action("Copy", Box::new(Copy))),
         };
-        let has_things = !matches!(thing, Thing::Line) || can_cover || can_ask;
+        let is_of_a_line = matches!(thing, Thing::Line | Thing::Widget(_));
+        let has_things = !is_of_a_line || can_cover || can_ask;
         let menu = menu
             .when(can_cut, |menu| menu.action("Paste", Box::new(Paste)))
             .when(!can_copy && !has_things, |menu| {
                 menu.action_disabled_when(true, "Copy", Box::new(Copy))
             });
         let menu = menu.when(can_copy && has_things, |menu| menu.separator());
+        let below = match thing {
+            Thing::Widget(start) => Some(start),
+            _ => None,
+        };
         match thing {
-            Thing::Link(destination) => {
-                let can_open_beside = leads_to_a_file(&destination);
-                let open = move |place: OpenIn| {
-                    let editor = weak_editor.clone();
-                    let destination = destination.clone();
-                    move |window: &mut Window, cx: &mut App| {
-                        open_link_in(place, &editor, &destination, window, cx)
-                    }
-                };
-                menu.entry("Open", None, open(OpenIn::Place))
-                    .when(can_open_beside, |menu| {
-                        menu.entry("Open Beside", None, open(OpenIn::Beside))
-                    })
-            }
-            Thing::Formula { source, .. } => menu.entry("Copy LaTeX", None, move |_, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(source.trim().to_string()));
-            }),
-            Thing::Line => menu
+            Thing::Link(destination) => link_lines(menu, destination, weak_editor),
+            Thing::Formula { source, .. } => formula_lines(menu, source),
+            Thing::Line | Thing::Widget(_) => menu
                 .when(can_cover, |menu| {
-                    let label = if has_sheet {
-                        "Uncover the Page"
-                    } else {
-                        "Cover the Page Below"
-                    };
-                    // The command itself is first of all for a question that is asked again.
-                    menu.entry(label, Some(Box::new(ToggleSheet)), move |window, cx| {
-                        weak_editor
-                            .update(cx, |editor, cx| sheet::toggle(editor, window, cx))
-                            .log_err();
-                    })
+                    cover_line(menu, has_sheet, below, weak_editor)
                 })
-                .when(can_ask, |menu| {
-                    menu.action("Ask Me About This Line…", Box::new(AskMeLater))
-                }),
+                .when(can_ask, |menu| menu.action(ASK, Box::new(AskMeLater))),
         }
     }))
+}
+
+const ASK: &str = "Ask Me About This Line…";
+
+/// The menu of a right click in a cell of a table, which knows what the editor does not: which
+/// cell it was, and what is drawn there.
+pub(crate) fn open_for_cell(
+    editor: &WeakEntity<Editor>,
+    cell: &Range<Anchor>,
+    drawn: Option<Thing>,
+    event: &MouseDownEvent,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    editor
+        .update(cx, |editor, cx| {
+            let Some(addon) = editor.addon::<LivePreviewAddon>() else {
+                return;
+            };
+            let is_body = addon.callout.is_some();
+            let has_sheet = addon.sheet.is_some();
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let is_read = reading::is_reading(editor);
+            // Of a notebook, or selected along with the text around it, which the editor's menu
+            // is for.
+            if !is_body && !editor.mode().is_full()
+                || !is_read && is_selected(editor, cell.start.to_offset(&snapshot), cx)
+            {
+                return;
+            }
+            cx.stop_propagation();
+            // The text of a callout is a copy.
+            if is_body && drawn.is_none() {
+                return;
+            }
+
+            let can_copy = !is_body && is_read && reading::has_selected_text(editor, cx);
+            let is_plain = drawn.is_none();
+            let can_cover =
+                is_plain && (has_sheet || sheet::sheet_below(editor, cell.start, cx).is_some());
+            let line_height = editor
+                .style(cx)
+                .text
+                .line_height_in_pixels(window.rem_size());
+            let row = Bounds::new(
+                point(
+                    editor.window_x_of_lines().unwrap_or(event.position.x),
+                    event.position.y - line_height / 2.,
+                ),
+                size(px(0.), line_height),
+            );
+            let line = ask_again::line_to_ask_about_at(editor, cell.start, cx);
+            let ask = line.filter(|_| is_plain).map(|line| (line, row));
+            if is_plain && !can_copy && !can_cover && ask.is_none() {
+                return;
+            }
+
+            let below = cell.start;
+            let weak_editor = cx.weak_entity();
+            let focus_handle = editor.focus_handle(cx);
+            let menu = ContextMenu::build(window, cx, move |menu, _, _| {
+                let menu = menu
+                    .context(focus_handle)
+                    .when(can_copy, |menu| menu.action("Copy", Box::new(Copy)))
+                    .when(
+                        can_copy && (!is_plain || can_cover || ask.is_some()),
+                        |menu| menu.separator(),
+                    );
+                match drawn {
+                    Some(Thing::Link(destination)) => link_lines(menu, destination, weak_editor),
+                    Some(Thing::Formula { source, .. }) => formula_lines(menu, source),
+                    Some(Thing::Line | Thing::Widget(_)) | None => menu
+                        .when(can_cover, |menu| {
+                            cover_line(menu, has_sheet, Some(below), weak_editor.clone())
+                        })
+                        .when_some(ask, |menu, (line, row)| {
+                            let handler = move |window: &mut Window, cx: &mut App| {
+                                if let Some(editor) = weak_editor.upgrade() {
+                                    ask_again::ask_about(editor, line, row, window, cx);
+                                }
+                            };
+                            menu.entry(ASK, Some(Box::new(AskMeLater)), handler)
+                        }),
+                }
+            });
+            editor.deploy_mouse_context_menu(event.position, menu, window, cx);
+            cx.notify();
+        })
+        .log_err();
+}
+
+fn is_selected(editor: &Editor, offset: MultiBufferOffset, cx: &mut App) -> bool {
+    let map = editor.display_snapshot(cx);
+    editor
+        .selections
+        .all::<MultiBufferOffset>(&map)
+        .iter()
+        .any(|selection| (selection.start..selection.end).contains(&offset))
+}
+
+fn link_lines(
+    menu: ContextMenu,
+    destination: LinkDestination,
+    editor: WeakEntity<Editor>,
+) -> ContextMenu {
+    let can_open_beside = leads_to_a_file(&destination);
+    let open = move |place: OpenIn| {
+        let editor = editor.clone();
+        let destination = destination.clone();
+        move |window: &mut Window, cx: &mut App| {
+            open_link_in(place, &editor, &destination, window, cx)
+        }
+    };
+    menu.entry("Open", None, open(OpenIn::Place))
+        .when(can_open_beside, |menu| {
+            menu.entry("Open Beside", None, open(OpenIn::Beside))
+        })
+}
+
+fn formula_lines(menu: ContextMenu, source: SharedString) -> ContextMenu {
+    menu.entry("Copy LaTeX", None, move |_, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string(source.trim().to_string()));
+    })
+}
+
+/// Covers below the cursor when it is not told where.
+fn cover_line(
+    menu: ContextMenu,
+    has_sheet: bool,
+    below: Option<Anchor>,
+    editor: WeakEntity<Editor>,
+) -> ContextMenu {
+    let label = if has_sheet {
+        "Uncover the Page"
+    } else {
+        "Cover the Page Below"
+    };
+    // The command itself is first of all for a question that is asked again.
+    menu.entry(label, Some(Box::new(ToggleSheet)), move |window, cx| {
+        editor
+            .update(cx, |editor, cx| match below {
+                Some(below) if !sheet::is_laid(editor) => {
+                    sheet::lay_sheet(editor, below, window, cx)
+                }
+                _ => sheet::toggle(editor, window, cx),
+            })
+            .log_err();
+    })
+}
+
+/// Where the table or the properties start that are drawn at `offset`.
+fn widget_at(
+    addon: &LivePreviewAddon,
+    offset: MultiBufferOffset,
+    snapshot: &MultiBufferSnapshot,
+) -> Option<Anchor> {
+    addon
+        .applied_blocks
+        .iter()
+        .filter(|block| {
+            matches!(
+                block.kind,
+                BlockRenderKind::Table(_) | BlockRenderKind::Frontmatter
+            ) && !block.below
+        })
+        .map(|block| &block.range)
+        .find(|range| {
+            (range.start.to_offset(snapshot)..=range.end.to_offset(snapshot)).contains(&offset)
+        })
+        .map(|range| range.start)
 }
 
 fn thing_at(
