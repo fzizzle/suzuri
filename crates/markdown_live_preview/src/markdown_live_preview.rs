@@ -5688,9 +5688,6 @@ fn reveal_at_source_index(
             editor.change_selections(Default::default(), window, cx, |selections| {
                 selections.select_ranges([offset..offset]);
             });
-            // SUZURI: The editor never hears of this press, so a second one is about this place.
-            let place = snapshot.anchor_after(offset);
-            editor.remember_first_press(window.mouse_position(), place, cx);
         })
         .is_ok()
 }
@@ -10653,6 +10650,8 @@ impl CalloutBodyEditor {
                     return reading::body_selected(&body, window, cx);
                 }
                 let body_editor = body.clone();
+                let mouse = window.mouse_position();
+                let is_press = body.update(cx, |body, cx| body.is_first_press_at(mouse, cx));
                 let body = body.read(cx);
                 let has_pending_selection = body.has_pending_selection();
                 let Some(parent) = body
@@ -10671,6 +10670,12 @@ impl CalloutBodyEditor {
                         editor.change_selections(Default::default(), window, cx, |selections| {
                             selections.select_ranges([position..position]);
                         });
+                        // SUZURI: The parent never hears of a press that the body took, so a
+                        // second one is about this place and not the text under the mouse by then.
+                        if is_press {
+                            let place = snapshot.anchor_after(position);
+                            editor.remember_first_press(mouse, place, cx);
+                        }
                         let focus_handle = editor.focus_handle(cx);
                         window.focus(&focus_handle, cx);
                     })
