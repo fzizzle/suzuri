@@ -3872,7 +3872,8 @@ mod tests {
             .update(cx, |_, _, cx| {
                 editor.update(cx, |editor, cx| {
                     assert!(!editor.is_dirty(cx));
-                    assert_eq!(editor.title(cx), "the-new-name");
+                    // SUZURI: Without a folder of code it is a note.
+                    assert_eq!(editor.title(cx), "the-new-name.md");
                 });
             })
             .unwrap();
