@@ -755,6 +755,85 @@ async fn test_what_is_selected_is_copied_as_markdown(cx: &mut TestAppContext) {
     switch(&mut vault);
 }
 
+/// The press that opens a callout takes away what was pressed, which never hears of the release.
+#[gpui::test]
+async fn test_a_click_after_one_that_opened_a_callout(cx: &mut TestAppContext) {
+    let note = "alpha beta\n\n> [!note] Box\n> gamma delta\n\n> epsilon zeta\n\nomega\n";
+    let mut vault = read(cx, &[("Note.md", note)], "Note.md").await;
+    // A press in the gutter selects the line.
+    active(&mut vault).update(vault.cx, |editor, cx| editor.set_show_gutter(false, cx));
+    let row_of = |text: &str| {
+        let before = &note[..note.find(text).expect("in the note")];
+        before.matches('\n').count() as u32
+    };
+    let place = |vault: &mut Vault, text: &str| {
+        let y = y_of(vault, text) + 8.;
+        let left = editors(vault)
+            .iter()
+            .find_map(|editor| {
+                editor.read_with(vault.cx, |editor, cx| {
+                    let is_there = editor.text(cx).contains(text);
+                    is_there.then(|| f32::from(editor.last_bounds().expect("drawn").left()))
+                })
+            })
+            .expect("it is drawn");
+        (left + 40., y)
+    };
+    // As slow as a hand: what a press changes is drawn before the button comes up.
+    let slow_click = |vault: &mut Vault, (x, y): (f32, f32)| {
+        let at = gpui::point(gpui::px(x), gpui::px(y));
+        vault
+            .cx
+            .simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        frames(vault);
+        vault
+            .cx
+            .simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        frames(vault);
+    };
+    for text in ["gamma delta", "epsilon zeta"] {
+        for leaves_by_key in [false, true] {
+            put_cursor(&mut vault, 0);
+            assert_eq!(editors(&mut vault).len(), 3, "both are drawn");
+            let at = place(&mut vault, text);
+            slow_click(&mut vault, at);
+            assert_eq!(cursor_row(&mut vault), row_of(text));
+            assert_eq!(editors(&mut vault).len(), 2, "{text} is open");
+            if leaves_by_key {
+                put_cursor(&mut vault, 0);
+            }
+            let y = y_of(&mut vault, "omega") + 8.;
+            let left = place(&mut vault, "alpha").0;
+            slow_click(&mut vault, (left, y));
+            assert_eq!(cursor_row(&mut vault), row_of("omega"), "after {text}");
+            assert_eq!(editors(&mut vault).len(), 3);
+        }
+
+        let at = place(&mut vault, text);
+        slow_click(&mut vault, at);
+        let (_, y) = place(&mut vault, "alpha");
+        let left = place(&mut vault, "alpha").0 - 40.;
+        let point = |x: f32| gpui::point(gpui::px(x), gpui::px(y));
+        vault
+            .cx
+            .simulate_mouse_down(point(left + 1.), MouseButton::Left, Modifiers::none());
+        frames(&mut vault);
+        for x in [left + 200., left + 700.] {
+            vault
+                .cx
+                .simulate_mouse_move(point(x), MouseButton::Left, Modifiers::none());
+            frames(&mut vault);
+        }
+        vault
+            .cx
+            .simulate_mouse_up(point(left + 700.), MouseButton::Left, Modifiers::none());
+        frames(&mut vault);
+        assert_eq!(copied(&mut vault).as_deref(), Some("alpha beta"));
+    }
+    press(&mut vault, "x");
+    assert_eq!(text(&mut vault), note.replace("alpha beta", "x"));
+}
+
 #[gpui::test]
 async fn test_the_search_marks_what_is_drawn(cx: &mut TestAppContext) {
     let note = format!(
