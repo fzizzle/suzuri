@@ -745,3 +745,35 @@ async fn test_what_is_selected_in_a_callout_is_copied_from_its_menu(cx: &mut Tes
         "{copied}"
     );
 }
+
+/// What is pasted before the `>` would break the callout.
+#[gpui::test]
+async fn test_the_menu_of_a_title_works_where_it_was_clicked(cx: &mut TestAppContext) {
+    let note = "topˇ\n\n> [!note] Box [here](a.md)\n> with words\n\nend\n";
+    let mut cx = open(note, cx).await;
+    cx.cx
+        .write_to_clipboard(ClipboardItem::new_string("new ".into()));
+    let piece = "mdlp-callout-title-Box [here](a.md)-piece-0";
+    let words = cx.cx.debug_bounds(piece).expect("the title is drawn");
+    let at = gpui::point(words.left() + gpui::px(1.), words.center().y);
+    click(at, MouseButton::Right, &mut cx.cx);
+    assert_eq!(
+        lines(&mut cx.cx),
+        ["Cut", "Copy", "Paste", "Cover the Page Below"]
+    );
+    choose("MENU_ITEM-Paste", &mut cx.cx);
+    cx.assert_editor_state("top\n\n> [!note] new ˇBox [here](a.md)\n> with words\n\nend\n");
+
+    cx.set_state(note);
+    draw(&mut cx.cx);
+    let piece = "mdlp-callout-title-Box [here](a.md)-piece-1";
+    let link = cx.cx.debug_bounds(piece).expect("the link is drawn");
+    let at = gpui::point(link.left() + gpui::px(1.), link.center().y);
+    click(at, MouseButton::Right, &mut cx.cx);
+    assert_eq!(
+        lines(&mut cx.cx),
+        ["Cut", "Copy", "Paste", "Open", "Open Beside"]
+    );
+    choose("MENU_ITEM-Paste", &mut cx.cx);
+    cx.assert_editor_state("top\n\n> [!note] Box [new ˇhere](a.md)\n> with words\n\nend\n");
+}

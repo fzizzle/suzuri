@@ -75,12 +75,12 @@ impl DrawnTitle {
         window: &Window,
         cx: &mut App,
     ) {
-        if !matches!(event.button, MouseButton::Left | MouseButton::Middle)
-            || !shows_source(editor, event, window, cx)
-        {
+        if !shows_source(editor, event, window, cx) {
             return;
         }
-        let Some(beside) = self.beside(event.position) else {
+        // Its menu has the lines for a link and those for the text.
+        let opens_links = event.button != MouseButton::Right;
+        let Some(beside) = self.beside(event.position, opens_links) else {
             return;
         };
         let shown: String = self.0.borrow().iter().map(|piece| &*piece.text).collect();
@@ -97,8 +97,8 @@ impl DrawnTitle {
             .ok();
     }
 
-    /// `None` on a link, which opens instead.
-    fn beside(&self, position: Point<Pixels>) -> Option<Beside> {
+    /// `None` on a link that opens instead.
+    fn beside(&self, position: Point<Pixels>, opens_links: bool) -> Option<Beside> {
         let pieces = self.0.borrow();
         let mut end = 0;
         let (distance, start, piece, bounds) = pieces
@@ -113,7 +113,7 @@ impl DrawnTitle {
                 Some((distance, start, piece, bounds))
             })
             .min_by_key(|(distance, ..)| *distance)?;
-        if piece.is_link && distance == (px(0.), px(0.)) {
+        if opens_links && piece.is_link && distance == (px(0.), px(0.)) {
             return None;
         }
         Some(match piece.beside(position, bounds) {

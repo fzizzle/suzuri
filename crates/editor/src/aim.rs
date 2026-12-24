@@ -76,6 +76,12 @@ impl Editor {
         });
     }
 
+    /// Where a press at `at` was aimed that puts no cursor down, as one that opens a menu.
+    pub fn take_aimed_place(&mut self, at: Point<Pixels>) -> Option<Anchor> {
+        let aim = self.aimed_press.take()?;
+        (aim.at == at).then_some(aim.place)
+    }
+
     /// Moves the cursor that a press at `at` has just put down to where the press was aimed.
     pub(crate) fn follow_aim(
         &mut self,

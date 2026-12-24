@@ -78,7 +78,12 @@ pub(crate) fn build(
         return None;
     }
 
-    let offset = point.to_offset(&editor.display_snapshot(cx), Bias::Left);
+    let map = editor.display_snapshot(cx);
+    // A press on what is drawn may know its place, as one on the title of a callout does.
+    let offset = match editor.take_aimed_place(window.mouse_position()) {
+        Some(place) => place.to_offset(map.buffer_snapshot()),
+        None => point.to_offset(&map, Bias::Left),
+    };
     build_at(editor, offset, window, cx)
 }
 
