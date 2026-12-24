@@ -519,10 +519,7 @@ mod tests {
         let place = folder.path().canonicalize().expect("the folder is there");
         let path = place.join("slider.html");
         std::fs::write(&path, &diagram).expect("the file is written");
-        desk.file_system
-            .create_dir(&place)
-            .await
-            .expect("a folder");
+        desk.file_system.create_dir(&place).await.expect("a folder");
         desk.file_system
             .insert_file(&path, diagram.into_bytes())
             .await;

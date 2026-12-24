@@ -173,6 +173,27 @@ pub(crate) fn set_user_settings(settings: serde_json::Value, cx: &mut VisualTest
     draw(cx);
 }
 
+/// Has the first line of a note, which is opened after this, be asked about again.
+pub(crate) async fn ask_about(line: &'static str, note: &str, cx: &mut VisualTestContext) {
+    let path = std::path::Path::new(util::path!("/notes")).join(note);
+    let asked = cx.update(|_, cx| {
+        cx.set_global(db::AppDatabase::test_new());
+        let database = db::AppDatabase::global(cx).clone();
+        async move {
+            database
+                .write(move |connection| {
+                    connection.exec_bound::<(String, String)>(
+                        "INSERT INTO suzuri_asked_lines(
+                            abs_path, question, line, previous_line, heading, row, due_at
+                        ) VALUES (?, 'why?', ?, '', '', 0, 0)",
+                    )?((path.to_string_lossy().into_owned(), line.to_string()))
+                })
+                .await
+        }
+    });
+    asked.await.expect("the question is written down");
+}
+
 /// Has notes stand in their column while they are written, as well as while they are read.
 pub(crate) fn hide_gutter(cx: &mut VisualTestContext) {
     let hidden = json!({

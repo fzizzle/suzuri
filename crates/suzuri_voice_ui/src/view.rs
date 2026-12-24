@@ -1158,12 +1158,12 @@ mod tests {
     use editor::SelectionEffects;
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
     use markdown_live_preview::reading::ToggleReadingMode;
-    use multi_buffer::{Anchor, MultiBufferOffset};
+    use multi_buffer::{Anchor, MultiBufferOffset, ToPoint as _};
 
     use super::*;
     use crate::{
         sentences::{Condition, notice},
-        tests::{TestDesk, draw, hide_gutter, set_user_settings},
+        tests::{TestDesk, ask_about, draw, hide_gutter, set_user_settings},
         timings::{LINE_APPEARS, LINE_MOVES},
         words::{NOTICE, STRIP},
     };
@@ -1629,6 +1629,73 @@ mod tests {
         put_cursor(&format!("Paragraph {}.", low + 2), &note, cx);
         assert_eq!(cx.debug_bounds(NOTICE), None);
         assert!(line(&desk, cx).is_some());
+    }
+
+    #[gpui::test]
+    async fn test_the_words_on_a_question_asked_again_give_way(cx: &mut TestAppContext) {
+        const ASKED: &str = "mdlp-question-strip";
+        let (desk, cx) = TestDesk::new(cx).await;
+        ask_about("Paragraph 0.", "Asked.md", cx).await;
+        let note = desk.open_text("Asked.md", &long_note(), cx).await;
+        desk.start(&note, cx);
+        desk.update_view(cx, |view, _, cx| view.show_words(answer(5), cx));
+        wait(LINE_MOVES, cx);
+        let asked = cx.debug_bounds(ASKED).expect("the question is asked");
+        let words = strip(cx).expect("the answer is shown");
+        assert_eq!(words.bottom(), asked.top());
+
+        // The first line under the words, which start higher because of the question.
+        let under = (0..120)
+            .map(|index| format!("Paragraph {index}."))
+            .find(|text| bounds(text, &note, cx).bottom() > words.top() + px(1.))
+            .expect("the page goes on");
+        put_cursor(&under, &note, cx);
+        assert_eq!(strip(cx), None, "{under} can be read");
+        assert_eq!(cx.debug_bounds(ASKED), Some(asked));
+        put_cursor("Paragraph 0.", &note, cx);
+        assert_eq!(strip(cx), Some(words));
+    }
+
+    #[gpui::test]
+    async fn test_the_line_is_not_under_a_pinned_question(cx: &mut TestAppContext) {
+        const PINNED: &str = "mdlp-question-strip";
+        let (desk, cx) = TestDesk::new(cx).await;
+        set_user_settings(
+            serde_json::json!({ "markdown_live_preview": { "pinned_question": true } }),
+            cx,
+        );
+        let text = format!("## Exercise 1\n\nFind it.\n\n### Step\n\n{}", long_note());
+        let note = desk.open_text("Made up.md", &text, cx).await;
+        desk.start(&note, cx);
+        look(LineLook::Listening, &desk, cx);
+        cx.dispatch_action(ToggleReadingMode);
+        draw(cx);
+        rest(cx);
+        scroll_to(20., &note, cx);
+        rest(cx);
+        let pinned = cx.debug_bounds(PINNED).expect("the question is pinned");
+        let hidden = (0..120)
+            .map(|index| format!("Paragraph {index}."))
+            .rfind(|text| {
+                let thing = thing(text, &note, cx);
+                cx.read(|cx| bounds_of(&note, &thing, cx))
+                    .is_some_and(|bounds| bounds.top() < pinned.bottom() + px(60.))
+            })
+            .expect("there is a paragraph under the question");
+        click_on(&hidden, &note, cx);
+        rest(cx);
+        assert_beside(&hidden, &desk, &note, cx);
+
+        let row = cx.read(|cx| {
+            let text = text_of(&note, cx);
+            let start = text.text().find(&hidden).expect("it is in the note");
+            MultiBufferOffset(start).to_point(&text).row
+        });
+        scroll_to(f64::from(row), &note, cx);
+        rest(cx);
+        let pinned = cx.debug_bounds(PINNED).expect("the question is pinned");
+        let line = line(&desk, cx).expect("the microphone is open");
+        assert!(line.start.y >= pinned.bottom(), "{line:?} and {pinned:?}");
     }
 
     #[gpui::test]

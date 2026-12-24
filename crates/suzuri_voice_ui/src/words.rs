@@ -757,7 +757,7 @@ impl NoticeStrip {
         let content = |window: &Window, cx: &App| {
             let most_height = page.text_bounds.size.height - ABOVE_CONTENT - BELOW_CONTENT - RULE;
             let content = self.content(column.width, keys, view, window, cx);
-            content.max_h(most_height).into_any_element()
+            content.max_h(most_height.max(px(0.))).into_any_element()
         };
         let height = div()
             .font(column.font(cx))
@@ -1094,7 +1094,7 @@ mod tests {
         UserRequest,
         line::LineLook,
         sentences::{Condition, notice},
-        tests::{TestDesk, draw, hide_gutter, set_user_settings},
+        tests::{TestDesk, ask_about, draw, hide_gutter, set_user_settings},
         timings::WORDS_STAY,
     };
 
@@ -1654,23 +1654,7 @@ mod tests {
     async fn test_the_words_stand_on_the_question_asked_again(cx: &mut TestAppContext) {
         const ASKED: &str = "mdlp-question-strip";
         let (desk, cx) = TestDesk::new(cx).await;
-        cx.update(|_, cx| cx.set_global(db::AppDatabase::test_new()));
-        let path = std::path::Path::new(util::path!("/notes")).join("Asked.md");
-        let asked = cx.update(|_, cx| {
-            let database = db::AppDatabase::global(cx).clone();
-            async move {
-                database
-                    .write(move |connection| {
-                        connection.exec_bound::<String>(
-                            "INSERT INTO suzuri_asked_lines(
-                                abs_path, question, line, previous_line, heading, row, due_at
-                            ) VALUES (?, 'why?', 'The plate cools.', '', '', 0, 0)",
-                        )?(path.to_string_lossy().into_owned())
-                    })
-                    .await
-            }
-        });
-        asked.await.expect("the question is written down");
+        ask_about("The plate cools.", "Asked.md", cx).await;
         let note = desk.open_text("Asked.md", "The plate cools.\n", cx).await;
         let before = bounds(ASKED, cx);
         desk.start(&note, cx);
