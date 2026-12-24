@@ -5,10 +5,10 @@ use std::{rc::Rc, time::Duration};
 
 use editor::{Editor, EditorEvent, TextOverlayContext};
 use gpui::{
-    AnyElement, AnyWindowHandle, App, Context, DispatchPhase, Entity, EventEmitter, Focusable as _,
-    HitboxBehavior, Hsla, InteractiveElement as _, IntoElement as _, MouseButton, MouseDownEvent,
-    ParentElement as _, Pixels, Point, SharedString, Styled as _, Subscription, Task, WeakEntity,
-    Window, canvas, div,
+    AnyElement, AnyWindowHandle, App, Bounds, Context, DispatchPhase, Entity, EventEmitter,
+    Focusable as _, HitboxBehavior, Hsla, InteractiveElement as _, IntoElement as _, MouseButton,
+    MouseDownEvent, ParentElement as _, Pixels, Point, ScrollHandle, SharedString, Styled as _,
+    Subscription, Task, WeakEntity, Window, canvas, div, point, px, size,
 };
 use markdown_live_preview::{
     LayerElements, PageLayer, Thing, ThingKind, bounds_of, reading::is_reading, set_layer_formulas,
@@ -84,8 +84,16 @@ pub struct TalkView {
     /// There are never words and a notice at the same time.
     pub(crate) words: Option<WordStrip>,
     pub(crate) notice: Option<NoticeStrip>,
+    /// The last written answer, and how far it is scrolled. It is read on from there
+    /// when something else has stood in its place.
+    last_answer: Option<(Words, ScrollHandle)>,
     /// Takes the words or the notice away after a while.
     strip_leaves: Option<Task<()>>,
+    /// The cursor was moved, or something was written, since the strip was drawn.
+    has_cursor_worked: bool,
+    /// The student works under the strip, which is off the page until the cursor
+    /// is somewhere else.
+    gives_way: bool,
     /// The student put the news of the download away. It does not come back with
     /// every megabyte.
     is_download_hidden: bool,
@@ -102,6 +110,8 @@ pub struct TalkView {
     field: Option<Field>,
     /// What was written and not sent.
     pub(crate) draft: String,
+    /// What was sent, until something of the answer has come.
+    sent: Option<String>,
     /// How often this was drawn on a note.
     #[cfg(test)]
     pub(crate) drawings: usize,
@@ -224,6 +234,32 @@ impl TalkView {
             });
         }
         cx.emit(UserRequest::Write(question));
+    }
+
+    pub(crate) fn question_is_sent(&mut self, question: &str) {
+        // The talk asks what is not answered yet once more, with this after it.
+        self.sent = Some(match self.sent.take() {
+            Some(before) => format!("{before} {question}"),
+            None => question.to_string(),
+        });
+    }
+
+    pub(crate) fn answer_has_begun(&mut self) {
+        self.sent = None;
+    }
+
+    /// What was sent gets no answer, and stands in the field when that opens.
+    pub(crate) fn give_question_back(&mut self, cx: &mut Context<Self>) {
+        if let Some(question) = self.sent.take()
+            && self.draft.is_empty()
+        {
+            self.draft = question;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn sent(&mut self) -> &mut Option<String> {
+        &mut self.sent
     }
 
     fn is_drawn_on(&self, note: &Entity<Editor>) -> bool {
@@ -352,12 +388,21 @@ impl TalkView {
             self.answer_put_away = None;
         }
         let fade = Fade::in_place_of(self.strip_fade().copied(), cx.background_executor().now());
-        let words = WordStrip::new(words, self.words.take(), fade);
+        let mut words = WordStrip::new(words, self.words.take(), fade);
         if words.is_none() && self.notice.is_some() {
             return;
         }
+        if let Some(answer) = words.as_mut().filter(|words| words.stays()) {
+            match &self.last_answer {
+                Some((before, scroll)) if before == answer.words() => {
+                    answer.scroll = scroll.clone();
+                }
+                _ => self.last_answer = Some((answer.words().clone(), answer.scroll.clone())),
+            }
+        }
         self.strip_leaves = None;
         self.give_keyboard_back(cx);
+        self.show_over_cursor();
         self.notice = None;
         self.words = words;
         self.typeset_words(cx);
@@ -394,6 +439,9 @@ impl TalkView {
                 return;
             }
         }
+        if notice.progress.is_none() || !self.has_news_of_download() {
+            self.show_over_cursor();
+        }
         let fade = Fade::in_place_of(self.strip_fade().copied(), cx.background_executor().now());
         if self.words.take().is_some() {
             self.typeset_words(cx);
@@ -408,10 +456,44 @@ impl TalkView {
         self.redraw(cx);
     }
 
+    /// What is new is to be seen first of all, wherever the cursor is.
+    fn show_over_cursor(&mut self) {
+        self.has_cursor_worked = false;
+        self.gives_way = false;
+    }
+
+    /// Whether what stands at the foot, and is so high, is in the way of somebody
+    /// who writes there.
+    fn is_in_the_way(
+        &mut self,
+        height: Pixels,
+        page: &TextOverlayContext,
+        note: &Entity<Editor>,
+        cx: &App,
+    ) -> bool {
+        let has_cursor_worked = std::mem::take(&mut self.has_cursor_worked);
+        let top = page.text_bounds.size.height - height;
+        let is_over_cursor = seen_cursor(page, note, cx)
+            .is_some_and(|cursor_y| cursor_y + page.line_height - top > px(0.5));
+        // The field has the keyboard while it is open.
+        self.gives_way =
+            is_over_cursor && self.field.is_none() && (self.gives_way || has_cursor_worked);
+        self.gives_way
+    }
+
     fn clear_notice(&mut self, cx: &mut Context<Self>) {
         if self.notice.is_some() {
             self.clear_strip(cx);
         }
+    }
+
+    /// Whether nothing is on a page but a notice that leaves by itself.
+    pub(crate) fn has_room_for_news(&self) -> bool {
+        self.note().is_none()
+            || self
+                .notice
+                .as_ref()
+                .is_some_and(|strip| strip.notice.leaves_after.is_some())
     }
 
     fn has_news_of_download(&self) -> bool {
@@ -477,12 +559,19 @@ impl TalkView {
         if self.note.is_none() || self.strip_fade().is_none_or(|fade| fade.is_leaving()) {
             return false;
         }
+        // What cannot be seen is not what the key is for, unless it sounds.
+        if self.gives_way && !self.is_speaking {
+            return false;
+        }
         self.is_download_hidden |= self.has_news_of_download();
         let answer = self.words.as_ref().filter(|strip| strip.stays());
         let answer = answer.map(|strip| strip.words().clone());
         let is_answer = answer.is_some();
         self.answer_put_away = answer.or(self.answer_put_away.take());
         self.clear_strip(cx);
+        if !self.is_talking {
+            self.give_question_back(cx);
+        }
         self.are_words_put_away |= self.is_speaking;
         // Nothing sounds with a written answer, but the line lies there for it.
         if self.is_speaking || is_answer {
@@ -501,16 +590,22 @@ impl TalkView {
         self.keys.chosen(window)
     }
 
-    /// Gives the keyboard to the first thing that can be done about the notice.
-    /// Returns whether there is one and it did not have it before.
+    /// Gives the keyboard to the first thing that can be done about the notice, or
+    /// to a written answer that is longer than its place. Returns whether there is
+    /// one and it did not have it before.
     pub(crate) fn focus_strip(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let has_actions = self
             .notice
             .as_ref()
             .is_some_and(|strip| !strip.fade.is_leaving() && !strip.notice.actions.is_empty());
-        if !has_actions || self.keys.chosen(window).is_some() {
+        let has_more = self
+            .words
+            .as_ref()
+            .is_some_and(|words| !words.fade.is_leaving() && words.can_scroll());
+        if !(has_actions || has_more) || self.keys.chosen(window).is_some() {
             return false;
         }
+        self.show_over_cursor();
         self.keys.choose(0, window, cx);
         true
     }
@@ -528,6 +623,16 @@ impl TalkView {
             let step = if forward { 1 } else { count - 1 };
             self.keys.choose((chosen + step) % count, window, cx);
         }
+    }
+
+    /// Goes up or down in a written answer by keyboard. Returns whether the key is
+    /// for that.
+    pub(crate) fn scroll_answer(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let is_scrolled = self.words.as_ref().is_some_and(|words| words.scroll(key));
+        if is_scrolled {
+            self.redraw(cx);
+        }
+        is_scrolled
     }
 
     pub(crate) fn press_chosen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -671,6 +776,7 @@ impl TalkView {
         self.empty_strip(cx);
         self.is_download_hidden = false;
         self.answer_put_away = None;
+        self.last_answer = None;
         self.detach(cx);
     }
 
@@ -696,6 +802,7 @@ impl TalkView {
     fn note_event(&mut self, _: Entity<Editor>, event: &EditorEvent, cx: &mut Context<Self>) {
         match event {
             EditorEvent::SelectionsChanged { .. } => {
+                self.has_cursor_worked = true;
                 self.subject.has_cursor_moved = true;
                 self.find_subject_again(cx);
             }
@@ -787,6 +894,7 @@ impl TalkView {
         &mut self,
         page: &TextOverlayContext,
         note: &Entity<Editor>,
+        foot: Pixels,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<LineDrawing> {
@@ -797,7 +905,7 @@ impl TalkView {
         }
         if self.line.look().is_some() {
             let mut is_another_thing = is_stale && self.choose_subject(note, cx);
-            let mut place = self.place_of_line(page, note, cx);
+            let mut place = self.place_of_line(page, note, foot, cx);
             // It can also get out of sight without a scroll, in a smaller window.
             if place.is_none()
                 && !is_stale
@@ -805,7 +913,11 @@ impl TalkView {
                 && self.subject.beside.is_some()
             {
                 is_another_thing = self.choose_subject(note, cx);
-                place = self.place_of_line(page, note, cx);
+                place = self.place_of_line(page, note, foot, cx);
+            }
+            // The microphone is never open without a sign of it.
+            if place.is_none() && self.scroll_settles.is_none() {
+                place = Some(place_beside_nothing(page, note, foot, cx));
             }
             self.line.lie_at(place, is_another_thing, now);
         }
@@ -820,10 +932,11 @@ impl TalkView {
         &self,
         page: &TextOverlayContext,
         note: &Entity<Editor>,
+        foot: Pixels,
         cx: &App,
     ) -> Option<LinePlace> {
         let thing = self.subject.beside.as_ref()?;
-        let bounds = bounds_of(note, thing, cx)?;
+        let bounds = above_foot(bounds_of(note, thing, cx)?, page, foot);
         let room = bounds.left() - page.text_bounds.left();
         let edge = note
             .read(cx)
@@ -844,12 +957,20 @@ impl TalkView {
             self.drawings += 1;
         }
         let mut elements = LayerElements::default();
+        let has_field = self.is_written_on(note);
         if self.is_drawn_on(note) {
-            let line = self.draw_line(page, note, window, cx);
+            let strip = self
+                .draw_strip(page, note, window, cx)
+                .filter(|(_, height)| !self.is_in_the_way(*height, page, note, cx));
+            let mut foot = strip.as_ref().map_or(px(0.), |(_, height)| *height);
+            if has_field {
+                foot += question_field::height(window);
+            }
+            let line = self.draw_line(page, note, foot, window, cx);
             elements.over_page = Some(self.over_page(line, page, note, cx));
-            elements.foot = self.draw_strip(page, note, window, cx);
+            elements.foot = strip.map(|(strip, _)| strip);
         }
-        if self.is_written_on(note) {
+        if has_field {
             let column = text_column(page, note, window, cx);
             let room = question_field::make_room(column, cx.weak_entity(), window);
             elements.foot = Some(match elements.foot {
@@ -860,20 +981,22 @@ impl TalkView {
         elements
     }
 
+    /// The strip, and how much of the page it hides.
     fn draw_strip(
         &mut self,
         page: &TextOverlayContext,
         note: &Entity<Editor>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> Option<(AnyElement, Pixels)> {
         self.keys.forget_unused(window);
         let now = cx.background_executor().now();
         if self.strip_fade()?.needs_frame(now, cx.reduce_motion()) {
             window.request_animation_frame();
         }
         if let Some(words) = &mut self.words {
-            return Some(words.draw(page, note, now, window, cx));
+            let focus = self.keys.focused(window);
+            return Some(words.draw(page, note, now, focus, window, cx));
         }
         let (color, view) = (voice_color(cx), cx.weak_entity());
         let notice = self.notice.as_ref()?;
@@ -916,6 +1039,44 @@ impl TalkView {
             .child(drawing)
             .into_any_element()
     }
+}
+
+/// What is seen of these bounds above the foot of the page, or the last row there
+/// when that is nothing.
+fn above_foot(bounds: Bounds<Pixels>, page: &TextOverlayContext, foot: Pixels) -> Bounds<Pixels> {
+    let lowest = page.text_bounds.bottom() - foot;
+    if bounds.bottom() <= lowest {
+        return bounds;
+    }
+    let least_height = bounds.size.height.min(page.line_height);
+    let top = bounds.top().min(lowest - least_height);
+    Bounds::from_corners(
+        point(bounds.left(), top.max(page.text_bounds.top())),
+        point(bounds.right(), lowest),
+    )
+}
+
+/// A row high where the text begins, by the cursor or where one reads.
+fn place_beside_nothing(
+    page: &TextOverlayContext,
+    note: &Entity<Editor>,
+    foot: Pixels,
+    cx: &App,
+) -> LinePlace {
+    let height = page.text_bounds.size.height * READING_HEIGHT;
+    let row_y = seen_cursor(page, note, cx).unwrap_or(height).max(px(0.));
+    let row = Bounds::new(
+        page.text_bounds.origin + point(page.margin, row_y),
+        size(px(0.), page.line_height),
+    );
+    let row = above_foot(row, page, foot);
+    LinePlace::beside(row, ThingKind::Text, page.margin, page.text_bounds.left())
+}
+
+/// The row of the cursor, unless the note is read. A click on a page leaves one
+/// behind that nobody sees.
+fn seen_cursor(page: &TextOverlayContext, note: &Entity<Editor>, cx: &App) -> Option<Pixels> {
+    page.cursor_y.filter(|_| !is_reading(note.read(cx)))
 }
 
 fn voice_color(cx: &App) -> Option<Hsla> {
@@ -995,14 +1156,16 @@ mod tests {
     use std::{cell::Cell, ops::Range, time::Duration};
 
     use editor::SelectionEffects;
-    use gpui::{Bounds, Modifiers, TestAppContext, VisualTestContext, point, px, size};
+    use gpui::{Modifiers, TestAppContext, VisualTestContext};
     use markdown_live_preview::reading::ToggleReadingMode;
     use multi_buffer::{Anchor, MultiBufferOffset};
 
     use super::*;
     use crate::{
+        sentences::{Condition, notice},
         tests::{TestDesk, draw, hide_gutter, set_user_settings},
         timings::{LINE_APPEARS, LINE_MOVES},
+        words::{NOTICE, STRIP},
     };
 
     const FRAME: Duration = Duration::from_millis(16);
@@ -1350,6 +1513,182 @@ mod tests {
         scroll_to(f64::from(row.expect("it is in the note")) - 1., &note, cx);
         rest(cx);
         assert_beside("Paragraph 110.", &desk, &note, cx);
+    }
+
+    #[gpui::test]
+    async fn test_the_line_is_there_when_nothing_written_is_in_sight(cx: &mut TestAppContext) {
+        let (desk, note, cx) = listen("", cx).await;
+        let page = cx.read(|cx| note.read(cx).drawn_text().expect("drawn").bounds());
+        let at_the_cursor = line(&desk, cx).expect("the microphone is open");
+        assert!(this(&desk, cx).is_none(), "it is beside nothing");
+        assert!(at_the_cursor.start.y < page.top() + px(40.));
+        assert!(at_the_cursor.start.y < at_the_cursor.end.y);
+
+        let text = format!("{}\n\n\n", long_note());
+        let long = desk.open_text("Long.md", &text, cx).await;
+        desk.start(&long, cx);
+        let last_row = cx.read(|cx| text_of(&long, cx).max_point().row);
+        scroll_to(f64::from(last_row), &long, cx);
+        rest(cx);
+        assert!(this(&desk, cx).is_none());
+        let line = line(&desk, cx).expect("the microphone is open");
+        let height = (line.start.y - page.top()) / page.size.height;
+        assert!((height - READING_HEIGHT).abs() < 0.05, "at {height}");
+        assert!(line.start.x > page.left());
+        frames(cx);
+        assert_eq!(frames(cx), 0);
+    }
+
+    /// About so many rows of the window.
+    fn answer(rows: usize) -> Words {
+        Words {
+            sentence: vec![markdown_live_preview::TextPart::Text(
+                "The load bends the beam and the beam resists it. "
+                    .repeat(rows * 5)
+                    .into(),
+            )],
+            stays: true,
+            ..Words::default()
+        }
+    }
+
+    /// Of the long note, from its start.
+    fn paragraphs_on_screen(note: &Entity<Editor>, cx: &mut VisualTestContext) -> usize {
+        let is_on_screen = |number: &usize| {
+            let thing = thing(&format!("Paragraph {number}."), note, cx);
+            cx.read(|cx| bounds_of(note, &thing, cx).is_some())
+        };
+        (0..120).take_while(is_on_screen).count()
+    }
+
+    fn strip(cx: &mut VisualTestContext) -> Option<Bounds<Pixels>> {
+        cx.debug_bounds(STRIP)
+    }
+
+    #[gpui::test]
+    async fn test_the_line_is_never_under_the_words(cx: &mut TestAppContext) {
+        let (desk, note, cx) = listen(&long_note(), cx).await;
+        let low = format!("Paragraph {}.", paragraphs_on_screen(&note, cx) - 2);
+        put_cursor(&low, &note, cx);
+        rest(cx);
+        assert_beside(&low, &desk, &note, cx);
+        let before = line(&desk, cx);
+
+        desk.update_view(cx, |view, _, cx| view.show_words(answer(3), cx));
+        wait(LINE_MOVES, cx);
+        let strip = strip(cx).expect("the answer is shown");
+        let thing = thing(&low, &note, cx);
+        let hidden = bounds(&low, &note, cx);
+        assert!(hidden.top() > strip.top(), "{low} at {hidden:?}, {strip:?}");
+        let above = line(&desk, cx).expect("the line is on the page");
+        assert!(above.end.y <= strip.top(), "{above:?} and {strip:?}");
+        // It is still what the student means.
+        let this = this(&desk, cx).expect("there is something to talk about");
+        assert!(cx.read(|cx| this.is_same(&thing, &text_of(&note, cx))));
+
+        desk.update_view(cx, |view, _, cx| view.clear_words(cx));
+        wait(WORDS_LEAVE, cx);
+        assert_eq!(line(&desk, cx), before);
+    }
+
+    #[gpui::test]
+    async fn test_the_words_give_way_to_somebody_who_writes_under_them(cx: &mut TestAppContext) {
+        let (desk, note, cx) = listen(&long_note(), cx).await;
+        let low = paragraphs_on_screen(&note, cx) - 3;
+        put_cursor(&format!("Paragraph {low}."), &note, cx);
+        desk.update_view(cx, |view, _, cx| view.show_words(answer(5), cx));
+        wait(LINE_MOVES, cx);
+        let top = strip(cx)
+            .expect("it is read before the student goes on")
+            .top();
+        assert!(bounds(&format!("Paragraph {low}."), &note, cx).top() > top);
+        let scrolled = note.update(cx, |note, cx| note.scroll_position(cx));
+
+        cx.update(|window, cx| window.focus(&note.focus_handle(cx), cx));
+        cx.simulate_input("a");
+        draw(cx);
+        assert_eq!(strip(cx), None);
+        assert_eq!(
+            note.update(cx, |note, cx| note.scroll_position(cx)),
+            scrolled
+        );
+        // Escape is not meant for what cannot be seen.
+        assert!(!desk.view.update(cx, |view, cx| view.dismiss(cx)));
+        put_cursor("Paragraph 0.", &note, cx);
+        assert!(strip(cx).is_some(), "it is there again");
+
+        // A notice does so too, and what is new is shown wherever the cursor is.
+        put_cursor(&format!("Paragraph {}.", low + 1), &note, cx);
+        assert_eq!(strip(cx), None);
+        let missing = notice(
+            &Condition::NoSpeechProgram,
+            &suzuri_voice::partner::ModelChoice::ClaudeByLength,
+        );
+        desk.update_view(cx, |view, _, cx| view.show_notice(Some(missing), cx));
+        assert!(cx.debug_bounds(NOTICE).is_some());
+        put_cursor(&format!("Paragraph {}.", low + 2), &note, cx);
+        assert_eq!(cx.debug_bounds(NOTICE), None);
+        assert!(line(&desk, cx).is_some());
+    }
+
+    #[gpui::test]
+    async fn test_the_words_stay_on_a_page_that_nobody_writes_in(cx: &mut TestAppContext) {
+        let (desk, note, cx) = listen(&long_note(), cx).await;
+        cx.dispatch_action(ToggleReadingMode);
+        draw(cx);
+        rest(cx);
+        let low = format!("Paragraph {}.", paragraphs_on_screen(&note, cx) - 1);
+        let above_foot = |foot: &'static str, cx: &mut VisualTestContext| {
+            wait(LINE_MOVES, cx);
+            let foot = cx.debug_bounds(foot).expect("it is there").top();
+            let line = line(&desk, cx).expect("the line is on the page");
+            assert!(line.end.y <= foot, "{line:?} and {foot:?}");
+        };
+        click_on(&low, &note, cx);
+        rest(cx);
+        assert_beside(&low, &desk, &note, cx);
+        desk.update_view(cx, |view, _, cx| view.show_words(answer(5), cx));
+        above_foot(STRIP, cx);
+
+        // What is found leaves a cursor there, which is not seen on a page.
+        put_cursor(&low, &note, cx);
+        above_foot(STRIP, cx);
+        let missing = notice(
+            &Condition::NoSpeechProgram,
+            &suzuri_voice::partner::ModelChoice::ClaudeByLength,
+        );
+        desk.update_view(cx, |view, _, cx| view.show_notice(Some(missing), cx));
+        put_cursor(&low, &note, cx);
+        above_foot(NOTICE, cx);
+        assert!(desk.view.update(cx, |view, cx| view.dismiss(cx)));
+
+        // Whoever goes back to writing there has it out of the way.
+        desk.update_view(cx, |view, _, cx| view.show_words(answer(5), cx));
+        cx.dispatch_action(ToggleReadingMode);
+        draw(cx);
+        rest(cx);
+        let low = format!("Paragraph {}.", paragraphs_on_screen(&note, cx) - 2);
+        put_cursor(&low, &note, cx);
+        assert_eq!(strip(cx), None);
+    }
+
+    #[gpui::test]
+    async fn test_the_line_on_a_page_with_nothing_in_sight(cx: &mut TestAppContext) {
+        let text = format!("{}{}", long_note(), "\n".repeat(80));
+        let (desk, note, cx) = listen(&text, cx).await;
+        cx.dispatch_action(ToggleReadingMode);
+        draw(cx);
+        let last_row = cx.read(|cx| text_of(&note, cx).max_point().row);
+        scroll_to(f64::from(last_row), &note, cx);
+        select(Anchor::Max..Anchor::Max, &note, cx);
+        rest(cx);
+        assert!(this(&desk, cx).is_none());
+        let page = note.read_with(cx, |note, _| note.drawn_text().expect("drawn"));
+        let line = line(&desk, cx).expect("the microphone is open");
+        let height = (line.start.y - page.bounds().top()) / page.bounds().size.height;
+        assert!((height - READING_HEIGHT).abs() < 0.05, "at {height}");
+        let left = page.text_left() - line.start.x;
+        assert!(left > px(0.) && left < px(20.), "{left} beside the column");
     }
 
     #[gpui::test]

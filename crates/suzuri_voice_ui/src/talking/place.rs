@@ -13,7 +13,7 @@ use util::ResultExt as _;
 
 use super::Talking;
 use crate::{
-    StartedBy, UserRequest,
+    StartedBy, TalkView, UserRequest,
     follow::{Following, Place, PlaceMayHaveChanged, call_is_running, place_of_note},
     sentences::{Condition, notice},
 };
@@ -126,7 +126,7 @@ impl Talking {
         }
         // Any other notice needs an answer or says what is going on.
         if self.is_call_said(cx) || !self.is_asking(cx) {
-            self.wanted = None;
+            self.give_up_wanted(cx);
         }
         if let Some(running) = &mut self.running {
             running.speech.looks = None;
@@ -139,7 +139,12 @@ impl Talking {
     fn make_room_for_call(&mut self, note: &Entity<Editor>, cx: &mut Context<Self>) {
         let running = self.running.as_mut();
         let question = running.and_then(|running| running.session.take_unanswered());
+        let is_typed = question.as_ref().is_some_and(|question| question.typed);
+        // It is asked again by itself, and does not go back into the field.
+        let take_sent = |view: &mut TalkView, _: &mut Context<TalkView>| view.sent().take();
+        let sent = is_typed.then(|| self.view.update(cx, take_sent)).flatten();
         self.handle(Input::End, cx);
+        self.view.update(cx, |view, _| *view.sent() = sent);
         let by = match &question {
             // This needs no microphone, and is answered beside the call.
             Some(question) if question.typed => StartedBy::Writing,
@@ -156,7 +161,7 @@ impl Talking {
             if this.take_call_off(cx) {
                 this.start_when_ready(cx);
             } else {
-                this.wanted = None;
+                this.give_up_wanted(cx);
             }
         };
         let starts = wait_until(Self::is_call_over, starts, cx);

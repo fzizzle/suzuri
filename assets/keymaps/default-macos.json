@@ -650,15 +650,15 @@
     },
   },
   // SUZURI: formatting shortcuts writers expect in a note. cmd-i wins over
-  // Zed's signature help only inside markdown editors. Bold leaves cmd-b to
-  // the left side bar, and cmd-ctrl-b to the branch picker. Headings take
+  // Zed's signature help only inside markdown editors, and cmd-ctrl-b over the
+  // branch picker. Bold leaves cmd-b to the left side bar. Headings take
   // Google Docs' cmd-alt digits, since Typora's cmd digits are Zed's pane
   // switching.
   {
     "context": "Editor && extension == md",
     "use_key_equivalents": true,
     "bindings": {
-      "cmd-ctrl-shift-b": "markdown::ToggleBold",
+      "cmd-ctrl-b": "markdown::ToggleBold",
       "cmd-i": "markdown::ToggleItalic",
       "cmd-alt-1": "markdown::ToggleHeading1",
       "cmd-alt-2": "markdown::ToggleHeading2",

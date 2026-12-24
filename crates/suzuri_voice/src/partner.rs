@@ -97,6 +97,8 @@ pub enum Problem {
     },
     TooLong,
     Stopped,
+    /// The program is there, and is too old or does not run.
+    Unusable,
     Other(String),
 }
 

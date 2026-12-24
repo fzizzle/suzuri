@@ -15,7 +15,9 @@ use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _
 use text::{Bias, Point};
 
 use super::is_reading;
-use crate::{AppliedBlock, BodyMapping, CalloutParent, LivePreviewAddon, question_strip};
+use crate::{
+    AppliedBlock, BodyMapping, CalloutParent, LivePreviewAddon, page_layer, question_strip,
+};
 
 /// Widgets are measured while they are drawn, so where a text ends up is only known after a frame
 /// or two.
@@ -209,7 +211,8 @@ fn past_edge(
     Some(if start < top {
         start - top
     } else {
-        (end - bounds.bottom()).max(px(0.))
+        let bottom = bounds.bottom() - page_layer::covered_foot(editor);
+        (end - bottom).max(px(0.))
     })
 }
 

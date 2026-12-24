@@ -8,6 +8,7 @@ use gpui::SharedString;
 use suzuri_voice::{
     context::Summary,
     helper::files::{DownloadProblem, FilesState},
+    language::Language,
     partner::ModelChoice,
     talk::{self, EndReason, Ending},
 };
@@ -19,6 +20,8 @@ pub(crate) const DELETE_ALL_DETAIL: &str = "This cannot be undone.";
 pub(crate) const DELETE_ALL_ANSWERS: [&str; 2] = ["Delete", "Cancel"];
 
 pub(crate) const WRITE_YOUR_QUESTION: &str = "Write your question";
+/// Stands after what has come of an answer.
+pub(crate) const BROKE_OFF: &str = "The answer broke off. Ask again.";
 
 /// A longer list of notes ends in how many more there are.
 const NAMED_NOTES: usize = 3;
@@ -83,6 +86,8 @@ pub enum Condition {
         total: u64,
     },
     DownloadFailed(DownloadProblem),
+    /// The student was somewhere else when the download ended.
+    SpeechFilesHere,
     NoSpeechProgram,
     CallRunning,
 }
@@ -109,6 +114,18 @@ impl StripNotice {
         self.leaves_after = Some(time);
         self
     }
+
+    /// For somebody who has Shift twice switched off.
+    pub(crate) fn without_shift_twice(mut self) -> Self {
+        const ENTRY: &str = "hoose Talk About This Note in the Document menu";
+        for text in std::iter::once(&mut self.sentence).chain(&mut self.detail) {
+            let with_entry = text.replace("Press Shift twice", &format!("C{ENTRY}"));
+            *text = with_entry
+                .replace("press Shift twice", &format!("c{ENTRY}"))
+                .into();
+        }
+        self
+    }
 }
 
 /// `model` is the one that answers in this talk.
@@ -120,6 +137,7 @@ pub fn notice(condition: &Condition, model: &ModelChoice) -> StripNotice {
             let sentence = match ending.reason {
                 // It would take the place of the reason otherwise.
                 EndReason::ClaudeStopped => stopped(model),
+                EndReason::ClaudeUnusable => return unusable(),
                 EndReason::Asked | EndReason::Silence | EndReason::Away => ended(ending),
             };
             StripNotice::new(sentence).leave_after(ENDING_STAYS)
@@ -150,8 +168,20 @@ pub fn notice(condition: &Condition, model: &ModelChoice) -> StripNotice {
                 .offer([NoticeAction::StopDownload])
             }
         }
-        Condition::DownloadFailed(_) => StripNotice::new("The speech files could not be fetched.")
-            .offer([NoticeAction::Download]),
+        Condition::DownloadFailed(problem) => StripNotice::new(match problem {
+            DownloadProblem::NoSpace { bytes } => format!(
+                "There is not enough room on the disk: {} MB are needed.",
+                megabytes(*bytes).max(1)
+            ),
+            DownloadProblem::Offline => {
+                "No internet. The speech files could not be fetched.".to_string()
+            }
+            _ => "The speech files could not be fetched.".to_string(),
+        })
+        .offer([NoticeAction::Download]),
+        Condition::SpeechFilesHere => {
+            StripNotice::new("The speech files are here. Press Shift twice to talk.")
+        }
         Condition::NoSpeechProgram => {
             StripNotice::new("This version cannot listen or speak. You can write your question.")
                 .offer([NoticeAction::WriteInstead])
@@ -169,6 +199,7 @@ fn talk_notice(notice: &talk::Notice, model: &ModelChoice) -> StripNotice {
     match notice {
         talk::Notice::NotInstalled => {
             StripNotice::new("Talking needs Claude Code on this computer.")
+                .detail("When it is installed, press Shift twice.".to_string())
                 .offer([NoticeAction::InstallClaudeCode])
         }
         talk::Notice::SignIn => {
@@ -181,9 +212,12 @@ fn talk_notice(notice: &talk::Notice, model: &ModelChoice) -> StripNotice {
                 "{name} cannot be reached with this account or model."
             ))
         }
-        talk::Notice::Offline => StripNotice::new(
+        talk::Notice::Offline { asks_later: true } => StripNotice::new(
             "No internet. Your question is kept, and asked when you are back online.",
         ),
+        talk::Notice::Offline { asks_later: false } => {
+            StripNotice::new("No internet. The talk goes on when you are back online.")
+        }
         talk::Notice::Busy => StripNotice::new(format!("{name} is busy. Ask again in a moment."))
             .leave_after(NOTICE_STAYS),
         talk::Notice::Limit { until } => {
@@ -193,12 +227,21 @@ fn talk_notice(notice: &talk::Notice, model: &ModelChoice) -> StripNotice {
         talk::Notice::NoAnswer => {
             StripNotice::new("No answer came. Ask again.").leave_after(NOTICE_STAYS)
         }
+        talk::Notice::NotReached => {
+            StripNotice::new(format!("{name} cannot be reached. Try again in a moment."))
+                .leave_after(NOTICE_STAYS)
+        }
         talk::Notice::TooLong => {
             StripNotice::new("This note is too long to talk about.").leave_after(NOTICE_STAYS)
         }
         talk::Notice::ClaudeStopped => StripNotice::new(stopped(model)).leave_after(NOTICE_STAYS),
+        talk::Notice::ClaudeUnusable => unusable(),
         talk::Notice::NoMicrophone => {
             StripNotice::new("No microphone found.").offer([NoticeAction::WriteInstead])
+        }
+        talk::Notice::MicrophoneBusy => {
+            StripNotice::new("Another program is using the microphone.")
+                .offer([NoticeAction::WriteInstead])
         }
         talk::Notice::MicrophoneRefused => StripNotice::new(
             "Suzuri may not use the microphone. You can change that in the system settings.",
@@ -210,6 +253,10 @@ fn talk_notice(notice: &talk::Notice, model: &ModelChoice) -> StripNotice {
         }
         talk::Notice::NoSpeaker => {
             StripNotice::new("No loudspeaker found. The answers are written.")
+                .leave_after(NOTICE_STAYS)
+        }
+        talk::Notice::NoVoice => {
+            StripNotice::new("The voice does not work. The answers are written.")
                 .leave_after(NOTICE_STAYS)
         }
         talk::Notice::SpeechProgramStopped => {
@@ -225,6 +272,11 @@ fn talk_notice(notice: &talk::Notice, model: &ModelChoice) -> StripNotice {
             StripNotice::new("Quiet: writing, not speaking.").leave_after(NOTICE_STAYS)
         }
         talk::Notice::Speaking => StripNotice::new("Speaking again.").leave_after(NOTICE_STAYS),
+        talk::Notice::Listening(language) => StripNotice::new(match language {
+            Language::English => "Listening in English.",
+            Language::French => "Listening in French.",
+        })
+        .leave_after(NOTICE_STAYS),
     }
 }
 
@@ -244,8 +296,14 @@ fn stopped(model: &ModelChoice) -> String {
     format!("{name} stopped. Press Shift twice to start again.")
 }
 
+/// It stands until the student does something, as the way out is outside Suzuri.
+fn unusable() -> StripNotice {
+    StripNotice::new("This Claude Code does not work with Suzuri. Update it and press Shift twice.")
+        .offer([NoticeAction::InstallClaudeCode])
+}
+
 fn what_is_sent(to: &str) -> String {
-    format!("{to} gets your words, this note and the notes it links to.")
+    format!("{to} gets your words, this note with its figures, and the notes it links to.")
 }
 
 fn started(summary: &Summary) -> String {
@@ -396,12 +454,12 @@ mod tests {
 
     #[test]
     fn each_condition_has_its_sentence() {
-        let sent = "gets your words, this note and the notes it links to.";
+        let sent = "gets your words, this note with its figures, and the notes it links to.";
         let cases: Vec<(Condition, &str, Option<String>, &[&str])> = vec![
             (
                 Condition::Talk(Notice::NotInstalled),
                 "Talking needs Claude Code on this computer.",
-                None,
+                Some("When it is installed, press Shift twice.".into()),
                 &["How to install it"],
             ),
             (
@@ -417,8 +475,14 @@ mod tests {
                 &[],
             ),
             (
-                Condition::Talk(Notice::Offline),
+                Condition::Talk(Notice::Offline { asks_later: true }),
                 "No internet. Your question is kept, and asked when you are back online.",
+                None,
+                &[],
+            ),
+            (
+                Condition::Talk(Notice::Offline { asks_later: false }),
+                "No internet. The talk goes on when you are back online.",
                 None,
                 &[],
             ),
@@ -441,6 +505,12 @@ mod tests {
                 &[],
             ),
             (
+                Condition::Talk(Notice::NotReached),
+                "Claude cannot be reached. Try again in a moment.",
+                None,
+                &[],
+            ),
+            (
                 Condition::Talk(Notice::TooLong),
                 "This note is too long to talk about.",
                 None,
@@ -451,6 +521,18 @@ mod tests {
                 "Claude Code stopped. Press Shift twice to start again.",
                 None,
                 &[],
+            ),
+            (
+                Condition::Talk(Notice::ClaudeUnusable),
+                "This Claude Code does not work with Suzuri. Update it and press Shift twice.",
+                None,
+                &["How to install it"],
+            ),
+            (
+                Condition::Talk(Notice::MicrophoneBusy),
+                "Another program is using the microphone.",
+                None,
+                &["Write instead"],
             ),
             (
                 Condition::Talk(Notice::NoMicrophone),
@@ -473,6 +555,12 @@ mod tests {
             (
                 Condition::Talk(Notice::NoSpeaker),
                 "No loudspeaker found. The answers are written.",
+                None,
+                &[],
+            ),
+            (
+                Condition::Talk(Notice::NoVoice),
+                "The voice does not work. The answers are written.",
                 None,
                 &[],
             ),
@@ -501,10 +589,16 @@ mod tests {
                 &[],
             ),
             (
+                Condition::Talk(Notice::Listening(Language::French)),
+                "Listening in French.",
+                None,
+                &[],
+            ),
+            (
                 Condition::WhatIsSent {
                     to: "Claude".into(),
                 },
-                "Claude gets your words, this note and the notes it links to.",
+                "Claude gets your words, this note with its figures, and the notes it links to.",
                 None,
                 &["Go on", "Not now"],
             ),
@@ -527,10 +621,28 @@ mod tests {
                 &["Stop"],
             ),
             (
-                Condition::DownloadFailed(DownloadProblem::NoSpace),
+                Condition::DownloadFailed(DownloadProblem::NoSpace { bytes: 489_121_276 }),
+                "There is not enough room on the disk: 489 MB are needed.",
+                None,
+                &["Download"],
+            ),
+            (
+                Condition::DownloadFailed(DownloadProblem::Offline),
+                "No internet. The speech files could not be fetched.",
+                None,
+                &["Download"],
+            ),
+            (
+                Condition::DownloadFailed(DownloadProblem::Refused { status: 503 }),
                 "The speech files could not be fetched.",
                 None,
                 &["Download"],
+            ),
+            (
+                Condition::SpeechFilesHere,
+                "The speech files are here. Press Shift twice to talk.",
+                None,
+                &[],
             ),
             (
                 Condition::NoSpeechProgram,
@@ -561,8 +673,10 @@ mod tests {
             Notice::NotInstalled
             | Notice::SignIn
             | Notice::Unavailable(_)
-            | Notice::Offline
+            | Notice::Offline { .. }
+            | Notice::ClaudeUnusable
             | Notice::NoMicrophone
+            | Notice::MicrophoneBusy
             | Notice::MicrophoneRefused
             | Notice::NoSoundArriving
             | Notice::SpeechProgramStopped
@@ -570,30 +684,40 @@ mod tests {
             Notice::Busy
             | Notice::Limit { .. }
             | Notice::NoAnswer
+            | Notice::NotReached
             | Notice::TooLong
             | Notice::ClaudeStopped
             | Notice::NoSpeaker
+            | Notice::NoVoice
             | Notice::Quiet
-            | Notice::Speaking => false,
+            | Notice::Speaking
+            | Notice::Listening(_) => false,
         };
         for talk_notice in [
             Notice::NotInstalled,
             Notice::SignIn,
             Notice::Unavailable("raw text".into()),
-            Notice::Offline,
+            Notice::Offline { asks_later: true },
+            Notice::Offline { asks_later: false },
             Notice::Busy,
             Notice::Limit { until: Some(0) },
             Notice::NoAnswer,
+            Notice::NotReached,
             Notice::TooLong,
             Notice::ClaudeStopped,
+            Notice::ClaudeUnusable,
             Notice::NoMicrophone,
+            Notice::MicrophoneBusy,
             Notice::MicrophoneRefused,
             Notice::NoSoundArriving,
             Notice::NoSpeaker,
+            Notice::NoVoice,
             Notice::SpeechProgramStopped,
             Notice::NeedsSpeechFiles,
             Notice::Quiet,
             Notice::Speaking,
+            Notice::Listening(Language::English),
+            Notice::Listening(Language::French),
         ] {
             let waits = waits_for_the_talk(&talk_notice);
             let shown = notice(&Condition::Talk(talk_notice), &CLAUDE);
@@ -698,6 +822,43 @@ mod tests {
             stopped.sentence,
             "Claude Code stopped. Press Shift twice to start again."
         );
+    }
+
+    #[test]
+    fn a_program_that_does_not_work_is_said_until_it_is_replaced() {
+        let ending = Ending {
+            reason: EndReason::ClaudeUnusable,
+            questions: 0,
+            lasted: Duration::from_secs(2),
+        };
+        let ended = notice(&Condition::Ended(ending), &CLAUDE);
+        let during_the_talk = notice(&Condition::Talk(Notice::ClaudeUnusable), &CLAUDE);
+        assert_eq!(ended, during_the_talk);
+        assert_eq!(ended.leaves_after, None);
+    }
+
+    #[test]
+    fn without_shift_twice_the_menu_is_named() {
+        let named = |condition: &Condition| notice(condition, &CLAUDE).without_shift_twice();
+        let stopped = named(&Condition::Talk(Notice::ClaudeStopped));
+        assert_eq!(
+            stopped.sentence,
+            "Claude Code stopped. Choose Talk About This Note in the Document menu to start again."
+        );
+        let missing = named(&Condition::Talk(Notice::NotInstalled));
+        assert_eq!(
+            missing.detail.expect("what to do then"),
+            "When it is installed, choose Talk About This Note in the Document menu."
+        );
+        for condition in [
+            Condition::SpeechFilesHere,
+            Condition::Talk(Notice::ClaudeUnusable),
+        ] {
+            let sentence = named(&condition).sentence;
+            assert!(!sentence.contains("Shift"), "{sentence}");
+        }
+        let busy = Condition::Talk(Notice::Busy);
+        assert_eq!(named(&busy), notice(&busy, &CLAUDE));
     }
 
     #[test]
@@ -816,7 +977,7 @@ mod tests {
         let step = next_step(&readiness).expect("it has to be said");
         assert_eq!(
             notice(&step, &readiness.model).sentence,
-            "qwen3:8b gets your words, this note and the notes it links to."
+            "qwen3:8b gets your words, this note with its figures, and the notes it links to."
         );
         readiness.wants_speech = true;
         let step = next_step(&readiness).expect("the files are missing");
