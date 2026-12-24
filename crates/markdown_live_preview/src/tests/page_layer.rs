@@ -310,6 +310,45 @@ async fn test_escape_closes_a_menu_before_the_layer(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_escape_closes_the_layer_over_a_cursor_that_nobody_sees(cx: &mut TestAppContext) {
+    let note = "ˇ---\nlang: en\n---\nBefore\n\n$$\n\\frac{a}{b}\n$$\n\nAfter\n";
+    let mut cx = open(note, cx).await;
+    let is_widened = |cx: &mut EditorTestContext| {
+        cx.update_editor(|editor, _, cx| {
+            let snapshot = editor.display_snapshot(cx);
+            editor.has_non_empty_selection(&snapshot)
+        })
+    };
+
+    // In the properties, which stay drawn in writing too.
+    for _ in 0..2 {
+        assert!(is_widened(&mut cx));
+        let layer = attach(TestLayer::new(1), &mut cx);
+        press(&mut cx, Cancel);
+        assert_eq!(layer.to_dismiss.get(), 0);
+        ask_again(3, &mut cx);
+        assert!(cx.cx.debug_bounds(STRIP).is_some());
+        press(&mut cx, Cancel);
+        assert_eq!(cx.cx.debug_bounds(STRIP), None);
+        press(&mut cx, crate::reading::ToggleReadingMode);
+    }
+
+    // On a page, where a click on a formula selects all of its source.
+    press(&mut cx, crate::reading::ToggleReadingMode);
+    let formula = Point::new(5, 0)..Point::new(7, 2);
+    cx.update_editor(|editor, window, cx| {
+        editor.change_selections(SelectionEffects::default(), window, cx, |selections| {
+            selections.select_ranges([formula]);
+        });
+    });
+    draw(&mut cx);
+    assert!(is_widened(&mut cx));
+    let layer = attach(TestLayer::new(1), &mut cx);
+    press(&mut cx, Cancel);
+    assert_eq!(layer.to_dismiss.get(), 0);
+}
+
+#[gpui::test]
 async fn test_escape_passes_on_when_the_layer_has_nothing(cx: &mut TestAppContext) {
     let mut cx = open(NOTE, cx).await;
     press(&mut cx, ToggleSheet);

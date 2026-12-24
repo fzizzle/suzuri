@@ -15,7 +15,8 @@ use gpui::{
     Task,
 };
 use markdown_live_preview::{
-    LinkedFile, covered_from, find_linked_file, is_note_extension, reading::selected_on_page,
+    LinkedFile, covered_from, find_linked_file, is_note_extension,
+    reading::{is_reading, selected_on_page},
 };
 use multi_buffer::MultiBufferRow;
 use suzuri_voice::{
@@ -272,8 +273,16 @@ fn rows_on_screen(
 
 fn selected(editor: &Editor, cx: &mut Context<Editor>) -> Option<Selected> {
     let snapshot = editor.display_snapshot(cx);
-    let selection = selected_on_page(editor, cx)
-        .unwrap_or_else(|| editor.selections.newest_adjusted(&snapshot).range());
+    let selection = if is_reading(editor) {
+        selected_on_page(editor, cx)?
+    } else {
+        // Adjusted, a cursor inside a drawn widget is a selection of all of it.
+        let newest = editor.selections.newest_anchor();
+        if newest.start == newest.end {
+            return None;
+        }
+        editor.selections.newest_adjusted(&snapshot).range()
+    };
     let (start, mut end) = (selection.start, selection.end);
     if start == end {
         return None;
@@ -773,6 +782,44 @@ mod tests {
             Some((1..=1, Some("lines".into())))
         );
         assert_eq!(selected((1, 9), (2, 0)), None);
+    }
+
+    #[gpui::test]
+    async fn test_a_cursor_that_nobody_sees_selects_nothing(cx: &mut TestAppContext) {
+        let note = "---\nlang: en\n---\nBefore\n\n$$\n\\frac{a}{b}\n$$\n\nAfter\n";
+        let mut vault = Vault::open(cx, &[("Beam.md", note.as_bytes())], "Beam.md").await;
+        // In the properties, which stay drawn in writing too.
+        vault.select((0, 0), (0, 0));
+        assert_eq!(vault.view().situation.selected, None);
+        vault.press("markdown::ToggleReadingMode");
+        assert_eq!(vault.view().situation.selected, None);
+
+        let place = |vault: &mut Vault, row| {
+            vault.note.update_in(vault.cx, |note, window, cx| {
+                let map = note.display_snapshot(cx);
+                let start = map.buffer_snapshot().anchor_after(Point::new(row, 0));
+                let top = note.window_y_of_text(start, &map, window, cx);
+                let left = note.last_bounds().expect("it is drawn").center().x;
+                gpui::point(left, top.expect("the row is drawn").start)
+            })
+        };
+        let formula = place(&mut vault, 5);
+        let after = place(&mut vault, 9);
+        assert!(after.y > formula.y);
+        vault.cx.simulate_click(
+            gpui::point(formula.x, (formula.y + after.y) / 2.),
+            gpui::Modifiers::none(),
+        );
+        vault.draw();
+        vault.note.update(vault.cx, |note, cx| {
+            let map = note.display_snapshot(cx);
+            let clicked = note.selections.newest_adjusted(&map).range();
+            assert_eq!(clicked, Point::new(5, 0)..Point::new(7, 2));
+        });
+        assert_eq!(vault.view().situation.selected, None);
+        vault.select((9, 0), (9, 5));
+        let selected = vault.view().situation.selected;
+        assert_eq!(selected.map(|selected| selected.rows), Some(9..=9));
     }
 
     #[gpui::test]

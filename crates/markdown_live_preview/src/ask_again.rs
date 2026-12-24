@@ -399,8 +399,7 @@ pub(crate) fn register(editor: &mut Editor, cx: &mut Context<Editor>) -> Vec<Sub
                         cx.notify();
                         return true;
                     }
-                    let snapshot = editor.display_snapshot(cx);
-                    if editor.selections.count() > 1 || editor.has_non_empty_selection(&snapshot) {
+                    if reading::is_selecting(editor, cx) {
                         return false;
                     }
                     put_away(editor, cx);

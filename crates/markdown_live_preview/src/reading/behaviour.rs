@@ -343,6 +343,20 @@ pub fn selected_on_page(editor: &Editor, cx: &mut App) -> Option<Range<Point>> {
     })
 }
 
+/// Whether the student has selected something that they can see, or has several cursors. The
+/// editor's own answer takes a cursor inside a drawn widget for a selection of all of it.
+pub(crate) fn is_selecting(editor: &Editor, cx: &mut App) -> bool {
+    if editor.selections.count() > 1 {
+        return true;
+    }
+    if !has_selection(editor) || !is_reading(editor) {
+        return has_selection(editor);
+    }
+    let map = editor.display_snapshot(cx);
+    let range = editor.selections.newest::<Point>(&map).range();
+    !is_whole_widget(editor, &range, map.buffer_snapshot())
+}
+
 /// A click on a formula selects all of its source, which is not on the page.
 fn is_whole_widget(editor: &Editor, range: &Range<Point>, snapshot: &MultiBufferSnapshot) -> bool {
     editor.addon::<LivePreviewAddon>().is_some_and(|addon| {

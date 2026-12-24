@@ -133,10 +133,7 @@ pub(crate) fn register(editor: &mut Editor, cx: &mut Context<Editor>) -> Subscri
                 cx.notify();
                 return Some(true);
             }
-            let snapshot = editor.display_snapshot(cx);
-            let is_selecting =
-                editor.selections.count() > 1 || editor.has_non_empty_selection(&snapshot);
-            is_selecting.then_some(false)
+            reading::is_selecting(editor, cx).then_some(false)
         });
         let is_done = is_done_before_layer
             .ok()
