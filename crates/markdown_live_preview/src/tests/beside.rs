@@ -108,7 +108,7 @@ async fn test_a_letter_typed_after_a_click_beside_a_widget(cx: &mut TestAppConte
         ("![shot](a.png)", Right, 0.5, "![shot](a.png)x"),
         (CALLOUT, Left, 0.95, "> [!note] Title\n> one\n>\n> xthree"),
         (CALLOUT, Right, 0.95, "> [!note] Title\n> one\n>\n> threex"),
-        (CALLOUT, Left, 0.05, "> [!note] Titlex\n> one\n>\n> three"),
+        (CALLOUT, Left, 0.05, "> [!note] xTitle\n> one\n>\n> three"),
         ("> one\n> two", Left, 0.95, "> xone\n> two"),
         ("> one\n> two", Right, 0.95, "> one\n> twox"),
         ("$$\na = b\n$$", Right, 0.5, "$$\na = bx\n$$"),
