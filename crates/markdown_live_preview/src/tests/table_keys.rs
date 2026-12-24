@@ -1,11 +1,12 @@
-//! What is typed while something is selected or open in a table.
+//! What is typed while something is selected or open in a table, and the arrow keys around one.
 
 use super::beside::{finished_note, set_note, type_text};
 use super::column::{bounds, draw, open};
 use super::note_files::Vault;
 use super::*;
-use editor::actions::{Backspace, MoveRight, Newline, Paste};
+use editor::actions::{Backspace, MoveLeft, MoveRight, Newline, Paste};
 use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, point, px};
+use zed_actions::editor::{MoveDown, MoveUp};
 
 const NOTE: &str = "top\n\n| a | b |\n| - | - |\n| 1 | 2 |\n| 3 | 4 |\n\nend\n";
 
@@ -165,4 +166,46 @@ async fn test_a_double_click_on_a_column_handle_selects_the_column(cx: &mut Test
     click(&mut vault, "mdlp-unit-delete");
     let without_column = "top\n\n| b |\n| --- |\n| 2 |\n| 4 |\n\nend\n";
     assert_eq!(text(&mut vault), without_column);
+}
+
+#[gpui::test]
+async fn test_the_arrow_keys_step_over_a_table(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    let table_start = NOTE.find('|').expect("a table");
+    let table_end = NOTE.rfind('|').expect("a table") + 1;
+    // The empty lines before and after the table.
+    let (above, below) = (table_start - 1, table_end + 1);
+    for (from, step, to) in [
+        (above, &MoveDown as &dyn gpui::Action, below),
+        (above, &MoveRight, below),
+        (below, &MoveUp, above),
+        (below, &MoveLeft, above),
+    ] {
+        set_note(&mut vault, NOTE);
+        vault.editor.update_in(vault.cx, |editor, window, cx| {
+            editor.change_selections(Default::default(), window, cx, |selections| {
+                selections.select_ranges([MultiBufferOffset(from)..MultiBufferOffset(from)]);
+            });
+        });
+        draw(&mut vault);
+        vault
+            .cx
+            .update(|window, cx| window.dispatch_action(step.boxed_clone(), cx));
+        draw(&mut vault);
+        type_text(&mut vault, "x");
+        let mut expected = NOTE.to_string();
+        expected.insert(to, 'x');
+        assert_eq!(text(&mut vault), expected, "{}", step.name());
+    }
+
+    // The column is kept on the way.
+    set_note(&mut vault, NOTE);
+    vault.cx.dispatch_action(MoveRight);
+    vault.cx.dispatch_action(MoveRight);
+    for _ in 0..3 {
+        vault.cx.dispatch_action(MoveDown);
+        draw(&mut vault);
+    }
+    type_text(&mut vault, "x");
+    assert_eq!(text(&mut vault), NOTE.replace("end", "enxd"));
 }

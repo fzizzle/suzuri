@@ -1142,9 +1142,12 @@ fn step_past_edge_widget_on<A: Action>(
 ) -> Subscription {
     let weak_editor = cx.weak_entity();
     editor.register_action::<A>(move |_, window, cx| {
+        let is_vertical = TypeId::of::<A>() == TypeId::of::<zed_actions::editor::MoveUp>()
+            || TypeId::of::<A>() == TypeId::of::<zed_actions::editor::MoveDown>();
         let is_done = weak_editor
             .update(cx, |editor, cx| {
                 step_past_edge_widget(step, editor, window, cx)
+                    || step_over_table(step, is_vertical, editor, window, cx)
             })
             .unwrap_or(false);
         if !is_done {
@@ -1253,6 +1256,98 @@ fn step_past_edge_widget(
     // The far end is the near one to the editor, so it would lead back there.
     // Only a step back from the start of the note is left to whatever is next.
     is_moved || step.onward || step.extends_selection
+}
+
+/// A table is one row to the cursor, and a letter typed there would go before
+/// its first `|`. So the cursor goes on to the line after it, or before it.
+///
+/// Returns whether there was a table to step over.
+fn step_over_table(
+    step: Step,
+    is_vertical: bool,
+    editor: &mut Editor,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> bool {
+    use editor::{DisplayPoint, RowExt as _, display_map::ToDisplayPoint as _, movement};
+
+    if step.extends_selection || editor.selections.count() != 1 {
+        return false;
+    }
+    let Some(addon) = editor.addon::<LivePreviewAddon>() else {
+        return false;
+    };
+    // As in `step_past_edge_widget`.
+    if addon.sheet.is_some() || addon.reveal_requires_focus {
+        return false;
+    }
+    let tables = addon
+        .applied_blocks
+        .iter()
+        .filter(|block| matches!(block.kind, BlockRenderKind::Table(_)))
+        .map(|block| block.range.clone())
+        .collect::<Vec<_>>();
+    if tables.is_empty() {
+        return false;
+    }
+    let map = editor.display_snapshot(cx);
+    let snapshot = map.buffer_snapshot();
+    let selection = editor.selections.newest_anchor();
+    let cursor = selection.head().to_point(snapshot);
+    if selection.tail().to_point(snapshot) != cursor {
+        return false;
+    }
+    let from = cursor.to_display_point(&map);
+    let to = match (is_vertical, step.onward) {
+        (true, true) => DisplayPoint::new(from.row().next_row(), 0),
+        (true, false) => DisplayPoint::new(from.row().previous_row(), 0),
+        (false, true) => movement::right(&map, from),
+        (false, false) => movement::left(&map, from),
+    };
+    if to.row() == from.row() || to.row() > map.max_point().row() {
+        return false;
+    }
+    let reached = map.display_point_to_point(to, text::Bias::Left);
+    let Some(table) = tables
+        .iter()
+        .map(|table| table.start.to_point(snapshot)..table.end.to_point(snapshot))
+        .find(|table| {
+            let rows = table.start.row..=table.end.row;
+            rows.contains(&reached.row) && !rows.contains(&cursor.row)
+        })
+    else {
+        return false;
+    };
+    let last_row = snapshot.max_point().row;
+    let is_at_edge = if step.onward {
+        table.end.row >= last_row
+    } else {
+        table.start.row == 0
+    };
+    if is_vertical && !is_at_edge {
+        // The first step is to the table and keeps the column, the next one is
+        // the editor's own.
+        if step.onward {
+            editor.move_down(&Default::default(), window, cx);
+        } else {
+            editor.move_up(&Default::default(), window, cx);
+        }
+        let head = editor.selections.newest_anchor().head().to_point(snapshot);
+        return !(table.start.row..=table.end.row).contains(&head.row);
+    }
+    let place = match (step.onward, is_at_edge) {
+        (true, false) => Point::new(table.end.row + 1, 0),
+        (true, true) => snapshot.max_point(),
+        (false, false) => {
+            let row = table.start.row - 1;
+            Point::new(row, snapshot.line_len(MultiBufferRow(row)))
+        }
+        (false, true) => Point::zero(),
+    };
+    editor.change_selections(Default::default(), window, cx, |selections| {
+        selections.select_ranges([place..place]);
+    });
+    true
 }
 
 /// Where a motion of `selection` starts. In Vim's visual mode that is on the
