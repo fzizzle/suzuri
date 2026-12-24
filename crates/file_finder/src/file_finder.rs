@@ -137,6 +137,9 @@ impl FileFinder {
             .recent_navigation_history(Some(MAX_RECENT_SELECTIONS), cx)
             .into_iter()
             .filter_map(|(project_path, abs_path)| {
+                // SUZURI: a note made in the finder was not on the disk when its tab opened, so
+                // the history has no place for it there.
+                let abs_path = abs_path.or_else(|| project.absolute_path(&project_path, cx));
                 let path = FoundPath::new(project_path, abs_path?);
                 let is_file = path.is_file(project, cx);
                 Some(cx.background_spawn(async move { is_file.await.then_some(path) }))
