@@ -939,7 +939,7 @@ fn read_blocks(markdown: &str) -> (Vec<Block>, bool) {
                 }
             }
         }
-        let item = item_text(&text).map(str::to_string);
+        let item = item_text(&text);
         // "Find:" is often on the line right under what is given.
         is_open &= !starts_with_introduction(&text);
         let is_formula = text.starts_with("$$") || text.starts_with(r"\[");
@@ -957,7 +957,7 @@ fn read_blocks(markdown: &str) -> (Vec<Block>, bool) {
             }
             None => blocks.push(Block {
                 is_item: item.is_some(),
-                is_task: is_task(content),
+                is_task: task(content).is_some(),
                 text: item.unwrap_or(text),
                 indent,
             }),
@@ -969,37 +969,37 @@ fn read_blocks(markdown: &str) -> (Vec<Block>, bool) {
 
 /// A list item without its bullet and the box of a task. The name of a part
 /// makes an item too, and stays.
-fn item_text(line: &str) -> Option<&str> {
+fn item_text(line: &str) -> Option<String> {
+    if let Some((marker, text)) = task(line) {
+        let number = marker.trim_start_matches(['-', '*', '+']);
+        return Some(format!("{number} {text}").trim().to_string());
+    }
     ["- ", "* ", "+ "]
         .into_iter()
         .find_map(|bullet| line.strip_prefix(bullet))
         .map(str::trim_start)
-        .map(|item| {
-            ["[ ] ", "[x] ", "[X] "]
-                .into_iter()
-                .find_map(|tick| item.strip_prefix(tick))
-                .unwrap_or(item)
-        })
         .or_else(|| label_at_start(line.trim_start_matches(['*', '_'])).map(|_| line))
+        .map(str::to_string)
 }
 
-/// Whether an item has a box to tick.
-fn is_task(line: &str) -> bool {
+/// The bullet or the number of an item with a box to tick, and what is after the box.
+fn task(line: &str) -> Option<(&str, &str)> {
     let numbered = || {
         line.trim_start_matches(|character: char| character.is_ascii_digit())
             .strip_prefix(['.', ')'])
             .filter(|_| line.starts_with(|character: char| character.is_ascii_digit()))
     };
-    line.strip_prefix(['-', '*', '+'])
+    let item = line
+        .strip_prefix(['-', '*', '+'])
         .or_else(numbered)
-        .filter(|item| item.starts_with(char::is_whitespace))
-        .and_then(|item| {
-            let item = item.trim_start();
-            ["[ ]", "[x]", "[X]"]
-                .into_iter()
-                .find_map(|tick| item.strip_prefix(tick))
-        })
-        .is_some_and(|text| text.is_empty() || text.starts_with(char::is_whitespace))
+        .filter(|item| item.starts_with(char::is_whitespace))?;
+    let marker = line.strip_suffix(item)?;
+    let item = item.trim_start();
+    let text = ["[ ]", "[x]", "[X]"]
+        .into_iter()
+        .find_map(|tick| item.strip_prefix(tick))
+        .filter(|text| text.is_empty() || text.starts_with(char::is_whitespace))?;
+    Some((marker, text.trim_start()))
 }
 
 /// Whether there is nothing but tasks, and what is written under each of them.

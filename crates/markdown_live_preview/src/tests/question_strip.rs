@@ -1338,6 +1338,14 @@ fn test_a_question_written_as_tasks_has_no_boxes() {
     let text = question_for(note, &questions, "so").expect("it is a question");
     assert!(!text.contains('['), "{text}");
     assert!(text.contains("Find the force $F$.") && text.contains("Show that $a = b$."));
+
+    let note =
+        "## Exercise 3\n1. [ ] Find the force $F$.\n2) [x] Show that $a = b$.\n\n## Solution\nso\n";
+    let questions = crate::question_strip::questions(note);
+    assert_eq!(
+        question_for(note, &questions, "so"),
+        Some("1. Find the force $F$. 2) Show that $a = b$.")
+    );
 }
 
 #[test]
