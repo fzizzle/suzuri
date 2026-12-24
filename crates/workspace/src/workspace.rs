@@ -10305,16 +10305,18 @@ impl Render for Workspace {
             log::info!("Rendered first frame");
         }
 
-        // SUZURI: A page is a column in the middle by itself.
-        let is_page = self.active_item(cx).is_some_and(|item| item.is_page(cx));
+        // SUZURI: Some items are a column in the middle by themselves.
+        let is_in_column = self
+            .active_item(cx)
+            .is_some_and(|item| item.is_in_column(cx));
         let pad_center_pane = self.centered_layout
             && self.center.panes().len() == 1
             && self.active_item(cx).is_some()
-            && !is_page;
+            && !is_in_column;
         let pad_zoomed_pane = self.centered_layout
             && self.zoomed.is_some()
             && self.zoomed_position.is_none()
-            && !is_page;
+            && !is_in_column;
         let render_padding = |size| {
             (size > 0.0).then(|| {
                 div()

@@ -36,6 +36,9 @@ pub struct FoldPlaceholder {
     /// Text provided by the language server to display in place of the folded range.
     /// When set, this is used instead of the default "⋯" ellipsis.
     pub collapsed_text: Option<SharedString>,
+    /// SUZURI: If true, the rows the line is wrapped to begin under the end of this fold. See
+    /// `hanging_lines`.
+    pub hangs_line: bool,
 }
 
 impl Default for FoldPlaceholder {
@@ -46,6 +49,7 @@ impl Default for FoldPlaceholder {
             merge_adjacent: true,
             type_tag: None,
             collapsed_text: None,
+            hangs_line: false,
         }
     }
 }
@@ -79,6 +83,7 @@ impl FoldPlaceholder {
             merge_adjacent: true,
             type_tag: None,
             collapsed_text: None,
+            hangs_line: false,
         }
     }
 }
@@ -99,6 +104,7 @@ impl PartialEq for FoldPlaceholder {
         Arc::ptr_eq(&self.render, &other.render)
             && self.constrain_width == other.constrain_width
             && self.collapsed_text == other.collapsed_text
+            && self.hangs_line == other.hangs_line
     }
 }
 
@@ -784,6 +790,7 @@ impl FoldMap {
                                         }),
                                         constrain_width: fold.placeholder.constrain_width,
                                         measured_width: self.snapshot.fold_width(&fold_id),
+                                        hangs_line: fold.placeholder.hangs_line,
                                     },
                                 }),
                             },
@@ -1804,6 +1811,8 @@ pub struct ChunkRenderer {
     ///
     /// This is None if the element has not been laid out yet.
     pub measured_width: Option<Pixels>,
+    /// SUZURI: See [`FoldPlaceholder::hangs_line`].
+    pub hangs_line: bool,
 }
 
 pub struct ChunkRendererContext<'a, 'b> {

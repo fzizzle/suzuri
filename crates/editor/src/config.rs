@@ -252,7 +252,7 @@ impl Editor {
 
     pub fn soft_wrap_mode(&self, cx: &App) -> SoftWrap {
         // SUZURI: See `PageColumn`.
-        if self.page_column.is_some() {
+        if self.page_column(cx).is_some() {
             return SoftWrap::EditorWidth;
         }
         let settings = self.buffer.read(cx).language_settings(cx);
@@ -307,22 +307,6 @@ impl Editor {
             self.soft_wrap_mode_override = Some(soft_wrap);
         }
         cx.notify();
-    }
-
-    pub(super) fn toggle_tab_bar(
-        &mut self,
-        _: &ToggleTabBar,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(workspace) = self.workspace() else {
-            return;
-        };
-        let fs = workspace.read(cx).app_state().fs.clone();
-        let current_show = TabBarSettings::get_global(cx).show;
-        update_settings_file(fs, cx, move |setting, _| {
-            setting.tab_bar.get_or_insert_default().show = Some(!current_show);
-        });
     }
 
     pub(super) fn toggle_indent_guides(

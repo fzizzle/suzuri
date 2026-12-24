@@ -12,8 +12,8 @@ use editor::{
     display_map::{BlockContext, BlockId, CustomBlockId, DisplayRow, ToDisplayPoint as _},
 };
 use gpui::{
-    AnyElement, App, Bounds, ElementId, Entity, EntityId, GlobalElementId, InspectorElementId,
-    IntoElement, LayoutId, Pixels, Point, WeakEntity, Window, point, px, size,
+    AnyElement, App, Bounds, Edges, ElementId, Entity, EntityId, GlobalElementId,
+    InspectorElementId, IntoElement, LayoutId, Pixels, Point, WeakEntity, Window, point, px, size,
 };
 use math_render::RowPlace;
 use multi_buffer::{
@@ -209,7 +209,7 @@ struct FramePlaces {
 struct BlockPlace {
     /// From where the block's text starts, so without the gutter.
     whole: Option<Bounds<Pixels>>,
-    /// The formula or picture in it, without the space around it.
+    /// The formula, picture or table in it, without the space around it.
     ink: Option<Bounds<Pixels>>,
 }
 
@@ -218,7 +218,10 @@ enum Part {
         /// From the left of the block to where its text starts.
         text_left: Pixels,
     },
-    Ink,
+    Ink {
+        /// What of the element is around the thing itself.
+        around: Edges<Pixels>,
+    },
 }
 
 /// Records where a block is drawn.
@@ -238,14 +241,26 @@ pub(crate) fn record_body(places: &Mutex<Places>, body: &Entity<Editor>) {
     places.lock().drawing.bodies.push(body.downgrade());
 }
 
-/// Records where the formula or picture of a block is drawn.
+/// Records where the formula, picture or table of a block is drawn, which can
+/// begin further in than the text.
 pub(crate) fn placed_ink(
     editor: &WeakEntity<Editor>,
     child: AnyElement,
     block_id: BlockId,
     cx: &App,
 ) -> AnyElement {
-    placed(editor, Part::Ink, child, block_id, cx)
+    placed_ink_within(editor, Edges::default(), child, block_id, cx)
+}
+
+/// The same, for an element that has handles or buttons `around` that.
+pub(crate) fn placed_ink_within(
+    editor: &WeakEntity<Editor>,
+    around: Edges<Pixels>,
+    child: AnyElement,
+    block_id: BlockId,
+    cx: &App,
+) -> AnyElement {
+    placed(editor, Part::Ink { around }, child, block_id, cx)
 }
 
 fn placed(
@@ -319,7 +334,12 @@ impl gpui::Element for Placed {
                     bounds.size.width = (bounds.size.width - text_left).max(px(0.));
                     place.whole = Some(bounds);
                 }
-                Part::Ink => place.ink = Some(bounds),
+                Part::Ink { around } => {
+                    bounds.origin += point(around.left, around.top);
+                    bounds.size.width -= around.left + around.right;
+                    bounds.size.height -= around.top + around.bottom;
+                    place.ink = Some(bounds);
+                }
             }
         }
         self.child.prepaint(window, cx);

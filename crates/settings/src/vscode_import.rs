@@ -834,8 +834,8 @@ impl VsCodeSettings {
     fn tab_bar_settings_content(&self) -> Option<TabBarSettingsContent> {
         skip_default(TabBarSettingsContent {
             show: self.read_enum("workbench.editor.showTabs", |s| match s {
-                "multiple" => Some(true),
-                "single" | "none" => Some(false),
+                "multiple" => Some(TabBarVisibility::Always),
+                "single" | "none" => Some(TabBarVisibility::Never),
                 _ => None,
             }),
             show_nav_history_buttons: None,

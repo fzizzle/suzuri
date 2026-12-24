@@ -173,6 +173,21 @@ pub(crate) fn set_user_settings(settings: serde_json::Value, cx: &mut VisualTest
     draw(cx);
 }
 
+/// Has notes stand in their column while they are written, as well as while they are read.
+pub(crate) fn hide_gutter(cx: &mut VisualTestContext) {
+    let hidden = json!({
+        "gutter": {
+            "line_numbers": false,
+            "runnables": false,
+            "breakpoints": false,
+            "bookmarks": false,
+            "folds": false,
+        },
+        "git": { "git_gutter": "hide" },
+    });
+    set_user_settings(hidden, cx);
+}
+
 fn is_offered(action: &dyn Action, cx: &mut VisualTestContext) -> bool {
     draw(cx);
     cx.update(|window, cx| window.is_action_available(action, cx))

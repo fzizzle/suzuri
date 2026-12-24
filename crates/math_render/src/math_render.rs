@@ -30,6 +30,7 @@
 //! the editor.
 
 mod cover_rows;
+mod font_spacing;
 mod literal_text;
 mod number_check;
 mod row_places;
@@ -149,9 +150,10 @@ fn render_weighted(
     theme: &MathTheme,
     weight_em: f64,
 ) -> Result<RenderedMath> {
-    let nodes = literal_text::parse(source)
+    let mut nodes = literal_text::parse(source)
         .map_err(|error| anyhow::anyhow!("{}", error.message))
         .context("parsing LaTeX math")?;
+    font_spacing::space_operators_in_fonts(&mut nodes);
 
     let options = LayoutOptions {
         style: style.into(),

@@ -351,6 +351,49 @@ async fn test_a_note_left_while_reading_opens_there(cx: &mut TestAppContext) {
     }
 }
 
+/// The bar with the open files comes in the frame in which the note is shown again.
+#[gpui::test]
+async fn test_a_note_opens_in_its_place_below_a_bar_that_comes(cx: &mut TestAppContext) {
+    let tail = long_note().replace("para", "tail");
+    let note = format!("{}{}\n{tail}", long_note(), callout("Long box", 0..60));
+    let mut vault = open(cx, &[("Note.md", &note), ("Other.md", "Words.\n")]).await;
+    vault
+        .cx
+        .update_global(|store: &mut settings::SettingsStore, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.tab_bar.get_or_insert_default().show =
+                    Some(settings::TabBarVisibility::WhenSeveral);
+            });
+        });
+    super::column::show_gutter(&mut vault, false);
+    put_cursor(&mut vault, 0);
+    for is_read in [false, true] {
+        if is_read {
+            switch(&mut vault);
+        }
+        for target in ["para030", "line030"] {
+            show(&mut vault, target, 90.);
+            let top_alone = top(&mut vault);
+            let below_top = y_of(&mut vault, target) - top_alone;
+            close(&mut vault).await;
+            open_file(&mut vault, "Other.md").await;
+            open_file(&mut vault, "Note.md").await;
+            let top_below_bar = top(&mut vault);
+            assert!(top_below_bar > top_alone, "the bar is there");
+            assert_at(&mut vault, target, top_below_bar + below_top);
+
+            // And without it again.
+            show(&mut vault, target, 120.);
+            let below_top = y_of(&mut vault, target) - top_below_bar;
+            close(&mut vault).await;
+            close(&mut vault).await;
+            open_file(&mut vault, "Note.md").await;
+            assert_eq!(top(&mut vault), top_alone);
+            assert_at(&mut vault, target, top_alone + below_top);
+        }
+    }
+}
+
 /// A picture above the text can take longer to load than everything else on the page.
 #[gpui::test]
 async fn test_what_grows_late_does_not_move_the_text(cx: &mut TestAppContext) {

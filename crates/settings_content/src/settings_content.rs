@@ -8,6 +8,7 @@ mod language_model;
 pub mod merge_from;
 mod project;
 mod serde_helper;
+mod tab_bar;
 mod terminal;
 mod theme;
 mod title_bar;
@@ -28,6 +29,7 @@ pub use serde_helper::{
     serialize_f32_with_two_decimal_places, serialize_optional_f32_with_two_decimal_places,
 };
 use settings_json::parse_json_with_comments;
+pub use tab_bar::*;
 pub use terminal::*;
 pub use theme::*;
 pub use title_bar::*;
@@ -1693,6 +1695,18 @@ pub struct MarkdownLivePreviewSettingsContent {
     ///
     /// Default: false
     pub number_check: Option<bool>,
+    // SUZURI: diagrams with a slider.
+    /// How fast diagrams with a slider play: 0.25, 0.5, 1, 1.5 or 2 times the
+    /// ordinary speed. Any other number is taken as the nearest of these.
+    ///
+    /// Default: 1.0
+    pub diagram_speed: Option<f32>,
+    // SUZURI: the column while writing.
+    /// Whether a note stands in a column in the middle while it is written, the
+    /// same as in reading mode. Without effect while the gutter shows anything.
+    ///
+    /// Default: true
+    pub column: Option<bool>,
     // SUZURI: reading mode.
     /// How notes look in reading mode.
     pub reading: Option<MarkdownReadingSettingsContent>,

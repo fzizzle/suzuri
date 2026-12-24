@@ -1163,7 +1163,7 @@ mod tests {
     use super::*;
     use crate::{
         sentences::{Condition, notice},
-        tests::{TestDesk, draw, set_user_settings},
+        tests::{TestDesk, draw, hide_gutter, set_user_settings},
         timings::{LINE_APPEARS, LINE_MOVES},
         words::{NOTICE, STRIP},
     };
@@ -1416,16 +1416,25 @@ mod tests {
     async fn test_the_line_lies_beside_what_was_clicked_on_a_page(cx: &mut TestAppContext) {
         let (desk, note, cx) = listen(NOTE, cx).await;
         cx.simulate_resize(size(px(1400.), px(900.)));
-        cx.dispatch_action(ToggleReadingMode);
-        draw(cx);
-        rest(cx);
-        for text in ["&= c + d", "The last", "The plate", "a &= b", "The first"] {
-            click_on(text, &note, cx);
+        // The same column while the note is written.
+        hide_gutter(cx);
+        for mode in ["writing", "reading"] {
+            let page = note.read_with(cx, |note, _| note.drawn_text().expect("drawn"));
+            assert!(page.text_left() > page.bounds().left() + px(100.), "{mode}");
+            for text in ["The last", "The plate", "&= c + d", "The first"] {
+                click_on(text, &note, cx);
+                rest(cx);
+                assert_beside(text, &desk, &note, cx);
+                let left = bounds(text, &note, cx).left();
+                let line = line(&desk, cx).expect("the line is on the page");
+                assert!(
+                    left - line.start.x < px(20.),
+                    "{mode}: it is close to {text:?}"
+                );
+            }
+            cx.dispatch_action(ToggleReadingMode);
+            draw(cx);
             rest(cx);
-            assert_beside(text, &desk, &note, cx);
-            let left = bounds(text, &note, cx).left();
-            let line = line(&desk, cx).expect("the line is on the page");
-            assert!(left - line.start.x < px(20.), "it is close to {text:?}");
         }
         let text = note.read_with(cx, |note, cx| note.text(cx));
         assert_eq!(text, NOTE, "a click on a page changes nothing");

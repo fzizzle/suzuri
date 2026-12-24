@@ -380,8 +380,14 @@ pub trait Item: Focusable + EventEmitter<Self::Event> + Render + Sized {
     }
 
     /// SUZURI: Whether the item is a finished page to read. Nothing is drawn around one but the
-    /// title bar and open panels: neither tab bar, toolbar nor status bar.
+    /// title bar, the tab bar and open panels: neither toolbar nor status bar.
     fn is_page(&self) -> bool {
+        false
+    }
+
+    /// SUZURI: Whether the item keeps to a column in the middle by itself, so that the centered
+    /// layout has nothing to add.
+    fn is_in_column(&self, _: &App) -> bool {
         false
     }
 
@@ -582,6 +588,7 @@ pub trait ItemHandle: 'static + Send {
     fn breadcrumb_prefix(&self, window: &mut Window, cx: &mut App) -> Option<gpui::AnyElement>;
     fn show_toolbar(&self, cx: &App) -> bool;
     fn is_page(&self, cx: &App) -> bool; // SUZURI
+    fn is_in_column(&self, cx: &App) -> bool; // SUZURI
     fn pixel_position_of_cursor(&self, cx: &App) -> Option<Point<Pixels>>;
     fn downgrade_item(&self) -> Box<dyn WeakItemHandle>;
     fn workspace_settings<'a>(&self, cx: &'a App) -> &'a WorkspaceSettings;
@@ -1181,6 +1188,11 @@ impl<T: Item> ItemHandle for Entity<T> {
     // SUZURI
     fn is_page(&self, cx: &App) -> bool {
         self.read(cx).is_page()
+    }
+
+    // SUZURI
+    fn is_in_column(&self, cx: &App) -> bool {
+        self.read(cx).is_in_column(cx)
     }
 
     fn pixel_position_of_cursor(&self, cx: &App) -> Option<Point<Pixels>> {

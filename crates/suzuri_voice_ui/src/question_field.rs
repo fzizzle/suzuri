@@ -239,7 +239,7 @@ mod tests {
         StartedBy, UserRequest, WriteQuestion,
         line::LineLook,
         sentences::{Condition, notice},
-        tests::{TestDesk, draw, set_user_settings, start},
+        tests::{TestDesk, draw, hide_gutter, set_user_settings, start},
         view::PAGE,
         words::{NOTICE, STRIP, Words},
     };
@@ -410,6 +410,21 @@ mod tests {
         press("escape", cx);
         let strip = cx.debug_bounds(STRIP).expect("the words are there");
         assert!((strip.bottom() - page.bottom()).abs() < px(0.1));
+    }
+
+    #[gpui::test]
+    async fn test_the_field_stands_in_the_column_of_a_note(cx: &mut TestAppContext) {
+        let (_desk, note, cx) = desk(cx).await;
+        cx.simulate_resize(size(px(1400.), px(800.)));
+        hide_gutter(cx);
+        open_field(cx);
+        let page = note.read_with(cx, |note, _| note.drawn_text().expect("drawn"));
+        assert!(page.text_left() > page.bounds().left() + px(100.));
+        let field = cx.debug_bounds(FIELD).expect("it is open");
+        assert!((page.text_left() - field.left() - RULE_OVERHANG).abs() < px(1.));
+        let left = page.text_left() - page.bounds().left();
+        let right = page.bounds().right() - field.right();
+        assert!((left - right).abs() < px(1.), "{left} and {right}");
     }
 
     #[gpui::test]

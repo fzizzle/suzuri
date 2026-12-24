@@ -185,6 +185,13 @@
     // sides of an equals sign are numbers and they disagree. Hovering over the
     // formula says what each side gives.
     "number_check": false,
+    // SUZURI: How fast diagrams with a slider play: 0.25, 0.5, 1, 1.5 or 2
+    // times the ordinary speed. Any other number is taken as the nearest.
+    "diagram_speed": 1.0,
+    // SUZURI: Whether a note stands in a column in the middle while it is
+    // written, as wide as in reading mode (`reading.column_width` below).
+    // Without effect while the gutter shows line numbers or anything else.
+    "column": true,
     // SUZURI: How notes look in reading mode (ctrl-e, or cmd-e on macOS).
     "reading": {
       // The font family. Falls back to the UI font family if unset.
@@ -1657,7 +1664,14 @@
   "max_tabs": null,
   // Settings related to the editor's tab bar.
   "tab_bar": {
-    // Whether or not to show the tab bar in the editor
+    // When to show the tab bar in the editor.
+    //
+    // 1. Always:
+    //    "show": true
+    // 2. In each pane while several files are open in it:
+    //    "show": "when_several"
+    // 3. Never:
+    //    "show": false
     "show": true,
     // Whether or not to show the navigation history buttons.
     "show_nav_history_buttons": true,

@@ -7,7 +7,8 @@ use settings_macros::{MergeFrom, with_fallible_options};
 
 use crate::{
     CenteredPaddingSettings, CommandAliasTarget, DelayMs, DockPosition, DockSide, InactiveOpacity,
-    ShowIndentGuides, ShowScrollbar, serialize_optional_f32_with_two_decimal_places,
+    ShowIndentGuides, ShowScrollbar, TabBarVisibility,
+    serialize_optional_f32_with_two_decimal_places,
 };
 
 #[with_fallible_options]
@@ -538,10 +539,10 @@ pub enum RestoreOnStartupBehavior {
 #[with_fallible_options]
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
 pub struct TabBarSettingsContent {
-    /// Whether or not to show the tab bar in the editor.
+    /// When to show the tab bar in the editor.
     ///
     /// Default: true
-    pub show: Option<bool>,
+    pub show: Option<TabBarVisibility>,
     /// Whether or not to show the navigation history buttons in the tab bar.
     ///
     /// Default: true

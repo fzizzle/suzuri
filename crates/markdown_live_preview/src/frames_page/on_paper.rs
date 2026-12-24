@@ -9,6 +9,7 @@ use super::{
     diagram::Color,
     lines::{PageLine, PageSource, iframes},
     reading::{MAX_BYTES, Unusable, drawing_as_written, read_diagram},
+    wish::PageWish,
 };
 use crate::note_files::{absent_image_text, find_on_disk};
 
@@ -27,19 +28,18 @@ impl ExportedPage {
             .strip_prefix("![[")
             .and_then(|rest| rest.strip_suffix("]]"))
         {
-            let (target, size) = embed.split_once('|').unwrap_or((embed, ""));
-            PageLine::embed(target, leading_number(size))
+            let (target, words) = embed.split_once('|').unwrap_or((embed, ""));
+            PageLine::embed(target, PageWish::of_embed(words))
         } else if let Some(image) = line.strip_prefix("![") {
             let (alt, destination) = image.strip_suffix(')')?.split_once("](")?;
-            let size = alt.rsplit_once('|').map_or("", |(_, size)| size);
-            PageLine::embed(destination, leading_number(size))
+            PageLine::embed(destination, PageWish::of_image(alt))
         } else {
             iframes(line).pop().map(|(_, page)| page)
         }?;
         match page.source {
             PageSource::File(target) => Some(Self {
                 target,
-                display_width: page.display_width,
+                display_width: page.wish.width,
             }),
             PageSource::BesidePicture(_) | PageSource::Web(_) => None,
         }
@@ -68,13 +68,6 @@ impl ExportedPage {
         let drawing = drawing_as_written(&page, diagram.start, &value.unwrap_or_default())?;
         Ok(on_white(&drawing, diagram.paper))
     }
-}
-
-fn leading_number(size: &str) -> Option<f32> {
-    let digits = size
-        .find(|character: char| !character.is_ascii_digit())
-        .map_or(size, |end| &size[..end]);
-    digits.parse().ok().filter(|width| *width > 0.)
 }
 
 /// A light page is meant to be the color of what it lies on. A dark one has

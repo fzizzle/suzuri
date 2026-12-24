@@ -26,7 +26,7 @@ pub type RangeColors = (
 impl Editor {
     /// Whether the text is a finished page. Nothing can be typed into one, it has no gutter, no
     /// current line and nothing that belongs to the place of the cursor, and an item that is one
-    /// has neither tab bar, toolbar nor status bar around it.
+    /// has neither toolbar nor status bar around it.
     pub fn is_page(&self) -> bool {
         self.addons.values().any(|addon| addon.is_page())
     }
@@ -146,8 +146,7 @@ impl Editor {
 
     /// Where the lines start, from the left edge of the window, as the editor was drawn last.
     pub fn window_x_of_lines(&self) -> Option<gpui::Pixels> {
-        let drawn = self.last_position_map.as_ref()?;
-        Some(drawn.content_origin.x - gpui::Pixels::from(drawn.scroll_pixel_position.x))
+        Some(self.drawn_text()?.text_left())
     }
 
     /// Where the text at `position` starts, from the top of the window, and the height of its
@@ -254,7 +253,7 @@ mod tests {
         cx.update_editor(|editor, _, cx| {
             let column = crate::PageColumn {
                 width: gpui::px(300.),
-                least_margin: gpui::px(20.),
+                ..crate::PageColumn::FULL
             };
             editor.set_page_column(Some(column), cx);
         });

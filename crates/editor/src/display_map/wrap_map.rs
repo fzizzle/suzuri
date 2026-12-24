@@ -6,11 +6,12 @@ use super::{
     tab_map::{self, TabEdit, TabPoint, TabSnapshot},
 };
 
+use crate::hanging_lines;
 use collections::HashMap;
 use futures_lite::future::yield_now;
 use gpui::{
-    App, AppContext as _, Context, Entity, Font, FontId, IndentAdjustment, LineWrapper, Pixels,
-    Task, TextSystem,
+    App, AppContext as _, Context, Entity, Font, FontId, FontStyle, FontWeight, HighlightStyle,
+    IndentAdjustment, LineWrapper, Pixels, Task, TextSystem,
 };
 use language::{LanguageAwareStyling, Point, language_settings::SoftWrapIndent};
 use multi_buffer::RowInfo;
@@ -57,8 +58,8 @@ pub struct WrapMap {
     // Holds the scale each row of the latest tab snapshot is wrapped with, for
     // the rows whose scale is not 1.
     line_font_scales: LineFontScales,
-    // SUZURI: The text highlights that change the font family, so that text
-    // wraps at the width it is painted with.
+    // SUZURI: The text highlights that change the font's family, weight or
+    // style, so that text wraps at the width it is painted with.
     font_highlights: TextHighlights,
     // SUZURI: Lets tests see a rewrap of the whole buffer.
     #[cfg(any(test, feature = "test-support"))]
@@ -104,14 +105,22 @@ impl TransformSummary {
 #[derive(Copy, Clone, Debug, Default, Eq, Ord, PartialOrd, PartialEq)]
 pub struct WrapPoint(pub Point);
 
+// SUZURI: See `LineFragmentBuilder::push_fragments_in_face`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Face {
+    family: Option<&'static str>,
+    weight: Option<FontWeight>,
+    style: Option<FontStyle>,
+}
+
 struct LineFragmentBuilder {
     text_system: Arc<TextSystem>,
     font_id: FontId,
     font_size: Pixels,
     cached_replacement_widths: HashMap<char, Pixels>,
-    // SUZURI: See `push_fragments_in_family`.
+    // SUZURI: See `push_fragments_in_face`.
     font: Font,
-    family_widths: HashMap<&'static str, (FontId, HashMap<char, Pixels>)>,
+    face_widths: Vec<(Face, FontId, HashMap<char, Pixels>)>,
 }
 
 impl LineFragmentBuilder {
@@ -122,39 +131,64 @@ impl LineFragmentBuilder {
             font_id,
             font_size,
             cached_replacement_widths: HashMap::default(),
-            // SUZURI: See `push_fragments_in_family`.
+            // SUZURI: See `push_fragments_in_face`.
             font: font.clone(),
-            family_widths: HashMap::default(),
+            face_widths: Vec::new(),
         }
     }
 
-    // SUZURI: Text whose highlight names another font family wraps at the width
-    // of that font. The line wrapper measures in one font, so each grapheme is
-    // pushed as an element of its own width. Whitespace stays text, which keeps
-    // the places the line may break, and the difference between the two fonts'
-    // whitespace goes to the grapheme after it.
-    fn push_fragments_in_family<'a>(
+    // SUZURI: The face `style` gives its text, if it is not the one everything
+    // is measured in.
+    fn other_face(&self, style: Option<HighlightStyle>) -> Option<Face> {
+        let style = style?;
+        let face = Face {
+            family: style.font_family,
+            weight: style
+                .font_weight
+                .filter(|weight| *weight != self.font.weight),
+            style: style.font_style.filter(|style| *style != self.font.style),
+        };
+        (face != Face::default()).then_some(face)
+    }
+
+    // SUZURI: Text whose highlight names another font family, or makes it bold
+    // or italic, wraps at the width of that font. The line wrapper measures in
+    // one font, so each grapheme is pushed as an element of its own width.
+    // Whitespace stays text, and in prose all but plain letters and figures,
+    // which keeps the places the line may break. The difference between the two
+    // fonts' widths there goes to the grapheme after it.
+    fn push_fragments_in_face<'a>(
         &mut self,
         fragments: &mut Vec<gpui::LineFragment<'a>>,
         text: &'a str,
-        family: &'static str,
+        face: Face,
     ) {
         let Self {
             text_system,
             font_id,
             font_size,
             font,
-            family_widths,
+            face_widths,
             ..
         } = self;
-        let (family_font_id, widths) = family_widths.entry(family).or_insert_with(|| {
-            let font = Font {
-                family: family.into(),
-                ..font.clone()
-            };
-            (text_system.resolve_font(&font), HashMap::default())
-        });
-        let mut whitespace_difference = Pixels::ZERO;
+        let index = face_widths
+            .iter()
+            .position(|(known, ..)| *known == face)
+            .unwrap_or_else(|| {
+                let font = Font {
+                    family: face.family.map_or_else(|| font.family.clone(), Into::into),
+                    weight: face.weight.unwrap_or(font.weight),
+                    style: face.style.unwrap_or(font.style),
+                    ..font.clone()
+                };
+                let face_font_id = text_system.resolve_font(&font);
+                face_widths.push((face, face_font_id, HashMap::default()));
+                face_widths.len() - 1
+            });
+        let Some((_, face_font_id, widths)) = face_widths.get_mut(index) else {
+            return;
+        };
+        let mut difference = Pixels::ZERO;
         for grapheme in text.graphemes(true) {
             let mut width = Pixels::ZERO;
             for ch in grapheme.chars().filter(|ch| *ch != '\n') {
@@ -165,18 +199,23 @@ impl LineFragmentBuilder {
                 };
                 width += *widths
                     .entry(ch)
-                    .or_insert_with(|| text_system.layout_width(*family_font_id, *font_size, ch));
+                    .or_insert_with(|| text_system.layout_width(*face_font_id, *font_size, ch));
             }
-            if grapheme.chars().all(char::is_whitespace) {
+            let stays_text = if face.family.is_some() {
+                grapheme.chars().all(char::is_whitespace)
+            } else {
+                !grapheme.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            };
+            if stays_text {
                 let base_width: Pixels = grapheme
                     .chars()
                     .filter(|ch| *ch != '\n')
                     .map(|ch| text_system.layout_width(*font_id, *font_size, ch))
                     .sum();
-                whitespace_difference += width - base_width;
+                difference += width - base_width;
                 fragments.push(gpui::LineFragment::text(grapheme));
             } else {
-                width += std::mem::take(&mut whitespace_difference);
+                width += std::mem::take(&mut difference);
                 fragments.push(gpui::LineFragment::element(width, grapheme.len()));
             }
         }
@@ -391,6 +430,59 @@ impl WrapMap {
     pub fn set_font_highlights(&mut self, highlights: TextHighlights, cx: &mut Context<Self>) {
         self.font_highlights = highlights;
         self.rewrap(cx);
+    }
+
+    // SUZURI: The same for highlights that changed in these rows only.
+    pub fn set_font_highlights_in_rows(
+        &mut self,
+        highlights: TextHighlights,
+        rows: &[Range<u32>],
+        cx: &mut Context<Self>,
+    ) {
+        self.font_highlights = highlights;
+        let Some(wrap_width) = self.wrap_width else {
+            return;
+        };
+        let row_count = rows
+            .iter()
+            .map(|rows| rows.end.saturating_sub(rows.start) as usize)
+            .sum::<usize>();
+        if self.background_task.is_some()
+            || self.snapshot.interpolated
+            || row_count >= WRAP_YIELD_ROW_INTERVAL
+        {
+            self.rewrap(cx);
+            return;
+        }
+        let tab_snapshot = self.snapshot.tab_snapshot.clone();
+        let tab_edits = rows
+            .iter()
+            .map(|rows| {
+                let last_row = rows.end.saturating_sub(1);
+                let end = TabPoint::new(last_row, tab_snapshot.line_len(last_row));
+                let range = TabPoint::new(rows.start, 0)..end;
+                TabEdit {
+                    old: range.clone(),
+                    new: range,
+                }
+            })
+            .collect::<Vec<_>>();
+        let (font, font_size) = self.font_with_size.clone();
+        let text_system = cx.text_system().clone();
+        let mut fragment_builder = LineFragmentBuilder::new(text_system.clone(), &font, font_size);
+        let mut line_wrapper = text_system.line_wrapper(font, font_size);
+        let indent_adjustment = self.indent_adjustment(tab_snapshot.tab_size);
+        let edits = gpui::block_on(self.snapshot.update(
+            tab_snapshot,
+            &tab_edits,
+            wrap_width,
+            &self.line_font_scales,
+            &self.font_highlights,
+            indent_adjustment,
+            &mut line_wrapper,
+            &mut fragment_builder,
+        ));
+        self.edits_since_sync = self.edits_since_sync.compose(&edits);
     }
 
     pub fn font_highlights(&self) -> &TextHighlights {
@@ -817,16 +909,18 @@ impl WrapSnapshot {
                 );
                 let mut edit_transforms = Vec::<Transform>::new();
                 for (i, _) in (edit.new_rows.start..edit.new_rows.end).enumerate() {
+                    // SUZURI: See `hanging_lines`.
+                    let mut indent_adjustment = indent_adjustment;
                     while let Some(chunk) = remaining.take().or_else(|| chunks.next()) {
-                        // SUZURI: See `push_fragments_in_family`.
-                        let family = chunk.highlight_style.and_then(|style| style.font_family);
+                        // SUZURI: See `push_fragments_in_face`.
+                        let face = fragment_builder.other_face(chunk.highlight_style);
                         if let Some(ix) = chunk.text.find('\n') {
                             let (prefix, suffix) = chunk.text.split_at(ix + 1);
-                            if let Some(family) = family {
-                                fragment_builder.push_fragments_in_family(
+                            if let Some(face) = face {
+                                fragment_builder.push_fragments_in_face(
                                     &mut line_fragments,
                                     prefix,
-                                    family,
+                                    face,
                                 );
                             } else {
                                 fragment_builder.push_fragments(&mut line_fragments, prefix);
@@ -858,11 +952,18 @@ impl WrapSnapshot {
                                     .unwrap_or_else(|| fragment_builder.text_width(chunk.text));
                                 line_fragments
                                     .push(gpui::LineFragment::element(width, chunk.text.len()));
-                            } else if let Some(family) = family {
-                                fragment_builder.push_fragments_in_family(
+                                if renderer.hangs_line {
+                                    indent_adjustment = hanging_lines::indentation(
+                                        &line_fragments,
+                                        fragment_builder.text_width(" "),
+                                        |text| fragment_builder.text_width(text),
+                                    );
+                                }
+                            } else if let Some(face) = face {
+                                fragment_builder.push_fragments_in_face(
                                     &mut line_fragments,
                                     chunk.text,
-                                    family,
+                                    face,
                                 );
                             } else {
                                 fragment_builder.push_fragments(&mut line_fragments, chunk.text);

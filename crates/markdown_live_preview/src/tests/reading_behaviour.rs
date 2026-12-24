@@ -512,7 +512,9 @@ async fn test_nothing_is_missed_under_a_pinned_question(cx: &mut TestAppContext)
         } else {
             (&pair[1], &pair[0])
         };
-        assert!(above.last() >= below.first(), "{above:?}, then {below:?}");
+        // One that is cut on both pages would be missing here.
+        let next = above.last().map(|last| last + 1);
+        assert!(next.as_ref() >= below.first(), "{above:?}, then {below:?}");
         assert!(above.first() < below.first(), "{above:?}, then {below:?}");
     }
 
@@ -593,7 +595,8 @@ async fn test_only_the_note_is_seen_and_everything_is_back_afterwards(cx: &mut T
     let reading = frame_of(&mut vault);
     assert!(reading.1);
     assert!(!has_bars(&mut vault));
-    assert!(reading.0.top() < writing.0.top(), "the tabs are gone");
+    assert!(reading.0.top() < writing.0.top(), "the path is gone");
+    assert!(is_drawn(&mut vault, "TAB-0"), "the open files stay");
     assert!(reading.0.bottom() >= writing.0.bottom());
     assert_eq!(reading.0.size.width, gpui::px(800.), "the padding is gone");
     assert!(!is_drawn(&mut vault, "path-bar"));
@@ -622,6 +625,71 @@ async fn test_only_the_note_is_seen_and_everything_is_back_afterwards(cx: &mut T
     switch(&mut vault);
     assert!(has_bars(&mut vault));
     assert_eq!(frame_of(&mut vault), writing);
+}
+
+#[gpui::test]
+async fn test_the_place_stays_when_the_bar_with_the_open_files_comes_or_goes(
+    cx: &mut TestAppContext,
+) {
+    let note = long_note();
+    let files = [("Note.md", note.as_str()), ("Other.md", "words\n")];
+    let mut vault = read(cx, &files, "Note.md").await;
+    vault
+        .cx
+        .update_global(|store: &mut settings::SettingsStore, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.tab_bar.get_or_insert_default().show =
+                    Some(settings::TabBarVisibility::WhenSeveral);
+            });
+        });
+    frames(&mut vault);
+    let note = active(&mut vault);
+    let place = |vault: &mut Vault| {
+        let top = note.read_with(vault.cx, |editor, _| {
+            editor.last_bounds().expect("the note is drawn").top()
+        });
+        let line = first_visible(vault);
+        let y = y_of(vault, &line) - f32::from(top);
+        (top, line, y)
+    };
+    for is_read in [false, true] {
+        if is_read {
+            switch(&mut vault);
+        }
+        for lines in [30., 90.] {
+            scroll_to(&mut vault, lines);
+            let alone = place(&mut vault);
+            let path = vault.folder.join("Other.md");
+            let other = vault
+                .workspace
+                .update_in(vault.cx, |workspace, window, cx| {
+                    workspace.open_abs_path(path, Default::default(), window, cx)
+                })
+                .await
+                .expect("the file opens");
+            frames(&mut vault);
+            let pane = vault
+                .workspace
+                .read_with(vault.cx, |workspace, _| workspace.active_pane().clone());
+            pane.update_in(vault.cx, |pane, window, cx| {
+                pane.activate_item(0, true, true, window, cx);
+            });
+            frames(&mut vault);
+            let with_another = place(&mut vault);
+            assert!(with_another.0 > alone.0, "the bar is there");
+            assert_eq!(with_another.1, alone.1);
+            assert!((with_another.2 - alone.2).abs() <= 1.);
+
+            pane.update_in(vault.cx, |pane, window, cx| {
+                pane.remove_item(other.item_id(), false, true, window, cx);
+            });
+            frames(&mut vault);
+            let alone_again = place(&mut vault);
+            assert_eq!(alone_again.0, alone.0);
+            assert_eq!(alone_again.1, alone.1);
+            assert!((alone_again.2 - alone.2).abs() <= 1.);
+        }
+    }
 }
 
 #[gpui::test]

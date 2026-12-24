@@ -122,7 +122,7 @@ impl CalloutTitle {
             && let [piece] = word.as_slice()
         {
             return title
-                .child(self.render_piece(piece, 0, &style, 1., editor))
+                .child(self.render_piece(piece, 0, &style, 1., editor, window, cx))
                 .into_any_element();
         }
         let mut index = 0;
@@ -133,7 +133,8 @@ impl CalloutTitle {
                     .flex_wrap()
                     .children(words.iter().map(|word| {
                         h_flex().max_w_full().children(word.iter().map(|piece| {
-                            let element = self.render_piece(piece, index, &style, 1., editor);
+                            let element =
+                                self.render_piece(piece, index, &style, 1., editor, window, cx);
                             index += 1;
                             element
                         }))
@@ -171,7 +172,7 @@ impl CalloutTitle {
         };
         let mut line = h_flex().min_w_0().overflow_hidden().whitespace_nowrap();
         for (index, (piece, piece_width, scale)) in pieces.into_iter().enumerate() {
-            let element = self.render_piece(piece, index, style, scale, editor);
+            let element = self.render_piece(piece, index, style, scale, editor, window, cx);
             if piece_width <= room {
                 room -= piece_width;
                 line = line.child(div().flex_none().child(element));
@@ -207,12 +208,26 @@ impl CalloutTitle {
         style: &TitleStyle,
         scale: f32,
         editor: &WeakEntity<Editor>,
+        window: &Window,
+        cx: &App,
     ) -> AnyElement {
         let piece_id = SharedString::from(format!("{}-piece-{index}", self.selector));
         let content = match &piece.content {
-            TitleContent::Text { text, runs } => StyledText::new(text.clone())
-                .with_runs(style.runs(runs, piece.link.is_some()))
-                .into_any_element(),
+            TitleContent::Text { text, runs } => {
+                let runs = style.runs(runs, piece.link.is_some());
+                let fonts = runs.iter().map(|run| run.font.clone()).collect::<Vec<_>>();
+                level_text::on_baseline(
+                    StyledText::new(text.clone())
+                        .with_runs(runs)
+                        .into_any_element(),
+                    text,
+                    &fonts,
+                    style.font_size,
+                    style.look,
+                    window,
+                    cx,
+                )
+            }
             // Going through the table cell's drawing keeps a formula the same
             // in both. It has no text, so nothing asks for the Markdown.
             TitleContent::Math(key) => div()

@@ -30,10 +30,10 @@ use editor::{
     },
 };
 use gpui::{
-    Action, App, AppContext as _, ClipboardItem, Context, ElementId, Empty, Entity, Focusable as _,
-    Font, FontWeight, HighlightStyle, Hsla, ImageSource, IntoElement, MouseButton, MouseDownEvent,
-    Resource, RetainAllImageCache, SharedString, SharedUri, StrikethroughStyle, Subscription,
-    TextStyleRefinement, UnderlineStyle, WeakEntity, Window, actions, rems, svg,
+    Action, App, AppContext as _, ClipboardItem, Context, Edges, ElementId, Empty, Entity,
+    Focusable as _, Font, FontWeight, HighlightStyle, Hsla, ImageSource, IntoElement, MouseButton,
+    MouseDownEvent, Resource, RetainAllImageCache, SharedString, SharedUri, StrikethroughStyle,
+    Subscription, TextStyleRefinement, UnderlineStyle, WeakEntity, Window, actions, rems, svg,
 };
 use language::{
     Buffer, Capability, Language, LanguageName, LanguageRegistry, Selection, SelectionGoal,
@@ -56,10 +56,11 @@ use aim::{DrawnFormula, OnFormulaPress, PressedSign};
 pub use ask_again::AskMeLater;
 use before_edit::SourceForCommand;
 use callout_title::CalloutTitle;
+use column::TextRoom;
 pub use formula_text::{
     FormulaSizes, FormulaText, TextPart, display_formula, formula_sizes, set_layer_formulas,
 };
-pub use frames_page::ExportedPage;
+pub use frames_page::{ExportedPage, brackets_on_paper, words_on_paper};
 use note_files::OpenIn;
 pub use note_files::{LinkedFile, find_linked_file};
 pub use page::{
@@ -232,7 +233,10 @@ pub struct MarkdownLivePreviewSettings {
     pub block_quote_paragraph_spacing: Option<f32>,
     pub pinned_question: bool,
     pub number_check: bool,
+    /// Whether a note stands in the column of reading mode while it is written.
+    pub column: bool,
     pub reading: reading::ReadingSettings,
+    pub diagram_speed: f32,
 }
 
 impl Settings for MarkdownLivePreviewSettings {
@@ -263,7 +267,9 @@ impl Settings for MarkdownLivePreviewSettings {
                 .filter(|value| value.is_finite() && *value >= 0.0),
             pinned_question: content.pinned_question.unwrap_or(false),
             number_check: content.number_check.unwrap_or(false),
+            column: content.column.unwrap_or(true),
             reading: reading::ReadingSettings::new(content.reading),
+            diagram_speed: content.diagram_speed.unwrap_or(1.),
             heading_styles: MarkdownHeadingStyles {
                 h1: defaults.h1.with_content(heading_content.h1),
                 h2: defaults.h2.with_content(heading_content.h2),
@@ -484,7 +490,8 @@ fn attach_live_preview(
     let weak_editor = cx.weak_entity();
     subscriptions.push(
         editor.register_action::<ToggleLivePreview>(move |_, _window, cx| {
-            weak_editor
+            // A diagram in a callout can have the keys.
+            note_editor(&weak_editor, cx)
                 .update(cx, |editor, cx| {
                     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
                         let enabled = addon
@@ -880,6 +887,7 @@ fn attach_live_preview(
             editor
                 .project()
                 .map(|project| project.read(cx).fs().clone()),
+            editor.buffer().read(cx).snapshot(cx).edit_count(),
             cx,
         ),
         markers: None,
@@ -904,7 +912,7 @@ fn attach_live_preview(
         last_resize_at: None,
         image_move: None,
         callout_collapse: Vec::new(),
-        concealed_math: Vec::new(),
+        inline_math: Vec::new(),
         math_keys: HashSet::default(),
         math_line_styles: BTreeMap::new(),
         reveal_requires_focus: callout.is_some(),
@@ -994,10 +1002,9 @@ struct LivePreviewAddon {
     /// overriding the `+`/`-` their syntax asks for. Anchored, so the state
     /// follows the callout as text above it changes.
     callout_collapse: Vec<(Range<Anchor>, bool)>,
-    /// Inline formulas concealed behind their rendered image this pass and
-    /// not replaced by a block widget,
-    /// whose rows `apply_math_line_styles` grows to fit.
-    concealed_math: Vec<(Range<Anchor>, MathKey)>,
+    /// Inline formulas of this pass not replaced by a block widget, whose rows
+    /// `apply_math_line_styles` grows to fit.
+    inline_math: Vec<math_rows::InlineMath>,
     /// Includes table and display formulas, which need a repaint even when
     /// they cannot change an inline row height.
     math_keys: HashSet<MathKey>,
@@ -1626,7 +1633,7 @@ enum BlockRenderKind {
     /// looked up; one with an undefined label falls back to the markdown
     /// renderer.
     Image {
-        display_width: Option<f32>,
+        wish: frames_page::PageWish,
         destination: Option<String>,
         alt: String,
     },
@@ -2053,6 +2060,7 @@ pub fn reveal_source_only_while_focused(
                 };
                 addon.reveal_requires_focus = true;
                 addon.focused = focused;
+                column::refresh(editor, cx);
                 apply_decorations(editor, cx);
             })
             .ok();
@@ -2144,6 +2152,7 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
         }
     }
     reading::refresh(editor, cx);
+    column::refresh(editor, cx);
     apply_note_font(editor, markers.is_some(), cx);
     apply_emphasis_highlights(editor, markers.as_deref(), cx);
     if let Some(markers) = &markers {
@@ -2460,6 +2469,16 @@ fn apply_heading_line_styles(
     for key in unused_keys {
         editor.clear_highlights(key, cx);
     }
+    // Bold words and headings are wider than the plain text rows are measured in.
+    let headings = (1..=6).map(|level| HEADING_STYLE_BASE + level);
+    let faces = [ITALIC, BOLD]
+        .into_iter()
+        .chain(headings)
+        .map(HighlightKey::MarkdownLivePreview)
+        .collect::<Vec<_>>();
+    editor.display_map.update(cx, |display_map, cx| {
+        display_map.refresh_wrap_faces(&faces, cx);
+    });
 }
 
 /// Key range for the line styles of rows holding tall inline math, one key per
@@ -2480,9 +2499,9 @@ const MATH_LINE_STEPS_PER_ROW: f32 = 8.0;
 /// row for a plain subscript such as `x_{ij}`, so prose keeps an even pitch.
 const MATH_ROW_CLEARANCE_EM: f32 = 0.1;
 
-/// Grows each row holding a concealed inline formula that, with its
-/// clearance, is taller than the line, such as a fraction or a matrix, so the
-/// formula does not paint over or against the rows around it.
+/// Grows each row holding an inline formula that, with its clearance, is
+/// taller than the line, such as a fraction or a matrix, so the formula does
+/// not paint over or against the rows around it.
 fn apply_math_line_styles(editor: &mut Editor, cx: &mut Context<Editor>) {
     let Some(addon) = editor.addon::<LivePreviewAddon>() else {
         return;
@@ -2499,14 +2518,18 @@ fn apply_math_line_styles(editor: &mut Editor, cx: &mut Context<Editor>) {
     };
     let mut desired: BTreeMap<usize, Vec<Range<Anchor>>> = BTreeMap::new();
     if let Some(cache) = cx.try_global::<MathCache>() {
-        for (range, key) in &addon.concealed_math {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        for formula in &addon.inline_math {
             let Some(MathEntry::Ready {
                 baseline_fraction,
                 width_em,
                 height_em,
                 ..
-            }) = cache.entries.get(key)
+            }) = cache.entries.get(&formula.key)
             else {
+                if let Some(key) = formula.style_while_typed(&addon.math_line_styles, &snapshot) {
+                    desired.entry(key).or_default().push(formula.range.clone());
+                }
                 continue;
             };
             let layout = InlineMathLayout::new(
@@ -2525,7 +2548,7 @@ fn apply_math_line_styles(editor: &mut Editor, cx: &mut Context<Editor>) {
             desired
                 .entry(MATH_LINE_STYLE_END - steps)
                 .or_default()
-                .push(range.clone());
+                .push(formula.range.clone());
         }
     }
     if desired == addon.math_line_styles {
@@ -2694,9 +2717,11 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         )
     });
     let mut concealments = Vec::new();
-    let mut concealed_math = Vec::new();
+    let mut inline_math = Vec::new();
     if let Some(page_plan) = &page_plan {
         page_plan.conceal(&mut concealments, &weak_editor, cx);
+    } else {
+        list_hang::conceal(&markers, &snapshot, &mut concealments);
     }
     for (index, marker) in markers.inline.iter().enumerate() {
         let start = marker.range.start.to_point(&snapshot);
@@ -2705,6 +2730,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             continue;
         }
         if reveal.reveals_inline(index) {
+            inline_math.extend(math_rows::InlineMath::shown_as_source(marker));
             continue;
         }
         // The plan of the page draws these.
@@ -2721,7 +2747,11 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 source: source.clone(),
                 style: *style,
             };
-            concealed_math.push((marker.range.clone(), key));
+            inline_math.push(math_rows::InlineMath {
+                range: marker.range.clone(),
+                key,
+                shows_source: false,
+            });
         }
         concealments.push(Concealment {
             range: marker.range.clone(),
@@ -2876,7 +2906,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         }
     }
     if let Some(sheet) = &sheet {
-        sheet.cover(&mut concealments, &mut concealed_math, &snapshot);
+        sheet.cover(&mut concealments, &mut inline_math, &snapshot);
     }
     editor.set_concealments(TypeId::of::<LivePreviewFoldTag>(), concealments.clone(), cx);
     if !quote_gap_ranges.is_empty() {
@@ -3172,6 +3202,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 let page = frames_page::PageBlock::new(
                     &marker.kind,
                     image_file.as_ref(),
+                    below,
                     marker.indent_columns,
                 );
                 diagrams.update(cx, |diagrams, cx| {
@@ -3383,7 +3414,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 )
             }
             BlockRenderKind::Image {
-                display_width,
+                wish,
                 destination,
                 alt,
             } => {
@@ -3406,7 +3437,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     marker.range.clone(),
                     image_file.clone(),
                     marker.indent_columns,
-                    *display_width,
+                    wish.width,
                     image_destination(destination.as_deref(), &source).map(Cow::into_owned),
                     SharedString::from(alt.clone()),
                     image_cache.clone(),
@@ -3433,6 +3464,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 frames_page::PageBlock::new(
                     &marker.kind,
                     image_file.as_ref(),
+                    below,
                     marker.indent_columns,
                 ),
                 image_file == Some(note_files::Lookup::Missing),
@@ -3755,8 +3787,8 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         .map(|block| block.range.start.to_offset(&snapshot)..block.range.end.to_offset(&snapshot))
         .collect::<Vec<_>>();
     replaced.sort_by_key(|range| range.start);
-    concealed_math.retain(|(range, _)| {
-        let start = range.start.to_offset(&snapshot);
+    inline_math.retain(|formula| {
+        let start = formula.range.start.to_offset(&snapshot);
         replaced
             .partition_point(|block| block.start <= start)
             .checked_sub(1)
@@ -3766,9 +3798,9 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
 
     // A table or body editor requests its own math. Requesting it from
     // the host too would typeset even the contents of collapsed callouts.
-    let mut math_keys = concealed_math
+    let mut math_keys = inline_math
         .iter()
-        .map(|(_, key)| key)
+        .map(|formula| &formula.key)
         .chain(new_applied_blocks.iter().flat_map(|block| &block.math_keys))
         .chain(
             editor
@@ -3794,7 +3826,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
 
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
         addon.image_files = image_files;
-        addon.concealed_math = concealed_math;
+        addon.inline_math = inline_math;
         addon.concealments = concealments;
         addon.applied_blocks = new_applied_blocks;
         addon.last_reveal = Some(reveal);
@@ -3949,7 +3981,7 @@ fn clear_decorations(
     let mut math_keys = HashSet::default();
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
         math_keys.clone_from(&addon.layer_formulas);
-        addon.concealed_math.clear();
+        addon.inline_math.clear();
         addon.concealments.clear();
         // Nothing left is drawn, so there is no page to cover.
         addon.sheet = None;
@@ -4452,12 +4484,6 @@ impl gpui::Global for MathCache {}
 /// coordinates keep their precision.
 const MATH_LAYOUT_EM: f32 = 64.0;
 
-/// Formulas render at this multiple of the buffer font size. The KaTeX fonts
-/// have a visibly smaller x-height than code fonts, so at 1:1 math looks
-/// shrunken next to prose; this is the same ratio KaTeX's own stylesheet
-/// applies (`.katex { font-size: 1.21em }`).
-const MATH_FONT_SCALE: f32 = 1.21;
-
 // This only bounds the reusable payload after the last editor lets go.
 // Visible formulas must stay available to the render closures.
 const INACTIVE_MATH_BYTES: usize = 8 * 1024 * 1024;
@@ -4779,7 +4805,7 @@ impl InlineMathLayout {
         let descent = text_system.descent(font_id, font_size).abs();
         let text_baseline = (line_height - ascent - descent) / 2.0 + ascent;
 
-        let math_em = font_size * look.formula_scale();
+        let math_em = font_size * look.formula_scale(cx);
         let height = math_em * height_em;
         let width = math_em * width_em;
         // The editor centers inline elements in the line (element top lands at
@@ -5028,6 +5054,7 @@ fn fold_placeholder(
         merge_adjacent: false,
         type_tag: Some(TypeId::of::<LivePreviewFoldTag>()),
         collapsed_text,
+        ..FoldPlaceholder::default()
     }
 }
 
@@ -5052,6 +5079,7 @@ fn soft_break_placeholder(look: Look) -> FoldPlaceholder {
         merge_adjacent: false,
         type_tag: Some(TypeId::of::<LivePreviewFoldTag>()),
         collapsed_text: Some(SharedString::new_static(" ")),
+        ..FoldPlaceholder::default()
     }
 }
 
@@ -5062,6 +5090,7 @@ fn hidden_placeholder() -> FoldPlaceholder {
         merge_adjacent: false,
         type_tag: Some(TypeId::of::<LivePreviewFoldTag>()),
         collapsed_text: Some(SharedString::new_static("")),
+        ..FoldPlaceholder::default()
     }
 }
 
@@ -5677,6 +5706,13 @@ fn fit_table_column_widths(
                 // Rounded down so the columns never add up to a fraction more
                 // than `available`, which would leave the table scrollable.
                 widths[index] = (widths[index] + spare * (share(index) / total_share)).floor();
+            }
+            // What the rounding left, so that the table ends where the text does.
+            let total = widths
+                .iter()
+                .fold(gpui::px(0.), |total, width| total + *width);
+            if let Some(width) = growing.last().and_then(|&index| widths.get_mut(index)) {
+                *width += (available - total).floor().max(gpui::px(0.));
             }
             break;
         }
@@ -6981,6 +7017,12 @@ fn render_cell_pieces(
         .into_any_element()
 }
 
+/// The handles of the columns stand in one above the table, and the button that adds a row in one
+/// below it, so that there is as much room above as below.
+const TABLE_STRIP_HEIGHT: gpui::Pixels = gpui::px(16.);
+/// Of the buttons to the right of it.
+const TABLE_BUTTONS_WIDTH: gpui::Pixels = gpui::px(22.);
+
 fn render_table_block(
     structure: TableStructure,
     header_markdown: Vec<Vec<CellPiece>>,
@@ -7011,35 +7053,14 @@ fn render_table_block(
             style.container_style.text.font_weight = Some(TABLE_HEADER_WEIGHT);
             style
         });
-        let gutter_width =
-            block_cx.margins.gutter.full_width() + block_cx.em_width * indent_columns as f32;
-        let max_width = block_cx.max_width;
-        // `max_width` includes the editor's horizontal scroll range, so any
-        // long line in the buffer would stretch the table with it. Cap the
-        // grid at the editor's visible width instead and scroll the overflow
-        // inside the block: replace blocks never extend the editor's own
-        // scroll range, so content past the viewport would be unreachable.
+        // A table wider than the text scrolls inside the block: replace
+        // blocks never extend the editor's own scroll range, so content past
+        // the viewport would be unreachable.
+        let room = TextRoom::of(&editor, indent_columns, block_cx);
         let editable = !look.is_reading()
             && editor
                 .upgrade()
                 .is_some_and(|entity| !entity.read(block_cx.app).read_only(block_cx.app));
-        let visible_width = editor
-            .upgrade()
-            .and_then(|entity| {
-                entity
-                    .read(block_cx.app)
-                    .last_bounds()
-                    .map(|bounds| bounds.size.width)
-            })
-            .unwrap_or(max_width);
-        let trailing_controls_width = if editable {
-            gpui::px(38.)
-        } else {
-            gpui::px(0.)
-        };
-        let grid_max_width =
-            (visible_width - gutter_width - block_cx.margins.right - trailing_controls_width)
-                .max(gpui::px(200.));
         let colors = block_cx.app.theme().colors().clone();
         let style_of_rows = style;
         let text_pressed = Rc::new(std::cell::Cell::new(false));
@@ -7178,8 +7199,9 @@ fn render_table_block(
         let cell_padding = block_cx.window.rem_size() + gpui::px(6.);
         let column_width =
             move |characters: f32| (character_width * characters + cell_padding).max(gpui::px(48.));
+        // The handles hang into the margin, where there is one.
         let handle_width = if editable {
-            gpui::px(14.)
+            gpui::px(14.).min(room.left - block_cx.margins.gutter.width)
         } else {
             gpui::px(0.)
         };
@@ -7187,11 +7209,7 @@ fn render_table_block(
         // overflow their rows visually, so without it the scroll container
         // measures no overflow and refuses to scroll.
         let column_widths = match &measures {
-            None => fit_table_column_widths(
-                &column_metrics,
-                grid_max_width - handle_width,
-                column_width,
-            ),
+            None => fit_table_column_widths(&column_metrics, room.width, column_width),
             Some(measures) => {
                 let columns = known_columns.get(
                     std::iter::once(&header_markdown).chain(&rows_markdown),
@@ -7201,16 +7219,18 @@ fn render_table_block(
                 let (padding, _) = measures.cell_padding();
                 // The first column has a line on both of its sides.
                 let edge = gpui::px(1.);
-                fit_table_column_widths(&columns, grid_max_width - edge, |content| {
+                fit_table_column_widths(&columns, room.width - edge, |content| {
                     (gpui::px(content) + padding * 2. + edge).max(measures.least_table_column())
                 })
             }
         };
         let fallback_column_width = column_width(8.);
-        let grid_width = column_widths
+        let table_width = column_widths
             .iter()
-            .fold(handle_width, |total, width| total + *width)
+            .fold(gpui::px(0.), |total, width| total + *width)
             + gpui::px(if look.is_reading() { 1. } else { 0. });
+        let grid_width = handle_width + table_width;
+        let table_left = room.left + ((room.width - table_width) / 2.).max(gpui::px(0.)).floor();
 
         let space: gpui::AbsoluteLength = match look {
             Look::Writing => rems(0.3).into(),
@@ -7469,7 +7489,25 @@ fn render_table_block(
                             colors.editor_foreground,
                             &|markdown| {
                                 let style = header_style.as_ref().filter(|_| is_header);
-                                cell_markdown_element(markdown, style.unwrap_or(&style_of_rows))
+                                let style = style.unwrap_or(&style_of_rows);
+                                let cx = &*block_cx.app;
+                                let mut font = look.font(cx);
+                                if is_header {
+                                    font.weight = match look {
+                                        Look::Writing => FontWeight::BOLD,
+                                        Look::Reading => TABLE_HEADER_WEIGHT,
+                                    };
+                                }
+                                let source = markdown.read(cx).source();
+                                level_text::on_baseline(
+                                    cell_markdown_element(markdown, style).into_any_element(),
+                                    source,
+                                    &level_text::fonts_of(source, &font, look, cx),
+                                    look.text_size(cx),
+                                    look,
+                                    block_cx.window,
+                                    cx,
+                                )
                             },
                         ),
                         &editor,
@@ -7588,14 +7626,14 @@ fn render_table_block(
                         .debug_selector(|| format!("mdlp-column-handle-{column}"))
                         .flex_none()
                         .w(width)
-                        .h(gpui::px(10.))
+                        .h(TABLE_STRIP_HEIGHT)
                         .px_2()
                         .cursor_pointer()
                         .child(
                             handle_pill(selected)
                                 .w_full()
                                 .h(gpui::px(4.))
-                                .mt(gpui::px(3.)),
+                                .mt(gpui::px(9.)),
                         )
                         .on_mouse_down(MouseButton::Left, record_press.clone())
                         .on_mouse_up(MouseButton::Left, select_unit(TableUnit::Column(column)))
@@ -7943,12 +7981,9 @@ fn render_table_block(
             }
         };
 
-        div()
-            .pl(gutter_width)
-            .w(max_width)
-            // Flex, not block: the table column should take its content
-            // width so the add-row strip and controls hug the grid.
-            .flex()
+        let table = v_flex()
+            // The buttons to its right hang into the margin.
+            .flex_none()
             .group("mdlp-table")
             .when(editable, |this| {
                 this.on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -7965,154 +8000,163 @@ fn render_table_block(
                 .on_drop::<TableRowDrag>(container_row_drop)
                 .on_drop::<TableColumnDrag>(container_column_drop)
             })
+            .children(controls)
             .child(
-                v_flex()
-                    .children(controls)
+                h_flex()
+                    .items_stretch()
                     .child(
-                        h_flex()
-                            .items_stretch()
-                            .child(
-                                div()
-                                    .id(ElementId::from(block_cx.block_id))
-                                    .debug_selector(|| "mdlp-table-scroll".into())
-                                    .max_w(grid_max_width)
-                                    .overflow_x_scroll()
-                                    // Without this, GPUI turns a vertical wheel
-                                    // delta into horizontal scrolling because the
-                                    // container has no vertical overflow, so
-                                    // scrolling the document past a wide table
-                                    // swept the table sideways (#137).
-                                    .restrict_scroll_to_axis()
-                                    .child(grid),
-                            )
-                            .when(editable, |this| {
-                                this.child(
-                                    v_flex()
-                                        .w(gpui::px(22.))
-                                        .child(
-                                            // Reveal the table's markdown source.
-                                            div()
-                                                .id("mdlp-table-source")
-                                                .h(gpui::px(22.))
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .cursor_pointer()
-                                                .text_color(colors.text_muted)
-                                                .opacity(0.)
-                                                .group_hover("mdlp-table", |this| this.opacity(0.7))
-                                                .hover(|this| this.opacity(1.))
-                                                .child(
-                                                    Icon::new(IconName::Code)
-                                                        .size(IconSize::XSmall)
-                                                        .color(Color::Muted),
-                                                )
-                                                .tooltip(ui::Tooltip::text("Edit table source"))
-                                                .on_mouse_down(
-                                                    MouseButton::Left,
-                                                    move |_, window, cx| {
-                                                        cx.stop_propagation();
-                                                        reveal_source_editor
-                                                            .update(cx, |editor, cx| {
-                                                                if let Some(addon) = editor
-                                                                    .addon_mut::<LivePreviewAddon>(
-                                                                    )
-                                                                {
-                                                                    addon.source_revealed = Some(
-                                                                        reveal_source_range.clone(),
-                                                                    );
-                                                                }
-                                                                let snapshot = editor
-                                                                    .buffer()
-                                                                    .read(cx)
-                                                                    .snapshot(cx);
-                                                                let offset = reveal_source_range
-                                                                    .start
-                                                                    .to_offset(&snapshot);
-                                                                editor.change_selections(
-                                                                    Default::default(),
-                                                                    window,
-                                                                    cx,
-                                                                    |selections| {
-                                                                        selections.select_ranges([
-                                                                            offset..offset,
-                                                                        ]);
-                                                                    },
-                                                                );
-                                                            })
-                                                            .log_err();
-                                                    },
-                                                ),
-                                        )
-                                        .child(
-                                            // Add column to the right.
-                                            div()
-                                                .id("mdlp-add-column")
-                                                .flex_grow(1.)
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .cursor_pointer()
-                                                .text_color(colors.text_muted)
-                                                .opacity(0.)
-                                                .group_hover("mdlp-table", |this| this.opacity(0.7))
-                                                .hover(|this| this.opacity(1.))
-                                                .child("+")
-                                                .tooltip(ui::Tooltip::text(
-                                                    "Add column to the right",
-                                                ))
-                                                .on_mouse_down(
-                                                    MouseButton::Left,
-                                                    move |_, _, cx| {
-                                                        cx.stop_propagation();
-                                                        add_column_editor
-                                                            .update(cx, |editor, cx| {
-                                                                apply_table_structural_change(
-                                                                    editor,
-                                                                    &add_column_range,
-                                                                    TableStructuralChange::AddColumn,
-                                                                    cx,
-                                                                );
-                                                            })
-                                                            .log_err();
-                                                    },
-                                                ),
-                                        ),
-                                )
-                            }),
+                        div()
+                            .id(ElementId::from(block_cx.block_id))
+                            .debug_selector(|| "mdlp-table-scroll".into())
+                            .max_w(handle_width + room.width)
+                            .overflow_x_scroll()
+                            // Without this, GPUI turns a vertical wheel
+                            // delta into horizontal scrolling because the
+                            // container has no vertical overflow, so
+                            // scrolling the document past a wide table
+                            // swept the table sideways (#137).
+                            .restrict_scroll_to_axis()
+                            .child(grid),
                     )
                     .when(editable, |this| {
                         this.child(
-                            // Add row below.
-                            div()
-                                .id("mdlp-add-row")
-                                .h(gpui::px(18.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .text_color(colors.text_muted)
-                                .opacity(0.)
-                                .group_hover("mdlp-table", |this| this.opacity(0.7))
-                                .hover(|this| this.opacity(1.))
-                                .child("+")
-                                .tooltip(ui::Tooltip::text("Add row below"))
-                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                    cx.stop_propagation();
-                                    add_row_editor
-                                        .update(cx, |editor, cx| {
-                                            apply_table_structural_change(
-                                                editor,
-                                                &add_row_range,
-                                                TableStructuralChange::AddRow,
-                                                cx,
-                                            );
-                                        })
-                                        .log_err();
-                                }),
+                            v_flex()
+                                .w(TABLE_BUTTONS_WIDTH)
+                                .child(
+                                    // Reveal the table's markdown source.
+                                    div()
+                                        .id("mdlp-table-source")
+                                        .h(gpui::px(22.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .text_color(colors.text_muted)
+                                        .opacity(0.)
+                                        .group_hover("mdlp-table", |this| this.opacity(0.7))
+                                        .hover(|this| this.opacity(1.))
+                                        .child(
+                                            Icon::new(IconName::Code)
+                                                .size(IconSize::XSmall)
+                                                .color(Color::Muted),
+                                        )
+                                        .tooltip(ui::Tooltip::text("Edit table source"))
+                                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                            cx.stop_propagation();
+                                            reveal_source_editor
+                                                .update(cx, |editor, cx| {
+                                                    if let Some(addon) =
+                                                        editor.addon_mut::<LivePreviewAddon>()
+                                                    {
+                                                        addon.source_revealed =
+                                                            Some(reveal_source_range.clone());
+                                                    }
+                                                    let snapshot =
+                                                        editor.buffer().read(cx).snapshot(cx);
+                                                    let offset = reveal_source_range
+                                                        .start
+                                                        .to_offset(&snapshot);
+                                                    editor.change_selections(
+                                                        Default::default(),
+                                                        window,
+                                                        cx,
+                                                        |selections| {
+                                                            selections
+                                                                .select_ranges([offset..offset]);
+                                                        },
+                                                    );
+                                                })
+                                                .log_err();
+                                        }),
+                                )
+                                .child(
+                                    // Add column to the right.
+                                    div()
+                                        .id("mdlp-add-column")
+                                        .flex_grow(1.)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .text_color(colors.text_muted)
+                                        .opacity(0.)
+                                        .group_hover("mdlp-table", |this| this.opacity(0.7))
+                                        .hover(|this| this.opacity(1.))
+                                        .child("+")
+                                        .tooltip(ui::Tooltip::text("Add column to the right"))
+                                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            add_column_editor
+                                                .update(cx, |editor, cx| {
+                                                    apply_table_structural_change(
+                                                        editor,
+                                                        &add_column_range,
+                                                        TableStructuralChange::AddColumn,
+                                                        cx,
+                                                    );
+                                                })
+                                                .log_err();
+                                        }),
+                                ),
                         )
                     }),
             )
+            .when(editable, |this| {
+                this.child(
+                    // Add row below.
+                    div()
+                        .id("mdlp-add-row")
+                        .h(TABLE_STRIP_HEIGHT)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .text_color(colors.text_muted)
+                        .opacity(0.)
+                        .group_hover("mdlp-table", |this| this.opacity(0.7))
+                        .hover(|this| this.opacity(1.))
+                        .child("+")
+                        .tooltip(ui::Tooltip::text("Add row below"))
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            cx.stop_propagation();
+                            add_row_editor
+                                .update(cx, |editor, cx| {
+                                    apply_table_structural_change(
+                                        editor,
+                                        &add_row_range,
+                                        TableStructuralChange::AddRow,
+                                        cx,
+                                    );
+                                })
+                                .log_err();
+                        }),
+                )
+            });
+
+        let around = if editable {
+            Edges {
+                top: TABLE_STRIP_HEIGHT,
+                right: TABLE_BUTTONS_WIDTH,
+                bottom: TABLE_STRIP_HEIGHT,
+                left: handle_width,
+            }
+        } else {
+            Edges::default()
+        };
+        let table = page::placed_ink_within(
+            &editor,
+            around,
+            table.into_any_element(),
+            block_cx.block_id,
+            block_cx.app,
+        );
+        // At its left edge, so that the table takes its content width and the
+        // add-row strip and controls hug the grid.
+        column::with_even_room()
+            .items_start()
+            .pl(table_left - handle_width)
+            .w(block_cx.max_width)
+            .child(table)
             .into_any_element()
     })
 }
@@ -8120,7 +8164,8 @@ fn render_table_block(
 /// Drag payload for the image resize handle; renders no preview.
 struct ImageResizeDrag {
     range: Range<Anchor>,
-    content_left_offset: gpui::Pixels,
+    /// The middle of the image, from the left of its block.
+    middle: gpui::Pixels,
 }
 
 /// Drag payload for moving an image to another line. Carries the marker range
@@ -8134,6 +8179,9 @@ struct ImageMoveDrag {
 /// Type tag scoping the row highlight that marks where a dragged image will
 /// land, so clearing it cannot disturb any other row highlight.
 struct ImageDropTarget;
+
+/// Shows that an image is selected, and is there unseen all the time.
+const IMAGE_BORDER: gpui::Pixels = gpui::px(2.);
 
 struct EmptyDragPreview;
 
@@ -8192,14 +8240,8 @@ impl gpui::Render for ImageDragPreview {
 fn image_width_range(image_markdown: &str) -> Option<Range<usize>> {
     let alt_start = image_markdown.find("![")? + 2;
     let alt_end = alt_start + image_markdown.get(alt_start..)?.find(']')?;
-    let alt = image_markdown.get(alt_start..alt_end)?;
-    let width_start = alt
-        .rsplit_once('|')
-        .filter(|(_, suffix)| {
-            suffix.chars().all(|c| c.is_ascii_digit() || c == 'x') && !suffix.is_empty()
-        })
-        .map_or(alt_end, |(base, _)| alt_start + base.len());
-    Some(width_start..alt_end)
+    let width = frames_page::width_range(image_markdown.get(alt_start..alt_end)?);
+    Some(alt_start + width.start..alt_start + width.end)
 }
 
 /// An Obsidian-style image widget: click to select, showing a border, a
@@ -8223,18 +8265,15 @@ fn render_image_block(
         // hugs the image instead of leaving a gap beneath it.
         style.height_is_multiple_of_line_height = true;
         let start = range.start;
-        let gutter_width =
-            block_cx.margins.gutter.full_width() + block_cx.em_width * indent_columns as f32;
-        let max_width = match look {
-            Look::Writing => block_cx.max_width,
-            Look::Reading => block_cx.max_width - gutter_width,
-        };
+        let room = TextRoom::of(&editor, indent_columns, block_cx);
+        let max_width = room.width;
         // Images render at their explicit width, or capped at two thirds of
-        // the pane so screenshots do not dominate the note. The column of a
-        // page being read is narrow enough by itself.
-        let widest = match look {
-            Look::Writing => max_width * 0.66,
-            Look::Reading => max_width,
+        // the pane so screenshots do not dominate the note. A column is narrow
+        // enough by itself.
+        let widest = if column::current(&editor, block_cx.app).is_some() {
+            max_width
+        } else {
+            max_width * 0.66
         };
         let accent = block_cx.app.theme().colors().text_accent;
         let surface = block_cx.app.theme().colors().elevated_surface_background;
@@ -8320,7 +8359,14 @@ fn render_image_block(
                 };
                 gpui::img(source)
                     .id(("mdlp-image", f32::from(max_width) as u64))
-                    .max_w_full()
+                    // Not `max_w_full`: a share of its container makes a picture
+                    // narrower and leaves its box as tall as the file, with the
+                    // difference as empty room under it.
+                    .max_w(if content_width.is_some() {
+                        max_width
+                    } else {
+                        widest
+                    })
                     .rounded_sm()
                     // The explicit width goes on the image itself, as an
                     // absolute length, and the bordered container shrink-wraps
@@ -8366,7 +8412,9 @@ fn render_image_block(
                 )
             })
             .relative()
-            .border_2()
+            .border(IMAGE_BORDER)
+            // Around the image, which may be as wide as the text.
+            .mx(-IMAGE_BORDER)
             .rounded_sm()
             .map(|this| {
                 if selected {
@@ -8375,7 +8423,9 @@ fn render_image_block(
                     this.border_color(gpui::transparent_black())
                 }
             })
-            .when(content_width.is_none(), |this| this.max_w(widest))
+            .when(content_width.is_none(), |this| {
+                this.max_w(widest + IMAGE_BORDER * 2.)
+            })
             .child(image_content)
             .when(editable, |this| {
                 this.on_drag(
@@ -8439,7 +8489,7 @@ fn render_image_block(
                             .on_drag(
                                 ImageResizeDrag {
                                     range: drag_range,
-                                    content_left_offset: gutter_width,
+                                    middle: room.left + room.width / 2.,
                                 },
                                 |_, _, _, cx| cx.new(|_| EmptyDragPreview),
                             ),
@@ -8447,9 +8497,18 @@ fn render_image_block(
                 });
         }
 
-        div()
-            .pl(gutter_width)
-            .w(max_width)
+        // The bordered container has to hug the image: as a plain child it would
+        // stretch to its own `max_w` cap, leaving the selection border, the
+        // `</>` button and the resize handle floating out to the right of any
+        // narrower image. Pinned by
+        // `test_a_block_child_fills_its_parent_but_a_flex_child_hugs`.
+        let content = page::placed_ink(
+            &editor,
+            content.into_any_element(),
+            block_cx.block_id,
+            block_cx.app,
+        );
+        room.in_the_middle(content)
             .cursor(reading::widget_cursor(&select_editor, block_cx.app))
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 cx.stop_propagation();
@@ -8497,9 +8556,9 @@ fn render_image_block(
             })
             .on_drag_move::<ImageResizeDrag>(move |event, _window, cx| {
                 let drag = event.drag(cx);
-                let width =
-                    (event.event.position.x - event.bounds.left() - drag.content_left_offset)
-                        .max(gpui::px(64.));
+                // It stands in the middle, so both of its sides move.
+                let from_middle = event.event.position.x - event.bounds.left() - drag.middle;
+                let width = (from_middle * 2.).min(max_width).max(gpui::px(64.));
                 let width = (f32::from(width) / 4.).round() * 4.;
                 let drag_range = drag.range.clone();
                 drag_editor
@@ -8550,19 +8609,6 @@ fn render_image_block(
                         .log_err();
                 }
             })
-            // `flex()` is load-bearing: gpui's `div()` is `display: block`, so a
-            // block child fills its parent's width and the bordered container
-            // would stretch to its own `max_w` cap — leaving the selection
-            // border, the `</>` button and the resize handle floating out to the
-            // right of any image narrower than that cap. As a flex item it
-            // shrink-wraps the image instead. Pinned by
-            // `test_a_block_child_fills_its_parent_but_a_flex_child_hugs`.
-            .child(div().flex().max_w(max_width).child(page::placed_ink(
-                &editor,
-                content.into_any_element(),
-                block_cx.block_id,
-                block_cx.app,
-            )))
             .into_any_element()
     })
 }
@@ -8828,24 +8874,10 @@ fn render_references_block(
         };
         let heading_metrics = look.heading(REFERENCES_LEVEL, block_cx.app);
         let heading_color = look.heading_color(REFERENCES_LEVEL, block_cx.app);
-        let gutter_width =
-            block_cx.margins.gutter.full_width() + block_cx.em_width * indent_columns as f32;
-        // `max_width` includes the editor's horizontal scroll range (see the
-        // table block), so text wrapped to it runs past the viewport. Wrap
-        // to the visible width instead.
-        let visible_width = editor
-            .upgrade()
-            .and_then(|entity| {
-                entity
-                    .read(block_cx.app)
-                    .last_bounds()
-                    .map(|bounds| bounds.size.width)
-            })
-            .unwrap_or(block_cx.max_width);
-        let text_width = (visible_width - gutter_width - block_cx.margins.right - gpui::px(38.))
-            .max(gpui::px(200.));
+        let room = TextRoom::of(&editor, indent_columns, block_cx);
+        let text_width = room.width;
         div()
-            .pl(gutter_width)
+            .pl(room.left)
             .w(block_cx.max_width)
             .flex()
             .flex_col()
@@ -9897,7 +9929,12 @@ impl CalloutBodyEditor {
             color: muted.then(|| cx.theme().colors().text_muted),
             ..look.text_style(cx)
         };
-        editor.update(cx, |editor, _| editor.set_text_style_refinement(text_style));
+        let outer_editor = self.body.state.lock().parent.editor.clone();
+        let column = column::of_body(&outer_editor, cx);
+        editor.update(cx, |editor, cx| {
+            editor.set_text_style_refinement(text_style);
+            editor.set_page_column(column, cx);
+        });
         CalloutBodyElement {
             child: editor.clone().into_any_element(),
             editor,
@@ -10216,26 +10253,8 @@ fn render_math_block(
     Arc::new(move |block_cx| {
         let editor = editor.clone();
         let start = range.start;
-        // The block's origin is the editor's left edge, so centering inside
-        // `max_width` alone would center on the gutter's midpoint rather than
-        // the text's. `max_width` also grows with the horizontal scroll range
-        // a long source line adds, so measure the visible text area instead:
-        // a replace block never extends the editor's scroll range, and a
-        // formula centered past the viewport could not be scrolled to.
-        let gutter_width =
-            block_cx.margins.gutter.full_width() + block_cx.em_width * indent_columns as f32;
-        let visible_width = editor
-            .upgrade()
-            .and_then(|entity| {
-                entity
-                    .read(block_cx.app)
-                    .last_bounds()
-                    .map(|bounds| bounds.size.width)
-            })
-            .unwrap_or(block_cx.max_width + gutter_width);
-        let text_width = (visible_width - gutter_width - block_cx.margins.right)
-            .min(block_cx.max_width)
-            .max(block_cx.em_width);
+        let room = TextRoom::of(&editor, indent_columns, block_cx);
+        let text_width = room.width.max(block_cx.em_width);
         let horizontal_padding = block_cx.em_width;
         let available_width = text_width - horizontal_padding * 2.0;
         let cx = &mut *block_cx.app;
@@ -10265,8 +10284,8 @@ fn render_math_block(
                     width_em: *width_em,
                     height_em: *height_em,
                 };
-                let height = drawing.size(font_size, look, available_width).height;
-                let element = drawing.element(font_size, look, available_width, text_color);
+                let height = drawing.size(font_size, look, available_width, cx).height;
+                let element = drawing.element(font_size, look, available_width, text_color, cx);
                 // Typing lifts the sheet, and then all of it was drawn last.
                 if !is_covered {
                     *last_drawing.lock() = Some(drawing);
@@ -10274,6 +10293,7 @@ fn render_math_block(
                 let formula = DrawnFormula::new(key.clone(), *width_em, *height_em);
                 drawn = Some(formula.clone());
                 div()
+                    .debug_selector(|| "mdlp-math".into())
                     .relative()
                     .flex_none()
                     .on_children_prepainted(formula.follow())
@@ -10310,8 +10330,8 @@ fn render_math_block(
         let content = reading::marked(content, &editor, &range, cx);
         let cx = &*cx;
         div()
-            .w(gutter_width + text_width)
-            .pl(gutter_width + horizontal_padding)
+            .w(room.left + text_width)
+            .pl(room.left + horizontal_padding)
             .pr(horizontal_padding)
             .map(|this| match look {
                 Look::Writing => this.py(block_cx.line_height * 0.25),
@@ -10331,7 +10351,9 @@ fn render_math_block(
                 })
             })
             .when(!below, |this| {
-                this.cursor(reading::widget_cursor(&editor, cx))
+                // In the middle of its rows. Below its own source it would move as it is written.
+                this.h_full()
+                    .cursor(reading::widget_cursor(&editor, cx))
                     .on_mouse_down(
                         MouseButton::Left,
                         reveal_source_on_mouse_down(editor, start),
@@ -10802,8 +10824,7 @@ fn render_frontmatter_block(
 
     Arc::new(move |block_cx| {
         let colors = block_cx.app.theme().colors().clone();
-        let gutter_width = block_cx.margins.gutter.full_width();
-        let max_width = block_cx.max_width;
+        let room = TextRoom::of(&editor, 0, block_cx);
         let is_read = reading::is_read(&editor, block_cx.app);
 
         // The single-line editor mounted in the row being edited, if any.
@@ -11042,8 +11063,8 @@ fn render_frontmatter_block(
                     .into_any_element()
             };
         div()
-            .pl(gutter_width)
-            .w(max_width)
+            .pl(room.left)
+            .w(room.right())
             .pb(gpui::px(4.))
             .group("mdlp-frontmatter")
             .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -11065,10 +11086,20 @@ fn render_frontmatter_block(
                     .text_size(rems(0.85))
                     .child(
                         h_flex()
+                            .relative()
                             .items_start()
                             .child(table.flex_grow(1.))
+                            // In the margin, so that the table ends where the
+                            // text does.
                             .when(!is_read, |this| {
-                                this.child(v_flex().w(gpui::px(22.)).child(source_button))
+                                this.child(
+                                    v_flex()
+                                        .absolute()
+                                        .top_0()
+                                        .left_full()
+                                        .w(gpui::px(22.))
+                                        .child(source_button),
+                                )
                             }),
                     )
                     .when(!is_read, |this| this.child(add_property)),
@@ -11227,6 +11258,7 @@ fn block_quote_border_color(cx: &App) -> Hsla {
 
 fn block_markdown_style(look: Look, window: &Window, cx: &App) -> MarkdownStyle {
     let mut style = MarkdownStyle::themed(MarkdownFont::Editor, window, cx);
+    style.centered_diagrams = true;
     // A quote marker needs foreground contrast; theme borders can blend into the editor background.
     let quote_settings = MarkdownLivePreviewSettings::get_global(cx);
     style.block_quote_border_width = quote_settings.block_quote_border_width.map(gpui::px);
@@ -12566,18 +12598,9 @@ impl Extraction<'_> {
             return;
         }
 
-        let (target, size) = match inner.split_once('|') {
-            Some((target, size)) => (target.trim(), Some(size)),
-            None => (inner.trim(), None),
-        };
-        let display_width = size
-            .map(|size| {
-                size.chars()
-                    .take_while(|character| character.is_ascii_digit())
-                    .collect::<String>()
-            })
-            .and_then(|width| width.parse::<f32>().ok())
-            .filter(|width| *width > 0.);
+        let (target, words) = inner.split_once('|').unwrap_or((inner, ""));
+        let target = target.trim();
+        let wish = frames_page::PageWish::of_embed(words);
         if let Some((file, page_index)) = pdf_page::pdf_target(target) {
             self.push_block_rows(
                 row,
@@ -12586,12 +12609,12 @@ impl Extraction<'_> {
                 BlockRenderKind::PdfPage {
                     target: file.to_string(),
                     page_index,
-                    display_width,
+                    display_width: wish.width,
                 },
             );
             return;
         }
-        if let Some(line) = frames_page::PageLine::embed(target, display_width) {
+        if let Some(line) = frames_page::PageLine::embed(target, wish) {
             self.push_block_rows(row, row, 1, BlockRenderKind::SliderPage(line));
             return;
         }
@@ -12605,7 +12628,7 @@ impl Extraction<'_> {
                 row,
                 8,
                 BlockRenderKind::Image {
-                    display_width,
+                    wish,
                     destination: Some(target.to_string()),
                     alt: String::new(),
                 },
@@ -13027,13 +13050,6 @@ impl Extraction<'_> {
             && self.node_is_alone_on_its_lines(node)
     }
 
-    /// Obsidian's image size syntax: `![alt|640](p)` or `![alt|640x480](p)`.
-    fn image_display_width(&self, image_node: tree_sitter::Node) -> Option<f32> {
-        let (_, size) = self.image_alt(image_node)?.rsplit_once('|')?;
-        let width: String = size.chars().take_while(|c| c.is_ascii_digit()).collect();
-        width.parse::<f32>().ok().filter(|width| *width > 0.)
-    }
-
     fn image_alt(&self, image_node: tree_sitter::Node) -> Option<&str> {
         let description = (0..image_node.child_count())
             .filter_map(|index| image_node.child(index))
@@ -13064,15 +13080,14 @@ impl Extraction<'_> {
     }
 
     fn image_kind(&self, image_node: tree_sitter::Node) -> BlockRenderKind {
-        let alt = self
-            .image_alt(image_node)
-            .map(|alt| alt.rsplit_once('|').map_or(alt, |(base, _)| base))
-            .unwrap_or_default()
-            .to_string();
+        let brackets = self.image_alt(image_node).unwrap_or_default();
+        let alt = brackets
+            .split_once('|')
+            .map_or(brackets, |(description, _)| description);
         BlockRenderKind::Image {
-            display_width: self.image_display_width(image_node),
+            wish: frames_page::PageWish::of_image(brackets),
             destination: self.image_destination(image_node),
-            alt,
+            alt: alt.to_string(),
         }
     }
 
@@ -13084,10 +13099,10 @@ impl Extraction<'_> {
             let kind = self.image_kind(node);
             let page = match &kind {
                 BlockRenderKind::Image {
-                    display_width,
+                    wish,
                     destination: Some(destination),
                     ..
-                } => frames_page::PageLine::embed(destination, *display_width),
+                } => frames_page::PageLine::embed(destination, *wish),
                 _ => None,
             };
             match page {
@@ -13965,10 +13980,14 @@ mod aim;
 mod ask_again;
 mod before_edit;
 mod callout_title;
+mod column;
 mod comments;
 mod diagram_tab;
 mod formula_text;
 mod frames_page;
+mod level_text;
+mod list_hang;
+mod math_rows;
 mod note_files;
 mod note_menu;
 mod number_check;

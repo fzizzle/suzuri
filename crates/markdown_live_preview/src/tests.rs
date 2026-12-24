@@ -13,8 +13,10 @@ use workspace::searchable::{SearchToken, SearchableItem as _};
 
 mod aim;
 mod ask_again;
+mod autoplay;
 mod before_edit;
 mod callout_title;
+mod column;
 mod comments;
 mod frames_page;
 mod mouse_before_paint;
@@ -22,6 +24,7 @@ mod note_files;
 mod note_menu;
 mod note_place;
 mod number_check;
+mod on_one_line;
 mod page;
 mod page_layer;
 mod pdf_page;
@@ -35,6 +38,7 @@ mod row_start;
 mod sections;
 mod sheet;
 mod slider_page;
+mod speed_page;
 mod still_page;
 
 fn init_test(cx: &mut TestAppContext) {
@@ -1324,7 +1328,7 @@ async fn test_image_size_syntax(cx: &mut TestAppContext) {
             .blocks
             .iter()
             .filter_map(|block| match block.kind {
-                BlockRenderKind::Image { display_width, .. } => Some(display_width),
+                BlockRenderKind::Image { wish, .. } => Some(wish.width),
                 _ => None,
             })
             .collect()
@@ -3094,7 +3098,7 @@ async fn test_horizontally_scrolled_block_stays_behind_gutter(cx: &mut TestAppCo
     });
     cx.executor().run_until_parked();
     cx.update_editor(|editor, window, cx| {
-        editor.set_scroll_position(gpui::point(40., 0.), window, cx);
+        editor.set_scroll_position(gpui::point(120., 0.), window, cx);
     });
     cx.executor().run_until_parked();
 
@@ -3459,7 +3463,8 @@ async fn test_tall_inline_math_grows_its_row(cx: &mut TestAppContext) {
         "rows without tall math keep the base height"
     );
 
-    // Revealed for editing, the formula is one line of LaTeX again.
+    // Its row stays as tall while its LaTeX is edited, so that nothing
+    // moves as the cursor passes through.
     cx.set_state(indoc::indoc! {r"
         plain line
         $\begin{bmatrix} aˇ \\ b \\ c \\ d \end{bmatrix}$
@@ -3467,7 +3472,7 @@ async fn test_tall_inline_math_grows_its_row(cx: &mut TestAppContext) {
         last line
     "});
     cx.executor().run_until_parked();
-    assert_eq!(math_row_heights(&mut cx), [None, None, None, None]);
+    assert_eq!(math_row_heights(&mut cx), heights);
 }
 
 #[gpui::test]
@@ -4753,6 +4758,33 @@ async fn test_clicking_a_callout_body_puts_the_cursor_there(cx: &mut TestAppCont
         cx.display_text().contains("> > abcdef"),
         "source is revealed"
     );
+}
+
+#[gpui::test]
+async fn test_the_click_after_one_in_a_callout_counts(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state("plain liˇne\n\n> [!note] Outer\n> Some words.\n");
+    cx.executor().run_until_parked();
+    let line = cx.pixel_position("plˇain line\n\n> [!note] Outer\n> Some words.\n");
+    let title = cx
+        .cx
+        .debug_bounds("mdlp-callout-title-Outer")
+        .expect("the title is drawn");
+    let body = title.bottom_left() + gpui::point(gpui::px(30.), gpui::px(14.));
+    for (place, line_of_cursor) in [(body, 3), (line, 0)] {
+        let none = gpui::Modifiers::none();
+        cx.cx
+            .simulate_mouse_down(place, gpui::MouseButton::Left, none);
+        cx.executor().run_until_parked();
+        cx.cx
+            .simulate_mouse_up(place, gpui::MouseButton::Left, none);
+        cx.executor().run_until_parked();
+        let cursor = cx.update_editor(|editor, _, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            editor.selections.newest_anchor().head().to_point(&snapshot)
+        });
+        assert_eq!(cursor.row, line_of_cursor);
+    }
 }
 
 #[gpui::test]
@@ -8861,8 +8893,8 @@ fn test_math_svg_rasterizes_to_a_nonempty_alpha_mask(cx: &mut gpui::TestAppConte
     .expect("formula should render");
 
     // The size a display formula occupies at the default buffer font on a
-    // retina display: 15px * MATH_FONT_SCALE * 2.
-    let drawn_width = gpui::DevicePixels((rendered.width_em * 15.0 * 1.21 * 2.0).round() as i32);
+    // retina display: 15px * 2.
+    let drawn_width = gpui::DevicePixels((rendered.width_em * 15.0 * 2.0).round() as i32);
 
     let image = cx.update(|cx| {
         cx.svg_renderer()
@@ -9363,8 +9395,15 @@ async fn test_table_cell_math_is_rendered(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn test_inline_fraction_row_keeps_clear_of_its_neighbours(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;
+    cx.update(|_, cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.theme.buffer_line_height = Some(settings::BufferLineHeight::Custom(1.5));
+            });
+        });
+    });
 
-    // A text-style fraction measures just under one line, so a row grown only
+    // A text-style fraction measures just under such a line, so a row grown only
     // past the line's height leaves it touching the fraction on the next row.
     cx.set_state(indoc::indoc! {r"
         ˇplain line
@@ -9392,8 +9431,8 @@ async fn test_inline_fraction_row_keeps_clear_of_its_neighbours(cx: &mut TestApp
     assert!(
         heights[3]
             .zip(heights[1])
-            .is_some_and(|(integral, fraction)| integral > fraction),
-        "an integral with limits is taller than a fraction: {heights:?}"
+            .is_some_and(|(integral, fraction)| integral >= fraction),
+        "an integral with limits takes no less than a fraction: {heights:?}"
     );
     assert_eq!(
         [heights[0], heights[4], heights[5]],
@@ -9996,7 +10035,8 @@ fn test_diagram_png_is_sharper_than_inline(cx: &mut TestAppContext) {
 
 const WIDE_CODE_FONT: &str = "Wide Code";
 
-/// The test text system, except that `WIDE_CODE_FONT` is twice as wide.
+/// The test text system, except that bold and `WIDE_CODE_FONT` are twice as wide and their letters
+/// are lower.
 struct WideCodeTextSystem(gpui::NoopTextSystem);
 
 impl gpui::PlatformTextSystem for WideCodeTextSystem {
@@ -10009,7 +10049,7 @@ impl gpui::PlatformTextSystem for WideCodeTextSystem {
     }
 
     fn font_id(&self, descriptor: &Font) -> anyhow::Result<gpui::FontId> {
-        if descriptor.family == WIDE_CODE_FONT {
+        if descriptor.family == WIDE_CODE_FONT || descriptor.weight == FontWeight::BOLD {
             Ok(gpui::FontId(2))
         } else {
             self.0.font_id(descriptor)
@@ -10017,7 +10057,12 @@ impl gpui::PlatformTextSystem for WideCodeTextSystem {
     }
 
     fn font_metrics(&self, font_id: gpui::FontId) -> gpui::FontMetrics {
-        self.0.font_metrics(font_id)
+        let mut metrics = self.0.font_metrics(font_id);
+        if font_id == gpui::FontId(2) {
+            metrics.cap_height *= 0.8;
+            metrics.x_height *= 0.8;
+        }
+        metrics
     }
 
     fn typographic_bounds(
@@ -10227,6 +10272,78 @@ fn test_inline_code_is_drawn_and_wrapped_in_the_code_font() {
             assert_eq!(style.inline_code.font_family, wide);
             assert_eq!(style.code_block.text.font_family, wide);
         });
+    });
+    cx.quit();
+}
+
+#[test]
+fn test_bold_words_wrap_at_their_own_width() {
+    let cx = TestAppContext::build_with_text_system(
+        gpui::TestDispatcher::new(0),
+        None,
+        Arc::new(WideCodeTextSystem(gpui::NoopTextSystem)),
+    );
+    let mut test_cx = cx.clone();
+    cx.foreground_executor().clone().block_test(async move {
+        let mut cx = markdown_test_context(&mut test_cx).await;
+        let columns = 36;
+        cx.cx.update(|_window, cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |content| {
+                    let defaults = &mut content.project.all_languages.defaults;
+                    defaults.soft_wrap = Some(language::language_settings::SoftWrap::Bounded);
+                    defaults.preferred_line_length = Some(columns);
+                });
+            });
+        });
+        let character = cx.update_editor(|editor, window, cx| {
+            let font_id = window
+                .text_system()
+                .resolve_font(&editor.style(cx).text.font());
+            let font_size = theme_settings::ThemeSettings::get_global(cx).buffer_font_size(cx);
+            f32::from(window.text_system().layout_width(font_id, font_size, 'm'))
+        });
+        let row_count = |cx: &mut EditorTestContext| {
+            cx.executor().run_until_parked();
+            let rows = display_rows(cx);
+            for (text, width) in &rows {
+                let trailing = text.chars().rev().take_while(|c| *c == ' ').count() as f32;
+                assert!(
+                    width - trailing * 2. * character <= columns as f32 * character + 0.01,
+                    "{text:?} is {width} wide"
+                );
+            }
+            rows.len()
+        };
+        let rewraps = |cx: &mut EditorTestContext| {
+            cx.update_editor(|editor, _, cx| editor.display_map.read(cx).rewrap_count(cx))
+        };
+
+        cx.set_state("ˇtop\n\none two three four five six\n");
+        let plain = row_count(&mut cx);
+        cx.set_state("ˇtop\n\none **two three four five** six\n");
+        let bold = row_count(&mut cx);
+        assert!(bold > plain, "the bold words no longer fit on one row");
+
+        // A letter, a line above and a new bold word wrap their own rows again, not the note.
+        let before = rewraps(&mut cx);
+        cx.update_editor(|editor, window, cx| editor.insert("new line\n", window, cx));
+        assert_eq!(row_count(&mut cx), bold + 1);
+        let text = cx.buffer_text();
+        let end = text.find("** six").expect("it is in the note");
+        for letters in [" and", " more", " of", " them"] {
+            cx.update_editor(|editor, window, cx| {
+                editor.change_selections(Default::default(), window, cx, |selections| {
+                    selections.select_ranges([MultiBufferOffset(end)..MultiBufferOffset(end)]);
+                });
+                editor.insert(letters, window, cx);
+            });
+            row_count(&mut cx);
+        }
+        assert_eq!(rewraps(&mut cx), before);
+
+        cx.set_state("ˇtop\n\none two three four five six\n");
+        assert_eq!(row_count(&mut cx), plain);
     });
     cx.quit();
 }

@@ -65,7 +65,7 @@ use workspace::{
     },
 };
 use workspace::{
-    Pane, TabBarSettings, WorkspaceSettings,
+    Pane, WorkspaceSettings,
     item::{FollowEvent, ProjectItemKind},
     searchable::SearchOptions,
 };
@@ -642,6 +642,11 @@ impl Item for Editor {
         self.is_page()
     }
 
+    // SUZURI
+    fn is_in_column(&self, cx: &App) -> bool {
+        self.page_column(cx).is_some()
+    }
+
     fn handle_drop(
         &self,
         _active_pane: &workspace::Pane,
@@ -1206,7 +1211,7 @@ impl Item for Editor {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        (!TabBarSettings::get_global(cx).show && ItemSettings::get_global(cx).file_icons)
+        (!self.is_below_tab_bar(cx) && ItemSettings::get_global(cx).file_icons)
             .then(|| {
                 path_for_buffer(&self.buffer, 0, true, cx)
                     .and_then(|path| FileIcons::get_icon(Path::new(&*path), cx))

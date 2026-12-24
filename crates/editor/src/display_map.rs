@@ -77,6 +77,7 @@ mod inlay_map;
 mod invisibles;
 mod row_layout; // SUZURI
 mod tab_map;
+mod wrap_faces; // SUZURI
 mod wrap_map;
 
 pub use crate::display_map::{fold_map::FoldMap, inlay_map::InlayMap, tab_map::TabMap};
@@ -1050,6 +1051,7 @@ impl DisplayMap {
                     merge_adjacent: base_placeholder.merge_adjacent,
                     type_tag: base_placeholder.type_tag,
                     collapsed_text: Some(collapsed_text),
+                    hangs_line: false,
                 }
             } else {
                 base_placeholder.clone()
@@ -1274,7 +1276,8 @@ impl DisplayMap {
     }
 
     // SUZURI: Text in another font family must wrap at the width it is painted
-    // with. Call after the highlight under `key` is set or cleared.
+    // with. Call after the highlight under `key` is set or cleared. For text
+    // that only gets bold or italic see `wrap_faces`.
     pub fn refresh_wrap_font_highlight(&mut self, key: HighlightKey, cx: &mut Context<Self>) {
         let entry = self
             .text_highlights
@@ -1282,7 +1285,10 @@ impl DisplayMap {
             .filter(|entry| entry.0.font_family.is_some())
             .cloned();
         let current = self.wrap_map.read(cx).font_highlights();
-        match (&entry, current.get(&key)) {
+        let current_entry = current
+            .get(&key)
+            .filter(|entry| entry.0.font_family.is_some());
+        match (&entry, current_entry) {
             (None, None) => return,
             (Some(entry), Some(current)) => {
                 // Live preview hands over new anchors on every edit, and a
@@ -5885,6 +5891,7 @@ pub mod tests {
             render: Arc::new(|_| gpui::Empty.into_any_element()),
             constrain_width: false,
             measured_width: Some(px(0.)),
+            hangs_line: false,
         };
         for text in ["\u{200b}", "before\u{200b}after"] {
             let chunks = HighlightedChunk {

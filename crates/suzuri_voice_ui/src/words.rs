@@ -64,8 +64,7 @@ pub(crate) const SAID_SIZE: f32 = 0.9;
 pub(crate) const SAID_LINE: f32 = 1.43;
 const SENTENCE_SIZE: f32 = 1.1;
 const SENTENCE_LINE: f32 = 1.62;
-/// Formulas are drawn at 1.21 of the text around them, which makes 1.29.
-const FORMULA_SIZE: f32 = 1.066;
+const FORMULA_SIZE: f32 = 1.29;
 const MOST_HEIGHT: f32 = 10.3;
 
 const SAID_LINES: f32 = 3.;
@@ -921,7 +920,15 @@ impl Passage<'_> {
             .font(self.font.clone())
             .text_size(self.font_size)
             .line_height(line)
-            .child(self.text.render(self.column, self.color, word_gap, cx))
+            .child(self.text.render(
+                self.column,
+                &self.font,
+                self.font_size,
+                self.color,
+                word_gap,
+                window,
+                cx,
+            ))
     }
 
     fn height(
@@ -1087,7 +1094,7 @@ mod tests {
         UserRequest,
         line::LineLook,
         sentences::{Condition, notice},
-        tests::{TestDesk, draw, set_user_settings},
+        tests::{TestDesk, draw, hide_gutter, set_user_settings},
         timings::WORDS_STAY,
     };
 
@@ -1300,20 +1307,26 @@ mod tests {
     #[gpui::test]
     async fn test_the_words_stand_in_the_column_of_a_page(cx: &mut TestAppContext) {
         let (desk, note, cx) = talk(cx).await;
-        cx.dispatch_action(ToggleReadingMode);
-        draw(cx);
-        show(words("Why?", &long_sentence()), &desk, cx);
-        wait(160, cx);
-        let page = note.read_with(cx, |note, _| note.drawn_text().expect("drawn"));
-        let sentence = bounds(SENTENCE, cx);
-        assert!(page.text_left() > page.bounds().left() + px(100.));
-        assert!((sentence.left() - page.text_left()).abs() < px(1.));
-        // As much room is left on the right of the column.
-        let left = sentence.left() - page.bounds().left();
-        let right = page.bounds().right() - sentence.right();
-        assert!((left - right).abs() < px(20.), "{left} and {right}");
-        let strip = bounds(STRIP, cx);
-        assert!((strip.left() - page.bounds().left()).abs() < px(0.1));
+        hide_gutter(cx);
+        for mode in ["writing", "reading"] {
+            show(words("Why?", &long_sentence()), &desk, cx);
+            wait(160, cx);
+            let page = note.read_with(cx, |note, _| note.drawn_text().expect("drawn"));
+            let sentence = bounds(SENTENCE, cx);
+            assert!(page.text_left() > page.bounds().left() + px(100.), "{mode}");
+            assert!(
+                (sentence.left() - page.text_left()).abs() < px(1.),
+                "{mode}"
+            );
+            // As much room is left on the right of the column.
+            let left = sentence.left() - page.bounds().left();
+            let right = page.bounds().right() - sentence.right();
+            assert!((left - right).abs() < px(1.), "{mode}: {left} and {right}");
+            let strip = bounds(STRIP, cx);
+            assert!((strip.left() - page.bounds().left()).abs() < px(0.1));
+            cx.dispatch_action(ToggleReadingMode);
+            draw(cx);
+        }
     }
 
     #[gpui::test]
@@ -1598,12 +1611,13 @@ mod tests {
                 .flat_map(|_| {
                     [
                         TextPart::Text("The load bends the beam by ".into()),
-                        TextPart::Formula(r"\frac{P L^3}{48 E I}".into()),
+                        TextPart::Formula(r"\dfrac{P L^3}{48 E I}".into()),
                         TextPart::Text(" and the beam holds. ".into()),
                     ]
                 })
                 .collect::<Vec<_>>()
         };
+        let mut row = px(0.);
         let mut three_rows = false;
         for count in 1..8 {
             let spoken = Words {
@@ -1614,12 +1628,16 @@ mod tests {
             show(spoken, &desk, cx);
             let shown = bounds(SENTENCE, cx).size.height;
             let whole = bounds(SENTENCE_TEXT, cx).size.height;
-            // Rows are of one height here, as each has a fraction in it.
-            if whole > plain.1 && whole < plain.1 * 1.3 {
+            // All rows are as high as the first one, as each has a fraction in it.
+            if count == 1 {
+                row = whole;
+                assert!(row > plain.1 / 3. + px(2.), "{row} is no taller than words");
+            }
+            if (whole - row * 3.).abs() < px(1.) {
                 three_rows = true;
                 assert!((shown - whole).abs() < px(0.6), "{shown} of {whole}");
             }
-            assert!(shown < plain.1 * 1.3, "three rows at most");
+            assert!(shown < row * 3. + px(1.), "three rows at most");
         }
         assert!(three_rows, "none had three rows");
 

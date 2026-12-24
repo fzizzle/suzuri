@@ -7,7 +7,7 @@ use gpui::{Bounds, canvas, px};
 
 use super::*;
 use question_strip::DrawnStrip;
-use reading::{measures::Measures, page::Look};
+use reading::page::Look;
 
 /// What a layer draws, each laid out with the whole text area to itself.
 #[derive(Default)]
@@ -90,14 +90,17 @@ pub fn text_column(
     let font_size = window.text_style().font_size.to_pixels(window.rem_size());
     let font_id = window.text_system().resolve_font(&look.font(cx));
     let em = window.text_system().em_layout_width(font_id, font_size);
-    // The editor wraps lines two characters short of its edge.
-    let mut width = page.text_bounds.size.width - page.margin - em * 2.;
-    if let SoftWrap::Bounded(columns) = editor.soft_wrap_mode(cx) {
-        width = width.min(em * columns as f32);
-    }
-    if look.is_reading() {
-        width = width.min(Measures::new(cx).column_width());
-    }
+    let in_the_middle = editor.page_column(cx).zip(editor.last_bounds());
+    let width = if let Some((column, bounds)) = in_the_middle {
+        column.text_width(bounds.size.width)
+    } else {
+        // The editor wraps lines two characters short of its edge.
+        let width = page.text_bounds.size.width - page.margin - em * 2.;
+        match editor.soft_wrap_mode(cx) {
+            SoftWrap::Bounded(columns) => width.min(em * columns as f32),
+            _ => width,
+        }
+    };
     TextColumn {
         left: page.margin,
         width: width.max(px(0.)),

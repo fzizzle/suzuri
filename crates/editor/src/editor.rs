@@ -59,12 +59,14 @@ mod edit_prediction_tests;
 mod editor_block_comment_tests;
 #[cfg(test)]
 mod editor_tests;
+mod hanging_lines; // SUZURI
 mod note_place; // SUZURI
 mod page; // SUZURI
 mod page_column; // SUZURI
 #[cfg(test)]
 mod results_list_tests; // SUZURI
 mod signature_help;
+mod tab_bar; // SUZURI
 #[cfg(any(test, feature = "test-support"))]
 pub mod test;
 mod text_overlay; // SUZURI
@@ -3391,7 +3393,7 @@ impl Editor {
             mode: self.mode.clone(),
             show_gutter: self.show_gutter && !self.is_page(), // SUZURI
             offset_content: self.offset_content,
-            page_column: self.page_column, // SUZURI
+            page_column: self.page_column(cx), // SUZURI
             sticky_line_number_digits: self
                 .search_results_hold
                 .map_or(0, |hold| hold.min_line_number_digits),
@@ -11429,6 +11431,12 @@ impl Editor {
             .newest_display(&self.display_snapshot(cx))
             .start;
         mouse_context_menu::deploy_context_menu(self, None, position, window, cx);
+    }
+
+    /// SUZURI: for one that is not drawn anymore. The editor would give it the
+    /// focus once more, and nobody would have the keys.
+    pub fn forget_focused_descendant(&mut self) {
+        self.last_focused_descendant = None;
     }
 
     pub fn is_focused(&self, window: &Window) -> bool {

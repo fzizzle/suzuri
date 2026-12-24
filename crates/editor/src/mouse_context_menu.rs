@@ -56,7 +56,7 @@ impl MouseContextMenu {
         cx: &mut Context<Editor>,
     ) -> Option<Self> {
         let editor_snapshot = editor.snapshot(window, cx);
-        // SUZURI: Where the text was drawn, which on a page is not beside the gutter.
+        // SUZURI: Where the text was drawn, which in a column is not beside the gutter.
         let content_origin = editor.last_position_map.as_ref()?.content_origin;
         let source_position = editor.to_pixel_point(source, &editor_snapshot, window, cx)?;
         let menu_position = MenuPosition::PinnedToEditor {

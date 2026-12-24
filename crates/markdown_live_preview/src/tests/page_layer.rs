@@ -75,12 +75,17 @@ impl PageLayer for TestLayer {
                     .debug_selector(|| FOOT.into())
                     .w_full()
                     .min_h(px(40.))
-                    .child(
-                        div()
-                            .debug_selector(|| WORDS.into())
-                            .w(self.width)
-                            .child(self.text.render(column, color, px(5.), cx)),
-                    )
+                    .child(div().debug_selector(|| WORDS.into()).w(self.width).child(
+                        self.text.render(
+                            column,
+                            &column.font(cx),
+                            window.text_style().font_size.to_pixels(window.rem_size()),
+                            color,
+                            px(5.),
+                            window,
+                            cx,
+                        ),
+                    ))
                     .children(self.formula.borrow().as_ref().map(|latex| {
                         div()
                             .w(self.width)
