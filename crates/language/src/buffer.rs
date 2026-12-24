@@ -1816,7 +1816,7 @@ impl Buffer {
     }
 
     /// Whether the buffer is being parsed in the background.
-    #[cfg(any(test, feature = "test-support"))]
+    // SUZURI: Not only for tests, the live preview asks it before it restores a place.
     pub fn is_parsing(&self) -> bool {
         self.reparse.is_some()
     }
