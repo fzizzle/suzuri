@@ -9628,17 +9628,19 @@ fn render_callout_block(
         let editor_body = body
             .as_ref()
             .map(|body| body.render(block_cx.window, block_cx.app));
-        let title_editor = editor.clone();
-        let title_range = range.clone();
         let toggle_editor = editor.clone();
         let toggle_range = range.clone();
 
         div()
-            .when(collapsed, |this| {
-                this.flex().flex_col().h_full().justify_center()
-            })
+            // The rows of the block can be higher than what is drawn in them.
+            .h_full()
+            .when(collapsed, |this| this.flex().flex_col().justify_center())
             .relative()
-            .children(body.as_ref().map(|body| aim_beside(&body.body, &editor)))
+            .child(aim_beside(
+                body.as_ref().map(|body| &body.body),
+                Some((drawn_title, range.clone())),
+                &editor,
+            ))
             .pl(gutter_width)
             .w(width)
             .cursor(reading::widget_cursor(&editor, block_cx.app))
@@ -9676,14 +9678,6 @@ fn render_callout_block(
                             })
                             .gap(title_gap)
                             .items_center()
-                            // First, so that a formula in the title can say it
-                            // more exactly.
-                            .capture_any_mouse_down(move |event, window, cx| {
-                                let folds = collapsible && event.button == MouseButton::Left;
-                                if !folds {
-                                    drawn_title.aim(&title_editor, &title_range, event, window, cx);
-                                }
-                            })
                             .when(collapsible, |this| {
                                 this.on_mouse_down(MouseButton::Left, |_, window, _| {
                                     window.prevent_default()
@@ -9752,7 +9746,11 @@ fn render_quote_block(
             .justify_center()
             .h_full()
             .relative()
-            .children(body.as_ref().map(|body| aim_beside(&body.body, &editor)))
+            .child(aim_beside(
+                body.as_ref().map(|body| &body.body),
+                None,
+                &editor,
+            ))
             .pl(gutter_width)
             .w(max_width)
             .cursor(reading::widget_cursor(&editor, block_cx.app))
@@ -9777,23 +9775,48 @@ fn render_quote_block(
     })
 }
 
-/// Lies under a callout or a quote. A press in the margin beside its text puts the cursor on the
-/// line that is drawn there. The editor by itself only finds the start of the block.
-fn aim_beside(body: &Arc<CalloutBody>, editor: &WeakEntity<Editor>) -> impl IntoElement {
-    let body = body.clone();
+/// Lies under a callout or a quote. A press beside its text puts the cursor on the line that is
+/// drawn there, and one above the text of a callout in its title. The editor by itself only finds
+/// the start of the block, where a letter before the `>` would break it. What is drawn on top of
+/// this hears of the press later, and can say the place more exactly.
+fn aim_beside(
+    body: Option<&Arc<CalloutBody>>,
+    title: Option<(DrawnTitle, Range<Anchor>)>,
+    editor: &WeakEntity<Editor>,
+) -> impl IntoElement {
+    let body = body.cloned();
     let editor = editor.clone();
     gpui::canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
             window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                // Not in the gutter, where a click selects lines.
+                let is_over_text = || {
+                    let drawn = editor.upgrade()?.read(cx).drawn_text()?;
+                    Some(drawn.bounds().contains(&event.position))
+                };
                 if phase != gpui::DispatchPhase::Capture
-                    || !matches!(event.button, MouseButton::Left | MouseButton::Middle)
                     || !(bounds.top()..bounds.bottom()).contains(&event.position.y)
+                    || is_over_text() != Some(true)
                     || !aim::shows_source(&editor, event, window, cx)
                 {
                     return;
                 }
-                if let Some(place) = place_beside(&body, event.position, cx) {
+                let text = body.as_ref().and_then(|body| {
+                    let state = body.state.lock();
+                    let drawn = state.editor.as_ref()?.read(cx).drawn_text()?;
+                    Some((drawn, state.parent.clone()))
+                });
+                if let Some((title, range)) = &title
+                    && text
+                        .as_ref()
+                        .is_none_or(|(drawn, _)| event.position.y < drawn.bounds().top())
+                {
+                    return title.aim(&editor, range, event, window, cx);
+                }
+                let place = text
+                    .and_then(|(drawn, parent)| place_beside(&drawn, &parent, event.position, cx));
+                if let Some(place) = place {
                     editor
                         .update(cx, |editor, _| editor.aim_press(event.position, place))
                         // The editor was closed.
@@ -9809,22 +9832,19 @@ fn aim_beside(body: &Arc<CalloutBody>, editor: &WeakEntity<Editor>) -> impl Into
 }
 
 /// The start of the line beside `position`, or its end when that is on the right. `None` in the
-/// text, which has a mouse of its own, and above it.
+/// text, which has a mouse of its own.
 fn place_beside(
-    body: &CalloutBody,
+    drawn: &editor::DrawnText,
+    parent: &CalloutParent,
     position: gpui::Point<gpui::Pixels>,
     cx: &App,
 ) -> Option<Anchor> {
-    let (editor, parent) = {
-        let state = body.state.lock();
-        (state.editor.clone()?, state.parent.clone())
-    };
-    let drawn = editor.read(cx).drawn_text()?;
     let bounds = drawn.bounds();
-    if bounds.contains(&position) || position.y < bounds.top() {
+    if bounds.contains(&position) {
         return None;
     }
-    let row = drawn.row_at(position.y.min(bounds.bottom() - gpui::px(1.)))?;
+    let last_line = bounds.bottom() - gpui::px(1.);
+    let row = drawn.row_at(position.y.min(last_line).max(bounds.top()))?;
     let map = &drawn.snapshot().display_snapshot;
     let column = if position.x < bounds.left() {
         0

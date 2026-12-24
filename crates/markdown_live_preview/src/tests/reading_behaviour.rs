@@ -1473,3 +1473,20 @@ async fn test_a_press_beside_a_callout_goes_to_the_line_there(cx: &mut TestAppCo
 async fn test_a_press_beside_a_quote_goes_to_the_line_there(cx: &mut TestAppContext) {
     assert_margins_aim_at_the_line(cx, "> zero\n>\n").await;
 }
+
+/// The numbers of the lines are beside a callout too.
+#[gpui::test]
+async fn test_a_click_in_the_gutter_beside_a_quote_selects_its_lines(cx: &mut TestAppContext) {
+    let note = "top\n\n> first\n>\n> second\n\nend\n";
+    let mut vault = read(cx, &[("Note.md", note)], "Note.md").await;
+    super::column::show_gutter(&mut vault, true);
+    frames(&mut vault);
+    let y = y_of(&mut vault, "second") + 8.;
+    click(&mut vault, 4., y);
+    let selected = active(&mut vault).update(vault.cx, |editor, cx| {
+        let map = editor.display_snapshot(cx);
+        editor.selections.newest::<Point>(&map).range()
+    });
+    assert_eq!(selected.start, Point::new(2, 0));
+    assert!(selected.end.row > 2, "{selected:?}");
+}
