@@ -1414,3 +1414,31 @@ async fn test_a_note_that_cannot_be_written_is_drawn_and_read(cx: &mut TestAppCo
     assert!(vault.editor.read_with(vault.cx, |note, _| is_reading(note)));
     assert_eq!(text(&mut vault), note);
 }
+
+/// Whether the first of the editors on the page, which is the text of a quote, has a selection.
+fn has_selected(vault: &mut Vault) -> bool {
+    let mut editors = editors(vault);
+    assert_eq!(editors.len(), 2, "the quote is drawn");
+    editors.remove(0).update(vault.cx, |body, cx| {
+        let map = body.display_snapshot(cx);
+        !body.selections.newest::<Point>(&map).is_empty()
+    })
+}
+
+#[gpui::test]
+async fn test_what_was_selected_in_a_quote_is_not_selected_when_the_page_ends(
+    cx: &mut TestAppContext,
+) {
+    let note = "top\n\n> with words in it\n\nend\n";
+    let mut vault = read(cx, &[("Note.md", note)], "Note.md").await;
+    switch(&mut vault);
+    let y = y_of(&mut vault, "with words") + 8.;
+    drag(&mut vault, (200., y), (400., y));
+    assert!(has_selected(&mut vault));
+
+    // The quote is open as source while the cursor is in it, and drawn again once it leaves.
+    switch(&mut vault);
+    put_cursor(&mut vault, 4);
+    assert!(!has_selected(&mut vault));
+    assert_eq!(text(&mut vault), note);
+}

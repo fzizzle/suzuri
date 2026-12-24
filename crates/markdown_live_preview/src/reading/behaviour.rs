@@ -424,6 +424,24 @@ fn deselect_bodies(
     }
 }
 
+/// Before the note is written again, where a selection in a callout would be a mark on what is not
+/// selected. Quietly: a body that says its cursor has moved while the note is written opens there.
+pub(super) fn forget_selected_in_bodies(editor: &Editor, cx: &mut App) {
+    for body in bodies(editor) {
+        body.update(cx, |body, cx| {
+            if has_selection(body) {
+                let map = body.display_snapshot(cx);
+                let head = body.selections.newest_anchor().head();
+                body.selections.change_with(&map, |selections| {
+                    selections.select_ranges([head..head]);
+                });
+                cx.notify();
+            }
+            forget_selected_in_bodies(body, cx);
+        });
+    }
+}
+
 /// Runs when something is selected in the body of a widget that is being read. The keys stay with
 /// the note, whose cursor follows without being seen, and it is the only selection on the page.
 pub(crate) fn body_selected(body: &Entity<Editor>, window: &mut Window, cx: &mut App) {
