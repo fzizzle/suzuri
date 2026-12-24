@@ -1728,6 +1728,16 @@
   "command_palette": {
     // Whether to use command history ranking for sorting in the command palette.
     "use_command_history": true,
+    // SUZURI: Whether to list the commands that are about programming: agents, git,
+    // the debugger, tasks and the like. A command chosen from the list before stays.
+    //
+    // 1. Leave them out in a folder of notes, and list them in a folder of code:
+    //    "show_programming_commands": "auto"
+    // 2. Always list them:
+    //    "show_programming_commands": "always"
+    // 3. Never list them:
+    //    "show_programming_commands": "never"
+    "show_programming_commands": "auto",
   },
   // Settings related to the file finder.
   "file_finder": {
@@ -1750,6 +1760,8 @@
     // Default: small
     "modal_max_width": "small",
     // Determines whether the file finder should skip focus for the active file in search results.
+    // SUZURI: In a folder of notes this holds only while nothing is typed. What is typed opens
+    // what matches it best, also when that is the active file.
     // There are 2 possible values:
     //
     // 1. true: When searching for files, if the currently active file appears as the first result,

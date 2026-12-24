@@ -3541,7 +3541,9 @@ dependencies = [
  "postage",
  "project",
  "serde",
+ "serde_json",
  "settings",
+ "suzuri_notes",
  "telemetry",
  "theme",
  "theme_settings",
@@ -6530,6 +6532,7 @@ dependencies = [
  "remote_server",
  "serde_json",
  "settings",
+ "suzuri_notes",
  "theme",
  "theme_settings",
  "ui",
@@ -13412,6 +13415,7 @@ dependencies = [
  "picker",
  "picker_preview",
  "project",
+ "pulldown-cmark 0.13.6",
  "rope",
  "serde_json",
  "settings",
@@ -15199,6 +15203,7 @@ dependencies = [
  "serde_json",
  "settings",
  "smallvec",
+ "suzuri_notes",
  "svg_preview",
  "telemetry",
  "tempfile",
@@ -18811,6 +18816,18 @@ dependencies = [
  "util",
  "workspace",
  "zed_credentials_provider",
+]
+
+[[package]]
+name = "suzuri_notes"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "project",
+ "serde_json",
+ "settings",
+ "util",
+ "worktree",
 ]
 
 [[package]]

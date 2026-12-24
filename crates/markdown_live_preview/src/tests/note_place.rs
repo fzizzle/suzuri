@@ -2,7 +2,8 @@
 
 use super::note_files::Vault;
 use super::reading_behaviour::{
-    active, cursor_row, first_visible, frames, long_note, press, put_cursor, read, switch, y_of,
+    active, cursor_row, first_visible, frames, long_note, open_result, press, put_cursor, read,
+    switch, y_of,
 };
 use super::*;
 use workspace::CloseActiveItem;
@@ -233,6 +234,42 @@ async fn test_a_link_to_a_heading_goes_to_the_heading(cx: &mut TestAppContext) {
             // The heading is not where the student stopped the next time.
             show_again(&mut vault, &first, y, is_reading).await;
         }
+    }
+}
+
+#[gpui::test]
+async fn test_a_result_goes_to_what_was_found(cx: &mut TestAppContext) {
+    let boxed = callout("Long box", 0..60);
+    let tail = long_note().replace("para", "tail");
+    let note = format!("{}{boxed}\n{tail}\nthe velocity of it\n", long_note());
+    let mut vault = open(cx, &[("Note.md", &note), ("Other.md", "Words.\n")]).await;
+    put_cursor(&mut vault, 0);
+    show(&mut vault, "line030", 90.);
+    let first = first_visible(&mut vault);
+    let y = y_of(&mut vault, &first);
+    close(&mut vault).await;
+
+    for is_reading in [false, true] {
+        open_file(&mut vault, "Other.md").await;
+        if is_reading {
+            switch(&mut vault);
+        }
+        // The second time the note is held at the place it was opened at.
+        for is_open in [false, true] {
+            if is_open {
+                show_again(&mut vault, &first, y, is_reading).await;
+                if is_reading {
+                    switch(&mut vault);
+                }
+                open_file(&mut vault, "Note.md").await;
+            }
+            open_result(&mut vault, "Note.md", "velocity").await;
+            settle(&mut vault);
+            settle(&mut vault);
+            let now = y_of(&mut vault, "the velocity");
+            assert!((0. ..600.).contains(&now), "it is at {now}");
+        }
+        show_again(&mut vault, &first, y, is_reading).await;
     }
 }
 

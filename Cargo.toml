@@ -222,6 +222,7 @@ members = [
     "crates/sum_tree",
     "crates/suzuri_disk_changes",
     "crates/suzuri_migration",
+    "crates/suzuri_notes",
     "crates/suzuri_recent_files",
     "crates/suzuri_recovery",
     "crates/suzuri_sync",
@@ -517,6 +518,7 @@ streaming_diff = { path = "crates/streaming_diff" }
 sum_tree = { path = "crates/sum_tree" }
 suzuri_disk_changes = { path = "crates/suzuri_disk_changes" }
 suzuri_migration = { path = "crates/suzuri_migration" }
+suzuri_notes = { path = "crates/suzuri_notes" }
 suzuri_recent_files = { path = "crates/suzuri_recent_files" }
 suzuri_recovery = { path = "crates/suzuri_recovery" }
 suzuri_sync = { path = "crates/suzuri_sync" }

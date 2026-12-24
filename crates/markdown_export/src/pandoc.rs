@@ -972,13 +972,18 @@ mod tests {
             "the transclusion was not spliced: {rendered}"
         );
         assert!(rendered.contains("Knuth"), "bibliography: {rendered}");
+        // Pandoc puts a `span` around each formula up to 3.10 and none from 3.11 on.
+        let formulas = |kind: &str, element: &str| {
+            let in_span = rendered.matches(&format!("class=\"math {kind}\"")).count();
+            in_span.max(rendered.matches(element).count())
+        };
         assert_eq!(
-            rendered.matches("class=\"math inline\"").count(),
+            formulas("inline", "<math display=\"inline\""),
             2,
             "`$...$` and `\\(...\\)` math: {rendered}"
         );
         assert!(
-            rendered.contains("class=\"math display\""),
+            formulas("display", "<math display=\"block\"") > 0,
             "`\\[...\\]` display math: {rendered}"
         );
         assert!(

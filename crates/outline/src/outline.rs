@@ -1,3 +1,6 @@
+// SUZURI: the contents list of a note.
+mod headings;
+
 use std::ops::Range;
 use std::{cmp, sync::Arc};
 
@@ -12,7 +15,7 @@ use gpui::{
 use language::{OffsetRangeExt, Outline, OutlineItem, OutlineSearchEntry};
 use picker::{MatchLocation, Picker, PickerDelegate, PreviewUpdate};
 use theme::ActiveTheme;
-use ui::{ListItem, ListItemSpacing, prelude::*, utils::buffer_text_style};
+use ui::{HighlightedLabel, ListItem, ListItemSpacing, prelude::*, utils::buffer_text_style};
 use workspace::{DismissDecision, ModalView};
 
 pub fn init(cx: &mut App) {
@@ -53,10 +56,11 @@ pub fn toggle(
     window
         .spawn(cx, async move |cx| {
             let items = task.await;
-            if items.is_empty() {
-                return;
-            }
             cx.update(|window, cx| {
+                // SUZURI: a note without headings says so.
+                if items.is_empty() && !headings::is_open_in(&editor, cx) {
+                    return;
+                }
                 let outline = Outline::new(items);
                 workspace.update(cx, |workspace, cx| {
                     workspace.toggle_modal(window, cx, |window, cx| {
@@ -76,11 +80,18 @@ fn outline_for_editor(
     let multibuffer = editor.read(cx).buffer().read(cx).snapshot(cx);
     let buffer_snapshot = multibuffer.as_singleton()?;
     let buffer_id = buffer_snapshot.remote_id();
+    // SUZURI: the contents of a note are its headings.
+    let note = headings::is_note(buffer_snapshot).then(|| buffer_snapshot.clone());
     let task = editor.update(cx, |editor, cx| editor.buffer_outline_items(buffer_id, cx));
 
     Some(cx.background_executor().spawn(async move {
         task.await
             .into_iter()
+            // SUZURI: see `note` above.
+            .filter_map(|item| match &note {
+                Some(note) => headings::heading(item, note),
+                None => Some(item),
+            })
             .filter_map(|item| {
                 Some(OutlineItem {
                     depth: item.depth,
@@ -199,6 +210,8 @@ struct OutlineViewDelegate {
     selected_match_index: usize,
     prev_scroll_position: Option<Point<ScrollOffset>>,
     matches: Vec<OutlineSearchEntry>,
+    // SUZURI: the headings of a note are words, not code.
+    is_note: bool,
 }
 
 enum OutlineRowHighlights {}
@@ -214,6 +227,7 @@ impl OutlineViewDelegate {
         Self {
             outline_view,
             matches: Default::default(),
+            is_note: headings::is_open_in(&editor, cx),
             selected_match_index: 0,
             prev_scroll_position: Some(editor.update(cx, |editor, cx| editor.scroll_position(cx))),
             active_editor: editor,
@@ -272,7 +286,20 @@ impl PickerDelegate for OutlineViewDelegate {
     }
 
     fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
+        // SUZURI: a note has headings.
+        if self.is_note {
+            return "Go to a heading…".into();
+        }
         "Search buffer symbols...".into()
+    }
+
+    // SUZURI: a note may have no headings at all.
+    fn no_matches_text(&self, _window: &mut Window, _cx: &mut App) -> Option<SharedString> {
+        if self.is_note && self.outline.items.is_empty() {
+            Some("This note has no headings".into())
+        } else {
+            Some("No matches".into())
+        }
     }
 
     fn match_count(&self) -> usize {
@@ -461,7 +488,17 @@ impl PickerDelegate for OutlineViewDelegate {
                         })
                         .text_ui(cx)
                         .pl(rems(outline_item.depth as f32))
-                        .child(render_item(outline_item, ranges, cx)),
+                        // SUZURI: headings are in the interface's typeface.
+                        .map(|row| {
+                            if self.is_note {
+                                row.child(HighlightedLabel::from_ranges(
+                                    outline_item.text.clone(),
+                                    ranges.collect(),
+                                ))
+                            } else {
+                                row.child(render_item(outline_item, ranges, cx))
+                            }
+                        }),
                 ),
         )
     }
@@ -955,6 +992,153 @@ mod tests {
             selected_id, last_scored_id,
             "Selection should not default to the last scored match"
         );
+    }
+
+    /// Opens a note that holds what a student's note holds, with the contents list over it.
+    async fn open_contents(
+        note: &str,
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<Workspace>,
+        Entity<Editor>,
+        Entity<Picker<OutlineViewDelegate>>,
+        VisualTestContext,
+    ) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(path!("/dir"), json!({ "note.md": note }))
+            .await;
+        let project = Project::test(fs, [path!("/dir").as_ref()], cx).await;
+        project.read_with(cx, |project, _| {
+            project.languages().add(language::markdown_lang());
+            project.languages().add(language::rust_lang());
+        });
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = cx.read(|cx| workspace.read(cx).workspace().clone());
+        let worktree_id = project.read_with(cx, |project, cx| {
+            project.worktrees(cx).next().unwrap().read(cx).id()
+        });
+        let editor = workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.open_path((worktree_id, rel_path("note.md")), None, true, window, cx)
+            })
+            .await
+            .unwrap()
+            .downcast::<Editor>()
+            .unwrap();
+        cx.run_until_parked();
+        let contents = open_outline_view(&workspace, cx);
+        cx.run_until_parked();
+        (workspace, editor, contents, cx.clone())
+    }
+
+    const NOTE: &str = indoc! {"
+        # Three-bar truss
+
+        Some words.
+
+        ## 1. **Stiffness** of a bar
+
+        ```rust
+        fn stiffness() {}
+        struct Bar;
+        ```
+
+        ### Local axes
+
+        ## 2. Loads
+    "};
+
+    #[gpui::test]
+    async fn test_contents_of_a_note_are_its_headings(cx: &mut TestAppContext) {
+        let (_workspace, _editor, contents, mut cx) = open_contents(NOTE, cx).await;
+        assert_eq!(
+            outline_names(&contents, &mut cx),
+            [
+                "Three-bar truss",
+                "1. Stiffness of a bar",
+                "Local axes",
+                "2. Loads"
+            ]
+        );
+        contents.read_with(&cx, |contents, _| {
+            let items = &contents.delegate.outline.items;
+            assert_eq!(
+                items.iter().map(|item| item.depth).collect::<Vec<_>>(),
+                [0, 1, 2, 1]
+            );
+        });
+
+        // The words are searched as they are shown.
+        contents
+            .update_in(&mut cx, |contents, window, cx| {
+                contents
+                    .delegate
+                    .update_matches("stiffness of".to_string(), window, cx)
+            })
+            .await;
+        contents.read_with(&cx, |contents, _| {
+            let delegate = &contents.delegate;
+            assert_eq!(
+                delegate.matches[delegate.selected_match_index].candidate_id(),
+                1
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn test_the_page_moves_with_the_contents_and_comes_back(cx: &mut TestAppContext) {
+        let note = NOTE.replace("Some words.", &"Some words.\n\n".repeat(200));
+        let (workspace, editor, _contents, mut cx) = open_contents(&note, cx).await;
+        let scrolled = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            editor.update(cx, |editor, cx| editor.scroll_position(cx))
+        };
+        let before = scrolled(&mut cx);
+        assert_eq!(
+            highlighted_display_rows(&editor, &mut cx),
+            Vec::<u32>::new()
+        );
+
+        cx.dispatch_action(menu::SelectNext);
+        assert!(scrolled(&mut cx).y > before.y + 100.);
+        let last_row = note.lines().count() as u32 - 1;
+        assert_eq!(
+            highlighted_display_rows(&editor, &mut cx).first(),
+            Some(&(last_row - 9)),
+            "the section is lit from its heading"
+        );
+
+        cx.dispatch_action(menu::Cancel);
+        assert_eq!(scrolled(&mut cx), before);
+        assert_eq!(
+            highlighted_display_rows(&editor, &mut cx),
+            Vec::<u32>::new()
+        );
+        assert_single_caret_at_row(&editor, 0, &mut cx);
+
+        let contents = open_outline_view(&workspace, &mut cx);
+        cx.run_until_parked();
+        cx.dispatch_action(menu::SelectNext);
+        cx.dispatch_action(menu::Confirm);
+        cx.run_until_parked();
+        assert_single_caret_at_row(&editor, last_row - 9, &mut cx);
+        drop(contents);
+    }
+
+    #[gpui::test]
+    async fn test_a_note_without_headings_says_so(cx: &mut TestAppContext) {
+        let (_workspace, _editor, contents, mut cx) = open_contents("Only words.\n", cx).await;
+        contents.update_in(&mut cx, |contents, window, cx| {
+            assert_eq!(contents.delegate.match_count(), 0);
+            assert_eq!(
+                contents.delegate.no_matches_text(window, cx).as_deref(),
+                Some("This note has no headings")
+            );
+        });
+        cx.dispatch_action(menu::Confirm);
+        cx.run_until_parked();
     }
 
     fn open_outline_view(

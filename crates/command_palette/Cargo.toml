@@ -26,8 +26,12 @@ menu.workspace = true
 log.workspace = true
 picker.workspace = true
 postage.workspace = true
+# SUZURI: see src/everyday_words.rs.
+project.workspace = true
 serde.workspace = true
 settings.workspace = true
+# SUZURI: see src/everyday_words.rs.
+suzuri_notes.workspace = true
 theme.workspace = true
 time.workspace = true
 ui.workspace = true
@@ -46,6 +50,7 @@ gpui = { workspace = true, features = ["test-support"] }
 language = { workspace = true, features = ["test-support"] }
 menu.workspace = true
 project = { workspace = true, features = ["test-support"] }
+serde_json.workspace = true
 
 workspace = { workspace = true, features = ["test-support"] }
 theme_settings.workspace = true

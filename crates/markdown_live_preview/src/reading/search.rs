@@ -1,25 +1,29 @@
 //! What the search found, on a page. The editor marks text it draws itself. Formulas, links drawn
 //! as their label, tables, code and the text of callouts are drawn by others, and get their mark
 //! from here.
+//!
+//! What a list of results has led to gets the same marks, until the next key or click.
 
 use std::{ops::Range, sync::Arc};
 
 use editor::{Editor, HighlightKey, RangeColors};
 use gpui::{
     AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    Styled as _,
+    Styled as _, Subscription,
 };
 use gpui::{WeakEntity, Window, div};
 use multi_buffer::{Anchor, MultiBufferRow, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
 use text::Point;
 use theme::ActiveTheme as _;
 
-use super::{is_reading, place};
+use super::{is_or_will_be_read, is_reading, place};
 use crate::{BodyMapping, LivePreviewAddon, unfold_callouts_around};
 
 const FOUND: HighlightKey = HighlightKey::BufferSearchHighlights;
 /// What is drawn in place of its source.
 const FOUND_IN_WIDGETS: HighlightKey = HighlightKey::MarkdownLivePreview(198);
+/// What a list of results has led to.
+const RESULT: HighlightKey = HighlightKey::MarkdownLivePreview(199);
 
 #[derive(Default)]
 pub(super) struct Matches {
@@ -27,10 +31,80 @@ pub(super) struct Matches {
     drawn: Option<Arc<[Range<Anchor>]>>,
     /// The selection the page was last looked at with.
     selection: Option<Range<Anchor>>,
+    /// What a list of results has led to, until there is a page to show it on.
+    result: Option<Range<Anchor>>,
+    /// Waits for the next key while a result is marked.
+    next_key: Option<Subscription>,
+}
+
+/// Goes to what a list of results has led to and marks it, since nobody sees the cursor of a page.
+pub(crate) fn show_result(
+    editor: &mut Editor,
+    found: Range<Anchor>,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    if !is_or_will_be_read(editor, window, cx) {
+        return;
+    }
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.reading.matches.result = Some(found);
+        cx.notify();
+    }
+}
+
+fn go_to_result(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    let Some(found) = editor
+        .addon_mut::<LivePreviewAddon>()
+        .filter(|addon| addon.reading.on)
+        .and_then(|addon| addon.reading.matches.result.take())
+    else {
+        return;
+    };
+    forget_result(editor, cx);
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    // A result can be a place without a text of its own.
+    if !offsets(&found, &snapshot).is_empty() {
+        let window_id = window.window_handle().window_id();
+        let next_key = cx.observe_keystrokes(move |editor, _, window, cx| {
+            if window.window_handle().window_id() == window_id {
+                forget_result(editor, cx);
+            }
+        });
+        if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+            addon.reading.matches.next_key = Some(next_key);
+        }
+        editor.highlight_background(
+            RESULT,
+            std::slice::from_ref(&found),
+            |_, theme| theme.colors().search_match_background,
+            cx,
+        );
+    }
+    let row = found.start.to_point(&snapshot).row;
+    unfold_callouts_around(editor, row, false, window, cx);
+    place::bring_into_view(editor, found.start, window, cx);
+}
+
+pub(super) fn marks_result(editor: &Editor) -> bool {
+    editor
+        .addon::<LivePreviewAddon>()
+        .is_some_and(|addon| addon.reading.matches.next_key.is_some())
+}
+
+pub(super) fn forget_result(editor: &mut Editor, cx: &mut Context<Editor>) {
+    let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
+        return;
+    };
+    addon.reading.matches.result = None;
+    if addon.reading.matches.next_key.take().is_some() {
+        editor.clear_background_highlights(RESULT, cx);
+    }
 }
 
 /// Runs whenever the note changes in any way, so it has to be quick to see that nothing did.
 pub(super) fn follow(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    go_to_result(editor, window, cx);
     let found = found(editor).map(|(_, ranges)| ranges.clone());
     let newest = editor.selections.newest_anchor().range();
     let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
@@ -81,9 +155,13 @@ pub(crate) fn redraw(editor: &mut Editor, cx: &mut Context<Editor>) {
 }
 
 fn found(editor: &Editor) -> Option<&RangeColors> {
-    editor
-        .background_highlight(FOUND)
-        .filter(|(_, ranges)| is_reading(editor) && !ranges.is_empty())
+    if !is_reading(editor) {
+        return None;
+    }
+    [RESULT, FOUND]
+        .into_iter()
+        .filter_map(|key| editor.background_highlight(key))
+        .find(|(_, ranges)| !ranges.is_empty())
 }
 
 fn offsets(range: &Range<Anchor>, snapshot: &MultiBufferSnapshot) -> Range<usize> {

@@ -192,6 +192,8 @@ impl VsCodeSettings {
                 .read_u64("workbench.commandPalette.history")
                 .map(|history| CommandPaletteSettingsContent {
                     use_command_history: Some(history > 0),
+                    // SUZURI: VS Code has no such setting.
+                    show_programming_commands: None,
                 }),
             copilot: None,
             credentials_url: None,

@@ -2416,7 +2416,8 @@ async fn test_search_worktree_without_files(cx: &mut TestAppContext) {
     cx.read(|cx| {
         let finder = picker.read(cx);
         assert_eq!(finder.delegate.matches.len(), 1);
-        assert_match_at_position(finder, 0, "dir");
+        // SUZURI: a folder without files is one to put notes in.
+        assert_match_at_position(finder, 0, "dir.md");
     });
 }
 

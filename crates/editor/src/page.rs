@@ -43,6 +43,28 @@ impl Editor {
         self.background_highlights.get(&key)
     }
 
+    /// Shows what a list of results has led to, where no cursor shows it. The cursor is there
+    /// already.
+    pub fn show_result(
+        &mut self,
+        found: Range<text::Anchor>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // What was found is to be seen, not the place the note was left at.
+        self.leave_opened_place();
+        // A note that was only just opened gets its addons when this update is over.
+        cx.defer_in(window, move |editor, window, cx| {
+            let Some(show) = editor.addons.values().find_map(|addon| addon.show_result()) else {
+                return;
+            };
+            let snapshot = editor.buffer.read(cx).snapshot(cx);
+            if let Some(found) = snapshot.buffer_anchor_range_to_anchor_range(found) {
+                show(editor, found, window, cx);
+            }
+        });
+    }
+
     /// The selections of a page that are only cursors. One in the source of a widget would show
     /// as all of the widget being selected.
     pub(crate) fn cursors_hidden_on_page(&self) -> Vec<usize> {
