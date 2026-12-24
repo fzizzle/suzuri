@@ -5711,6 +5711,21 @@ struct TableColumnMetrics {
 const MIN_TABLE_COLUMN_CHARACTERS: f32 = 3.;
 const MAX_TABLE_COLUMN_CHARACTERS: f32 = 60.;
 
+impl TableColumnMetrics {
+    /// Makes room for the text of one more cell of the column.
+    fn take_in(&mut self, text: &str) {
+        let length = text.trim().chars().count() as f32;
+        let longest_word = longest_unbreakable_run(text) as f32;
+        self.length = self.length.max(length);
+        self.natural = self
+            .natural
+            .max(length.clamp(MIN_TABLE_COLUMN_CHARACTERS, MAX_TABLE_COLUMN_CHARACTERS));
+        self.minimum = self
+            .minimum
+            .max(longest_word.clamp(MIN_TABLE_COLUMN_CHARACTERS, MAX_TABLE_COLUMN_CHARACTERS));
+    }
+}
+
 fn table_column_metrics(
     structure: &TableStructure,
     snapshot: &MultiBufferSnapshot,
@@ -5736,16 +5751,8 @@ fn table_column_metrics(
             let start = range.start.to_offset(snapshot);
             let end = range.end.to_offset(snapshot);
             let text: String = snapshot.text_for_range(start..end).collect();
-            let length = text.trim().chars().count() as f32;
-            let longest_word = longest_unbreakable_run(&text) as f32;
             if let Some(column) = metrics.get_mut(index) {
-                column.length = column.length.max(length);
-                column.natural = column
-                    .natural
-                    .max(length.clamp(MIN_TABLE_COLUMN_CHARACTERS, MAX_TABLE_COLUMN_CHARACTERS));
-                column.minimum = column.minimum.max(
-                    longest_word.clamp(MIN_TABLE_COLUMN_CHARACTERS, MAX_TABLE_COLUMN_CHARACTERS),
-                );
+                column.take_in(&text);
             }
         }
     };
@@ -5859,8 +5866,9 @@ fn fit_table_column_widths(
     widths
 }
 
-/// Starts editing a table cell: mounts a focused single-line editor over it,
-/// committing on enter/tab/blur and cancelling on escape.
+/// Starts editing a table cell: mounts a focused editor over it, in the
+/// note's own letter and wrapping at the cell's width, committing on
+/// enter/tab/blur and cancelling on escape.
 ///
 /// The cursor goes to the sign of a formula that was `pressed` in it.
 fn start_cell_edit(
@@ -5916,8 +5924,19 @@ fn start_cell_edit(
     let end = cell_range.end.to_offset(&snapshot);
     let text: String = snapshot.text_for_range(start..end).collect();
 
+    let is_header = structure.header.contains(&cell_range);
     let cell_editor = cx.new(|cx| {
-        let mut editor = Editor::single_line(window, cx);
+        // Not a single line, which scrolls sideways and shows only the end of
+        // what is written. Its line breaks are never made: Enter ends the cell.
+        let mut editor = Editor::auto_height_unbounded(1, window, cx);
+        editor.set_soft_wrap_mode(SoftWrap::EditorWidth, cx);
+        // Else room is kept at the right, and the text wraps too early.
+        editor.set_page_column(Some(editor::PageColumn::FULL), cx);
+        let mut style = Look::Writing.text_style(cx);
+        if is_header {
+            style.font_weight = Some(FontWeight::BOLD);
+        }
+        editor.set_text_style_refinement(style);
         editor.set_text(text.trim(), window, cx);
         if let Some(place) = pressed.and_then(|pressed| pressed.place_in(text.trim())) {
             let place = MultiBufferOffset(place);
@@ -5934,6 +5953,12 @@ fn start_cell_edit(
             &cell_editor,
             window,
             |editor, blurred, event: &EditorEvent, window, cx| {
+                // The column grows with what is written, so the table is
+                // drawn again at each letter.
+                if matches!(event, EditorEvent::BufferEdited) {
+                    cx.notify();
+                    return;
+                }
                 // Only commit if this editor is still the active cell: when
                 // Tab moves editing to the next cell, the old editor's blur
                 // must not commit (and clear) the new one.
@@ -7477,6 +7502,25 @@ fn render_table_block(
         // The grid needs its explicit content width: fixed-width cells only
         // overflow their rows visually, so without it the scroll container
         // measures no overflow and refuses to scroll.
+        // What is being written in a cell is not in the note yet, so its
+        // column is made as wide as that text asks, not the saved one.
+        let mut column_metrics = column_metrics.clone();
+        if let (Some(snapshot), Some(active), Some(active_editor)) =
+            (&resolved, &active_range, &active_editor)
+        {
+            let column = std::iter::once(&structure.header)
+                .chain(&structure.rows)
+                .find_map(|cells| {
+                    cells.iter().position(|cell| {
+                        let start = cell.start.to_offset(snapshot).0;
+                        let end = cell.end.to_offset(snapshot).0;
+                        *active == (start..end)
+                    })
+                });
+            if let Some(column) = column.and_then(|column| column_metrics.get_mut(column)) {
+                column.take_in(&active_editor.read(block_cx.app).text(block_cx.app));
+            }
+        }
         let column_widths = match &measures {
             None => fit_table_column_widths(&column_metrics, room.width, column_width),
             Some(measures) => {

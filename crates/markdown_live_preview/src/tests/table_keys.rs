@@ -209,3 +209,76 @@ async fn test_the_arrow_keys_step_over_a_table(cx: &mut TestAppContext) {
     type_text(&mut vault, "x");
     assert_eq!(text(&mut vault), NOTE.replace("end", "enxd"));
 }
+
+const SMALL_TABLE: &str = "| a | b |\n| - | - |\n| CH4 | 2 |\n";
+
+/// The editor the cell that is being written is in.
+fn cell_editor(vault: &mut Vault) -> Entity<Editor> {
+    vault.editor.read_with(vault.cx, |editor, _| {
+        let addon = editor.addon::<LivePreviewAddon>().expect("it is a note");
+        addon
+            .active_cell
+            .as_ref()
+            .expect("a cell is open")
+            .editor
+            .clone()
+    })
+}
+
+#[gpui::test]
+async fn test_a_cell_that_is_written_grows_and_wraps_in_the_letter_of_the_note(
+    cx: &mut TestAppContext,
+) {
+    let mut vault = open(cx, "").await;
+    vault.cx.update(|_, cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.markdown_preview.get_or_insert_default().font_family =
+                    Some(settings::FontFamilyName("Avenir Next".into()));
+            });
+        });
+    });
+    set_note(&mut vault, SMALL_TABLE);
+    let closed = bounds(&mut vault, "mdlp-cell-0-0");
+
+    click(&mut vault, "mdlp-cell-0-0");
+    vault.cx.dispatch_action(editor::actions::MoveToEndOfLine {
+        stop_at_soft_wraps: true,
+    });
+    type_text(&mut vault, " and some more words");
+    let open = bounds(&mut vault, "mdlp-cell-0-0");
+    assert!(
+        open.size.width > closed.size.width,
+        "the column grows while the cell is open: {closed:?} {open:?}"
+    );
+    let (family, interface) = cell_editor(&mut vault).update(vault.cx, |editor, cx| {
+        let family = editor.style(cx).text.font_family.clone();
+        let interface = theme_settings::ThemeSettings::get_global(cx)
+            .ui_font
+            .family
+            .clone();
+        (family, interface)
+    });
+    let note_family = vault.cx.update(|_, cx| Look::Writing.font(cx).family);
+    assert_eq!(family, note_family, "the letter of the note");
+    assert_ne!(family, interface, "not the letter of the interface");
+
+    // What does not fit in the widest column goes on in a second line, and
+    // Enter ends the cell without making a line of the note.
+    let long = "word ".repeat(30);
+    type_text(&mut vault, &long);
+    let wrapped = bounds(&mut vault, "mdlp-cell-0-0");
+    assert!(
+        wrapped.size.height > closed.size.height,
+        "the cell is taller: {closed:?} {wrapped:?}"
+    );
+    vault.cx.dispatch_action(Newline);
+    draw(&mut vault);
+    let written = text(&mut vault);
+    assert_eq!(written.lines().count(), SMALL_TABLE.lines().count());
+    assert!(
+        written.contains(&format!("and some more words{}", long.trim_end())),
+        "{written}"
+    );
+    assert_eq!(finished_note(&mut vault), written);
+}
