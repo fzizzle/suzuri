@@ -369,7 +369,7 @@ fn the_side_bar_keeps_its_key_in_a_note(cx: &mut gpui::TestAppContext) {
             )
             .unwrap();
             let keymap = gpui::Keymap::new(bindings);
-            let action = |key: &str, contexts: &[gpui::KeyContext]| {
+            let action = |key: &'static str, contexts: &[gpui::KeyContext]| {
                 let (bindings, _) =
                     keymap.bindings_for_input(&[gpui::Keystroke::parse(key).unwrap()], contexts);
                 bindings.first().map(|binding| binding.action().name())
