@@ -146,7 +146,8 @@ impl Editor {
 
     /// Where the lines start, from the left edge of the window, as the editor was drawn last.
     pub fn window_x_of_lines(&self) -> Option<gpui::Pixels> {
-        Some(self.last_position_map.as_ref()?.text_hitbox.left())
+        let drawn = self.last_position_map.as_ref()?;
+        Some(drawn.content_origin.x - gpui::Pixels::from(drawn.scroll_pixel_position.x))
     }
 
     /// Where the text at `position` starts, from the top of the window, and the height of its
