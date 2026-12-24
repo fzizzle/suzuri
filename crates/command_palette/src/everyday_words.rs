@@ -108,9 +108,9 @@ const PROGRAMMING_ACTIONS: &[&str] = &[
     "projects::OpenDevContainer",
 ];
 
-/// The names that go before others with the same words in them: who types only
-/// "close" means the open note.
-const MEANT_FIRST: &[&str] = &["pane: close active item"];
+/// The names that go before others which begin with the same word: who types
+/// only "close" means the open note. Who types "pane" does not mean to close it.
+const MEANT_FIRST: &[(&str, &str)] = &[("close", "pane: close active item")];
 
 pub(crate) fn is_about_programming(action_name: &str) -> bool {
     PROGRAMMING_ACTIONS.contains(&action_name)
@@ -189,7 +189,9 @@ pub(crate) fn rank(
             // The list is sorted by when a command was last used.
             Some(_) if command.usage.is_some() => (Rank::Used, string_match.candidate_id, None),
             Some(answer) if answer.in_name == query.len() => {
-                let is_meant = MEANT_FIRST.contains(&command.name.as_ref());
+                let is_meant = MEANT_FIRST.iter().any(|(word, name)| {
+                    command.name == *name && query.iter().any(|typed| begins(word, typed))
+                });
                 (Rank::Name, usize::from(!is_meant), None)
             }
             Some(answer) => (Rank::Sentence, 0, Some(answer.closeness())),
@@ -477,6 +479,19 @@ mod tests {
             .map(|answer| answer.string.to_string())
             .collect::<Vec<_>>();
         assert_eq!(names[1], "buffer search: deploy");
+    }
+
+    #[test]
+    fn test_close_is_the_open_note_and_other_words_are_not() {
+        let mut commands = commands();
+        commands.push(command("pane::CloseActiveItem", "Closes the open note."));
+        commands.push(command("pane::CloseAllItems", "Closes all items."));
+        commands.sort_by_key(|command| command.name.clone());
+        let close = Some("pane: close active item");
+        for typed in ["cl", "close"] {
+            assert_eq!(first_answer(&commands, typed).as_deref(), close, "{typed}");
+        }
+        assert_ne!(first_answer(&commands, "pane").as_deref(), close);
     }
 
     #[test]
