@@ -225,6 +225,7 @@ members = [
     "crates/suzuri_notes",
     "crates/suzuri_recent_files",
     "crates/suzuri_recovery",
+    "crates/suzuri_study",
     "crates/suzuri_sync",
     "crates/suzuri_update",
     "crates/suzuri_voice",

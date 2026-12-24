@@ -1,0 +1,520 @@
+use pretty_assertions::assert_eq;
+
+use super::*;
+
+/// A second file with these lines of the list and these rows.
+fn file(list: &[&str], rows: &[&str]) -> String {
+    let list = list
+        .iter()
+        .map(|line| serde_json::to_string(line).unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        r#"{{"study": 1, "list": [{list}], "rows": [{}]}}"#,
+        rows.join(",")
+    )
+}
+
+/// An entry for a row, with further words as JSON.
+fn entry(row: &str, more: &str) -> String {
+    let row = serde_json::to_string(row).unwrap_or_default();
+    format!(r#"{{"row": {row}{more}}}"#)
+}
+
+fn entries(rows: &[(&str, &str)]) -> String {
+    let rows = rows
+        .iter()
+        .map(|(row, more)| entry(row, more))
+        .collect::<Vec<_>>();
+    file(&[], &rows.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+/// The marks of a row, as `name=text`.
+fn marks(note: &str, row: &Row) -> Vec<String> {
+    row.marks
+        .iter()
+        .map(|mark| format!("{}={}", mark.name, &note[mark.range.clone()]))
+        .collect()
+}
+
+fn steps(study: &Study) -> Vec<((usize, usize), (usize, usize))> {
+    study
+        .steps
+        .iter()
+        .map(|step| {
+            (
+                (step.from.formula, step.from.row),
+                (step.to.formula, step.to.row),
+            )
+        })
+        .collect()
+}
+
+fn sources(study: &Study) -> Vec<&str> {
+    study
+        .formulas
+        .iter()
+        .map(|formula| formula.source.as_str())
+        .collect()
+}
+
+#[test]
+fn the_list_has_signs_and_names_with_their_words() {
+    let study = read(
+        "",
+        &file(
+            &[
+                "q  weight per metre  fig: load",
+                "@above\tweight of the bar above $x$  value: 5 kN  fig: above",
+                "v   speed   colour: red   value: $3\\,\\text{m/s}$",
+                "",
+                "w",
+            ],
+            &[],
+        ),
+    );
+    let name = |written: &str, means: &str, fig: Option<&str>, value: Option<&str>| Name {
+        written: written.into(),
+        means: means.into(),
+        fig: fig.map(Into::into),
+        value: value.map(Into::into),
+    };
+    assert_eq!(
+        study.names,
+        [
+            name("q", "weight per metre", Some("load"), None),
+            name(
+                "@above",
+                "weight of the bar above $x$",
+                Some("above"),
+                Some("5 kN")
+            ),
+            name("v", "speed", None, Some("$3\\,\\text{m/s}$")),
+            name("w", "", None, None),
+        ]
+    );
+}
+
+#[test]
+fn a_formula_by_itself_names_its_signs_in_either_dollars() {
+    let note = "The force is $F = k x$ here.\n\n$$E = \\frac{F}{k}$$\n";
+    let study = read(
+        note,
+        &file(&["F  force", "k  stiffness", "z  nothing"], &[]),
+    );
+    assert_eq!(sources(&study), ["F = k x", "E = \\frac{F}{k}"]);
+    let [inline, block] = study.formulas.as_slice() else {
+        panic!("{study:?}");
+    };
+    assert!(!inline.display && block.display);
+    assert_eq!(inline.names, [0, 1]);
+    assert_eq!(block.names, [0, 1]);
+    assert_eq!(marks(note, &block.rows[0]), ["F=F", "k=k"]);
+    assert_eq!(study.steps, []);
+}
+
+#[test]
+fn a_longer_sign_wins_and_a_changed_sign_is_another() {
+    let note = "$$F_1 + F + F' + dF + \\partial F + \\Delta F + M_{max} + F_2^2$$";
+    let study = read(
+        note,
+        &file(&["F  force", "F_1  first force", "M  moment"], &[]),
+    );
+    // `F_1` is one sign, `F` before `_` or `'` or after `d` is another, and
+    // `M_{max}` is not `M`.
+    assert_eq!(marks(note, &study.formulas[0].rows[0]), ["F_1=F_1", "F=F"]);
+    assert_eq!(study.formulas[0].rows[0].marks[1].range.start, 8);
+}
+
+#[test]
+fn nothing_is_looked_for_in_indices_words_fonts_accents_or_matrices() {
+    let note = "$$a_{n} + \\text{n} + \\mathrm{n} + \\dot n + \\hat{n} + \
+                \\begin{pmatrix} n \\end{pmatrix} + n_{a}$$\n\n$$n^2 + \\sqrt{n} + e^n + \\frac{n}{2}$$";
+    let study = read(note, &file(&["n  count"], &[]));
+    assert_eq!(
+        marks(note, &study.formulas[0].rows[0]),
+        Vec::<String>::new()
+    );
+    // A bare exponent can carry no name; a braced argument can.
+    assert_eq!(
+        marks(note, &study.formulas[1].rows[0]),
+        ["n=n", "n=n", "n=n"]
+    );
+}
+
+#[test]
+fn a_reason_in_the_text_makes_a_step() {
+    let note = "Balance:\n$$a + b = 0$$\nMove the second\nterm across.\n$$a = -b$$\n";
+    let file = entries(&[
+        ("@1{a} @2{+} @3{b} = 0", ""),
+        (
+            "@1{a} = @2{-}@3{b}",
+            r#", "why": "Move the second term across.""#,
+        ),
+    ]);
+    let study = read(note, &file);
+    assert_eq!(steps(&study), [((0, 0), (1, 0))]);
+    let step = &study.steps[0];
+    assert_eq!(step.why, "Move the second term across.");
+    assert!(!step.fades && !step.in_row);
+    let upper = &study.formulas[0].rows[0];
+    assert_eq!(marks(note, upper), ["1=a", "2=+", "3=b"]);
+    assert!(
+        upper
+            .marks
+            .iter()
+            .all(|mark| mark.entry.is_none() && !mark.found)
+    );
+}
+
+#[test]
+fn a_reason_that_was_changed_or_cut_off_by_a_heading_shows_nothing() {
+    let rows = [("a + b = 0", ""), ("a = -b", r#", "why": "Move it.""#)];
+    let file = entries(&rows);
+    for note in [
+        "$$a + b = 0$$\nMove them.\n$$a = -b$$",
+        "$$a + b = 0$$\nMove it.\n## More\n$$a = -b$$",
+        "$$a + b = 0$$\nMove it.\n> [!note] More\n> $$a = -b$$",
+        "Move it.\n$$a + b = 0$$\n$$a = -b$$",
+        // Another formula stands between them.
+        "$$a + b = 0$$\n$$c = 1$$\nMove it.\n$$a = -b$$",
+    ] {
+        assert_eq!(read(note, &file).steps, [], "{note}");
+    }
+}
+
+#[test]
+fn a_reason_may_stand_below_its_block() {
+    let note = "$$\\begin{aligned}\na &= b \\\\\n&= c\n\\end{aligned}$$\nPut it in.\n";
+    let rows = [
+        ("\\begin{aligned}\na &= b ", ""),
+        (
+            "\n&= c\n\\end{aligned}",
+            r#", "why": "Put it in.", "under": 2"#,
+        ),
+    ];
+    assert_eq!(steps(&read(note, &entries(&rows))), [((0, 0), (0, 1))]);
+    // Without `under` the reason is looked for above.
+    let above = [rows[0], (rows[1].0, r#", "why": "Put it in.""#)];
+    assert_eq!(read(note, &entries(&above)).steps, []);
+    // And it may not stand beyond the next heading.
+    let note = note.replace("Put it in.", "# Next\nPut it in.");
+    assert_eq!(read(&note, &entries(&rows)).steps, []);
+}
+
+#[test]
+fn an_empty_reason_moves_and_a_missing_one_does_not() {
+    let note = "$$\\begin{aligned} a &= b \\\\ &= c \\end{aligned}$$";
+    let copies = ["\\begin{aligned} a &= b ", " &= c \\end{aligned}"];
+    let empty = [(copies[0], ""), (copies[1], r#", "why": """#)];
+    let study = read(note, &entries(&empty));
+    assert_eq!(steps(&study), [((0, 0), (0, 1))]);
+    let missing = [(copies[0], ""), (copies[1], "")];
+    assert_eq!(read(note, &entries(&missing)).steps, []);
+}
+
+#[test]
+fn a_step_that_may_only_fade_says_so() {
+    let note = "$$a = b$$\nThen.\n$$c = d$$";
+    let rows = [
+        ("a = b", ""),
+        ("c = d", r#", "why": "Then.", "fade": true"#),
+    ];
+    let study = read(note, &entries(&rows));
+    assert!(study.steps[0].fades);
+}
+
+#[test]
+fn a_reason_in_the_row_stays_there() {
+    let note = "$$\\begin{aligned}\na &= n \\\\\n&= n && \\text{(take } n)\n\\end{aligned}$$";
+    let rows = [
+        ("\\begin{aligned}\na &= n ", ""),
+        (
+            "\n&= n && \\text{(take } n)\n\\end{aligned}",
+            r#", "why": """#,
+        ),
+    ];
+    let rows = rows.map(|(row, more)| entry(row, more));
+    let study = read(note, &file(&["n  count"], &[&rows[0], &rows[1]]));
+    let low = &study.formulas[0].rows[1];
+    let reason = low.reason.clone().map(|reason| &note[reason]);
+    assert_eq!(reason, Some("&& \\text{(take } n)"));
+    // Only the `n` before the reason is found.
+    assert_eq!(marks(note, low), ["n=n"]);
+    assert!(study.steps[0].in_row);
+    assert_eq!(study.formulas[0].rows[0].reason, None);
+}
+
+#[test]
+fn a_row_that_begins_with_its_equals_sign_says_so() {
+    let note = "$$\\begin{aligned} a &= b \\\\[4pt] &= c \\end{aligned}$$";
+    let study = read(note, &file(&[], &[]));
+    let rows = &study.formulas[0].rows;
+    assert_eq!(
+        rows.iter()
+            .map(|row| (row.leaves_left_unsaid, &note[row.range.clone()]))
+            .collect::<Vec<_>>(),
+        [(false, "a &= b"), (true, "&= c")]
+    );
+    let equals = rows[1].equals.clone().map(|equals| &note[equals]);
+    assert_eq!(equals, Some("="));
+}
+
+#[test]
+fn a_formula_in_a_callout_is_read_without_the_quote_marks() {
+    let note = "> [!note] A slice\n> $$\\begin{aligned}\n> N &= q \\\\\n> &= F\n> \\end{aligned}$$\n> Take $F$.\n";
+    let rows = [
+        ("\\begin{aligned}\nN &= q ", ""),
+        (
+            "\n&= F\n\\end{aligned}",
+            r#", "why": "Take $F$.", "under": 2"#,
+        ),
+    ];
+    let study = read(note, &entries(&rows));
+    assert_eq!(
+        sources(&study),
+        ["\\begin{aligned}\nN &= q \\\\\n&= F\n\\end{aligned}", "F"]
+    );
+    assert_eq!(steps(&study), [((0, 0), (0, 1))]);
+    let formula = &study.formulas[0];
+    let range = formula.rows[1].range.clone();
+    assert_eq!(&note[range.clone()], "&= F");
+    assert_eq!(&formula.source[formula.in_source(&range)], "&= F");
+}
+
+#[test]
+fn a_changed_row_stays_quiet() {
+    let note = "$$a = b$$\nThen.\n$$c = 2 d$$";
+    let rows = [("@x{a} = b", ""), ("c = @x{d}", r#", "why": "Then.""#)];
+    let study = read(note, &entries(&rows));
+    assert_eq!(marks(note, &study.formulas[0].rows[0]), ["x=a"]);
+    assert_eq!(
+        marks(note, &study.formulas[1].rows[0]),
+        Vec::<String>::new()
+    );
+    assert_eq!(study.steps, []);
+}
+
+#[test]
+fn of_rows_that_are_the_same_nth_tells_which() {
+    let note = "$$a = b$$\n$$a = b$$\n$$a = b$$";
+    let rows = [("@x{a} = b", r#", "nth": [2, 3]"#)];
+    let study = read(note, &entries(&rows));
+    let count = study
+        .formulas
+        .iter()
+        .map(|formula| formula.rows[0].marks.len())
+        .collect::<Vec<_>>();
+    assert_eq!(count, [0, 1, 0]);
+}
+
+#[test]
+fn when_there_is_one_more_the_row_beside_its_step_is_meant() {
+    // The file knows two rows `x = 0`, the note has three.
+    let note = "$$a = x$$\nThen.\n$$x = 0$$\n$$x = 0$$\n$$x = 0$$";
+    let rows = [
+        ("a = x", ""),
+        ("@k{x} = 0", r#", "why": "Then.", "nth": [1, 2]"#),
+    ];
+    let study = read(note, &entries(&rows));
+    assert_eq!(steps(&study), [((0, 0), (1, 0))]);
+    assert_eq!(marks(note, &study.formulas[1].rows[0]), ["k=x"]);
+    assert!(study.formulas[2].rows[0].marks.is_empty());
+}
+
+#[test]
+fn rows_in_single_dollars_are_marked_on_their_own() {
+    let note = "Here $a = b$ and\n$$a = b$$";
+    let rows = [("@x{a} = b", r#", "text": true"#)];
+    let study = read(note, &entries(&rows));
+    assert_eq!(marks(note, &study.formulas[0].rows[0]), ["x=a"]);
+    assert!(study.formulas[1].rows[0].marks.is_empty());
+}
+
+#[test]
+fn marks_say_what_is_around_them() {
+    // The tool writes the braces into the note when it takes a mark out of an
+    // exponent.
+    let note = "$$\\frac{q L}{2} = x^{2} + \\cancel{N}$$";
+    let rows = [entry(
+        "@top{\\frac{@qq{q} L}{2}} = x^@two{2} + @c{\\cancel{N}}",
+        "",
+    )];
+    let study = read(
+        note,
+        &file(&["q  load", "@top  the half", "@two  square"], &[&rows[0]]),
+    );
+    let row = &study.formulas[0].rows[0];
+    let marks = row
+        .marks
+        .iter()
+        .map(|mark| {
+            (
+                mark.name.as_str(),
+                &note[mark.range.clone()],
+                mark.inside,
+                mark.entry,
+                mark.found,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        marks,
+        [
+            ("top", "\\frac{q L}{2}", None, Some(1), false),
+            ("qq", "q", Some(0), None, false),
+            ("q", "q", Some(1), Some(0), true),
+            ("two", "2", None, Some(2), false),
+            ("c", "\\cancel{N}", None, None, false),
+        ]
+    );
+    assert_eq!(study.formulas[0].names, [0, 1, 2]);
+}
+
+#[test]
+fn code_comments_and_properties_hold_no_formulas() {
+    let note = "---\nprice: $5 $$x$$\n---\n\n```\n$$a$$\n```\n\n> ~~~~\n> $b$\n> ~~~~\n\n\
+                Inline `$c$` and ``$d$ ` `` here.\n\n<!-- $$e$$ -->\n%% $f$ %%\n\
+                It costs \\$4 or $5 each.\n\n$$g$$\n\n```\n$$h$$";
+    assert_eq!(sources(&read(note, &file(&[], &[]))), ["g"]);
+}
+
+#[test]
+fn the_list_of_a_draft_holds_no_formulas() {
+    let note = "$a$\n\n%% names\nx  the sign $x$\n%%\n";
+    assert_eq!(sources(&read(note, &file(&[], &[]))), ["a"]);
+}
+
+#[test]
+fn windows_line_ends_change_nothing() {
+    let note = "---\r\na: 1\r\n---\r\n> $$\\begin{aligned}\r\n> a &= b \\\\\r\n> &= c\r\n> \\end{aligned}$$\r\nPut\r\nit in.\r\n";
+    let rows = [
+        ("\\begin{aligned}\r\na &= b ", ""),
+        (
+            "\r\n&= c\r\n\\end{aligned}",
+            r#", "why": "Put it in.", "under": 2"#,
+        ),
+    ];
+    let study = read(note, &entries(&rows));
+    assert_eq!(study.formulas.len(), 1);
+    assert_eq!(steps(&study), [((0, 0), (0, 1))]);
+}
+
+#[test]
+fn words_that_are_not_known_are_passed_over() {
+    let note = "$$a = b$$";
+    let file = r#"{"study": 2, "later": {}, "list": ["a  area  used: Stress"],
+        "rows": [{"row": "@x{a} = b", "clue": "what?"}],
+        "answers": [{"text": "$a$", "step": "Step 2"}]}"#;
+    let study = read(note, file);
+    assert_eq!(marks(note, &study.formulas[0].rows[0]), ["x=a", "a=a"]);
+    assert_eq!(study.names[0].means, "area");
+}
+
+#[test]
+fn a_file_that_cannot_be_read_gives_nothing() {
+    for file in ["", "not json", "[1]", r#"{"rows": [{}]}"#, r#"{"list": 3}"#] {
+        assert_eq!(read("$$a$$", file), Study::default(), "{file}");
+    }
+}
+
+#[test]
+fn half_written_notes_and_copies_do_no_harm() {
+    let notes = [
+        "$$",
+        "$",
+        "$$$$",
+        "$a",
+        "$$\\frac{a}{$$",
+        "$$a \\end{aligned} }}}$$",
+        "$$@x{a$$",
+        "$$\\left( x$$",
+        "$\\$",
+        "`",
+        "```",
+        "<!--",
+        "%%",
+        "---\n",
+        "$$\\begin{aligned}$$",
+        "$$^_{\\$$",
+        "%% names\n",
+        "> $$\n> \\\\\n> $$",
+        "$$é^é_ß$$",
+        "$\\é$",
+    ];
+    let rows = [
+        "",
+        "@",
+        "@a{",
+        "}",
+        "@a{x",
+        "x^@a{2",
+        "\\text{",
+        "\\",
+        "\\frac@a{1}@b{2}",
+        "é@é{é}",
+    ]
+    .map(|row| entry(row, r#", "why": "", "nth": [0, 0]"#));
+    let file = file(
+        &["x  a", "@a  b", "\\frac  c", "}  d", "  "],
+        &rows.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    for note in notes {
+        read(note, &file);
+        read(&format!("{note}\n{note}"), &file);
+    }
+}
+
+/// 300 formulas with 300 rows in the file. The bound is far above what an
+/// optimised build takes, since tests are built without optimisation.
+#[test]
+fn a_long_note_is_read_quickly() {
+    let mut note = String::new();
+    let mut rows = Vec::new();
+    for number in 0..150 {
+        note.push_str(&format!(
+            "Some words about part {number}, with a sign $q$.\n\n$$M_{number} = \\frac{{q L^2}}{{8}} - {number} x$$\nSolve.\n$$q = \\frac{{8 M_{number}}}{{L^2}}$$\n\n"
+        ));
+        rows.push(entry(
+            &format!("@a{{M_{number}}} = \\frac{{q L^2}}{{8}} - {number} x"),
+            "",
+        ));
+        rows.push(entry(
+            &format!("q = \\frac{{8 @a{{M_{number}}}}}{{L^2}}"),
+            r#", "why": "Solve.""#,
+        ));
+    }
+    let file = file(
+        &["q  load", "L  length", "x  place"],
+        &rows.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    let started = std::time::Instant::now();
+    let study = read(&note, &file);
+    let took = started.elapsed();
+    assert_eq!(study.formulas.len(), 450);
+    assert_eq!(study.steps.len(), 150);
+    println!("read {} bytes in {took:?}", note.len());
+    assert!(took.as_millis() < 200, "{took:?}");
+}
+
+/// Every row is the same as every other: no search may go through all of them
+/// for each.
+#[test]
+fn many_rows_that_read_the_same_are_read_quickly() {
+    let note = "$$x = 0$$\nAgain.\n".repeat(3000);
+    let rows = (1..=3000)
+        .map(|nth| {
+            entry(
+                "@k{x} = 0",
+                &format!(r#", "why": "Again.", "nth": [{nth}, 3000]"#),
+            )
+        })
+        .collect::<Vec<_>>();
+    let file = file(&[], &rows.iter().map(String::as_str).collect::<Vec<_>>());
+    let started = std::time::Instant::now();
+    let study = read(&note, &file);
+    let took = started.elapsed();
+    assert_eq!(study.steps.len(), 2999);
+    println!("read 3000 rows that are the same in {took:?}");
+    assert!(took.as_millis() < 1000, "{took:?}");
+}
