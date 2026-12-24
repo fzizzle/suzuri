@@ -1383,8 +1383,13 @@ impl EditorElement {
                         continue;
                     }
                     if selection.is_newest {
+                        // SUZURI: The text of a column starts far from the edge.
+                        let text_left = match snapshot.page_column {
+                            Some(_) => content_origin.x,
+                            None => text_hitbox.origin.x,
+                        };
                         editor.pixel_position_of_newest_cursor = Some(point(
-                            text_hitbox.origin.x + x + block_width / 2.,
+                            text_left + x + block_width / 2.,
                             text_hitbox.origin.y + y + cursor_line_height / 2.,
                         ));
 
