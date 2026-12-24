@@ -1334,3 +1334,83 @@ async fn test_a_file_changed_on_disk_is_shown_at_the_same_place(cx: &mut TestApp
     let shown = active(&mut vault).update(vault.cx, |editor, cx| editor.display_text(cx));
     assert!(!shown.contains('#') && shown.contains("other"));
 }
+
+/// What a note whose file cannot be written has: its page, and nothing to change.
+#[gpui::test]
+async fn test_a_note_that_cannot_be_written_is_drawn_and_read(cx: &mut TestAppContext) {
+    let note = "---\nkey: value\n---\n\n- [ ] task\n\n| a |\n|---|\n| b |\n\nend\n";
+    let mut vault = read(cx, &[("Note.md", note)], "Note.md").await;
+    super::column::show_gutter(&mut vault, false);
+    put_cursor(&mut vault, 10);
+    vault.editor.update(vault.cx, |editor, cx| {
+        let buffer = editor.buffer().read(cx).as_singleton().expect("one file");
+        buffer.update(cx, |buffer, cx| buffer.set_capability(Capability::Read, cx));
+    });
+    frames(&mut vault);
+    vault
+        .editor
+        .update(vault.cx, |editor, cx| recompute(editor, cx));
+    frames(&mut vault);
+    vault.editor.read_with(vault.cx, |editor, _| {
+        let addon = editor.addon::<LivePreviewAddon>().expect("a note");
+        assert!(addon.markers.is_some(), "the note is drawn");
+        assert_eq!(
+            addon.applied_blocks.len(),
+            2,
+            "the properties and the table"
+        );
+    });
+
+    // The menu has nothing to write.
+    let end = y_of(&mut vault, "end") + 8.;
+    let at = gpui::point(gpui::px(left(&mut vault) + 4.), gpui::px(end));
+    vault
+        .cx
+        .simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    vault
+        .cx
+        .simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    for _ in 0..3 {
+        vault.cx.run_until_parked();
+        vault.cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+    vault.cx.run_until_parked();
+    assert!(vault.cx.debug_bounds("MENU_ITEM-Copy").is_some());
+    assert!(vault.cx.debug_bounds("MENU_ITEM-Cut").is_none());
+    assert!(vault.cx.debug_bounds("MENU_ITEM-Paste").is_none());
+    press(&mut vault, "escape");
+
+    let cell = vault
+        .cx
+        .debug_bounds("mdlp-cell-0-0")
+        .expect("the table is drawn");
+    click(&mut vault, cell.center().x.into(), cell.center().y.into());
+    let task = y_of(&mut vault, "- [ ] task") + 8.;
+    let start = left(&mut vault);
+    for x in [4., 8., 12.] {
+        click(&mut vault, start + x, task);
+    }
+    let mut y = 8.;
+    while y < task - 8. {
+        for x in [20., 200.] {
+            click(&mut vault, start + x, y);
+        }
+        y += 12.;
+    }
+    vault.editor.read_with(vault.cx, |editor, _| {
+        let addon = editor.addon::<LivePreviewAddon>().expect("a note");
+        assert!(addon.active_cell.is_none(), "no cell is edited");
+        assert!(addon.active_property.is_none(), "no property is edited");
+    });
+    assert_eq!(text(&mut vault), note);
+
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        window.focus(&editor.focus_handle(cx), cx);
+    });
+    switch(&mut vault);
+    assert!(vault.editor.read_with(vault.cx, |note, _| is_reading(note)));
+    assert_eq!(text(&mut vault), note);
+}

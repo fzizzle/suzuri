@@ -513,7 +513,8 @@ fn attach_live_preview(
         editor.register_action::<editor::actions::Paste>(move |_, _window, cx| {
             let handled = weak_editor
                 .update(cx, |editor, cx| {
-                    editor::items::paste_clipboard_image(editor, cx)
+                    // No picture is copied into the folder where no link to it can be written.
+                    editor.read_only(cx) || editor::items::paste_clipboard_image(editor, cx)
                 })
                 .unwrap_or(false);
             if !handled {
@@ -2084,8 +2085,9 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
     };
     let enabled = is_enabled(addon, cx);
     // A callout's body is a read-only copy of part of the note, and drawing
-    // it rendered is all it is for.
-    let renders = addon.callout.is_some() || editor.capability(cx).editable();
+    // it rendered is all it is for. A note whose file cannot be written is drawn as well, as
+    // the copy of somebody else's note is not.
+    let renders = addon.callout.is_some() || editor.capability(cx) != Capability::ReadOnly;
     let is_callout_body = addon.callout.is_some();
     let outer_definitions = addon
         .callout
@@ -5759,6 +5761,9 @@ fn start_cell_edit(
                 selections.select_ranges([cursor..cursor]);
             });
         });
+        return;
+    }
+    if is_locked(&weak_editor, cx) {
         return;
     }
     // Commit any cell already being edited.
@@ -10574,6 +10579,13 @@ fn resolve_property_value_span(
     Some((span, text))
 }
 
+/// Whether nothing can be written in the note, which is read or whose file is write protected.
+fn is_locked(editor: &WeakEntity<Editor>, cx: &App) -> bool {
+    editor
+        .upgrade()
+        .is_some_and(|editor| editor.read(cx).read_only(cx))
+}
+
 /// Rewrites `key`'s value in place; used by the bool checkbox toggle.
 fn set_property_value(
     editor: &WeakEntity<Editor>,
@@ -10582,7 +10594,7 @@ fn set_property_value(
     new_value: &str,
     cx: &mut App,
 ) {
-    if reading::is_read(editor, cx) {
+    if is_locked(editor, cx) {
         return;
     }
     editor
@@ -10616,7 +10628,7 @@ fn start_property_edit(
     window: &mut Window,
     cx: &mut App,
 ) {
-    if reading::is_read(&weak_editor, cx) {
+    if is_locked(&weak_editor, cx) {
         return;
     }
     let Some(main_editor) = weak_editor.upgrade() else {
@@ -10656,7 +10668,7 @@ fn start_add_property(
     window: &mut Window,
     cx: &mut App,
 ) {
-    if reading::is_read(&weak_editor, cx) {
+    if is_locked(&weak_editor, cx) {
         return;
     }
     let Some(main_editor) = weak_editor.upgrade() else {
@@ -11125,7 +11137,9 @@ fn render_frontmatter_block(
                                 )
                             }),
                     )
-                    .when(!is_read, |this| this.child(add_property)),
+                    .when(!is_locked(&editor, block_cx.app), |this| {
+                        this.child(add_property)
+                    }),
             )
             .into_any_element()
     })

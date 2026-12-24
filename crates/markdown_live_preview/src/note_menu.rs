@@ -111,7 +111,7 @@ pub(crate) fn build(
         } else {
             !is_widget
         };
-    let can_cut = !is_body && !is_read && !is_widget;
+    let can_cut = !is_body && !is_read && !is_widget && !editor.read_only(cx);
     // Without a selection the line of the cursor would be cut, which is only the first `$$`.
     let formula = match &thing {
         Thing::Formula {
@@ -233,6 +233,7 @@ pub(crate) fn open_for_cell(
             let has_selected = has_cells || unit.is_some();
             // The only column of a table cannot be deleted.
             let can_cut = !is_read
+                && !editor.read_only(cx)
                 && (has_cells
                     || unit.is_some_and(|selected| {
                         matches!(selected.unit, TableUnit::Row(_))
