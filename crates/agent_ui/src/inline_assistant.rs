@@ -1486,6 +1486,10 @@ impl InlineAssistant {
             .active_item(cx)
             .and_then(|item| item.act_as::<Editor>(cx))
         {
+            // SUZURI: It writes into the notes, also from a list of results or a page.
+            if workspace_editor.read(cx).read_only(cx) {
+                return None;
+            }
             Some(InlineAssistTarget::Editor(workspace_editor))
         } else {
             workspace
@@ -2253,5 +2257,23 @@ mod tests {
         cx.update(|_, _| {});
 
         assert!(buffer.upgrade().is_none());
+    }
+
+    // SUZURI: Its text box opens among the results, where the next search was typed.
+    #[gpui::test]
+    async fn test_no_assist_in_a_list_of_results(cx: &mut TestAppContext) {
+        init_test(cx);
+        let project = Project::test(FakeFs::new(cx.executor()), [], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace =
+            multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+        workspace.update_in(cx, |workspace, window, cx| {
+            let editor = cx.new(|cx| Editor::multi_line(window, cx));
+            workspace.add_item_to_active_pane(Box::new(editor.clone()), None, true, window, cx);
+            assert!(InlineAssistant::resolve_inline_assist_target(workspace, window, cx).is_some());
+            editor.update(cx, |editor, _| editor.set_is_results_list());
+            assert!(InlineAssistant::resolve_inline_assist_target(workspace, window, cx).is_none());
+        });
     }
 }

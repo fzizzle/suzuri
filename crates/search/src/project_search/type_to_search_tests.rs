@@ -6,9 +6,15 @@ use std::{path::Path, sync::Arc, time::Duration};
 use super::*;
 use editor::{
     MultiBufferOffset,
-    actions::{Backspace, Cut, Delete, Newline, OpenExcerpts, Paste, SelectAll, Undo},
+    actions::{
+        Backspace, Cut, Delete, MoveToBeginning, Newline, OpenExcerpts, Paste, SelectAll, Undo,
+    },
 };
-use gpui::{ClipboardItem, EntityInputHandler as _, TestAppContext, VisualTestContext};
+use gpui::{
+    ClipboardItem, EntityInputHandler as _, KeyDownEvent, Keystroke, TestAppContext,
+    VisualTestContext,
+};
+use language::{BracketPair, BracketPairConfig, LanguageConfig};
 use pretty_assertions::assert_eq;
 use project::{FakeFs, Fs as _};
 use serde_json::json;
@@ -300,6 +306,74 @@ async fn test_a_dead_key_over_results_goes_into_the_search_box(cx: &mut TestAppC
     notes.assert_untouched("a dead key").await;
 }
 
+#[gpui::test]
+async fn test_a_bracket_typed_over_results_replaces_the_old_regex(cx: &mut TestAppContext) {
+    let mut notes = Notes::open(cx).await;
+    notes.workspace.update(&mut notes.cx, |workspace, cx| {
+        let brackets = BracketPairConfig {
+            pairs: vec![BracketPair {
+                start: "(".into(),
+                end: ")".into(),
+                close: true,
+                surround: true,
+                newline: false,
+            }],
+            ..BracketPairConfig::default()
+        };
+        workspace
+            .project()
+            .read(cx)
+            .languages()
+            .add(Arc::new(Language::new(
+                LanguageConfig {
+                    name: "Regex".into(),
+                    brackets,
+                    ..LanguageConfig::default()
+                },
+                None,
+            )));
+    });
+    notes.search_everywhere();
+    let view = notes.view();
+    view.update(&mut notes.cx, |view, cx| {
+        view.toggle_search_option(SearchOptions::REGEX, cx)
+    });
+    notes.search_for("EA/L");
+    notes.cx.simulate_input("(bar|rod)");
+    assert_eq!(notes.query(), "(bar|rod)");
+    notes.assert_untouched("typing a regex").await;
+}
+
+/// The repeats of a key go to whatever has the focus by then.
+#[gpui::test]
+async fn test_holding_enter_puts_no_line_breaks_into_a_note(cx: &mut TestAppContext) {
+    let mut notes = Notes::open(cx).await;
+    for from_results in [false, true] {
+        notes.search_everywhere();
+        notes.cx.dispatch_action(SelectAll);
+        if from_results {
+            notes.search_for("bar matrix");
+        } else {
+            notes.cx.simulate_input("bar matrix");
+            notes.settle();
+        }
+        for is_held in [false, true, true, true] {
+            notes.cx.simulate_event(KeyDownEvent {
+                keystroke: Keystroke::parse("enter").unwrap(),
+                is_held,
+                prefer_character_input: false,
+            });
+            notes.settle();
+        }
+        notes.assert_untouched("holding Enter").await;
+        let is_note_open = notes.workspace.read_with(&notes.cx, |workspace, cx| {
+            let item = workspace.active_item(cx).unwrap();
+            item.downcast::<Editor>().is_some()
+        });
+        assert_eq!(is_note_open, from_results, "only the first press counts");
+    }
+}
+
 // Every command an editor knows, in four parts because all of them take long.
 #[gpui::test]
 async fn test_no_editor_command_changes_a_note_part_1(cx: &mut TestAppContext) {
@@ -499,6 +573,48 @@ async fn test_the_replace_row_still_replaces_and_saves(cx: &mut TestAppContext) 
     notes.cx.dispatch_action(Undo);
     notes.cx.dispatch_action(Undo);
     notes.assert_untouched("undoing both").await;
+}
+
+#[gpui::test]
+async fn test_undoing_a_replace_keeps_what_was_written_since(cx: &mut TestAppContext) {
+    let mut notes = Notes::open(cx).await;
+    notes.search_everywhere();
+    notes.search_for("bar matrix");
+    let view = notes.view();
+    view.update_in(&mut notes.cx, |view, window, cx| {
+        view.replacement_editor
+            .update(cx, |editor, cx| editor.set_text("k", window, cx));
+        view.replace_all(&ReplaceAll, window, cx);
+    });
+    notes.settle();
+    notes.cx.simulate_keystrokes("enter");
+    notes.settle();
+    notes.cx.dispatch_action(MoveToBeginning);
+    notes.cx.simulate_input("Read it again. ");
+    let book = path!("/notes/course/book.md");
+    let written = format!("Read it again. {FORMULA_BOOK}");
+    assert_eq!(
+        notes.file(book).await,
+        written.replace("bar matrix", "k"),
+        "replaced, and written in the note itself"
+    );
+
+    notes
+        .workspace
+        .update_in(&mut notes.cx, |workspace, window, cx| {
+            workspace.activate_item(&view, true, true, window, cx);
+        });
+    notes.settle();
+    view.update_in(&mut notes.cx, |view, window, cx| {
+        view.focus_results_editor(window, cx)
+    });
+    notes.cx.run_until_parked();
+    notes.cx.dispatch_action(Undo);
+    assert_eq!(notes.file(book).await, written);
+    notes.cx.dispatch_action(Undo);
+    assert_eq!(notes.file(book).await, written, "there is no more to undo");
+    notes.cx.dispatch_action(editor::actions::Redo);
+    assert_eq!(notes.file(book).await, written.replace("bar matrix", "k"));
 }
 
 #[gpui::test]

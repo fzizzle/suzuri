@@ -8310,7 +8310,17 @@ impl Editor {
             return;
         }
 
-        if let Some(transaction_id) = self.buffer.update(cx, |buffer, cx| buffer.undo(cx)) {
+        // SUZURI: `MultiBuffer::undo` also takes back all that was written in the notes
+        // since. In a list of results nobody would see that, so only the replace goes.
+        let keep_later_edits = self.only_shows_results(cx);
+        if let Some(transaction_id) = self.buffer.update(cx, |buffer, cx| {
+            if keep_later_edits {
+                let transaction_id = buffer.last_transaction_id(cx)?;
+                buffer.undo_transaction(transaction_id, cx);
+                return Some(transaction_id);
+            }
+            buffer.undo(cx)
+        }) {
             let transaction = self.selection_history.transaction(transaction_id);
             if transaction.is_none() {
                 log::error!("No selection history for undone transaction; selection unchanged");
@@ -9117,6 +9127,10 @@ impl Editor {
         self.end_selection(window, cx);
         // SUZURI: Vim's commands and the mouse get here without an editor action.
         self.prepare_edit(None, window, cx);
+        // SUZURI: `undo` takes back one change at a time there, so none may be grouped.
+        if self.only_shows_results(cx) {
+            self.finalize_last_transaction(cx);
+        }
         if let Some(tx_id) = self
             .buffer
             .update(cx, |buffer, cx| buffer.start_transaction_at(now, cx))

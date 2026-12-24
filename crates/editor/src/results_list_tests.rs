@@ -21,6 +21,8 @@ async fn list_references(cx: &mut TestAppContext) -> (EditorLspTestContext, Enti
     let mut cx = EditorLspTestContext::new_rust(
         lsp::ServerCapabilities {
             references_provider: Some(lsp::OneOf::Left(true)),
+            definition_provider: Some(lsp::OneOf::Left(true)),
+            code_action_provider: Some(lsp::CodeActionProviderCapability::Simple(true)),
             ..lsp::ServerCapabilities::default()
         },
         cx,
@@ -95,13 +97,73 @@ async fn test_typing_over_references_changes_no_file(cx: &mut TestAppContext) {
     cx.assert_editor_state(&format!("ˇ{SOURCE}"));
 }
 
+/// The next key typed would replace the heading that a link goes to.
+#[gpui::test]
+async fn test_following_a_link_from_a_list_selects_nothing(cx: &mut TestAppContext) {
+    let (mut cx, _) = list_references(cx).await;
+    cx.lsp
+        .set_request_handler::<lsp::request::GotoDefinition, _, _>(move |params, _| async move {
+            Ok(Some(lsp::GotoDefinitionResponse::Scalar(lsp::Location {
+                uri: params.text_document_position_params.text_document.uri,
+                range: lsp::Range::new(lsp::Position::new(2, 3), lsp::Position::new(2, 7)),
+            })))
+        });
+    cx.dispatch_action(GoToDefinition::default());
+    cx.run_until_parked();
+    assert_eq!(active_editor(&mut cx), cx.editor);
+    cx.assert_editor_state(&SOURCE.replace("beam", "ˇbeam"));
+}
+
+/// Choosing from a menu is asking for the change by name.
+#[gpui::test]
+async fn test_a_quick_fix_can_be_chosen_in_a_list(cx: &mut TestAppContext) {
+    let (mut cx, references) = list_references(cx).await;
+    cx.lsp
+        .set_request_handler::<lsp::request::CodeActionRequest, _, _>(
+            move |params, _| async move {
+                let edit = lsp::TextEdit::new(
+                    lsp::Range::new(lsp::Position::new(2, 3), lsp::Position::new(2, 7)),
+                    "frame".into(),
+                );
+                Ok(Some(vec![lsp::CodeActionOrCommand::CodeAction(
+                    lsp::CodeAction {
+                        title: "Call it a frame".into(),
+                        edit: Some(lsp::WorkspaceEdit {
+                            changes: Some(
+                                [(params.text_document.uri, vec![edit])]
+                                    .into_iter()
+                                    .collect(),
+                            ),
+                            ..lsp::WorkspaceEdit::default()
+                        }),
+                        ..lsp::CodeAction::default()
+                    },
+                )]))
+            },
+        );
+    cx.dispatch_action(MoveRight);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    cx.dispatch_action(ToggleCodeActions {
+        deployed_from: None,
+        quick_launch: false,
+    });
+    cx.run_until_parked();
+    references.update(&mut cx.cx.cx, |references, _| {
+        assert!(references.context_menu_visible(), "the menu is offered");
+    });
+    cx.dispatch_action(ConfirmCodeAction::default());
+    cx.run_until_parked();
+    assert_eq!(cx.buffer_text(), SOURCE.replace("beam", "frame"));
+}
+
 /// These reach an editor without a key that types: a drag, a snippet, a completion.
 #[gpui::test]
 async fn test_dragging_and_snippets_over_references_change_no_file(cx: &mut TestAppContext) {
     let (mut cx, references) = list_references(cx).await;
     cx.dispatch_action(SelectAll);
     references.update_in(&mut cx.cx.cx, |references, window, cx| {
-        let selection = references.selections.newest_anchor().clone();
+        let selection = *references.selections.newest_anchor();
         for is_cut in [false, true] {
             references.move_selection_on_drop(
                 &selection,

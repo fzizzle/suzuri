@@ -66,6 +66,9 @@ impl ProjectSearchView {
     fn focus_query_to_replace_it(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.query_is_focused(window, cx) {
             self.focus_query_editor(window, cx);
+            // An opening bracket in a regex would be put around the old search.
+            self.query_editor
+                .update(cx, |query_editor, _| query_editor.suspend_auto_surround());
         }
     }
 

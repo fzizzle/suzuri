@@ -905,6 +905,20 @@ impl EditorElement {
             });
             register_editing_action(editor, window, Editor::undo);
             register_editing_action(editor, window, Editor::redo);
+            // Changes asked for by name: a quick fix chosen from its menu, and restoring,
+            // but only in a list that shows what is restored.
+            register_editing_action(editor, window, |editor, action, window, cx| {
+                if let Some(task) = editor.confirm_code_action(action, window, cx) {
+                    editor.detach_and_notify_err(task, window, cx);
+                } else {
+                    cx.propagate();
+                }
+            });
+            if editor.read(cx).buffer.read(cx).all_diff_hunks_expanded() {
+                register_editing_action(editor, window, Editor::restore_file);
+                register_editing_action(editor, window, Editor::git_restore);
+                register_editing_action(editor, window, Editor::restore_and_next);
+            }
         }
     }
 
