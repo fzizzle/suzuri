@@ -859,6 +859,22 @@ impl Editor {
         }
     }
 
+    /// Offers typed text to the addons before it goes to the cursor. There is none while an input
+    /// method is still composing it.
+    pub(crate) fn addon_takes_text(
+        &mut self,
+        text: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let hooks = self
+            .addons
+            .values()
+            .filter_map(|addon| addon.typed_text())
+            .collect::<Vec<_>>();
+        hooks.into_iter().any(|hook| hook(self, text, window, cx))
+    }
+
     /// As `prepare_edit`, for a command of Vim's that selects or copies text and does not edit.
     pub fn prepare_selection(&mut self, cx: &mut Context<Self>) {
         let hooks = self
@@ -892,6 +908,7 @@ impl Editor {
 
 pub type BeforeEdit = fn(&mut Editor, Option<&dyn Action>, &mut Window, &mut Context<Editor>);
 pub type BeforeSelection = fn(&mut Editor, &mut Context<Editor>);
+pub type TypedText = fn(&mut Editor, Option<&str>, &mut Window, &mut Context<Editor>) -> bool;
 pub type AddonContextMenu = fn(
     &mut Editor,
     DisplayPoint,
@@ -923,6 +940,12 @@ pub trait Addon: 'static {
 
     // SUZURI: See `Editor::prepare_selection`.
     fn before_selection(&self) -> Option<BeforeSelection> {
+        None
+    }
+
+    // SUZURI: For text typed while something is selected that is not at the cursor. The function
+    // says whether it took the text. See `Editor::addon_takes_text`.
+    fn typed_text(&self) -> Option<TypedText> {
         None
     }
 

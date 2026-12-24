@@ -15,6 +15,7 @@ mod aim;
 mod ask_again;
 mod autoplay;
 mod before_edit;
+mod beside;
 mod callout_title;
 mod column;
 mod comments;
@@ -41,6 +42,7 @@ mod sheet;
 mod slider_page;
 mod speed_page;
 mod still_page;
+mod table_keys;
 
 fn init_test(cx: &mut TestAppContext) {
     cx.update(|cx| {

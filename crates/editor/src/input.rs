@@ -2862,6 +2862,10 @@ impl EntityInputHandler for Editor {
             cx.emit(EditorEvent::InputIgnored { text: text.into() });
             return;
         }
+        // SUZURI: See `Addon::typed_text`.
+        if self.addon_takes_text(Some(text), window, cx) {
+            return;
+        }
 
         self.transact(window, cx, |this, window, cx| {
             let new_selected_ranges = if let Some(range_utf16) = range_utf16 {
@@ -2950,6 +2954,10 @@ impl EntityInputHandler for Editor {
         cx: &mut Context<Self>,
     ) {
         if !self.input_enabled {
+            return;
+        }
+        // SUZURI: See `Addon::typed_text`.
+        if self.addon_takes_text(None, window, cx) {
             return;
         }
 

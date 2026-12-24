@@ -55,6 +55,7 @@ use util::ResultExt as _;
 use aim::{DrawnFormula, OnFormulaPress, PressedSign};
 pub use ask_again::AskMeLater;
 use before_edit::SourceForCommand;
+use beside::Beside;
 use callout_title::CalloutTitle;
 use column::TextRoom;
 pub use formula_text::{
@@ -400,6 +401,7 @@ fn attach_live_preview(
                         addon.selected_image = None;
                     }
                     addon.selected_cells = None;
+                    addon.selected_table_unit = None;
                 }
                 let mouse_released = editor.selections.pending_anchor().is_none();
                 if let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
@@ -509,9 +511,13 @@ fn attach_live_preview(
     // embed link (Obsidian-style); text pastes pass through untouched.
     let weak_editor = cx.weak_entity();
     subscriptions.push(
-        editor.register_action::<editor::actions::Paste>(move |_, _window, cx| {
+        editor.register_action::<editor::actions::Paste>(move |_, window, cx| {
             let handled = weak_editor
                 .update(cx, |editor, cx| {
+                    if is_selected_in_table(editor) {
+                        let text = cx.read_from_clipboard().and_then(|item| item.text());
+                        return type_over_selected_cells(editor, text.as_deref(), window, cx);
+                    }
                     editor::items::paste_clipboard_image(editor, cx)
                 })
                 .unwrap_or(false);
@@ -520,6 +526,11 @@ fn attach_live_preview(
             }
         }),
     );
+
+    subscriptions.extend([
+        ignore_with_selected_cells::<editor::actions::Newline>(editor, cx),
+        ignore_with_selected_cells::<editor::actions::Tab>(editor, cx),
+    ]);
 
     // Copy/Cut take a selected table row/column as text; cell editing and
     // source selection can't span cells, so this is the only way to copy one.
@@ -1131,9 +1142,12 @@ fn step_past_edge_widget_on<A: Action>(
 ) -> Subscription {
     let weak_editor = cx.weak_entity();
     editor.register_action::<A>(move |_, window, cx| {
+        let is_vertical = TypeId::of::<A>() == TypeId::of::<zed_actions::editor::MoveUp>()
+            || TypeId::of::<A>() == TypeId::of::<zed_actions::editor::MoveDown>();
         let is_done = weak_editor
             .update(cx, |editor, cx| {
                 step_past_edge_widget(step, editor, window, cx)
+                    || step_over_table(step, is_vertical, editor, window, cx)
             })
             .unwrap_or(false);
         if !is_done {
@@ -1242,6 +1256,98 @@ fn step_past_edge_widget(
     // The far end is the near one to the editor, so it would lead back there.
     // Only a step back from the start of the note is left to whatever is next.
     is_moved || step.onward || step.extends_selection
+}
+
+/// A table is one row to the cursor, and a letter typed there would go before
+/// its first `|`. So the cursor goes on to the line after it, or before it.
+///
+/// Returns whether there was a table to step over.
+fn step_over_table(
+    step: Step,
+    is_vertical: bool,
+    editor: &mut Editor,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> bool {
+    use editor::{DisplayPoint, RowExt as _, display_map::ToDisplayPoint as _, movement};
+
+    if step.extends_selection || editor.selections.count() != 1 {
+        return false;
+    }
+    let Some(addon) = editor.addon::<LivePreviewAddon>() else {
+        return false;
+    };
+    // As in `step_past_edge_widget`.
+    if addon.sheet.is_some() || addon.reveal_requires_focus {
+        return false;
+    }
+    let tables = addon
+        .applied_blocks
+        .iter()
+        .filter(|block| matches!(block.kind, BlockRenderKind::Table(_)))
+        .map(|block| block.range.clone())
+        .collect::<Vec<_>>();
+    if tables.is_empty() {
+        return false;
+    }
+    let map = editor.display_snapshot(cx);
+    let snapshot = map.buffer_snapshot();
+    let selection = editor.selections.newest_anchor();
+    let cursor = selection.head().to_point(snapshot);
+    if selection.tail().to_point(snapshot) != cursor {
+        return false;
+    }
+    let from = cursor.to_display_point(&map);
+    let to = match (is_vertical, step.onward) {
+        (true, true) => DisplayPoint::new(from.row().next_row(), 0),
+        (true, false) => DisplayPoint::new(from.row().previous_row(), 0),
+        (false, true) => movement::right(&map, from),
+        (false, false) => movement::left(&map, from),
+    };
+    if to.row() == from.row() || to.row() > map.max_point().row() {
+        return false;
+    }
+    let reached = map.display_point_to_point(to, text::Bias::Left);
+    let Some(table) = tables
+        .iter()
+        .map(|table| table.start.to_point(snapshot)..table.end.to_point(snapshot))
+        .find(|table| {
+            let rows = table.start.row..=table.end.row;
+            rows.contains(&reached.row) && !rows.contains(&cursor.row)
+        })
+    else {
+        return false;
+    };
+    let last_row = snapshot.max_point().row;
+    let is_at_edge = if step.onward {
+        table.end.row >= last_row
+    } else {
+        table.start.row == 0
+    };
+    if is_vertical && !is_at_edge {
+        // The first step is to the table and keeps the column, the next one is
+        // the editor's own.
+        if step.onward {
+            editor.move_down(&Default::default(), window, cx);
+        } else {
+            editor.move_up(&Default::default(), window, cx);
+        }
+        let head = editor.selections.newest_anchor().head().to_point(snapshot);
+        return !(table.start.row..=table.end.row).contains(&head.row);
+    }
+    let place = match (step.onward, is_at_edge) {
+        (true, false) => Point::new(table.end.row + 1, 0),
+        (true, true) => snapshot.max_point(),
+        (false, false) => {
+            let row = table.start.row - 1;
+            Point::new(row, snapshot.line_len(MultiBufferRow(row)))
+        }
+        (false, true) => Point::zero(),
+    };
+    editor.change_selections(Default::default(), window, cx, |selections| {
+        selections.select_ranges([place..place]);
+    });
+    true
 }
 
 /// Where a motion of `selection` starts. In Vim's visual mode that is on the
@@ -1378,6 +1484,11 @@ impl Addon for LivePreviewAddon {
     fn before_selection(&self) -> Option<editor::BeforeSelection> {
         (self.markers.is_some() && !self.reading.on)
             .then_some(before_edit::prepare_selection as editor::BeforeSelection)
+    }
+
+    fn typed_text(&self) -> Option<editor::TypedText> {
+        let is_selected = self.selected_cells.is_some() || self.selected_table_unit.is_some();
+        is_selected.then_some(type_over_selected_cells as editor::TypedText)
     }
 
     fn blocks_to_reveal_before(
@@ -3863,7 +3974,12 @@ fn clip_block_to_text_area(
                 .map(|bounds| bounds.left() + gutter_width)
         });
         match text_left {
-            Some(text_left) => ClipLeft { text_left, child }.into_any_element(),
+            Some(text_left) => ClipLeft {
+                text_left,
+                beside: Beside::new(&editor, indent_columns, block_cx),
+                child,
+            }
+            .into_any_element(),
             None => child,
         }
     })
@@ -3871,6 +3987,7 @@ fn clip_block_to_text_area(
 
 struct ClipLeft {
     text_left: gpui::Pixels,
+    beside: Option<Beside>,
     child: gpui::AnyElement,
 }
 
@@ -3886,7 +4003,7 @@ impl ClipLeft {
 
 impl gpui::Element for ClipLeft {
     type RequestLayoutState = ();
-    type PrepaintState = ();
+    type PrepaintState = Option<gpui::Hitbox>;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -3912,13 +4029,23 @@ impl gpui::Element for ClipLeft {
         &mut self,
         _id: Option<&gpui::GlobalElementId>,
         _inspector_id: Option<&gpui::InspectorElementId>,
-        _bounds: gpui::Bounds<gpui::Pixels>,
+        bounds: gpui::Bounds<gpui::Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
         let mask = self.mask(window);
-        window.with_content_mask(Some(mask), |window| self.child.prepaint(window, cx));
+        window.with_content_mask(Some(mask), |window| {
+            let hitbox = self.beside.as_ref().map(|beside| {
+                let line = gpui::Bounds::from_corners(
+                    gpui::point(self.text_left, bounds.top()),
+                    gpui::point(beside.right, bounds.bottom()),
+                );
+                window.insert_hitbox(line, gpui::HitboxBehavior::Normal)
+            });
+            self.child.prepaint(window, cx);
+            hitbox
+        })
     }
 
     fn paint(
@@ -3927,10 +4054,13 @@ impl gpui::Element for ClipLeft {
         _inspector_id: Option<&gpui::InspectorElementId>,
         _bounds: gpui::Bounds<gpui::Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
-        _prepaint: &mut Self::PrepaintState,
+        hitbox: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
+        if let Some((beside, hitbox)) = self.beside.take().zip(hitbox.take()) {
+            beside.listen(hitbox, window);
+        }
         let mask = self.mask(window);
         window.with_content_mask(Some(mask), |window| self.child.paint(window, cx));
     }
@@ -5800,19 +5930,23 @@ fn start_cell_edit(
 
     let mut subscriptions = Vec::new();
     main_editor.update(cx, |_, cx| {
-        subscriptions.push(cx.subscribe(
+        subscriptions.push(cx.subscribe_in(
             &cell_editor,
-            |editor, blurred, event: &EditorEvent, cx| {
+            window,
+            |editor, blurred, event: &EditorEvent, window, cx| {
                 // Only commit if this editor is still the active cell: when
                 // Tab moves editing to the next cell, the old editor's blur
                 // must not commit (and clear) the new one.
-                if matches!(event, EditorEvent::Blurred)
-                    && editor
-                        .addon::<LivePreviewAddon>()
-                        .and_then(|addon| addon.active_cell.as_ref())
-                        .is_some_and(|cell| cell.editor == blurred)
+                if !matches!(event, EditorEvent::Blurred)
+                    || active_cell_editor(editor).as_ref() != Some(blurred)
                 {
+                    return;
+                }
+                if window.is_window_active() {
                     commit_active_cell(editor, cx);
+                } else {
+                    // Whoever comes back to the window goes on writing here.
+                    write_active_cell(editor, cx);
                 }
             },
         ));
@@ -5884,6 +6018,46 @@ fn start_cell_edit(
         }
         cx.notify();
     });
+}
+
+fn active_cell_editor(editor: &Editor) -> Option<Entity<Editor>> {
+    let active = editor.addon::<LivePreviewAddon>()?.active_cell.as_ref()?;
+    Some(active.editor.clone())
+}
+
+/// Writes text at the end of a cell, which stays open.
+fn write_in_cell(
+    weak_editor: &WeakEntity<Editor>,
+    cell_range: Range<Anchor>,
+    text: &str,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    start_cell_edit(weak_editor.clone(), cell_range, None, window, cx);
+    let cell_editor = weak_editor
+        .upgrade()
+        .and_then(|editor| active_cell_editor(editor.read(cx)));
+    let Some(cell_editor) = cell_editor else {
+        return;
+    };
+    beside::put_cursor_at_end(&cell_editor, true, window, cx);
+    // A cell is one line.
+    let text = text.lines().collect::<Vec<_>>().join(" ");
+    cell_editor.update(cx, |cell_editor, cx| cell_editor.insert(&text, window, cx));
+}
+
+/// The text that the middle button pastes.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+fn middle_click_text(cx: &App) -> Option<String> {
+    if !editor::EditorSettings::get_global(cx).middle_click_paste {
+        return None;
+    }
+    cx.read_from_primary()?.text()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+fn middle_click_text(_: &App) -> Option<String> {
+    None
 }
 
 fn refocus_main_editor(editor: &Editor, window: &mut Window, cx: &mut Context<Editor>) {
@@ -6226,6 +6400,60 @@ fn clear_selected_table_cells(weak_editor: &WeakEntity<Editor>, cx: &mut App) ->
     })
 }
 
+fn is_selected_in_table(editor: &Editor) -> bool {
+    editor
+        .addon::<LivePreviewAddon>()
+        .is_some_and(|addon| addon.typed_text().is_some())
+}
+
+/// Writes text over the selected cells, in the first of them, which opens for more. The cursor is
+/// somewhere else in the note, so without this the text would go there. A selected row or column
+/// takes no text, as it is deleted and not emptied by a key.
+///
+/// Returns whether anything is selected in a table.
+fn type_over_selected_cells(
+    editor: &mut Editor,
+    text: Option<&str>,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> bool {
+    if !is_selected_in_table(editor) {
+        return false;
+    }
+    let first = selected_cells_in_table(editor, cx).and_then(|(rows, columns, structure)| {
+        structure
+            .cell_at((*rows.start(), *columns.start()))
+            .filter(|cell| **cell != (Anchor::Min..Anchor::Min))
+            .cloned()
+    });
+    if let Some((first, text)) = first.zip(text.filter(|text| !text.is_empty())) {
+        let text = text.to_string();
+        let weak_editor = cx.weak_entity();
+        // Opening a cell needs the editor, which is taken here.
+        window.defer(cx, move |window, cx| {
+            clear_selected_table_cells(&weak_editor, cx);
+            write_in_cell(&weak_editor, first, &text, window, cx);
+        });
+    }
+    true
+}
+
+/// For a key that would change the text at the cursor, which is not at the selected cells.
+fn ignore_with_selected_cells<A: Action>(
+    editor: &mut Editor,
+    cx: &mut Context<Editor>,
+) -> Subscription {
+    let weak_editor = cx.weak_entity();
+    editor.register_action::<A>(move |_, _, cx| {
+        let is_ignored = weak_editor
+            .read_with(cx, |editor, _| is_selected_in_table(editor))
+            .unwrap_or(false);
+        if !is_ignored {
+            cx.propagate();
+        }
+    })
+}
+
 /// Copies the row/column currently selected via its handle, tab-separated so
 /// spreadsheets paste it as cells. Returns false when there is no selection
 /// so the caller can propagate.
@@ -6311,11 +6539,21 @@ fn delete_selected_table_unit(weak_editor: &WeakEntity<Editor>, cx: &mut App) ->
     true
 }
 
-/// Writes the active cell editor's text back into the table source.
+/// Writes the active cell editor's text back into the table source, and closes
+/// the cell.
 fn commit_active_cell(editor: &mut Editor, cx: &mut Context<Editor>) {
+    write_active_cell(editor, cx);
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
+        && addon.active_cell.take().is_some()
+    {
+        cx.notify();
+    }
+}
+
+fn write_active_cell(editor: &mut Editor, cx: &mut Context<Editor>) {
     let Some(active) = editor
-        .addon_mut::<LivePreviewAddon>()
-        .and_then(|addon| addon.active_cell.take())
+        .addon::<LivePreviewAddon>()
+        .and_then(|addon| addon.active_cell.as_ref())
     else {
         return;
     };
@@ -6328,7 +6566,6 @@ fn commit_active_cell(editor: &mut Editor, cx: &mut Context<Editor>) {
     }
     let current: String = snapshot.text_for_range(start..end).collect();
     if current.trim() == text.trim() {
-        cx.notify();
         return;
     }
     let text = text.trim();
@@ -6343,9 +6580,17 @@ fn commit_active_cell(editor: &mut Editor, cx: &mut Context<Editor>) {
     }
     replacement.push_str(&text[start_of_part..]);
     replacement.push(' ');
+    let written = start..start + replacement.len();
     editor.buffer().update(cx, |multibuffer, cx| {
         multibuffer.edit([(start..end, replacement)], None, cx);
     });
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let written = snapshot.anchor_before(written.start)..snapshot.anchor_after(written.end);
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
+        && let Some(active) = &mut addon.active_cell
+    {
+        active.cell_range = written;
+    }
     cx.notify();
 }
 
@@ -7470,7 +7715,18 @@ fn render_table_block(
                 let menu_editor = editor.clone();
                 let menu_range = cell_range.clone();
                 let right_clicked = right_clicked.clone();
+                let paste_editor = editor.clone();
+                let paste_range = cell_range.clone();
                 cell = cell
+                    .when(editable, |this| {
+                        this.on_mouse_up(MouseButton::Middle, move |_, window, cx| {
+                            if let Some(text) = middle_click_text(cx) {
+                                cx.stop_propagation();
+                                let cell = paste_range.clone();
+                                write_in_cell(&paste_editor, cell, &text, window, cx);
+                            }
+                        })
+                    })
                     // `min_w_0` is load-bearing: as a flex item the markdown
                     // container would otherwise take its min-content width,
                     // which for text measured without a definite width is the
@@ -7591,7 +7847,9 @@ fn render_table_block(
                             .selected_table_unit
                             .as_ref()
                             .is_some_and(|selection| selection.unit == unit);
-                        addon.selected_table_unit = (!already).then(|| TableUnitSelection {
+                        // The first click of two has selected it.
+                        let is_selected = !already || event.click_count > 1;
+                        addon.selected_table_unit = is_selected.then(|| TableUnitSelection {
                             table_range: unit_table_range.clone(),
                             unit,
                         });
@@ -7852,6 +8110,7 @@ fn render_table_block(
                 let enabled = action.is_some();
                 div()
                     .id(id)
+                    .debug_selector(move || id.into())
                     .px_1()
                     .py_0p5()
                     .rounded_sm()
@@ -7885,7 +8144,9 @@ fn render_table_block(
                             })
                     })
             };
-        let controls = selected_unit.filter(|_| editable).map(|unit| {
+        // Beside the table and not above it, or the table would move under the
+        // pointer, and the second click of two would be on the button.
+        let delete_button = selected_unit.map(|unit| {
             let rows_len = structure.rows.len();
             let columns_len = structure.header.len();
             let delete = match unit {
@@ -7895,11 +8156,10 @@ fn render_table_block(
                 TableUnit::Column(column) => (columns_len > 1 && column < columns_len)
                     .then_some((TableStructuralChange::DeleteColumn(column), None)),
             };
-            h_flex().gap_1().pb_1().pl(handle_width).child(unit_button(
-                "mdlp-unit-delete",
-                IconName::Trash,
-                delete,
-            ))
+            h_flex()
+                .h(gpui::px(22.))
+                .justify_center()
+                .child(unit_button("mdlp-unit-delete", IconName::Trash, delete))
         });
 
         let apply_boundary_drop = |weak: WeakEntity<Editor>,
@@ -8010,7 +8270,6 @@ fn render_table_block(
                 .on_drop::<TableRowDrag>(container_row_drop)
                 .on_drop::<TableColumnDrag>(container_column_drop)
             })
-            .children(controls)
             .child(
                 h_flex()
                     .items_stretch()
@@ -8079,6 +8338,7 @@ fn render_table_block(
                                                 .log_err();
                                         }),
                                 )
+                                .children(delete_button)
                                 .child(
                                     // Add column to the right.
                                     div()
@@ -8161,7 +8421,7 @@ fn render_table_block(
             block_cx.app,
         );
         // At its left edge, so that the table takes its content width and the
-        // add-row strip and controls hug the grid.
+        // add-row strip hugs the grid.
         column::with_even_room()
             .items_start()
             .pl(table_left - handle_width)
@@ -8257,6 +8517,31 @@ fn image_width_range(image_markdown: &str) -> Option<Range<usize>> {
 /// An Obsidian-style image widget: click to select, showing a border, a
 /// corner drag handle that resizes by rewriting `|width` into the source,
 /// and a code button that reveals the raw markdown.
+/// Selects a picture that was pressed. The cursor goes after it on its line, or what is typed next
+/// would go to where the cursor was before. A callout's body shows a copy, which has none.
+fn select_image(
+    editor: &mut Editor,
+    range: Range<Anchor>,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    if !editor.read_only(cx) {
+        refocus_main_editor(editor, window, cx);
+        let place = range.end.to_offset(&editor.buffer().read(cx).snapshot(cx));
+        let effects = editor::SelectionEffects::no_scroll();
+        editor.change_selections(effects, window, cx, |selections| {
+            selections.select_ranges([place..place]);
+        });
+    }
+    // Moving the cursor ends the selection of a picture.
+    cx.defer_in(window, move |editor, _, cx| {
+        if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+            addon.selected_image = Some(range);
+        }
+        cx.notify();
+    });
+}
+
 fn render_image_block(
     markdown: Entity<Markdown>,
     editor: WeakEntity<Editor>,
@@ -8317,6 +8602,7 @@ fn render_image_block(
                 })
                 .unwrap_or(false);
 
+        let read_editor = editor.clone();
         let select_editor = editor.clone();
         let select_range = range.clone();
         let reveal_editor = editor.clone();
@@ -8447,6 +8733,18 @@ fn render_image_block(
                         })
                     },
                 )
+            })
+            // Beside it a press is one beside text.
+            .when(!look.is_reading(), |this| {
+                this.cursor(reading::widget_cursor(&select_editor, block_cx.app))
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        cx.stop_propagation();
+                        select_editor
+                            .update(cx, |editor, cx| {
+                                select_image(editor, select_range.clone(), window, cx)
+                            })
+                            .log_err();
+                    })
             });
 
         if selected {
@@ -8519,20 +8817,14 @@ fn render_image_block(
             block_cx.app,
         );
         room.in_the_middle(content)
-            .cursor(reading::widget_cursor(&select_editor, block_cx.app))
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                cx.stop_propagation();
-                if reading::is_read(&select_editor, cx) {
-                    return reading::press_widget(&select_editor, window, cx);
-                }
-                select_editor
-                    .update(cx, |editor, cx| {
-                        if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-                            addon.selected_image = Some(select_range.clone());
-                        }
-                        cx.notify();
-                    })
-                    .log_err();
+            .when(look.is_reading(), |this| {
+                this.cursor(gpui::CursorStyle::Arrow).on_mouse_down(
+                    MouseButton::Left,
+                    move |_, window, cx| {
+                        cx.stop_propagation();
+                        reading::press_widget(&read_editor, window, cx);
+                    },
+                )
             })
             // The editor's own right-click menu acts on the markdown buffer,
             // so its "Reveal in Finder" would open the note's folder, not the
@@ -10680,9 +10972,10 @@ fn install_property_editor(
 ) {
     let mut subscriptions = Vec::new();
     main_editor.update(cx, |_, cx| {
-        subscriptions.push(cx.subscribe(
+        subscriptions.push(cx.subscribe_in(
             &property_editor,
-            |editor, blurred, event: &EditorEvent, cx| {
+            window,
+            |editor, blurred, event: &EditorEvent, window, cx| {
                 // Only commit if this editor is still the active property:
                 // when Enter chains the key editor into the value editor, the
                 // old editor's blur must not commit (and clear) the new one.
@@ -10690,9 +10983,14 @@ fn install_property_editor(
                     && editor
                         .addon::<LivePreviewAddon>()
                         .and_then(|addon| addon.active_property.as_ref())
-                        .is_some_and(|active| active.editor == blurred)
+                        .is_some_and(|active| active.editor == *blurred)
                 {
-                    commit_active_property(editor, cx);
+                    if window.is_window_active() {
+                        commit_active_property(editor, cx);
+                    } else {
+                        // Whoever comes back to the window goes on writing here.
+                        write_active_value(editor, cx);
+                    }
                 }
             },
         ));
@@ -10765,51 +11063,18 @@ fn install_property_editor(
 /// Returns the key of a property line the commit just created, so Enter in
 /// the "Add property" key editor can chain into editing its value.
 fn commit_active_property(editor: &mut Editor, cx: &mut Context<Editor>) -> Option<String> {
+    write_active_value(editor, cx);
     let active = editor
         .addon_mut::<LivePreviewAddon>()
         .and_then(|addon| addon.active_property.take())?;
-    let text = active
-        .editor
-        .read(cx)
-        .text(cx)
-        .replace('\n', " ")
-        .trim()
-        .to_string();
-    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    cx.notify();
     match active.target {
-        PropertyEditTarget::Value { key } => {
-            let Some((span, current)) =
-                resolve_property_value_span(&snapshot, &active.frontmatter_range, &key)
-            else {
-                cx.notify();
-                return None;
-            };
-            if current.trim() == text {
-                cx.notify();
-                return None;
-            }
-            let replacement = if text.is_empty() {
-                String::new()
-            } else {
-                format!(" {text}")
-            };
-            editor.buffer().update(cx, |multibuffer, cx| {
-                multibuffer.edit(
-                    [(
-                        MultiBufferOffset(span.start)..MultiBufferOffset(span.end),
-                        replacement,
-                    )],
-                    None,
-                    cx,
-                );
-            });
-            cx.notify();
-            None
-        }
+        PropertyEditTarget::Value { .. } => None,
         PropertyEditTarget::NewKey => {
+            let text = property_text(&active, cx);
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
             let key = text.trim_end_matches(':').trim().to_string();
             if key.is_empty() || key.contains(':') {
-                cx.notify();
                 return None;
             }
             // Insert before the closing delimiter, which is the last line of
@@ -10819,10 +11084,54 @@ fn commit_active_property(editor: &mut Editor, cx: &mut Context<Editor>) -> Opti
             editor.buffer().update(cx, |multibuffer, cx| {
                 multibuffer.edit([(insert_at..insert_at, format!("{key}: \n"))], None, cx);
             });
-            cx.notify();
             Some(key)
         }
     }
+}
+
+fn property_text(active: &ActivePropertyEdit, cx: &App) -> String {
+    let text = active.editor.read(cx).text(cx).replace('\n', " ");
+    text.trim().to_string()
+}
+
+/// Writes the value that is being edited into the frontmatter. A new key waits
+/// until it is finished.
+fn write_active_value(editor: &mut Editor, cx: &mut Context<Editor>) {
+    let Some(active) = editor
+        .addon::<LivePreviewAddon>()
+        .and_then(|addon| addon.active_property.as_ref())
+    else {
+        return;
+    };
+    let PropertyEditTarget::Value { key } = &active.target else {
+        return;
+    };
+    let text = property_text(active, cx);
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let Some((span, current)) =
+        resolve_property_value_span(&snapshot, &active.frontmatter_range, key)
+    else {
+        return;
+    };
+    if current.trim() == text {
+        return;
+    }
+    let replacement = if text.is_empty() {
+        String::new()
+    } else {
+        format!(" {text}")
+    };
+    editor.buffer().update(cx, |multibuffer, cx| {
+        multibuffer.edit(
+            [(
+                MultiBufferOffset(span.start)..MultiBufferOffset(span.end),
+                replacement,
+            )],
+            None,
+            cx,
+        );
+    });
+    cx.notify();
 }
 
 fn render_frontmatter_block(
@@ -11005,7 +11314,14 @@ fn render_frontmatter_block(
 
             table = table.child(
                 h_flex()
+                    .relative()
                     .items_stretch()
+                    .children(page::table_row_place(
+                        &editor,
+                        index,
+                        block_cx.block_id,
+                        block_cx.app,
+                    ))
                     .child(
                         div()
                             .w(rems(9.))
@@ -11077,11 +11393,12 @@ fn render_frontmatter_block(
             .w(room.right())
             .pb(gpui::px(4.))
             .group("mdlp-frontmatter")
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
+            .when(is_read, |this| {
+                this.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             })
             .child(
                 v_flex()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     // Zed's markdown preview leaves generous air above the
                     // frontmatter table; without it the card hugs the tab
                     // bar. The padding lives on this opaquely-painted wrapper
@@ -14010,6 +14327,7 @@ fn heading_level(node: tree_sitter::Node) -> u32 {
 mod aim;
 mod ask_again;
 mod before_edit;
+mod beside;
 mod callout_title;
 mod column;
 mod comments;
