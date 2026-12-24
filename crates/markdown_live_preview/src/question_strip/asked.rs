@@ -956,13 +956,19 @@ fn blocks(markdown: &str) -> Vec<Block> {
     blocks
 }
 
-/// A list item without its bullet. The name of a part makes an item too, and
-/// stays.
+/// A list item without its bullet and the box of a task. The name of a part
+/// makes an item too, and stays.
 fn item_text(line: &str) -> Option<&str> {
     ["- ", "* ", "+ "]
         .into_iter()
         .find_map(|bullet| line.strip_prefix(bullet))
         .map(str::trim_start)
+        .map(|item| {
+            ["[ ] ", "[x] ", "[X] "]
+                .into_iter()
+                .find_map(|tick| item.strip_prefix(tick))
+                .unwrap_or(item)
+        })
         .or_else(|| label_at_start(line.trim_start_matches(['*', '_'])).map(|_| line))
 }
 

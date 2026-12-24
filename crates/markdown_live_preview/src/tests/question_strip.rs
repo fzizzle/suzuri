@@ -1329,3 +1329,13 @@ async fn test_going_to_a_folded_question_under_a_sheet_unfolds_it(cx: &mut TestA
     assert!(has_sheet);
     assert_eq!(callout_collapse_states(&mut cx), [false]);
 }
+
+#[test]
+fn test_a_question_written_as_tasks_has_no_boxes() {
+    let note =
+        "## Exercise 3\n- [ ] Find the force $F$.\n- [x] Show that $a = b$.\n\n## Solution\nso\n";
+    let questions = questions(note);
+    let text = question_for(note, &questions, "so").expect("it is a question");
+    assert!(!text.contains('['), "{text}");
+    assert!(text.contains("Find the force $F$.") && text.contains("Show that $a = b$."));
+}
