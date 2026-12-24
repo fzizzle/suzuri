@@ -95,6 +95,7 @@ const MARKDOWN_INLINE: &str = "Markdown-Inline";
 pub use citations::{Bibliography, CitationCompletionProvider, CitationSemanticsProvider};
 use sheet::{LastPiece, Sheet, UncoveredPiece};
 use still_page::{FormulaDrawing, LastDrawing, RevealSignature, reveal_signature};
+use title_press::DrawnTitle;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MarkdownHeadingStyle {
@@ -9607,10 +9608,12 @@ fn render_callout_block(
         if side_line {
             title_width -= SIDE_LINE_WIDTH + SIDE_LINE_GAP;
         }
+        let drawn_title = DrawnTitle::default();
         let title_element = title.render(
             title_color,
             !collapsed || kind.is_alert(),
             title_width,
+            &drawn_title,
             &editor,
             block_cx.window,
             block_cx.app,
@@ -9619,6 +9622,8 @@ fn render_callout_block(
         let editor_body = body
             .as_ref()
             .map(|body| body.render(block_cx.window, block_cx.app));
+        let title_editor = editor.clone();
+        let title_range = range.clone();
         let toggle_editor = editor.clone();
         let toggle_range = range.clone();
 
@@ -9663,6 +9668,14 @@ fn render_callout_block(
                             })
                             .gap(title_gap)
                             .items_center()
+                            // First, so that a formula in the title can say it
+                            // more exactly.
+                            .capture_any_mouse_down(move |event, window, cx| {
+                                let folds = collapsible && event.button == MouseButton::Left;
+                                if !folds {
+                                    drawn_title.aim(&title_editor, &title_range, event, window, cx);
+                                }
+                            })
                             .when(collapsible, |this| {
                                 this.on_mouse_down(MouseButton::Left, |_, window, _| {
                                     window.prevent_default()
@@ -14030,6 +14043,7 @@ pub mod reading;
 mod sections;
 mod sheet;
 mod still_page;
+mod title_press;
 
 #[cfg(test)]
 mod tests;

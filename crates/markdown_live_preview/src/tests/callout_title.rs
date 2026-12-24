@@ -600,3 +600,116 @@ async fn test_hidden_text_is_left_out_of_quarto_titles(cx: &mut TestAppContext) 
     callout_body_editors(&editor, cx);
     assert!(cx.debug_bounds("mdlp-callout-title-Work").is_some());
 }
+
+/// Presses beside the character at `place` of what a piece shows, nearer to its left side, and
+/// lets go once the source is drawn there instead.
+fn click_in_piece(
+    selector: String,
+    place: usize,
+    length: usize,
+    button: MouseButton,
+    cx: &mut EditorTestContext,
+) {
+    let piece = bounds_of(selector.leak(), cx);
+    let across = (place as f32 + 0.2) / length as f32;
+    click_at(
+        gpui::point(piece.left() + piece.size.width * across, piece.center().y),
+        button,
+        cx,
+    );
+}
+
+fn click_at(at: gpui::Point<gpui::Pixels>, button: MouseButton, cx: &mut EditorTestContext) {
+    cx.cx.simulate_mouse_down(at, button, Modifiers::none());
+    cx.executor().run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    cx.cx.simulate_mouse_up(at, button, Modifiers::none());
+    cx.executor().run_until_parked();
+}
+
+/// Shows a callout with this title and the cursor in the line above it.
+fn show_title(title: &str, cx: &mut EditorTestContext) {
+    cx.set_state(&format!("ˇtop\n\n> [!note]{title}\n> Body.\n"));
+    cx.executor().run_until_parked();
+}
+
+#[gpui::test]
+async fn test_a_click_in_a_title_puts_the_cursor_there(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    for (title, piece, place, length, typed) in [
+        ("A title here", 0, 5, 12, "A titQˇle here"),
+        ("A title here", 0, 0, 12, "QˇA title here"),
+        ("**Bold** words", 0, 2, 10, "**BoQˇld** words"),
+        ("Case $n-e$ here", 3, 1, 4, "Case $n-e$ hQˇere"),
+        ("Work %%check%% done", 0, 7, 10, "Work %%check%% dQˇone"),
+    ] {
+        show_title(&format!(" {title}"), &mut cx);
+        let shown = title.replace("%%check%%", "");
+        click_in_piece(
+            format!("mdlp-callout-title-{shown}-piece-{piece}"),
+            place,
+            length,
+            MouseButton::Left,
+            &mut cx,
+        );
+        cx.update_editor(|editor, window, cx| editor.insert("Q", window, cx));
+        cx.assert_editor_state(&format!("top\n\n> [!note] {typed}\n> Body.\n"));
+    }
+}
+
+/// Before the `>` a letter would break the callout.
+#[gpui::test]
+async fn test_a_click_beside_a_title_goes_to_its_end(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    for (title, selector) in [
+        (" A title here", "mdlp-callout-title-A title here"),
+        (" A **title**", "mdlp-callout-title-A **title**"),
+        // Its kind stands there.
+        ("", "mdlp-callout-title-Note"),
+    ] {
+        show_title(title, &mut cx);
+        let row = bounds_of(selector, &mut cx);
+        let at = row.center();
+        click_at(at, MouseButton::Left, &mut cx);
+        cx.assert_editor_state(&format!("top\n\n> [!note]{title}ˇ\n> Body.\n"));
+    }
+}
+
+#[gpui::test]
+async fn test_a_click_in_the_title_of_a_callout_in_another(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state("ˇtop\n\n> [!note] Outer\n> > [!tip] Inner one\n> > Text.\n");
+    only_callout_body(&mut cx);
+    click_in_piece(
+        "mdlp-callout-title-Inner one-piece-0".to_string(),
+        2,
+        9,
+        MouseButton::Left,
+        &mut cx,
+    );
+    cx.assert_editor_state("top\n\n> [!note] Outer\n> > [!tip] Inˇner one\n> > Text.\n");
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[gpui::test]
+async fn test_a_middle_click_pastes_into_the_title(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.update(|_, cx| cx.write_to_primary(gpui::ClipboardItem::new_string("pasted".into())));
+    // One that folds does not do so with this button.
+    for fold in ["", "+"] {
+        show_title(&format!("{fold} A title here"), &mut cx);
+        click_in_piece(
+            "mdlp-callout-title-A title here-piece-0".to_string(),
+            5,
+            12,
+            MouseButton::Middle,
+            &mut cx,
+        );
+        cx.assert_editor_state(&format!(
+            "top\n\n> [!note]{fold} A titpastedˇle here\n> Body.\n"
+        ));
+    }
+}

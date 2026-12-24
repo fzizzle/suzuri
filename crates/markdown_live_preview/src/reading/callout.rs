@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{
     CalloutBodyEditor, CalloutKind, callout_title::CalloutTitle, reveal_source_on_mouse_down,
-    toggle_callout,
+    title_press::DrawnTitle, toggle_callout,
 };
 
 /// In the style of the icons in `assets/icons`, which has neither.
@@ -47,6 +47,7 @@ pub(crate) fn render(
         color,
         true,
         title_width,
+        &DrawnTitle::default(),
         editor,
         block_cx.window,
         block_cx.app,

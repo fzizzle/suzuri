@@ -9,6 +9,22 @@ use multi_buffer::{Anchor, ToOffset as _};
 
 use crate::{MathKey, cell_math_ranges, note_editor, question_strip, reading, sheet};
 
+/// Whether a press on what is drawn shows the source there, with the cursor in it.
+pub(crate) fn shows_source(
+    editor: &WeakEntity<Editor>,
+    event: &MouseDownEvent,
+    window: &Window,
+    cx: &App,
+) -> bool {
+    !window.default_prevented()
+        && event.click_count == 1
+        && !event.modifiers.modified()
+        && !reading::is_read(editor, cx)
+        && note_editor(editor, cx)
+            .read_with(cx, |note, _| !sheet::keeps_page_drawn(note))
+            .unwrap_or(false)
+}
+
 /// A formula as it is drawn in this frame.
 #[derive(Clone)]
 pub(crate) struct DrawnFormula {
@@ -68,14 +84,7 @@ impl DrawnFormula {
         window: &Window,
         cx: &mut App,
     ) {
-        if window.default_prevented() || event.click_count != 1 || event.modifiers.modified() {
-            return;
-        }
-        let shows_source = !reading::is_read(editor, cx)
-            && note_editor(editor, cx)
-                .read_with(cx, |note, _| !sheet::keeps_page_drawn(note))
-                .unwrap_or(false);
-        if !shows_source {
+        if !shows_source(editor, event, window, cx) {
             return;
         }
         let Some(offset) = self.offset_at(event.position) else {
