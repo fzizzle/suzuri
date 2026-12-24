@@ -755,6 +755,31 @@ async fn test_what_is_selected_is_copied_as_markdown(cx: &mut TestAppContext) {
     switch(&mut vault);
 }
 
+/// The line ends where the formula begins, which stands for all of its source.
+#[gpui::test]
+async fn test_a_line_above_a_formula_is_copied_without_it(cx: &mut TestAppContext) {
+    let note = "top\n\n> [!note] Box\n> The sum is\n> $$F = ma$$\n\nend\n";
+    let mut vault = read(cx, &[("Note.md", note)], "Note.md").await;
+    switch(&mut vault);
+    let (x, y) = place(&mut vault, "The sum is");
+    let position = gpui::point(gpui::px(x), gpui::px(y));
+    for click_count in 1..=3 {
+        vault.cx.simulate_event(gpui::MouseDownEvent {
+            position,
+            click_count,
+            ..Default::default()
+        });
+        vault.cx.simulate_event(gpui::MouseUpEvent {
+            position,
+            click_count,
+            ..Default::default()
+        });
+    }
+    frames(&mut vault);
+    let copied = copied(&mut vault).expect("the line is selected");
+    assert_eq!(copied.trim_end(), "The sum is");
+}
+
 fn row_in(note: &str, text: &str) -> u32 {
     let before = &note[..note.find(text).expect("in the note")];
     before.matches('\n').count() as u32
