@@ -9,7 +9,10 @@ use crate::{SettingField, SettingItem, SettingsPage, SettingsPageItem, USER};
 pub(crate) fn suzuri_page() -> SettingsPage {
     SettingsPage {
         title: "Suzuri",
-        items: Box::new(auto_sync_section()),
+        items: auto_sync_section()
+            .into_iter()
+            .chain(command_list_section())
+            .collect(),
     }
 }
 
@@ -42,6 +45,35 @@ fn auto_sync_section() -> [SettingsPageItem; 3] {
                         .auto_sync
                         .get_or_insert_default()
                         .pull_interval_minutes = value;
+                },
+            }),
+            metadata: None,
+            files: USER,
+        }),
+    ]
+}
+
+fn command_list_section() -> [SettingsPageItem; 2] {
+    [
+        SettingsPageItem::SectionHeader("Command List"),
+        SettingsPageItem::SettingItem(SettingItem {
+            title: "Show Programming Commands",
+            description: "Whether to list the commands that are about programming: agents, git, the debugger, tasks and the like. Auto leaves them out in a folder of notes.",
+            field: Box::new(SettingField {
+                organization_override: None,
+                json_path: Some("command_palette.show_programming_commands"),
+                pick: |content| {
+                    content
+                        .command_palette
+                        .as_ref()?
+                        .show_programming_commands
+                        .as_ref()
+                },
+                write: |content, value, _| {
+                    content
+                        .command_palette
+                        .get_or_insert_default()
+                        .show_programming_commands = value;
                 },
             }),
             metadata: None,

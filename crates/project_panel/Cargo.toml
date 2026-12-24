@@ -33,6 +33,8 @@ serde.workspace = true
 serde_json.workspace = true
 settings.workspace = true
 smallvec.workspace = true
+# SUZURI: a new file in a folder of notes is a note.
+suzuri_notes.workspace = true
 theme.workspace = true
 theme_settings.workspace = true
 rayon.workspace = true

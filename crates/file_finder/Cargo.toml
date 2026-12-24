@@ -30,6 +30,8 @@ picker.workspace = true
 picker_preview.workspace = true
 project.workspace = true
 settings.workspace = true
+# SUZURI: see src/notes.rs.
+suzuri_notes.workspace = true
 theme.workspace = true
 ui.workspace = true
 util.workspace = true

@@ -2,6 +2,8 @@
 mod file_finder_tests;
 #[cfg(test)]
 mod multi_select_tests;
+// SUZURI: what the finder does in a folder of notes.
+mod notes;
 
 use futures::future::join_all;
 pub use open_path_prompt::OpenPathDelegate;
@@ -422,6 +424,10 @@ pub struct FileFinderDelegate {
     include_ignored: Option<bool>,
     include_ignored_refresh: Task<()>,
     debounce_next_refresh: bool,
+    // SUZURI: see `notes`.
+    in_notes: bool,
+    /// Unlike `currently_opened_path` also a note that is not on the disk yet.
+    open_note: Option<ProjectPath>,
 }
 
 /// Use a custom ordering for file finder: the regular one
@@ -461,6 +467,8 @@ impl PartialOrd for ProjectPanelOrdMatch {
 struct Matches {
     separate_history: bool,
     matches: Vec<Match>,
+    // SUZURI: the open file stands where it matches, not above the others.
+    ranks_opened_by_match: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -616,6 +624,8 @@ impl Matches {
                 })
                 .ok_or(0)
         } else {
+            // SUZURI: see `ranks_opened_by_match`.
+            let currently_opened = currently_opened.filter(|_| !self.ranks_opened_by_match);
             self.matches.binary_search_by(|m| {
                 // `reverse()` since if cmp_matches(a, b) == Ordering::Greater, then a is better than b.
                 // And we want the better entries go first.
@@ -1077,6 +1087,11 @@ impl FileFinderDelegate {
         } else {
             None
         };
+        // SUZURI: see `notes`.
+        let in_notes = suzuri_notes::is_folder_of_notes(project.read(cx), cx);
+        let open_note = currently_opened_path
+            .as_ref()
+            .map(|opened| opened.project.clone());
         Self {
             file_finder,
             workspace,
@@ -1101,6 +1116,8 @@ impl FileFinderDelegate {
             include_ignored: include_ignored.or(FileFinderSettings::get_global(cx).include_ignored),
             include_ignored_refresh: Task::ready(()),
             debounce_next_refresh: false,
+            in_notes,
+            open_note,
         }
     }
 
@@ -1110,6 +1127,8 @@ impl FileFinderDelegate {
         cx: &mut Context<FileFinder>,
     ) {
         cx.subscribe_in(project, window, |file_finder, _, event, window, cx| {
+            // SUZURI: see `notes`.
+            file_finder.look_at_folder_again(event, cx);
             match event {
                 project::Event::WorktreeUpdatedEntries(_, _) => {
                     file_finder.picker.update(cx, |picker, cx| {
@@ -1416,6 +1435,8 @@ impl FileFinderDelegate {
             };
 
             let path_style = self.project.read(cx).path_style(cx);
+            // SUZURI: what is typed opens what matches it best, also when it is open.
+            self.matches.ranks_opened_by_match = self.in_notes;
             self.matches.push_new_matches(
                 self.project.read(cx).worktree_store(),
                 cx,
@@ -1524,6 +1545,13 @@ impl FileFinderDelegate {
 
                 if let Some(worktree) = expect_worktree {
                     let worktree = worktree.read(cx);
+                    // SUZURI: a new note gets its ending, and the folder that was meant.
+                    if self.in_notes {
+                        query_path = Cow::Owned(
+                            self.path_of_new_note(&query_path, worktree)
+                                .to_rel_path_buf(),
+                        );
+                    }
                     if worktree.entry_for_path(&query_path).is_none()
                         && !self.matches.matches.iter().any(|entry| {
                             entry.panel_match().is_some_and(|path_match| {
@@ -1643,6 +1671,21 @@ impl FileFinderDelegate {
                     "Channel Notes".to_string(),
                     vec![],
                 ),
+                // SUZURI: the folder, which may not be the one typed, is shown as for a file.
+                Match::CreateNew(project_path) if self.in_notes => {
+                    let folder = project_path.path.parent().filter(|path| !path.is_empty());
+                    (
+                        format!(
+                            "Create File: {}",
+                            project_path.path.file_name().unwrap_or_default()
+                        ),
+                        vec![],
+                        folder.map_or(String::new(), |folder| {
+                            folder.display(path_style).to_string() + path_style.primary_separator()
+                        }),
+                        vec![],
+                    )
+                }
                 Match::CreateNew(project_path) => (
                     format!("Create File: {}", project_path.path.display(path_style)),
                     vec![],
@@ -1878,6 +1921,8 @@ impl FileFinderDelegate {
         cx: &mut Context<Picker<Self>>,
     ) -> usize {
         if !query_has_position
+            // SUZURI: what is typed opens what matches it best, also when it is open.
+            && !self.in_notes
             && FileFinderSettings::get_global(cx).skip_focus_for_active_in_search
             && let Some(opened) = &self.currently_opened_path
             && match self.matches.get(0) {
@@ -2222,7 +2267,10 @@ impl PickerDelegate for FileFinderDelegate {
             // if there was no query before, and we already have some (history) matches
             // there's no need to update anything, since nothing has changed.
             // We also want to populate matches set from history entries on the first update.
-            if self.latest_search_query.is_some() || self.first_update {
+            // SUZURI: the folder's notes stand in for files opened lately, and may change.
+            let lists_notes = self.lists_newest_notes();
+            let chosen = self.chosen_in_empty_search();
+            if self.latest_search_query.is_some() || self.first_update || lists_notes {
                 let project = self.project.read(cx);
 
                 self.latest_search_id = post_inc(&mut self.search_count);
@@ -2252,6 +2300,8 @@ impl PickerDelegate for FileFinderDelegate {
 
                 self.first_update = false;
                 self.selected_index = 0;
+                // SUZURI: see `notes`.
+                self.finish_empty_search(lists_notes, chosen, cx);
             }
             self.prepend_selected_matches(cx);
             cx.notify();

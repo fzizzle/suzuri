@@ -91,7 +91,7 @@ fn bundled_or_default(name: &str) -> Option<CslInput> {
 actions!(
     markdown_export,
     [
-        /// Exports the current markdown note to a PDF beside it.
+        /// Exports the current markdown note to a PDF beside it, to print or to send.
         ExportToPdf,
         /// Exports the current markdown note to a Word document beside it.
         ExportToDocx,

@@ -1174,6 +1174,38 @@ pub struct CommandPaletteSettingsContent {
     ///
     /// Default: true
     pub use_command_history: Option<bool>,
+    // SUZURI: see `suzuri_notes`.
+    /// Whether the command palette lists the commands that are about programming:
+    /// agents, git, the debugger, tasks and the like.
+    ///
+    /// Default: auto
+    pub show_programming_commands: Option<ShowProgrammingCommands>,
+}
+
+// SUZURI: see `CommandPaletteSettingsContent::show_programming_commands`.
+#[derive(
+    Debug,
+    PartialEq,
+    Eq,
+    Clone,
+    Copy,
+    Default,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ShowProgrammingCommands {
+    /// Leave them out in a folder of notes, and list them in a folder of code.
+    #[default]
+    Auto,
+    /// Always list them.
+    Always,
+    /// Never list them.
+    Never,
 }
 
 #[with_fallible_options]

@@ -124,7 +124,8 @@ pub struct AcpRegistry;
 #[serde(deny_unknown_fields)]
 pub struct ShowCallStats;
 
-/// Decreases the font size in the editor buffer.
+// SUZURI: in words the command list can be asked in.
+/// Makes the text smaller: decreases the font size in the editor buffer.
 #[derive(PartialEq, Clone, Default, Debug, Deserialize, JsonSchema, Action)]
 #[action(namespace = zed)]
 #[serde(deny_unknown_fields)]
@@ -133,7 +134,8 @@ pub struct DecreaseBufferFontSize {
     pub persist: bool,
 }
 
-/// Increases the font size in the editor buffer.
+// SUZURI: in words the command list can be asked in.
+/// Makes the text bigger: increases the font size in the editor buffer.
 #[derive(PartialEq, Clone, Default, Debug, Deserialize, JsonSchema, Action)]
 #[action(namespace = zed)]
 #[serde(deny_unknown_fields)]
@@ -459,7 +461,14 @@ pub mod feedback {
 pub mod theme {
     use gpui::actions;
 
-    actions!(theme, [ToggleMode]);
+    actions!(
+        theme,
+        [
+            // SUZURI: the command list searches and shows these sentences.
+            /// Switches between the light and the dark theme.
+            ToggleMode
+        ]
+    );
 }
 
 pub mod theme_selector {
@@ -527,7 +536,8 @@ pub mod buffer_search {
     use schemars::JsonSchema;
     use serde::Deserialize;
 
-    /// Opens the buffer search interface with the specified configuration.
+    // SUZURI: in words the command list can be asked in.
+    /// Finds text in the open file. Opens the search bar with the specified configuration.
     #[derive(PartialEq, Clone, Deserialize, JsonSchema, Action)]
     #[action(namespace = buffer_search)]
     #[serde(deny_unknown_fields)]
@@ -807,6 +817,8 @@ pub mod outline {
     actions!(
         outline,
         [
+            // SUZURI: the command list searches and shows these sentences.
+            /// Shows the contents of the open file, in a note its headings, to go to one.
             #[action(name = "Toggle")]
             ToggleOutline
         ]
