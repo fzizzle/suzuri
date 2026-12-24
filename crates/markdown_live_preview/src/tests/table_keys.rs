@@ -5,7 +5,7 @@ use super::column::{bounds, draw, open};
 use super::note_files::Vault;
 use super::*;
 use editor::actions::{Backspace, MoveRight, Newline, Paste};
-use gpui::MouseButton;
+use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, point, px};
 
 const NOTE: &str = "top\n\n| a | b |\n| - | - |\n| 1 | 2 |\n| 3 | 4 |\n\nend\n";
 
@@ -130,4 +130,39 @@ async fn test_a_field_stays_open_while_another_window_is_in_front(cx: &mut TestA
         assert!(written.contains(back), "{written}");
         assert_eq!(written.matches("CD").count(), 1);
     }
+}
+
+#[gpui::test]
+async fn test_a_double_click_on_a_column_handle_selects_the_column(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    set_note(&mut vault, NOTE);
+    let cell = bounds(&mut vault, "mdlp-cell-0-0");
+    let handle = bounds(&mut vault, "mdlp-column-handle-0");
+    let position = point(handle.left() + px(6.), handle.center().y);
+    for click_count in [1, 2] {
+        vault.cx.simulate_event(MouseDownEvent {
+            position,
+            button: MouseButton::Left,
+            modifiers: Modifiers::none(),
+            click_count,
+            first_mouse: false,
+        });
+        vault.cx.simulate_event(MouseUpEvent {
+            position,
+            button: MouseButton::Left,
+            modifiers: Modifiers::none(),
+            click_count,
+        });
+        draw(&mut vault);
+        assert_eq!(text(&mut vault), NOTE);
+        assert_eq!(selected_unit(&mut vault), Some(TableUnit::Column(0)));
+        assert_eq!(
+            bounds(&mut vault, "mdlp-cell-0-0"),
+            cell,
+            "nothing moves under the pointer"
+        );
+    }
+    click(&mut vault, "mdlp-unit-delete");
+    let without_column = "top\n\n| b |\n| --- |\n| 2 |\n| 4 |\n\nend\n";
+    assert_eq!(text(&mut vault), without_column);
 }

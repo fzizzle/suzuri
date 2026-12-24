@@ -7752,7 +7752,9 @@ fn render_table_block(
                             .selected_table_unit
                             .as_ref()
                             .is_some_and(|selection| selection.unit == unit);
-                        addon.selected_table_unit = (!already).then(|| TableUnitSelection {
+                        // The first click of two has selected it.
+                        let is_selected = !already || event.click_count > 1;
+                        addon.selected_table_unit = is_selected.then(|| TableUnitSelection {
                             table_range: unit_table_range.clone(),
                             unit,
                         });
@@ -8013,6 +8015,7 @@ fn render_table_block(
                 let enabled = action.is_some();
                 div()
                     .id(id)
+                    .debug_selector(move || id.into())
                     .px_1()
                     .py_0p5()
                     .rounded_sm()
@@ -8046,7 +8049,9 @@ fn render_table_block(
                             })
                     })
             };
-        let controls = selected_unit.filter(|_| editable).map(|unit| {
+        // Beside the table and not above it, or the table would move under the
+        // pointer, and the second click of two would be on the button.
+        let delete_button = selected_unit.map(|unit| {
             let rows_len = structure.rows.len();
             let columns_len = structure.header.len();
             let delete = match unit {
@@ -8056,11 +8061,10 @@ fn render_table_block(
                 TableUnit::Column(column) => (columns_len > 1 && column < columns_len)
                     .then_some((TableStructuralChange::DeleteColumn(column), None)),
             };
-            h_flex().gap_1().pb_1().pl(handle_width).child(unit_button(
-                "mdlp-unit-delete",
-                IconName::Trash,
-                delete,
-            ))
+            h_flex()
+                .h(gpui::px(22.))
+                .justify_center()
+                .child(unit_button("mdlp-unit-delete", IconName::Trash, delete))
         });
 
         let apply_boundary_drop = |weak: WeakEntity<Editor>,
@@ -8171,7 +8175,6 @@ fn render_table_block(
                 .on_drop::<TableRowDrag>(container_row_drop)
                 .on_drop::<TableColumnDrag>(container_column_drop)
             })
-            .children(controls)
             .child(
                 h_flex()
                     .items_stretch()
@@ -8240,6 +8243,7 @@ fn render_table_block(
                                                 .log_err();
                                         }),
                                 )
+                                .children(delete_button)
                                 .child(
                                     // Add column to the right.
                                     div()
@@ -8322,7 +8326,7 @@ fn render_table_block(
             block_cx.app,
         );
         // At its left edge, so that the table takes its content width and the
-        // add-row strip and controls hug the grid.
+        // add-row strip hugs the grid.
         column::with_even_room()
             .items_start()
             .pl(table_left - handle_width)
