@@ -280,3 +280,29 @@ async fn test_the_middle_button_pastes_into_a_cell_and_over_no_widget(cx: &mut T
         note
     );
 }
+
+/// Pressed in the text, the middle button selects there, and pastes nothing where it is let go.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[gpui::test]
+async fn test_the_middle_button_let_go_over_a_cell_ends_its_selection(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    let note = format!("top line\n\n{TABLE}\n\nend\n");
+    set_note(&mut vault, &note);
+    vault
+        .cx
+        .update(|_, cx| cx.write_to_primary(ClipboardItem::new_string("word".into())));
+    let from = margin_beside(&mut vault, Left, 0.) + point(px(120.), px(-30.));
+    let to = bounds(&mut vault, "mdlp-cell-0-1").center();
+    let button = MouseButton::Middle;
+    vault
+        .cx
+        .simulate_mouse_down(from, button, Modifiers::none());
+    draw(&mut vault);
+    vault.cx.simulate_mouse_move(to, button, Modifiers::none());
+    vault.cx.simulate_mouse_up(to, button, Modifiers::none());
+    draw(&mut vault);
+    vault.editor.read_with(vault.cx, |editor, _| {
+        assert!(!editor.has_pending_selection(), "the selection has ended");
+    });
+    assert_eq!(finished_note(&mut vault), note);
+}

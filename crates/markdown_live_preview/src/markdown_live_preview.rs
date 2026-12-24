@@ -7938,7 +7938,11 @@ fn render_table_block(
                 cell = cell
                     .when(editable, |this| {
                         this.on_mouse_up(MouseButton::Middle, move |_, window, cx| {
-                            if let Some(text) = middle_click_text(cx) {
+                            // Pressed in the text, it has been selecting there.
+                            let is_selecting = paste_editor
+                                .read_with(cx, |editor, _| editor.has_pending_selection())
+                                .unwrap_or(true);
+                            if !is_selecting && let Some(text) = middle_click_text(cx) {
                                 cx.stop_propagation();
                                 let cell = paste_range.clone();
                                 write_in_cell(&paste_editor, cell, &text, window, cx);
