@@ -606,3 +606,54 @@ async fn test_a_match_is_not_left_under_a_layer(cx: &mut TestAppContext) {
     let found = place_of(covered, &mut cx);
     assert!(found.end < foot.top(), "{found:?} {foot:?}");
 }
+
+#[gpui::test]
+async fn test_a_turned_page_passes_nothing_under_a_layer(cx: &mut TestAppContext) {
+    let note = (0..120)
+        .map(|index| format!("Line {index}.\n\n"))
+        .collect::<String>();
+    let mut cx = open(&format!("ˇ{note}"), cx).await;
+    press(&mut cx, crate::reading::ToggleReadingMode);
+    let layer = TestLayer {
+        text: FormulaText::new(&[TextPart::Text("many words ".repeat(60).into())]),
+        ..TestLayer::new(0)
+    };
+    attach(layer, &mut cx);
+    let foot = bounds(FOOT, &mut cx);
+    assert!(foot.size.height > px(200.), "{foot:?}");
+    let page = page(&mut cx);
+    // The first and the last line that can be read in full.
+    let lines_read = |cx: &mut EditorTestContext| {
+        draw(cx);
+        cx.update_editor(|editor, window, cx| {
+            let map = editor.display_snapshot(cx);
+            let mut read = (0..120).filter(|index| {
+                let start = note.find(&format!("Line {index}.")).expect("in the note");
+                let start = map.buffer_snapshot().anchor_after(MultiBufferOffset(start));
+                let place = editor.window_y_of_text(start, &map, window, cx);
+                place.is_some_and(|y| y.start >= page.top() && y.end <= foot.top())
+            });
+            let first = read.next().expect("a line is on the page");
+            (first, read.last().unwrap_or(first))
+        })
+    };
+
+    let (first, last) = lines_read(&mut cx);
+    assert_eq!(first, 0);
+    press(&mut cx, editor::actions::MovePageDown::default());
+    let (next_first, next_last) = lines_read(&mut cx);
+    assert!(next_first <= last + 1, "{last}, then {next_first}");
+    assert!(next_last > last, "the page was turned");
+    press(&mut cx, editor::actions::MovePageDown::default());
+    let (later_first, _) = lines_read(&mut cx);
+    assert!(
+        later_first <= next_last + 1,
+        "{next_last}, then {later_first}"
+    );
+    press(&mut cx, editor::actions::MovePageUp::default());
+    let (_, before_last) = lines_read(&mut cx);
+    assert!(
+        before_last + 1 >= later_first,
+        "{later_first}, then {before_last}"
+    );
+}
