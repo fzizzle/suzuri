@@ -166,6 +166,8 @@ pub struct ScrollManager {
     _save_scroll_position_task: Task<()>,
     // SUZURI: Until anything scrolls. See `note_place.rs`.
     pub(crate) opened_at: Option<crate::note_place::OpenedAt>,
+    // SUZURI: How many of the visible lines are under what is drawn over the foot of the text.
+    pub(crate) covered_line_count: f64,
 }
 
 impl ScrollManager {
@@ -189,7 +191,8 @@ impl ScrollManager {
             forbid_vertical_scroll: false,
             minimap_thumb_state: None,
             _save_scroll_position_task: Task::ready(()),
-            opened_at: None, // SUZURI
+            opened_at: None,        // SUZURI
+            covered_line_count: 0., // SUZURI
         }
     }
 
@@ -317,10 +320,14 @@ impl ScrollManager {
         cx: &mut Context<Editor>,
     ) -> WasScrolled {
         let scroll_top = scroll_position.y.max(0.);
+        // SUZURI: The last line can be scrolled out from under what is drawn over the foot.
+        let visible_line_count = self
+            .visible_line_count
+            .map(|line_count| line_count - self.covered_line_count);
         let scroll_top = match scroll_beyond_last_line {
             ScrollBeyondLastLine::OnePage => scroll_top,
             ScrollBeyondLastLine::Off => {
-                if let Some(height_in_lines) = self.visible_line_count {
+                if let Some(height_in_lines) = visible_line_count {
                     // SUZURI: Native line typography must share row geometry with editor input and painting.
                     scroll_top.min(map.max_scroll_row(height_in_lines, 0.0))
                 } else {
@@ -328,7 +335,7 @@ impl ScrollManager {
                 }
             }
             ScrollBeyondLastLine::VerticalScrollMargin => {
-                if let Some(height_in_lines) = self.visible_line_count {
+                if let Some(height_in_lines) = visible_line_count {
                     scroll_top.min(map.max_scroll_row(height_in_lines, self.vertical_scroll_margin))
                 } else {
                     scroll_top

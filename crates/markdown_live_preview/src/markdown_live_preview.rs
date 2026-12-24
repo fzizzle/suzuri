@@ -1417,6 +1417,15 @@ impl Addon for LivePreviewAddon {
         Some(reading::show_result)
     }
 
+    fn covered_foot(&self) -> Pixels {
+        // A page is moved by its keys, which leave room for it themselves.
+        if self.reading.on {
+            Pixels::ZERO
+        } else {
+            self.covered_foot.get()
+        }
+    }
+
     fn link_at(
         &self,
         offset: MultiBufferOffset,

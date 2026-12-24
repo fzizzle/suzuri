@@ -33,6 +33,8 @@ struct TestLayer {
     text: FormulaText,
     formula: RefCell<Option<SharedString>>,
     width: Pixels,
+    /// At least.
+    height: Pixels,
 }
 
 impl TestLayer {
@@ -44,6 +46,7 @@ impl TestLayer {
             text: FormulaText::new(&[]),
             formula: RefCell::new(None),
             width: px(300.),
+            height: px(40.),
         }
     }
 }
@@ -74,7 +77,7 @@ impl PageLayer for TestLayer {
                 v_flex()
                     .debug_selector(|| FOOT.into())
                     .w_full()
-                    .min_h(px(40.))
+                    .min_h(self.height)
                     .child(
                         div()
                             .debug_selector(|| WORDS.into())
@@ -553,4 +556,127 @@ async fn test_the_end_of_a_page_is_not_under_a_layer(cx: &mut TestAppContext) {
             .expect("the note is drawn")
     });
     assert!((last.end - foot.bottom()).abs() < px(2.), "{last:?}");
+}
+
+/// Eighty lines, and a layer that is higher than the lines the editor keeps below the cursor.
+async fn open_long_note(cx: &mut TestAppContext) -> EditorTestContext {
+    let lines = (0..80)
+        .map(|index| format!("Line {index}."))
+        .collect::<Vec<_>>();
+    open(&format!("ˇ{}", lines.join("\n")), cx).await
+}
+
+fn high_layer() -> TestLayer {
+    TestLayer {
+        height: px(160.),
+        ..TestLayer::new(0)
+    }
+}
+
+/// Where the line of the cursor is, and where the text that can be seen ends.
+fn cursor_and_foot(cx: &mut EditorTestContext) -> (Range<Pixels>, Pixels) {
+    let foot = bounds(FOOT, cx).top();
+    let cursor = cx.update_editor(|editor, window, cx| {
+        let map = editor.display_snapshot(cx);
+        let cursor = editor.selections.newest_anchor().head();
+        editor
+            .window_y_of_text(cursor, &map, window, cx)
+            .expect("the note is drawn")
+    });
+    (cursor, foot)
+}
+
+#[track_caller]
+fn assert_cursor_above_foot(cx: &mut EditorTestContext) {
+    let top = page(cx).top();
+    let (cursor, foot) = cursor_and_foot(cx);
+    assert!(
+        cursor.start >= top - px(1.) && cursor.end <= foot + px(1.),
+        "{cursor:?} between {top:?} and {foot:?}"
+    );
+}
+
+#[gpui::test]
+async fn test_the_cursor_is_not_under_a_layer(cx: &mut TestAppContext) {
+    let mut cx = open_long_note(cx).await;
+    attach(high_layer(), &mut cx);
+
+    // From line to line, and to the end, where there may be no room below the text.
+    for _ in 0..40 {
+        press(&mut cx, zed_actions::editor::MoveDown);
+        assert_cursor_above_foot(&mut cx);
+    }
+    for scroll_beyond_last_line in [
+        settings::ScrollBeyondLastLine::OnePage,
+        settings::ScrollBeyondLastLine::VerticalScrollMargin,
+        settings::ScrollBeyondLastLine::Off,
+    ] {
+        cx.update(|_, cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.editor.scroll_beyond_last_line = Some(scroll_beyond_last_line);
+                });
+            });
+        });
+        press(&mut cx, editor::actions::MoveToBeginning);
+        press(&mut cx, editor::actions::MoveToEnd);
+        assert_cursor_above_foot(&mut cx);
+        cx.update_editor(|editor, window, cx| editor.insert("\nmore", window, cx));
+        draw(&mut cx);
+        assert_cursor_above_foot(&mut cx);
+    }
+}
+
+#[gpui::test]
+async fn test_a_layer_moves_the_text_only_from_under_itself(cx: &mut TestAppContext) {
+    let mut cx = open_long_note(cx).await;
+    let scrolled =
+        |cx: &mut EditorTestContext| cx.update_editor(|editor, _, cx| editor.scroll_position(cx).y);
+    let put_cursor = |cx: &mut EditorTestContext, row: u32| {
+        cx.update_editor(|editor, window, cx| {
+            let place = Point::new(row, 0)..Point::new(row, 0);
+            editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+                selections.select_ranges([place]);
+            });
+        });
+        draw(cx);
+    };
+    let scroll_to = |cx: &mut EditorTestContext, row: f64| {
+        cx.update_editor(|editor, window, cx| {
+            editor.set_scroll_position(gpui::point(0., row), window, cx);
+        });
+        draw(cx);
+    };
+
+    // Where it does not come to the cursor, nothing moves.
+    scroll_to(&mut cx, 20.);
+    put_cursor(&mut cx, 22);
+    attach(high_layer(), &mut cx);
+    assert_eq!(scrolled(&mut cx), 20.);
+    detach(&mut cx);
+
+    // On the last line that is seen.
+    let visible = cx.update_editor(|editor, _, _| editor.visible_line_count().expect("drawn"));
+    put_cursor(&mut cx, 20 + visible as u32 - 1);
+    assert_eq!(scrolled(&mut cx), 20.);
+    let layer = attach(high_layer(), &mut cx);
+    assert!(scrolled(&mut cx) > 20.);
+    assert_cursor_above_foot(&mut cx);
+
+    // Who has scrolled the cursor under it, or out of sight, stays there.
+    for row in [20., 0., 60.] {
+        scroll_to(&mut cx, row);
+        for _ in 0..3 {
+            draw(&mut cx);
+        }
+        assert_eq!(scrolled(&mut cx), row);
+    }
+    for row in [0., 60.] {
+        layer.draws.set(false);
+        scroll_to(&mut cx, row);
+        layer.draws.set(true);
+        draw(&mut cx);
+        draw(&mut cx);
+        assert_eq!(scrolled(&mut cx), row);
+    }
 }
