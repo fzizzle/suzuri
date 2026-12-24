@@ -1490,3 +1490,34 @@ async fn test_a_click_in_the_gutter_beside_a_quote_selects_its_lines(cx: &mut Te
     assert_eq!(selected.start, Point::new(2, 0));
     assert!(selected.end.row > 2, "{selected:?}");
 }
+
+#[gpui::test]
+async fn test_what_is_dropped_on_a_note_that_cannot_be_written_opens(cx: &mut TestAppContext) {
+    let mut vault = read(cx, &[("Note.md", "words\n")], "Note.md").await;
+    let picture = gpui::ExternalPaths([vault.folder.join("beam.png")].into_iter().collect());
+    let pane = vault
+        .workspace
+        .read_with(vault.cx, |workspace, _| workspace.active_pane().clone());
+    let takes_picture = |vault: &mut Vault| {
+        let editor = vault.editor.clone();
+        pane.update_in(vault.cx, |pane, window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.handle_drop(pane, &picture, window, cx)
+            })
+        })
+    };
+    vault.editor.update(vault.cx, |editor, cx| {
+        let buffer = editor.buffer().read(cx).as_singleton().expect("one file");
+        buffer.update(cx, |buffer, cx| buffer.set_capability(Capability::Read, cx));
+    });
+    assert!(!takes_picture(&mut vault));
+    assert_eq!(text(&mut vault), "words\n");
+    vault.editor.update(vault.cx, |editor, cx| {
+        let buffer = editor.buffer().read(cx).as_singleton().expect("one file");
+        buffer.update(cx, |buffer, cx| {
+            buffer.set_capability(Capability::ReadWrite, cx)
+        });
+    });
+    assert!(takes_picture(&mut vault));
+    assert!(text(&mut vault).contains("![](beam.png)"));
+}
