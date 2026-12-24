@@ -4,22 +4,48 @@
 name: Suzuri study tools for Linux
 on:
   push:
-    branches: [study-tools, voice-part-1]
+    branches: [study-tools]
 permissions:
   contents: read
 jobs:
+  # The speech program hardly ever changes. One that was built from the same
+  # sources and has spoken and listened before goes into the new app as it is.
+  find-speech:
+    if: github.repository == 'fzizzle/suzuri'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      name: ${{ steps.find.outputs.name }}
+      run: ${{ steps.find.outputs.run }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          name="voice-prefix-linux-$(script/voice-helper-key)"
+          run="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$name&per_page=100" --jq '
+            [.artifacts[] | select(.expired | not)
+              | select(.workflow_run.head_repository_id == .workflow_run.repository_id)]
+            | max_by(.created_at) | .workflow_run.id // empty')"
+          echo "$name: ${run:-has to be built}"
+          printf 'name=%s\nrun=%s\n' "$name" "$run" >> "$GITHUB_OUTPUT"
+
   # Builds the speech program with its real engines, which nobody has to build
   # on their own computer, and lets it speak and listen.
   voice-helper:
-    if: github.repository == 'fzizzle/suzuri'
+    needs: find-speech
+    if: needs.find-speech.outputs.run == ''
     # Old enough for the libraries to run wherever the app does.
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     concurrency:
-      # On the branch of the voice mode, a push that asks for the app stands apart:
-      # a later one that does not would end this job, and the app would never be
-      # built.
-      group: suzuri-voice-helper-${{ github.ref_name }}${{ github.ref_name != 'study-tools' && contains(github.event.head_commit.message, '[app]') && '-app' || '' }}
+      group: suzuri-voice-helper-${{ github.ref_name }}
       cancel-in-progress: true
     defaults:
       run:
@@ -118,21 +144,22 @@ jobs:
 
       - uses: actions/upload-artifact@v6
         with:
-          name: voice-prefix
-          retention-days: 14
+          name: ${{ needs.find-speech.outputs.name }}
+          retention-days: 90
           if-no-files-found: error
           path: voice-prefix.tar.gz
 
   linux:
-    needs: voice-helper
-    # On the branch of the voice mode only when it is asked for, because it takes
-    # half an hour.
+    needs: [find-speech, voice-helper]
     if: >-
-      github.repository == 'fzizzle/suzuri' &&
-      (github.ref_name == 'study-tools' || contains(github.event.head_commit.message, '[app]'))
+      !cancelled() && needs.find-speech.result == 'success' &&
+      (needs.voice-helper.result == 'success' || needs.voice-helper.result == 'skipped')
+    permissions:
+      contents: read
+      actions: read
     concurrency:
       group: suzuri-study-linux-${{ github.ref_name }}
-      cancel-in-progress: ${{ github.ref_name == 'study-tools' }}
+      cancel-in-progress: true
     # The oldest hosted image still offered, as suzuri-release.yml uses.
     runs-on: ubuntu-22.04
     timeout-minutes: 350
@@ -148,11 +175,12 @@ jobs:
 
       # Hosted Ubuntu images leave roughly 20G free, and a release build of
       # the workspace needs more. Toolchains nothing here uses are the
-      # cheapest space to reclaim.
+      # cheapest space to reclaim, and nobody has to wait for it.
       - name: Free disk space
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
           df -h /
+          nohup sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL > /dev/null 2>&1 &
 
       - name: Install build dependencies
         run: ./script/linux
@@ -179,10 +207,33 @@ jobs:
           key: study-linux-x86_64
           cache-on-failure: true
 
-      - name: Fetch the speech program of the job before
+      # Our own crates, which the cache above leaves out. Each is taken from the
+      # last build as long as neither it nor anything it uses has changed. It is
+      # turned on here, because the name of the cache above depends on such
+      # variables.
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.20.1
+      - name: Use it
+        run: |
+          {
+            echo RUSTC_WRAPPER=sccache
+            echo SCCACHE_GHA_ENABLED=true
+            echo SCCACHE_GHA_VERSION=study-linux
+            echo SCCACHE_IGNORE_SERVER_IO_ERROR=1
+          } >> "$GITHUB_ENV"
+      # The list only changes with what is listed.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/licenses.md
+          key: licenses-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'script/generate-licenses', 'script/licenses/**', 'assets/themes/LICENSES', 'assets/icons/LICENSES') }}
+
+      - name: Fetch the speech program
         uses: actions/download-artifact@v7
         with:
-          name: voice-prefix
+          name: ${{ needs.find-speech.outputs.name }}
+          run-id: ${{ needs.find-speech.outputs.run || github.run_id }}
+          github-token: ${{ github.token }}
           path: ${{ runner.temp }}
 
       - name: Unpack it for the tarball
@@ -191,8 +242,39 @@ jobs:
           tar -xzf "$RUNNER_TEMP/voice-prefix.tar.gz" -C "$RUNNER_TEMP/voice-prefix"
           echo "SUZURI_VOICE_PREFIX=$RUNNER_TEMP/voice-prefix" >> "$GITHUB_ENV"
 
+      # The app as it is meant to be, but without the server for remote work, which
+      # nobody uses here and which took as long as the app. The command line tool
+      # is built with the features of the app, so that its crates are there
+      # already. The script is changed here only, so that it stays as upstream has
+      # it.
       - name: Build tarball
-        run: ./script/bundle-linux
+        run: |
+          python3 - <<'END'
+          path = "script/bundle-linux"
+          text = open(path).read()
+          def change(old, new):
+              global text
+              assert text.count(old) == 1, old
+              text = text.replace(old, new)
+          change("\nscript/generate-licenses\n", """
+          if [[ -s ~/licenses.md ]]; then
+              cp ~/licenses.md assets/licenses.md
+          else
+              script/generate-licenses
+              cp assets/licenses.md ~/licenses.md
+          fi
+          """)
+          change('--target "${target_triple}" --package cli\n', '--target "${target_triple}" --package zed --package cli --bin cli\n')
+          server = '"${target_dir}/${remote_server_triple}/release/remote-server"'
+          change('cargo --config .cargo/bundle-config.toml build --release --target "${remote_server_triple}" --package remote_server\n', "")
+          change(f'llvm-objcopy --only-keep-debug {server} "${{target_dir}}/${{remote_server_triple}}/release/remote-server.dbg"\n', "")
+          change(f"if ldd {server} | grep -q 'libcrypto\\|libssl'; then", "if false; then")
+          change(f'llvm-objcopy --strip-debug --discard-all {server} "${{temp_dir}}/remote_server"\n', "")
+          change('gzip -f --stdout --best "${temp_dir}/remote_server" > "${target_dir}/zed-remote-server-linux-${arch}.gz"\n', "")
+          open(path, "w").write(text)
+          END
+          ./script/bundle-linux --skip-sentry
+          sccache --show-stats
 
       # GLIBCXX_3.4.35 is what Zed's own tarball bundles; anything older has
       # already failed on current Arch and Ubuntu (#136).

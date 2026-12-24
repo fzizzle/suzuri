@@ -1,10 +1,10 @@
 # The tests of the voice mode on a Mac: the talk itself and what is drawn of it.
 # The speech program has its own in suzuri-study-mac.yml. They stand apart so
 # that nobody waits for these before trying the app.
-name: Suzuri voice mode tests on Apple Silicon
+name: Suzuri voice mode tests on a Mac
 on:
   push:
-    branches: [study-tools, voice-part-1]
+    branches: [study-tools]
     paths:
       - crates/suzuri_voice/**
       - crates/suzuri_voice_ui/**
@@ -14,12 +14,13 @@ permissions:
 jobs:
   voice-tests:
     if: github.repository == 'fzizzle/suzuri'
-    runs-on: macos-15
+    # Nothing in it depends on the processor, and GitHub hardly ever has a Mac with
+    # Apple Silicon free.
+    runs-on: macos-15-intel
     timeout-minutes: 120
     concurrency:
       group: suzuri-voice-tests-mac-${{ github.ref_name }}
-      # Mac runners are few, so what has begun may end.
-      cancel-in-progress: false
+      cancel-in-progress: true
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -35,7 +36,7 @@ jobs:
           echo "using $xcode, macOS SDK $(xcrun --sdk macosx --show-sdk-version)"
       - uses: Swatinem/rust-cache@v2
         with:
-          key: voice-tests-arm64
+          key: voice-tests
           cache-on-failure: true
       - uses: taiki-e/install-action@a6b2e2dcd845ddd7f509ce4f3ed3d922b80cc5d9
         with:
