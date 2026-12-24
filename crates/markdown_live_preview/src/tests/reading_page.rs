@@ -210,3 +210,64 @@ async fn test_a_task_box_is_seen_without_borders(cx: &mut TestAppContext) {
     cx.executor().run_until_parked();
     assert!(cx.cx.debug_bounds("mdlp-task-frame").is_some());
 }
+
+#[gpui::test]
+async fn test_a_rule_is_seen_in_every_theme(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state("ˇabove\n\n---\n\nbelow");
+    for (background, muted, border) in [
+        // The last is that of a theme or of settings that hide all borders.
+        ("#1c1d28ff", "#b1b3b5ff", "#00000000"),
+        ("#1c1d28ff", "#b1b3b5ff", "#2f303dff"),
+        ("#fcfcfcff", "#8a8986ff", "#00000000"),
+        ("#282c33ff", "#a9afbcff", "#464b57ff"),
+    ] {
+        cx.update(|_, cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.theme.experimental_theme_overrides =
+                        Some(settings::ThemeStyleContent {
+                            colors: settings::ThemeColorsContent {
+                                border: Some(border.to_string().into()),
+                                border_variant: Some(border.to_string().into()),
+                                text_muted: Some(muted.to_string().into()),
+                                editor_background: Some(background.to_string().into()),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        });
+                });
+            });
+        });
+        for look in ["writing", "reading"] {
+            cx.executor().run_until_parked();
+            cx.update_editor(|_, _, cx| cx.notify());
+            cx.executor().run_until_parked();
+            let rule = cx.cx.debug_bounds("mdlp-rule").expect("the rule is drawn");
+            assert!(rule.size.height <= px(1.), "{look}: {rule:?}");
+            let (quads, scale) =
+                cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
+            let color = quads
+                .iter()
+                .find(|quad| {
+                    // Painted on whole pixels.
+                    let place = quad.bounds.origin - rule.scale(scale).origin;
+                    let size = quad.bounds.size - rule.size.scale(scale);
+                    [place.x, place.y, size.width, size.height]
+                        .iter()
+                        .all(|difference| difference.0.abs() <= 1.)
+                })
+                .and_then(|quad| quad.background.as_solid())
+                .expect("the rule has a colour");
+            let paper = gpui::Hsla::from(
+                gpui::Rgba::try_from(background).expect("the background is a colour"),
+            );
+            let seen = super::frames_page::contrast(paper.blend(color), paper);
+            assert!(
+                (1.25..2.).contains(&seen),
+                "{look} on {background}: {seen}, neither hidden nor loud"
+            );
+            toggle(&mut cx);
+        }
+    }
+}

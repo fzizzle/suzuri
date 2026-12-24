@@ -8754,18 +8754,13 @@ fn render_rule_block(
         let editor = editor.clone();
         let start = range.start;
         let look = Look::of_weak(&editor, block_cx.app);
-        let (border_color, height, thickness) = match look {
-            Look::Writing => (
-                block_cx.app.theme().colors().border,
-                block_cx.line_height,
-                gpui::px(2.),
-            ),
-            Look::Reading => (
-                reading::page::line_color(&editor, block_cx.app),
-                gpui::px(1.),
-                gpui::px(1.),
-            ),
+        let height = match look {
+            Look::Writing => block_cx.line_height,
+            Look::Reading => gpui::px(1.),
         };
+        // The colours of borders are too faint for a line that stands alone, and some themes and
+        // settings hide them.
+        let color = block_cx.app.theme().colors().text_muted.opacity(0.25);
         let gutter_width =
             block_cx.margins.gutter.full_width() + block_cx.em_width * indent_columns as f32;
         div()
@@ -8779,7 +8774,13 @@ fn render_rule_block(
                 MouseButton::Left,
                 reveal_source_on_mouse_down(editor, start),
             )
-            .child(div().flex_1().h(thickness).bg(border_color))
+            .child(
+                div()
+                    .debug_selector(|| "mdlp-rule".into())
+                    .flex_1()
+                    .h(gpui::px(1.))
+                    .bg(color),
+            )
             .into_any_element()
     })
 }
