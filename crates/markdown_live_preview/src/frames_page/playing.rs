@@ -27,6 +27,8 @@ const REST_AT_THE_ENDS: f32 = 0.3;
 const LONGEST_GAP: f32 = 0.25;
 
 pub(super) struct Playing {
+    /// Its line asked for it, and not the reader.
+    pub(super) is_by_itself: bool,
     /// In settings, also between two when only real ones are shown.
     position: f32,
     is_onward: bool,
@@ -43,8 +45,15 @@ pub(super) struct Playing {
 }
 
 impl Playing {
-    fn new(position: f32, diagram: &Diagram, speed: Speed, activation: Subscription) -> Self {
+    fn new(
+        position: f32,
+        diagram: &Diagram,
+        speed: Speed,
+        is_by_itself: bool,
+        activation: Subscription,
+    ) -> Self {
         Self {
+            is_by_itself,
             position,
             is_onward: position < last_setting(diagram),
             rest: 0.,
@@ -144,9 +153,30 @@ fn ordinary_pace(diagram: &Diagram) -> f32 {
 impl DiagramView {
     pub(super) fn toggle_playing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.playing.is_some() {
-            self.stop_playing(cx);
+            self.take_by_hand(cx);
             return;
         }
+        self.start_playing(false, window, cx);
+        if self.playing.is_none() {
+            return;
+        }
+        let others = self
+            .diagrams
+            .update(cx, |diagrams, _| diagrams.all_views())
+            // The note is being closed.
+            .unwrap_or_default();
+        let this = cx.entity();
+        for other in others.iter().filter(|other| **other != this) {
+            other.update(cx, |other, cx| other.stop_playing(cx));
+        }
+    }
+
+    pub(super) fn start_playing(
+        &mut self,
+        is_by_itself: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(diagram) = self.diagram(cx).cloned() else {
             return;
         };
@@ -154,25 +184,16 @@ impl DiagramView {
             return;
         }
         let activation = cx.observe_window_activation(window, |_, _, cx| cx.notify());
-        let speed = self.speed(cx);
-        self.playing = Some(Playing::new(self.position(cx), &diagram, speed, activation));
+        self.playing = Some(Playing::new(
+            self.position(cx),
+            &diagram,
+            self.speed(cx),
+            is_by_itself,
+            activation,
+        ));
         // Or it would play under a hand that still holds it and moves nothing.
         self.drag = None;
         cx.notify();
-
-        let this = cx.weak_entity();
-        let other = self
-            .diagrams
-            .update(cx, |diagrams, _| diagrams.last_played.replace(this.clone()))
-            // The note is being closed.
-            .ok()
-            .flatten();
-        if let Some(other) = other.filter(|other| *other != this) {
-            other
-                .update(cx, |other, cx| other.stop_playing(cx))
-                // Its place in the note is gone.
-                .ok();
-        }
     }
 
     /// Has it come to rest on the nearest setting, if it plays.

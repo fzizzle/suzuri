@@ -60,6 +60,13 @@ pub(super) struct Speeds {
 }
 
 impl Speeds {
+    pub(super) fn in_line(asked: Option<f32>) -> Self {
+        Self {
+            in_line: asked.map(Speed::nearest),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn is_menu_open(&self) -> bool {
         self.menu
             .as_ref()
@@ -78,7 +85,6 @@ impl DiagramView {
     }
 
     /// What the line of the note asks for, in times the ordinary speed.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the line is read elsewhere"))]
     pub(crate) fn set_speed_in_line(&mut self, asked: Option<f32>, cx: &mut Context<Self>) {
         let in_line = asked.map(Speed::nearest);
         if self.speeds.in_line != in_line {

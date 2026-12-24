@@ -26,7 +26,7 @@ pub(super) fn frames(vault: &mut Vault, count: usize) {
 }
 
 /// A scrollbar asks for frames while it fades away.
-fn hide_scrollbars(vault: &mut Vault) {
+pub(super) fn hide_scrollbars(vault: &mut Vault) {
     vault.cx.update(|_, cx| {
         SettingsStore::update_global(cx, |store, cx| {
             store.update_user_settings(cx, |settings| {
