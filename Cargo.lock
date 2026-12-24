@@ -5678,6 +5678,7 @@ dependencies = [
  "smallvec",
  "snippet",
  "sum_tree",
+ "suzuri_notes",
  "suzuri_recovery",
  "task",
  "telemetry",
@@ -7030,6 +7031,7 @@ dependencies = [
  "gpui",
  "gpui_util",
  "log",
+ "nucleo-matcher",
  "path",
 ]
 
@@ -7044,6 +7046,7 @@ dependencies = [
  "nucleo-matcher",
  "parking_lot",
  "path",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -11077,7 +11080,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "citations",
+ "db",
  "editor",
+ "fs",
  "github_releases",
  "gpui",
  "http_client",
@@ -11087,8 +11092,12 @@ dependencies = [
  "project",
  "pulldown-cmark 0.13.6",
  "settings",
+ "sha2 0.10.9",
  "smol",
+ "suzuri_notes",
  "tempfile",
+ "theme",
+ "theme_settings",
  "typeset_preview",
  "util",
  "which",
@@ -15181,6 +15190,7 @@ dependencies = [
  "collections",
  "criterion",
  "editor",
+ "file_finder",
  "file_icons",
  "fs",
  "futures 0.3.34",
@@ -23708,6 +23718,7 @@ dependencies = [
  "smallvec",
  "sqlez",
  "strum 0.28.0",
+ "suzuri_notes",
  "task",
  "telemetry",
  "tempfile",

@@ -17,3 +17,5 @@ gpui.workspace = true
 gpui_util.workspace = true
 path.workspace = true
 log.workspace = true
+# SUZURI: see src/char_bag.rs.
+nucleo.workspace = true

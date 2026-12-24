@@ -1,7 +1,7 @@
 //! Lets the command list answer someone who writes notes and does not know what
 //! the commands are called. Each command carries a sentence that says what it
-//! does: here it is searched, below the names. In a folder of notes the families
-//! of commands that are about programming are left out.
+//! does: here it is searched, below the names. In a folder of notes the commands
+//! that are about programming are left out.
 
 use std::cmp::Reverse;
 
@@ -64,10 +64,59 @@ const PROGRAMMING: &[&str] = &[
     "syntax_tree_view",
 ];
 
+/// Single actions about programming in families that notes need too.
+const PROGRAMMING_ACTIONS: &[&str] = &[
+    // The parts of a program's text
+    "editor::ConfirmRename",
+    "editor::MoveToEndOfLargerSyntaxNode",
+    "editor::MoveToStartOfLargerSyntaxNode",
+    "editor::Rename",
+    "editor::SelectLargerSyntaxNode",
+    "editor::SelectNextSyntaxNode",
+    "editor::SelectPreviousSyntaxNode",
+    "editor::SelectSmallerSyntaxNode",
+    "editor::SelectToEndOfLargerSyntaxNode",
+    "editor::SelectToStartOfLargerSyntaxNode",
+    "editor::ToggleSemanticHighlights",
+    "editor::UnwrapSyntaxNode",
+    // Encodings
+    "editor::ConvertFromBase64",
+    "editor::ConvertToBase64",
+    "editor::ConvertToRot13",
+    "editor::ConvertToRot47",
+    "editor::CopyHighlightJson",
+    // Git
+    "editor::ApplyAllDiffHunks",
+    "editor::ApplyDiffHunk",
+    "editor::CollapseAllDiffHunks",
+    "editor::CopyPermalinkToLine",
+    "editor::ExpandAllDiffHunks",
+    "editor::GoToHunk",
+    "editor::GoToPreviousHunk",
+    "editor::OpenPermalinkToLine",
+    "editor::ToggleAllDiffHunks",
+    "editor::ToggleSelectedDiffHunks",
+    // Running and debugging
+    "editor::DebuggerHoverCollapseSelected",
+    "editor::DebuggerHoverExpandSelected",
+    "editor::DebuggerHoverSelectNext",
+    "editor::DebuggerHoverSelectPrevious",
+    "editor::DisableBreakpoint",
+    "editor::EditLogBreakpoint",
+    "editor::EnableBreakpoint",
+    "editor::ToggleBreakpoint",
+    "projects::OpenDevContainer",
+];
+
+/// The names that go before others which begin with the same word: who types
+/// only "close" means the open note. Who types "pane" does not mean to close it.
+const MEANT_FIRST: &[(&str, &str)] = &[("close", "pane: close active item")];
+
 pub(crate) fn is_about_programming(action_name: &str) -> bool {
-    action_name
-        .split_once("::")
-        .is_some_and(|(family, _)| PROGRAMMING.contains(&family))
+    PROGRAMMING_ACTIONS.contains(&action_name)
+        || action_name
+            .split_once("::")
+            .is_some_and(|(family, _)| PROGRAMMING.contains(&family))
 }
 
 /// Whether the commands about programming are left out of the list for `project`.
@@ -139,7 +188,12 @@ pub(crate) fn rank(
         match Answer::new(command, &query) {
             // The list is sorted by when a command was last used.
             Some(_) if command.usage.is_some() => (Rank::Used, string_match.candidate_id, None),
-            Some(answer) if answer.in_name == query.len() => (Rank::Name, 0, None),
+            Some(answer) if answer.in_name == query.len() => {
+                let is_meant = MEANT_FIRST.iter().any(|(word, name)| {
+                    command.name == *name && query.iter().any(|typed| begins(word, typed))
+                });
+                (Rank::Name, usize::from(!is_meant), None)
+            }
             Some(answer) => (Rank::Sentence, 0, Some(answer.closeness())),
             None => (Rank::Letters, 0, None),
         }
@@ -356,6 +410,49 @@ mod tests {
         }
     }
 
+    /// Over the commands there really are, so that a new or renamed one that comes
+    /// before the expected one is noticed.
+    #[gpui::test]
+    fn test_everyday_words_among_all_commands(cx: &mut gpui::App) {
+        let names = cx.all_action_names().to_vec();
+        for action in PROGRAMMING_ACTIONS {
+            assert!(names.contains(action), "there is no {action}");
+        }
+        let documentation = cx.action_documentation();
+        let mut commands = names
+            .iter()
+            .filter(|name| !is_about_programming(name))
+            // Vim's are only there for those who switch it on.
+            .filter(|name| !name.starts_with("vim::"))
+            .map(|name| command(name, documentation.get(name).copied().unwrap_or_default()))
+            // The panels are not in this program either.
+            .chain([
+                command(
+                    "project_panel::Rename",
+                    "Renames the selected file or directory.",
+                ),
+                command("terminal::RenameTerminal", "Renames the terminal tab."),
+            ])
+            .collect::<Vec<_>>();
+        commands.sort_by_key(|command| command.name.clone());
+        for (typed, expected) in [
+            ("smaller", "zed: decrease buffer font size"),
+            ("bigger", "zed: increase buffer font size"),
+            ("sidebar", "workspace: toggle left dock"),
+            ("side bar", "workspace: toggle left dock"),
+            ("list of files", "workspace: toggle left dock"),
+            ("close", "pane: close active item"),
+            ("close note", "pane: close active item"),
+            ("rename", "project panel: rename"),
+        ] {
+            assert_eq!(
+                first_answer(&commands, typed).as_deref(),
+                Some(expected),
+                "{typed}"
+            );
+        }
+    }
+
     #[test]
     fn test_names_stay_above_sentences() {
         let commands = commands();
@@ -382,6 +479,19 @@ mod tests {
             .map(|answer| answer.string.to_string())
             .collect::<Vec<_>>();
         assert_eq!(names[1], "buffer search: deploy");
+    }
+
+    #[test]
+    fn test_close_is_the_open_note_and_other_words_are_not() {
+        let mut commands = commands();
+        commands.push(command("pane::CloseActiveItem", "Closes the open note."));
+        commands.push(command("pane::CloseAllItems", "Closes all items."));
+        commands.sort_by_key(|command| command.name.clone());
+        let close = Some("pane: close active item");
+        for typed in ["cl", "close"] {
+            assert_eq!(first_answer(&commands, typed).as_deref(), close, "{typed}");
+        }
+        assert_ne!(first_answer(&commands, "pane").as_deref(), close);
     }
 
     #[test]
@@ -450,6 +560,7 @@ mod tests {
             cx.set_global(db::AppDatabase::test_new());
             cx.on_action(|_: &PretendCommit, _| {});
             cx.on_action(|_: &Something, _| {});
+            cx.on_action(|_: &editor::actions::ToggleBreakpoint, _| {});
             SettingsStore::update_global(cx, |store, cx| {
                 store.update_user_settings(cx, |settings| {
                     settings
@@ -491,6 +602,7 @@ mod tests {
 
     const GIT: &str = "git: pretend commit";
     const OTHER: &str = "everyday words: something";
+    const BREAKPOINT: &str = "editor: toggle breakpoint";
 
     fn holds(names: &[String], name: &str) -> bool {
         names.iter().any(|listed| listed == name)
@@ -501,6 +613,7 @@ mod tests {
         let names = listed(json!({ "note.md": "" }), None, None, cx).await;
         assert!(holds(&names, OTHER));
         assert!(!holds(&names, GIT));
+        assert!(!holds(&names, BREAKPOINT));
     }
 
     #[gpui::test]
@@ -508,6 +621,7 @@ mod tests {
         let names = listed(json!({ "main.rs": "" }), None, None, cx).await;
         assert!(holds(&names, OTHER));
         assert!(holds(&names, GIT));
+        assert!(holds(&names, BREAKPOINT));
     }
 
     #[gpui::test]
@@ -536,12 +650,20 @@ mod tests {
 
     #[test]
     fn test_families_about_programming() {
-        for action in ["git::Commit", "agent::NewThread", "debugger::Pause"] {
+        for action in [
+            "git::Commit",
+            "agent::NewThread",
+            "debugger::Pause",
+            "editor::Rename",
+            "projects::OpenDevContainer",
+        ] {
             assert!(is_about_programming(action), "{action}");
         }
         for action in [
             "auto_sync::SyncNow",
+            "editor::SelectAll",
             "markdown::ToggleSheet",
+            "projects::OpenRecentFile",
             "voice::ToggleTalking",
             "workspace::ToggleCenteredLayout",
             "zed::OpenSettings",

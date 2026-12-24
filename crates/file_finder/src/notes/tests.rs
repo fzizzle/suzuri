@@ -283,6 +283,67 @@ async fn test_a_new_name_becomes_a_note_in_the_folder_that_was_meant(cx: &mut Te
 }
 
 #[gpui::test]
+async fn test_a_note_just_made_is_the_note_before(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = open_folder(vault(), cx).await;
+    let cx = &mut cx;
+    let exercise = format!("{TD4}/{TD4_EXERCISE_2}");
+    // With an older note in the history, or the finder lists all notes, newest first.
+    open(&workspace, "10 Courses/Vibrations/Lectures/L01.md", cx).await;
+    open(&workspace, &exercise, cx).await;
+
+    let made = format!("{TD4}/Gauss points.md");
+    find(&workspace, "TD4/Gauss points", cx);
+    cx.dispatch_action(Confirm);
+    cx.run_until_parked();
+    assert_eq!(open_path(&workspace, cx), made);
+    let save = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.save_active_item(workspace::SaveIntent::Save, window, cx)
+    });
+    save.await.unwrap();
+    settle(cx);
+    open(&workspace, &exercise, cx).await;
+
+    let picker = find(&workspace, "", cx);
+    assert_eq!(listed(&picker, cx)[..2], [exercise.clone(), made.clone()]);
+    assert_eq!(chosen(&picker, cx), made);
+    cx.dispatch_action(menu::Cancel);
+    cx.run_until_parked();
+
+    cx.simulate_modifiers_change(cx.read(Modifiers::secondary_key));
+    for _ in 0..2 {
+        cx.dispatch_action(ToggleFileFinder::default());
+        cx.run_until_parked();
+    }
+    cx.simulate_modifiers_change(Modifiers::none());
+    assert_eq!(open_path(&workspace, cx), made);
+}
+
+#[gpui::test]
+async fn test_accents_need_not_be_typed(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = open_folder(
+        json!({
+            "Résumé.md": "",
+            // As a Mac may write it: the accents stand apart from their letters.
+            "Cours": { "E\u{301}le\u{301}ment fini.md": "" },
+            "Recent results.md": "",
+        }),
+        cx,
+    )
+    .await;
+    let cx = &mut cx;
+    for (typed, note) in [
+        ("resume", "Résumé.md"),
+        ("element", "Cours/E\u{301}le\u{301}ment fini.md"),
+        ("élément", "Cours/E\u{301}le\u{301}ment fini.md"),
+    ] {
+        let picker = find(&workspace, typed, cx);
+        assert_eq!(chosen(&picker, cx), note, "{typed}");
+        cx.dispatch_action(menu::Cancel);
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
 async fn test_a_folder_of_code_keeps_the_ways_of_code(cx: &mut TestAppContext) {
     let (workspace, mut cx) = open_folder(
         json!({

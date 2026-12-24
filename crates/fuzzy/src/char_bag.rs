@@ -13,6 +13,13 @@ impl CharBag {
     }
 
     fn insert(&mut self, c: char) {
+        // SUZURI: a letter with an accent counts as the plain one, for which `fuzzy_nucleo`
+        // takes it. `resume` was held to be missing two letters in `Résumé.md`.
+        let c = if c.is_ascii() {
+            c
+        } else {
+            nucleo::chars::normalize(c)
+        };
         let c = simple_lowercase(c);
         if c.is_ascii_lowercase() {
             let mut count = self.0;
@@ -63,5 +70,19 @@ impl From<&[char]> for CharBag {
             bag.insert(*c);
         }
         bag
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_accents_count_as_plain_letters() {
+        for name in ["Résumé.md", "Re\u{301}sume\u{301}.md", "RÉSUMÉ.md"] {
+            assert!(CharBag::from(name).is_superset("resume".into()), "{name}");
+            assert!(CharBag::from(name).is_superset("résumé".into()), "{name}");
+            assert!(!CharBag::from(name).is_superset("xyz".into()), "{name}");
+        }
     }
 }

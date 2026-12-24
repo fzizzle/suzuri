@@ -1,4 +1,7 @@
-use std::sync::Arc;
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use util::rel_path::RelPath;
 use worktree::Snapshot;
@@ -71,6 +74,51 @@ pub fn with_note_ending(path: &RelPath) -> Arc<RelPath> {
         .unwrap_or_else(|_| path.into())
 }
 
+/// What a note that begins with `line` can be called, without an ending: its words, without the
+/// marks of a heading, of bold and the like, and without what some system refuses in a name.
+pub fn name_from_line(line: &str) -> Option<String> {
+    const LONGEST: usize = 60;
+    let plain = line
+        .chars()
+        .filter(|character| !matches!(character, '*' | '`' | '$' | '"' | '?'))
+        .map(|character| match character {
+            '#' | '/' | '\\' | ':' | '<' | '>' | '|' | '[' | ']' | '^' => ' ',
+            _ if character.is_control() => ' ',
+            _ => character,
+        })
+        .collect::<String>();
+    let mut name = String::new();
+    let mut length = 0;
+    for word in plain.split_whitespace() {
+        let word_length = word.chars().count();
+        if name.is_empty() {
+            name.extend(word.chars().take(LONGEST));
+        } else if length + 1 + word_length <= LONGEST {
+            name.push(' ');
+            name.push_str(word);
+        } else {
+            break;
+        }
+        length += 1 + word_length;
+    }
+    // A dot in front hides a file, and Windows drops one at the end.
+    let name = name.trim_matches(['.', ' ']);
+    name.chars()
+        .any(char::is_alphanumeric)
+        .then(|| name.to_string())
+}
+
+/// `path` with a number behind the name: `L05 2.pdf` beside `L05.pdf`.
+pub fn numbered_path(path: &Path, number: usize) -> PathBuf {
+    let mut name = path.file_stem().unwrap_or_default().to_os_string();
+    name.push(format!(" {number}"));
+    if let Some(ending) = path.extension() {
+        name.push(".");
+        name.push(ending);
+    }
+    path.with_file_name(name)
+}
+
 /// Whether what follows the last dot is an ending, and not a part of the name as
 /// in `1. Shape functions`, `Chapter 1.2` or `TD4 Ex. 2`.
 fn has_ending(name: &str) -> bool {
@@ -122,6 +170,42 @@ mod tests {
             "Lectures/beam.svg",
         ] {
             assert_eq!(with_note_ending(rel_path(typed)).as_unix_str(), typed);
+        }
+    }
+
+    #[test]
+    fn test_a_note_is_called_what_its_first_line_says() {
+        for (line, expected) in [
+            ("# Gauss points", Some("Gauss points")),
+            ("  ## **Bold** `code` and $x^2$ ", Some("Bold code and x 2")),
+            ("TD4: Exercise 2 / [[L05]]", Some("TD4 Exercise 2 L05")),
+            ("Loads, springs etc.", Some("Loads, springs etc")),
+            ("1. Résumé", Some("1. Résumé")),
+            ("What is a \"mode\"?", Some("What is a mode")),
+            (".hidden", Some("hidden")),
+            ("---", None),
+            ("#", None),
+            ("", None),
+        ] {
+            assert_eq!(name_from_line(line).as_deref(), expected, "{line}");
+        }
+        let long = "stiffness ".repeat(20);
+        let name = name_from_line(&long).unwrap();
+        assert!(name.len() <= 60 && name.ends_with("stiffness"), "{name}");
+        assert_eq!(
+            name_from_line(&"é".repeat(200)).unwrap().chars().count(),
+            60
+        );
+    }
+
+    #[test]
+    fn test_a_number_goes_before_the_ending() {
+        for (path, expected) in [
+            ("notes/L05.pdf", "notes/L05 2.pdf"),
+            ("notes/Chapter 1.2.md", "notes/Chapter 1.2 2.md"),
+            ("notes/README", "notes/README 2"),
+        ] {
+            assert_eq!(numbered_path(Path::new(path), 2), Path::new(expected));
         }
     }
 }

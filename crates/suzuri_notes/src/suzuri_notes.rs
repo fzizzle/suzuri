@@ -6,4 +6,4 @@ mod folder;
 mod new_note;
 
 pub use folder::{is_folder_of_notes, newest_notes};
-pub use new_note::{new_note_path, with_note_ending};
+pub use new_note::{name_from_line, new_note_path, numbered_path, with_note_ending};

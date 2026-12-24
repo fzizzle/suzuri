@@ -7,11 +7,10 @@ use std::{
 };
 
 use gpui::{BackgroundExecutor, SharedString};
-use nucleo::Utf32Str;
 
 use crate::{
     Cancelled, Case, LengthPenalty, MaxResults, Query, case_penalty, count_case_mismatches,
-    is_cancelled,
+    haystack, is_cancelled,
     matcher::{self, LENGTH_PENALTY},
     positions_from_sorted,
 };
@@ -286,7 +285,7 @@ where
             continue;
         }
 
-        let haystack: Utf32Str = Utf32Str::new(borrowed.string.as_ref(), &mut buf);
+        let haystack = haystack(borrowed.string.as_ref(), &mut buf); // SUZURI
 
         let Some(score) = query.pattern.indices(haystack, matcher, &mut matched_chars) else {
             continue;
@@ -356,6 +355,23 @@ mod tests {
         assert!(matched.contains(&"hello"));
         assert!(matched.contains(&"help"));
         assert!(!matched.contains(&"world"));
+    }
+
+    /// SUZURI: The accents of the second name stand apart from their letters.
+    #[test]
+    fn test_accents_need_not_be_typed() {
+        let candidates = candidates(&["Résumé", "Re\u{301}sume\u{301}", "notes"]);
+        for query in ["resume", "résumé"] {
+            let mut found = match_strings(&candidates, query, options());
+            found.sort_by_key(|found| found.candidate_id);
+            let places = found.iter().map(|found| found.positions.as_slice());
+            assert_eq!(
+                places.collect::<Vec<_>>(),
+                [[0, 1, 3, 4, 5, 6], [0, 1, 4, 5, 6, 7]],
+                "{query}"
+            );
+        }
+        assert!(match_strings(&candidates, "xyz", options()).is_empty());
     }
 
     #[gpui::test]

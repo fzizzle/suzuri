@@ -666,6 +666,23 @@ pub fn init(cx: &mut App) {
     .detach();
 }
 
+/// SUZURI: Whether the name being typed is that of a note when it has no ending: a new file's, or
+/// the new one of a note.
+fn names_a_note(edit_state: &EditState, project: &Project, cx: &App) -> bool {
+    let is_file_to_name = if edit_state.is_new_entry() {
+        !edit_state.is_dir
+    } else {
+        project
+            .worktree_for_id(edit_state.worktree_id, cx)
+            .and_then(|worktree| worktree.read(cx).entry_for_id(edit_state.entry_id))
+            .is_some_and(|entry| {
+                let ending = entry.path.extension().unwrap_or_default();
+                entry.is_file() && ending.eq_ignore_ascii_case("md")
+            })
+    };
+    is_file_to_name && suzuri_notes::is_folder_of_notes(project, cx)
+}
+
 fn set_sort_mode(workspace: &Workspace, mode: ProjectPanelSortMode, cx: &mut App) {
     let fs = workspace.app_state().fs.clone();
     update_settings_file(fs, cx, move |settings, _| {
@@ -2238,12 +2255,9 @@ impl ProjectPanel {
             };
 
             let project = self.project.read(cx);
-            // SUZURI: begin. In a folder of notes a new file without an ending is a note.
-            let note = (edit_state.is_new_entry()
-                && !edit_state.is_dir
-                && !trimmed_filename.ends_with('/')
-                && suzuri_notes::is_folder_of_notes(project, cx))
-            .then(|| suzuri_notes::with_note_ending(filename));
+            // SUZURI: begin. In a folder of notes a file named without an ending is a note.
+            let note = (!trimmed_filename.ends_with('/') && names_a_note(edit_state, project, cx))
+                .then(|| suzuri_notes::with_note_ending(filename));
             let filename = note.as_deref().unwrap_or(filename);
             // SUZURI: end
             if let Some(worktree) = project.worktree_for_id(edit_state.worktree_id, cx)
@@ -2323,11 +2337,8 @@ impl ProjectPanel {
         edit_state.is_dir =
             edit_state.is_dir || (edit_state.is_new_entry() && filename_indicates_dir);
         let is_dir = edit_state.is_dir;
-        // SUZURI: in a folder of notes a new file without an ending is a note.
-        let filename = if is_new_entry
-            && !is_dir
-            && suzuri_notes::is_folder_of_notes(self.project.read(cx), cx)
-        {
+        // SUZURI: in a folder of notes a file named without an ending is a note.
+        let filename = if names_a_note(edit_state, self.project.read(cx), cx) {
             suzuri_notes::with_note_ending(&filename)
         } else {
             filename
