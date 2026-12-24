@@ -359,3 +359,102 @@ async fn test_the_rows_of_a_wrapped_cell_stand_where_its_column_aligns_them(
         toggle_reading(&mut vault);
     }
 }
+
+#[gpui::test]
+async fn test_typing_never_moves_the_column_sideways(cx: &mut TestAppContext) {
+    // A paragraph of formulas that was never on the screen is measured much wider than the
+    // column, since the width of a formula is only known once it was drawn. The formula in the
+    // typed line is needed too: the signs of the test font have one width, and without it the
+    // typed row would be the longest one.
+    let far = "a $b+c+d+e+f+g+h+i+j$ ".repeat(80);
+    let short = "short\n\n".repeat(100);
+    let note = format!("{short}{far}\n\n{short}Start $b+c+d+e+f+g+h+i+j$ ");
+    let mut vault = open(cx, &note).await;
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        editor.move_to_end(&editor::actions::MoveToEnd, window, cx);
+        window.focus(&editor.focus_handle(cx), cx);
+    });
+    draw(&mut vault);
+    let state = |vault: &mut Vault| {
+        vault.editor.update(vault.cx, |editor, cx| {
+            (editor.scroll_position(cx).x, editor.window_x_of_lines())
+        })
+    };
+    let (_, lines) = state(&mut vault);
+    for index in 0..160 {
+        vault
+            .cx
+            .simulate_input(if index % 2 == 0 { " " } else { "m" });
+        draw(&mut vault);
+        let (scrolled, now) = state(&mut vault);
+        assert_eq!(scrolled, 0., "after {index} signs");
+        assert_eq!(now, lines, "after {index} signs");
+    }
+}
+
+/// Where the middle of the line of `text` is.
+fn middle_of(vault: &mut Vault, text: &str) -> f32 {
+    let (top, bottom) = line_of(vault, text);
+    (top + bottom) / 2.
+}
+
+/// The first line of a note stands as high on the page as when it is written, and does not move
+/// when the note is read and written again.
+async fn assert_title_stands_still(cx: &mut TestAppContext, note: &str) {
+    let mut vault = open(cx, note).await;
+    let written = line_of(&mut vault, "Title");
+    toggle_reading(&mut vault);
+    let on_page = line_of(&mut vault, "Title");
+    assert_near(
+        (written.0 + written.1) / 2.,
+        (on_page.0 + on_page.1) / 2.,
+        "the middle of the title in writing and on the page",
+    );
+    toggle_reading(&mut vault);
+    assert_eq!(line_of(&mut vault, "Title"), written);
+}
+
+#[gpui::test]
+async fn test_a_title_stands_where_it_is_read(cx: &mut TestAppContext) {
+    assert_title_stands_still(cx, "# Title\n\nText\n").await;
+}
+
+#[gpui::test]
+async fn test_a_small_title_stands_where_it_is_read(cx: &mut TestAppContext) {
+    assert_title_stands_still(cx, "### Title\nText\n").await;
+}
+
+#[gpui::test]
+async fn test_a_first_line_stands_where_it_is_read(cx: &mut TestAppContext) {
+    assert_title_stands_still(cx, "Title\n\nText\n").await;
+}
+
+#[gpui::test]
+async fn test_properties_stand_where_they_were(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "---\nkey: value\n---\n\nText\n").await;
+    // Without a column nothing is put above the first line.
+    show_gutter(&mut vault, true);
+    let without = middle_of(&mut vault, "Text");
+    show_gutter(&mut vault, false);
+    assert_near(
+        middle_of(&mut vault, "Text"),
+        without,
+        "the line below them",
+    );
+    let written = line_of(&mut vault, "Text");
+    toggle_reading(&mut vault);
+    toggle_reading(&mut vault);
+    assert_eq!(line_of(&mut vault, "Text"), written);
+}
+
+#[gpui::test]
+async fn test_the_first_line_of_a_new_note_does_not_move(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        window.focus(&editor.focus_handle(cx), cx);
+    });
+    let empty = line_of(&mut vault, "");
+    vault.cx.simulate_input("T");
+    draw(&mut vault);
+    assert_eq!(line_of(&mut vault, "T"), empty);
+}

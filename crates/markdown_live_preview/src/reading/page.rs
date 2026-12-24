@@ -212,6 +212,8 @@ pub(crate) struct PageState {
     /// How many keys from [`FIRST_GAP`] on are in use.
     gap_keys: usize,
     insets: HashMap<CustomBlockId, Inset>,
+    /// The room above the first line while the note is written, in rows.
+    above_title: f32,
 }
 
 /// Sets the text of `editor`, if it is being read.
@@ -255,6 +257,9 @@ pub(crate) enum Typesetting {
 /// Runs when `editor` starts or stops being read.
 pub(super) fn changed(editor: &mut Editor, reading: bool, cx: &mut Context<Editor>) {
     editor.set_exact_block_heights(reading, cx);
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.reading.page.above_title = 0.;
+    }
     if reading {
         return;
     }
@@ -268,6 +273,62 @@ pub(super) fn changed(editor: &mut Editor, reading: bool, cx: &mut Context<Edito
     for index in 0..gap_keys {
         editor.clear_highlights(HighlightKey::MarkdownLivePreview(FIRST_GAP + index), cx);
     }
+}
+
+/// Puts the first line of a note that is written at the height it has on the page, so that it does
+/// not stand under the edge of the window, nor move when the note is read.
+pub(crate) fn set_room_above_title(
+    editor: &mut Editor,
+    markers: Option<&MarkerSet>,
+    cx: &mut Context<Editor>,
+) {
+    if is_reading(editor) {
+        return;
+    }
+    let is_body = editor
+        .addon::<LivePreviewAddon>()
+        .is_some_and(|addon| addon.callout.is_some());
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let above = markers
+        .filter(|_| editor.page_column(cx).is_some() && !is_body)
+        .and_then(|markers| room_above_title(markers, &snapshot, cx))
+        .unwrap_or(0.);
+    let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
+        return;
+    };
+    if std::mem::replace(&mut addon.reading.page.above_title, above) == above {
+        return;
+    }
+    let space = RowSpace { above, below: 0. };
+    editor.set_row_spaces(vec![(Anchor::Min..Anchor::Min, space)], cx);
+}
+
+/// In rows. `None` when the note does not begin with text.
+fn room_above_title(markers: &MarkerSet, snapshot: &MultiBufferSnapshot, cx: &App) -> Option<f32> {
+    // A note without any text gets its first line soon, which should not move down then.
+    let last_row = snapshot.max_point().row;
+    if snapshot.is_line_blank(MultiBufferRow(0))
+        && (1..=last_row).any(|row| !snapshot.is_line_blank(MultiBufferRow(row)))
+    {
+        return None;
+    }
+    let measures = Measures::new(cx);
+    let row = (Look::Writing.text_size(cx) * Look::Writing.line_height(cx)).round();
+    let first_block = markers
+        .blocks
+        .iter()
+        .find(|block| block.range.start.to_point(snapshot).row == 0);
+    let (on_page, written) = match first_block.map(|block| &block.kind) {
+        Some(BlockRenderKind::Heading { level }) => (
+            measures.heading_line_height(*level),
+            row * Look::Writing.heading_rows(*level, cx),
+        ),
+        Some(_) => return None,
+        None => (measures.line_height(), row),
+    };
+    // Both lines have their text in the middle.
+    let above = measures.above_first_line() + (on_page - written) / 2.;
+    Some((above.round() / row).max(0.))
 }
 
 /// Mutes and strikes the text of the tasks that are done.

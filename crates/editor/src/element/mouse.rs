@@ -664,6 +664,13 @@ impl EditorElement {
             }
         }
 
+        let mut position = point_for_position.nearest_valid;
+        // SUZURI: See the function. A click in the gutter counts as three.
+        // One on selected text is a first press too.
+        if text_hitbox.is_hovered(window) {
+            position = editor.place_of_press(event.position, click_count, position, cx);
+        }
+
         if EditorSettings::get_global(cx)
             .drag_and_drop_selection
             .enabled
@@ -762,7 +769,6 @@ impl EditorElement {
             }
         }
 
-        let position = point_for_position.nearest_valid;
         if let Some(mode) = Editor::columnar_selection_mode(&modifiers, cx) {
             editor.select(
                 SelectPhase::BeginColumnar {

@@ -302,6 +302,7 @@ fn follow(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     let place = place::Place::take(editor, window, cx);
     if is_reading(editor) {
         place::settle_cursor(editor, place::Wanted::Paragraph, window, cx);
+        behaviour::forget_selected_in_bodies(editor, cx);
     } else {
         behaviour::finish_editing(editor, cx);
     }

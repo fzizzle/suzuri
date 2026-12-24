@@ -515,6 +515,11 @@ fn attach_live_preview(
         editor.register_action::<editor::actions::Paste>(move |_, window, cx| {
             let handled = weak_editor
                 .update(cx, |editor, cx| {
+                    // Nothing is written, and no picture is copied into the folder where no
+                    // link to it can be.
+                    if editor.read_only(cx) {
+                        return true;
+                    }
                     if is_selected_in_table(editor, cx) {
                         let text = cx.read_from_clipboard().and_then(|item| item.text());
                         return type_over_selected_cells(editor, text.as_deref(), window, cx);
@@ -2224,8 +2229,9 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
     };
     let enabled = is_enabled(addon, cx);
     // A callout's body is a read-only copy of part of the note, and drawing
-    // it rendered is all it is for.
-    let renders = addon.callout.is_some() || editor.capability(cx).editable();
+    // it rendered is all it is for. A note whose file cannot be written is drawn as well, as
+    // the copy of somebody else's note is not.
+    let renders = addon.callout.is_some() || editor.capability(cx) != Capability::ReadOnly;
     let is_callout_body = addon.callout.is_some();
     let outer_definitions = addon
         .callout
@@ -2304,6 +2310,7 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
         reading::page::mark_done_tasks(editor, markers, cx);
     }
     apply_heading_line_styles(editor, markers.as_deref(), cx);
+    reading::page::set_room_above_title(editor, markers.as_deref(), cx);
     question_strip::refresh(editor, cx);
     apply_decorations(editor, cx);
     ask_again::refresh(editor, cx);
@@ -6010,6 +6017,9 @@ fn start_cell_edit(
                 selections.select_ranges([cursor..cursor]);
             });
         });
+        return;
+    }
+    if is_locked(&weak_editor, cx) {
         return;
     }
     // Commit any cell already being edited.
@@ -10138,15 +10148,19 @@ fn render_callout_block(
         let editor_body = body
             .as_ref()
             .map(|body| body.render(block_cx.window, block_cx.app));
-        let title_editor = editor.clone();
-        let title_range = range.clone();
         let toggle_editor = editor.clone();
         let toggle_range = range.clone();
 
         div()
-            .when(collapsed, |this| {
-                this.flex().flex_col().h_full().justify_center()
-            })
+            // The rows of the block can be higher than what is drawn in them.
+            .h_full()
+            .when(collapsed, |this| this.flex().flex_col().justify_center())
+            .relative()
+            .child(aim_beside(
+                body.as_ref().map(|body| &body.body),
+                Some((drawn_title, range.clone())),
+                &editor,
+            ))
             .pl(gutter_width)
             .w(width)
             .cursor(reading::widget_cursor(&editor, block_cx.app))
@@ -10184,14 +10198,6 @@ fn render_callout_block(
                             })
                             .gap(title_gap)
                             .items_center()
-                            // First, so that a formula in the title can say it
-                            // more exactly.
-                            .capture_any_mouse_down(move |event, window, cx| {
-                                let folds = collapsible && event.button == MouseButton::Left;
-                                if !folds {
-                                    drawn_title.aim(&title_editor, &title_range, event, window, cx);
-                                }
-                            })
                             .when(collapsible, |this| {
                                 this.on_mouse_down(MouseButton::Left, |_, window, _| {
                                     window.prevent_default()
@@ -10259,6 +10265,12 @@ fn render_quote_block(
             .flex_col()
             .justify_center()
             .h_full()
+            .relative()
+            .child(aim_beside(
+                body.as_ref().map(|body| &body.body),
+                None,
+                &editor,
+            ))
             .pl(gutter_width)
             .w(max_width)
             .cursor(reading::widget_cursor(&editor, block_cx.app))
@@ -10281,6 +10293,93 @@ fn render_quote_block(
             )
             .into_any_element()
     })
+}
+
+/// Lies under a callout or a quote. A press beside its text puts the cursor on the line that is
+/// drawn there, and one above the text of a callout in its title. The editor by itself only finds
+/// the start of the block, where a letter before the `>` would break it. What is drawn on top of
+/// this hears of the press later, and can say the place more exactly.
+fn aim_beside(
+    body: Option<&Arc<CalloutBody>>,
+    title: Option<(DrawnTitle, Range<Anchor>)>,
+    editor: &WeakEntity<Editor>,
+) -> impl IntoElement {
+    let body = body.cloned();
+    let editor = editor.clone();
+    gpui::canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                // Not in the gutter, where a click selects lines.
+                let is_over_text = || {
+                    let drawn = editor.upgrade()?.read(cx).drawn_text()?;
+                    Some(drawn.bounds().contains(&event.position))
+                };
+                if phase != gpui::DispatchPhase::Capture
+                    || !(bounds.top()..bounds.bottom()).contains(&event.position.y)
+                    || is_over_text() != Some(true)
+                    || !aim::shows_source(&editor, event, window, cx)
+                {
+                    return;
+                }
+                let text = body.as_ref().and_then(|body| {
+                    let state = body.state.lock();
+                    let drawn = state.editor.as_ref()?.read(cx).drawn_text()?;
+                    Some((drawn, state.parent.clone()))
+                });
+                if let Some((title, range)) = &title
+                    && text
+                        .as_ref()
+                        .is_none_or(|(drawn, _)| event.position.y < drawn.bounds().top())
+                {
+                    return title.aim(&editor, range, event, window, cx);
+                }
+                let place = text
+                    .and_then(|(drawn, parent)| place_beside(&drawn, &parent, event.position, cx));
+                if let Some(place) = place {
+                    editor
+                        .update(cx, |editor, _| editor.aim_press(event.position, place))
+                        // The editor was closed.
+                        .ok();
+                }
+            })
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+/// The start of the line beside `position`, or its end when that is on the right. `None` in the
+/// text, which has a mouse of its own.
+fn place_beside(
+    drawn: &editor::DrawnText,
+    parent: &CalloutParent,
+    position: gpui::Point<gpui::Pixels>,
+    cx: &App,
+) -> Option<Anchor> {
+    let bounds = drawn.bounds();
+    if bounds.contains(&position) {
+        return None;
+    }
+    let last_line = bounds.bottom() - gpui::px(1.);
+    let row = drawn.row_at(position.y.min(last_line).max(bounds.top()))?;
+    let map = &drawn.snapshot().display_snapshot;
+    let column = if position.x < bounds.left() {
+        0
+    } else {
+        map.line_len(row)
+    };
+    let point = editor::DisplayPoint::new(row, column).to_point(map);
+    let snapshot = parent
+        .editor
+        .upgrade()?
+        .read(cx)
+        .buffer()
+        .read(cx)
+        .snapshot(cx);
+    Some(snapshot.anchor_before(parent.position(point, &snapshot)))
 }
 
 /// How positions inside a body editor map back into the enclosing editor.
@@ -11090,6 +11189,13 @@ fn resolve_property_value_span(
     Some((span, text))
 }
 
+/// Whether nothing can be written in the note, which is read or whose file is write protected.
+fn is_locked(editor: &WeakEntity<Editor>, cx: &App) -> bool {
+    editor
+        .upgrade()
+        .is_some_and(|editor| editor.read(cx).read_only(cx))
+}
+
 /// Rewrites `key`'s value in place; used by the bool checkbox toggle.
 fn set_property_value(
     editor: &WeakEntity<Editor>,
@@ -11098,7 +11204,7 @@ fn set_property_value(
     new_value: &str,
     cx: &mut App,
 ) {
-    if reading::is_read(editor, cx) {
+    if is_locked(editor, cx) {
         return;
     }
     editor
@@ -11132,7 +11238,7 @@ fn start_property_edit(
     window: &mut Window,
     cx: &mut App,
 ) {
-    if reading::is_read(&weak_editor, cx) {
+    if is_locked(&weak_editor, cx) {
         return;
     }
     let Some(main_editor) = weak_editor.upgrade() else {
@@ -11172,7 +11278,7 @@ fn start_add_property(
     window: &mut Window,
     cx: &mut App,
 ) {
-    if reading::is_read(&weak_editor, cx) {
+    if is_locked(&weak_editor, cx) {
         return;
     }
     let Some(main_editor) = weak_editor.upgrade() else {
@@ -11681,7 +11787,9 @@ fn render_frontmatter_block(
                                 )
                             }),
                     )
-                    .when(!is_read, |this| this.child(add_property)),
+                    .when(!is_locked(&editor, block_cx.app), |this| {
+                        this.child(add_property)
+                    }),
             )
             .into_any_element()
     })

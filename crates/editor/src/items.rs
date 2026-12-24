@@ -654,8 +654,9 @@ impl Item for Editor {
         _window: &mut Window,
         cx: &mut App,
     ) -> bool {
-        // SUZURI: What is dropped on a page opens, as over any other item.
-        if self.is_page() {
+        // SUZURI: What is dropped on a page opens, as over any other item, and on a note whose file
+        // cannot be written.
+        if self.read_only(cx) {
             return false;
         }
         // Drops anywhere on a markdown buffer insert links (Obsidian-style);

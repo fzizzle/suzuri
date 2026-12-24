@@ -713,3 +713,53 @@ async fn test_a_middle_click_pastes_into_the_title(cx: &mut TestAppContext) {
         ));
     }
 }
+
+/// Before the `>` of a line a letter would break the callout or the quote. The rows that a block
+/// takes up are higher than what is drawn in them, and there is a margin on both sides.
+#[gpui::test]
+async fn test_no_click_on_a_callout_goes_before_its_marks(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    for callout in [
+        "> [!note] A title\n> one\n>\n> two\n",
+        "> [!note]- A title\n> one\n",
+        "> [!note] A title\n",
+        "> one\n>\n> two\n",
+    ] {
+        let show = |cx: &mut EditorTestContext| {
+            cx.set_state(&format!("ˇtop\n\n{callout}\nend\n"));
+            let editor = cx.editor.clone();
+            callout_body_editors(&editor, &mut cx.cx);
+        };
+        show(&mut cx);
+        let (text, rows) = cx.update_editor(|editor, window, cx| {
+            let map = editor.display_snapshot(cx);
+            let callout = map
+                .buffer_snapshot()
+                .anchor_after(MultiBufferOffset("top\n\n".len()));
+            let rows = editor.window_y_of_text(callout, &map, window, cx);
+            let drawn = editor.drawn_text().expect("the note is drawn");
+            (drawn.bounds(), rows.expect("the callout is drawn"))
+        });
+        let across = [
+            text.left() + gpui::px(1.),
+            text.left() + gpui::px(150.),
+            text.right() - gpui::px(40.),
+        ];
+        for x in across {
+            let mut y = rows.start + gpui::px(1.);
+            while y < rows.end {
+                show(&mut cx);
+                click_at(gpui::point(x, y), MouseButton::Left, &mut cx);
+                let head = cx.update_editor(|editor, _, cx| {
+                    let map = editor.display_snapshot(cx);
+                    editor.selections.newest::<Point>(&map).head()
+                });
+                assert!(
+                    head.row < 2 || head.column > 0,
+                    "a click at {x:?}, {y:?} on {callout:?} goes to {head:?}"
+                );
+                y += gpui::px(3.);
+            }
+        }
+    }
+}

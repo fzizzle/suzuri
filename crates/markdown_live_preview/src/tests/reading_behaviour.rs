@@ -1334,3 +1334,190 @@ async fn test_a_file_changed_on_disk_is_shown_at_the_same_place(cx: &mut TestApp
     let shown = active(&mut vault).update(vault.cx, |editor, cx| editor.display_text(cx));
     assert!(!shown.contains('#') && shown.contains("other"));
 }
+
+/// What a note whose file cannot be written has: its page, and nothing to change.
+#[gpui::test]
+async fn test_a_note_that_cannot_be_written_is_drawn_and_read(cx: &mut TestAppContext) {
+    let note = "---\nkey: value\n---\n\n- [ ] task\n\n| a |\n|---|\n| b |\n\nend\n";
+    let mut vault = read(cx, &[("Note.md", note)], "Note.md").await;
+    super::column::show_gutter(&mut vault, false);
+    put_cursor(&mut vault, 10);
+    vault.editor.update(vault.cx, |editor, cx| {
+        let buffer = editor.buffer().read(cx).as_singleton().expect("one file");
+        buffer.update(cx, |buffer, cx| buffer.set_capability(Capability::Read, cx));
+    });
+    frames(&mut vault);
+    vault
+        .editor
+        .update(vault.cx, |editor, cx| recompute(editor, cx));
+    frames(&mut vault);
+    vault.editor.read_with(vault.cx, |editor, _| {
+        let addon = editor.addon::<LivePreviewAddon>().expect("a note");
+        assert!(addon.markers.is_some(), "the note is drawn");
+        assert_eq!(
+            addon.applied_blocks.len(),
+            2,
+            "the properties and the table"
+        );
+    });
+
+    // The menu has nothing to write.
+    let end = y_of(&mut vault, "end") + 8.;
+    let at = gpui::point(gpui::px(left(&mut vault) + 4.), gpui::px(end));
+    vault
+        .cx
+        .simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    vault
+        .cx
+        .simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    for _ in 0..3 {
+        vault.cx.run_until_parked();
+        vault.cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+    vault.cx.run_until_parked();
+    assert!(vault.cx.debug_bounds("MENU_ITEM-Copy").is_some());
+    assert!(vault.cx.debug_bounds("MENU_ITEM-Cut").is_none());
+    assert!(vault.cx.debug_bounds("MENU_ITEM-Paste").is_none());
+    press(&mut vault, "escape");
+
+    let cell = vault
+        .cx
+        .debug_bounds("mdlp-cell-0-0")
+        .expect("the table is drawn");
+    click(&mut vault, cell.center().x.into(), cell.center().y.into());
+    let task = y_of(&mut vault, "- [ ] task") + 8.;
+    let start = left(&mut vault);
+    for x in [4., 8., 12.] {
+        click(&mut vault, start + x, task);
+    }
+    let mut y = 8.;
+    while y < task - 8. {
+        for x in [20., 200.] {
+            click(&mut vault, start + x, y);
+        }
+        y += 12.;
+    }
+    vault.editor.read_with(vault.cx, |editor, _| {
+        let addon = editor.addon::<LivePreviewAddon>().expect("a note");
+        assert!(addon.active_cell.is_none(), "no cell is edited");
+        assert!(addon.active_property.is_none(), "no property is edited");
+    });
+    assert_eq!(text(&mut vault), note);
+
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        window.focus(&editor.focus_handle(cx), cx);
+    });
+    switch(&mut vault);
+    assert!(vault.editor.read_with(vault.cx, |note, _| is_reading(note)));
+    assert_eq!(text(&mut vault), note);
+}
+
+/// Whether the first of the editors on the page, which is the text of a quote, has a selection.
+fn has_selected(vault: &mut Vault) -> bool {
+    let mut editors = editors(vault);
+    assert_eq!(editors.len(), 2, "the quote is drawn");
+    editors.remove(0).update(vault.cx, |body, cx| {
+        let map = body.display_snapshot(cx);
+        !body.selections.newest::<Point>(&map).is_empty()
+    })
+}
+
+#[gpui::test]
+async fn test_what_was_selected_in_a_quote_is_not_selected_when_the_page_ends(
+    cx: &mut TestAppContext,
+) {
+    let note = "top\n\n> with words in it\n\nend\n";
+    let mut vault = read(cx, &[("Note.md", note)], "Note.md").await;
+    switch(&mut vault);
+    let y = y_of(&mut vault, "with words") + 8.;
+    drag(&mut vault, (200., y), (400., y));
+    assert!(has_selected(&mut vault));
+
+    // The quote is open as source while the cursor is in it, and drawn again once it leaves.
+    switch(&mut vault);
+    put_cursor(&mut vault, 4);
+    assert!(!has_selected(&mut vault));
+    assert_eq!(text(&mut vault), note);
+}
+
+/// A press in the margin of a callout or a quote, left or right of its text, puts the cursor at
+/// the start or at the end of the line that is drawn at that height.
+async fn assert_margins_aim_at_the_line(cx: &mut TestAppContext, opening: &str) {
+    let note = format!("top\n\n{opening}> first\n>\n> second\n>\n> third\n\nend\n");
+    let mut vault = read(cx, &[("Note.md", &note)], "Note.md").await;
+    super::column::show_gutter(&mut vault, false);
+    frames(&mut vault);
+    let row = row_in(&note, "third");
+    for (x, column) in [(20., 2), (780., 7)] {
+        put_cursor(&mut vault, 0);
+        let y = y_of(&mut vault, "third") + 8.;
+        click(&mut vault, x, y);
+        let head = active(&mut vault).update(vault.cx, |editor, cx| {
+            let map = editor.display_snapshot(cx);
+            editor.selections.newest::<Point>(&map).head()
+        });
+        assert_eq!(head, Point::new(row, column), "pressed at {x}");
+    }
+    assert_eq!(text(&mut vault), note);
+}
+
+#[gpui::test]
+async fn test_a_press_beside_a_callout_goes_to_the_line_there(cx: &mut TestAppContext) {
+    assert_margins_aim_at_the_line(cx, "> [!note] Box\n").await;
+}
+
+#[gpui::test]
+async fn test_a_press_beside_a_quote_goes_to_the_line_there(cx: &mut TestAppContext) {
+    assert_margins_aim_at_the_line(cx, "> zero\n>\n").await;
+}
+
+/// The numbers of the lines are beside a callout too.
+#[gpui::test]
+async fn test_a_click_in_the_gutter_beside_a_quote_selects_its_lines(cx: &mut TestAppContext) {
+    let note = "top\n\n> first\n>\n> second\n\nend\n";
+    let mut vault = read(cx, &[("Note.md", note)], "Note.md").await;
+    super::column::show_gutter(&mut vault, true);
+    frames(&mut vault);
+    let y = y_of(&mut vault, "second") + 8.;
+    click(&mut vault, 4., y);
+    let selected = active(&mut vault).update(vault.cx, |editor, cx| {
+        let map = editor.display_snapshot(cx);
+        editor.selections.newest::<Point>(&map).range()
+    });
+    assert_eq!(selected.start, Point::new(2, 0));
+    assert!(selected.end.row > 2, "{selected:?}");
+}
+
+#[gpui::test]
+async fn test_what_is_dropped_on_a_note_that_cannot_be_written_opens(cx: &mut TestAppContext) {
+    let mut vault = read(cx, &[("Note.md", "words\n")], "Note.md").await;
+    let picture = gpui::ExternalPaths([vault.folder.join("beam.png")].into_iter().collect());
+    let pane = vault
+        .workspace
+        .read_with(vault.cx, |workspace, _| workspace.active_pane().clone());
+    let takes_picture = |vault: &mut Vault| {
+        let editor = vault.editor.clone();
+        pane.update_in(vault.cx, |pane, window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.handle_drop(pane, &picture, window, cx)
+            })
+        })
+    };
+    vault.editor.update(vault.cx, |editor, cx| {
+        let buffer = editor.buffer().read(cx).as_singleton().expect("one file");
+        buffer.update(cx, |buffer, cx| buffer.set_capability(Capability::Read, cx));
+    });
+    assert!(!takes_picture(&mut vault));
+    assert_eq!(text(&mut vault), "words\n");
+    vault.editor.update(vault.cx, |editor, cx| {
+        let buffer = editor.buffer().read(cx).as_singleton().expect("one file");
+        buffer.update(cx, |buffer, cx| {
+            buffer.set_capability(Capability::ReadWrite, cx)
+        });
+    });
+    assert!(takes_picture(&mut vault));
+    assert!(text(&mut vault).contains("![](beam.png)"));
+}
