@@ -1937,6 +1937,128 @@ mod tests {
         assert_eq!(text, "foo\n");
     }
 
+    // SUZURI: begin. The list shows the files themselves, see `Editor::set_is_results_list`.
+    async fn list_changed_notes(
+        cx: &mut TestAppContext,
+        style: DiffViewStyle,
+    ) -> (
+        Arc<FakeFs>,
+        Entity<Workspace>,
+        Entity<SplittableEditor>,
+        &mut VisualTestContext,
+    ) {
+        init_test(cx);
+        cx.update(|cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.editor.diff_view_style = Some(style);
+                });
+            });
+        });
+
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/notes"),
+            json!({ ".git": {}, "book.md": "a bar\n", "exercise.md": "a rod\n" }),
+        )
+        .await;
+        let project = Project::test(fs.clone(), [path!("/notes").as_ref()], cx).await;
+        fs.set_head_and_index_for_repo(
+            path!("/notes/.git").as_ref(),
+            &[
+                ("book.md", "a beam\n".into()),
+                ("exercise.md", "a beam\n".into()),
+            ],
+        );
+        cx.run_until_parked();
+
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |window, _| window.workspace().clone());
+        workspace.update_in(cx, |workspace, window, cx| {
+            ProjectDiff::deploy_at(workspace, None, window, cx);
+        });
+        cx.run_until_parked();
+        let editor = workspace.read_with(cx, |workspace, cx| {
+            let diff = workspace.active_item_as::<ProjectDiff>(cx).unwrap();
+            diff.read(cx).editor(cx)
+        });
+        let rhs_editor = editor.read_with(cx, |editor, _| editor.rhs_editor().clone());
+        rhs_editor.update_in(cx, |editor, window, cx| {
+            assert_eq!(editor.buffer().read(cx).all_buffers().len(), 2);
+            window.focus(&editor.focus_handle(cx), cx);
+        });
+        (fs, workspace, editor, cx)
+    }
+
+    #[gpui::test]
+    async fn test_restoring_by_key_in_the_list_of_changes(cx: &mut TestAppContext) {
+        let (_, _, editor, cx) = list_changed_notes(cx, DiffViewStyle::Unified).await;
+        let buffers = editor.read_with(cx, |editor, cx| {
+            editor.rhs_editor().read(cx).buffer().read(cx).all_buffers()
+        });
+        let texts = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            let mut texts = buffers
+                .iter()
+                .map(|buffer| buffer.read_with(cx, |buffer, _| buffer.text()))
+                .collect::<Vec<_>>();
+            texts.sort();
+            texts
+        };
+        cx.dispatch_action(editor::actions::MoveToBeginning);
+        cx.dispatch_action(git::Restore);
+        assert_eq!(texts(cx), ["a beam\n", "a rod\n"]);
+        cx.dispatch_action(editor::actions::SelectAll);
+        cx.dispatch_action(git::RestoreAndNext);
+        assert_eq!(texts(cx), ["a beam\n", "a beam\n"]);
+    }
+
+    #[gpui::test]
+    async fn test_opening_a_note_from_the_old_side_selects_nothing(cx: &mut TestAppContext) {
+        let (_, workspace, editor, cx) = list_changed_notes(cx, DiffViewStyle::Split).await;
+        let old_side = editor.read_with(cx, |editor, _| editor.lhs_editor().unwrap().clone());
+        old_side.update_in(cx, |editor, window, cx| {
+            window.focus(&editor.focus_handle(cx), cx);
+        });
+        cx.dispatch_action(editor::actions::SelectAll);
+        cx.dispatch_action(editor::actions::OpenExcerpts);
+        cx.run_until_parked();
+        cx.simulate_input("x");
+        workspace.update(cx, |workspace, cx| {
+            let note = workspace.active_item_as::<Editor>(cx).unwrap();
+            let text = note.read(cx).text(cx);
+            assert!(text.contains('x'), "typed into the opened note");
+            assert!(["a bar\n", "a rod\n"].contains(&text.replace('x', "").as_str()));
+        });
+    }
+
+    #[gpui::test]
+    async fn test_typing_over_changes_changes_no_file(cx: &mut TestAppContext) {
+        let (fs, _, editor, cx) = list_changed_notes(cx, DiffViewStyle::Unified).await;
+        let editor = editor.read_with(cx, |editor, _| editor.rhs_editor().clone());
+
+        cx.simulate_input("typed");
+        cx.dispatch_action(editor::actions::SelectAll);
+        cx.simulate_input("typed");
+        cx.dispatch_action(editor::actions::Backspace);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(3));
+        cx.run_until_parked();
+        for (path, text) in [
+            ("/notes/book.md", "a bar\n"),
+            ("/notes/exercise.md", "a rod\n"),
+        ] {
+            assert_eq!(fs.read_file_sync(path).unwrap(), text.as_bytes());
+        }
+        editor.update(cx, |editor, cx| {
+            for buffer in editor.buffer().read(cx).all_buffers() {
+                assert!(!buffer.read(cx).is_dirty());
+            }
+        });
+    }
+    // SUZURI: end
+
     #[gpui::test]
     async fn test_scroll_to_beginning_with_deletion(cx: &mut TestAppContext) {
         init_test(cx);

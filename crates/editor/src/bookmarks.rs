@@ -401,6 +401,7 @@ impl Editor {
                             cx,
                         );
                         editor.set_bookmarks_tab_state(bookmarks_tab_state, cx);
+                        editor.set_is_results_list(); // SUZURI
                         if let Some(first_range) = first_range {
                             editor.change_selections(
                                 SelectionEffects::no_scroll(),

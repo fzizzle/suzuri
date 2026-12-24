@@ -11,7 +11,7 @@ use gpui::{Context, Entity, Pixels, Window, px};
 use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
 use text::{Bias, Point};
 
-use crate::{BodyMapping, CalloutParent, LivePreviewAddon};
+use crate::{BodyMapping, CalloutParent, LivePreviewAddon, question_strip};
 
 /// Widgets are measured while they are drawn, so where a text ends up is only known after a frame
 /// or two.
@@ -38,7 +38,7 @@ impl Place {
         if editor.scroll_position(cx).y <= 0. {
             return None;
         }
-        first_text(editor, window, cx)
+        first_text(editor, Wanted::Anything, window, cx)
     }
 
     /// Puts the text back to where it was.
@@ -161,9 +161,10 @@ pub(super) fn is_on_screen(
     let Some(bounds) = editor.last_bounds().copied() else {
         return false;
     };
+    let top = bounds.top() + question_strip::covered(editor);
     screen_y(editor, position, window, cx).is_some_and(|y| {
         let end = y.end.min(y.start + line_height(editor, window, cx));
-        y.start >= bounds.top() - px(1.) && end <= bounds.bottom() + px(1.)
+        y.start >= top - px(1.) && end <= bounds.bottom() + px(1.)
     })
 }
 
@@ -189,30 +190,45 @@ pub(super) fn bring_into_view(
 
 /// Puts the cursor into the first text on the screen unless it is on the screen already. While
 /// a note is read nobody sees the cursor, so it stays behind when the page moves.
-pub(super) fn settle_cursor(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+pub(super) fn settle_cursor(
+    editor: &mut Editor,
+    wanted: Wanted,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
     let head = editor.selections.newest_anchor().head();
     if is_on_screen(editor, head, window, cx) {
         return;
     }
-    if let Some(place) = first_text(editor, window, cx) {
+    if let Some(place) = first_text(editor, wanted, window, cx) {
         super::behaviour::put_cursor(editor, place.text, window, cx);
     }
 }
 
-fn first_text(editor: &mut Editor, window: &Window, cx: &mut Context<Editor>) -> Option<Place> {
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Wanted {
+    Anything,
+    /// Not what a widget draws, unless there is nothing else. A cursor there would open its source,
+    /// which nobody has asked for.
+    Paragraph,
+}
+
+fn first_text(
+    editor: &mut Editor,
+    wanted: Wanted,
+    window: &Window,
+    cx: &mut Context<Editor>,
+) -> Option<Place> {
     let bounds = editor.last_bounds().copied()?;
-    first_text_within(
-        editor,
-        &(bounds.top() - px(1.)..bounds.bottom()),
-        window,
-        cx,
-    )
+    let top = bounds.top() + question_strip::covered(editor);
+    first_text_within(editor, &(top - px(1.)..bounds.bottom()), wanted, window, cx)
 }
 
 /// The first line that starts within `screen`, in `editor` or in a widget in it.
 fn first_text_within(
     editor: &mut Editor,
     screen: &Range<Pixels>,
+    wanted: Wanted,
     window: &Window,
     cx: &mut Context<Editor>,
 ) -> Option<Place> {
@@ -221,7 +237,7 @@ fn first_text_within(
     let last_row = map.max_point().row().0;
     let mut row = editor.scroll_position(cx).y.max(0.) as u32;
     // Only when there is nothing else, as in a table taller than the screen.
-    let mut started_above = None;
+    let mut second_choice = None;
     while row <= last_row {
         let at_row = map
             .blocks_in_range(DisplayRow(row)..DisplayRow(row + 1))
@@ -244,13 +260,17 @@ fn first_text_within(
                 y,
                 widget_top: None,
             };
-            if y >= screen.start {
+            if y >= screen.start && wanted == Wanted::Anything {
                 return Some(widget);
+            }
+            if wanted == Wanted::Paragraph {
+                second_choice.get_or_insert(widget);
+                continue;
             }
             let start = range.start.to_offset(snapshot);
             let inside = body_at(editor, start, snapshot).and_then(|(parent, body)| {
                 body.update(cx, |body, cx| {
-                    let place = first_text_within(body, screen, window, cx)?;
+                    let place = first_text_within(body, screen, Wanted::Anything, window, cx)?;
                     let body_snapshot = body.buffer().read(cx).snapshot(cx);
                     let point = parent.position(place.text.to_point(&body_snapshot), snapshot);
                     Some(Place {
@@ -263,7 +283,7 @@ fn first_text_within(
             if inside.is_some() {
                 return inside;
             }
-            started_above.get_or_insert(widget);
+            second_choice.get_or_insert(widget);
             continue;
         }
         let start = DisplayPoint::new(DisplayRow(row), 0).to_offset(&map, Bias::Left);
@@ -281,7 +301,7 @@ fn first_text_within(
         }
         row += 1;
     }
-    started_above
+    second_choice
 }
 
 fn is_blank(map: &DisplaySnapshot, row: DisplayRow) -> bool {

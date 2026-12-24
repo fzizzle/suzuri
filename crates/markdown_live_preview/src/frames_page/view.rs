@@ -38,7 +38,10 @@ use super::{
 };
 use crate::{
     note_editor, range_in_note,
-    reading::{is_read, page::Look},
+    reading::{
+        is_read,
+        page::{self, Look},
+    },
 };
 
 /// A hand that shakes while it presses is not dragging yet.
@@ -754,7 +757,7 @@ impl DiagramView {
         let colors = cx.theme().colors();
         let look = Look::of_weak(&self.editor, cx);
         let surroundings = Surroundings {
-            background: colors.editor_background,
+            background: page::background(&self.editor, cx),
             text: colors.text,
             font: look.font(cx),
         };
@@ -788,9 +791,10 @@ impl DiagramView {
                 );
                 let font = shown.painter.label_font().unwrap_or(&surroundings.font);
                 let text_size = look.text_size(cx);
-                shown
-                    .slider
-                    .paint(&diagram, row, state, font, text_size, window, cx);
+                let background = surroundings.background;
+                shown.slider.paint(
+                    &diagram, row, state, font, text_size, background, window, cx,
+                );
                 cursor = match shown.slider.under_pointer {
                     _ if self.drag.is_some() => CursorStyle::ResizeLeftRight,
                     Some(Part::Mark | Part::Track) => CursorStyle::PointingHand,

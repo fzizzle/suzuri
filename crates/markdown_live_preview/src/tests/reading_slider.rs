@@ -217,6 +217,65 @@ async fn test_a_slider_in_a_box_on_a_page(cx: &mut TestAppContext) {
     assert_eq!(text(&mut vault), note);
 }
 
+/// The colours of the rectangles of this size, give or take a pixel. A round one is painted in
+/// several pieces.
+fn colors_of_size(vault: &mut Vault, size: gpui::Size<Pixels>) -> Vec<gpui::Background> {
+    draw(vault);
+    let (quads, scale) = vault
+        .cx
+        .update(|window, _| (window.painted_quads(), window.scale_factor()));
+    quads
+        .into_iter()
+        .filter(|quad| {
+            let difference = quad.bounds.size - size.scale(scale);
+            difference.width.0.abs() <= 1. && difference.height.0.abs() <= 1.
+        })
+        .map(|quad| quad.background)
+        .collect()
+}
+
+/// Settings that ask for calm have borders that are not there.
+#[gpui::test]
+async fn test_the_track_is_seen_without_borders(cx: &mut TestAppContext) {
+    let mut vault = written(cx, &note_with("Intro\n\n")).await;
+    vault.cx.update(|_, cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.theme.experimental_theme_overrides = Some(settings::ThemeStyleContent {
+                    colors: settings::ThemeColorsContent {
+                        border: Some("#00000000".to_string().into()),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+            });
+        });
+    });
+    frames(&mut vault);
+    let track = track(&mut vault, 0);
+    let colors = colors_of_size(&mut vault, track.size);
+    assert!(colors.iter().any(|color| !color.is_transparent()));
+}
+
+/// Its paper is the box, not the page around that.
+#[gpui::test]
+async fn test_a_diagram_in_a_box_has_the_ground_of_the_box(cx: &mut TestAppContext) {
+    let mut vault = read(cx, "> [!note] Box\n> ![[x.html]]\n\nEnd\n").await;
+    let diagram = bounds(&mut vault, "mdlp-page-x");
+    click(&mut vault, diagram.center());
+    press(&mut vault, "right");
+    let (page, fill) = vault.cx.update(|_, cx| {
+        (
+            cx.theme().colors().editor_background,
+            crate::reading::callout::fill(CalloutKind::Note, cx),
+        )
+    });
+    assert_ne!(page, page.blend(fill));
+    let mut inside_ring = colors_of_size(&mut vault, gpui::size(px(20.), px(20.)));
+    inside_ring.dedup();
+    assert_eq!(inside_ring, [page.blend(fill).into()]);
+}
+
 #[gpui::test]
 async fn test_the_key_of_reading_mode_works_on_a_diagram(cx: &mut TestAppContext) {
     let mut vault = written(cx, &note_with("Intro\n\n")).await;

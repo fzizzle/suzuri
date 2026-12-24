@@ -120,7 +120,7 @@ pub(crate) fn render(
                 .px(measures.callout_inset())
                 .py(measures.callout_edge())
                 .rounded(measures.callout_corner())
-                .bg(color.opacity(CALLOUT_FILL))
+                .bg(fill(kind, block_cx.app))
                 .child(title_row)
                 .children(body.map(|body| {
                     div()
@@ -130,6 +130,10 @@ pub(crate) fn render(
                 })),
         )
         .into_any_element()
+}
+
+pub(crate) fn fill(kind: CalloutKind, cx: &App) -> Hsla {
+    color(kind, cx).opacity(CALLOUT_FILL)
 }
 
 fn color(kind: CalloutKind, cx: &App) -> Hsla {

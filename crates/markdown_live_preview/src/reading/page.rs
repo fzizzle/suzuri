@@ -26,13 +26,14 @@ use theme_settings::ThemeSettings;
 use ui::prelude::*;
 
 use super::{
-    is_reading,
+    callout, is_reading,
     marks::{self, Mark},
     measures::{self, FORMULA_SCALE, HEADING_WEIGHT, Measures},
 };
 use crate::{
     BlockRenderKind, Extraction, HeadingMetrics, LivePreviewAddon, MATH_FONT_SCALE,
-    MarkdownHeadingStyle, MarkerSet, heading_metrics, heading_visual_rows, note_font, sheet::Sheet,
+    MarkdownHeadingStyle, MarkerSet, callout_parent, heading_metrics, heading_visual_rows,
+    note_font, sheet::Sheet,
 };
 
 /// The keys below 12 are the text's own, and a line takes the height of its lowest key.
@@ -159,6 +160,18 @@ impl Look {
                 .and_then(|style| style.color)
                 .unwrap_or(colors.text),
         }
+    }
+}
+
+/// What is behind the text of `editor`. On a page the box of a callout has a colour of its own.
+pub(crate) fn background(editor: &WeakEntity<Editor>, cx: &App) -> Hsla {
+    let Some(parent) = callout_parent(editor, cx) else {
+        return cx.theme().colors().editor_background;
+    };
+    let around = background(&parent.editor, cx);
+    match parent.kind {
+        Some(kind) if parent.reading => around.blend(callout::fill(kind, cx)),
+        _ => around,
     }
 }
 

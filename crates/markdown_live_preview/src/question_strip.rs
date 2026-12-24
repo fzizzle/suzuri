@@ -79,6 +79,8 @@ pub(crate) struct QuestionStrip {
     words: HashMap<String, Vec<Word>>,
     /// The text of the pinned question that was drawn last.
     drawn: Option<String>,
+    /// How much of the top of the page is under a pinned question now.
+    covered: Pixels,
 }
 
 impl QuestionStrip {
@@ -113,7 +115,14 @@ pub(crate) fn attach(editor: &mut Editor, cx: &mut Context<Editor>) -> Subscript
             move |context, window, cx| {
                 let editor = weak_editor.upgrade()?;
                 sheet::keep_piece_in_view(&editor, window, cx);
-                render(&editor, context, window, cx)
+                let mut covered = px(0.);
+                let strip = render(&editor, context, &mut covered, window, cx);
+                editor.update(cx, |editor, _| {
+                    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+                        addon.question_strip.covered = covered;
+                    }
+                });
+                strip
             }
         })),
         cx,
@@ -187,10 +196,11 @@ pub(crate) fn show_asked_again(
 fn render(
     editor: &Entity<Editor>,
     context: &TextOverlayContext,
+    covered: &mut Pixels,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyElement> {
-    let strip = strip_at(editor, context.top_row, cx)?;
+    let strip = editor.update(cx, |editor, cx| strip_at(editor, context.top_row, cx))?;
     let words = editor
         .read(cx)
         .addon::<LivePreviewAddon>()?
@@ -240,7 +250,38 @@ fn render(
         .cursor_y
         .filter(|_| !look.is_reading())
         .is_some_and(|cursor_y| height - STRIP_BORDER - cursor_y > px(0.5));
-    (!covers_cursor).then_some(element)
+    if covers_cursor {
+        return None;
+    }
+    *covered = height;
+    Some(element)
+}
+
+/// How much of the top of the page was under a pinned question when it was drawn last.
+pub(crate) fn covered(editor: &Editor) -> Pixels {
+    editor
+        .addon::<LivePreviewAddon>()
+        .map_or(px(0.), |addon| addon.question_strip.covered)
+}
+
+/// How much of a page of which `top_row` is the first row is under the strip, or how much could
+/// be if that question has not been drawn yet.
+pub(crate) fn covered_at(
+    editor: &mut Editor,
+    top_row: f64,
+    line_height: Pixels,
+    cx: &mut Context<Editor>,
+) -> Pixels {
+    let Some(strip) = strip_at(editor, top_row, cx) else {
+        return px(0.);
+    };
+    let drawn = editor
+        .addon::<LivePreviewAddon>()
+        .map(|addon| &addon.question_strip)
+        .filter(|drawn| drawn.covered > px(0.) && drawn.drawn.as_deref() == Some(&*strip.text()));
+    drawn.map_or(line_height * STRIP_ROWS + STRIP_BORDER, |drawn| {
+        drawn.covered
+    })
 }
 
 /// Asks for the formulas of a question the strip has started to show. They are
@@ -277,8 +318,8 @@ fn strip_height(context: &TextOverlayContext) -> Pixels {
 }
 
 /// What the strip shows while `top_row` is the first visible row.
-fn strip_at(editor: &Entity<Editor>, top_row: f64, cx: &mut App) -> Option<Strip> {
-    let addon = editor.read(cx).addon::<LivePreviewAddon>()?;
+fn strip_at(editor: &mut Editor, top_row: f64, cx: &mut Context<Editor>) -> Option<Strip> {
+    let addon = editor.addon::<LivePreviewAddon>()?;
     let strip = &addon.question_strip;
     if strip.asked_again.is_some() && addon.markers.is_some() {
         return strip.asked_again.clone();
@@ -287,7 +328,7 @@ fn strip_at(editor: &Entity<Editor>, top_row: f64, cx: &mut App) -> Option<Strip
         return None;
     }
 
-    let snapshot = editor.update(cx, |editor, cx| editor.display_snapshot(cx));
+    let snapshot = editor.display_snapshot(cx);
     let buffer = snapshot.buffer_snapshot();
     let top = DisplayPoint::new(
         DisplayRow((top_row + ROW_TOLERANCE) as u32).min(snapshot.max_point().row()),
@@ -296,7 +337,7 @@ fn strip_at(editor: &Entity<Editor>, top_row: f64, cx: &mut App) -> Option<Strip
     // Anywhere in a widget this is the widget's first line, so a question is in
     // view until all of the widget it is drawn in has gone.
     let top = snapshot.display_point_to_point(top, Bias::Left);
-    let strip = &editor.read(cx).addon::<LivePreviewAddon>()?.question_strip;
+    let strip = &editor.addon::<LivePreviewAddon>()?.question_strip;
     let question = question_at(&strip.questions, top.to_offset(buffer).0)?;
     let last_row = clipped(question.source.end, buffer).to_point(buffer).row;
     (top.row > last_row).then(|| Strip::PinnedQuestion(question.clone()))

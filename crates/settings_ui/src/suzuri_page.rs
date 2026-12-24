@@ -9,8 +9,29 @@ use crate::{SettingField, SettingItem, SettingsPage, SettingsPageItem, USER};
 pub(crate) fn suzuri_page() -> SettingsPage {
     SettingsPage {
         title: "Suzuri",
-        items: Box::new(auto_sync_section()),
+        items: auto_sync_section()
+            .into_iter()
+            .chain(results_section())
+            .collect(),
     }
+}
+
+fn results_section() -> [SettingsPageItem; 2] {
+    [
+        SettingsPageItem::SectionHeader("Search Results"),
+        SettingsPageItem::SettingItem(SettingItem {
+            title: "Edit in Results",
+            description: "Change notes by typing in a list of search results, references, diagnostics or changes. When off, typing over search results starts a new search.",
+            field: Box::new(SettingField::<bool> {
+                organization_override: None,
+                json_path: Some("edit_in_results"),
+                pick: |content| content.editor.edit_in_results.as_ref(),
+                write: |content, value, _| content.editor.edit_in_results = value,
+            }),
+            metadata: None,
+            files: USER,
+        }),
+    ]
 }
 
 fn auto_sync_section() -> [SettingsPageItem; 3] {
