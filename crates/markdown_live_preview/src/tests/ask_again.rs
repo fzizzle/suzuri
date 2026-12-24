@@ -594,6 +594,45 @@ async fn test_a_row_of_a_table_can_be_asked_about(cx: &mut TestAppContext) {
     assert_eq!(question(&mut vault), None);
 }
 
+/// Right where it was clicked, and not at the first line of the table.
+#[gpui::test]
+async fn test_the_menu_asks_about_the_row_that_was_clicked(cx: &mut TestAppContext) {
+    let mut vault = open(TABLE_NOTE, "", cx).await;
+    let cell = vault
+        .cx
+        .debug_bounds("mdlp-cell-1-0")
+        .expect("the table is drawn");
+    let right = gpui::MouseButton::Right;
+    let none = gpui::Modifiers::none();
+    vault.cx.simulate_mouse_down(cell.center(), right, none);
+    vault.cx.simulate_mouse_up(cell.center(), right, none);
+    draw(vault.cx);
+    draw(vault.cx);
+    let entry = vault
+        .cx
+        .debug_bounds("MENU_ITEM-Ask Me About This Line…")
+        .expect("the row can be asked about");
+    vault.cx.simulate_click(entry.center(), none);
+    draw(vault.cx);
+    let bounds = vault.cx.debug_bounds(BOX).expect("the box is open");
+    assert!(
+        bounds.bottom() <= cell.center().y && bounds.bottom() > cell.top() - cell.size.height,
+        "the box is at {bounds:?}, the cell at {cell:?}"
+    );
+    vault.cx.simulate_input("why so little?");
+    press(menu::Confirm, &mut vault);
+
+    reopen_at(START + WAIT_SECONDS, &mut vault).await;
+    assert_eq!(question(&mut vault).as_deref(), Some("why so little?"));
+    press(ToggleSheet, &mut vault);
+    let row = vault.editor.read_with(vault.cx, |editor, cx| {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let cursor = editor.selections.newest_anchor().head();
+        cursor.to_point(&snapshot).row
+    });
+    assert_eq!(row, 9);
+}
+
 #[gpui::test]
 async fn test_a_property_cannot_be_asked_about(cx: &mut TestAppContext) {
     let mut vault = open(TABLE_NOTE, "", cx).await;
