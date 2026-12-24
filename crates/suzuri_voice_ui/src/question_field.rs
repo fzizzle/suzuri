@@ -88,7 +88,7 @@ impl QuestionField {
     ) -> Self {
         let draft = view.update(cx, |view, cx| {
             view.open_field(&note, cx);
-            view.draft.clone()
+            view.draft(&note, cx)
         });
         let input = cx.new(|cx| {
             let mut input = Editor::single_line(window, cx);
@@ -102,7 +102,8 @@ impl QuestionField {
             cx.subscribe(&input, |this, input, event: &EditorEvent, cx| {
                 if matches!(event, EditorEvent::BufferEdited) {
                     let draft = input.read(cx).text(cx);
-                    this.view.update(cx, |view, _| view.draft = draft);
+                    this.view
+                        .update(cx, |view, cx| view.keep_draft(&this.note, draft, cx));
                 }
             }),
             // There is one field in the whole app, and it can be opened anew in
@@ -112,7 +113,7 @@ impl QuestionField {
                     cx.emit(DismissEvent);
                 }
                 // A question that got no answer comes back.
-                let draft = view.read(cx).draft.clone();
+                let draft = view.read(cx).draft(&this.note, cx);
                 if !draft.is_empty() && this.input.read(cx).is_empty(cx) {
                     this.input.update(cx, |input, cx| {
                         input.set_text(draft, window, cx);
@@ -333,6 +334,32 @@ mod tests {
         press("enter", cx);
         open_field(cx);
         assert_eq!(text_in_field(&desk, cx).as_deref(), Some(""));
+    }
+
+    #[gpui::test]
+    async fn test_a_draft_stays_with_its_note(cx: &mut TestAppContext) {
+        let (desk, _, cx) = desk(cx).await;
+        open_field(cx);
+        cx.simulate_input("Why is it zero");
+        press("escape", cx);
+
+        desk.open_text("Another.md", "The plate cools.\n", cx).await;
+        open_field(cx);
+        assert_eq!(text_in_field(&desk, cx).as_deref(), Some(""));
+        cx.simulate_input("How fast");
+        press("escape", cx);
+
+        // What is sent about one leaves the other as it is.
+        desk.open("Made up.md", cx).await;
+        open_field(cx);
+        assert_eq!(text_in_field(&desk, cx).as_deref(), Some("Why is it zero"));
+        press("enter", cx);
+        open_field(cx);
+        assert_eq!(text_in_field(&desk, cx).as_deref(), Some(""));
+        press("escape", cx);
+        desk.open("Another.md", cx).await;
+        open_field(cx);
+        assert_eq!(text_in_field(&desk, cx).as_deref(), Some("How fast"));
     }
 
     #[gpui::test]

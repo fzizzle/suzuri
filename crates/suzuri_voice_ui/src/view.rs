@@ -20,6 +20,7 @@ use ui::{ActiveTheme as _, v_flex};
 use util::ResultExt as _;
 
 use crate::{
+    drafts::{Drafts, NoteKey},
     follow::is_same_note,
     line::{Line, LineDrawing, LineLook, LinePlace},
     question_field::{self, FieldPlace},
@@ -108,13 +109,20 @@ pub struct TalkView {
     /// Lets the note give the keyboard to the strip.
     next_part: Option<Subscription>,
     field: Option<Field>,
-    /// What was written and not sent.
-    pub(crate) draft: String,
+    drafts: Drafts,
+    /// The note that a question was last written about.
+    asked_about: Option<NoteKey>,
     /// What was sent, until something of the answer has come.
-    sent: Option<String>,
+    sent: Option<Sent>,
     /// How often this was drawn on a note.
     #[cfg(test)]
     pub(crate) drawings: usize,
+}
+
+/// A question, and the note it was written about.
+pub(crate) struct Sent {
+    note: NoteKey,
+    question: String,
 }
 
 /// The field a question is written in.
@@ -226,7 +234,9 @@ impl TalkView {
         question: SharedString,
         cx: &mut Context<Self>,
     ) {
-        self.draft.clear();
+        let key = NoteKey::of(note, cx);
+        self.drafts.set(key.clone(), String::new());
+        self.asked_about = Some(key);
         if !self.is_about(note, cx) {
             cx.emit(UserRequest::Start {
                 note: note.clone(),
@@ -237,11 +247,19 @@ impl TalkView {
     }
 
     pub(crate) fn question_is_sent(&mut self, question: &str) {
-        // The talk asks what is not answered yet once more, with this after it.
-        self.sent = Some(match self.sent.take() {
-            Some(before) => format!("{before} {question}"),
-            None => question.to_string(),
-        });
+        let Some(note) = self.asked_about.clone() else {
+            return;
+        };
+        let mut question = question.to_string();
+        if let Some(before) = self.sent.take() {
+            if before.note.is_same(&note) {
+                // The talk asks what is not answered yet once more, with this after it.
+                question = format!("{} {question}", before.question);
+            } else {
+                self.keep_unanswered(before);
+            }
+        }
+        self.sent = Some(Sent { note, question });
     }
 
     pub(crate) fn answer_has_begun(&mut self) {
@@ -250,15 +268,29 @@ impl TalkView {
 
     /// What was sent gets no answer, and stands in the field when that opens.
     pub(crate) fn give_question_back(&mut self, cx: &mut Context<Self>) {
-        if let Some(question) = self.sent.take()
-            && self.draft.is_empty()
-        {
-            self.draft = question;
+        if let Some(sent) = self.sent.take() {
+            self.keep_unanswered(sent);
             cx.notify();
         }
     }
 
-    pub(crate) fn sent(&mut self) -> &mut Option<String> {
+    /// What has been begun in the field since comes first.
+    fn keep_unanswered(&mut self, sent: Sent) {
+        if self.drafts.of(&sent.note).is_empty() {
+            self.drafts.set(sent.note, sent.question);
+        }
+    }
+
+    /// What was written about `note` and not sent.
+    pub(crate) fn draft(&self, note: &Entity<Editor>, cx: &App) -> String {
+        self.drafts.of(&NoteKey::of(note, cx)).to_string()
+    }
+
+    pub(crate) fn keep_draft(&mut self, note: &Entity<Editor>, draft: String, cx: &App) {
+        self.drafts.set(NoteKey::of(note, cx), draft);
+    }
+
+    pub(crate) fn sent(&mut self) -> &mut Option<Sent> {
         &mut self.sent
     }
 
