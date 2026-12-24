@@ -2070,18 +2070,17 @@ impl Pane {
                                     &mut [&item_to_close].into_iter(),
                                     cx,
                                 );
+                                // SUZURI: Enter keeps what was written.
                                 window.prompt(
                                     PromptLevel::Warning,
-                                    &format!("Unable to save file: {err}"),
-                                    Some(&detail),
-                                    &["Close Without Saving", "Cancel"],
+                                    "This could not be saved. Closed now, what was written last \
+                                    is lost.",
+                                    Some(&format!("{detail}\n\n{err}")),
+                                    &["Cancel", "Close Without Saving"],
                                     cx,
                                 )
                             })?;
-                            match answer.await {
-                                Ok(0) => {}
-                                Ok(1..) | Err(_) => should_close = false,
-                            }
+                            should_close = matches!(answer.await, Ok(1));
                         }
                     }
                 }
@@ -8544,6 +8543,35 @@ mod tests {
                 "item should no longer be dirty after reload"
             );
         });
+    }
+
+    #[gpui::test]
+    async fn test_what_cannot_be_saved_stays_open(cx: &mut TestAppContext) {
+        init_test(cx);
+        let project = Project::test(FakeFs::new(cx.executor()), None, cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        let item = add_labeled_item(&pane, "Dirty", true, cx);
+        item.update(cx, |item, cx| {
+            item.save_error = Some("Permission denied".into());
+            item.project_items
+                .push(TestProjectItem::new_dirty(1, "Dirty.txt", cx))
+        });
+
+        for (answer, is_open) in [("Cancel", true), ("Close Without Saving", false)] {
+            let close = pane.update_in(cx, |pane, window, cx| {
+                pane.close_item_by_id(item.item_id(), SaveIntent::Save, window, cx)
+            });
+            cx.run_until_parked();
+            let (question, reason) = cx.pending_prompt().expect("a question");
+            assert!(question.contains("could not be saved"), "{question}");
+            assert!(reason.contains("Dirty.txt") && reason.contains("Permission denied"));
+            cx.simulate_prompt_answer(answer);
+            close.await.unwrap();
+            let open = pane.read_with(cx, |pane, _| pane.items_len());
+            assert_eq!(open == 1, is_open, "{answer}");
+        }
     }
 
     #[gpui::test]
