@@ -10,12 +10,15 @@ use editor::{
     DisplayPoint, Editor,
     display_map::{BlockId, DisplayRow, DisplaySnapshot},
 };
-use gpui::{Context, Entity, Pixels, Window, px};
+use gpui::{App, Context, Entity, EntityId, Pixels, Window, px};
 use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
 use text::{Bias, Point};
 
-use super::is_reading;
-use crate::{AppliedBlock, BodyMapping, CalloutParent, LivePreviewAddon, question_strip};
+use super::{is_reading, page::Look};
+use crate::{
+    AppliedBlock, BlockRenderKind, BodyMapping, CalloutParent, LivePreviewAddon,
+    block_markdown_style, diagram_tab, page, page_layer, question_strip,
+};
 
 /// Widgets are measured while they are drawn, so where a text ends up is only known after a frame
 /// or two.
@@ -160,8 +163,9 @@ pub(super) fn line_height(editor: &mut Editor, window: &Window, cx: &Context<Edi
         .line_height_in_pixels(window.rem_size())
 }
 
-/// Where the text at `position` is, from the top of the window, as it was drawn last. A folded
-/// callout stands for all that is in it.
+/// Where the line of the text at `position` is, from the top of the window, as it was drawn last.
+/// It is the whole row in a table. A widget that is not drawn line by line, or is folded, stands
+/// for all that is in it, with a line at its start.
 pub(crate) fn screen_y(
     editor: &mut Editor,
     position: Anchor,
@@ -179,7 +183,76 @@ pub(crate) fn screen_y(
     {
         return Some(y);
     }
-    editor.window_y_of_text(position, &map, window, cx)
+    let point = position.to_point(snapshot);
+    if let Some(y) = row_in_widget(editor, cx.entity_id(), point, snapshot, window, cx) {
+        return Some(y);
+    }
+    let is_in_widget = editor
+        .addon::<LivePreviewAddon>()
+        .is_some_and(|addon| widget_at(addon, point, snapshot).is_some());
+    let mut y = editor.window_y_of_text(position, &map, window, cx)?;
+    if is_in_widget {
+        y.end = y.end.min(y.start + line_height(editor, window, cx));
+    }
+    Some(y)
+}
+
+/// Where the row of a table or the line of code is that has the text at `position`. `None` for the
+/// very start of the widget, which stands for all of it, and until the widget is drawn.
+fn row_in_widget(
+    editor: &Editor,
+    editor_id: EntityId,
+    position: Point,
+    snapshot: &MultiBufferSnapshot,
+    window: &Window,
+    cx: &App,
+) -> Option<Range<Pixels>> {
+    let addon = editor.addon::<LivePreviewAddon>()?;
+    let widget = widget_at(addon, position, snapshot)?;
+    let start = widget.range.start.to_point(snapshot);
+    if position <= start {
+        return None;
+    }
+    let row = (position.row - start.row) as usize;
+    match &widget.kind {
+        BlockRenderKind::Table(_) => {
+            // Nothing is drawn for the line of dashes under the header.
+            page::drawn_table_row(editor_id, addon, widget.block_id, row.saturating_sub(1))
+        }
+        BlockRenderKind::Markdown => {
+            let block = page::drawn_block(editor_id, addon, widget.block_id)?;
+            let (above, line_height) = lines_of_code(widget, Look::of(editor), window, cx)?;
+            // After the line that opens the block.
+            let line = row.checked_sub(1)?;
+            let start = (block.top() + above + line_height * line as f32).min(block.bottom());
+            Some(start..(start + line_height).min(block.bottom()))
+        }
+        _ => None,
+    }
+}
+
+/// How far below the top of a code block its first line starts, and how high each line is. They are
+/// not wrapped unless the reader asks for it with the button of the block, and then a line can be
+/// further down. `None` for anything else.
+fn lines_of_code(
+    widget: &AppliedBlock,
+    look: Look,
+    window: &Window,
+    cx: &App,
+) -> Option<(Pixels, Pixels)> {
+    let is_code = ["```", "~~~"]
+        .iter()
+        .any(|fence| widget.source.trim_start().starts_with(fence));
+    if !is_code || diagram_tab::mermaid_diagram_source(&widget.source).is_some() {
+        return None;
+    }
+    let rem_size = window.rem_size();
+    let code = block_markdown_style(look, window, cx).code_block;
+    let border = code.border_widths.top?.to_pixels(rem_size);
+    let padding = code.padding.top?.to_pixels(px(0.).into(), rem_size);
+    let font_size = code.text.font_size?.to_pixels(rem_size);
+    let line_height = code.text.line_height?.to_pixels(font_size.into(), rem_size);
+    Some((border + padding, window.pixel_snap(line_height)))
 }
 
 /// Whether all of the line at `position` can be seen.
@@ -203,13 +276,15 @@ fn past_edge(
 ) -> Option<Pixels> {
     let bounds = editor.last_bounds().copied()?;
     let top = bounds.top() + question_strip::covered(editor);
+    let bottom = (bounds.bottom() - page_layer::covered_foot(editor)).max(top);
     let y = screen_y(editor, position, window, cx)?;
     let start = y.start - scrolled;
-    let end = start + (y.end - y.start).min(line_height(editor, window, cx));
+    // The start of a row that is higher than the page.
+    let end = start + (y.end - y.start).min(bottom - top);
     Some(if start < top {
         start - top
     } else {
-        (end - bounds.bottom()).max(px(0.))
+        (end - bottom).max(px(0.))
     })
 }
 

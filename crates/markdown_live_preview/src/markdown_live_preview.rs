@@ -7684,10 +7684,15 @@ fn render_table_block(
             }
         };
         let accent = colors.border_focused;
+        let with_place = |row: gpui::Div, index: usize| {
+            let place = page::table_row_place(&editor, index, block_cx.block_id, block_cx.app);
+            row.relative().children(place)
+        };
         grid =
             grid.child(
                 h_flex()
                     .items_stretch()
+                    .map(|row| with_place(row, 0))
                     .when_some(row_insertion(None), |this, after| {
                         let bar = div()
                             .absolute()
@@ -7721,6 +7726,7 @@ fn render_table_block(
                 grid.child(
                     h_flex()
                         .items_stretch()
+                        .map(|row| with_place(row, row_index + 1))
                         .when_some(row_insertion(Some(row_index)), |this, after| {
                             let bar = div()
                                 .absolute()

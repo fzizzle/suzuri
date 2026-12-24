@@ -29,6 +29,7 @@ mod playing_page;
 mod question_strip;
 mod reading;
 mod reading_behaviour;
+mod reading_hits;
 mod reading_page;
 mod reading_slider;
 mod row_start;

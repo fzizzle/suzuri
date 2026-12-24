@@ -13,7 +13,7 @@ use editor::{
 };
 use gpui::{
     AnyElement, App, Bounds, ElementId, Entity, EntityId, GlobalElementId, InspectorElementId,
-    IntoElement, LayoutId, Pixels, Point, WeakEntity, Window, point, px, size,
+    IntoElement, LayoutId, Pixels, Point, Styled as _, WeakEntity, Window, canvas, point, px, size,
 };
 use math_render::RowPlace;
 use multi_buffer::{
@@ -193,6 +193,7 @@ pub(crate) fn finish_frame(editor: &Entity<Editor>, cx: &App) {
     let places = &mut *places;
     std::mem::swap(&mut places.drawing, &mut places.drawn);
     places.drawing.blocks.clear();
+    places.drawing.table_rows.clear();
     places.drawing.bodies.clear();
 }
 
@@ -200,6 +201,9 @@ pub(crate) fn finish_frame(editor: &Entity<Editor>, cx: &App) {
 struct FramePlaces {
     /// By the editor that draws the block, which has ids of its own.
     blocks: HashMap<(EntityId, CustomBlockId), BlockPlace>,
+    /// From the top of the window, by the block of the table and the number of
+    /// the row, of which the header is the first.
+    table_rows: HashMap<(EntityId, CustomBlockId, usize), Range<Pixels>>,
     /// The editors that draw the text of the callouts and quotes on screen,
     /// and of those in them.
     bodies: Vec<WeakEntity<Editor>>,
@@ -246,6 +250,53 @@ pub(crate) fn placed_ink(
     cx: &App,
 ) -> AnyElement {
     placed(editor, Part::Ink, child, block_id, cx)
+}
+
+/// Goes into a row of a table, over all of it, and records where the row is
+/// drawn. The header is the first one.
+pub(crate) fn table_row_place(
+    editor: &WeakEntity<Editor>,
+    index: usize,
+    block_id: BlockId,
+    cx: &App,
+) -> Option<AnyElement> {
+    let BlockId::Custom(block_id) = block_id else {
+        return None;
+    };
+    let editor = editor.upgrade()?;
+    let places = editor.read(cx).addon::<LivePreviewAddon>()?.places.clone();
+    let key = (editor.entity_id(), block_id, index);
+    let record = move |bounds: Bounds<Pixels>, _: &mut Window, _: &mut App| {
+        let row = bounds.top()..bounds.bottom();
+        places.lock().drawing.table_rows.insert(key, row);
+    };
+    let place = canvas(record, |_, _, _, _| {}).absolute().inset_0();
+    Some(place.into_any_element())
+}
+
+/// Where a row of a table was drawn last, from the top of the window.
+pub(crate) fn drawn_table_row(
+    editor: EntityId,
+    addon: &LivePreviewAddon,
+    table: CustomBlockId,
+    index: usize,
+) -> Option<Range<Pixels>> {
+    let places = addon.places.lock();
+    places
+        .drawn
+        .table_rows
+        .get(&(editor, table, index))
+        .cloned()
+}
+
+/// Where a block was drawn last.
+pub(crate) fn drawn_block(
+    editor: EntityId,
+    addon: &LivePreviewAddon,
+    block: CustomBlockId,
+) -> Option<Bounds<Pixels>> {
+    let places = addon.places.lock();
+    places.drawn.blocks.get(&(editor, block))?.whole
 }
 
 fn placed(
