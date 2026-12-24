@@ -789,6 +789,156 @@ async fn test_the_search_marks_what_is_drawn(cx: &mut TestAppContext) {
     assert_eq!(marks(&mut vault, &body[0], found), none);
 }
 
+/// Finds `words` in `note` and opens it there, as Enter in the results of a folder search does.
+async fn open_result(vault: &mut Vault<'_>, note: &str, words: &str) {
+    let path = vault.folder.join(note);
+    let project = vault
+        .workspace
+        .read_with(vault.cx, |workspace, _| workspace.project().clone());
+    let buffer = project
+        .update(vault.cx, |project, cx| project.open_local_buffer(path, cx))
+        .await
+        .expect("the note is there");
+    let results = vault
+        .workspace
+        .update_in(vault.cx, |workspace, window, cx| {
+            let excerpts = cx.new(|cx| {
+                let snapshot = buffer.read(cx).snapshot();
+                let start = snapshot.text().find(words).expect("in the note");
+                let found = language::ToPoint::to_point(&start, &snapshot)
+                    ..language::ToPoint::to_point(&(start + words.len()), &snapshot);
+                let mut excerpts = MultiBuffer::new(language::Capability::ReadWrite);
+                let key = multi_buffer::PathKey::for_buffer(&buffer, cx);
+                excerpts.set_excerpts_for_path(key, buffer.clone(), [found], 2, cx);
+                excerpts
+            });
+            let results = cx.new(|cx| {
+                let mut results = Editor::for_multibuffer(excerpts, Some(project), window, cx);
+                results.set_is_results_list();
+                results
+            });
+            workspace.add_item_to_active_pane(Box::new(results.clone()), None, true, window, cx);
+            results
+        });
+    frames(vault);
+    results.update_in(vault.cx, |results, window, cx| {
+        let start = results.text(cx).find(words).expect("it is listed");
+        let found = MultiBufferOffset(start)..MultiBufferOffset(start + words.len());
+        results.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([found])
+        });
+    });
+    press(vault, "alt-enter");
+    assert_eq!(file(vault), note);
+}
+
+/// The texts behind which `editor` draws a mark of the kind `key`.
+fn marked(vault: &mut Vault, editor: &Entity<Editor>, key: HighlightKey) -> Vec<String> {
+    editor.read_with(vault.cx, |editor, cx| {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        editor
+            .background_highlight(key)
+            .into_iter()
+            .flat_map(|(_, ranges)| ranges.iter())
+            .map(|range| snapshot.text_for_range(range.clone()).collect())
+            .collect()
+    })
+}
+
+const RESULT: HighlightKey = HighlightKey::MarkdownLivePreview(199);
+
+#[gpui::test]
+async fn test_a_result_is_marked_until_the_next_key_or_click(cx: &mut TestAppContext) {
+    let note = format!("{}the **velocity** of it\n\n{}", long_note(), long_note());
+    let files = [("Other.md", "words\n"), ("Note.md", &note)];
+    let mut vault = read(cx, &files, "Other.md").await;
+    switch(&mut vault);
+
+    // First a note that was not open yet, then the same one again.
+    for ends_with_key in [true, false] {
+        open_result(&mut vault, "Note.md", "velocity").await;
+        let editor = active(&mut vault);
+        assert!(editor.read_with(vault.cx, |editor, _| is_reading(editor)));
+        assert_eq!(marked(&mut vault, &editor, RESULT), ["velocity"]);
+        let y = y_of(&mut vault, "the **velocity**");
+        assert!((0. ..600.).contains(&y), "it is at {y}");
+        for _ in 0..10 {
+            frame(&mut vault);
+        }
+        assert_eq!(marked(&mut vault, &editor, RESULT), ["velocity"]);
+
+        if ends_with_key {
+            press(&mut vault, "down");
+        } else {
+            click(&mut vault, 400., 300.);
+        }
+        assert!(marked(&mut vault, &editor, RESULT).is_empty());
+    }
+    assert_eq!(text(&mut vault), note);
+
+    // Whoever writes sees the cursor there.
+    switch(&mut vault);
+    open_result(&mut vault, "Note.md", "velocity").await;
+    let editor = active(&mut vault);
+    assert!(marked(&mut vault, &editor, RESULT).is_empty());
+    assert_eq!(cursor_row(&mut vault), 120);
+}
+
+#[gpui::test]
+async fn test_a_result_in_a_callout_is_brought_into_view(cx: &mut TestAppContext) {
+    let mut note = format!(
+        "{}> [!note]- Folded\n> the velocity $v^2$ of\n\n",
+        long_note()
+    );
+    note.push_str("> [!note] Tall\n");
+    for index in 0..80 {
+        note.push_str(&format!("> line{index:03} of the *box*\n>\n"));
+    }
+    note.push_str(&format!("\n{}", long_note().replace("para", "tail")));
+    let files = [
+        ("Other.md", "words\n"),
+        ("Folded.md", &note),
+        ("Tall.md", &note),
+        ("Formula.md", &note),
+    ];
+    let mut vault = read(cx, &files, "Other.md").await;
+    switch(&mut vault);
+
+    for (file, words, line) in [
+        ("Tall.md", "line060", "line060"),
+        ("Folded.md", "velocity", "the velocity"),
+        // Both again in a note that is open already, and stands somewhere else.
+        ("Tall.md", "velocity", "the velocity"),
+        ("Folded.md", "line060", "line060"),
+    ] {
+        open_result(&mut vault, file, words).await;
+        let y = y_of(&mut vault, line);
+        assert!((0. ..590.).contains(&y), "{words} of {file} is at {y}");
+        let marks = editors(&mut vault)
+            .iter()
+            .flat_map(|editor| marked(&mut vault, editor, HighlightKey::BufferSearchHighlights))
+            .collect::<Vec<_>>();
+        assert_eq!(marks, [words], "in {file}");
+        press(&mut vault, "down");
+        let marks = editors(&mut vault)
+            .iter()
+            .flat_map(|editor| marked(&mut vault, editor, HighlightKey::BufferSearchHighlights))
+            .collect::<Vec<_>>();
+        assert!(marks.is_empty(), "{marks:?} in {file}");
+    }
+
+    // What is drawn in place of its source gets the mark as well.
+    open_result(&mut vault, "Formula.md", "v^2").await;
+    let widgets = HighlightKey::MarkdownLivePreview(198);
+    let note = active(&mut vault);
+    let marks = editors(&mut vault)
+        .iter()
+        .filter(|editor| **editor != note)
+        .flat_map(|editor| marked(&mut vault, editor, widgets))
+        .collect::<Vec<_>>();
+    assert_eq!(marks, ["$v^2$"]);
+}
+
 #[gpui::test]
 async fn test_the_page_folds_and_covers(cx: &mut TestAppContext) {
     let note = "first\n\n> [!note]+ Box\n> inside\n\nsecond\n\nthird\n";

@@ -1,7 +1,6 @@
 #![cfg(test)]
 
 use gpui::{Entity, TestAppContext, VisualTestContext};
-use pretty_assertions::assert_eq;
 use project::{FakeFs, Fs as _, Project};
 use serde_json::{Value, json};
 use std::{path::Path, sync::Arc};

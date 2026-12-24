@@ -19,8 +19,8 @@ use std::{any::TypeId, cell::Cell, rc::Rc};
 use collections::HashSet;
 use editor::Editor;
 use gpui::{
-    App, Context, CursorStyle, DispatchPhase, Focusable as _, Global, KeyContext, SharedString,
-    Subscription, WeakEntity, Window, WindowId, actions,
+    App, Context, CursorStyle, DispatchPhase, Focusable as _, Global, KeyContext, MouseDownEvent,
+    SharedString, Subscription, WeakEntity, Window, WindowId, actions,
 };
 
 use crate::{LivePreviewAddon, MarkdownLivePreviewSettings, recompute, set_callout_parent};
@@ -29,7 +29,7 @@ use workspace::Workspace;
 
 pub(crate) use behaviour::{body_selected, leave_widget, press_widget, register as register_keys};
 pub(crate) use links::{jump_to, link_at, link_text, passes_over_missing};
-pub(crate) use search::{marked, marked_title, redraw as mark_matches};
+pub(crate) use search::{marked, marked_title, redraw as mark_matches, show_result};
 
 actions!(
     markdown,
@@ -105,6 +105,15 @@ pub fn is_reading(editor: &Editor) -> bool {
     editor
         .addon::<LivePreviewAddon>()
         .is_some_and(|addon| addon.reading.on)
+}
+
+/// Whether `editor` shows a note that is being read, or was only just opened and will be, before
+/// it is drawn as a page.
+fn is_or_will_be_read(editor: &Editor, window: &Window, cx: &App) -> bool {
+    editor.addon::<LivePreviewAddon>().is_some_and(|addon| {
+        let is_opening = addon.callout.is_none() && addon.markers.is_none();
+        addon.reading.on || is_opening && is_window_reading(window.window_handle().window_id(), cx)
+    })
 }
 
 /// What a note knows of reading mode.
@@ -187,9 +196,10 @@ pub(crate) fn register(
     editor: &mut Editor,
     window: &mut Window,
     cx: &mut Context<Editor>,
-) -> [Subscription; 4] {
+) -> [Subscription; 5] {
     let this = cx.entity();
     let weak_editor = cx.weak_entity();
+    let clicked_editor = cx.weak_entity();
     [
         cx.observe_global_in::<ReadingWindows>(window, |editor, window, cx| {
             if !is_window_reading(window.window_handle().window_id(), cx)
@@ -224,6 +234,17 @@ pub(crate) fn register(
             if is_reading(editor) {
                 page::set_text(editor, cx);
             }
+        }),
+        editor.register_action_renderer(move |editor, window, _| {
+            if !search::marks_result(editor) {
+                return;
+            }
+            let clicked_editor = clicked_editor.clone();
+            window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture {
+                    clicked_editor.update(cx, search::forget_result).ok();
+                }
+            });
         }),
         // The Document menu greys the entry out where no listener is found.
         editor.register_action_renderer(move |editor, window, _| {
@@ -347,6 +368,9 @@ pub(crate) fn settle_cursor(editor: &mut Editor, window: &mut Window, cx: &mut C
 fn changed(editor: &mut Editor, reading: bool, cx: &mut Context<Editor>) {
     editor.set_show_local_cursors(!reading, cx);
     editor.page_changed(cx);
+    if !reading {
+        search::forget_result(editor, cx);
+    }
     page::changed(editor, reading, cx);
     tell_bodies(editor, reading, cx);
 }

@@ -873,6 +873,9 @@ impl Editor {
 
 pub type BeforeEdit = fn(&mut Editor, Option<&dyn Action>, &mut Window, &mut Context<Editor>);
 pub type BeforeSelection = fn(&mut Editor, &mut Context<Editor>);
+
+/// SUZURI: See `Editor::show_result`.
+pub type ShowResult = fn(&mut Editor, Range<Anchor>, &mut Window, &mut Context<Editor>);
 // SUZURI: end
 
 /// Addons allow storing per-editor state in other crates (e.g. Vim)
@@ -902,6 +905,11 @@ pub trait Addon: 'static {
     // `Editor::is_page`.
     fn is_page(&self) -> bool {
         false
+    }
+
+    // SUZURI: See `Editor::show_result`. A function for the same reason as `before_edit`.
+    fn show_result(&self) -> Option<ShowResult> {
+        None
     }
 
     // SUZURI: What a plain click on the text of a page opens.
@@ -10923,6 +10931,7 @@ impl Editor {
         }
 
         let mut new_selections_by_buffer = HashMap::default();
+        let mut match_len = 0; // SUZURI: for `show_result`.
         match &jump_data {
             Some(JumpData::MultiBufferPoint {
                 anchor,
@@ -10969,6 +10978,15 @@ impl Editor {
                 // typed would otherwise replace the match in the note.
                 if self.only_shows_results(cx) {
                     let mut newest = self.selections.newest::<MultiBufferOffset>(&snapshot);
+                    // A selection over several notes, or over deleted text, is no match.
+                    if let [(_, found, _)] = snapshot
+                        .buffer
+                        .range_to_buffer_ranges(newest.range())
+                        .as_slice()
+                        && found.end - found.start == newest.end - newest.start
+                    {
+                        match_len = found.end - found.start;
+                    }
                     newest.collapse_to(newest.start, SelectionGoal::None);
                     selections = vec![newest];
                 }
@@ -11040,6 +11058,7 @@ impl Editor {
         Self::open_buffers_in_workspace(
             workspace.downgrade(),
             new_selections_by_buffer,
+            match_len,
             split,
             window,
             cx,
@@ -11052,6 +11071,7 @@ impl Editor {
             Entity<language::Buffer>,
             (Vec<Range<BufferOffset>>, Option<u32>),
         >,
+        match_len: usize, // SUZURI: what was found starts where the first range does.
         split: bool,
         window: &mut Window,
         cx: &mut App,
@@ -11138,6 +11158,11 @@ impl Editor {
                             let Some(buffer_snapshot) = multibuffer_snapshot.as_singleton() else {
                                 return;
                             };
+                            // SUZURI
+                            let found = ranges.first().map(|range| {
+                                buffer_snapshot.anchor_before(range.start)
+                                    ..buffer_snapshot.anchor_after(range.start + match_len)
+                            });
                             editor.change_selections(
                                 SelectionEffects::scroll(autoscroll),
                                 window,
@@ -11153,6 +11178,10 @@ impl Editor {
                                 },
                             );
                             editor.nav_history = nav_history;
+                            // SUZURI
+                            if let Some(found) = found {
+                                editor.show_result(found, window, cx);
+                            }
                         });
                     }
                 })

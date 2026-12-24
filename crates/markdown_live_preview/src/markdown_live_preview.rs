@@ -1372,6 +1372,10 @@ impl Addon for LivePreviewAddon {
         self.reading.on
     }
 
+    fn show_result(&self) -> Option<editor::ShowResult> {
+        Some(reading::show_result)
+    }
+
     fn link_at(
         &self,
         offset: MultiBufferOffset,

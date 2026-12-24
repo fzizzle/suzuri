@@ -10,7 +10,7 @@ use multi_buffer::{
 };
 use text::Point;
 
-use super::{is_reading, is_window_reading, place};
+use super::{is_or_will_be_read, is_reading, place};
 use crate::{
     InlineKind, LinkDestination, LivePreviewAddon, MarkerSet, note_editor, open_link,
     unfold_callouts_around,
@@ -185,12 +185,7 @@ pub(crate) fn jump_to(
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> bool {
-    // A note that was only just opened may not have been drawn as a page yet.
-    let is_opening = editor
-        .addon::<LivePreviewAddon>()
-        .is_some_and(|addon| addon.callout.is_none() && addon.markers.is_none())
-        && is_window_reading(window.window_handle().window_id(), cx);
-    if !is_reading(editor) && !is_opening {
+    if !is_or_will_be_read(editor, window, cx) {
         return false;
     }
     if leaves_here {
