@@ -164,6 +164,8 @@ pub struct ScrollManager {
     forbid_vertical_scroll: bool,
     minimap_thumb_state: Option<ScrollbarThumbState>,
     _save_scroll_position_task: Task<()>,
+    // SUZURI: Until anything scrolls. See `note_place.rs`.
+    pub(crate) opened_at: Option<crate::note_place::OpenedAt>,
 }
 
 impl ScrollManager {
@@ -187,6 +189,7 @@ impl ScrollManager {
             forbid_vertical_scroll: false,
             minimap_thumb_state: None,
             _save_scroll_position_task: Task::ready(()),
+            opened_at: None, // SUZURI
         }
     }
 
@@ -382,6 +385,7 @@ impl ScrollManager {
 
         self.scroll_max_x.take();
         self.autoscroll_request.take();
+        self.opened_at.take(); // SUZURI
 
         let current = self.anchor.read(cx);
         if current.scroll_anchor == adjusted_anchor {
@@ -620,6 +624,7 @@ impl Editor {
         self.scroll_manager.visible_line_count = Some(lines);
         if opened_first_time {
             self.update_data_on_scroll(false, window, cx);
+            self.settle_opened_place(window, cx); // SUZURI
         }
     }
 

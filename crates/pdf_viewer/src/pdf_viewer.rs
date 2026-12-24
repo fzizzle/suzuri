@@ -10,6 +10,7 @@
 mod page_image;
 mod pdf_item;
 mod pdf_renderer;
+mod restart;
 mod search;
 mod selection;
 mod toolbar;
@@ -112,6 +113,8 @@ actions!(
 
 pub enum PdfViewEvent {
     TitleChanged,
+    /// The reader has gone somewhere else in the document.
+    PlaceChanged,
 }
 
 /// Passed to `Item::navigate` to have a viewer show a page, counted from 0.
@@ -173,8 +176,11 @@ pub struct PdfViewer {
     /// The page last written into `page_input`. `None` makes the next frame
     /// write the current page, which is how a half-typed number is discarded.
     shown_page: Option<usize>,
-    /// The page `show_page` asked for, until a frame can scroll to it.
-    requested_page: Option<usize>,
+    /// The page `show_page` asked for, and how far below its top in PDF points, until a frame can
+    /// scroll there.
+    requested_page: Option<(usize, f32)>,
+    /// See `restart.rs`.
+    place_in_last_frame: Option<restart::PdfPlace>,
     _page_input_subscription: Subscription,
 }
 
@@ -317,6 +323,7 @@ impl PdfViewer {
             page_input,
             shown_page: None,
             requested_page: None,
+            place_in_last_frame: None,
             _page_input_subscription: page_input_subscription,
         };
         this.load_metadata(cx);
@@ -561,7 +568,7 @@ impl PdfViewer {
     /// Unlike `scroll_to_page` this may be called before the document has
     /// loaded.
     pub fn show_page(&mut self, page_index: usize, cx: &mut Context<Self>) {
-        self.requested_page = Some(page_index);
+        self.requested_page = Some((page_index, 0.0));
         cx.notify();
     }
 
@@ -575,8 +582,10 @@ impl PdfViewer {
             return;
         }
         if self.scroll_handle.bounds().size.width > px(0.0) {
-            if let Some(index) = self.requested_page.take() {
-                self.set_scroll_to_page_point(index.min(last_page), 0.0);
+            if let Some((index, top)) = self.requested_page.take() {
+                // A document that has become shorter does not have the point any more.
+                let top = if index > last_page { 0.0 } else { top };
+                self.set_scroll_to_page_point(index.min(last_page), top);
             }
         } else if self.page_bounds.borrow().is_empty() {
             // The document loaded before the first frame, which is the one
@@ -1217,6 +1226,7 @@ impl Render for PdfViewer {
         self.display_scale = window.scale_factor();
         self.keep_reading_position_across_resize();
         self.scroll_to_requested_page(window, cx);
+        self.note_place(cx);
         self.request_visible_pages(cx);
 
         let content = if let Some(error) = &self.render_error {
@@ -1423,6 +1433,7 @@ impl Item for PdfViewer {
                 f(workspace::item::ItemEvent::UpdateTab);
                 f(workspace::item::ItemEvent::UpdateBreadcrumbs);
             }
+            PdfViewEvent::PlaceChanged => {}
         }
     }
 
@@ -1549,6 +1560,7 @@ impl Item for PdfViewer {
                 page_input,
                 shown_page: None,
                 requested_page: None,
+                place_in_last_frame: None,
                 _page_input_subscription: page_input_subscription,
             }
         })))
@@ -1599,6 +1611,7 @@ impl ProjectItem for PdfViewer {
 
 pub fn init(cx: &mut App) {
     workspace::register_project_item::<PdfViewer>(cx);
+    workspace::register_serializable_item::<PdfViewer>(cx);
 }
 
 #[cfg(test)]

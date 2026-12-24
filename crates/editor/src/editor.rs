@@ -58,6 +58,7 @@ mod edit_prediction_tests;
 mod editor_block_comment_tests;
 #[cfg(test)]
 mod editor_tests;
+mod note_place; // SUZURI
 mod page; // SUZURI
 mod page_column; // SUZURI
 #[cfg(test)]
@@ -137,6 +138,7 @@ pub use multi_buffer::{
     MultiBufferOffset, MultiBufferOffsetUtf16, MultiBufferSnapshot, PathKey, RowInfo, ToOffset,
     ToPoint,
 };
+pub use note_place::{FirstTextOnScreen, OpenedText, SettleOpenedPlace}; // SUZURI
 pub use page::{PageLink, RangeColors}; // SUZURI
 pub use page_column::PageColumn; // SUZURI
 pub use split::{DiffStyleControls, SplittableEditor, ToggleSplitDiff};
@@ -904,6 +906,16 @@ pub trait Addon: 'static {
         false
     }
 
+    // SUZURI: For a note that is left in the middle of a widget. See `note_place.rs`.
+    fn first_text_on_screen(&self) -> Option<FirstTextOnScreen> {
+        None
+    }
+
+    // SUZURI: Runs when a note that opens at a place in it is drawn for the first time.
+    fn settle_opened_place(&self) -> Option<SettleOpenedPlace> {
+        None
+    }
+
     // SUZURI: What a plain click on the text of a page opens.
     fn link_at(&self, _: MultiBufferOffset, _: &MultiBufferSnapshot) -> Option<PageLink> {
         None
@@ -1353,6 +1365,7 @@ pub struct Editor {
     addons: TypeIdHashMap<Box<dyn Addon>>,
     text_overlay: Option<TextOverlay>, // SUZURI
     frames_resizing_blocks: usize,     // SUZURI
+    place: note_place::PlaceMemory,    // SUZURI
     registered_buffers: HashMap<BufferId, OpenLspBufferHandle>,
     language_detection_task: Task<()>,
     load_diff_task: Option<Shared<Task<()>>>,
@@ -2751,6 +2764,7 @@ impl Editor {
             addons: Default::default(),
             text_overlay: None,        // SUZURI
             frames_resizing_blocks: 0, // SUZURI
+            place: Default::default(), // SUZURI
             registered_buffers: HashMap::default(),
             language_detection_task: Task::ready(()),
             _scroll_cursor_center_top_bottom_task: Task::ready(()),
@@ -2813,6 +2827,10 @@ impl Editor {
                 }));
         }
         editor._subscriptions.extend(project_subscriptions);
+        // SUZURI: See `note_place.rs`.
+        editor
+            ._subscriptions
+            .push(cx.on_release(|editor, cx| editor.save_place_on_release(cx)));
 
         editor._subscriptions.push(cx.subscribe_in(
             &cx.entity(),
@@ -2832,6 +2850,7 @@ impl Editor {
                                 new_anchor.offset,
                             );
                         });
+                        editor.place_changed(window, cx); // SUZURI
                     }
                     editor.update_data_on_scroll(true, window, cx);
                     editor.refresh_sticky_headers(&editor.snapshot(window, cx), cx);
@@ -11781,6 +11800,12 @@ impl Editor {
         }
 
         self.read_scroll_position_from_db(item_id, workspace_id, window, cx);
+        // SUZURI: What is stored above is kept under the number of the tab and written only when
+        // something moves, so it does not last longer than one restart.
+        if WorkspaceSettings::get(None, cx).restore_on_startup != RestoreOnStartupBehavior::EmptyTab
+        {
+            self.open_tab_at_kept_place(item_id, workspace_id, window, cx);
+        }
     }
 
     pub fn lsp_data_enabled(&self) -> bool {

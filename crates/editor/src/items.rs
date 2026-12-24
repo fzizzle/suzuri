@@ -935,7 +935,8 @@ impl Item for Editor {
         self.report_editor_event(ReportEditorEvent::Closed, None, cx);
     }
 
-    fn deactivated(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    fn deactivated(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_place(window, cx); // SUZURI: The tab may be about to close.
         let selection = self.selections.newest_anchor();
         self.push_to_nav_history(selection.head(), None, true, false, cx);
     }
@@ -1336,13 +1337,16 @@ impl SerializableItem for Editor {
         _window: &mut Window,
         cx: &mut App,
     ) -> Task<Result<()>> {
-        workspace::delete_unloaded_items(
+        // SUZURI: `places`
+        let places = crate::note_place::forget_closed_tabs(alive_items.clone(), workspace_id, cx);
+        let editors = workspace::delete_unloaded_items(
             alive_items,
             workspace_id,
             "editors",
             &EditorDb::global(cx),
             cx,
-        )
+        );
+        cx.spawn(async move |_| editors.await.and(places.await))
     }
 
     fn deserialize(
@@ -1587,8 +1591,13 @@ impl SerializableItem for Editor {
 
         let snapshot = buffer.read(cx).snapshot();
 
+        let place = self.place_for_tab(item_id, workspace_id, cx); // SUZURI
         let db = EditorDb::global(cx);
         Some(cx.background_spawn(async move {
+            // SUZURI
+            if let Some(place) = place {
+                place.await.log_err();
+            }
             let (contents, language) = if serialize_dirty_buffers && is_dirty {
                 let contents = snapshot.text();
                 let language = snapshot.language().and_then(|language| {
@@ -1684,6 +1693,7 @@ impl ProjectItem for Editor {
             let anchor = multibuffer_snapshot.anchor_before(Point::new(top_row, 0));
             editor.set_scroll_anchor(ScrollAnchor { anchor, offset }, window, cx);
         }
+        editor.open_note_at_kept_place(window, cx); // SUZURI
 
         editor
     }
