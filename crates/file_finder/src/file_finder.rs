@@ -104,7 +104,10 @@ impl FileFinder {
                 file_finder.update(cx, |file_finder, cx| {
                     file_finder.init_modifiers = Some(window.modifiers());
                     file_finder.picker.update(cx, |picker, cx| {
-                        picker.cycle_selection(window, cx);
+                        // SUZURI: see `notes`.
+                        if !picker.delegate.settles_on_note_before(cx) {
+                            picker.cycle_selection(window, cx);
+                        }
                     });
                 });
             },

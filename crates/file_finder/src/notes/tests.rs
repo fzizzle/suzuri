@@ -1,4 +1,4 @@
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use menu::{Confirm, SelectNext};
 use picker::Picker;
 use project::{FS_WATCH_LATENCY, Project};
@@ -166,6 +166,29 @@ async fn test_enter_goes_to_the_note_before_when_nothing_is_typed(cx: &mut TestA
     settle(cx);
     cx.dispatch_action(Confirm);
     assert_eq!(open_path(&workspace, cx), exercise);
+}
+
+#[gpui::test]
+async fn test_letting_go_after_the_second_press_opens_the_note_before(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = open_folder(vault(), cx).await;
+    let cx = &mut cx;
+    let formulas = "10 Courses/FEA Finite Element Analysis/FEA Formula Book.md";
+    let first = format!("{TD4}/{TD4_EXERCISE_1}");
+    let second = format!("{TD4}/{TD4_EXERCISE_2}");
+    for note in [formulas, &first, &second] {
+        open(&workspace, note, cx).await;
+    }
+
+    // From the second to the first and back, and then two notes back.
+    for (presses, expected) in [(2, first.as_str()), (2, &second), (3, formulas)] {
+        cx.simulate_modifiers_change(cx.read(Modifiers::secondary_key));
+        for _ in 0..presses {
+            cx.dispatch_action(ToggleFileFinder::default());
+            cx.run_until_parked();
+        }
+        cx.simulate_modifiers_change(Modifiers::none());
+        assert_eq!(open_path(&workspace, cx), expected);
+    }
 }
 
 #[gpui::test]

@@ -78,6 +78,17 @@ impl FileFinderDelegate {
         };
     }
 
+    /// The second press of the shortcut goes to the note before, as it does in a
+    /// list that starts at the open file. Here that note is chosen already.
+    pub(crate) fn settles_on_note_before(&mut self, cx: &App) -> bool {
+        let settles = !self.has_changed_selected_index
+            && self.latest_search_query.is_none()
+            && self.selected_index == 1
+            && self.starts_after_open_note(cx);
+        self.has_changed_selected_index |= settles;
+        settles
+    }
+
     fn list_newest_notes(&mut self, cx: &App) {
         let project = self.project.read(cx);
         let hide_root = should_hide_root_in_entry_path(&project.worktree_store(), cx);
