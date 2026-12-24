@@ -18,8 +18,8 @@ use util::ResultExt as _;
 
 use crate::{
     AskMeLater, BlockRenderKind, InlineKind, LinkDestination, LivePreviewAddon, MARKDOWN,
-    MarkerSet, OpenIn, RENDERED_WIKILINK_SCHEME, ToggleSheet, ask_again, open_link_in, reading,
-    sheet,
+    MarkerSet, OpenIn, RENDERED_WIKILINK_SCHEME, ToggleSheet, ask_again, copy_selected_table_unit,
+    delete_selected_table_unit, open_link_in, reading, sheet,
 };
 
 /// What was clicked.
@@ -215,7 +215,16 @@ pub(crate) fn open_for_cell(
                 return;
             }
 
-            let can_copy = !is_body && is_read && reading::has_selected_text(editor, cx);
+            // A row or a column of this table that is selected by its handle.
+            let has_unit = !is_body
+                && addon.selected_table_unit.as_ref().is_some_and(|unit| {
+                    let start = cell.start.to_offset(&snapshot);
+                    let table = &unit.table_range;
+                    (table.start.to_offset(&snapshot)..=table.end.to_offset(&snapshot))
+                        .contains(&start)
+                });
+            let can_copy =
+                has_unit || !is_body && is_read && reading::has_selected_text(editor, cx);
             let is_plain = drawn.is_none();
             let can_cover =
                 is_plain && (has_sheet || sheet::sheet_below(editor, cell.start, cx).is_some());
@@ -242,7 +251,12 @@ pub(crate) fn open_for_cell(
             let menu = ContextMenu::build(window, cx, move |menu, _, _| {
                 let menu = menu
                     .context(focus_handle)
-                    .when(can_copy, |menu| menu.action("Copy", Box::new(Copy)))
+                    .when(has_unit, |menu| {
+                        table_unit_lines(menu, !is_read, weak_editor.clone())
+                    })
+                    .when(can_copy && !has_unit, |menu| {
+                        menu.action("Copy", Box::new(Copy))
+                    })
                     .when(
                         can_copy && (!is_plain || can_cover || ask.is_some()),
                         |menu| menu.separator(),
@@ -268,6 +282,21 @@ pub(crate) fn open_for_cell(
             cx.notify();
         })
         .log_err();
+}
+
+/// For the selected row or column of a table.
+fn table_unit_lines(menu: ContextMenu, can_cut: bool, editor: WeakEntity<Editor>) -> ContextMenu {
+    let cut_editor = editor.clone();
+    menu.when(can_cut, |menu| {
+        menu.entry("Cut", Some(Box::new(Cut)), move |_, cx| {
+            if copy_selected_table_unit(&cut_editor, cx) {
+                delete_selected_table_unit(&cut_editor, cx);
+            }
+        })
+    })
+    .entry("Copy", Some(Box::new(Copy)), move |_, cx| {
+        copy_selected_table_unit(&editor, cx);
+    })
 }
 
 fn is_selected(editor: &Editor, offset: MultiBufferOffset, cx: &mut App) -> bool {
