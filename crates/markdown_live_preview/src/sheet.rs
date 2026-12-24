@@ -20,7 +20,7 @@ use zed_actions::editor::MoveDown;
 use crate::{
     BlockMarker, BlockRenderKind, InlineKind, LivePreviewAddon, MarkerSet, MathCache, MathEntry,
     MathKey, ToggleSheet, apply_decorations, apply_heading_line_styles, ask_again,
-    hidden_placeholder, render_math_entry,
+    hidden_placeholder, reading, render_math_entry,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -78,6 +78,10 @@ pub(crate) fn keeps_page_drawn(editor: &Editor) -> bool {
 impl Sheet {
     pub(crate) fn covers(&self, position: &Anchor, snapshot: &MultiBufferSnapshot) -> bool {
         position.to_offset(snapshot) >= self.from.to_offset(snapshot)
+    }
+
+    pub(crate) fn first_covered(&self, snapshot: &MultiBufferSnapshot) -> usize {
+        self.from.to_offset(snapshot).0
     }
 
     /// Replaces what a pass would conceal under the sheet with the sheet.
@@ -181,12 +185,7 @@ pub(crate) fn register(
                 return;
             }
             weak_editor
-                .update(cx, |editor, cx| {
-                    if !lift_sheet(editor, cx) {
-                        let cursor = editor.selections.newest_anchor().head();
-                        lay_sheet(editor, cursor, window, cx);
-                    }
-                })
+                .update(cx, |editor, cx| toggle(editor, window, cx))
                 .log_err();
         });
     }));
@@ -220,6 +219,15 @@ pub(crate) fn register(
     subscriptions
 }
 
+/// Covers what is below the cursor, or uncovers the note.
+pub(crate) fn toggle(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    if !lift_sheet(editor, cx) {
+        reading::settle_cursor(editor, window, cx);
+        let cursor = editor.selections.newest_anchor().head();
+        lay_sheet(editor, cursor, window, cx);
+    }
+}
+
 /// Covers everything after the piece that holds `below`. In a formula of
 /// several rows, everything after the row that holds it.
 pub(crate) fn lay_sheet(
@@ -228,20 +236,29 @@ pub(crate) fn lay_sheet(
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
-    let Some(markers) = markers(editor) else {
-        return;
-    };
+    if let Some(sheet) = sheet_below(editor, below, cx) {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let from = sheet.from.to_offset(&snapshot).0;
+        set_sheet(editor, Some(sheet), None, cx);
+        keep_selections_before(editor, from, window, cx);
+    }
+}
+
+/// `None` where there is nothing to cover.
+pub(crate) fn sheet_below(
+    editor: &Editor,
+    below: Anchor,
+    cx: &mut Context<Editor>,
+) -> Option<Sheet> {
+    let markers = markers(editor)?;
     let snapshot = editor.buffer().read(cx).snapshot(cx);
     let text = snapshot.text();
     let below = below.to_offset(&snapshot).0;
     let hidden = hidden_ranges(&markers, &snapshot);
-    let Some(piece) = pieces(&text, &block_ranges(&markers, &snapshot))
+    let piece = pieces(&text, &block_ranges(&markers, &snapshot))
         .into_iter()
         .rev()
-        .find(|piece| piece.start <= below)
-    else {
-        return;
-    };
+        .find(|piece| piece.start <= below)?;
     let from = last_line_end(&text, &piece, &hidden);
     let shown_rows = Derivation::ending_at(from, &markers, &text, &snapshot, cx)
         .and_then(|derivation| derivation.rows_down_to(below, &text));
@@ -250,14 +267,12 @@ pub(crate) fn lay_sheet(
             .next()
             .is_none()
     {
-        return;
+        return None;
     }
-    let sheet = Sheet {
+    Some(Sheet {
         from: snapshot.anchor_after(MultiBufferOffset(from)),
         shown_rows,
-    };
-    set_sheet(editor, Some(sheet), None, cx);
-    keep_selections_before(editor, from, window, cx);
+    })
 }
 
 /// Uncovers the next piece and puts the cursor on it. After the last one there
@@ -346,6 +361,10 @@ fn put_sheet_away(editor: &mut Editor, cx: &mut Context<Editor>) {
 pub(crate) fn prepare_edit(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     follow_selections(editor, window, cx);
     put_sheet_away(editor, cx);
+}
+
+pub(crate) fn is_laid(editor: &Editor) -> bool {
+    sheet(editor).is_some()
 }
 
 fn sheet(editor: &Editor) -> Option<Sheet> {

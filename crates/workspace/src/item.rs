@@ -300,6 +300,12 @@ pub trait Item: Focusable + EventEmitter<Self::Event> + Render + Sized {
         false
     }
 
+    // SUZURI: Looks at the files that are about to be written over. A change to one is reported
+    // with a delay, or never. Afterwards `has_conflict` knows of it.
+    fn look_at_files(&mut self, _cx: &mut Context<Self>) -> Task<()> {
+        Task::ready(())
+    }
+
     fn save(
         &mut self,
         _options: SaveOptions,
@@ -371,6 +377,12 @@ pub trait Item: Focusable + EventEmitter<Self::Event> + Render + Sized {
 
     fn show_toolbar(&self) -> bool {
         true
+    }
+
+    /// SUZURI: Whether the item is a finished page to read. Nothing is drawn around one but the
+    /// title bar and open panels: neither tab bar, toolbar nor status bar.
+    fn is_page(&self) -> bool {
+        false
     }
 
     fn pixel_position_of_cursor(&self, _: &App) -> Option<Point<Pixels>> {
@@ -535,6 +547,7 @@ pub trait ItemHandle: 'static + Send {
     fn has_conflict(&self, cx: &App) -> bool;
     fn can_save(&self, cx: &App) -> bool;
     fn can_save_as(&self, cx: &App) -> bool;
+    fn look_at_files(&self, cx: &mut App) -> Task<()>; // SUZURI
     fn save(
         &self,
         options: SaveOptions,
@@ -568,6 +581,7 @@ pub trait ItemHandle: 'static + Send {
     fn breadcrumbs(&self, cx: &App) -> Option<(Vec<HighlightedText>, Option<Font>)>;
     fn breadcrumb_prefix(&self, window: &mut Window, cx: &mut App) -> Option<gpui::AnyElement>;
     fn show_toolbar(&self, cx: &App) -> bool;
+    fn is_page(&self, cx: &App) -> bool; // SUZURI
     fn pixel_position_of_cursor(&self, cx: &App) -> Option<Point<Pixels>>;
     fn downgrade_item(&self) -> Box<dyn WeakItemHandle>;
     fn workspace_settings<'a>(&self, cx: &'a App) -> &'a WorkspaceSettings;
@@ -1094,6 +1108,11 @@ impl<T: Item> ItemHandle for Entity<T> {
         self.read(cx).can_save_as(cx)
     }
 
+    // SUZURI
+    fn look_at_files(&self, cx: &mut App) -> Task<()> {
+        self.update(cx, |item, cx| item.look_at_files(cx))
+    }
+
     fn save(
         &self,
         options: SaveOptions,
@@ -1157,6 +1176,11 @@ impl<T: Item> ItemHandle for Entity<T> {
 
     fn show_toolbar(&self, cx: &App) -> bool {
         self.read(cx).show_toolbar()
+    }
+
+    // SUZURI
+    fn is_page(&self, cx: &App) -> bool {
+        self.read(cx).is_page()
     }
 
     fn pixel_position_of_cursor(&self, cx: &App) -> Option<Point<Pixels>> {

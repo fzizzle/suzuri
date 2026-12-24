@@ -1,9 +1,11 @@
 mod command_palette_settings;
+// SUZURI: finds commands by what they do, and leaves out those about programming.
+mod everyday_words;
 mod persistence;
 
 use std::{
     cmp::{self, Reverse},
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::Arc,
     time::Duration,
 };
@@ -105,8 +107,18 @@ impl CommandPalette {
         };
 
         let entity = cx.weak_entity();
+        // SUZURI: asked here, since the workspace cannot be read while its modal opens.
+        let leaves_out_programming =
+            everyday_words::leaves_out_programming(workspace.project().read(cx), cx);
         workspace.toggle_modal(window, cx, move |window, cx| {
-            CommandPalette::new(previous_focus_handle, query, entity, window, cx)
+            CommandPalette::new(
+                previous_focus_handle,
+                query,
+                entity,
+                leaves_out_programming,
+                window,
+                cx,
+            )
         });
     }
 
@@ -114,9 +126,22 @@ impl CommandPalette {
         previous_focus_handle: FocusHandle,
         query: &str,
         entity: WeakEntity<Workspace>,
+        leaves_out_programming: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        // SUZURI: what was chosen from the list before stays in it.
+        let used_names = if leaves_out_programming {
+            CommandPaletteDB::global(cx)
+                .list_commands_used()
+                .log_err()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|command| command.command_name)
+                .collect()
+        } else {
+            HashSet::new()
+        };
         let filter = CommandPaletteFilter::try_global(cx);
 
         let commands = window
@@ -127,10 +152,26 @@ impl CommandPalette {
                     return None;
                 }
 
+                // SUZURI: begin. See `everyday_words`.
+                let name = humanize_action_name(action.name());
+                if leaves_out_programming
+                    && everyday_words::is_about_programming(action.name())
+                    && !used_names.contains(&name)
+                {
+                    return None;
+                }
+                let sentence = cx
+                    .action_documentation()
+                    .get(action.name())
+                    .map(|documentation| everyday_words::sentence(documentation))
+                    .unwrap_or_default();
+                // SUZURI: end
+
                 Some(Command {
-                    name: SharedString::from(humanize_action_name(action.name())),
+                    name: SharedString::from(name),
                     action,
                     usage: None,
+                    sentence,
                 })
             })
             .collect();
@@ -213,6 +254,8 @@ struct Command {
     name: SharedString,
     action: Box<dyn Action>,
     usage: Option<CommandUsage>,
+    // SUZURI: what the command does, searched and shown beside its name.
+    sentence: SharedString,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -312,6 +355,7 @@ impl Clone for Command {
             name: self.name.clone(),
             action: self.action.boxed_clone(),
             usage: self.usage,
+            sentence: self.sentence.clone(),
         }
     }
 }
@@ -367,6 +411,7 @@ impl CommandPaletteDelegate {
                 name: string.clone(),
                 action,
                 usage: None,
+                sentence: SharedString::default(),
             });
             new_matches.push(StringMatch {
                 candidate_id: commands.len() - 1,
@@ -637,6 +682,8 @@ impl PickerDelegate for CommandPaletteDelegate {
                         usize::MAX
                     }
                 });
+                // SUZURI: names first, then sentences, then letters strewn over a name.
+                let matches = everyday_words::rank(&commands, &query, matches);
 
                 let intercept_result = if is_zed_link {
                     CommandInterceptResult {
@@ -786,6 +833,23 @@ impl PickerDelegate for CommandPaletteDelegate {
                             )
                             .truncate(),
                         )
+                        // SUZURI: the sentence takes the room the name and the key leave.
+                        .when(!command.sentence.is_empty(), |this| {
+                            this.child(
+                                HighlightedLabel::new(
+                                    command.sentence.clone(),
+                                    everyday_words::marked_letters(
+                                        &command.name,
+                                        &command.sentence,
+                                        &self.latest_query,
+                                    ),
+                                )
+                                .size(LabelSize::Small)
+                                .color(Color::Muted)
+                                .flex_1()
+                                .truncate(),
+                            )
+                        })
                         .child(
                             h_flex()
                                 .flex_shrink_0()
@@ -1240,11 +1304,13 @@ mod tests {
         });
         let (worst_match, second_worst_match, match_count) = picker.read_with(cx, |picker, _| {
             let matches = &picker.delegate.matches;
-            (
-                matches[matches.len() - 1].string.to_string(),
-                matches[matches.len() - 2].string.to_string(),
-                matches.len(),
-            )
+            // SUZURI: a used command whose name only holds the letters stays at the end.
+            let mut worst = matches
+                .iter()
+                .rev()
+                .filter(|string_match| string_match.string.contains("toggle"))
+                .map(|string_match| string_match.string.to_string());
+            (worst.next().unwrap(), worst.next().unwrap(), matches.len())
         });
         assert!(match_count > 2);
 
@@ -1282,6 +1348,7 @@ mod tests {
             CommandPaletteSettings::override_global(
                 CommandPaletteSettings {
                     use_command_history: false,
+                    ..CommandPaletteSettings::get_global(cx).clone()
                 },
                 cx,
             );
@@ -1313,6 +1380,7 @@ mod tests {
             CommandPaletteSettings::override_global(
                 CommandPaletteSettings {
                     use_command_history: true,
+                    ..CommandPaletteSettings::get_global(cx).clone()
                 },
                 cx,
             );
@@ -1380,6 +1448,7 @@ mod tests {
                         last_invoked: 0,
                         invocations: 1,
                     }),
+                    sentence: SharedString::default(),
                 })
                 .collect::<Vec<_>>();
                 let matches = commands

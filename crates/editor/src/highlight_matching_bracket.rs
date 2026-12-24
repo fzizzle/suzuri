@@ -13,7 +13,8 @@ impl Editor {
     ) {
         let newest_selection = self.selections.newest::<MultiBufferOffset>(&snapshot);
         // Don't highlight brackets if the selection isn't empty
-        if !newest_selection.is_empty() {
+        // SUZURI: or if the cursor beside them is not seen.
+        if !newest_selection.is_empty() || self.is_page() {
             self.clear_highlights(HighlightKey::MatchingBracket, cx);
             return;
         }

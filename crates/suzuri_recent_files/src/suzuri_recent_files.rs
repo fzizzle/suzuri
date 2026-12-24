@@ -31,7 +31,7 @@ use persistence::RecentFilesDb;
 actions!(
     projects,
     [
-        /// Lists the files opened lately in any window, most recent first.
+        /// Lists the files opened today, yesterday and before in any window, most recent first.
         OpenRecentFile,
         /// Clears the list of recently opened files.
         ClearRecentFiles,

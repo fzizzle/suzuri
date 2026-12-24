@@ -175,6 +175,9 @@ pub fn deploy_context_menu(
             return;
         };
         menu
+    // SUZURI: See `Addon::context_menu`.
+    } else if let Some(menu) = editor.addon_context_menu(point, window, cx) {
+        menu
     } else {
         // Don't show context menu for inline editors (only applies to default menu)
         if !editor.mode().is_full() {

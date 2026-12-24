@@ -1890,10 +1890,13 @@ impl Editor {
                 };
 
                 editor.update_in(cx, |editor, window, cx| {
+                    // SUZURI: As in `open_excerpts_common`.
+                    let only_cursor = editor.only_shows_results(cx);
                     let target_ranges = target_ranges
                         .into_iter()
                         .map(|r| editor.range_for_match(&r))
                         .map(collapse_multiline_range)
+                        .map(|r| if only_cursor { r.start..r.start } else { r })
                         .collect::<Vec<_>>();
                     if !split
                         && Some(&target_buffer) == editor.buffer.read(cx).as_singleton().as_ref()
@@ -2263,6 +2266,10 @@ impl Editor {
                     cx,
                 );
                 editor.lookup_key = Some(Box::new(key));
+                // SUZURI: `All` is the command that opens selections in order to edit them.
+                if matches!(multibuffer_selection_mode, MultibufferSelectionMode::First) {
+                    editor.set_is_results_list();
+                }
                 editor
             })
         });

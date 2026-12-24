@@ -11,19 +11,30 @@ use std::{
 };
 use workspace::searchable::{SearchToken, SearchableItem as _};
 
+mod aim;
 mod ask_again;
 mod before_edit;
 mod callout_title;
 mod comments;
+mod frames_page;
+mod mouse_before_paint;
 mod note_files;
+mod note_menu;
+mod note_place;
 mod number_check;
 mod page;
 mod page_layer;
 mod pdf_page;
+mod playing_page;
 mod question_strip;
+mod reading;
+mod reading_behaviour;
+mod reading_page;
+mod reading_slider;
 mod row_start;
 mod sections;
 mod sheet;
+mod slider_page;
 mod still_page;
 
 fn init_test(cx: &mut TestAppContext) {
@@ -113,7 +124,7 @@ async fn test_heading_defaults_match_markdown_preview(cx: &mut TestAppContext) {
             .heading_level_styles
             .as_ref()
             .expect("preview heading styles");
-        let rendered = block_markdown_style(window, cx);
+        let rendered = block_markdown_style(Look::Writing, window, cx);
         let rendered_levels = rendered
             .heading_level_styles
             .as_ref()
@@ -973,7 +984,7 @@ async fn test_settings_changes_toggle_live_preview_without_reopening(cx: &mut Te
     assert_ne!(cx.display_text(), cx.buffer_text());
 
     cx.cx.update(|window, cx| {
-        let style = block_markdown_style(window, cx);
+        let style = block_markdown_style(Look::Writing, window, cx);
         let buffer_font_family = theme_settings::ThemeSettings::get_global(cx)
             .buffer_font
             .family
@@ -1027,7 +1038,7 @@ async fn test_font_family_applies_only_while_rendering(cx: &mut TestAppContext) 
         SharedString::from("Avenir Next")
     );
     cx.cx.update(|window, cx| {
-        let style = block_markdown_style(window, cx);
+        let style = block_markdown_style(Look::Writing, window, cx);
         assert_eq!(
             style.base_text_style.font_family,
             SharedString::from("Avenir Next")
@@ -3532,11 +3543,11 @@ async fn test_display_math_renders_as_block(cx: &mut TestAppContext) {
 async fn test_failed_display_math_keeps_the_renderer_message(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;
 
-    // A double `_` is an error in strict LaTeX; this is #83's repro.
+    // A double `_` is an error in a formula. In a text, as in #83, it is drawn.
     cx.set_state(indoc::indoc! {r"
         ˇplain line
 
-        $$E(\text{Survived}) = \text{__ENTROPY__}$$
+        $$E(\text{Survived}) = x__1$$
     "});
     cx.executor().run_until_parked();
     assert_eq!(applied_block_count(&mut cx), 1);
@@ -8175,7 +8186,7 @@ async fn test_block_prose_uses_editor_typography(cx: &mut TestAppContext) {
                 content.theme.buffer_line_height = Some(settings::BufferLineHeight::Custom(1.4));
             });
         });
-        let style = block_markdown_style(window, cx);
+        let style = block_markdown_style(Look::Writing, window, cx);
         assert_eq!(style.base_text_style.font_size, gpui::px(21.0).into());
         assert_eq!(style.base_text_style.font_weight, FontWeight::SEMIBOLD);
         assert_eq!(style.base_text_style.line_height, gpui::relative(1.4));
@@ -8643,7 +8654,7 @@ async fn test_quote_border_color_theme_roles(cx: &mut TestAppContext) {
                 Some(Accent) => colors.text_accent,
             };
             assert_eq!(
-                block_markdown_style(window, cx).block_quote_border_color,
+                block_markdown_style(Look::Writing, window, cx).block_quote_border_color,
                 expected
             );
         });
@@ -8669,7 +8680,7 @@ async fn test_quote_geometry_settings(cx: &mut TestAppContext) {
                     quote.block_quote_paragraph_spacing = value;
                 });
             });
-            let style = block_markdown_style(window, cx);
+            let style = block_markdown_style(Look::Writing, window, cx);
             assert_eq!(style.block_quote_border_width, expected.map(gpui::px));
             assert_eq!(style.block_quote_gap, expected.map(gpui::px));
             assert_eq!(
@@ -9431,7 +9442,7 @@ async fn test_table_with_math_pipes_renders_and_edits(cx: &mut TestAppContext) {
         table.rows[0][3].clone()
     });
     let editor = cx.editor.downgrade();
-    cx.update(|window, cx| start_cell_edit(editor, cell, window, cx));
+    cx.update(|window, cx| start_cell_edit(editor, cell, None, window, cx));
     cx.update_editor(|editor, window, cx| {
         let cell = editor
             .addon::<LivePreviewAddon>()
@@ -10211,7 +10222,7 @@ fn test_inline_code_is_drawn_and_wrapped_in_the_code_font() {
         });
 
         cx.cx.update(|window, cx| {
-            let style = block_markdown_style(window, cx);
+            let style = block_markdown_style(Look::Writing, window, cx);
             let wide = Some(SharedString::from(WIDE_CODE_FONT));
             assert_eq!(style.inline_code.font_family, wide);
             assert_eq!(style.code_block.text.font_family, wide);

@@ -29,7 +29,7 @@ use clock::Lamport;
 pub use clock::ReplicaId;
 use collections::{HashMap, HashSet};
 use encoding_rs::Encoding;
-use file_content::{ByteContent, decode_byte_header};
+use file_content::{ByteContent, decode_byte_header, detect_encoding};
 use fs::MTime;
 use futures::channel::oneshot;
 use futures_lite::future::yield_now;
@@ -1645,7 +1645,13 @@ impl Buffer {
                 let (cow, _had_errors) = target_encoding.decode_without_bom_handling(&bytes);
                 (cow.into_owned(), false, target_encoding)
             } else {
-                let (cow, used_enc, _had_errors) = target_encoding.decode(&bytes);
+                let (mut cow, mut used_enc, had_errors) = target_encoding.decode(&bytes);
+                // SUZURI: Another program can have written the file in another encoding. What
+                // cannot be read is lost with the next save.
+                if had_errors && force_encoding.is_none() {
+                    let detected = detect_encoding(&mut bytes.as_slice()).await?;
+                    (cow, used_enc, _) = detected.decode(&bytes);
+                }
 
                 let actual_has_bom = if used_enc == encoding_rs::UTF_8 {
                     bytes.starts_with(&[0xEF, 0xBB, 0xBF])
@@ -1810,7 +1816,7 @@ impl Buffer {
     }
 
     /// Whether the buffer is being parsed in the background.
-    #[cfg(any(test, feature = "test-support"))]
+    // SUZURI: Not only for tests, the live preview asks it before it restores a place.
     pub fn is_parsing(&self) -> bool {
         self.reparse.is_some()
     }

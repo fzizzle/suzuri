@@ -176,10 +176,12 @@ fn focused_note(window: &Window, cx: &App) -> Option<Entity<Editor>> {
 mod tests {
     use std::{cell::Cell, time::Duration};
 
+    use fs::Fs as _;
     use gpui::{
         Bounds, Context, DismissEvent, EventEmitter, FocusHandle, Focusable, KeyBinding, Pixels,
         Point, Render, ScrollDelta, TestAppContext, VisualTestContext, actions, div, point, px,
     };
+    use markdown_live_preview::reading::ToggleReadingMode;
     use serde_json::json;
     use workspace::ModalView;
 
@@ -497,6 +499,56 @@ mod tests {
             [UserRequest::StopSpeech],
             "the mouse is seen where no note is drawn"
         );
+    }
+
+    #[gpui::test]
+    async fn test_shift_twice_starts_a_talk_on_a_page(cx: &mut TestAppContext) {
+        let (desk, cx) = TestDesk::new(cx).await;
+        let frames = json!({
+            "label": "a", "values": [0, 1], "start": 0, "unit": "m",
+            "svgs": vec![r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><rect width="30" height="30"/></svg>"#; 2],
+        });
+        let frames = frames.to_string().replace('<', "\\u003c");
+        let diagram = format!(
+            "<html><body><script id=\"frames\" type=\"application/json\">{frames}</script></body></html>"
+        );
+        // Files are looked for on the disk itself and read through the project.
+        let folder = tempfile::tempdir().expect("a folder for the test");
+        let path = folder.path().join("slider.html");
+        std::fs::write(&path, &diagram).expect("the file is written");
+        desk.file_system
+            .create_dir(folder.path())
+            .await
+            .expect("a folder");
+        desk.file_system
+            .insert_file(&path, diagram.into_bytes())
+            .await;
+        let text = format!("The plate cools.\n\n![slider]({})\n", path.display());
+        let note = desk.open_text("Page.md", &text, cx).await;
+        for is_page in [false, true] {
+            if is_page {
+                cx.dispatch_action(ToggleReadingMode);
+                draw(cx);
+                tap_twice(cx);
+                assert_eq!(desk.requests(), [start(&note, StartedBy::Voice)]);
+                rest(cx);
+            }
+            // The diagram takes the keys with a click, but has no use for Shift.
+            draw(cx);
+            let at = cx.debug_bounds("mdlp-page-slider").expect("it is drawn");
+            cx.simulate_click(at.origin + point(px(100.), px(40.)), Modifiers::none());
+            draw(cx);
+            let note_has_keys = cx.update(|window, cx| note.focus_handle(cx).is_focused(window));
+            assert!(!note_has_keys, "the diagram has the keys");
+            tap_twice(cx);
+            assert_eq!(desk.requests(), [start(&note, StartedBy::Voice)]);
+            rest(cx);
+        }
+
+        desk.start(&note, cx);
+        tap_twice(cx);
+        assert_eq!(desk.requests(), [UserRequest::StopSpeech, UserRequest::End]);
+        assert_eq!(note.read_with(cx, |note, cx| note.text(cx)), text);
     }
 
     #[gpui::test]

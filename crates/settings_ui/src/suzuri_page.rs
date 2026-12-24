@@ -12,6 +12,8 @@ use crate::{SettingField, SettingItem, SettingsPage, SettingsPageItem, USER};
 
 pub(crate) fn suzuri_page(cx: &App) -> SettingsPage {
     let mut items = Vec::from(auto_sync_section());
+    items.extend(results_section());
+    items.extend(command_list_section());
     // There is no voice then.
     if !DisableAiSettings::get_global(cx).disable_ai {
         items.extend(voice_section());
@@ -20,6 +22,24 @@ pub(crate) fn suzuri_page(cx: &App) -> SettingsPage {
         title: "Suzuri",
         items: items.into(),
     }
+}
+
+fn results_section() -> [SettingsPageItem; 2] {
+    [
+        SettingsPageItem::SectionHeader("Search Results"),
+        SettingsPageItem::SettingItem(SettingItem {
+            title: "Edit in Results",
+            description: "Change notes by typing in a list of search results, references, diagnostics or changes. When off, typing over search results starts a new search.",
+            field: Box::new(SettingField::<bool> {
+                organization_override: None,
+                json_path: Some("edit_in_results"),
+                pick: |content| content.editor.edit_in_results.as_ref(),
+                write: |content, value, _| content.editor.edit_in_results = value,
+            }),
+            metadata: None,
+            files: USER,
+        }),
+    ]
 }
 
 fn auto_sync_section() -> [SettingsPageItem; 3] {
@@ -51,6 +71,35 @@ fn auto_sync_section() -> [SettingsPageItem; 3] {
                         .auto_sync
                         .get_or_insert_default()
                         .pull_interval_minutes = value;
+                },
+            }),
+            metadata: None,
+            files: USER,
+        }),
+    ]
+}
+
+fn command_list_section() -> [SettingsPageItem; 2] {
+    [
+        SettingsPageItem::SectionHeader("Command List"),
+        SettingsPageItem::SettingItem(SettingItem {
+            title: "Show Programming Commands",
+            description: "Whether to list the commands that are about programming: agents, git, the debugger, tasks and the like. Auto leaves them out in a folder of notes.",
+            field: Box::new(SettingField {
+                organization_override: None,
+                json_path: Some("command_palette.show_programming_commands"),
+                pick: |content| {
+                    content
+                        .command_palette
+                        .as_ref()?
+                        .show_programming_commands
+                        .as_ref()
+                },
+                write: |content, value, _| {
+                    content
+                        .command_palette
+                        .get_or_insert_default()
+                        .show_programming_commands = value;
                 },
             }),
             metadata: None,
@@ -148,7 +197,7 @@ mod tests {
             assert!(default.is_some(), "{path}");
             settings += 1;
         }
-        assert_eq!(settings, 5);
+        assert_eq!(settings, 7);
     }
 
     #[gpui::test]
@@ -161,7 +210,18 @@ mod tests {
                 let settings = store.set_user_settings(r#"{ "disable_ai": true }"#, cx);
                 settings.result().expect("valid settings");
             });
-            assert_eq!(titles(cx), ["Auto Sync", "Sync Delay", "Pull Interval"]);
+            assert_eq!(
+                titles(cx),
+                [
+                    "Auto Sync",
+                    "Sync Delay",
+                    "Pull Interval",
+                    "Search Results",
+                    "Edit in Results",
+                    "Command List",
+                    "Show Programming Commands",
+                ]
+            );
         });
     }
 }

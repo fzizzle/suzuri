@@ -233,6 +233,7 @@ impl ProjectDiagnosticsEditor {
                 cx,
             );
             editor.set_all_diagnostics_active(cx);
+            editor.set_is_results_list(); // SUZURI
             editor
         });
         cx.subscribe_in(

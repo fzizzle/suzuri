@@ -3,10 +3,11 @@
 //! first, so both go through here.
 
 use editor::{SoftWrap, TextOverlayContext};
-use gpui::{Bounds, px};
+use gpui::{Bounds, canvas, px};
 
 use super::*;
 use question_strip::DrawnStrip;
+use reading::{measures::Measures, page::Look};
 
 /// What a layer draws, each laid out with the whole text area to itself.
 #[derive(Default)]
@@ -54,34 +55,62 @@ pub fn set_page_layer(
     cx.notify();
 }
 
-/// Where the lines of a note are drawn.
+/// Where the lines of a note are drawn, and what they look like.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TextColumn {
     /// From the left of the text area to where a line starts.
     pub left: Pixels,
     /// The width that text is wrapped to.
     pub width: Pixels,
+    pub(crate) look: Look,
+}
+
+impl TextColumn {
+    /// The font of the note, which on a page is another one than in writing.
+    pub fn font(&self, cx: &App) -> Font {
+        self.look.font(cx)
+    }
+}
+
+/// The font of a note's text as it is now, and its size.
+pub fn text_font(editor: &Entity<Editor>, cx: &App) -> (Font, Pixels) {
+    let look = Look::of(editor.read(cx));
+    (look.font(cx), look.text_size(cx))
 }
 
 /// The column of the note's own text, in the text style `window` has now.
 pub fn text_column(
     page: &TextOverlayContext,
-    soft_wrap: SoftWrap,
+    editor: &Entity<Editor>,
     window: &Window,
     cx: &App,
 ) -> TextColumn {
+    let editor = editor.read(cx);
+    let look = Look::of(editor);
     let font_size = window.text_style().font_size.to_pixels(window.rem_size());
-    let font_id = window.text_system().resolve_font(&note_font(cx));
+    let font_id = window.text_system().resolve_font(&look.font(cx));
     let em = window.text_system().em_layout_width(font_id, font_size);
     // The editor wraps lines two characters short of its edge.
     let mut width = page.text_bounds.size.width - page.margin - em * 2.;
-    if let SoftWrap::Bounded(columns) = soft_wrap {
+    if let SoftWrap::Bounded(columns) = editor.soft_wrap_mode(cx) {
         width = width.min(em * columns as f32);
+    }
+    if look.is_reading() {
+        width = width.min(Measures::new(cx).column_width());
     }
     TextColumn {
         left: page.margin,
         width: width.max(px(0.)),
+        look,
     }
+}
+
+/// How much of the foot of the page was under a layer or a question asked again when it was
+/// drawn last.
+pub(crate) fn covered_foot(editor: &Editor) -> Pixels {
+    editor
+        .addon::<LivePreviewAddon>()
+        .map_or(px(0.), |addon| addon.covered_foot.get())
 }
 
 fn layer(editor: &Editor) -> Option<Rc<dyn PageLayer>> {
@@ -104,10 +133,7 @@ pub(crate) fn register(editor: &mut Editor, cx: &mut Context<Editor>) -> Subscri
                 cx.notify();
                 return Some(true);
             }
-            let snapshot = editor.display_snapshot(cx);
-            let is_selecting =
-                editor.selections.count() > 1 || editor.has_non_empty_selection(&snapshot);
-            is_selecting.then_some(false)
+            reading::is_selecting(editor, cx).then_some(false)
         });
         let is_done = is_done_before_layer
             .ok()
@@ -132,18 +158,21 @@ pub(crate) fn draw(
         None => LayerElements::default(),
     };
     let (top, foot) = match (strip, foot) {
-        (Some(DrawnStrip::Top(strip)), foot) => (Some(strip), foot.map(at_the_foot)),
-        (Some(DrawnStrip::Foot(strip)), None) => (None, Some(at_the_foot(strip))),
+        (Some(DrawnStrip::Top(strip)), foot) => (Some(strip), foot),
+        (Some(DrawnStrip::Foot(strip)), None) => (None, Some(strip)),
         (Some(DrawnStrip::Foot(strip)), Some(foot)) => {
-            let foot = v_flex()
-                .size_full()
-                .justify_end()
-                .child(foot)
-                .child(div().flex_none().child(strip));
+            let foot = v_flex().child(foot).child(div().flex_none().child(strip));
             (None, Some(foot.into_any_element()))
         }
-        (None, foot) => (None, foot.map(at_the_foot)),
+        (None, foot) => (None, foot),
     };
+    let covered = editor
+        .read(cx)
+        .addon::<LivePreviewAddon>()?
+        .covered_foot
+        .clone();
+    covered.set(px(0.));
+    let foot = foot.map(|foot| at_the_foot(foot, covered));
     let mut elements = [over_page, top, foot]
         .into_iter()
         .flatten()
@@ -160,11 +189,22 @@ pub(crate) fn draw(
     elements.pop()
 }
 
-fn at_the_foot(element: AnyElement) -> AnyElement {
+/// `covered` is told how high the element is.
+fn at_the_foot(element: AnyElement, covered: Rc<Cell<Pixels>>) -> AnyElement {
+    let measure = canvas(
+        move |bounds, _, _| covered.set(bounds.size.height),
+        |_, _, _, _| {},
+    );
     v_flex()
         .size_full()
         .justify_end()
-        .child(element)
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .child(element)
+                .child(measure.absolute().inset_0()),
+        )
         .into_any_element()
 }
 

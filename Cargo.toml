@@ -222,6 +222,7 @@ members = [
     "crates/sum_tree",
     "crates/suzuri_disk_changes",
     "crates/suzuri_migration",
+    "crates/suzuri_notes",
     "crates/suzuri_recent_files",
     "crates/suzuri_recovery",
     "crates/suzuri_sync",
@@ -520,6 +521,7 @@ streaming_diff = { path = "crates/streaming_diff" }
 sum_tree = { path = "crates/sum_tree" }
 suzuri_disk_changes = { path = "crates/suzuri_disk_changes" }
 suzuri_migration = { path = "crates/suzuri_migration" }
+suzuri_notes = { path = "crates/suzuri_notes" }
 suzuri_recent_files = { path = "crates/suzuri_recent_files" }
 suzuri_recovery = { path = "crates/suzuri_recovery" }
 suzuri_sync = { path = "crates/suzuri_sync" }
@@ -915,6 +917,7 @@ pulldown-cmark = { version = "0.13.0", default-features = false }
 quick-xml = "0.41"
 quote = "1.0.9"
 rand = { version = "0.9", default-features = false, features = ["std", "std_rng", "os_rng"] }
+ratex-font = "0.1.14"
 ratex-layout = "0.1.14"
 ratex-parser = "0.1.14"
 ratex-svg = "0.1.14"

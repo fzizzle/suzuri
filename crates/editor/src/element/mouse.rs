@@ -14,7 +14,7 @@ use project::DisableAiSettings;
 use settings::Settings;
 use sum_tree::Bias;
 use text::SelectionGoal;
-use util::{RangeExt, debug_panic};
+use util::RangeExt;
 
 use super::{EditorElement, EditorLayout, LineNumberLayout, PositionMap, SplitSide};
 use crate::{
@@ -238,6 +238,15 @@ impl EditorElement {
             editor.gutter_hover_button.0 = gutter_hover_button;
             cx.notify();
         }
+
+        // SUZURI
+        editor.hover_page_link(
+            position_map
+                .character_at(event.position)
+                .filter(|_| text_hovered),
+            &position_map.snapshot,
+            cx,
+        );
 
         // Don't trigger hover popover if mouse is hovering over context menu
         if text_hovered {
@@ -581,7 +590,8 @@ impl EditorElement {
 
         let text_hitbox = &position_map.text_hitbox;
         let gutter_hitbox = &position_map.gutter_hitbox;
-        let point_for_position = position_map.point_for_position(event.position);
+        let point_for_position =
+            position_map.current_point_for_position(event.position, editor, cx);
         let mut click_count = event.click_count;
         let mut modifiers = event.modifiers;
 
@@ -659,6 +669,8 @@ impl EditorElement {
             .enabled
             && click_count == 1
             && !modifiers.shift
+            && !editor.is_page()
+        // SUZURI
         {
             let newest_anchor = editor.selections.newest_anchor();
             let snapshot = editor.snapshot(window, cx);
@@ -788,6 +800,7 @@ impl EditorElement {
                 window,
                 cx,
             );
+            editor.follow_aim(event.position, window, cx); // SUZURI
         }
         cx.stop_propagation();
     }
@@ -807,7 +820,8 @@ impl EditorElement {
                 // Don't show the gutter_context_menu in collab notes
                 && editor.project.is_some()
             {
-                let point_for_position = position_map.point_for_position(event.position);
+                let point_for_position =
+                    position_map.current_point_for_position(event.position, editor, cx);
                 editor.set_gutter_context_menu(
                     point_for_position.nearest_valid.row(),
                     None,
@@ -823,7 +837,8 @@ impl EditorElement {
             return;
         }
 
-        let point_for_position = position_map.point_for_position(event.position);
+        let point_for_position =
+            position_map.current_point_for_position(event.position, editor, cx);
         mouse_context_menu::deploy_context_menu(
             editor,
             Some(event.position),
@@ -845,7 +860,8 @@ impl EditorElement {
             return;
         }
 
-        let point_for_position = position_map.point_for_position(event.position);
+        let point_for_position =
+            position_map.current_point_for_position(event.position, editor, cx);
         let position = point_for_position.nearest_valid;
 
         editor.select(
@@ -877,7 +893,8 @@ impl EditorElement {
         let text_hitbox = &position_map.text_hitbox;
         let end_selection = editor.has_pending_selection();
         let pending_nonempty_selections = editor.has_pending_nonempty_selection();
-        let point_for_position = position_map.point_for_position(event.position);
+        let point_for_position =
+            position_map.current_point_for_position(event.position, editor, cx);
 
         match editor.selection_drag_state {
             SelectionDragState::ReadyToDrag {
@@ -895,12 +912,43 @@ impl EditorElement {
                         window,
                         cx,
                     );
+                    // SUZURI
+                    editor.follow_aim(event.position, window, cx);
+                    editor.settle_aim(window, cx);
                     editor.selection_drag_state = SelectionDragState::None;
                     cx.stop_propagation();
                     return;
-                } else {
-                    debug_panic!("drag state can never be in ready state after drag")
                 }
+                // SUZURI: A drag does not count while the editor has yet to scroll to the cursor,
+                // so the button can be let go elsewhere before any drag did. Zed panics here in a
+                // debug build. It selects up to there, as a drag right after the press would.
+                let click_position = *click_position;
+                editor.selection_drag_state = SelectionDragState::None;
+                let click_point =
+                    position_map.current_point_for_position(click_position, editor, cx);
+                editor.select(
+                    SelectPhase::Begin {
+                        position: click_point.nearest_valid,
+                        add: false,
+                        click_count: 1,
+                    },
+                    window,
+                    cx,
+                );
+                let point_for_position =
+                    position_map.current_point_for_position(event.position, editor, cx);
+                editor.select(
+                    SelectPhase::Update {
+                        position: point_for_position.nearest_valid,
+                        goal_column: point_for_position.exact_unclipped.column(),
+                        scroll_delta: gpui::Point::default(),
+                    },
+                    window,
+                    cx,
+                );
+                editor.select(SelectPhase::End, window, cx);
+                cx.stop_propagation();
+                return;
             }
             SelectionDragState::Dragging { ref selection, .. } => {
                 let snapshot = editor.snapshot(window, cx);
@@ -926,6 +974,7 @@ impl EditorElement {
             _ => {}
         }
 
+        editor.settle_aim(window, cx); // SUZURI
         if end_selection {
             editor.select(SelectPhase::End, window, cx);
         }
@@ -942,7 +991,8 @@ impl EditorElement {
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             if EditorSettings::get_global(cx).middle_click_paste {
                 if let Some(text) = cx.read_from_primary().and_then(|item| item.text()) {
-                    let point_for_position = position_map.point_for_position(event.position);
+                    let point_for_position =
+                        position_map.current_point_for_position(event.position, editor, cx);
                     let position = point_for_position.nearest_valid;
 
                     editor.select(
@@ -986,7 +1036,7 @@ impl EditorElement {
                 SelectionDragState::Dragging { .. }
             )
         {
-            let point = position_map.point_for_position(mouse_position);
+            let point = position_map.current_point_for_position(mouse_position, editor, cx);
             if let ClickEvent::Mouse(mouse_event) = event
                 && mouse_event.up.click_count == 1
                 && !mouse_event.down.modifiers.modified()
@@ -999,6 +1049,18 @@ impl EditorElement {
                 )
             {
                 editor.selection_drag_state = SelectionDragState::None;
+                cx.stop_propagation();
+                return;
+            }
+
+            // SUZURI: A page opens a link in its text without a modifier.
+            if let ClickEvent::Mouse(mouse_event) = event
+                && mouse_event.down.button == MouseButton::Left
+                && mouse_event.up.click_count == 1
+                && !mouse_event.up.modifiers.modified()
+                && let Some(position) = position_map.character_at(mouse_position)
+                && editor.open_page_link(position, &position_map.snapshot, window, cx)
+            {
                 cx.stop_propagation();
                 return;
             }
@@ -1026,7 +1088,7 @@ impl EditorElement {
         editor.prev_pressure_stage = Some(event.stage);
 
         if force_click_possible && text_hitbox.is_hovered(window) {
-            let point = position_map.point_for_position(event.position);
+            let point = position_map.current_point_for_position(event.position, editor, cx);
             editor.handle_click_hovered_link(point, event.modifiers, window, cx);
             editor.selection_drag_state = SelectionDragState::None;
             cx.stop_propagation();
@@ -1040,6 +1102,10 @@ impl EditorElement {
         window: &mut Window,
         cx: &mut Context<Editor>,
     ) {
+        // SUZURI
+        if editor.is_still_aimed(event.position, window, cx) {
+            return;
+        }
         if editor.has_autoscroll_request()
             || !editor.has_pending_selection()
                 && matches!(editor.selection_drag_state, SelectionDragState::None)
@@ -1047,7 +1113,8 @@ impl EditorElement {
             return;
         }
 
-        let point_for_position = position_map.point_for_position(event.position);
+        let point_for_position =
+            position_map.current_point_for_position(event.position, editor, cx);
         let text_hitbox = &position_map.text_hitbox;
 
         let scroll_delta = {
@@ -1089,8 +1156,8 @@ impl EditorElement {
         };
 
         if !editor.has_pending_selection() {
-            let drop_anchor = position_map
-                .snapshot
+            let drop_anchor = editor
+                .display_snapshot(cx)
                 .display_point_to_anchor(point_for_position.nearest_valid, Bias::Left);
             match editor.selection_drag_state {
                 SelectionDragState::Dragging {
@@ -1131,7 +1198,8 @@ impl EditorElement {
                         editor.apply_scroll_delta(scroll_delta, window, cx);
                         cx.notify();
                     } else {
-                        let click_point = position_map.point_for_position(*click_position);
+                        let click_point =
+                            position_map.current_point_for_position(*click_position, editor, cx);
                         editor.selection_drag_state = SelectionDragState::None;
                         editor.select(
                             SelectPhase::Begin {
@@ -1142,6 +1210,8 @@ impl EditorElement {
                             window,
                             cx,
                         );
+                        let point_for_position =
+                            position_map.current_point_for_position(event.position, editor, cx);
                         editor.select(
                             SelectPhase::Update {
                                 position: point_for_position.nearest_valid,

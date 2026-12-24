@@ -744,6 +744,88 @@ mod tests {
         });
     }
 
+    /// SUZURI: Stands in for the page of a note in reading mode, on which no cursor is seen.
+    #[derive(Default)]
+    struct Page {
+        shown: Vec<String>,
+    }
+
+    impl editor::Addon for Page {
+        fn show_result(&self) -> Option<editor::ShowResult> {
+            Some(|editor, found, _, cx| {
+                let snapshot = editor.buffer().read(cx).snapshot(cx);
+                let text = snapshot.text_for_range(found).collect();
+                editor.addon_mut::<Page>().unwrap().shown.push(text);
+            })
+        }
+
+        fn to_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn to_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+            Some(self)
+        }
+    }
+
+    // SUZURI: see `Editor::show_result`.
+    #[gpui::test]
+    async fn test_a_page_is_told_what_was_found(cx: &mut TestAppContext) {
+        use picker::PickerDelegate as _;
+
+        init_test(cx);
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(
+            path!("/dir"),
+            json!({"one.md": "first\nthe Velocity of it\n"}),
+        )
+        .await;
+        let project = Project::test(fs, [path!("/dir").as_ref()], cx).await;
+        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = window
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .unwrap();
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let note = workspace
+            .update_in(cx, |workspace, window, cx| {
+                let path = std::path::PathBuf::from(path!("/dir/one.md"));
+                workspace.open_abs_path(path, Default::default(), window, cx)
+            })
+            .await
+            .unwrap()
+            .downcast::<Editor>()
+            .unwrap();
+        note.update(cx, |note, _| note.register_addon(Page::default()));
+
+        let seed_query = SearchSeed {
+            query: QuerySeed::Query("velocity".to_string()),
+            options: None,
+        };
+        workspace
+            .update_in(cx, |_, window, cx| {
+                TextFinder::open(Some(seed_query), window, cx)
+            })
+            .await;
+        // The search waits until typing pauses.
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+        let picker = workspace.update(cx, |workspace, cx| {
+            let finder = workspace.active_modal::<TextFinder>(cx).unwrap();
+            finder.read(cx).picker.clone()
+        });
+        picker.update_in(cx, |picker, window, cx| {
+            let delegate = &mut picker.delegate;
+            assert_eq!(delegate.matches.len(), 1);
+            delegate.last_selection_change_time = None;
+            delegate.confirm(false, window, cx);
+        });
+        cx.run_until_parked();
+        note.read_with(cx, |note, _| {
+            assert_eq!(note.addon::<Page>().unwrap().shown, ["Velocity"]);
+        });
+    }
+
     fn query_language_name(delegate: &Delegate, cx: &App) -> Option<String> {
         let query_buffer = delegate
             .query_editor

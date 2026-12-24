@@ -23,7 +23,7 @@ use workspace::{Item as _, ModalView};
 use crate::{
     LivePreviewAddon, ToggleSheet, commit_active_cell,
     question_strip::{self, Strip, show_asked_again},
-    refocus_main_editor,
+    reading, refocus_main_editor,
     sheet::{self, Sheet},
 };
 use persistence::SuzuriAskedLinesDb;
@@ -361,6 +361,7 @@ pub(crate) fn register(editor: &mut Editor, cx: &mut Context<Editor>) -> Vec<Sub
                 if phase == DispatchPhase::Bubble
                     && let Some(editor) = weak_editor.upgrade()
                 {
+                    editor.update(cx, |editor, cx| reading::settle_cursor(editor, window, cx));
                     QuestionBox::open(editor, window, cx);
                 }
             });
@@ -398,8 +399,7 @@ pub(crate) fn register(editor: &mut Editor, cx: &mut Context<Editor>) -> Vec<Sub
                         cx.notify();
                         return true;
                     }
-                    let snapshot = editor.display_snapshot(cx);
-                    if editor.selections.count() > 1 || editor.has_non_empty_selection(&snapshot) {
+                    if reading::is_selecting(editor, cx) {
                         return false;
                     }
                     put_away(editor, cx);
@@ -422,7 +422,7 @@ pub(crate) fn register(editor: &mut Editor, cx: &mut Context<Editor>) -> Vec<Sub
 
 /// The start of the line `AskMeLater` is about, or `None` where it can do
 /// nothing.
-fn line_to_ask_about(editor: &Editor, cx: &App) -> Option<Anchor> {
+pub(crate) fn line_to_ask_about(editor: &Editor, cx: &App) -> Option<Anchor> {
     let addon = editor.addon::<LivePreviewAddon>()?;
     addon.markers.as_ref()?;
     // The note's own cursor stays where it was while the reader types in one
@@ -573,6 +573,15 @@ fn cursor_row_bounds(
         .style(cx)
         .text
         .line_height_in_pixels(window.rem_size());
+    // The cursor of a page is not drawn.
+    if reading::is_reading(editor) {
+        let head = editor.selections.newest_anchor().head();
+        if let Some(x) = editor.window_x_of_lines()
+            && let Some(y) = reading::screen_y(editor, head, window, cx)
+        {
+            return Bounds::new(point(x, y.start), size(px(0.), line_height));
+        }
+    }
     let cursor = editor.pixel_position_of_cursor(cx).unwrap_or_default();
     let snapshot = editor.snapshot(window, cx);
     let head = editor.selections.newest_display(&snapshot).head();

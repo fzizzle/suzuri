@@ -1283,6 +1283,7 @@ impl Editor {
             }
         }
         auto_scroll &= EditorSettings::get_global(cx).autoscroll_on_clicks;
+        auto_scroll &= !self.is_page(); // SUZURI: its cursor is not seen.
 
         let point_to_delete: Option<usize> = {
             let selected_points: Vec<Selection<Point>> =
@@ -1698,6 +1699,10 @@ impl Editor {
         }
 
         cx.emit(EditorEvent::SelectionsChanged { local });
+        // SUZURI: See `note_place.rs`.
+        if local {
+            self.place_changed(window, cx);
+        }
 
         let selections = &self.selections.disjoint_anchors_arc();
         if local && let Some(buffer_snapshot) = buffer.as_singleton() {
@@ -1850,8 +1855,7 @@ impl Editor {
             }
         };
 
-        // SUZURI: The pointer's place is from the last frame, and the press can have folded rows
-        // away since.
+        // SUZURI: Rows can have been folded away since the pointer's place was looked up.
         let head_row = cmp::min(head.row(), display_map.max_point().row());
         let start_row = cmp::min(tail.row(), head_row);
         let end_row = cmp::max(tail.row(), head_row);

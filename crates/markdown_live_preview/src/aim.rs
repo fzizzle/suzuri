@@ -1,0 +1,138 @@
+//! A press on a sign of a drawn formula puts the cursor at that sign in the source: before it when
+//! the left half was pressed, after it when it was the right half.
+
+use std::{cell::Cell, ops::Range, rc::Rc};
+
+use editor::Editor;
+use gpui::{App, Bounds, MouseDownEvent, Pixels, Point, SharedString, WeakEntity, Window};
+use multi_buffer::{Anchor, ToOffset as _};
+
+use crate::{MathKey, cell_math_ranges, note_editor, reading, sheet};
+
+/// A formula as it is drawn in this frame.
+#[derive(Clone)]
+pub(crate) struct DrawnFormula {
+    key: MathKey,
+    width_em: f32,
+    height_em: f32,
+    /// `None` until it has been laid out.
+    bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+
+impl DrawnFormula {
+    pub(crate) fn new(key: MathKey, width_em: f32, height_em: f32) -> Self {
+        Self {
+            key,
+            width_em,
+            height_em,
+            bounds: Rc::default(),
+        }
+    }
+
+    /// For `on_children_prepainted` of the element whose first child is the drawing.
+    pub(crate) fn follow(&self) -> impl Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) + 'static {
+        let bounds = self.bounds.clone();
+        move |children, _, _| bounds.set(children.first().copied())
+    }
+
+    pub(crate) fn selector(&self) -> impl FnOnce() -> String + 'static {
+        let source = self.key.source.clone();
+        move || format!("mdlp-formula-{source}")
+    }
+
+    /// The place in the LaTeX for a point in the window.
+    fn offset_at(&self, position: Point<Pixels>) -> Option<usize> {
+        let bounds = self.bounds.get().filter(|bounds| {
+            bounds.size.width > Pixels::ZERO && bounds.size.height > Pixels::ZERO
+        })?;
+        let position = position - bounds.origin;
+        math_render::source_position(
+            &self.key.source,
+            self.key.style,
+            position.x / bounds.size.width * self.width_em,
+            position.y / bounds.size.height * self.height_em,
+        )
+    }
+
+    /// Aims a press on the formula, or beside it, for the editor that draws it for the text of
+    /// `range`. The press itself is left to the editor.
+    pub(crate) fn aim(
+        &self,
+        editor: &WeakEntity<Editor>,
+        range: &Range<Anchor>,
+        event: &MouseDownEvent,
+        window: &Window,
+        cx: &mut App,
+    ) {
+        if window.default_prevented() || event.click_count != 1 || event.modifiers.modified() {
+            return;
+        }
+        let shows_source = !reading::is_read(editor, cx)
+            && note_editor(editor, cx)
+                .read_with(cx, |note, _| !sheet::keeps_page_drawn(note))
+                .unwrap_or(false);
+        if !shows_source {
+            return;
+        }
+        let Some(offset) = self.offset_at(event.position) else {
+            return;
+        };
+        editor
+            .update(cx, |editor, cx| {
+                let snapshot = editor.buffer().read(cx).snapshot(cx);
+                let text: String = snapshot.text_for_range(range.clone()).collect();
+                // `None` once the text was edited after the formula was drawn, and for one of
+                // several lines in a quote, whose source leaves out the marks before them.
+                let start = text
+                    .match_indices(self.key.source.as_ref())
+                    .map(|(start, _)| start)
+                    .find(|start| {
+                        let before = &text[..*start];
+                        ["$", "\\(", "\\["]
+                            .iter()
+                            .any(|delimiter| before.ends_with(delimiter))
+                    });
+                if let Some(start) = start {
+                    let place = range.start.to_offset(&snapshot) + (start + offset);
+                    editor.aim_press(event.position, snapshot.anchor_before(place));
+                }
+            })
+            // The editor was closed.
+            .ok();
+    }
+
+    /// Which sign is pressed of a formula in a table cell. It is the `index`th of the formulas in
+    /// the cell that are written like it.
+    pub(crate) fn pressed(&self, index: usize, event: &MouseDownEvent) -> Option<PressedSign> {
+        let offset = self.offset_at(event.position)?;
+        Some(PressedSign {
+            source: self.key.source.clone(),
+            index,
+            offset,
+        })
+    }
+}
+
+/// What a press on a formula does where it is drawn among other pieces of a line. The number says
+/// how many before it are written like it.
+pub(crate) type OnFormulaPress =
+    Rc<dyn Fn(&DrawnFormula, usize, &MouseDownEvent, &mut Window, &mut App)>;
+
+/// A sign of a formula in a table cell.
+pub(crate) struct PressedSign {
+    source: SharedString,
+    index: usize,
+    offset: usize,
+}
+
+impl PressedSign {
+    /// Where the sign is in the text of the cell.
+    pub(crate) fn place_in(&self, cell: &str) -> Option<usize> {
+        cell_math_ranges(cell)
+            .into_iter()
+            .map(|(_, source)| source)
+            .filter(|source| cell.get(source.clone()) == Some(self.source.as_ref()))
+            .nth(self.index)
+            .map(|source| source.start + self.offset)
+    }
+}

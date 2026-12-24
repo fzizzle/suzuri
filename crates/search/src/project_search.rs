@@ -10,6 +10,8 @@ use crate::{
     },
     text_finder::TextFinder,
 };
+mod type_to_search; // SUZURI
+
 use anyhow::Context as _;
 use collections::HashMap;
 use editor::{
@@ -1057,6 +1059,7 @@ impl Render for ProjectSearchView {
             div()
                 .key_context(key_context)
                 .on_action(cx.listener(Self::open_text_finder))
+                .on_action(cx.listener(Self::paste_into_query)) // SUZURI
                 .flex_1()
                 .size_full()
                 .track_focus(&self.focus_handle(cx))
@@ -1613,8 +1616,10 @@ impl ProjectSearchView {
             let mut editor = Editor::for_multibuffer(excerpts, Some(project.clone()), window, cx);
             editor.set_searchable(false);
             editor.set_in_project_search(true);
+            editor.set_is_results_list(); // SUZURI
             editor
         });
+        subscriptions.push(Self::send_typing_to_query(&results_editor, window, cx)); // SUZURI
         subscriptions.push(cx.observe(&results_editor, |_, _, cx| cx.emit(ViewEvent::UpdateTab)));
         subscriptions.push(
             cx.on_focus(&results_editor.focus_handle(cx), window, |this, _, cx| {
@@ -3548,6 +3553,9 @@ pub fn perform_project_search(
     });
     cx.run_until_parked();
 }
+
+#[cfg(test)]
+mod type_to_search_tests; // SUZURI
 
 #[cfg(test)]
 pub mod tests {
@@ -8894,6 +8902,7 @@ pub mod tests {
     async fn test_search_on_type_pauses_while_results_are_dirty(cx: &mut TestAppContext) {
         init_test(cx);
         enable_search_on_type(cx);
+        super::type_to_search_tests::allow_editing_in_results(cx); // SUZURI
 
         let fs = FakeFs::new(cx.background_executor.clone());
         fs.insert_tree(
@@ -8982,6 +8991,7 @@ pub mod tests {
     async fn test_dirtying_results_within_erase_debounce_keeps_them(cx: &mut TestAppContext) {
         init_test(cx);
         enable_search_on_type(cx);
+        super::type_to_search_tests::allow_editing_in_results(cx); // SUZURI
 
         let fs = FakeFs::new(cx.background_executor.clone());
         fs.insert_tree(path!("/dir"), json!({ "one.rs": "const ONE: usize = 1;" }))

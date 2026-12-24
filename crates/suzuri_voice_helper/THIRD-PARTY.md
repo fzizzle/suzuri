@@ -3,7 +3,8 @@
 `suzuri-voice-helper` is part of Suzuri and licensed under the GNU General Public
 License, version 3 or later. In a build that really hears and speaks it is linked
 with the libraries below. The texts of their licences lie beside this file in a
-built Suzuri, in `share/suzuri-voice/licenses`.
+built Suzuri, in `share/suzuri-voice/licenses`, and on the Mac in
+`Contents/Resources/suzuri-voice/licenses`.
 
 `script/build-voice-helper` in Suzuri's source fetches exactly these sources,
 makes the one change described here and builds them. Together with Suzuri's source
@@ -18,7 +19,8 @@ it is the complete corresponding source of the program and its libraries.
 | Open JTalk with MeCab, inside `libpiper` | BSD-3-Clause | <https://github.com/tsukumijima/open_jtalk/tree/4a1ef70897689d2ee6b8f9be35454a3a4b15b289> | `open_jtalk*.txt` |
 | JSON for Modern C++ 3.11.2, inside `libpiper` | MIT | in Piper's source, `libpiper/include/json.hpp` | below |
 | uni-algo, inside `libpiper` | public domain or MIT | in Piper's source, `libpiper/include/uni_algo.h` | |
-| ONNX Runtime 1.22.0, as Microsoft built it | MIT | <https://github.com/microsoft/onnxruntime/tree/v1.22.0>, from the package `Microsoft.ML.OnnxRuntime` 1.22.0 on nuget.org | `onnxruntime.txt`, `onnxruntime-third-party.txt` |
+| ONNX Runtime 1.22.0, as Microsoft built it, on Linux | MIT | <https://github.com/microsoft/onnxruntime/tree/v1.22.0>, from the package `Microsoft.ML.OnnxRuntime` 1.22.0 on nuget.org | `onnxruntime.txt`, `onnxruntime-third-party.txt` |
+| ONNX Runtime 1.18.1, as Microsoft built it, on the Mac | MIT | <https://github.com/microsoft/onnxruntime/tree/v1.18.1>, from the release 1.18.1 on GitHub | `onnxruntime.txt`, `onnxruntime-third-party.txt` |
 | transcribe.cpp 0.6.0 and its Rust bindings | MIT | <https://crates.io/crates/transcribe-cpp-sys/0.6.0>, <https://github.com/handy-computer/transcribe.cpp> | `transcribe.cpp.txt` |
 | ggml, miniz and code of Silero VAD, inside transcribe.cpp | MIT | in the source of transcribe.cpp | `transcribe.cpp-third-party.md` |
 

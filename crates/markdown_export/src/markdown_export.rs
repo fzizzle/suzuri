@@ -31,7 +31,7 @@ mod preprocess;
 pub use pandoc::Format;
 
 use pandoc::CslInput;
-use preprocess::{Preprocessed, Vault};
+use preprocess::{Drawing, Preprocessed, Vault};
 
 /// Typst rather than a LaTeX engine: the live preview already provisions it,
 /// so a PDF export on a machine with no TeX costs one small download instead
@@ -91,7 +91,7 @@ fn bundled_or_default(name: &str) -> Option<CslInput> {
 actions!(
     markdown_export,
     [
-        /// Exports the current markdown note to a PDF beside it.
+        /// Exports the current markdown note to a PDF beside it, to print or to send.
         ExportToPdf,
         /// Exports the current markdown note to a Word document beside it.
         ExportToDocx,
@@ -155,6 +155,7 @@ fn markdown_path(editor: &Editor, cx: &App) -> Option<PathBuf> {
 struct Request {
     format: Format,
     source: String,
+    drawings: Vec<Drawing>,
     output: PathBuf,
     resource_directory: PathBuf,
     bibliography: Option<PathBuf>,
@@ -211,6 +212,7 @@ impl Request {
         Self {
             format: self.format,
             source: self.source.clone(),
+            drawings: self.drawings.clone(),
             output: self.output.clone(),
             resource_directory: self.resource_directory.clone(),
             bibliography: self.bibliography.clone(),
@@ -261,6 +263,7 @@ fn build_request(
     let Preprocessed {
         text: source,
         missing_embeds,
+        drawings,
     } = preprocess::preprocess(&text, source_directory.as_deref(), &vault, &citation_keys);
     // Only worth resolving when there is a bibliography to format against.
     let csl = bibliography
@@ -270,6 +273,7 @@ fn build_request(
     Ok(Request {
         format,
         source,
+        drawings,
         output: path.with_extension(format.extension()),
         resource_directory: source_directory.unwrap_or_else(|| PathBuf::from(".")),
         bibliography,
@@ -330,6 +334,7 @@ fn run(
     let conversion = pandoc::Conversion {
         format,
         source: request.source,
+        drawings: request.drawings,
         output: request.output,
         resource_directory: request.resource_directory,
         bibliography: request.bibliography,

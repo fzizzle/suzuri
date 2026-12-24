@@ -1,0 +1,490 @@
+//! What the keys and the mouse do on a page: they move it, select in it and fold it, and change
+//! nothing in it but the tick of a task.
+
+use std::{
+    ops::Range,
+    time::{Duration, Instant},
+};
+
+use editor::{Editor, EditorEvent, SelectionEffects, actions as keys};
+use gpui::{
+    Action, App, ClipboardItem, Context, Entity, Focusable as _, Subscription, WeakEntity, Window,
+};
+use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToPoint as _};
+use text::Point;
+use zed_actions::{
+    buffer_search,
+    editor::{MoveDown, MoveUp},
+};
+
+use super::{is_reading, place};
+use crate::{
+    LivePreviewAddon, commit_active_cell, commit_active_property, frames_page, note_editor,
+    page_layer, question_strip, range_in_note, sheet,
+};
+
+const LINES_PER_KEY: f64 = 3.;
+/// What stays on the screen of the page before.
+const LINES_KEPT: f64 = 2.;
+/// The page has gone two thirds of the way after this time, and all of it after about four times.
+const GLIDE_TIME: Duration = Duration::from_millis(45);
+const FIRST_FRAME: Duration = Duration::from_millis(16);
+/// In lines. Less than this is not seen.
+const LAST_STEP: f64 = 0.04;
+
+/// A movement under way.
+pub(super) struct Glide {
+    /// In lines, down the page.
+    remaining: f64,
+    last_frame: Instant,
+}
+
+/// Listens before anything else does, so call it before other actions of a note are registered.
+pub(crate) fn register(
+    editor: &mut Editor,
+    window: &Window,
+    cx: &mut Context<Editor>,
+) -> Vec<Subscription> {
+    let this = cx.entity();
+    let mut subscriptions = vec![
+        on_page::<MoveUp>(editor, cx, |editor, window, cx| {
+            glide(editor, -LINES_PER_KEY, window, cx)
+        }),
+        on_page::<MoveDown>(editor, cx, |editor, window, cx| {
+            if !(sheet::is_laid(editor)
+                && end_of_page(editor, window, cx) <= scrolled(editor, cx)
+                && sheet::uncover_next(editor, window, cx))
+            {
+                glide(editor, LINES_PER_KEY, window, cx);
+            }
+        }),
+        on_page::<keys::MovePageUp>(editor, cx, |editor, window, cx| {
+            turn_page(editor, -1., window, cx)
+        }),
+        on_page::<keys::MovePageDown>(editor, cx, |editor, window, cx| {
+            turn_page(editor, 1., window, cx)
+        }),
+        on_page::<keys::MoveToBeginningOfLine>(editor, cx, go_to_start),
+        on_page::<keys::MoveToBeginning>(editor, cx, go_to_start),
+        on_page::<keys::MoveToEndOfLine>(editor, cx, go_to_end),
+        on_page::<keys::MoveToEnd>(editor, cx, go_to_end),
+        cx.subscribe_in(
+            &this,
+            window,
+            |editor, _, event: &EditorEvent, window, cx| {
+                // One selection on the page, as in any text.
+                if matches!(event, EditorEvent::SelectionsChanged { .. })
+                    && is_reading(editor)
+                    && editor.has_pending_selection()
+                {
+                    deselect_bodies(editor, None, window, cx);
+                }
+            },
+        ),
+    ];
+
+    // These would change the note, or move a cursor that nobody sees and the page after it.
+    subscriptions.extend([
+        on_page::<keys::Paste>(editor, cx, |_, _, _| {}),
+        on_page::<keys::Cut>(editor, cx, |_, _, _| {}),
+        on_page::<keys::Backspace>(editor, cx, |_, _, _| {}),
+        on_page::<keys::Delete>(editor, cx, |_, _, _| {}),
+        on_page::<keys::MoveLeft>(editor, cx, |_, _, _| {}),
+        on_page::<keys::MoveRight>(editor, cx, |_, _, _| {}),
+        on_page::<keys::MoveToPreviousWordStart>(editor, cx, |_, _, _| {}),
+        on_page::<keys::MoveToNextWordEnd>(editor, cx, |_, _, _| {}),
+        on_page::<keys::MoveToStartOfParagraph>(editor, cx, |_, _, _| {}),
+        on_page::<keys::MoveToEndOfParagraph>(editor, cx, |_, _, _| {}),
+        without_selection::<keys::SelectUp>(editor, cx),
+        without_selection::<keys::SelectDown>(editor, cx),
+        without_selection::<keys::SelectLeft>(editor, cx),
+        without_selection::<keys::SelectRight>(editor, cx),
+        without_selection::<keys::SelectToPreviousWordStart>(editor, cx),
+        without_selection::<keys::SelectToNextWordEnd>(editor, cx),
+        without_selection::<keys::SelectPageUp>(editor, cx),
+        without_selection::<keys::SelectPageDown>(editor, cx),
+    ]);
+
+    // With nothing selected the editor would copy the line of the cursor.
+    subscriptions.push(on_page_if::<keys::Copy>(editor, cx, |editor, _, cx| {
+        if has_selection(editor) {
+            return false;
+        }
+        if let Some(text) = selected_text(editor, cx) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+        true
+    }));
+    // The menu of the keyboard is about the line of the cursor.
+    subscriptions.push(on_page_if::<keys::OpenContextMenu>(
+        editor,
+        cx,
+        |editor, window, cx| {
+            place::settle_cursor(editor, place::Wanted::Anything, window, cx);
+            false
+        },
+    ));
+    // The search starts from the cursor.
+    subscriptions.push(on_page_if::<buffer_search::Deploy>(
+        editor,
+        cx,
+        |editor, window, cx| {
+            place::settle_cursor(editor, place::Wanted::Anything, window, cx);
+            false
+        },
+    ));
+    subscriptions
+}
+
+fn on_page<A: Action>(
+    editor: &mut Editor,
+    cx: &Context<Editor>,
+    act: impl Fn(&mut Editor, &mut Window, &mut Context<Editor>) + 'static,
+) -> Subscription {
+    on_page_if::<A>(editor, cx, move |editor, window, cx| {
+        // A click into the text of a widget gives that the keys.
+        if !editor.is_focused(window) {
+            take_keys(editor, window, cx);
+        }
+        act(editor, window, cx);
+        true
+    })
+}
+
+fn without_selection<A: Action>(editor: &mut Editor, cx: &Context<Editor>) -> Subscription {
+    on_page_if::<A>(editor, cx, |editor, _, _| !has_selection(editor))
+}
+
+/// `act` says whether that was all. Otherwise the editor does what it always does.
+fn on_page_if<A: Action>(
+    editor: &mut Editor,
+    cx: &Context<Editor>,
+    act: impl Fn(&mut Editor, &mut Window, &mut Context<Editor>) -> bool + 'static,
+) -> Subscription {
+    let weak_editor = cx.weak_entity();
+    editor.register_action::<A>(move |_, window, cx| {
+        let is_done = weak_editor
+            .update(cx, |editor, cx| {
+                is_reading(editor) && act(editor, window, cx)
+            })
+            .unwrap_or(false);
+        if !is_done {
+            cx.propagate();
+        }
+    })
+}
+
+fn has_selection(editor: &Editor) -> bool {
+    editor
+        .selections
+        .disjoint_anchors()
+        .iter()
+        .chain(editor.selections.pending_anchor())
+        .any(|selection| selection.start != selection.end)
+}
+
+/// How far the page is scrolled, in lines.
+pub(super) fn scrolled(editor: &Editor, cx: &mut Context<Editor>) -> f64 {
+    let row = editor.scroll_position(cx).y;
+    editor.display_snapshot(cx).visual_y_for_row(row)
+}
+
+/// How far it can be scrolled by the keys: until its last line stands at the bottom, or on what
+/// is drawn there over the page.
+fn end_of_page(editor: &mut Editor, window: &Window, cx: &mut Context<Editor>) -> f64 {
+    let covered = page_layer::covered_foot(editor) / place::line_height(editor, window, cx);
+    let visible = editor.visible_line_count().unwrap_or_default() - f64::from(covered);
+    let map = editor.display_snapshot(cx);
+    let row = map.max_scroll_row(visible, 0.);
+    map.visual_y_for_row(row.max(0.))
+}
+
+/// Returns whether the page moved.
+pub(super) fn scroll_by_lines(
+    editor: &mut Editor,
+    lines: f64,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> bool {
+    let from = scrolled(editor, cx);
+    // The wheel can have gone further.
+    let end = end_of_page(editor, window, cx).max(from);
+    let to = (from + lines).clamp(0., end);
+    if to == from {
+        return false;
+    }
+    let mut position = editor.scroll_position(cx);
+    position.y = editor.display_snapshot(cx).row_for_visual_y(to);
+    editor.set_scroll_position(position, window, cx);
+    true
+}
+
+fn glide(editor: &mut Editor, lines: f64, window: &mut Window, cx: &mut Context<Editor>) {
+    let now = cx.background_executor().now();
+    let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
+        return;
+    };
+    addon.reading.movements += 1;
+    let is_moving = addon.reading.glide.is_some();
+    let glide = addon.reading.glide.get_or_insert(Glide {
+        remaining: 0.,
+        last_frame: now.checked_sub(FIRST_FRAME).unwrap_or(now),
+    });
+    let turns_back = glide.remaining * lines < 0.;
+    glide.remaining = if turns_back { 0. } else { glide.remaining } + lines;
+    if !is_moving {
+        glide_on(editor, window, cx);
+    }
+}
+
+fn glide_on(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    let now = cx.background_executor().now();
+    let Some(addon) = editor
+        .addon_mut::<LivePreviewAddon>()
+        .filter(|addon| addon.reading.on)
+    else {
+        return;
+    };
+    let Some(glide) = &mut addon.reading.glide else {
+        return;
+    };
+    let elapsed = now.saturating_duration_since(glide.last_frame);
+    glide.last_frame = now;
+    let left = (-elapsed.as_secs_f64() / GLIDE_TIME.as_secs_f64()).exp();
+    let mut lines = glide.remaining * (1. - left);
+    if (glide.remaining - lines).abs() < LAST_STEP {
+        lines = glide.remaining;
+    }
+    glide.remaining -= lines;
+    let is_there = glide.remaining == 0.;
+    let is_stuck = !scroll_by_lines(editor, lines, window, cx) && lines != 0.;
+    if is_there || is_stuck {
+        stop(editor);
+    } else {
+        cx.on_next_frame(window, glide_on);
+    }
+}
+
+fn stop(editor: &mut Editor) {
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.reading.movements += 1;
+        addon.reading.glide = None;
+    }
+}
+
+fn turn_page(editor: &mut Editor, direction: f64, window: &mut Window, cx: &mut Context<Editor>) {
+    stop(editor);
+    let from = scrolled(editor, cx);
+    let page = editor.visible_line_count().unwrap_or_default() - LINES_KEPT;
+    // The text under a pinned question on the lower of the two pages has to be on the other one.
+    let top = if direction > 0. {
+        editor.display_snapshot(cx).row_for_visual_y(from + page)
+    } else {
+        editor.scroll_position(cx).y
+    };
+    let line_height = place::line_height(editor, window, cx);
+    let covered = question_strip::covered_at(editor, top, line_height, cx);
+    let page = page - f64::from(covered / line_height);
+    scroll_by_lines(editor, page.max(1.) * direction, window, cx);
+}
+
+fn go_to_start(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    stop(editor);
+    scroll_by_lines(editor, f64::NEG_INFINITY, window, cx);
+}
+
+fn go_to_end(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    stop(editor);
+    scroll_by_lines(editor, f64::INFINITY, window, cx);
+    // The widgets there get their height when they are drawn.
+    place::over_frames(editor, window, cx, |editor, window, cx| {
+        scroll_by_lines(editor, f64::INFINITY, window, cx);
+    });
+}
+
+/// The editors that draw what is in the widgets of `editor`, as far as they were drawn.
+pub(super) fn bodies(editor: &Editor) -> Vec<Entity<Editor>> {
+    editor
+        .addon::<LivePreviewAddon>()
+        .into_iter()
+        .flat_map(|addon| &addon.callout_bodies)
+        .filter_map(|body| body.state.lock().editor.clone())
+        .collect()
+}
+
+/// Whether there is anything on the page to copy.
+pub(crate) fn has_selected_text(editor: &Editor, cx: &mut App) -> bool {
+    has_selection(editor) || selected_text(editor, cx).is_some()
+}
+
+/// What is selected on a page, also in a callout or a quote, whose text has a selection of its
+/// own. `None` with nothing selected, and while the note is written.
+pub fn selected_on_page(editor: &Editor, cx: &mut App) -> Option<Range<Point>> {
+    if !is_reading(editor) {
+        return None;
+    }
+    let map = editor.display_snapshot(cx);
+    if has_selection(editor) {
+        let range = editor.selections.newest::<Point>(&map).range();
+        return (!is_whole_widget(editor, &range, map.buffer_snapshot())).then_some(range);
+    }
+    bodies(editor).into_iter().find_map(|body| {
+        body.update(cx, |body, cx| {
+            let range = selected_on_page(body, cx)?;
+            // The text of an embedded note is in no place of this one.
+            let parent = body
+                .addon::<LivePreviewAddon>()?
+                .callout
+                .as_ref()
+                .filter(|parent| parent.edits_parent())?;
+            let snapshot = map.buffer_snapshot();
+            Some(parent.position(range.start, snapshot)..parent.position(range.end, snapshot))
+        })
+    })
+}
+
+/// Whether the student has selected something that they can see, or has several cursors. The
+/// editor's own answer takes a cursor inside a drawn widget for a selection of all of it.
+pub(crate) fn is_selecting(editor: &Editor, cx: &mut App) -> bool {
+    if editor.selections.count() > 1 {
+        return true;
+    }
+    if !has_selection(editor) || !is_reading(editor) {
+        return has_selection(editor);
+    }
+    let map = editor.display_snapshot(cx);
+    let range = editor.selections.newest::<Point>(&map).range();
+    !is_whole_widget(editor, &range, map.buffer_snapshot())
+}
+
+/// A click on a formula selects all of its source, which is not on the page.
+fn is_whole_widget(editor: &Editor, range: &Range<Point>, snapshot: &MultiBufferSnapshot) -> bool {
+    editor.addon::<LivePreviewAddon>().is_some_and(|addon| {
+        addon.applied_blocks.iter().any(|block| {
+            !block.below
+                && block.range.start.to_point(snapshot) == range.start
+                && block.range.end.to_point(snapshot) == range.end
+        })
+    })
+}
+
+/// The source of what is selected in a callout, a quote or an embedded note.
+fn selected_text(editor: &Editor, cx: &mut App) -> Option<String> {
+    bodies(editor).into_iter().find_map(|body| {
+        body.update(cx, |body, cx| {
+            if !has_selection(body) {
+                return selected_text(body, cx);
+            }
+            let map = body.display_snapshot(cx);
+            let texts = body
+                .selections
+                .all::<MultiBufferOffset>(&map)
+                .into_iter()
+                .map(|selection| {
+                    map.buffer_snapshot()
+                        .text_for_range(selection.start..selection.end)
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>();
+            Some(texts.join("\n"))
+        })
+    })
+}
+
+fn deselect_bodies(
+    editor: &Editor,
+    except: Option<&Entity<Editor>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    for body in bodies(editor) {
+        let is_kept = except == Some(&body);
+        body.update(cx, |body, cx| {
+            if !is_kept && has_selection(body) {
+                let head = body.selections.newest_anchor().head();
+                put_cursor(body, head, window, cx);
+            }
+            deselect_bodies(body, except, window, cx);
+        });
+    }
+}
+
+/// Runs when something is selected in the body of a widget that is being read. The keys stay with
+/// the note, whose cursor follows without being seen, and it is the only selection on the page.
+pub(crate) fn body_selected(body: &Entity<Editor>, window: &mut Window, cx: &mut App) {
+    if !body.read(cx).has_pending_selection() {
+        return;
+    }
+    let head = body.read(cx).selections.newest_anchor().head();
+    let (note, range) = range_in_note(&body.downgrade(), head..head, cx);
+    note.update(cx, |note, cx| {
+        deselect_bodies(note, Some(body), window, cx);
+        put_cursor(note, range.start, window, cx);
+        take_keys(note, window, cx);
+    })
+    .ok();
+}
+
+/// By its offset, since anchors in the source of a widget would select all of it.
+pub(super) fn put_cursor(
+    editor: &mut Editor,
+    position: Anchor,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    let effects = SelectionEffects::no_scroll().nav_history(false);
+    editor.change_selections(effects, window, cx, |selections| {
+        selections.select_ranges([position..position]);
+    });
+}
+
+/// Puts away what was being edited or selected with the mouse, before the note is read.
+pub(super) fn finish_editing(editor: &mut Editor, cx: &mut Context<Editor>) {
+    commit_active_cell(editor, cx);
+    commit_active_property(editor, cx);
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.selected_image = None;
+        addon.source_revealed = None;
+        addon.selected_table_unit = None;
+        addon.selected_cells = None;
+    }
+}
+
+/// Gives the note the keys, whatever in it had them.
+pub(super) fn take_keys(note: &Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    frames_page::leave_focused(note, window, cx);
+    window.focus(&note.focus_handle(cx), cx);
+}
+
+/// Moves on from a widget that had the keys, up or down the page, or stays there without
+/// `onward`. Returns whether `note` is read. The widget itself has to know that it was left.
+pub(crate) fn leave_widget(
+    note: &mut Editor,
+    onward: Option<bool>,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> bool {
+    if !is_reading(note) {
+        return false;
+    }
+    window.focus(&note.focus_handle(cx), cx);
+    if let Some(onward) = onward {
+        let lines = if onward {
+            LINES_PER_KEY
+        } else {
+            -LINES_PER_KEY
+        };
+        glide(note, lines, window, cx);
+    }
+    true
+}
+
+/// A press on a widget that would open its source, had the note not been read.
+pub(crate) fn press_widget(editor: &WeakEntity<Editor>, window: &mut Window, cx: &mut App) {
+    note_editor(editor, cx)
+        .update(cx, |note, cx| {
+            deselect_bodies(note, None, window, cx);
+            take_keys(note, window, cx);
+        })
+        .ok();
+}

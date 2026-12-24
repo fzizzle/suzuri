@@ -44,11 +44,17 @@ impl FormulaText {
     }
 
     /// The words over as many rows as they need, in the text style of the
-    /// element around them. That should be [`note_font`], which formulas are
-    /// lined up with. They are LaTeX until [`set_layer_formulas`] has had them
+    /// element around them. That should be [`TextColumn::font`], which formulas
+    /// are lined up with. They are LaTeX until [`set_layer_formulas`] has had them
     /// typeset.
-    pub fn render(&self, color: Hsla, word_gap: Pixels, cx: &App) -> AnyElement {
-        draw_words(&self.words, color, word_gap, cx)
+    pub fn render(
+        &self,
+        column: TextColumn,
+        color: Hsla,
+        word_gap: Pixels,
+        cx: &App,
+    ) -> AnyElement {
+        draw_words(&self.words, column.look, color, word_gap, cx)
             .text_color(color)
             .into_any_element()
     }
@@ -72,12 +78,7 @@ fn math_key(latex: &str, style: MathStyle) -> Option<MathKey> {
 /// A formula on its own line, its LaTeX until [`set_layer_formulas`] has had it
 /// typeset. It has the size that formulas have in text of the element around
 /// it, or less if it would be wider than that element.
-pub fn display_formula(
-    latex: &SharedString,
-    color: Hsla,
-    _window: &Window,
-    _cx: &App,
-) -> AnyElement {
+pub fn display_formula(latex: &SharedString, column: TextColumn, color: Hsla) -> AnyElement {
     let Some(key) = math_key(latex, MathStyle::Display) else {
         return Empty.into_any_element();
     };
@@ -98,7 +99,7 @@ pub fn display_formula(
                     height_em: *height_em,
                 };
                 drawing
-                    .element(font_size, Pixels::MAX, color)
+                    .element(font_size, column.look, Pixels::MAX, color)
                     .debug_selector(|| "mdlp-layer-formula".into())
                     .h_auto()
                     .max_w_full()

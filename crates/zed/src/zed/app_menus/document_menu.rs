@@ -1,6 +1,7 @@
-use gpui::{Menu, MenuItem};
+use gpui::{App, Menu, MenuItem};
+use markdown_live_preview::reading;
 
-pub fn document_menu() -> Menu {
+pub fn document_menu(cx: &App) -> Menu {
     Menu::new("Document").items([
         MenuItem::submenu(Menu::new("Format").items([
             MenuItem::action("Heading 1", markdown_writing::ToggleHeading1),
@@ -22,6 +23,8 @@ pub fn document_menu() -> Menu {
         MenuItem::action("Insert Citation…", citations::InsertCitation),
         MenuItem::action("Open Citation Source", citations::OpenSource),
         MenuItem::separator(),
+        MenuItem::action("Reading Mode", reading::ToggleReadingMode)
+            .checked(reading::is_active_window_reading(cx)),
         MenuItem::action("Show Local Graph", note_graph::OpenLocalGraph),
         MenuItem::action("Cover the Page Below", markdown_live_preview::ToggleSheet),
         MenuItem::action("Ask Me About This Line…", markdown_live_preview::AskMeLater),

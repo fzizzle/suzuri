@@ -3010,6 +3010,7 @@ impl Workspace {
 
     pub fn status_bar_visible(&self, cx: &App) -> bool {
         StatusBarSettings::get_global(cx).show
+            && !self.active_item(cx).is_some_and(|item| item.is_page(cx)) // SUZURI
     }
 
     pub fn multi_workspace(&self) -> Option<&WeakEntity<MultiWorkspace>> {
@@ -10254,11 +10255,16 @@ impl Render for Workspace {
             log::info!("Rendered first frame");
         }
 
+        // SUZURI: A page is a column in the middle by itself.
+        let is_page = self.active_item(cx).is_some_and(|item| item.is_page(cx));
         let pad_center_pane = self.centered_layout
             && self.center.panes().len() == 1
-            && self.active_item(cx).is_some();
-        let pad_zoomed_pane =
-            self.centered_layout && self.zoomed.is_some() && self.zoomed_position.is_none();
+            && self.active_item(cx).is_some()
+            && !is_page;
+        let pad_zoomed_pane = self.centered_layout
+            && self.zoomed.is_some()
+            && self.zoomed_position.is_none()
+            && !is_page;
         let render_padding = |size| {
             (size > 0.0).then(|| {
                 div()
@@ -15213,7 +15219,7 @@ mod tests {
         assert!(cx.has_pending_prompt());
 
         // Cancel saving item 3.
-        cx.simulate_prompt_answer("Discard Edits");
+        cx.simulate_prompt_answer("Take the other one"); // SUZURI
         cx.executor().run_until_parked();
 
         // Item 3 is reloaded. There's a prompt to save item 4.

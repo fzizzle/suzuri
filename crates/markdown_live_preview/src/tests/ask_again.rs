@@ -833,3 +833,31 @@ async fn test_a_question_being_answered_goes_with_the_preview(cx: &mut TestAppCo
     assert!(!has_sheet(&vault));
     assert_eq!(question(&mut vault), None, "the answer is uncovered");
 }
+
+/// The command is for the question first, a menu is for the line that was clicked.
+#[gpui::test]
+async fn test_the_menu_covers_below_the_line_that_was_clicked(cx: &mut TestAppContext) {
+    let mut vault = open(NOTE, "", cx).await;
+    ask(FLUX_ROW, "why?", &mut vault);
+    reopen_at(START + WAIT_SECONDS, &mut vault).await;
+    let line = super::note_menu::place_of("# Cooling", &vault.editor, vault.cx);
+    vault
+        .cx
+        .simulate_mouse_down(line, gpui::MouseButton::Right, gpui::Modifiers::none());
+    vault
+        .cx
+        .simulate_mouse_up(line, gpui::MouseButton::Right, gpui::Modifiers::none());
+    draw(vault.cx);
+    draw(vault.cx);
+    let cover = vault
+        .cx
+        .debug_bounds("MENU_ITEM-Cover the Page Below")
+        .expect("the page can be covered");
+    vault
+        .cx
+        .simulate_click(cover.center(), gpui::Modifiers::none());
+    draw(vault.cx);
+    assert!(has_sheet(&vault));
+    assert!(!display_text(&mut vault).contains("So the flux goes to 0."));
+    assert_eq!(position(&mut vault).0.row, 0);
+}

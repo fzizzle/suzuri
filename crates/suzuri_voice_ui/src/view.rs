@@ -11,8 +11,8 @@ use gpui::{
     Subscription, Task, WeakEntity, Window, canvas, div, point, px, size,
 };
 use markdown_live_preview::{
-    LayerElements, PageLayer, Thing, ThingKind, bounds_of, set_layer_formulas, set_page_layer,
-    text_column, thing_at, thing_containing, thing_nearest, thing_of_attention,
+    LayerElements, PageLayer, Thing, ThingKind, bounds_of, reading::is_reading, set_layer_formulas,
+    set_page_layer, text_column, thing_at, thing_containing, thing_nearest, thing_of_attention,
 };
 use multi_buffer::{MultiBufferSnapshot, ToOffset as _};
 use suzuri_voice::claude_code::INSTALL_PAGE;
@@ -464,11 +464,16 @@ impl TalkView {
 
     /// Whether what stands at the foot, and is so high, is in the way of somebody
     /// who writes there.
-    fn is_in_the_way(&mut self, height: Pixels, page: &TextOverlayContext) -> bool {
+    fn is_in_the_way(
+        &mut self,
+        height: Pixels,
+        page: &TextOverlayContext,
+        note: &Entity<Editor>,
+        cx: &App,
+    ) -> bool {
         let has_cursor_worked = std::mem::take(&mut self.has_cursor_worked);
         let top = page.text_bounds.size.height - height;
-        let is_over_cursor = page
-            .cursor_y
+        let is_over_cursor = seen_cursor(page, note, cx)
             .is_some_and(|cursor_y| cursor_y + page.line_height - top > px(0.5));
         // The field has the keyboard while it is open.
         self.gives_way =
@@ -912,7 +917,7 @@ impl TalkView {
             }
             // The microphone is never open without a sign of it.
             if place.is_none() && self.scroll_settles.is_none() {
-                place = Some(place_beside_nothing(page, foot));
+                place = Some(place_beside_nothing(page, note, foot, cx));
             }
             self.line.lie_at(place, is_another_thing, now);
         }
@@ -956,7 +961,7 @@ impl TalkView {
         if self.is_drawn_on(note) {
             let strip = self
                 .draw_strip(page, note, window, cx)
-                .filter(|(_, height)| !self.is_in_the_way(*height, page));
+                .filter(|(_, height)| !self.is_in_the_way(*height, page, note, cx));
             let mut foot = strip.as_ref().map_or(px(0.), |(_, height)| *height);
             if has_field {
                 foot += question_field::height(window);
@@ -966,8 +971,7 @@ impl TalkView {
             elements.foot = strip.map(|(strip, _)| strip);
         }
         if has_field {
-            let soft_wrap = note.read(cx).soft_wrap_mode(cx);
-            let column = text_column(page, soft_wrap, window, cx);
+            let column = text_column(page, note, window, cx);
             let room = question_field::make_room(column, cx.weak_entity(), window);
             elements.foot = Some(match elements.foot {
                 Some(strip) => v_flex().child(strip).child(room).into_any_element(),
@@ -990,14 +994,13 @@ impl TalkView {
         if self.strip_fade()?.needs_frame(now, cx.reduce_motion()) {
             window.request_animation_frame();
         }
-        let soft_wrap = note.read(cx).soft_wrap_mode(cx);
         if let Some(words) = &mut self.words {
             let focus = self.keys.focused(window);
-            return Some(words.draw(page, soft_wrap, now, focus, window, cx));
+            return Some(words.draw(page, note, now, focus, window, cx));
         }
         let (color, view) = (voice_color(cx), cx.weak_entity());
         let notice = self.notice.as_ref()?;
-        Some(notice.draw(page, soft_wrap, now, color, &self.keys, &view, window, cx))
+        Some(notice.draw(page, note, now, color, &self.keys, &view, window, cx))
     }
 
     /// The line, on an element that sees clicks and lets them through.
@@ -1054,14 +1057,26 @@ fn above_foot(bounds: Bounds<Pixels>, page: &TextOverlayContext, foot: Pixels) -
 }
 
 /// A row high where the text begins, by the cursor or where one reads.
-fn place_beside_nothing(page: &TextOverlayContext, foot: Pixels) -> LinePlace {
+fn place_beside_nothing(
+    page: &TextOverlayContext,
+    note: &Entity<Editor>,
+    foot: Pixels,
+    cx: &App,
+) -> LinePlace {
     let height = page.text_bounds.size.height * READING_HEIGHT;
+    let row_y = seen_cursor(page, note, cx).unwrap_or(height).max(px(0.));
     let row = Bounds::new(
-        page.text_bounds.origin + point(page.margin, page.cursor_y.unwrap_or(height).max(px(0.))),
+        page.text_bounds.origin + point(page.margin, row_y),
         size(px(0.), page.line_height),
     );
     let row = above_foot(row, page, foot);
     LinePlace::beside(row, ThingKind::Text, page.margin, page.text_bounds.left())
+}
+
+/// The row of the cursor, unless the note is read. A click on a page leaves one
+/// behind that nobody sees.
+fn seen_cursor(page: &TextOverlayContext, note: &Entity<Editor>, cx: &App) -> Option<Pixels> {
+    page.cursor_y.filter(|_| !is_reading(note.read(cx)))
 }
 
 fn voice_color(cx: &App) -> Option<Hsla> {
@@ -1083,6 +1098,10 @@ fn overlap(thing: &Thing, other: &Thing, text: &MultiBufferSnapshot) -> bool {
 /// Whether the student has selected something in the thing they are at, or the
 /// thing itself.
 fn is_selected(note: &Entity<Editor>, attention: &Thing, cx: &App) -> bool {
+    // Nothing else has the attention on a page.
+    if is_reading(note.read(cx)) {
+        return true;
+    }
     let text = text_of(note, cx);
     let selection = note.read(cx).selections.newest_anchor().range();
     let start = selection.start.to_offset(&text);
@@ -1138,6 +1157,7 @@ mod tests {
 
     use editor::SelectionEffects;
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use markdown_live_preview::reading::ToggleReadingMode;
     use multi_buffer::{Anchor, MultiBufferOffset};
 
     use super::*;
@@ -1393,6 +1413,25 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_the_line_lies_beside_what_was_clicked_on_a_page(cx: &mut TestAppContext) {
+        let (desk, note, cx) = listen(NOTE, cx).await;
+        cx.simulate_resize(size(px(1400.), px(900.)));
+        cx.dispatch_action(ToggleReadingMode);
+        draw(cx);
+        rest(cx);
+        for text in ["&= c + d", "The last", "The plate", "a &= b", "The first"] {
+            click_on(text, &note, cx);
+            rest(cx);
+            assert_beside(text, &desk, &note, cx);
+            let left = bounds(text, &note, cx).left();
+            let line = line(&desk, cx).expect("the line is on the page");
+            assert!(left - line.start.x < px(20.), "it is close to {text:?}");
+        }
+        let text = note.read_with(cx, |note, cx| note.text(cx));
+        assert_eq!(text, NOTE, "a click on a page changes nothing");
+    }
+
+    #[gpui::test]
     async fn test_the_selection_comes_first(cx: &mut TestAppContext) {
         let (desk, note, cx) = listen(NOTE, cx).await;
         click_on("The plate", &note, cx);
@@ -1581,6 +1620,66 @@ mod tests {
         put_cursor(&format!("Paragraph {}.", low + 2), &note, cx);
         assert_eq!(cx.debug_bounds(NOTICE), None);
         assert!(line(&desk, cx).is_some());
+    }
+
+    #[gpui::test]
+    async fn test_the_words_stay_on_a_page_that_nobody_writes_in(cx: &mut TestAppContext) {
+        let (desk, note, cx) = listen(&long_note(), cx).await;
+        cx.dispatch_action(ToggleReadingMode);
+        draw(cx);
+        rest(cx);
+        let low = format!("Paragraph {}.", paragraphs_on_screen(&note, cx) - 1);
+        let above_foot = |foot: &'static str, cx: &mut VisualTestContext| {
+            wait(LINE_MOVES, cx);
+            let foot = cx.debug_bounds(foot).expect("it is there").top();
+            let line = line(&desk, cx).expect("the line is on the page");
+            assert!(line.end.y <= foot, "{line:?} and {foot:?}");
+        };
+        click_on(&low, &note, cx);
+        rest(cx);
+        assert_beside(&low, &desk, &note, cx);
+        desk.update_view(cx, |view, _, cx| view.show_words(answer(5), cx));
+        above_foot(STRIP, cx);
+
+        // What is found leaves a cursor there, which is not seen on a page.
+        put_cursor(&low, &note, cx);
+        above_foot(STRIP, cx);
+        let missing = notice(
+            &Condition::NoSpeechProgram,
+            &suzuri_voice::partner::ModelChoice::ClaudeByLength,
+        );
+        desk.update_view(cx, |view, _, cx| view.show_notice(Some(missing), cx));
+        put_cursor(&low, &note, cx);
+        above_foot(NOTICE, cx);
+        assert!(desk.view.update(cx, |view, cx| view.dismiss(cx)));
+
+        // Whoever goes back to writing there has it out of the way.
+        desk.update_view(cx, |view, _, cx| view.show_words(answer(5), cx));
+        cx.dispatch_action(ToggleReadingMode);
+        draw(cx);
+        rest(cx);
+        let low = format!("Paragraph {}.", paragraphs_on_screen(&note, cx) - 2);
+        put_cursor(&low, &note, cx);
+        assert_eq!(strip(cx), None);
+    }
+
+    #[gpui::test]
+    async fn test_the_line_on_a_page_with_nothing_in_sight(cx: &mut TestAppContext) {
+        let text = format!("{}{}", long_note(), "\n".repeat(80));
+        let (desk, note, cx) = listen(&text, cx).await;
+        cx.dispatch_action(ToggleReadingMode);
+        draw(cx);
+        let last_row = cx.read(|cx| text_of(&note, cx).max_point().row);
+        scroll_to(f64::from(last_row), &note, cx);
+        select(Anchor::Max..Anchor::Max, &note, cx);
+        rest(cx);
+        assert!(this(&desk, cx).is_none());
+        let page = note.read_with(cx, |note, _| note.drawn_text().expect("drawn"));
+        let line = line(&desk, cx).expect("the microphone is open");
+        let height = (line.start.y - page.bounds().top()) / page.bounds().size.height;
+        assert!((height - READING_HEIGHT).abs() < 0.05, "at {height}");
+        let left = page.text_left() - line.start.x;
+        assert!(left > px(0.) && left < px(20.), "{left} beside the column");
     }
 
     #[gpui::test]

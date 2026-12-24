@@ -386,9 +386,9 @@ impl EditorElement {
                         position_map.point_for_position_on_line(event.position, row, &line_layout);
 
                     editor.update(cx, |editor, cx| {
-                        let snapshot = editor.snapshot(window, cx);
-                        let anchor = snapshot
-                            .display_snapshot
+                        // SUZURI: The row is one of the painted page, not of the current one.
+                        let anchor = position_map
+                            .snapshot
                             .display_point_to_anchor(point_for_position.nearest_valid, Bias::Left);
                         editor.change_selections(
                             SelectionEffects::scroll(Autoscroll::top_relative(

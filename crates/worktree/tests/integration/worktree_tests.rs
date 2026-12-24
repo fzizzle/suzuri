@@ -3571,6 +3571,40 @@ async fn test_create_directory_during_initial_scan(cx: &mut TestAppContext) {
     );
 }
 
+/// What the snapshot does not know of stands for a name that only the disk takes to be the same.
+#[gpui::test]
+async fn test_a_new_file_does_not_empty_one_that_is_there(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/root", json!({ "Lectures": {} })).await;
+    let tree = Worktree::local(
+        "/root".as_ref(),
+        true,
+        fs.clone(),
+        Default::default(),
+        true,
+        WorktreeId::from_proto(0),
+        &mut cx.to_async(),
+    )
+    .await
+    .unwrap();
+    tree.update(cx, |tree, _| tree.as_local().unwrap().scan_complete())
+        .await;
+    fs.pause_events();
+    fs.insert_file("/root/Lectures/L05.md", b"Gauss points".to_vec())
+        .await;
+
+    let created = tree.update(cx, |tree, cx| {
+        tree.create_entry(rel_path("Lectures/L05.md").into(), false, None, cx)
+    });
+    assert_eq!(
+        created.await.unwrap_err().to_string(),
+        "'L05.md' already exists. Please choose a different name."
+    );
+    let on_disk = fs.load("/root/Lectures/L05.md".as_ref()).await.unwrap();
+    assert_eq!(on_disk, "Gauss points");
+}
+
 #[gpui::test]
 async fn test_create_dir_all_on_create_entry(cx: &mut TestAppContext) {
     init_test(cx);

@@ -88,6 +88,10 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Task<Result<()>>> {
+        // SUZURI: As in `confirm_completion`.
+        if self.read_only(cx) {
+            return None;
+        }
         self.do_completion(action.item_ix, CompletionIntent::Compose, window, cx)
     }
 

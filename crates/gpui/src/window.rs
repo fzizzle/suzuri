@@ -1585,6 +1585,7 @@ pub struct Window {
     #[cfg(feature = "profiler")]
     pub(crate) window_profiler: profiler::WindowProfiler,
     last_input_modality: InputModality,
+    focus_at_key_press: Option<FocusId>, // SUZURI: See `dispatch_key_event`.
     touch_gestures: TouchGestureRecognizer,
     touch_prediction_enabled: bool,
     long_press_timer: Option<Task<()>>,
@@ -2784,6 +2785,7 @@ impl Window {
             #[cfg(feature = "profiler")]
             window_profiler: profiler::WindowProfiler::new(handle.window_id())?,
             last_input_modality: InputModality::Mouse,
+            focus_at_key_press: None, // SUZURI
             touch_gestures: TouchGestureRecognizer::new(
                 cx.platform
                     .gestures()
@@ -7039,6 +7041,17 @@ impl Window {
     fn dispatch_key_event(&mut self, event: &dyn Any, cx: &mut App) {
         if self.invalidator.is_dirty() {
             self.draw(cx).clear(cx);
+        }
+
+        // SUZURI: Enter often opens what it is pressed on. Held down, its repeats would
+        // go on in there and put line breaks into a note that was only searched for.
+        if let Some(key_down) = event.downcast_ref::<KeyDownEvent>() {
+            if !key_down.is_held {
+                self.focus_at_key_press = self.focus;
+            } else if key_down.keystroke.key == "enter" && self.focus != self.focus_at_key_press {
+                cx.propagate_event = false;
+                return;
+            }
         }
 
         let node_id = self.focus_node_id_in_rendered_frame(self.focus);

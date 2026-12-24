@@ -185,6 +185,17 @@
     // sides of an equals sign are numbers and they disagree. Hovering over the
     // formula says what each side gives.
     "number_check": false,
+    // SUZURI: How notes look in reading mode (ctrl-e, or cmd-e on macOS).
+    "reading": {
+      // The font family. Falls back to the UI font family if unset.
+      "font_family": null,
+      // The size of the text, in logical pixels.
+      "font_size": 16,
+      // The height of a line, as a multiple of the font size.
+      "line_height": 1.5,
+      // The width of the text, as a multiple of the font size.
+      "column_width": 43.75,
+    },
   },
   // Citation settings
   "citations": {
@@ -311,6 +322,7 @@
   "default_open_behavior": "existing_window",
   // Whether to attempt to restore previous file's state when opening it again.
   // The state is stored per pane.
+  // SUZURI: The place in the file is stored for all panes, and from one start to the next.
   // When disabled, defaults are applied instead of the state restoration.
   //
   // E.g. for editors, selections, folds and scroll positions are restored, if the same file is closed and, later, opened again in the same pane.
@@ -875,6 +887,13 @@
   //         "double_click_in_multibuffer": "open",
   // For the case of "open", regular selection behavior can be achieved by holding `alt` when double clicking.
   "double_click_in_multibuffer": "select",
+  // SUZURI: Whether typing in a list of results changes the files the results
+  // come from. A folder search, references, diagnostics, bookmarks, git changes
+  // and an agent's changes all show the files themselves. When this is off, what
+  // is typed over the results of a search goes into the search box, and Enter
+  // opens the file at the cursor. The replace row of the search, undo, and
+  // restoring a git change work either way.
+  "edit_in_results": false,
   "gutter": {
     // Whether to show line numbers in the gutter.
     "line_numbers": true,
@@ -1727,6 +1746,16 @@
   "command_palette": {
     // Whether to use command history ranking for sorting in the command palette.
     "use_command_history": true,
+    // SUZURI: Whether to list the commands that are about programming: agents, git,
+    // the debugger, tasks and the like. A command chosen from the list before stays.
+    //
+    // 1. Leave them out in a folder of notes, and list them in a folder of code:
+    //    "show_programming_commands": "auto"
+    // 2. Always list them:
+    //    "show_programming_commands": "always"
+    // 3. Never list them:
+    //    "show_programming_commands": "never"
+    "show_programming_commands": "auto",
   },
   // Settings related to the file finder.
   "file_finder": {
@@ -1749,6 +1778,8 @@
     // Default: small
     "modal_max_width": "small",
     // Determines whether the file finder should skip focus for the active file in search results.
+    // SUZURI: In a folder of notes this holds only while nothing is typed. What is typed opens
+    // what matches it best, also when that is the active file.
     // There are 2 possible values:
     //
     // 1. true: When searching for files, if the currently active file appears as the first result,

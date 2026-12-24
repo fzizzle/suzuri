@@ -134,6 +134,7 @@ mod tests {
         question_field::FIELD,
         sentences::{Condition, notice},
         tests::{TestDesk, draw},
+        timings::WORDS_LEAVE,
         words::{NOTICE, SENTENCE, SENTENCE_TEXT, STRIP, Words},
     };
 
@@ -141,6 +142,13 @@ mod tests {
 
     /// A talk about a note with the cursor in it, and the keys the app has.
     async fn talk(cx: &mut TestAppContext) -> (TestDesk, Entity<Editor>, &mut VisualTestContext) {
+        talk_about(NOTE, cx).await
+    }
+
+    async fn talk_about<'a>(
+        text: &str,
+        cx: &'a mut TestAppContext,
+    ) -> (TestDesk, Entity<Editor>, &'a mut VisualTestContext) {
         let (desk, cx) = TestDesk::new(cx).await;
         cx.update(|_, cx| {
             let keys = settings::KeymapFile::load_asset_allow_partial_failure(
@@ -149,7 +157,7 @@ mod tests {
             );
             cx.bind_keys(keys.expect("the keymap is read"));
         });
-        let note = desk.open_text("Made up.md", NOTE, cx).await;
+        let note = desk.open_text("Made up.md", text, cx).await;
         desk.start(&note, cx);
         (desk, note, cx)
     }
@@ -292,6 +300,47 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_keys_on_the_strip_do_not_move_a_page(cx: &mut TestAppContext) {
+        let text = format!("{NOTE}\n").repeat(80);
+        let (desk, note, cx) = talk_about(&text, cx).await;
+        cx.dispatch_action(markdown_live_preview::reading::ToggleReadingMode);
+        draw(cx);
+        let answer = Words {
+            sentence: vec![markdown_live_preview::TextPart::Text(
+                "The load bends the beam and the beam resists. "
+                    .repeat(40)
+                    .into(),
+            )],
+            stays: true,
+            ..Words::default()
+        };
+        desk.update_view(cx, |view, _, cx| view.show_words(answer, cx));
+        wait(Duration::from_millis(160), cx);
+        let answer_top = |cx: &mut VisualTestContext| {
+            let text = cx.debug_bounds(SENTENCE_TEXT);
+            text.expect("the answer is shown").top()
+        };
+        let page_top = |cx: &mut VisualTestContext| {
+            wait(Duration::from_secs(1), cx);
+            note.update(cx, |note, cx| note.scroll_position(cx)).y
+        };
+        let start = answer_top(cx);
+        press("f6 down pagedown", cx);
+        let read_to = answer_top(cx);
+        assert!(read_to < start);
+        assert_eq!(page_top(cx), 0.);
+        press("escape", cx);
+        assert!(is_in_note(&note, cx));
+        press("pagedown", cx);
+        assert!(page_top(cx) > 0.);
+        assert_eq!(answer_top(cx), read_to);
+        press("escape", cx);
+        wait(WORDS_LEAVE, cx);
+        assert_eq!(cx.debug_bounds(STRIP), None);
+        assert_eq!(note.read_with(cx, |note, cx| note.text(cx)), text);
+    }
+
+    #[gpui::test]
     async fn test_arrows_and_tab_choose_an_action(cx: &mut TestAppContext) {
         let (desk, _, cx) = talk(cx).await;
         tell(files_missing(), &desk, cx);
@@ -351,7 +400,7 @@ mod tests {
         cx.write_to_clipboard(gpui::ClipboardItem::new_string("pasted".into()));
         cx.simulate_input("ab");
         press(
-            "backspace delete tab shift-a ctrl-v ctrl-x ctrl-z ctrl-backspace alt-up ctrl-enter",
+            "backspace delete tab shift-a secondary-v secondary-x secondary-z ctrl-backspace alt-up secondary-enter",
             cx,
         );
         press("shift-enter shift-delete home f7 ctrl-shift-k", cx);

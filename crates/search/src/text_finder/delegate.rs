@@ -509,6 +509,7 @@ impl Delegate {
         let path = search_match.path.clone();
         let row = search_match.line_number.saturating_sub(1);
         let column = search_match.match_start_byte_column;
+        let found = search_match.anchor_range.clone(); // SUZURI
         let Some(workspace) = self.project_search_view.read(cx).workspace.upgrade() else {
             return;
         };
@@ -526,6 +527,7 @@ impl Delegate {
                             window,
                             cx,
                         );
+                        editor.show_result(found, window, cx); // SUZURI
                     })
                     .log_err();
             }
@@ -571,6 +573,7 @@ impl Delegate {
         let path = selected_match.path.clone();
         let line_number = selected_match.line_number;
         let column = selected_match.match_start_byte_column;
+        let found = selected_match.anchor_range.clone(); // SUZURI
         let Some(workspace) = self.project_search_view.read(cx).workspace.upgrade() else {
             return;
         };
@@ -589,6 +592,7 @@ impl Delegate {
                             window,
                             cx,
                         );
+                        editor.show_result(found, window, cx); // SUZURI
                     })
                     .log_err();
             }

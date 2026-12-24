@@ -4,17 +4,16 @@
 
 use std::time::{Duration, Instant};
 
-use editor::{SoftWrap, TextOverlayContext};
+use editor::{Editor, TextOverlayContext};
 use gpui::{
-    AnyElement, App, AvailableSpace, Div, FocusHandle, Font, FontStyle, Hsla,
+    AnyElement, App, AvailableSpace, Div, Entity, FocusHandle, Font, FontStyle, Hsla,
     InteractiveElement as _, IntoElement as _, ParentElement as _, Pixels, Role, ScrollHandle,
     SharedString, Size, Stateful, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
     accesskit, div, linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, px,
     relative, size,
 };
 use markdown_live_preview::{
-    FormulaSizes, FormulaText, TextColumn, TextPart, display_formula, formula_sizes, note_font,
-    text_column,
+    FormulaSizes, FormulaText, TextColumn, TextPart, display_formula, formula_sizes, text_column,
 };
 use ui::{ActiveTheme as _, h_flex, v_flex};
 use util::ResultExt as _;
@@ -141,8 +140,8 @@ pub(crate) struct WordStrip {
 #[derive(PartialEq)]
 struct Surroundings {
     page: Size<Pixels>,
-    /// Of the column that the words stand in.
-    width: Pixels,
+    /// The one that the words stand in.
+    column: TextColumn,
     font: Font,
     font_size: Pixels,
     scale_factor: f32,
@@ -309,7 +308,7 @@ impl WordStrip {
     pub(crate) fn draw(
         &mut self,
         page: &TextOverlayContext,
-        soft_wrap: SoftWrap,
+        note: &Entity<Editor>,
         now: Instant,
         focus: Option<&FocusHandle>,
         window: &mut Window,
@@ -320,8 +319,8 @@ impl WordStrip {
             self.page_width = page_size.width;
             self.tallest = px(0.);
         }
-        let column = text_column(page, soft_wrap, window, cx);
-        let surroundings = self.surroundings(page_size, column.width, window, cx);
+        let column = text_column(page, note, window, cx);
+        let surroundings = self.surroundings(page_size, column, window, cx);
         let layout = match self.layout.take() {
             Some((before, layout)) if before == surroundings => layout,
             _ => {
@@ -354,15 +353,15 @@ impl WordStrip {
     fn surroundings(
         &self,
         page: Size<Pixels>,
-        width: Pixels,
+        column: TextColumn,
         window: &Window,
         cx: &App,
     ) -> Surroundings {
         let (texts, formulas) = self.formulas();
         Surroundings {
             page,
-            width,
-            font: note_font(cx),
+            column,
+            font: column.font(cx),
             font_size: window.text_style().font_size.to_pixels(window.rem_size()),
             scale_factor: window.scale_factor(),
             formulas: formula_sizes(&texts, formulas, cx),
@@ -373,6 +372,7 @@ impl WordStrip {
         Passage {
             text: &self.sentence,
             has_formulas: has_formulas(&self.words.sentence),
+            column: around.column,
             font: around.font.clone(),
             font_size: around.font_size * SENTENCE_SIZE,
             line: around.font_size * SENTENCE_LINE,
@@ -389,6 +389,7 @@ impl WordStrip {
         Passage {
             text: &self.said,
             has_formulas: has_formulas(&self.words.said),
+            column: around.column,
             font: Font {
                 style: FontStyle::Italic,
                 ..around.font.clone()
@@ -404,7 +405,7 @@ impl WordStrip {
     /// formulas, then what was said. Whatever has to give way does so by whole
     /// rows and whole formulas, as half a formula can be read as another one.
     fn lay_out(&self, around: &Surroundings, window: &mut Window, cx: &mut App) -> Layout {
-        let width = around.width;
+        let width = around.column.width;
         let sentence = self.sentence_passage(around, cx);
         let said = self.said_passage(around, cx);
         let most_height = (around.font_size * MOST_HEIGHT
@@ -568,7 +569,7 @@ impl WordStrip {
                                     .flex()
                                     .justify_center()
                                     .pt(BETWEEN_FORMULAS)
-                                    .child(formula.draw(latex, *size, *scale, window, cx))
+                                    .child(formula.draw(latex, *size, *scale))
                             },
                         )),
                 );
@@ -587,17 +588,18 @@ impl WordStrip {
                     )
                 })
         });
-        let formulas_element =
-            (layout.fitting > 0).then(|| {
-                v_flex()
-                    .debug_selector(|| FORMULAS.into())
-                    .flex_none()
-                    .h(formulas_height)
-                    .gap(BETWEEN_FORMULAS)
-                    .children(formulas.take(layout.fitting).map(|(latex, (size, scale))| {
-                        formula.draw(latex, *size, *scale, window, cx)
-                    }))
-            });
+        let formulas_element = (layout.fitting > 0).then(|| {
+            v_flex()
+                .debug_selector(|| FORMULAS.into())
+                .flex_none()
+                .h(formulas_height)
+                .gap(BETWEEN_FORMULAS)
+                .children(
+                    formulas
+                        .take(layout.fitting)
+                        .map(|(latex, (size, scale))| formula.draw(latex, *size, *scale)),
+                )
+        });
 
         let mut height = *between_text;
         if has_sentence {
@@ -612,7 +614,11 @@ impl WordStrip {
             height = height.max(formulas_height);
         }
         let height = height.max(self.tallest).min(*most_height);
-        let content = div().flex().w(around.width).h(height).overflow_hidden();
+        let content = div()
+            .flex()
+            .w(around.column.width)
+            .h(height)
+            .overflow_hidden();
         let content = if is_wide {
             content
                 .justify_between()
@@ -702,7 +708,7 @@ fn strip(
                 .pb(BELOW_CONTENT)
                 .border_t(RULE)
                 .border_color(colors.border_variant)
-                .font(note_font(cx))
+                .font(column.font(cx))
                 .children(done.map(|(share, color)| {
                     div()
                         .debug_selector(|| RULE_DONE.into())
@@ -740,7 +746,7 @@ impl NoticeStrip {
     pub(crate) fn draw(
         &self,
         page: &TextOverlayContext,
-        soft_wrap: SoftWrap,
+        note: &Entity<Editor>,
         now: Instant,
         voice_color: Option<Hsla>,
         keys: &StripKeys,
@@ -748,14 +754,14 @@ impl NoticeStrip {
         window: &mut Window,
         cx: &mut App,
     ) -> (AnyElement, Pixels) {
-        let column = text_column(page, soft_wrap, window, cx);
+        let column = text_column(page, note, window, cx);
         let content = |window: &Window, cx: &App| {
             let most_height = page.text_bounds.size.height - ABOVE_CONTENT - BELOW_CONTENT - RULE;
             let content = self.content(column.width, keys, view, window, cx);
             content.max_h(most_height).into_any_element()
         };
         let height = div()
-            .font(note_font(cx))
+            .font(column.font(cx))
             .child(content(window, cx))
             .into_any_element()
             .layout_as_root(AvailableSpace::min_size(), window, cx)
@@ -886,6 +892,7 @@ fn draw_action(
 struct Passage<'a> {
     text: &'a FormulaText,
     has_formulas: bool,
+    column: TextColumn,
     font: Font,
     font_size: Pixels,
     line: Pixels,
@@ -914,7 +921,7 @@ impl Passage<'_> {
             .font(self.font.clone())
             .text_size(self.font_size)
             .line_height(line)
-            .child(self.text.render(self.color, word_gap, cx))
+            .child(self.text.render(self.column, self.color, word_gap, cx))
     }
 
     fn height(
@@ -970,6 +977,7 @@ impl Passage<'_> {
 
 /// How formulas on lines of their own are drawn.
 struct Formula {
+    column: TextColumn,
     font_size: Pixels,
     line: Pixels,
     color: Hsla,
@@ -978,18 +986,19 @@ struct Formula {
 impl Formula {
     fn new(around: &Surroundings, cx: &App) -> Self {
         Self {
+            column: around.column,
             font_size: around.font_size * FORMULA_SIZE,
             line: around.font_size * SENTENCE_LINE,
             color: cx.theme().colors().text,
         }
     }
 
-    fn at_scale(&self, latex: &SharedString, scale: f32, window: &Window, cx: &App) -> Div {
+    fn at_scale(&self, latex: &SharedString, scale: f32) -> Div {
         div()
             .flex_none()
             .text_size(self.font_size * scale)
             .line_height(self.line * scale)
-            .child(display_formula(latex, self.color, window, cx))
+            .child(display_formula(latex, self.column, self.color))
     }
 
     /// Its size where it may be so wide.
@@ -1001,8 +1010,8 @@ impl Formula {
         cx: &mut App,
     ) -> Size<Pixels> {
         let size = self
-            .at_scale(latex, 1., window, cx)
-            .font(note_font(cx))
+            .at_scale(latex, 1.)
+            .font(self.column.font(cx))
             .max_w(most_width)
             .into_any_element()
             .layout_as_root(
@@ -1014,15 +1023,8 @@ impl Formula {
         size.map(|side| side.ceil())
     }
 
-    fn draw(
-        &self,
-        latex: &SharedString,
-        size: Size<Pixels>,
-        scale: f32,
-        window: &Window,
-        cx: &App,
-    ) -> Div {
-        self.at_scale(latex, scale, window, cx)
+    fn draw(&self, latex: &SharedString, size: Size<Pixels>, scale: f32) -> Div {
+        self.at_scale(latex, scale)
             .w(size.width * scale)
             .h(size.height * scale)
     }
@@ -1070,6 +1072,7 @@ fn plain(parts: &[TextPart]) -> String {
 mod tests {
     use editor::Editor;
     use gpui::{Bounds, Entity, Point, TestAppContext, VisualTestContext};
+    use markdown_live_preview::reading::ToggleReadingMode;
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -1292,6 +1295,25 @@ mod tests {
         draw(cx);
         assert_eq!(cursor(cx), cursor_before);
         assert_eq!(places(cx), before);
+    }
+
+    #[gpui::test]
+    async fn test_the_words_stand_in_the_column_of_a_page(cx: &mut TestAppContext) {
+        let (desk, note, cx) = talk(cx).await;
+        cx.dispatch_action(ToggleReadingMode);
+        draw(cx);
+        show(words("Why?", &long_sentence()), &desk, cx);
+        wait(160, cx);
+        let page = note.read_with(cx, |note, _| note.drawn_text().expect("drawn"));
+        let sentence = bounds(SENTENCE, cx);
+        assert!(page.text_left() > page.bounds().left() + px(100.));
+        assert!((sentence.left() - page.text_left()).abs() < px(1.));
+        // As much room is left on the right of the column.
+        let left = sentence.left() - page.bounds().left();
+        let right = page.bounds().right() - sentence.right();
+        assert!((left - right).abs() < px(20.), "{left} and {right}");
+        let strip = bounds(STRIP, cx);
+        assert!((strip.left() - page.bounds().left()).abs() < px(0.1));
     }
 
     #[gpui::test]

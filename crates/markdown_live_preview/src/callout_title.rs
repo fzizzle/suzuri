@@ -1,6 +1,10 @@
 //! The title line of a callout, with its formulas and inline Markdown drawn.
 
 use super::*;
+use crate::reading::{
+    measures::{CALLOUT_TITLE_WEIGHT, TABLE_HEADER_WEIGHT},
+    page::Look,
+};
 use gpui::{FontStyle, StyledText, TextRun, TextStyle};
 use markdown::parser::{MarkdownEvent, MarkdownTag, parse_links_only};
 use pulldown_cmark::{Event, Options, Parser, Tag, TextMergeStream};
@@ -13,13 +17,17 @@ pub(crate) struct CalloutTitle {
     /// group, and is cut short instead of wrapped.
     words: Vec<Vec<TitlePiece>>,
     collapsed: bool,
+    /// The callout, which the title is the first line of.
+    range: Range<Anchor>,
 }
 
+#[derive(Clone)]
 pub(crate) struct TitlePiece {
     pub(crate) content: TitleContent,
     pub(crate) link: Option<SharedString>,
 }
 
+#[derive(Clone)]
 pub(crate) enum TitleContent {
     Text {
         text: SharedString,
@@ -38,6 +46,7 @@ pub(crate) struct Marks {
 
 /// What drawing and measuring a piece both need.
 struct TitleStyle {
+    look: Look,
     text: TextStyle,
     font_size: Pixels,
     inline_code: TextStyleRefinement,
@@ -46,7 +55,12 @@ struct TitleStyle {
 
 impl CalloutTitle {
     /// Adds the title's formulas to `math`, which the caller has typeset.
-    pub(crate) fn new(title: &str, collapsed: bool, math: &mut Vec<MathKey>) -> Self {
+    pub(crate) fn new(
+        title: &str,
+        collapsed: bool,
+        range: Range<Anchor>,
+        math: &mut Vec<MathKey>,
+    ) -> Self {
         let pieces = title_pieces(title);
         math.extend(pieces.iter().filter_map(|piece| match &piece.content {
             TitleContent::Math(key) => Some(key.clone()),
@@ -63,6 +77,7 @@ impl CalloutTitle {
             selector: SharedString::from(format!("mdlp-callout-title-{title}")),
             words,
             collapsed,
+            range,
         }
     }
 
@@ -77,29 +92,33 @@ impl CalloutTitle {
         window: &Window,
         cx: &App,
     ) -> AnyElement {
-        let markdown_style = block_markdown_style(window, cx);
-        let mut text = markdown_style.base_text_style;
-        text.color = color;
-        if bold {
-            text.font_weight = FontWeight::BOLD;
-        }
-        let style = TitleStyle {
-            font_size: text.font_size.to_pixels(window.rem_size()),
-            text,
-            inline_code: markdown_style.inline_code,
-            link: markdown_style.link,
-        };
+        let look = Look::of_weak(editor, cx);
+        let bold = bold.then_some(match look {
+            Look::Writing => FontWeight::BOLD,
+            Look::Reading => CALLOUT_TITLE_WEIGHT,
+        });
+        let mut style = TitleStyle::new(look, bold, window, cx);
+        style.text.color = color;
         let title = div()
             .min_w_0()
-            .font(note_font(cx))
-            .when(bold, |this| this.font_weight(FontWeight::BOLD))
+            .font(look.font(cx))
+            .when_some(bold, |this, weight| this.font_weight(weight))
             .text_color(color);
+        let mut words = Cow::Borrowed(&self.words);
         if self.collapsed {
-            return title
-                .child(self.render_line(&style, width, editor, window, cx))
-                .into_any_element();
+            // On a page being read a folded title takes the lines it needs.
+            if !look.is_reading() {
+                return title
+                    .child(self.render_line(&style, width, editor, window, cx))
+                    .into_any_element();
+            }
+            if let [pieces] = self.words.as_slice()
+                && pieces.len() > 1
+            {
+                words = Cow::Owned(title_words(pieces.clone()));
+            }
         }
-        if let [word] = self.words.as_slice()
+        if let [word] = words.as_slice()
             && let [piece] = word.as_slice()
         {
             return title
@@ -112,7 +131,7 @@ impl CalloutTitle {
                 h_flex()
                     .min_w_0()
                     .flex_wrap()
-                    .children(self.words.iter().map(|word| {
+                    .children(words.iter().map(|word| {
                         h_flex().max_w_full().children(word.iter().map(|piece| {
                             let element = self.render_piece(piece, index, &style, 1., editor);
                             index += 1;
@@ -171,6 +190,14 @@ impl CalloutTitle {
         line.into_any_element()
     }
 
+    fn on_formula_press(&self, editor: &WeakEntity<Editor>) -> OnFormulaPress {
+        let editor = editor.clone();
+        let range = self.range.clone();
+        Rc::new(move |formula, _, event, window, cx| {
+            formula.aim(&editor, &range, event, window, cx)
+        })
+    }
+
     fn render_piece(
         &self,
         piece: &TitlePiece,
@@ -190,7 +217,10 @@ impl CalloutTitle {
                 .text_size(style.font_size * scale)
                 .child(render_cell_pieces(
                     piece_id.clone(),
+                    style.look,
+                    gpui::px(0.).into(),
                     &[CellPiece::Math(key.clone())],
+                    self.on_formula_press(editor),
                     style.text.color,
                     &|markdown| MarkdownElement::new(markdown.clone(), MarkdownStyle::default()),
                 ))
@@ -252,6 +282,7 @@ impl TitlePiece {
             *width_em,
             *height_em,
             style.font_size,
+            style.look,
             cx,
         );
         let scale = (row / layout.element_height()).min(1.);
@@ -260,6 +291,21 @@ impl TitlePiece {
 }
 
 impl TitleStyle {
+    fn new(look: Look, weight: Option<FontWeight>, window: &Window, cx: &App) -> Self {
+        let markdown_style = block_markdown_style(look, window, cx);
+        let mut text = markdown_style.base_text_style;
+        if let Some(weight) = weight {
+            text.font_weight = weight;
+        }
+        Self {
+            look,
+            font_size: text.font_size.to_pixels(window.rem_size()),
+            text,
+            inline_code: markdown_style.inline_code,
+            link: markdown_style.link,
+        }
+    }
+
     fn width(&self, text: SharedString, window: &Window) -> Pixels {
         let runs = [self.text.to_run(text.len())];
         window
@@ -295,6 +341,42 @@ impl TitleStyle {
             })
             .collect()
     }
+}
+
+/// The width of `source` on one line of a table being read, and of its longest word or formula.
+pub(crate) fn text_widths(
+    source: &str,
+    is_header: bool,
+    window: &Window,
+    cx: &App,
+) -> (Pixels, Pixels) {
+    let style = TitleStyle::new(
+        Look::Reading,
+        is_header.then_some(TABLE_HEADER_WEIGHT),
+        window,
+        cx,
+    );
+    let mut line_width = gpui::px(0.);
+    let mut widest = gpui::px(0.);
+    for piece in title_pieces(source) {
+        let TitleContent::Text { text, runs } = &piece.content else {
+            let (width, _) = piece.measure(&style, Pixels::MAX, window, cx);
+            line_width += width;
+            widest = widest.max(width);
+            continue;
+        };
+        let line = window.text_system().shape_line(
+            text.clone(),
+            style.font_size,
+            &style.runs(runs, piece.link.is_some()),
+            None,
+        );
+        line_width += line.width();
+        for word in unbreakable_runs(text) {
+            widest = widest.max(line.x_for_index(word.end) - line.x_for_index(word.start));
+        }
+    }
+    (line_width.ceil(), widest.ceil())
 }
 
 /// The leading above and below a folded title, which a formula taller than

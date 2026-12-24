@@ -18,11 +18,11 @@ use gpui::{
 use project::{PathChange, Project, Worktree};
 use ui::prelude::*;
 use unicode_normalization::UnicodeNormalization as _;
-use workspace::Workspace;
+use workspace::{Pane, Workspace};
 
 use super::{
     LivePreviewAddon, apply_decorations, buffer_base_directory, is_note_extension, jump_to_heading,
-    resolve_embed_target,
+    reading, resolve_embed_target,
 };
 
 /// How long an index is trusted when a name is not in it. A note opened on its
@@ -366,6 +366,25 @@ fn files_on_disk(root: PathBuf) -> FilesByName {
     files
 }
 
+/// The file a line of a note names, looked for as [`ImageFiles::find_page`]
+/// does but at once and without an index. For work in the background.
+pub(crate) fn find_on_disk(destination: &str, note_directory: &Path) -> Option<PathBuf> {
+    let target = decoded(destination);
+    let path = Path::new(&target);
+    if let Some(found) = existing_file(&note_directory.join(path)) {
+        return Some(found);
+    }
+    let name = path.file_name()?.to_string_lossy();
+    let target = if path.is_absolute() {
+        &name
+    } else {
+        target.as_str()
+    };
+    let files = files_on_disk(enclosing_root(note_directory)?);
+    let found = best_match(files.get(&name_key(&name))?, target, Some(note_directory))?;
+    Some(found.to_path_buf())
+}
+
 fn finish_scan(root: &Root, files: FilesByName, cx: &mut App) {
     let now = cx.background_executor().now();
     // Nothing is left to update once the last editor using the folder closed.
@@ -521,6 +540,36 @@ impl ImageFiles {
         }
         Some(lookup)
     }
+
+    /// [`Self::find`] for a page of drawings. A note has the full path of one,
+    /// which leads nowhere on another computer, so then its name is looked up.
+    pub(crate) fn find_page(
+        &mut self,
+        destination: &str,
+        project: Option<&Entity<Project>>,
+        editor: WeakEntity<Editor>,
+        cx: &mut App,
+    ) -> Option<Lookup> {
+        let lookup = self.find(destination, project, editor.clone(), cx)?;
+        let path = decoded(destination);
+        let path = Path::new(&path);
+        if lookup != Lookup::Missing || !path.is_absolute() {
+            return Some(lookup);
+        }
+        let name = path.file_name()?.to_string_lossy();
+        let lookup = find_file(&name, self.directory.as_deref(), project, editor, cx);
+        if let Lookup::Found(path) = &lookup {
+            self.found.insert(destination.to_string(), path.clone());
+        }
+        Some(lookup)
+    }
+
+    /// Says where the note is before its first pass.
+    pub(crate) fn start_in(&mut self, directory: Option<PathBuf>) {
+        if self.directory.is_none() {
+            self.directory = directory;
+        }
+    }
 }
 
 /// Whether an image is on the web, or written out in the note itself.
@@ -652,6 +701,30 @@ pub(crate) fn find_file_for_click(
     })
 }
 
+/// Where a file opens that a link leads to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum OpenIn {
+    /// In the pane of the note with the link.
+    Place,
+    /// In the pane to the right of it, which is made when there is none.
+    Beside,
+}
+
+impl OpenIn {
+    /// The pane to ask the workspace for, which has one of its own when that is `None`.
+    pub(crate) fn pane(
+        self,
+        workspace: &mut Workspace,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> Option<WeakEntity<Pane>> {
+        match self {
+            Self::Place => None,
+            Self::Beside => Some(workspace.adjacent_pane(window, cx).downgrade()),
+        }
+    }
+}
+
 /// What a link of a note names.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LinkedFile {
@@ -708,20 +781,27 @@ pub fn find_linked_file(
 pub(crate) fn open_file(
     workspace: &mut Workspace,
     path: PathBuf,
+    place: OpenIn,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Task<anyhow::Result<Box<dyn workspace::ItemHandle>>> {
     match workspace.project().read(cx).find_project_path(&path, cx) {
-        Some(project_path) => workspace.open_path(project_path, None, true, window, cx),
+        Some(project_path) => {
+            let pane = place.pane(workspace, window, cx);
+            workspace.open_path(project_path, pane, true, window, cx)
+        }
+        None if place == OpenIn::Beside => workspace.split_abs_path(path, false, window, cx),
         None => workspace.open_abs_path(path, workspace::OpenOptions::default(), window, cx),
     }
 }
 
 /// Opens the note a wikilink names when the opened folder holds none, which is
 /// always so for a note opened on its own.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn open_note_by_name(
     note: &str,
     section: Option<String>,
+    place: OpenIn,
     note_directory: Option<PathBuf>,
     workspace: Entity<Workspace>,
     editor: WeakEntity<Editor>,
@@ -729,11 +809,15 @@ pub(crate) fn open_note_by_name(
     cx: &mut App,
 ) {
     let project = workspace.read(cx).project().clone();
+    let origin = editor.clone();
     let path = find_file_for_click(note_names(note), note_directory, project, editor, cx);
     let note = note.to_string();
     window
         .spawn(cx, async move |cx| {
             let Some(path) = path.await else {
+                if cx.update(|_, cx| reading::passes_over_missing(&origin, cx))? {
+                    return anyhow::Ok(());
+                }
                 workspace.update(cx, |workspace, cx| {
                     workspace.show_toast(
                         workspace::Toast::new(
@@ -750,14 +834,15 @@ pub(crate) fn open_note_by_name(
             };
             let item = workspace
                 .update_in(cx, |workspace, window, cx| {
-                    open_file(workspace, path, window, cx)
+                    open_file(workspace, path, place, window, cx)
                 })?
                 .await?;
             if let Some(section) = section
                 && let Some(opened) = item.downcast::<Editor>()
             {
+                let leaves_here = origin == opened;
                 opened.update_in(cx, |editor, window, cx| {
-                    jump_to_heading(editor, &section, window, cx)
+                    jump_to_heading(editor, &section, leaves_here, window, cx)
                 })?;
             }
             anyhow::Ok(())

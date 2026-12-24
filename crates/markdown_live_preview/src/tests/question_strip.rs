@@ -1,8 +1,8 @@
 use super::*;
 use crate::comments::{BLANKED, blank_ranges};
 use crate::question_strip::{
-    Piece, Question, Strip, TogglePinnedQuestion, Word, part_name, part_text, question_at,
-    questions, questions_by_part, show_asked_again, words,
+    Piece, Question, Strip, TogglePinnedQuestion, Word, cut_after, question_at, questions,
+    show_asked_again, words,
 };
 
 const STRIP: &str = "mdlp-question-strip";
@@ -46,7 +46,8 @@ fn test_a_callout_question_lasts_until_a_higher_heading() {
     let questions = questions(note);
     assert_eq!(
         texts(&questions),
-        ["Bending\nFind the *moment*.\n\nUse $M = Fd$."]
+        ["Find the *moment*."],
+        "neither its title nor what is given"
     );
     assert_eq!(
         &note[questions[0].source.clone()],
@@ -92,10 +93,7 @@ fn test_a_heading_question_outlives_headings_of_its_own_level() {
         after
     "};
     let questions = questions(note);
-    assert_eq!(
-        texts(&questions),
-        ["Find the force in the cable.\n\nIt weighs 5 kg."]
-    );
+    assert_eq!(texts(&questions), ["Find the force in the cable."]);
     assert!(note[questions[0].source.clone()].ends_with("It weighs 5 kg."));
     assert!(question_for(note, &questions, "working").is_some());
     assert_eq!(question_for(note, &questions, "# Dynamics"), None);
@@ -124,20 +122,23 @@ fn test_a_heading_question_gives_way_to_a_callout_in_its_section() {
 
 #[test]
 fn test_two_exercises_in_a_row() {
-    let note = "## Exercise 1\nFirst.\n### Answer\none\n## Exercise 2\nSecond.\n### Answer\ntwo\n";
+    let note = "## Exercise 1\nWhy?\n### Answer\none\n## Exercise 2\nHow?\n### Answer\ntwo\n";
     let questions = questions(note);
-    assert_eq!(question_for(note, &questions, "one"), Some("First."));
+    assert_eq!(question_for(note, &questions, "one"), Some("Why?"));
     assert_eq!(
         question_for(note, &questions, "## Exercise 2"),
-        Some("Second.")
+        Some("How?")
     );
-    assert_eq!(question_for(note, &questions, "two"), Some("Second."));
+    assert_eq!(question_for(note, &questions, "two"), Some("How?"));
 }
 
 #[test]
 fn test_a_question_can_be_the_heading_itself() {
     let note = "# Exercise 3: is it stable? #\n\n## Answer\nyes\n";
     assert_eq!(texts(&questions(note)), ["Exercise 3: is it stable?"]);
+
+    let note = "# Exercise 3: stability\n\n## Step 1 — Find the poles of Exercise 2\ntwo\n";
+    assert!(questions(note).is_empty(), "a name, and a step");
 }
 
 #[test]
@@ -147,16 +148,259 @@ fn test_question_headings_in_other_spellings() {
         "ENONCE 2",
         "E\u{301}nonce\u{301}",
         "The Problem Statement",
+        "Problem",
+        "1. Problem statement",
+        "6.1 The problem",
+        "Problem 2: a beam",
         "Question 4.",
         "Exercise",
         "Exercice 2",
+        "Exercise 1a — a beam",
+        "The question of the day",
     ] {
-        let note = format!("## {heading}\ntext\n");
-        assert_eq!(texts(&questions(&note)), ["text"], "{heading}");
+        let note = format!("## {heading}\nFind it.\n");
+        assert_eq!(texts(&questions(&note)), ["Find it."], "{heading}");
     }
-    for heading in ["Problem", "Statement of the problem", "Questionnaire"] {
-        let note = format!("## {heading}\ntext\n");
+    for heading in [
+        "The problem with friction",
+        "Statement of the problem",
+        "Questionnaire",
+        "Question finder",
+        "Exercise solutions",
+    ] {
+        let note = format!("## {heading}\nFind it.\n");
         assert!(questions(&note).is_empty(), "{heading}");
+    }
+}
+
+/// The layout of an exercise note: what the course is, a section with the
+/// statement, and the work under headings that name its parts.
+#[test]
+fn test_an_exercise_note_shows_what_it_asks() {
+    let note = indoc::indoc! {"
+        # FEA TD4 Exercise 1 — Three-Bar Truss
+
+        *Finite Element Analysis · TD4, Exercise 1 · [[TD4.pdf|sheet]]*
+
+        ---
+
+        ## Problem
+
+        > [!abstract] The sheet
+        > Find everything.
+
+        **Part A.** A rod (length $L$) is inclined at $\\theta$ to the $X$ axis.
+
+        **Part B.** Three bars join at a pin. Write $c = \\cos\\theta$. A load $P$ acts there.
+
+        Find: A1. the local stiffness matrix; A2. the same in global axes; B. the forces.
+
+        ![[truss.png]]
+
+        **Conventions.** Forces are positive in tension.
+
+        ## Approach
+        plan
+
+        ## A1. Local matrix
+        first
+
+        ## A2. Global matrix
+        second
+
+        ### Check
+        third
+
+        ## B1. Assembly
+        fourth
+
+        ## Check
+        fifth
+    "};
+    let questions = questions(note);
+    let whole = "Find: A1. the local stiffness matrix; A2. the same in global axes; B. the forces.";
+    for (line, text) in [
+        ("*Finite", None),
+        ("## Problem", Some(whole)),
+        ("plan", Some(whole)),
+        ("first", Some("Find: A1. the local stiffness matrix")),
+        ("second", Some("Find: A2. the same in global axes")),
+        ("third", Some("Find: A2. the same in global axes")),
+        ("fourth", Some("Find: B. the forces.")),
+        ("fifth", Some(whole)),
+    ] {
+        assert_eq!(question_for(note, &questions, line), text, "{line}");
+    }
+}
+
+/// Headings can have numbers that are those of the sections, and of the parts
+/// only further down.
+#[test]
+fn test_the_number_of_a_section_is_not_that_of_a_part() {
+    let note = indoc::indoc! {"
+        # PBM TD2 Exercise 7 — The Bulb
+        *Probability · TD2*
+
+        ## 1. Problem statement
+        A bulb has a lifetime $X$ in days.
+
+        - **1.** Find the mean lifetime.
+        - **2.** Give the density of $X$.
+        - **3(a).** Show that it has no memory. The sheet writes it as $P$.
+        - **3(b).** The bulb still works. Find the chance of ten more days.
+
+        Source: [[TD2.pdf#page=9|TD sheet, p. 9]].
+
+        ## 2. Approach
+        plan
+
+        ## 4. Solution
+        ### 1. Mean
+        first
+        ### 3(b). Ten more days
+        second
+        ### Exercise 7 (2) — the density
+        third
+
+        ## 5. Check
+        fourth
+    "};
+    let questions = questions(note);
+    let whole = "**1.** Find the mean lifetime. **2.** Give the density of $X$. \
+                 **3(a).** Show that it has no memory. 3(b). Find the chance of ten more days.";
+    for (line, text) in [
+        ("plan", whole),
+        ("first", "**1.** Find the mean lifetime."),
+        ("second", "3(b). Find the chance of ten more days."),
+        ("third", "**2.** Give the density of $X$."),
+        ("fourth", whole),
+    ] {
+        assert_eq!(question_for(note, &questions, line), Some(text), "{line}");
+    }
+}
+
+#[test]
+fn test_an_exercise_that_asks_nothing_has_no_strip() {
+    for note in [
+        "# Exercise 1 — A beam\n*Statics · TD1*\n\n---\n\n## Solution\nwork\n",
+        "# Exercise 1 — A beam\n_Statics_\n\n***\nA beam of 5 m.\n",
+        "# Exercise 1\n\n![[beam.png]]\n\n*Figure 1. How is it held?*\n",
+        "# The question\n\n**Given:** a beam.\n\n**Source:** find it in the book.\n",
+        "## Exercise 2 against the exact solution\nThe force is 3 kN. We found 2.9 kN.\n",
+    ] {
+        assert!(questions(note).is_empty(), "{note}");
+    }
+}
+
+#[test]
+fn test_what_a_question_asks() {
+    for (statement, asked) in [
+        // The request and not what is given, wherever it stands.
+        (
+            "A beam of 5 m. Find its weight. Take $g = 10$.",
+            "Find its weight.",
+        ),
+        (
+            "The pump fails after 2 h, as in Fig. 3. Does it matter?",
+            "Does it matter?",
+        ),
+        (
+            "Neglecting gravity ($g = 0$), determine the force.",
+            "Neglecting gravity ($g = 0$), determine the force.",
+        ),
+        (
+            "Use dimensional analysis to find $F$. It is small.",
+            "Use dimensional analysis to find $F$.",
+        ),
+        ("A long text. Explicitly find $F$.", "Explicitly find $F$."),
+        (
+            "Let $f$ be odd. What is the limit $$f(0)$$",
+            "What is the limit $$f(0)$$",
+        ),
+        // A displayed formula belongs to the sentence it is in.
+        (
+            "A beam is loaded:\n\n$$\np = 3\n$$\n\nShow that\n$$\nM = pL\n$$\nwhere $L$ is 5 m.",
+            "Show that $$ M = pL $$ where $L$ is 5 m.",
+        ),
+        ("$$ p = 3 $$ Find $M$.", "Find $M$."),
+        // A phrase in the middle counts when nothing asks more clearly.
+        (
+            "The current is $i$, and we seek $i(t)$.",
+            "The current is $i$, and we seek $i(t)$.",
+        ),
+        (
+            "The current is $i$, and we seek $i(t)$.\n1. Find $i(0)$.",
+            "1. Find $i(0)$.",
+        ),
+        // French.
+        (
+            "On considère une poutre. Montrer que $M = pL$.",
+            "Montrer que $M = pL$.",
+        ),
+        (
+            "a. Déterminer le degré.\nb. En déduire $M$.",
+            "a. Déterminer le degré. b. En déduire $M$.",
+        ),
+        ("Une poutre. Quelle est sa masse ?", "Quelle est sa masse ?"),
+        // A list belongs to the request above it.
+        (
+            "**Given:** a beam.\n**Find:**\n\n- its weight\n- its length\n\nTake $g = 10$.",
+            "**Find:** its weight its length",
+        ),
+        (
+            "Using $F = ma$, determine\n- **a.** the force\n- **b.** the work.",
+            "Using $F = ma$, determine **a.** the force **b.** the work.",
+        ),
+        (
+            "Required:\n(a) the force\n(b) the work",
+            "Required: (a) the force (b) the work",
+        ),
+        // One of its items can be a question or have a list of its own.
+        (
+            "Find\n1. why it bends\n2. its weight",
+            "Find 1. why it bends 2. its weight",
+        ),
+        (
+            "1. Find the force for:\na) $n = 1$\nb) $n = 2$\n2. Draw it.",
+            "1. Find the force for: a) $n = 1$ b) $n = 2$ 2. Draw it.",
+        ),
+        (
+            "1. Write a function that does this: 1) scale the data, 2) predict.",
+            "1. Write a function that does this: 1) scale the data, 2) predict.",
+        ),
+        (
+            "**Part B**\nLook at the data. Check for:\n1. gaps\n2. jumps",
+            "Part B Check for: 1. gaps 2. jumps",
+        ),
+        // What it is about can come first.
+        (
+            "1. Failure rate: find it. 2. Its use is wide.",
+            "1. Failure rate: find it.",
+        ),
+        // A noun, a definition and a remark.
+        (
+            "Model answer below. Write $D = 3EI$. Hint: find $D$. Find $M$.",
+            "Find $M$.",
+        ),
+        (
+            "Model: one fourth. State $x = (q, v)$: a place and a speed.\n\n**Aim:** Will it hold?\n\n\
+            (1) a cart, state $x = 1$; (2) a car. Find: (1) its mass; (2) its speed.",
+            "Find: (1) its mass; (2) its speed.",
+        ),
+        (
+            "Recall that $M = pL$. Recall: $$M = pL$$ Thus recall the law.",
+            "Thus recall the law.",
+        ),
+        (
+            "Solving: exercise 2 — how it bends. The curve: write $n = 2m$. Find $n$.",
+            "Find $n$.",
+        ),
+        // Half of a pair of marks would be drawn.
+        ("**A beam. Find $M$.**", "Find $M$."),
+        ("*Find $M$.*", "*Find $M$.*"),
+    ] {
+        let note = format!("## Exercise\n{statement}\n");
+        assert_eq!(texts(&questions(&note)), [asked], "{statement}");
     }
 }
 
@@ -185,22 +429,15 @@ fn test_a_callout_question_inside_another_callout() {
         > third
     "};
     let questions = questions(note);
-    assert_eq!(
-        texts(&questions),
-        [
-            "Statement\nFind $F$.",
-            "Find $M$.\n> [!tip] Hint",
-            "Draw it."
-        ]
-    );
+    assert_eq!(texts(&questions), ["Find $F$.", "Find $M$.", "Draw it."]);
     assert_eq!(
         &note[questions[0].source.clone()],
         "> > [!question] Statement\n> > Find $F$."
     );
     for (line, text) in [
-        ("> first", Some("Statement\nFind $F$.")),
+        ("> first", Some("Find $F$.")),
         ("> [!example]- Exercise 2", None),
-        ("> second", Some("Find $M$.\n> [!tip] Hint")),
+        ("> second", Some("Find $M$.")),
         ("> third", Some("Draw it.")),
     ] {
         assert_eq!(question_for(note, &questions, line), text, "{line}");
@@ -252,60 +489,206 @@ fn test_code_properties_and_tags_hold_no_questions() {
     assert_eq!(texts(&questions(note)), ["In the note"]);
 }
 
+/// What the strip shows under `heading`, below an exercise that says
+/// `statement`.
+fn asked_under(statement: &str, heading: &str) -> String {
+    let note = format!("## Exercise 1\n{statement}\n\n### {heading}\nwork");
+    let questions = questions(&note);
+    question_for(&note, &questions, "work")
+        .expect("the exercise asks something")
+        .to_string()
+}
+
 #[test]
-fn test_part_names() {
-    for (heading, part) in [
-        ("Part b", Some('b')),
-        ("Part (b)", Some('b')),
-        ("Part B: the force", Some('b')),
-        ("(b) Find the force", Some('b')),
-        ("b) Find the force", Some('b')),
-        ("**(c)**", Some('c')),
-        ("Solution to part d", Some('d')),
-        ("Exercise 1 (b)", Some('b')),
-        ("Velocity (v)", None),
-        ("Acceleration (a): the answer", None),
-        ("Problem", None),
-        ("Part of the answer", None),
-        ("The value of f(x)", None),
-        ("A beam", None),
-        ("", None),
+fn test_the_part_a_heading_names() {
+    let statement = "1. Find $F$.\n2. a. Find $M$.\n   b. Draw it.";
+    let whole = "1. Find $F$. 2. a. Find $M$. b. Draw it.";
+    for (heading, text) in [
+        ("1. The force", "1. Find $F$."),
+        ("Question 1", "1. Find $F$."),
+        ("**1)** The force", "1. Find $F$."),
+        ("2. The rest", "2. a. Find $M$. b. Draw it."),
+        ("2b. The drawing", "b. Draw it."),
+        ("2(b)", "b. Draw it."),
+        ("2.b The drawing", "b. Draw it."),
+        ("Question 2a", "2. a. Find $M$."),
+        ("Step 4 (part 2a): the moment", "2. a. Find $M$."),
+        ("Exercise 1 (2)", "2. a. Find $M$. b. Draw it."),
+        ("Exercise 1 (1)–(2)", whole),
+        ("2c. Not asked", "2. a. Find $M$. b. Draw it."),
+        ("3. Not asked", whole),
+        ("Velocity (a)", whole),
+        ("The value of f(1)", whole),
+        ("1 beam", whole),
+        ("Step 1 — the force", whole),
     ] {
-        assert_eq!(part_name(heading), part, "{heading}");
+        assert_eq!(asked_under(statement, heading), text, "{heading}");
+    }
+    let statement = "A beam. (a) Find $F$. (b) Draw it.";
+    for heading in [
+        "Part b",
+        "Part (b)",
+        "Part B: the drawing",
+        "(b) The drawing",
+        "b) The drawing",
+        "**(b)**",
+        "Solution to part b",
+        "Exercise 1 (b)",
+    ] {
+        assert_eq!(asked_under(statement, heading), "(b) Draw it.", "{heading}");
+    }
+    for heading in [
+        "Part of the answer",
+        "Acceleration (a): the answer",
+        "A beam",
+    ] {
+        assert_eq!(
+            asked_under(statement, heading),
+            "(a) Find $F$. (b) Draw it.",
+            "{heading}"
+        );
     }
 }
 
 #[test]
-fn test_part_texts() {
-    let lines = "A beam.\n\n(a) Find $F$.\n(b) Using (a), find $M$.\n(c) Draw it.";
-    assert_eq!(part_text(lines, 'a'), Some("(a) Find $F$."));
-    assert_eq!(part_text(lines, 'b'), Some("(b) Using (a), find $M$."));
-    assert_eq!(part_text(lines, 'c'), Some("(c) Draw it."));
-    assert_eq!(part_text(lines, 'd'), None);
-
-    let bold = "**a)** Find $f(b)$.\n**b)** Draw it.";
-    assert_eq!(part_text(bold, 'a'), Some("**a)** Find $f(b)$."));
-    assert_eq!(part_text(bold, 'b'), Some("**b)** Draw it."));
-
-    let one_line = "A beam (see figure b). (a) Find F. (b) Draw it.";
-    assert_eq!(part_text(one_line, 'a'), Some("(a) Find F."));
-    assert_eq!(part_text(one_line, 'b'), Some("(b) Draw it."));
-
-    let in_a_sentence = "Find (a) the force, (b) the moment.";
-    assert_eq!(part_text(in_a_sentence, 'a'), Some("(a) the force,"));
-    assert_eq!(part_text(in_a_sentence, 'b'), Some("(b) the moment."));
-
-    for mentioned in [
-        "Parts (a) and (b) are independent. (a) Find F. (b) Draw it.",
-        "Parts (a) and (b) are independent.\n- **(a)** Find F.\n- **(b)** Draw it.",
+fn test_what_a_part_asks() {
+    for (statement, part, text) in [
+        // Parts can be mentioned before they start.
+        (
+            "A beam (see figure b). Parts (a) and (b) are independent. (a) Find F. (b) Draw it.",
+            "(b)",
+            "(b) Draw it.",
+        ),
+        (
+            "Parts a) and b) are independent.\n- **a)** Find $f(b)$.\n- **b)** Using a), draw it.",
+            "b)",
+            "**b)** Using a), draw it.",
+        ),
+        // The words above a list go with each of its parts.
+        (
+            "Find (a) the force, (b) the moment.",
+            "(a)",
+            "Find (a) the force",
+        ),
+        (
+            "Find **a.** the force and **b.** the moment.",
+            "a.",
+            "Find **a.** the force",
+        ),
+        (
+            "Neglecting gravity, find:\n1. the force\n2. the moment",
+            "2.",
+            "Neglecting gravity, find: 2. the moment",
+        ),
+        (
+            "**Find.** I.1 the force, I.2 the moment, II.1 the size",
+            "I.2.",
+            "**Find.** I.2 the moment",
+        ),
+        (
+            "**Find.** I.1 the force and I.2 the moment",
+            "I.1.",
+            "**Find.** I.1 the force",
+        ),
+        (
+            "1. Find the forces at A and B: $V$. Of 3 and 5. Draw them.\n2. Find $M$.",
+            "1.",
+            "1. Find the forces at A and B: $V$. Draw them.",
+        ),
+        // What only names a case has the question of every case.
+        (
+            "For each beam, find the force.\n1. The first is long.\n2. The second is short.",
+            "2.",
+            "For each beam, find the force.",
+        ),
+        (
+            "**Question 1.** Is it stable?\na. $A = 1$\nb. $A = 2$\n\n**Question 2.** Find $A$.",
+            "Question 1b",
+            "**Question 1.** Is it stable?",
+        ),
+        // Two sentences of the same series.
+        (
+            "At 5 h, find **a.** $R$ and **b.** $F$. Find **c.** the rate and **d.** the error.",
+            "d.",
+            "Find **d.** the error.",
+        ),
+        // What is given in a part stays out, and its name stays in.
+        (
+            "**a.** A load is added. Find $M$.\n**b.** Draw it.",
+            "a.",
+            "a. Find $M$.",
+        ),
+        (
+            "Use the sets S.A. and K.A. here. 1. Find S.A. and K.A. of $u$.",
+            "1.",
+            "1. Find S.A. and K.A. of $u$.",
+        ),
     ] {
-        let part = |name| part_text(mentioned, name).map(|text| text.replace('*', ""));
-        assert!(part('a').is_some_and(|text| text.starts_with("(a) Find F.")));
-        assert_eq!(part('b').as_deref(), Some("(b) Draw it."), "{mentioned}");
+        let heading = format!("{part} The work");
+        assert_eq!(asked_under(statement, &heading), text, "{statement}");
     }
-    let bare = "A beam (see Fig. b). Parts a) and b) are independent. a) Find F. b) Draw it.";
-    assert_eq!(part_text(bare, 'a'), Some("a) Find F."));
-    assert_eq!(part_text(bare, 'b'), Some("b) Draw it."));
+}
+
+/// `Question 1a` can be the heading of the work on a part, and not a question
+/// with the work as its text.
+#[test]
+fn test_a_question_in_the_work_on_a_problem_is_a_part_of_it() {
+    let note = indoc::indoc! {"
+        # Exercise 1 — Two tests
+
+        ## Problem
+        1. Is it stable?
+        2. Find $K$.
+
+        ## Question 1
+        Is it? We check the poles.
+
+        ## Solution
+        ### Question 2
+        Find the poles first.
+
+        # Exercise 2
+        Draw it.
+        ## Question 1
+        more
+
+        # Exercise 3
+        1. Find $A$.
+        2. Find $B$.
+        ## Question 2
+        Why not? It is long.
+        ## Exercise 3 (1)–(2)
+        Both parts.
+        ## Exercise 4
+        Only given.
+
+        # Question 5
+        1. Find $C$.
+        2. Find $D$.
+        # Question 2
+        Find $E$.
+
+        # Last
+        > [!question]
+        > a. Find $G$.
+        > b. Find $H$.
+
+        ## Question b
+        The end.
+    "};
+    let questions = questions(note);
+    for (line, text) in [
+        ("Is it? We", "1. Is it stable?"),
+        ("Find the poles", "2. Find $K$."),
+        ("more", "Draw it."),
+        ("Why not", "2. Find $B$."),
+        ("Both parts", "1. Find $A$. 2. Find $B$."),
+        ("Find $E$", "Find $E$."),
+        ("The end", "b. Find $H$."),
+    ] {
+        assert_eq!(question_for(note, &questions, line), Some(text), "{line}");
+    }
+    assert_eq!(question_for(note, &questions, "Only given"), None);
 }
 
 #[test]
@@ -329,7 +712,7 @@ fn test_a_heading_inside_a_part_keeps_the_part() {
         #### Check
         fifth
     "};
-    let questions = questions_by_part(note);
+    let questions = questions(note);
     for line in ["first", "second", "third", "fourth", "fifth"] {
         assert_eq!(
             question_for(note, &questions, line),
@@ -362,13 +745,13 @@ fn test_a_heading_picks_its_part_of_the_question() {
         ### Conclusion
         fifth
     "};
-    let whole = "A beam. (a) Find F. (b) Draw it.\n\nintro";
-    let questions = questions_by_part(note);
+    let whole = "(a) Find F. (b) Draw it.";
+    let questions = questions(note);
     for (line, text) in [
         ("intro", whole),
         ("first", "(a) Find F."),
         ("second", "(a) Find F."),
-        ("third", "(b) Draw it.\n\nintro"),
+        ("third", "(b) Draw it."),
         ("fourth", whole),
         ("fifth", whole),
     ] {
@@ -441,6 +824,22 @@ fn test_the_words_of_a_question() {
 fn test_a_long_question_stops_at_what_can_be_seen() {
     let count = words(&"word ".repeat(5000)).len();
     assert!((100..500).contains(&count), "{count} words");
+}
+
+#[test]
+fn test_a_question_that_is_cut_says_so() {
+    let question = words("1. Find $F$, **the force**. 2. Draw it.");
+    for (count, text) in [
+        (2, "1. Find…"),
+        (3, "1. Find <F>,…"),
+        (5, "1. Find <F>, *the* *force*. …"),
+        (6, "1. Find <F>, *the* *force*. …"),
+        (7, "1. Find <F>, *the* *force*. 2. Draw…"),
+        (8, "1. Find <F>, *the* *force*. 2. Draw it."),
+        (99, "1. Find <F>, *the* *force*. 2. Draw it."),
+    ] {
+        assert_eq!(drawn(&cut_after(&question, count)), text, "{count}");
+    }
 }
 
 fn set_pinned_question(pinned: bool, cx: &mut EditorTestContext) {
@@ -573,6 +972,42 @@ async fn test_the_strip_hides_over_the_cursor(cx: &mut TestAppContext) {
     );
 }
 
+/// While reading nobody sees the cursor, and a folded question is opened by going to it.
+#[gpui::test]
+async fn test_the_strip_on_a_page_being_read(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    set_pinned_question(true, &mut cx);
+    let working = "working\n\n".repeat(60);
+    cx.set_state(&format!("> [!question]- Why?\n> Think.\n\n{working}ˇlast"));
+    cx.dispatch_action(crate::reading::ToggleReadingMode);
+    cx.update_editor(|editor, window, cx| {
+        editor.change_selections(
+            editor::SelectionEffects::no_scroll(),
+            window,
+            cx,
+            |selections| selections.select_ranges([Point::new(43, 0)..Point::new(43, 0)]),
+        );
+    });
+    let row = cx.update_editor(|editor, _, cx| {
+        let map = editor.display_snapshot(cx);
+        let row = editor::display_map::ToDisplayPoint::to_display_point(&Point::new(43, 0), &map);
+        f64::from(row.row().0)
+    });
+    assert!(strip_after_scrolling_to(row, &mut cx).is_some());
+
+    let editor = cx.editor.clone();
+    assert!(callout_body_editors(&editor, &mut cx.cx).is_empty());
+    click_debug_element(&mut cx, STRIP);
+    draw_frame(&mut cx);
+    assert_eq!(
+        cx.update_editor(|editor, _, cx| editor.scroll_position(cx).y),
+        0.
+    );
+    let body = only_callout_body(&mut cx);
+    let text = body.read_with(&cx.cx, |body, cx| body.text(cx));
+    assert!(text.contains("Think."), "{text}");
+}
+
 #[gpui::test]
 async fn test_the_strip_hides_over_any_cursor(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;
@@ -597,15 +1032,31 @@ async fn test_the_strip_hides_over_any_cursor(cx: &mut TestAppContext) {
     assert!(strip_with_cursors_on([21, 24]).is_some());
 }
 
+fn words_shown(cx: &mut EditorTestContext) -> usize {
+    cx.update_editor(|editor, _, _| {
+        let addon = editor.addon::<LivePreviewAddon>().expect("live preview");
+        addon.question_strip.fitting
+    })
+}
+
 #[gpui::test]
-async fn test_the_strip_is_three_rows_at_most(cx: &mut TestAppContext) {
+async fn test_the_strip_is_two_rows_at_most(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;
     set_pinned_question(true, &mut cx);
     let question = "Find every force in the cable. ".repeat(60);
     cx.set_state(&exercise().replace("Find the force.", &question));
 
     let strip = strip_after_scrolling_to(40., &mut cx).expect("the question is out of view");
-    assert_eq!(strip.size.height, line_height(&mut cx) * 3. + gpui::px(1.));
+    let row = line_height(&mut cx);
+    assert_eq!(strip.size.height, row * 2. + gpui::px(1.));
+    let shown = words_shown(&mut cx);
+    assert!((10..200).contains(&shown), "{shown} words");
+
+    // A question that fits takes no more than it needs, and shows all of it.
+    cx.set_state(&exercise());
+    let strip = strip_after_scrolling_to(40., &mut cx).expect("the question is out of view");
+    assert_eq!(strip.size.height, row + gpui::px(1.));
+    assert_eq!(words_shown(&mut cx), 3);
 }
 
 #[gpui::test]
@@ -700,11 +1151,11 @@ async fn test_what_the_note_hides_is_not_in_the_strip(cx: &mut TestAppContext) {
         > %%
         > Use the lever.
         > %%
-        > ![[beam.png]] ^figure
-        >
         > end `%%` with `%%`. ^find
+        >
+        > ![[beam.png]] ^figure
 
-        # Exercise 2 %%Part b%% ^two
+        # Exercise 2: why? %%Part b%% ^two
         %%A hint.%%
 
         # Notes %%no question%%
@@ -730,8 +1181,8 @@ async fn test_what_the_note_hides_is_not_in_the_strip(cx: &mut TestAppContext) {
     assert_eq!(
         shown,
         [
-            "Beam Find <F>, then end `%%` with `%%`.",
-            "Exercise 2",
+            "Find <F>, then end `%%` with `%%`.",
+            "Exercise 2: why?",
             "Find *F* or *G* of the beam, 5 kN."
         ]
     );
@@ -756,7 +1207,7 @@ fn test_blanked_text_keeps_its_offsets_and_its_quotes() {
 async fn test_the_strip_typesets_its_formulas(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;
     set_pinned_question(true, &mut cx);
-    cx.set_state(&exercise().replace("Find the force.", "$$F = ma$$"));
+    cx.set_state(&exercise().replace("Find the force.", "Show that\n\n$$F = ma$$"));
     let is_typeset = |cx: &mut EditorTestContext| {
         cx.executor().run_until_parked();
         cx.update_editor(|editor, _, cx| {

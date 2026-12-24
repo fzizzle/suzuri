@@ -30,13 +30,16 @@
 //! the editor.
 
 mod cover_rows;
+mod literal_text;
 mod number_check;
 mod row_places;
+mod sign_places;
 mod units;
 
 pub use cover_rows::{cover_rows, row_count, row_starts};
 pub use number_check::{NumberMismatch, check_numbers, count_checked_pairs};
 pub use row_places::RowPlace;
+pub use sign_places::source_position;
 
 use anyhow::{Context as _, Result};
 use gpui::{Hsla, Rgba};
@@ -146,7 +149,7 @@ fn render_weighted(
     theme: &MathTheme,
     weight_em: f64,
 ) -> Result<RenderedMath> {
-    let nodes = ratex_parser::parse(source)
+    let nodes = literal_text::parse(source)
         .map_err(|error| anyhow::anyhow!("{}", error.message))
         .context("parsing LaTeX math")?;
 

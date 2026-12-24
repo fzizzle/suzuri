@@ -492,7 +492,8 @@ impl Editor {
     }
 
     pub fn git_restore(&mut self, _: &Restore, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only(cx) {
+        // SUZURI: Not `read_only`, restoring is asked for by name.
+        if self.is_locked(cx) {
             return;
         }
         let selections = self
@@ -868,7 +869,8 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.read_only(cx) {
+        // SUZURI: Not `read_only`, restoring is asked for by name.
+        if self.is_locked(cx) {
             return;
         }
         let mut buffer_ids = HashSet::default();
@@ -897,7 +899,8 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.read_only(cx) {
+        // SUZURI: Not `read_only`, restoring is asked for by name.
+        if self.is_locked(cx) {
             return;
         }
         let selections = self
@@ -1765,7 +1768,8 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.read_only(cx) {
+        // SUZURI: Not `read_only`, restoring is asked for by name.
+        if self.is_locked(cx) {
             return;
         }
         let mut restorable_hunks = Vec::new();
@@ -1970,6 +1974,7 @@ impl Editor {
         ProjectSettings::get_global(cx).git.inline_blame.location
             == project::project_settings::InlineBlameLocation::Inline
             && self.show_git_blame_inline
+            && !self.is_page() // SUZURI
             && (self.focus_handle.is_focused(window) || self.inline_blame_popover.is_some())
             && !self.newest_selection_head_on_empty_line(cx)
             && self.has_blame_entries(cx)

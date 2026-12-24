@@ -723,6 +723,7 @@ impl SplittableEditor {
 
         let splittable = cx.weak_entity();
         let enable_mouse_wheel_zoom = self.rhs_editor.read(cx).enable_mouse_wheel_zoom;
+        let is_results_list = self.rhs_editor.read(cx).is_results_list; // SUZURI
         let rhs_editor = self.rhs_editor.downgrade();
         let lhs_editor = cx.new(|cx| {
             let mut editor =
@@ -737,6 +738,7 @@ impl SplittableEditor {
             );
             editor.set_diff_hunk_action_target(Some(rhs_editor));
             editor.set_delegate_open_excerpts(true);
+            editor.is_results_list = is_results_list; // SUZURI
             editor.set_show_vertical_scrollbar(false, cx);
             editor.disable_lsp_data();
             editor.disable_runnables();
@@ -798,7 +800,7 @@ impl SplittableEditor {
                             let workspace = this.workspace.clone();
                             let split = *split;
                             Editor::open_buffers_in_workspace(
-                                workspace, translated, split, window, cx,
+                                workspace, translated, 0, split, window, cx,
                             );
                         }
                     }

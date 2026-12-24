@@ -2,8 +2,9 @@ use std::{cell::RefCell, time::Duration};
 
 use super::*;
 use crate::{
-    LayerElements, PageLayer, Thing, ThingKind, bounds_of, set_page_layer, thing_at,
-    thing_containing, thing_nearest, thing_of_attention,
+    LayerElements, PageLayer, Thing, ThingKind, bounds_of,
+    reading::{ToggleReadingMode, measures::Measures, selected_on_page},
+    set_page_layer, thing_at, thing_containing, thing_nearest, thing_of_attention,
 };
 use editor::{DrawnText, SelectionEffects, TextOverlayContext, display_map::DisplayRow};
 use gpui::{Bounds, point, px, size};
@@ -703,7 +704,7 @@ async fn test_attention_prefers_the_selected_picture_then_the_table_cell_then_th
             .expect("the table is drawn")
     });
     cx.cx
-        .update(|window, cx| start_cell_edit(editor.downgrade(), cell, window, cx));
+        .update(|window, cx| start_cell_edit(editor.downgrade(), cell, None, window, cx));
     draw(&mut cx);
     assert_eq!(kind(&mut cx), Some(ThingKind::Table));
 
@@ -1136,4 +1137,106 @@ async fn test_a_paragraph_in_a_quarto_callout_is_found(cx: &mut TestAppContext) 
         !addon.applied_blocks.is_empty()
     });
     assert!(!addon_has_widget, "it is open");
+}
+
+const PAGE: &str = indoc::indoc! {r"
+    ˇ## Heading
+
+    Before
+
+    $$
+    \begin{aligned}
+    a &= b \\
+      &= c + d
+    \end{aligned}
+    $$
+
+    - item
+
+    > [!note] Remember
+    > The rod is long.
+    >
+    > The plate is wide.
+
+    After
+"};
+
+#[gpui::test]
+async fn test_things_are_found_on_a_page(cx: &mut TestAppContext) {
+    let mut cx = open(PAGE, cx).await;
+    cx.cx.simulate_resize(size(px(1400.), px(1200.)));
+    press(&mut cx, ToggleReadingMode);
+    let page = drawn(&mut cx);
+    let (column, line_height) = cx.update(|_, cx| {
+        let measures = Measures::new(cx);
+        (measures.column_width(), measures.line_height())
+    });
+    assert!(page.text_left() > page.bounds().left() + px(100.));
+
+    // A line has its own height, without the room that a page has around it.
+    for text in ["Before", "item", "After"] {
+        let bounds = place_of(text, &mut cx);
+        assert_near(bounds.size.height, line_height);
+        assert!(bounds.left() >= page.text_left());
+        let found = at(bounds.center().y, &mut cx).expect("it is there");
+        assert_eq!(text_of(&found, &mut cx).trim_start_matches("- "), text);
+    }
+    let start = cx.update_editor(|editor, window, cx| {
+        let map = editor.display_snapshot(cx);
+        let offset = map.buffer_snapshot().text().find("Before").expect("it");
+        let position = map
+            .buffer_snapshot()
+            .anchor_after(MultiBufferOffset(offset));
+        editor.window_y_of_text(position, &map, window, cx)
+    });
+    let start = start.expect("the note is drawn").start;
+    assert_near(place_of("Before", &mut cx).top(), start);
+
+    let rows = [place_of("a &= b", &mut cx), place_of("&= c + d", &mut cx)];
+    assert!(rows[0].bottom() < rows[1].bottom());
+    for (index, row) in rows.into_iter().enumerate() {
+        assert!(row.left() > page.text_left() && row.right() < page.text_left() + column);
+        let found = at(row.center().y, &mut cx).expect("the row");
+        assert_eq!(found.kind, ThingKind::FormulaRow { index });
+    }
+    let plate = place_of("The plate", &mut cx);
+    assert!(plate.left() > page.text_left());
+    let found = at(plate.center().y, &mut cx);
+    assert_eq!(
+        read(found, &mut cx),
+        Some((ThingKind::Text, "The plate is wide.".into()))
+    );
+}
+
+#[gpui::test]
+async fn test_on_a_page_only_what_is_selected_has_the_attention(cx: &mut TestAppContext) {
+    let mut cx = open(PAGE, cx).await;
+    cx.cx.simulate_resize(size(px(1400.), px(1200.)));
+    draw(&mut cx);
+    assert!(attention(&mut cx).is_some(), "the cursor is there");
+    press(&mut cx, ToggleReadingMode);
+    assert!(attention(&mut cx).is_none(), "nobody sees the cursor");
+
+    for text in ["Before", "The rod is long."] {
+        let row = place_of(text, &mut cx);
+        let start = point(row.left() + px(1.), row.center().y);
+        let end = point(row.right() + px(20.), row.center().y);
+        let none = Modifiers::none();
+        cx.cx.simulate_mouse_down(start, MouseButton::Left, none);
+        cx.cx
+            .simulate_mouse_move(end, Some(MouseButton::Left), none);
+        cx.cx.simulate_mouse_up(end, MouseButton::Left, none);
+        draw(&mut cx);
+        let selected = attention(&mut cx);
+        assert_eq!(
+            read(selected, &mut cx),
+            Some((ThingKind::Text, text.to_string()))
+        );
+        let selected = cx.update_editor(|editor, _, cx| {
+            let range = selected_on_page(editor, cx)?;
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            Some(snapshot.text_for_range(range).collect::<String>())
+        });
+        assert_eq!(selected.as_deref(), Some(text));
+    }
 }

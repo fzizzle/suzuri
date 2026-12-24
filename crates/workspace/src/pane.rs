@@ -2239,9 +2239,11 @@ impl Pane {
         save_intent: SaveIntent,
         cx: &mut AsyncWindowContext,
     ) -> Result<bool> {
-        const CONFLICT_MESSAGE: &str = "This file has changed on disk since you started editing it. Do you want to overwrite it?";
+        // SUZURI: begin. Says first what is safe, and names what each button keeps.
+        const CONFLICT_MESSAGE: &str = "What you wrote is safe on this page. It was also changed somewhere else. Which one do you want to keep?";
 
-        const DELETED_MESSAGE: &str = "This file has been deleted on disk since you started editing it. Do you want to recreate it?";
+        const DELETED_MESSAGE: &str = "What you wrote is still on this page, but it was deleted somewhere else. Do you want to keep it?";
+        // SUZURI: end
 
         let path_style = project.read_with(cx, |project, cx| project.path_style(cx));
         if save_intent == SaveIntent::Skip {
@@ -2255,6 +2257,16 @@ impl Pane {
             }
             return Ok(true);
         };
+        // SUZURI: begin. Another version that nobody has heard of yet is not written over.
+        let looks_at_files = cx.update(|_window, cx| match save_intent {
+            SaveIntent::Save | SaveIntent::FormatAndSave | SaveIntent::SaveWithoutFormat => true,
+            SaveIntent::SaveAs | SaveIntent::Overwrite => false,
+            _ => item.is_dirty(cx),
+        })?;
+        if looks_at_files {
+            cx.update(|_window, cx| item.look_at_files(cx))?.await;
+        }
+        // SUZURI: end
         let Some(item_ix) = pane.read_with(cx, |pane, _| pane.index_for_item(item)) else {
             return Ok(true);
         };
@@ -2314,7 +2326,7 @@ impl Pane {
                         PromptLevel::Warning,
                         DELETED_MESSAGE,
                         None,
-                        &["Save", "Close", "Cancel"],
+                        &["Keep it", "Close", "Cancel"], // SUZURI
                         cx,
                     )
                 })?;
@@ -2349,7 +2361,7 @@ impl Pane {
                         PromptLevel::Warning,
                         CONFLICT_MESSAGE,
                         None,
-                        &["Overwrite", "Discard Edits", "Cancel"],
+                        &["Keep this one", "Take the other one", "Cancel"], // SUZURI
                         cx,
                     )
                 })?;
@@ -4426,7 +4438,8 @@ impl Render for Pane {
             .contribute_context(&mut key_context, cx);
 
         let should_display_tab_bar = self.should_display_tab_bar.clone();
-        let display_tab_bar = should_display_tab_bar(window, cx);
+        let display_tab_bar = should_display_tab_bar(window, cx)
+            && !self.active_item().is_some_and(|item| item.is_page(cx)); // SUZURI
         let Some(project) = self.project.upgrade() else {
             return div().track_focus(&self.focus_handle(cx));
         };

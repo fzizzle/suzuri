@@ -73,6 +73,22 @@ fn find_in(path: Option<&OsStr>, home: &Path) -> Option<PathBuf> {
     .find(|program| program.is_file())
 }
 
+/// An npm package is a script for the `node` that stands beside it, and an app
+/// started from the Finder may not have that folder on its `PATH`.
+fn command_for(program: &Path, path: Option<OsString>) -> Command {
+    let mut command = util::command::new_std_command(program);
+    let mut folders: Vec<PathBuf> = path.iter().flat_map(std::env::split_paths).collect();
+    if let Some(folder) = program.parent()
+        && !folders.iter().any(|known| known == folder)
+    {
+        folders.push(folder.to_path_buf());
+        if let Some(path) = std::env::join_paths(folders).log_err() {
+            command.env("PATH", path);
+        }
+    }
+    command
+}
+
 /// Signs in to Claude Code in a terminal, which closes when that went well.
 pub fn sign_in_task(program: &Path) -> SpawnInTerminal {
     let label = "Claude Code".to_string();
@@ -117,7 +133,7 @@ pub(crate) fn open(
     opening: Opening,
     cx: &mut App,
 ) -> (Box<dyn Partner>, PartnerEvents) {
-    let command = find().map(util::command::new_std_command);
+    let command = find().map(|program| command_for(&program, std::env::var_os("PATH")));
     let folder = empty_folder(folder_for_running(), util::paths::home_dir());
     open_with(command, folder, model, opening, cx)
 }
@@ -1748,6 +1764,27 @@ mod tests {
     }
 
     #[test]
+    fn what_stands_beside_claude_is_on_its_path() {
+        let path_given = |path: &[&str]| {
+            let path = std::env::join_paths(path).expect("no separator in it");
+            let command = command_for(Path::new("/tools/bin/claude"), Some(path));
+            command
+                .get_envs()
+                .find(|(name, _)| *name == "PATH")
+                .and_then(|(_, path)| Some(std::env::split_paths(path?).collect::<Vec<_>>()))
+        };
+        assert_eq!(
+            path_given(&["/usr/bin", "/bin"]),
+            Some(
+                ["/usr/bin", "/bin", "/tools/bin"]
+                    .map(PathBuf::from)
+                    .to_vec()
+            )
+        );
+        assert_eq!(path_given(&["/tools/bin", "/usr/bin"]), None);
+    }
+
+    #[test]
     fn sign_in_runs_login() {
         let task = sign_in_task(Path::new("/opt/bin/claude"));
         assert_eq!(task.command.as_deref(), Some("/opt/bin/claude"));
@@ -1820,6 +1857,10 @@ mod tests {
             result
         "#;
 
+        /// Answers when only the version is asked.
+        const IS_NEW_ENOUGH: &str =
+            "[ \"$1\" = --version ] && echo '2.1.248 (Claude Code)' && exit";
+
         struct Stage {
             partner: Box<dyn Partner>,
             events: PartnerEvents,
@@ -1830,11 +1871,7 @@ mod tests {
 
         /// A session in which a script stands in for Claude Code.
         fn stage(script: &str, cx: &mut TestAppContext) -> Stage {
-            stage_with(
-                "[ \"$1\" = --version ] && echo '2.1.248 (Claude Code)' && exit",
-                script,
-                cx,
-            )
+            stage_with(IS_NEW_ENOUGH, script, cx)
         }
 
         /// `version` runs before the script, also when only that is asked.
@@ -1987,6 +2024,35 @@ mod tests {
             // One that does not know our arguments.
             let mut stage = stage("echo \"error: unknown option '--effort'\" >&2; exit 1", cx);
             assert_eq!(stage.next().await, unusable);
+        }
+
+        #[gpui::test]
+        async fn what_stands_beside_claude_is_there_for_its_version_too(cx: &mut TestAppContext) {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            cx.executor().allow_parking();
+            let tools = tempfile::tempdir().expect("a temporary folder");
+            let write = |name: &str, script: &str| {
+                let path = tools.path().join(name);
+                std::fs::write(&path, script).expect("the script is written");
+                let may_run = std::fs::Permissions::from_mode(0o755);
+                std::fs::set_permissions(&path, may_run).expect("it may run");
+                path
+            };
+            write("made-up-node", "#!/bin/sh\nexec /bin/sh \"$@\"\n");
+            let claude = format!(
+                "#!/usr/bin/env made-up-node\n{IS_NEW_ENOUGH}\n{START} read -r line; result"
+            );
+            let command = command_for(&write("claude", &claude), std::env::var_os("PATH"));
+            let folder = empty_folder(
+                Some(tools.path().to_path_buf()),
+                Path::new("/home/somebody"),
+            );
+            let (mut partner, mut events) =
+                cx.update(|cx| open_with(Some(command), folder, "opus", opening(), cx));
+            assert_eq!(events.next().await, Some(PartnerEvent::Ready));
+            partner.ask(TurnId(1), message("Why?"));
+            assert_eq!(events.next().await, Some(done(1)));
         }
 
         #[gpui::test]

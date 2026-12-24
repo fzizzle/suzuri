@@ -1257,7 +1257,9 @@ mod tests {
         let (voices, spoken) = program.spoken_until(2);
         assert_eq!(voices.keys().collect::<Vec<_>>(), [&2]);
         assert_eq!(spoken, [2]);
-        assert_eq!(chunks.load(Ordering::SeqCst), 2 + 100);
+        // The hush can be there already when the voice comes back from the first.
+        let of_long = chunks.load(Ordering::SeqCst) - 100;
+        assert!((1..=2).contains(&of_long), "{of_long} chunks");
     }
 
     #[test]

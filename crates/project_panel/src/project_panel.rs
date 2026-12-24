@@ -2238,6 +2238,14 @@ impl ProjectPanel {
             };
 
             let project = self.project.read(cx);
+            // SUZURI: begin. In a folder of notes a new file without an ending is a note.
+            let note = (edit_state.is_new_entry()
+                && !edit_state.is_dir
+                && !trimmed_filename.ends_with('/')
+                && suzuri_notes::is_folder_of_notes(project, cx))
+            .then(|| suzuri_notes::with_note_ending(filename));
+            let filename = note.as_deref().unwrap_or(filename);
+            // SUZURI: end
             if let Some(worktree) = project.worktree_for_id(edit_state.worktree_id, cx)
                 && let Some(entry) = worktree.read(cx).entry_for_id(edit_state.entry_id)
             {
@@ -2315,6 +2323,15 @@ impl ProjectPanel {
         edit_state.is_dir =
             edit_state.is_dir || (edit_state.is_new_entry() && filename_indicates_dir);
         let is_dir = edit_state.is_dir;
+        // SUZURI: in a folder of notes a new file without an ending is a note.
+        let filename = if is_new_entry
+            && !is_dir
+            && suzuri_notes::is_folder_of_notes(self.project.read(cx), cx)
+        {
+            suzuri_notes::with_note_ending(&filename)
+        } else {
+            filename
+        };
         let worktree = self.project.read(cx).worktree_for_id(worktree_id, cx)?;
         let entry = worktree.read(cx).entry_for_id(edit_state.entry_id)?.clone();
 

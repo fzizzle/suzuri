@@ -46,6 +46,7 @@ pub struct BlockMap {
     pub(super) folded_buffers: HashSet<BufferId>,
     buffers_with_disabled_headers: HashSet<BufferId>,
     pub(super) deferred_edits: Cell<Patch<WrapRow>>,
+    version: Cell<usize>, // SUZURI: see `version()`
 }
 
 pub struct BlockMapReader<'a> {
@@ -668,6 +669,7 @@ impl BlockMap {
             buffer_header_height,
             excerpt_header_height,
             deferred_edits: Cell::default(),
+            version: Cell::default(), // SUZURI
         };
         map.sync(
             &wrap_snapshot,
@@ -678,6 +680,17 @@ impl BlockMap {
             None,
         );
         map
+    }
+
+    // SUZURI: The same as long as no text, wrapping or block has changed, so that what is worked out
+    // from the rows can be kept.
+    pub(super) fn version(&self) -> usize {
+        self.version.get()
+    }
+
+    // SUZURI: For the heights kept beside the blocks.
+    pub(super) fn contains_custom_block(&self, id: CustomBlockId) -> bool {
+        self.custom_blocks_by_id.contains_key(&id)
     }
 
     #[ztracing::instrument(skip_all)]
@@ -912,6 +925,7 @@ impl BlockMap {
         if edits.is_empty() {
             return;
         }
+        self.version.set(self.version.get() + 1); // SUZURI
 
         let mut transforms = self.transforms.borrow_mut();
         let mut new_transforms = SumTree::default();

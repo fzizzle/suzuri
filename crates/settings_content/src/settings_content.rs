@@ -1178,6 +1178,38 @@ pub struct CommandPaletteSettingsContent {
     ///
     /// Default: true
     pub use_command_history: Option<bool>,
+    // SUZURI: see `suzuri_notes`.
+    /// Whether the command palette lists the commands that are about programming:
+    /// agents, git, the debugger, tasks and the like.
+    ///
+    /// Default: auto
+    pub show_programming_commands: Option<ShowProgrammingCommands>,
+}
+
+// SUZURI: see `CommandPaletteSettingsContent::show_programming_commands`.
+#[derive(
+    Debug,
+    PartialEq,
+    Eq,
+    Clone,
+    Copy,
+    Default,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ShowProgrammingCommands {
+    /// Leave them out in a folder of notes, and list them in a folder of code.
+    #[default]
+    Auto,
+    /// Always list them.
+    Always,
+    /// Never list them.
+    Never,
 }
 
 #[with_fallible_options]
@@ -1661,6 +1693,33 @@ pub struct MarkdownLivePreviewSettingsContent {
     ///
     /// Default: false
     pub number_check: Option<bool>,
+    // SUZURI: reading mode.
+    /// How notes look in reading mode.
+    pub reading: Option<MarkdownReadingSettingsContent>,
+}
+
+// SUZURI: reading mode.
+/// The settings for reading markdown notes.
+#[with_fallible_options]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, MergeFrom, Default, PartialEq)]
+pub struct MarkdownReadingSettingsContent {
+    /// The font family notes are read in. Falls back to the UI font family if
+    /// unset.
+    ///
+    /// Default: null
+    pub font_family: Option<FontFamilyName>,
+    /// The size of the text, in logical pixels.
+    ///
+    /// Default: 16
+    pub font_size: Option<f32>,
+    /// The height of a line, as a multiple of the font size.
+    ///
+    /// Default: 1.5
+    pub line_height: Option<f32>,
+    /// The width of the text, as a multiple of the font size.
+    ///
+    /// Default: 43.75
+    pub column_width: Option<f32>,
 }
 
 /// The settings for inserting citations from Zotero into the vault library.

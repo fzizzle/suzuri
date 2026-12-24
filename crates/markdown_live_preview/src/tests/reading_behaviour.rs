@@ -1,0 +1,1058 @@
+//! What a reader can do with a page, and what stays as it was.
+
+use super::note_files::Vault;
+use super::*;
+use crate::reading::{is_reading, measures::Measures};
+use gpui::{Modifiers, VisualTestContext};
+use workspace::{Item as _, ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView};
+
+pub(super) async fn read<'a>(
+    cx: &'a mut TestAppContext,
+    files: &[(&str, &str)],
+    note: &str,
+) -> Vault<'a> {
+    let mut vault = Vault::open(cx, files, note, "").await;
+    vault.cx.update(|_, cx| {
+        let bindings = settings::KeymapFile::load_asset_allow_partial_failure(
+            settings::DEFAULT_KEYMAP_PATH,
+            cx,
+        )
+        .expect("the default keymap");
+        cx.bind_keys(bindings);
+    });
+    vault
+        .cx
+        .simulate_resize(gpui::size(gpui::px(800.), gpui::px(600.)));
+    frames(&mut vault);
+    vault
+}
+
+pub(super) fn switch(vault: &mut Vault) {
+    press(
+        vault,
+        if cfg!(target_os = "macos") {
+            "cmd-e"
+        } else {
+            "ctrl-e"
+        },
+    );
+}
+
+pub(super) fn press(vault: &mut Vault, keys: &str) {
+    vault.cx.simulate_keystrokes(keys);
+    frames(vault);
+}
+
+/// Long enough for everything that takes a few frames.
+pub(super) fn frames(vault: &mut Vault) {
+    for _ in 0..25 {
+        frame(vault);
+    }
+}
+
+fn frame(vault: &mut Vault) {
+    vault
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(16));
+    vault.cx.run_until_parked();
+    vault.cx.update(|window, cx| window.simulate_next_frame(cx));
+    vault.cx.run_until_parked();
+}
+
+pub(super) fn active(vault: &mut Vault) -> Entity<Editor> {
+    vault.workspace.read_with(vault.cx, |workspace, cx| {
+        workspace
+            .active_item_as::<Editor>(cx)
+            .expect("a note is open")
+    })
+}
+
+fn file(vault: &mut Vault) -> String {
+    active(vault).read_with(vault.cx, |editor, cx| editor.title(cx).to_string())
+}
+
+fn text(vault: &mut Vault) -> String {
+    active(vault).read_with(vault.cx, |editor, cx| editor.text(cx))
+}
+
+fn scroll(vault: &mut Vault) -> f64 {
+    active(vault).update(vault.cx, |editor, cx| {
+        let row = editor.scroll_position(cx).y;
+        editor.display_snapshot(cx).visual_y_for_row(row)
+    })
+}
+
+fn scroll_to(vault: &mut Vault, lines: f64) {
+    active(vault).update_in(vault.cx, |editor, window, cx| {
+        let row = editor.display_snapshot(cx).row_for_visual_y(lines);
+        editor.set_scroll_position(gpui::point(0., row), window, cx);
+    });
+    frames(vault);
+}
+
+/// The note and the callouts in it that are drawn. One that is open as source is not.
+fn editors(vault: &mut Vault) -> Vec<Entity<Editor>> {
+    let note = active(vault);
+    let mut editors = note.read_with(vault.cx, |note, _| {
+        note.addon::<LivePreviewAddon>()
+            .into_iter()
+            .flat_map(|addon| {
+                addon.callout_bodies.iter().filter(|body| {
+                    let start = body.state.lock().parent.range.start;
+                    let blocks = &addon.applied_blocks;
+                    blocks
+                        .iter()
+                        .any(|block| !block.below && block.range.start == start)
+                })
+            })
+            .filter_map(|body| body.state.lock().editor.clone())
+            .collect::<Vec<_>>()
+    });
+    editors.push(note);
+    editors
+}
+
+/// Where the line of `text` is on the screen, wherever it is drawn.
+pub(super) fn y_of(vault: &mut Vault, text: &str) -> f32 {
+    editors(vault)
+        .into_iter()
+        .find_map(|editor| {
+            editor.update_in(vault.cx, |editor, window, cx| {
+                let offset = editor.text(cx).find(text)?;
+                let map = editor.display_snapshot(cx);
+                let position = map
+                    .buffer_snapshot()
+                    .anchor_after(MultiBufferOffset(offset));
+                let y = editor.window_y_of_text(position, &map, window, cx)?;
+                Some(f32::from(y.start))
+            })
+        })
+        .unwrap_or_else(|| panic!("{text} is drawn"))
+}
+
+fn click(vault: &mut Vault, x: f32, y: f32) {
+    vault
+        .cx
+        .simulate_click(gpui::point(gpui::px(x), gpui::px(y)), Modifiers::none());
+    frames(vault);
+}
+
+/// Where the text of a page starts.
+fn left(vault: &mut Vault) -> f32 {
+    active(vault).read_with(vault.cx, |editor, cx| {
+        let bounds = editor.last_bounds().expect("the note is drawn");
+        let column = f32::from(Measures::new(cx).column_width());
+        f32::from(bounds.left()) + ((f32::from(bounds.size.width) - column) / 2.).max(24.)
+    })
+}
+
+pub(super) fn put_cursor(vault: &mut Vault, row: u32) {
+    active(vault).update_in(vault.cx, |editor, window, cx| {
+        editor.change_selections(
+            editor::SelectionEffects::no_scroll(),
+            window,
+            cx,
+            |selections| selections.select_ranges([Point::new(row, 0)..Point::new(row, 0)]),
+        );
+    });
+    frames(vault);
+}
+
+pub(super) fn cursor_row(vault: &mut Vault) -> u32 {
+    active(vault).update(vault.cx, |editor, cx| {
+        let map = editor.display_snapshot(cx);
+        editor.selections.newest::<Point>(&map).head().row
+    })
+}
+
+/// Paragraphs with something to hide in each.
+pub(super) fn long_note() -> String {
+    (0..60)
+        .map(|index| format!("para{index:03} with **bold** and `code`\n\n"))
+        .collect()
+}
+
+#[gpui::test]
+async fn test_nothing_on_a_page_can_be_changed(cx: &mut TestAppContext) {
+    let note = "alpha\n\n| a | b |\n|---|---|\n| c | d |\n\nomega\n";
+    let mut vault = read(cx, &[("Note.md", note)], "Note.md").await;
+    switch(&mut vault);
+    vault
+        .cx
+        .write_to_clipboard(ClipboardItem::new_string("x".into()));
+    let modifier = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    for keys in [
+        "a",
+        "enter",
+        "tab",
+        "space",
+        "backspace",
+        "delete",
+        &format!("{modifier}-v"),
+        &format!("{modifier}-x"),
+        &format!("{modifier}-b"),
+        &format!("{modifier}-z"),
+    ] {
+        press(&mut vault, keys);
+        assert_eq!(text(&mut vault), note, "after {keys}");
+    }
+    switch(&mut vault);
+    press(&mut vault, "a");
+    assert_ne!(text(&mut vault), note, "writing goes on afterwards");
+}
+
+#[gpui::test]
+async fn test_a_task_can_be_ticked_and_is_saved(cx: &mut TestAppContext) {
+    let note = "words\n\n- [ ] one\n- [ ] two\n";
+    let mut vault = read(cx, &[("Note.md", note)], "Note.md").await;
+    switch(&mut vault);
+    let y = y_of(&mut vault, "- [ ] two") + 8.;
+    let left = left(&mut vault);
+    for step in 0..20 {
+        click(&mut vault, left + step as f32 * 6., y);
+        if text(&mut vault) != note {
+            break;
+        }
+    }
+    assert_eq!(text(&mut vault), "words\n\n- [ ] one\n- [x] two\n");
+
+    let editor = active(&mut vault);
+    let project = vault
+        .workspace
+        .read_with(vault.cx, |workspace, _| workspace.project().clone());
+    editor
+        .update_in(vault.cx, |editor, window, cx| {
+            assert!(editor.is_dirty(cx) && editor.can_save(cx));
+            editor.save(Default::default(), project, window, cx)
+        })
+        .await
+        .expect("the note is saved");
+    assert!(!editor.read_with(vault.cx, |editor, cx| editor.is_dirty(cx)));
+}
+
+#[gpui::test]
+async fn test_keys_scroll_the_page(cx: &mut TestAppContext) {
+    let mut vault = read(cx, &[("Note.md", &long_note())], "Note.md").await;
+    switch(&mut vault);
+    let near = |left: f64, right: f64| (left - right).abs() < 0.05;
+
+    vault.cx.simulate_keystrokes("down");
+    let begun = scroll(&mut vault);
+    assert!(begun > 0. && begun < 3., "{begun} lines at once");
+    frame(&mut vault);
+    let further = scroll(&mut vault);
+    assert!(further > begun && further < 3., "{further} after {begun}");
+    // Another press on the way adds to the first.
+    press(&mut vault, "down");
+    assert!(near(scroll(&mut vault), 6.));
+    press(&mut vault, "up");
+    assert!(near(scroll(&mut vault), 3.));
+
+    let page = active(&mut vault).read_with(vault.cx, |editor, _| {
+        editor.visible_line_count().expect("the note is drawn") - 2.
+    });
+    press(&mut vault, "space");
+    assert!(near(scroll(&mut vault), 3. + page));
+    press(&mut vault, "pagedown");
+    assert!(near(scroll(&mut vault), 3. + 2. * page));
+    press(&mut vault, "shift-space");
+    press(&mut vault, "pageup");
+    assert!(near(scroll(&mut vault), 3.));
+
+    press(&mut vault, "end");
+    let bottom = scroll(&mut vault);
+    let last = y_of(&mut vault, "para059");
+    assert!(last > 500. && last < 600., "the last line is at {last}");
+    press(&mut vault, "down");
+    assert!(near(scroll(&mut vault), bottom));
+    press(&mut vault, "home");
+    assert_eq!(scroll(&mut vault), 0.);
+    vault
+        .cx
+        .update(|window, cx| assert_eq!(window.simulate_next_frame(cx), 0, "nothing goes on"));
+}
+
+#[gpui::test]
+async fn test_the_place_stays_when_switching(cx: &mut TestAppContext) {
+    let mut note = long_note();
+    note.push_str("> [!note] Long box\n");
+    for index in 0..40 {
+        note.push_str(&format!("> line{index:03} of the *box*\n>\n"));
+    }
+    note.push_str(&long_note().replace("para", "tail"));
+    let mut vault = read(cx, &[("Note.md", &note)], "Note.md").await;
+    put_cursor(&mut vault, 0);
+
+    // In the plain text, where the callout starts, and in the middle of it.
+    for (target, scrolled) in [("para030", 0.3), ("Long box", 0.), ("line020", 0.)] {
+        for _ in 0..3 {
+            // What is above is measured when it is first drawn.
+            let row = note[..note.find(target).expect("in the note")]
+                .matches('\n')
+                .count() as u32;
+            active(&mut vault).update_in(vault.cx, |editor, window, cx| {
+                let map = editor.display_snapshot(cx);
+                let point = editor::display_map::ToDisplayPoint::to_display_point(
+                    &Point::new(row, 0),
+                    &map,
+                );
+                let y = f64::from(point.row().0) + scrolled;
+                editor.set_scroll_position(gpui::point(0., y), window, cx);
+            });
+            frames(&mut vault);
+        }
+        if target == "line020" {
+            let line_height = 20.;
+            let past = (y_of(&mut vault, target) - 60.) / line_height;
+            let scrolled = scroll(&mut vault);
+            scroll_to(&mut vault, scrolled + f64::from(past));
+        }
+        for _ in 0..2 {
+            // The box of a callout stays where it is. Its title has more room in it on a page.
+            let is_title = target == "Long box";
+            let (first, allowed) = if is_title {
+                (target.to_string(), 12.)
+            } else {
+                (first_visible(&mut vault), 1.5)
+            };
+            let y_of_first = |vault: &mut Vault| {
+                if !is_title {
+                    return y_of(vault, &first);
+                }
+                match vault.cx.debug_bounds("mdlp-callout-title-Long box") {
+                    Some(title) => f32::from(title.top()),
+                    // The cursor has opened its source.
+                    None => y_of(vault, &first),
+                }
+            };
+            let before = y_of_first(&mut vault);
+            switch(&mut vault);
+            // The bars that come back would be over a line at the very top.
+            let top = active(&mut vault).read_with(vault.cx, |editor, _| {
+                f32::from(editor.last_bounds().expect("the note is drawn").top())
+            });
+            let before = before.max(top);
+            let after = y_of_first(&mut vault);
+            assert!(
+                (before - after).abs() <= allowed,
+                "{first} went from {before} to {after}"
+            );
+            if !active(&mut vault).read_with(vault.cx, |editor, _| is_reading(editor)) {
+                assert_cursor_in_view(&mut vault);
+            }
+        }
+    }
+}
+
+/// The first line of the note's own words on the screen.
+pub(super) fn first_visible(vault: &mut Vault) -> String {
+    let top = active(vault).read_with(vault.cx, |editor, _| {
+        f32::from(editor.last_bounds().expect("the note is drawn").top())
+    });
+    let words = ["para", "line", "tail"];
+    let mut candidates = Vec::new();
+    for editor in editors(vault) {
+        let text = editor.read_with(vault.cx, |editor, cx| editor.text(cx));
+        for line in text.lines() {
+            let line = line.trim_start_matches(['>', ' ']);
+            if words.iter().any(|word| line.starts_with(word)) {
+                let key = line[..7].to_string();
+                let y = y_of(vault, &key);
+                if y >= top - 1. && y < 600. {
+                    candidates.push((y, key));
+                }
+            }
+        }
+    }
+    candidates
+        .into_iter()
+        .min_by(|(left, _), (right, _)| left.total_cmp(right))
+        .expect("words are on the screen")
+        .1
+}
+
+#[gpui::test]
+async fn test_the_cursor_waits_or_goes_where_the_reader_is(cx: &mut TestAppContext) {
+    let mut vault = read(cx, &[("Note.md", &long_note())], "Note.md").await;
+    put_cursor(&mut vault, 4);
+    switch(&mut vault);
+    press(&mut vault, "down");
+    switch(&mut vault);
+    assert_eq!(cursor_row(&mut vault), 4, "it is still on the screen");
+
+    switch(&mut vault);
+    press(&mut vault, "space");
+    press(&mut vault, "space");
+    let first = first_visible(&mut vault);
+    switch(&mut vault);
+    let row = cursor_row(&mut vault);
+    let line = text(&mut vault)
+        .lines()
+        .nth(row as usize)
+        .map(str::to_string)
+        .expect("the cursor is in the note");
+    assert!(line.starts_with(&first), "{line} instead of {first}");
+}
+
+#[track_caller]
+fn assert_cursor_in_view(vault: &mut Vault) {
+    let (y, bounds) = active(vault).update_in(vault.cx, |editor, window, cx| {
+        let map = editor.display_snapshot(cx);
+        let cursor = editor.selections.newest_anchor().head();
+        let y = editor.window_y_of_text(cursor, &map, window, cx);
+        y.zip(editor.last_bounds().copied())
+            .expect("the note is drawn")
+    });
+    assert!(
+        y.start >= bounds.top() - gpui::px(1.) && y.end <= bounds.bottom() + gpui::px(1.),
+        "the cursor is at {y:?} in {bounds:?}"
+    );
+}
+
+/// The cursor can be at the bottom of the page, which has more lines on it than the screen has
+/// while the note is written.
+#[gpui::test]
+async fn test_the_cursor_is_in_view_when_the_reader_goes_on_writing(cx: &mut TestAppContext) {
+    let mut vault = read(cx, &[("Note.md", &long_note())], "Note.md").await;
+    for scrolled in [0., 30.] {
+        switch(&mut vault);
+        scroll_to(&mut vault, scrolled);
+        let first = first_visible(&mut vault);
+        let y = y_of(&mut vault, &first);
+        let last = (0..60)
+            .filter(|index| y_of(&mut vault, &format!("para{index:03}")) + 24. <= 600.)
+            .last()
+            .expect("the page is not empty");
+        put_cursor(&mut vault, last * 2);
+
+        switch(&mut vault);
+        assert_eq!(cursor_row(&mut vault), last * 2, "that is where it was");
+        assert_cursor_in_view(&mut vault);
+        // The text has made room for it, and no more than that.
+        assert!(y_of(&mut vault, &first) < y);
+        assert!(y_of(&mut vault, &format!("para{last:03}")) > 540.);
+    }
+}
+
+/// A cursor in a formula or a callout opens its source, and what is below moves.
+#[gpui::test]
+async fn test_no_source_opens_when_the_reader_goes_on_writing(cx: &mut TestAppContext) {
+    let widgets = "$$\nx = 1\n$$\n\n> [!note] Box\n> inside\n\n";
+    let note = format!(
+        "{}{widgets}{}",
+        long_note(),
+        long_note().replace("para", "tail")
+    );
+    let mut vault = read(cx, &[("Note.md", &note)], "Note.md").await;
+    switch(&mut vault);
+    for _ in 0..3 {
+        let row = active(&mut vault).update(vault.cx, |editor, cx| {
+            let map = editor.display_snapshot(cx);
+            editor::display_map::ToDisplayPoint::to_display_point(&Point::new(120, 0), &map).row()
+        });
+        active(&mut vault).update_in(vault.cx, |editor, window, cx| {
+            editor.set_scroll_position(gpui::point(0., f64::from(row.0)), window, cx);
+        });
+        frames(&mut vault);
+    }
+    let below = y_of(&mut vault, "tail000");
+    assert!(below > 0. && below < 300., "{below}");
+    switch(&mut vault);
+    let row = cursor_row(&mut vault) as usize;
+    let line = note.lines().nth(row).expect("the cursor is in the note");
+    assert!(line.starts_with("tail000"), "{line}");
+}
+
+/// A pinned question lies on the first lines of the page.
+#[gpui::test]
+async fn test_nothing_is_missed_under_a_pinned_question(cx: &mut TestAppContext) {
+    let question = "one word of a long question after the other ".repeat(6);
+    let note = format!("> [!question] What\n> {question}\n\n{}", long_note());
+    let mut vault = read(cx, &[("Note.md", &note)], "Note.md").await;
+    vault.cx.update(|_, cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings
+                    .markdown_live_preview
+                    .get_or_insert_default()
+                    .pinned_question = Some(true);
+            });
+        });
+    });
+    switch(&mut vault);
+    let top = |vault: &mut Vault| {
+        let top = active(vault).read_with(vault.cx, |editor, _| {
+            editor.last_bounds().expect("the note is drawn").top()
+        });
+        let strip = vault.cx.debug_bounds("mdlp-question-strip");
+        f32::from(strip.map_or(top, |strip| strip.bottom()))
+    };
+    let seen = |vault: &mut Vault| {
+        let top = top(vault);
+        (0..60)
+            .filter(|index| {
+                let y = y_of(vault, &format!("para{index:03}"));
+                y >= top - 1. && y + 24. <= 601.
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut pages = vec![seen(&mut vault)];
+    for key in ["space", "space", "shift-space", "shift-space"] {
+        press(&mut vault, key);
+        pages.push(seen(&mut vault));
+    }
+    for (index, pair) in pages.windows(2).enumerate() {
+        let (above, below) = if index < 2 {
+            (&pair[0], &pair[1])
+        } else {
+            (&pair[1], &pair[0])
+        };
+        assert!(above.last() >= below.first(), "{above:?}, then {below:?}");
+        assert!(above.first() < below.first(), "{above:?}, then {below:?}");
+    }
+
+    // Nor is the cursor put there.
+    press(&mut vault, "space");
+    assert!(vault.cx.debug_bounds("mdlp-question-strip").is_some());
+    let first = seen(&mut vault)[0];
+    switch(&mut vault);
+    let row = cursor_row(&mut vault) as usize;
+    let line = note.lines().nth(row).expect("the cursor is in the note");
+    assert!(line.starts_with(&format!("para{first:03}")), "{line}");
+}
+
+/// Something in the toolbar of a pane.
+struct Bar(&'static str, ToolbarItemLocation);
+
+impl gpui::EventEmitter<ToolbarItemEvent> for Bar {}
+
+impl gpui::Render for Bar {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let name = self.0;
+        div().size_5().debug_selector(move || name.into())
+    }
+}
+
+impl ToolbarItemView for Bar {
+    fn set_active_pane_item(
+        &mut self,
+        _: Option<&dyn workspace::ItemHandle>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> ToolbarItemLocation {
+        self.1
+    }
+}
+
+#[gpui::test]
+async fn test_only_the_note_is_seen_and_everything_is_back_afterwards(cx: &mut TestAppContext) {
+    let files = [("Note.md", "words\n"), ("code.rs", "fn main() {}\n")];
+    let mut vault = read(cx, &files, "Note.md").await;
+    let frame_of = |vault: &mut Vault| {
+        let editor = active(vault);
+        editor.read_with(vault.cx, |editor, _| {
+            (
+                *editor.last_bounds().expect("the note is drawn"),
+                editor.is_page(),
+            )
+        })
+    };
+    let has_bars = |vault: &mut Vault| {
+        vault
+            .workspace
+            .read_with(vault.cx, |workspace, cx| workspace.status_bar_visible(cx))
+    };
+    vault
+        .workspace
+        .update_in(vault.cx, |workspace, window, cx| {
+            let toolbar = workspace.active_pane().read(cx).toolbar().clone();
+            toolbar.update(cx, |toolbar, cx| {
+                for bar in [
+                    Bar("path-bar", ToolbarItemLocation::PrimaryLeft),
+                    Bar("search-bar", ToolbarItemLocation::Secondary),
+                ] {
+                    let bar = cx.new(|_| bar);
+                    toolbar.add_item(bar, window, cx);
+                }
+            });
+        });
+    vault
+        .workspace
+        .update(vault.cx, |workspace, _| workspace.centered_layout = true);
+    frames(&mut vault);
+    let is_drawn = |vault: &mut Vault, bar: &'static str| vault.cx.debug_bounds(bar).is_some();
+    assert!(is_drawn(&mut vault, "path-bar"));
+    let writing = frame_of(&mut vault);
+    assert!(has_bars(&mut vault));
+    switch(&mut vault);
+    let reading = frame_of(&mut vault);
+    assert!(reading.1);
+    assert!(!has_bars(&mut vault));
+    assert!(reading.0.top() < writing.0.top(), "the tabs are gone");
+    assert!(reading.0.bottom() >= writing.0.bottom());
+    assert_eq!(reading.0.size.width, gpui::px(800.), "the padding is gone");
+    assert!(!is_drawn(&mut vault, "path-bar"));
+    assert!(is_drawn(&mut vault, "search-bar"), "the reader opened it");
+
+    // A file of another kind keeps what belongs to it.
+    let path = vault.folder.join("code.rs");
+    vault
+        .workspace
+        .update_in(vault.cx, |workspace, window, cx| {
+            workspace.open_abs_path(path, Default::default(), window, cx)
+        })
+        .await
+        .expect("the file opens");
+    frames(&mut vault);
+    assert!(has_bars(&mut vault));
+    assert!(!frame_of(&mut vault).1);
+
+    vault
+        .workspace
+        .update_in(vault.cx, |workspace, window, cx| {
+            let pane = workspace.active_pane().clone();
+            pane.update(cx, |pane, cx| pane.activate_item(0, true, true, window, cx));
+        });
+    frames(&mut vault);
+    switch(&mut vault);
+    assert!(has_bars(&mut vault));
+    assert_eq!(frame_of(&mut vault), writing);
+}
+
+#[gpui::test]
+async fn test_a_click_follows_a_link_and_a_key_leads_back(cx: &mut TestAppContext) {
+    let mut note = long_note();
+    note.push_str("[**strong** words](Other.md)\n\nsee [[Other#Deep]]\n\n[[Nowhere]]\n\n");
+    note.push_str("a claim[^1]\n\n");
+    note.push_str(&long_note().replace("para", "tail"));
+    note.push_str("[^1]: the source\n");
+    let other = format!("# Other\n\n{}## Deep\n\nend\n", long_note());
+    let mut vault = read(cx, &[("Note.md", &note), ("Other.md", &other)], "Note.md").await;
+    switch(&mut vault);
+    let row = note[..note.find("[**strong").expect("the link")]
+        .matches('\n')
+        .count() as f64;
+    active(&mut vault).update_in(vault.cx, |editor, window, cx| {
+        editor.set_scroll_position(gpui::point(0., row - 5.), window, cx);
+    });
+    frames(&mut vault);
+    let place = y_of(&mut vault, "[**strong");
+    let x = left(&mut vault) + 40.;
+
+    // Text with its own marks, which the editor draws.
+    click(&mut vault, x, place + 8.);
+    assert_eq!(file(&mut vault), "Other.md");
+    let other = active(&mut vault);
+    assert!(other.read_with(vault.cx, |editor, _| is_reading(editor)));
+    press(&mut vault, "alt-left");
+    assert_eq!(file(&mut vault), "Note.md");
+    assert!((y_of(&mut vault, "[**strong") - place).abs() < 1.5);
+
+    // A heading of another page, and one step back from it.
+    let y = y_of(&mut vault, "see [[Other") + 8.;
+    let mut x = x;
+    while file(&mut vault) == "Note.md" && x < 200. {
+        click(&mut vault, x, y);
+        x += 10.;
+    }
+    assert_eq!(file(&mut vault), "Other.md");
+    let deep = y_of(&mut vault, "## Deep");
+    assert!((0. ..600.).contains(&deep), "the heading is at {deep}");
+    press(&mut vault, "alt-left");
+    assert_eq!(file(&mut vault), "Note.md");
+    assert!((y_of(&mut vault, "[**strong") - place).abs() < 1.5);
+
+    // Writing makes notes, reading does not.
+    let y = y_of(&mut vault, "[[Nowhere]]") + 8.;
+    let start = left(&mut vault);
+    click(&mut vault, start + 30., y);
+    assert_eq!(file(&mut vault), "Note.md");
+    let toast =
+        workspace::notifications::NotificationId::Named("markdown-live-preview-wikilink".into());
+    assert!(
+        !vault
+            .workspace
+            .read_with(vault.cx, |workspace, _| workspace.has_notification(&toast))
+    );
+
+    // The footnote's mark stands behind the words.
+    let y = y_of(&mut vault, "a claim") + 8.;
+    let at = scroll(&mut vault);
+    let mut x = start + 30.;
+    while scroll(&mut vault) == at && x < 200. {
+        click(&mut vault, x, y);
+        x += 3.;
+    }
+    let source = y_of(&mut vault, "[^1]: the source");
+    assert!((0. ..600.).contains(&source), "the source is at {source}");
+    press(&mut vault, "alt-left");
+    assert!((scroll(&mut vault) - at).abs() < 0.1);
+}
+
+fn drag(vault: &mut Vault, from: (f32, f32), to: (f32, f32)) {
+    let point = |(x, y): (f32, f32)| gpui::point(gpui::px(x), gpui::px(y));
+    let cx: &mut VisualTestContext = vault.cx;
+    cx.simulate_mouse_down(point(from), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(point(to), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(point(to), MouseButton::Left, Modifiers::none());
+    frames(vault);
+}
+
+fn copied(vault: &mut Vault) -> Option<String> {
+    let copy = if cfg!(target_os = "macos") {
+        "cmd-c"
+    } else {
+        "ctrl-c"
+    };
+    vault
+        .cx
+        .write_to_clipboard(ClipboardItem::new_string("nothing".into()));
+    press(vault, copy);
+    vault.cx.read_from_clipboard().and_then(|item| item.text())
+}
+
+#[gpui::test]
+async fn test_what_is_selected_is_copied_as_markdown(cx: &mut TestAppContext) {
+    let note = "a **bold** word\n\n> [!note] Box\n> with *leaning* text\n\n| a |\n|---|\n| **c** d |\n\nend\n";
+    let mut vault = read(cx, &[("Note.md", note)], "Note.md").await;
+    switch(&mut vault);
+    assert_eq!(copied(&mut vault).as_deref(), Some("nothing"));
+
+    let left = left(&mut vault);
+    let y = y_of(&mut vault, "a **bold**") + 8.;
+    drag(&mut vault, (left + 1., y), (left + 600., y));
+    assert_eq!(copied(&mut vault).as_deref(), Some("a **bold** word"));
+
+    let y = y_of(&mut vault, "with *leaning*") + 8.;
+    let body = editors(&mut vault).remove(0);
+    let body_left = body.read_with(vault.cx, |body, _| {
+        f32::from(body.last_bounds().expect("the callout is drawn").left())
+    });
+    drag(&mut vault, (body_left + 1., y), (left + 600., y));
+    assert_eq!(copied(&mut vault).as_deref(), Some("with *leaning* text"));
+    let cell = vault
+        .cx
+        .debug_bounds("mdlp-cell-0-0")
+        .expect("the table is drawn");
+    let y = f32::from(cell.center().y);
+    let edge = f32::from(cell.left());
+    drag(&mut vault, (edge + 9., y), (edge + 400., y));
+    assert_eq!(copied(&mut vault).as_deref(), Some("**c** d"));
+    assert_eq!(text(&mut vault), note);
+    switch(&mut vault);
+    switch(&mut vault);
+    // The keys still belong to the page, and only one thing is selected.
+    let note = active(&mut vault);
+    assert!(note.update_in(vault.cx, |note, window, _| note.is_focused(window)));
+    let y = y_of(&mut vault, "a **bold**") + 8.;
+    drag(&mut vault, (left + 1., y), (left + 600., y));
+    assert_eq!(copied(&mut vault).as_deref(), Some("a **bold** word"));
+    switch(&mut vault);
+}
+
+#[gpui::test]
+async fn test_the_search_marks_what_is_drawn(cx: &mut TestAppContext) {
+    let note = format!(
+        "a value $v + w$ here\n\n{}> [!note]- Box\n> the velocity $v^2$ of\n\n```rust\nlet v = 1;\n```\n",
+        long_note()
+    );
+    let mut vault = read(cx, &[("Note.md", &note)], "Note.md").await;
+    switch(&mut vault);
+    let editor = active(&mut vault);
+    let search = |vault: &mut Vault, at: Option<usize>, words: &[&str]| {
+        editor.update_in(vault.cx, |editor, window, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let matches = words
+                .iter()
+                .map(|word| {
+                    let start = note.find(word).expect("in the note");
+                    snapshot.anchor_before(MultiBufferOffset(start))
+                        ..snapshot.anchor_after(MultiBufferOffset(start + 1))
+                })
+                .collect::<Vec<_>>();
+            editor.update_matches(&matches, at, Default::default(), window, cx);
+            if let Some(at) = at {
+                editor.activate_match(at, &matches, Default::default(), window, cx);
+            }
+        });
+        frames(vault);
+    };
+    // What is marked in place of a source, or in a callout as text.
+    let marks = |vault: &mut Vault, editor: &Entity<Editor>, key: HighlightKey| {
+        editor.read_with(vault.cx, |editor, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            editor
+                .background_highlight(key)
+                .into_iter()
+                .flat_map(|(_, ranges)| ranges.iter())
+                .map(|range| snapshot.text_for_range(range.clone()).collect::<String>())
+                .collect::<Vec<_>>()
+        })
+    };
+    let widgets = HighlightKey::MarkdownLivePreview(198);
+    let found = HighlightKey::BufferSearchHighlights;
+    let words = ["v + w", "velocity", "v^2", "v = 1"];
+    search(&mut vault, Some(0), &words);
+    let marked = marks(&mut vault, &editor, widgets);
+    assert!(marked.contains(&"$v + w$".to_string()), "{marked:?}");
+
+    // It opens the callout the next one is in, and comes to it.
+    search(&mut vault, Some(2), &words);
+    let body = callout_body_editors(&editor, vault.cx);
+    assert_eq!(body.len(), 1, "the callout is open");
+    assert_eq!(marks(&mut vault, &body[0], widgets), ["$v^2$"]);
+    assert_eq!(marks(&mut vault, &body[0], found), ["v", "v"]);
+    let y = y_of(&mut vault, "the velocity");
+    assert!((0. ..600.).contains(&y), "it is at {y}");
+    let in_code = editor.read_with(vault.cx, |editor, cx| {
+        editor
+            .addon::<LivePreviewAddon>()
+            .expect("live preview is attached")
+            .markdown_blocks
+            .values()
+            .map(|(_, markdown, _)| markdown.read(cx).search_highlights().to_vec())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(in_code, [vec![12..13]]);
+    assert!(vault.cx.debug_bounds("mdlp-found").is_none());
+    search(&mut vault, Some(0), &["Box"]);
+    let title = vault.cx.debug_bounds("mdlp-callout-title-Box");
+    let title = title.expect("the callout is drawn");
+    let mark = vault.cx.debug_bounds("mdlp-found");
+    assert!(title.contains(&mark.expect("the title is marked").center()));
+
+    editor.update_in(vault.cx, |editor, window, cx| {
+        editor.clear_matches(window, cx)
+    });
+    frames(&mut vault);
+    let none: [&str; 0] = [];
+    assert_eq!(marks(&mut vault, &editor, widgets), none);
+    assert_eq!(marks(&mut vault, &body[0], widgets), none);
+    assert_eq!(marks(&mut vault, &body[0], found), none);
+}
+
+/// Finds `words` in `note` and opens it there, as Enter in the results of a folder search does.
+pub(super) async fn open_result(vault: &mut Vault<'_>, note: &str, words: &str) {
+    let path = vault.folder.join(note);
+    let project = vault
+        .workspace
+        .read_with(vault.cx, |workspace, _| workspace.project().clone());
+    let buffer = project
+        .update(vault.cx, |project, cx| project.open_local_buffer(path, cx))
+        .await
+        .expect("the note is there");
+    let results = vault
+        .workspace
+        .update_in(vault.cx, |workspace, window, cx| {
+            let excerpts = cx.new(|cx| {
+                let snapshot = buffer.read(cx).snapshot();
+                let start = snapshot.text().find(words).expect("in the note");
+                let found = language::ToPoint::to_point(&start, &snapshot)
+                    ..language::ToPoint::to_point(&(start + words.len()), &snapshot);
+                let mut excerpts = MultiBuffer::new(language::Capability::ReadWrite);
+                let key = multi_buffer::PathKey::for_buffer(&buffer, cx);
+                excerpts.set_excerpts_for_path(key, buffer.clone(), [found], 2, cx);
+                excerpts
+            });
+            let results = cx.new(|cx| {
+                let mut results = Editor::for_multibuffer(excerpts, Some(project), window, cx);
+                results.set_is_results_list();
+                results
+            });
+            workspace.add_item_to_active_pane(Box::new(results.clone()), None, true, window, cx);
+            results
+        });
+    frames(vault);
+    results.update_in(vault.cx, |results, window, cx| {
+        let start = results.text(cx).find(words).expect("it is listed");
+        let found = MultiBufferOffset(start)..MultiBufferOffset(start + words.len());
+        results.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([found])
+        });
+    });
+    press(vault, "alt-enter");
+    assert_eq!(file(vault), note);
+}
+
+/// The texts behind which `editor` draws a mark of the kind `key`.
+fn marked(vault: &mut Vault, editor: &Entity<Editor>, key: HighlightKey) -> Vec<String> {
+    editor.read_with(vault.cx, |editor, cx| {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        editor
+            .background_highlight(key)
+            .into_iter()
+            .flat_map(|(_, ranges)| ranges.iter())
+            .map(|range| snapshot.text_for_range(range.clone()).collect())
+            .collect()
+    })
+}
+
+const RESULT: HighlightKey = HighlightKey::MarkdownLivePreview(199);
+
+#[gpui::test]
+async fn test_a_result_is_marked_until_the_next_key_or_click(cx: &mut TestAppContext) {
+    let note = format!("{}the **velocity** of it\n\n{}", long_note(), long_note());
+    let files = [("Other.md", "words\n"), ("Note.md", &note)];
+    let mut vault = read(cx, &files, "Other.md").await;
+    switch(&mut vault);
+
+    // First a note that was not open yet, then the same one again.
+    for ends_with_key in [true, false] {
+        open_result(&mut vault, "Note.md", "velocity").await;
+        let editor = active(&mut vault);
+        assert!(editor.read_with(vault.cx, |editor, _| is_reading(editor)));
+        assert_eq!(marked(&mut vault, &editor, RESULT), ["velocity"]);
+        let y = y_of(&mut vault, "the **velocity**");
+        assert!((0. ..600.).contains(&y), "it is at {y}");
+        for _ in 0..10 {
+            frame(&mut vault);
+        }
+        assert_eq!(marked(&mut vault, &editor, RESULT), ["velocity"]);
+
+        // A talk that starts with Shift is about what was found.
+        vault.cx.simulate_modifiers_change(Modifiers::shift());
+        vault.cx.simulate_modifiers_change(Modifiers::none());
+        assert_eq!(marked(&mut vault, &editor, RESULT), ["velocity"]);
+        let thing = vault
+            .cx
+            .update(|_, cx| crate::thing_of_attention(&editor, cx))
+            .expect("the result is on the screen");
+        let found = editor.read_with(vault.cx, |editor, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            snapshot.text_for_range(thing.range).collect::<String>()
+        });
+        assert_eq!(found, "the **velocity** of it");
+
+        if ends_with_key {
+            press(&mut vault, "down");
+        } else {
+            click(&mut vault, 400., 300.);
+        }
+        assert!(marked(&mut vault, &editor, RESULT).is_empty());
+    }
+    assert_eq!(text(&mut vault), note);
+
+    // Whoever writes sees the cursor there.
+    switch(&mut vault);
+    open_result(&mut vault, "Note.md", "velocity").await;
+    let editor = active(&mut vault);
+    assert!(marked(&mut vault, &editor, RESULT).is_empty());
+    assert_eq!(cursor_row(&mut vault), 120);
+}
+
+#[gpui::test]
+async fn test_a_result_in_a_callout_is_brought_into_view(cx: &mut TestAppContext) {
+    let mut note = format!(
+        "{}> [!note]- Folded\n> the velocity $v^2$ of\n\n",
+        long_note()
+    );
+    note.push_str("> [!note] Tall\n");
+    for index in 0..80 {
+        note.push_str(&format!("> line{index:03} of the *box*\n>\n"));
+    }
+    note.push_str(&format!("\n{}", long_note().replace("para", "tail")));
+    let files = [
+        ("Other.md", "words\n"),
+        ("Folded.md", &note),
+        ("Tall.md", &note),
+        ("Formula.md", &note),
+    ];
+    let mut vault = read(cx, &files, "Other.md").await;
+    switch(&mut vault);
+
+    for (file, words, line) in [
+        ("Tall.md", "line060", "line060"),
+        ("Folded.md", "velocity", "the velocity"),
+        // Both again in a note that is open already, and stands somewhere else.
+        ("Tall.md", "velocity", "the velocity"),
+        ("Folded.md", "line060", "line060"),
+    ] {
+        open_result(&mut vault, file, words).await;
+        let y = y_of(&mut vault, line);
+        assert!((0. ..590.).contains(&y), "{words} of {file} is at {y}");
+        let marks = editors(&mut vault)
+            .iter()
+            .flat_map(|editor| marked(&mut vault, editor, HighlightKey::BufferSearchHighlights))
+            .collect::<Vec<_>>();
+        assert_eq!(marks, [words], "in {file}");
+        press(&mut vault, "down");
+        let marks = editors(&mut vault)
+            .iter()
+            .flat_map(|editor| marked(&mut vault, editor, HighlightKey::BufferSearchHighlights))
+            .collect::<Vec<_>>();
+        assert!(marks.is_empty(), "{marks:?} in {file}");
+    }
+
+    // What is drawn in place of its source gets the mark as well.
+    open_result(&mut vault, "Formula.md", "v^2").await;
+    let widgets = HighlightKey::MarkdownLivePreview(198);
+    let note = active(&mut vault);
+    let marks = editors(&mut vault)
+        .iter()
+        .filter(|editor| **editor != note)
+        .flat_map(|editor| marked(&mut vault, editor, widgets))
+        .collect::<Vec<_>>();
+    assert_eq!(marks, ["$v^2$"]);
+}
+
+#[gpui::test]
+async fn test_the_page_folds_and_covers(cx: &mut TestAppContext) {
+    let note = "first\n\n> [!note]+ Box\n> inside\n\nsecond\n\nthird\n";
+    let mut vault = read(cx, &[("Note.md", note)], "Note.md").await;
+    switch(&mut vault);
+    let title = |vault: &mut Vault| {
+        vault
+            .cx
+            .debug_bounds("mdlp-callout-title-Box")
+            .expect("the title is drawn")
+            .center()
+    };
+    let is_folded = |vault: &mut Vault| {
+        active(vault).read_with(vault.cx, |editor, _| {
+            editor
+                .addon::<LivePreviewAddon>()
+                .expect("live preview is attached")
+                .applied_blocks
+                .iter()
+                .any(|block| block.collapsed)
+        })
+    };
+    assert!(!is_folded(&mut vault));
+    for folded in [true, false] {
+        let title = title(&mut vault);
+        click(&mut vault, title.x.into(), title.y.into());
+        assert_eq!(is_folded(&mut vault), folded);
+    }
+    let shown =
+        |vault: &mut Vault| active(vault).update(vault.cx, |editor, cx| editor.display_text(cx));
+    press(&mut vault, "f7");
+    assert!(!shown(&mut vault).contains("second"));
+    press(&mut vault, "down");
+    press(&mut vault, "down");
+    assert!(shown(&mut vault).contains("second"));
+    assert!(!shown(&mut vault).contains("third"));
+    press(&mut vault, "f7");
+    assert!(shown(&mut vault).contains("third"));
+}
+
+#[gpui::test]
+async fn test_a_file_changed_on_disk_is_shown_at_the_same_place(cx: &mut TestAppContext) {
+    let note = long_note();
+    let mut vault = read(cx, &[("Note.md", &note)], "Note.md").await;
+    switch(&mut vault);
+    scroll_to(&mut vault, 60.);
+    let first = first_visible(&mut vault);
+    let place = y_of(&mut vault, &first);
+    let changed = format!("# New\n\n{}\nlast\n", note.replace("para001", "other"));
+    vault.write("Note.md", &changed).await;
+    frames(&mut vault);
+    assert_eq!(text(&mut vault), changed);
+    assert!((y_of(&mut vault, &first) - place).abs() < 1.5);
+    let shown = active(&mut vault).update(vault.cx, |editor, cx| editor.display_text(cx));
+    assert!(!shown.contains('#') && shown.contains("other"));
+}

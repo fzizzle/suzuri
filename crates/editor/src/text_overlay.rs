@@ -78,11 +78,13 @@ impl DrawnText {
         let row_y = |row: DisplayRow| {
             snapshot.visual_viewport_y(row.as_f64(), map.scroll_position.y, map.line_height)
         };
-        let top = row_y(row);
+        let space = snapshot.row_space(row);
+        let top = row_y(row) + map.line_height * space.above;
+        let bottom = row_y(row.next_row()) - map.line_height * space.below;
         let left = self.text_left() + line.alignment_offset(map.text_align, map.content_width);
         Some(Bounds::new(
             point(left + first_sign, self.bounds().top() + top),
-            size(line.width - first_sign, row_y(row.next_row()) - top),
+            size(line.width - first_sign, bottom - top),
         ))
     }
 

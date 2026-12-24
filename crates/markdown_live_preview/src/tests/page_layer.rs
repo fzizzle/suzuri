@@ -59,8 +59,7 @@ impl PageLayer for TestLayer {
         if !self.draws.get() {
             return LayerElements::default();
         }
-        let soft_wrap = editor.read(cx).soft_wrap_mode(cx);
-        let column = text_column(page, soft_wrap, window, cx);
+        let column = text_column(page, editor, window, cx);
         let color = gpui::black();
         LayerElements {
             over_page: Some(
@@ -80,12 +79,12 @@ impl PageLayer for TestLayer {
                         div()
                             .debug_selector(|| WORDS.into())
                             .w(self.width)
-                            .child(self.text.render(color, px(5.), cx)),
+                            .child(self.text.render(column, color, px(5.), cx)),
                     )
                     .children(self.formula.borrow().as_ref().map(|latex| {
                         div()
                             .w(self.width)
-                            .child(display_formula(latex, color, window, cx))
+                            .child(display_formula(latex, column, color))
                     }))
                     .into_any_element(),
             ),
@@ -311,6 +310,45 @@ async fn test_escape_closes_a_menu_before_the_layer(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_escape_closes_the_layer_over_a_cursor_that_nobody_sees(cx: &mut TestAppContext) {
+    let note = "ˇ---\nlang: en\n---\nBefore\n\n$$\n\\frac{a}{b}\n$$\n\nAfter\n";
+    let mut cx = open(note, cx).await;
+    let is_widened = |cx: &mut EditorTestContext| {
+        cx.update_editor(|editor, _, cx| {
+            let snapshot = editor.display_snapshot(cx);
+            editor.has_non_empty_selection(&snapshot)
+        })
+    };
+
+    // In the properties, which stay drawn in writing too.
+    for _ in 0..2 {
+        assert!(is_widened(&mut cx));
+        let layer = attach(TestLayer::new(1), &mut cx);
+        press(&mut cx, Cancel);
+        assert_eq!(layer.to_dismiss.get(), 0);
+        ask_again(3, &mut cx);
+        assert!(cx.cx.debug_bounds(STRIP).is_some());
+        press(&mut cx, Cancel);
+        assert_eq!(cx.cx.debug_bounds(STRIP), None);
+        press(&mut cx, crate::reading::ToggleReadingMode);
+    }
+
+    // On a page, where a click on a formula selects all of its source.
+    press(&mut cx, crate::reading::ToggleReadingMode);
+    let formula = Point::new(5, 0)..Point::new(7, 2);
+    cx.update_editor(|editor, window, cx| {
+        editor.change_selections(SelectionEffects::default(), window, cx, |selections| {
+            selections.select_ranges([formula]);
+        });
+    });
+    draw(&mut cx);
+    assert!(is_widened(&mut cx));
+    let layer = attach(TestLayer::new(1), &mut cx);
+    press(&mut cx, Cancel);
+    assert_eq!(layer.to_dismiss.get(), 0);
+}
+
+#[gpui::test]
 async fn test_escape_passes_on_when_the_layer_has_nothing(cx: &mut TestAppContext) {
     let mut cx = open(NOTE, cx).await;
     press(&mut cx, ToggleSheet);
@@ -477,4 +515,42 @@ async fn test_a_callout_body_has_no_layer(cx: &mut TestAppContext) {
 
     attach(TestLayer::new(0), &mut cx);
     assert_eq!(bounds(FOOT, &mut cx).bottom(), page(&mut cx).bottom());
+}
+
+#[gpui::test]
+async fn test_the_end_of_a_page_is_not_under_a_layer(cx: &mut TestAppContext) {
+    let note = (0..80)
+        .map(|index| format!("Line {index}.\n\n"))
+        .collect::<String>();
+    let mut cx = open(&format!("ˇ{note}Last."), cx).await;
+    press(&mut cx, crate::reading::ToggleReadingMode);
+    attach(TestLayer::new(0), &mut cx);
+
+    press(&mut cx, editor::actions::MoveToEnd);
+    let foot = cx.cx.debug_bounds(FOOT).expect("the layer is drawn");
+    let last = cx.update_editor(|editor, window, cx| {
+        let map = editor.display_snapshot(cx);
+        let end = map
+            .buffer_snapshot()
+            .anchor_after(MultiBufferOffset(note.len()));
+        editor
+            .window_y_of_text(end, &map, window, cx)
+            .expect("the note is drawn")
+    });
+    assert!((last.end - foot.top()).abs() < px(2.), "{last:?} {foot:?}");
+
+    // Without the layer the page ends at its foot again.
+    detach(&mut cx);
+    press(&mut cx, editor::actions::MoveToBeginning);
+    press(&mut cx, editor::actions::MoveToEnd);
+    let last = cx.update_editor(|editor, window, cx| {
+        let map = editor.display_snapshot(cx);
+        let end = map
+            .buffer_snapshot()
+            .anchor_after(MultiBufferOffset(note.len()));
+        editor
+            .window_y_of_text(end, &map, window, cx)
+            .expect("the note is drawn")
+    });
+    assert!((last.end - foot.bottom()).abs() < px(2.), "{last:?}");
 }

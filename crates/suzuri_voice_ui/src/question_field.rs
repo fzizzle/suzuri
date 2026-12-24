@@ -7,9 +7,8 @@ use gpui::{
     Pixels, Render, SharedString, Styled as _, Subscription, TextStyleRefinement, WeakEntity,
     Window, canvas, div,
 };
-use markdown_live_preview::{TextColumn, note_font};
-use settings::{Settings as _, SettingsStore};
-use theme_settings::ThemeSettings;
+use markdown_live_preview::{TextColumn, text_font};
+use settings::SettingsStore;
 use ui::ActiveTheme as _;
 use util::ResultExt as _;
 use workspace::{ModalView, Workspace};
@@ -192,8 +191,7 @@ impl Focusable for QuestionField {
 
 impl Render for QuestionField {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let font = note_font(cx);
-        let font_size = ThemeSettings::get_global(cx).buffer_font_size(cx);
+        let (font, font_size) = text_font(&self.note, cx);
         self.input.update(cx, |input, _| {
             input.set_text_style_refinement(TextStyleRefinement {
                 font_family: Some(font.family),
@@ -343,8 +341,11 @@ mod tests {
         open_field(cx);
         cx.write_to_clipboard(gpui::ClipboardItem::new_string("pasted".into()));
         cx.simulate_input("ab");
-        press("tab shift-tab backspace delete up down ctrl-v ctrl-z", cx);
-        press("ctrl-a ctrl-x backspace delete enter", cx);
+        press(
+            "tab shift-tab backspace delete up down secondary-v secondary-z",
+            cx,
+        );
+        press("secondary-a secondary-x backspace delete enter", cx);
         assert_eq!(text_in_field(&desk, cx).as_deref(), Some(""));
         assert_eq!(note_text(&note, cx), NOTE);
         assert_eq!(desk.requests(), []);
