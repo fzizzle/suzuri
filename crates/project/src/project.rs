@@ -24,6 +24,7 @@ pub mod trusted_worktrees;
 pub mod worktree_store;
 
 mod environment;
+mod note_suggestions;
 use buffer_diff::BufferDiff;
 use context_server_store::ContextServerStore;
 pub use environment::ProjectEnvironmentEvent;

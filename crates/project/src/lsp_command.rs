@@ -3320,10 +3320,13 @@ impl LspCommand for GetCompletions {
             let snapshot = buffer.snapshot();
 
             let mut range_for_token = None;
+            // SUZURI
+            let is_for_notes =
+                language_server_adapter.name.0.as_ref() == crate::note_suggestions::SERVER_NAME;
             completions.retain(|lsp_completion| {
                 let lsp_edit = completion_text_edit(lsp_completion, lsp_defaults.as_deref());
 
-                let edit = match lsp_edit {
+                let mut edit = match lsp_edit {
                     // If the language server provides a range to overwrite, then
                     // check that the range is valid.
                     Some(completion_text_edit) => {
@@ -3364,6 +3367,13 @@ impl LspCommand for GetCompletions {
                         }
                     }
                 };
+
+                // SUZURI
+                if is_for_notes
+                    && !crate::note_suggestions::mend(&mut edit, self.position, &snapshot)
+                {
+                    return false;
+                }
 
                 completion_edits.push(edit);
                 true
