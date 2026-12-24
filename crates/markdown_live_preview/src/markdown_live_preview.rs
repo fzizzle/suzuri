@@ -5835,19 +5835,23 @@ fn start_cell_edit(
 
     let mut subscriptions = Vec::new();
     main_editor.update(cx, |_, cx| {
-        subscriptions.push(cx.subscribe(
+        subscriptions.push(cx.subscribe_in(
             &cell_editor,
-            |editor, blurred, event: &EditorEvent, cx| {
+            window,
+            |editor, blurred, event: &EditorEvent, window, cx| {
                 // Only commit if this editor is still the active cell: when
                 // Tab moves editing to the next cell, the old editor's blur
                 // must not commit (and clear) the new one.
-                if matches!(event, EditorEvent::Blurred)
-                    && editor
-                        .addon::<LivePreviewAddon>()
-                        .and_then(|addon| addon.active_cell.as_ref())
-                        .is_some_and(|cell| cell.editor == blurred)
+                if !matches!(event, EditorEvent::Blurred)
+                    || active_cell_editor(editor).as_ref() != Some(blurred)
                 {
+                    return;
+                }
+                if window.is_window_active() {
                     commit_active_cell(editor, cx);
+                } else {
+                    // Whoever comes back to the window goes on writing here.
+                    write_active_cell(editor, cx);
                 }
             },
         ));
@@ -6440,11 +6444,21 @@ fn delete_selected_table_unit(weak_editor: &WeakEntity<Editor>, cx: &mut App) ->
     true
 }
 
-/// Writes the active cell editor's text back into the table source.
+/// Writes the active cell editor's text back into the table source, and closes
+/// the cell.
 fn commit_active_cell(editor: &mut Editor, cx: &mut Context<Editor>) {
+    write_active_cell(editor, cx);
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
+        && addon.active_cell.take().is_some()
+    {
+        cx.notify();
+    }
+}
+
+fn write_active_cell(editor: &mut Editor, cx: &mut Context<Editor>) {
     let Some(active) = editor
-        .addon_mut::<LivePreviewAddon>()
-        .and_then(|addon| addon.active_cell.take())
+        .addon::<LivePreviewAddon>()
+        .and_then(|addon| addon.active_cell.as_ref())
     else {
         return;
     };
@@ -6457,7 +6471,6 @@ fn commit_active_cell(editor: &mut Editor, cx: &mut Context<Editor>) {
     }
     let current: String = snapshot.text_for_range(start..end).collect();
     if current.trim() == text.trim() {
-        cx.notify();
         return;
     }
     let text = text.trim();
@@ -6472,9 +6485,17 @@ fn commit_active_cell(editor: &mut Editor, cx: &mut Context<Editor>) {
     }
     replacement.push_str(&text[start_of_part..]);
     replacement.push(' ');
+    let written = start..start + replacement.len();
     editor.buffer().update(cx, |multibuffer, cx| {
         multibuffer.edit([(start..end, replacement)], None, cx);
     });
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let written = snapshot.anchor_before(written.start)..snapshot.anchor_after(written.end);
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
+        && let Some(active) = &mut addon.active_cell
+    {
+        active.cell_range = written;
+    }
     cx.notify();
 }
 
@@ -10852,9 +10873,10 @@ fn install_property_editor(
 ) {
     let mut subscriptions = Vec::new();
     main_editor.update(cx, |_, cx| {
-        subscriptions.push(cx.subscribe(
+        subscriptions.push(cx.subscribe_in(
             &property_editor,
-            |editor, blurred, event: &EditorEvent, cx| {
+            window,
+            |editor, blurred, event: &EditorEvent, window, cx| {
                 // Only commit if this editor is still the active property:
                 // when Enter chains the key editor into the value editor, the
                 // old editor's blur must not commit (and clear) the new one.
@@ -10862,9 +10884,14 @@ fn install_property_editor(
                     && editor
                         .addon::<LivePreviewAddon>()
                         .and_then(|addon| addon.active_property.as_ref())
-                        .is_some_and(|active| active.editor == blurred)
+                        .is_some_and(|active| active.editor == *blurred)
                 {
-                    commit_active_property(editor, cx);
+                    if window.is_window_active() {
+                        commit_active_property(editor, cx);
+                    } else {
+                        // Whoever comes back to the window goes on writing here.
+                        write_active_value(editor, cx);
+                    }
                 }
             },
         ));
@@ -10937,51 +10964,18 @@ fn install_property_editor(
 /// Returns the key of a property line the commit just created, so Enter in
 /// the "Add property" key editor can chain into editing its value.
 fn commit_active_property(editor: &mut Editor, cx: &mut Context<Editor>) -> Option<String> {
+    write_active_value(editor, cx);
     let active = editor
         .addon_mut::<LivePreviewAddon>()
         .and_then(|addon| addon.active_property.take())?;
-    let text = active
-        .editor
-        .read(cx)
-        .text(cx)
-        .replace('\n', " ")
-        .trim()
-        .to_string();
-    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    cx.notify();
     match active.target {
-        PropertyEditTarget::Value { key } => {
-            let Some((span, current)) =
-                resolve_property_value_span(&snapshot, &active.frontmatter_range, &key)
-            else {
-                cx.notify();
-                return None;
-            };
-            if current.trim() == text {
-                cx.notify();
-                return None;
-            }
-            let replacement = if text.is_empty() {
-                String::new()
-            } else {
-                format!(" {text}")
-            };
-            editor.buffer().update(cx, |multibuffer, cx| {
-                multibuffer.edit(
-                    [(
-                        MultiBufferOffset(span.start)..MultiBufferOffset(span.end),
-                        replacement,
-                    )],
-                    None,
-                    cx,
-                );
-            });
-            cx.notify();
-            None
-        }
+        PropertyEditTarget::Value { .. } => None,
         PropertyEditTarget::NewKey => {
+            let text = property_text(&active, cx);
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
             let key = text.trim_end_matches(':').trim().to_string();
             if key.is_empty() || key.contains(':') {
-                cx.notify();
                 return None;
             }
             // Insert before the closing delimiter, which is the last line of
@@ -10991,10 +10985,54 @@ fn commit_active_property(editor: &mut Editor, cx: &mut Context<Editor>) -> Opti
             editor.buffer().update(cx, |multibuffer, cx| {
                 multibuffer.edit([(insert_at..insert_at, format!("{key}: \n"))], None, cx);
             });
-            cx.notify();
             Some(key)
         }
     }
+}
+
+fn property_text(active: &ActivePropertyEdit, cx: &App) -> String {
+    let text = active.editor.read(cx).text(cx).replace('\n', " ");
+    text.trim().to_string()
+}
+
+/// Writes the value that is being edited into the frontmatter. A new key waits
+/// until it is finished.
+fn write_active_value(editor: &mut Editor, cx: &mut Context<Editor>) {
+    let Some(active) = editor
+        .addon::<LivePreviewAddon>()
+        .and_then(|addon| addon.active_property.as_ref())
+    else {
+        return;
+    };
+    let PropertyEditTarget::Value { key } = &active.target else {
+        return;
+    };
+    let text = property_text(active, cx);
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let Some((span, current)) =
+        resolve_property_value_span(&snapshot, &active.frontmatter_range, key)
+    else {
+        return;
+    };
+    if current.trim() == text {
+        return;
+    }
+    let replacement = if text.is_empty() {
+        String::new()
+    } else {
+        format!(" {text}")
+    };
+    editor.buffer().update(cx, |multibuffer, cx| {
+        multibuffer.edit(
+            [(
+                MultiBufferOffset(span.start)..MultiBufferOffset(span.end),
+                replacement,
+            )],
+            None,
+            cx,
+        );
+    });
+    cx.notify();
 }
 
 fn render_frontmatter_block(
