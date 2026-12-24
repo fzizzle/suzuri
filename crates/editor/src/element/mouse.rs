@@ -874,6 +874,7 @@ impl EditorElement {
             window,
             cx,
         );
+        editor.follow_aim(event.position, window, cx); // SUZURI
     }
 
     fn mouse_up(
@@ -974,7 +975,7 @@ impl EditorElement {
             _ => {}
         }
 
-        editor.settle_aim(window, cx); // SUZURI
+        let is_aimed = editor.settle_aim(window, cx); // SUZURI
         if end_selection {
             editor.select(SelectPhase::End, window, cx);
         }
@@ -995,15 +996,19 @@ impl EditorElement {
                         position_map.current_point_for_position(event.position, editor, cx);
                     let position = point_for_position.nearest_valid;
 
-                    editor.select(
-                        SelectPhase::Begin {
-                            position,
-                            add: false,
-                            click_count: 1,
-                        },
-                        window,
-                        cx,
-                    );
+                    // SUZURI: An aimed press has put the cursor there, and other text can be under
+                    // the mouse since.
+                    if !is_aimed {
+                        editor.select(
+                            SelectPhase::Begin {
+                                position,
+                                add: false,
+                                click_count: 1,
+                            },
+                            window,
+                            cx,
+                        );
+                    }
                     editor.insert(&text, window, cx);
                 }
                 cx.stop_propagation()

@@ -836,7 +836,7 @@ fn key_value_store(cx: &App) -> Option<KeyValueStore> {
         .map(KeyValueStore::from_app_db)
 }
 
-fn path_of(note: &Entity<Editor>, cx: &App) -> Option<String> {
+pub(crate) fn path_of(note: &Entity<Editor>, cx: &App) -> Option<String> {
     let buffer = note.read(cx).buffer().read(cx).as_singleton()?;
     let file = buffer.read(cx).file()?.clone();
     let path = file.as_local()?.abs_path(cx);

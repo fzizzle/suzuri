@@ -300,9 +300,10 @@ impl<'a> Desk<'a> {
 
     /// What is in the field for a question when it opens.
     fn draft(&mut self) -> String {
+        let note = self.note.clone();
         self.desk
             .view
-            .read_with(self.cx, |view, _| view.draft.clone())
+            .read_with(self.cx, |view, cx| view.draft(&note, cx))
     }
 
     fn is_talking(&mut self) -> bool {
@@ -663,13 +664,30 @@ async fn test_a_question_that_is_not_answered_is_in_the_field_again(cx: &mut Tes
 
     // What the student has begun to write since comes first.
     desk.write("And then?");
-    desk.desk
-        .update_view(desk.cx, |view, _, _| view.draft = "Or".into());
+    let note = desk.note.clone();
+    desk.desk.update_view(desk.cx, |view, _, cx| {
+        view.keep_draft(&note, "Or".into(), cx)
+    });
     desk.ask_for(UserRequest::End);
     assert_eq!(desk.draft(), "Or");
     desk.write("And then?");
     desk.ask_for(UserRequest::End);
     assert_eq!(desk.draft(), "And then?");
+}
+
+#[gpui::test]
+async fn test_a_question_that_is_not_answered_goes_back_to_its_note(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx).await;
+    let first = desk.note.clone();
+    desk.write("Why?");
+    let text = "# Heating\n\nThe plate heats.\n";
+    desk.note = desk.desk.open_text("Heating.md", text, desk.cx).await;
+    desk.write("How fast?");
+    assert_eq!(desk.draft(), "");
+    desk.fail(Problem::Busy);
+    assert_eq!(desk.draft(), "How fast?");
+    desk.note = first;
+    assert_eq!(desk.draft(), "Why?");
 }
 
 #[gpui::test]

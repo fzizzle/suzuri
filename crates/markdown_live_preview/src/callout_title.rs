@@ -5,6 +5,7 @@ use crate::reading::{
     measures::{CALLOUT_TITLE_WEIGHT, TABLE_HEADER_WEIGHT},
     page::Look,
 };
+use crate::title_press::DrawnTitle;
 use gpui::{FontStyle, StyledText, TextRun, TextStyle};
 use markdown::parser::{MarkdownEvent, MarkdownTag, parse_links_only};
 use pulldown_cmark::{Event, Options, Parser, Tag, TextMergeStream};
@@ -82,12 +83,14 @@ impl CalloutTitle {
     }
 
     /// A folded title is one row high whatever is in it, so it is cut short
-    /// at `width`, and a formula too tall for the row is drawn smaller.
+    /// at `width`, and a formula too tall for the row is drawn smaller. Adds
+    /// the pieces it draws to `drawn`.
     pub(crate) fn render(
         &self,
         color: Hsla,
         bold: bool,
         width: Pixels,
+        drawn: &DrawnTitle,
         editor: &WeakEntity<Editor>,
         window: &Window,
         cx: &App,
@@ -109,7 +112,7 @@ impl CalloutTitle {
             // On a page being read a folded title takes the lines it needs.
             if !look.is_reading() {
                 return title
-                    .child(self.render_line(&style, width, editor, window, cx))
+                    .child(self.render_line(&style, width, drawn, editor, window, cx))
                     .into_any_element();
             }
             if let [pieces] = self.words.as_slice()
@@ -122,7 +125,7 @@ impl CalloutTitle {
             && let [piece] = word.as_slice()
         {
             return title
-                .child(self.render_piece(piece, 0, &style, 1., editor, window, cx))
+                .child(self.render_piece(piece, 0, &style, 1., drawn, editor, window, cx))
                 .into_any_element();
         }
         let mut index = 0;
@@ -133,8 +136,8 @@ impl CalloutTitle {
                     .flex_wrap()
                     .children(words.iter().map(|word| {
                         h_flex().max_w_full().children(word.iter().map(|piece| {
-                            let element =
-                                self.render_piece(piece, index, &style, 1., editor, window, cx);
+                            let element = self
+                                .render_piece(piece, index, &style, 1., drawn, editor, window, cx);
                             index += 1;
                             element
                         }))
@@ -147,6 +150,7 @@ impl CalloutTitle {
         &self,
         style: &TitleStyle,
         width: Pixels,
+        drawn: &DrawnTitle,
         editor: &WeakEntity<Editor>,
         window: &Window,
         cx: &App,
@@ -172,7 +176,7 @@ impl CalloutTitle {
         };
         let mut line = h_flex().min_w_0().overflow_hidden().whitespace_nowrap();
         for (index, (piece, piece_width, scale)) in pieces.into_iter().enumerate() {
-            let element = self.render_piece(piece, index, style, scale, editor, window, cx);
+            let element = self.render_piece(piece, index, style, scale, drawn, editor, window, cx);
             if piece_width <= room {
                 room -= piece_width;
                 line = line.child(div().flex_none().child(element));
@@ -195,7 +199,7 @@ impl CalloutTitle {
         let editor = editor.clone();
         let range = self.range.clone();
         Rc::new(move |formula, _, event, window, cx| {
-            if event.button == MouseButton::Left {
+            if event.button != MouseButton::Right {
                 formula.aim(&editor, &range, event, window, cx)
             }
         })
@@ -207,19 +211,22 @@ impl CalloutTitle {
         index: usize,
         style: &TitleStyle,
         scale: f32,
+        drawn: &DrawnTitle,
         editor: &WeakEntity<Editor>,
         window: &Window,
         cx: &App,
     ) -> AnyElement {
         let piece_id = SharedString::from(format!("{}-piece-{index}", self.selector));
+        let is_link = piece.link.is_some();
+        let mut formula_bounds = None;
         let content = match &piece.content {
             TitleContent::Text { text, runs } => {
                 let runs = style.runs(runs, piece.link.is_some());
                 let fonts = runs.iter().map(|run| run.font.clone()).collect::<Vec<_>>();
+                let styled = StyledText::new(text.clone()).with_runs(runs);
+                drawn.add_text(text.clone(), styled.layout().clone(), is_link);
                 level_text::on_baseline(
-                    StyledText::new(text.clone())
-                        .with_runs(runs)
-                        .into_any_element(),
+                    styled.into_any_element(),
                     text,
                     &fonts,
                     style.font_size,
@@ -230,23 +237,31 @@ impl CalloutTitle {
             }
             // Going through the table cell's drawing keeps a formula the same
             // in both. It has no text, so nothing asks for the Markdown.
-            TitleContent::Math(key) => div()
-                .text_size(style.font_size * scale)
-                .child(render_cell_pieces(
-                    piece_id.clone(),
-                    style.look,
-                    gpui::px(0.).into(),
-                    &[CellPiece::Math(key.clone())],
-                    self.on_formula_press(editor),
-                    style.text.color,
-                    &|markdown| {
-                        MarkdownElement::new(markdown.clone(), MarkdownStyle::default())
-                            .into_any_element()
-                    },
-                ))
-                .into_any_element(),
+            TitleContent::Math(key) => {
+                formula_bounds = Some(drawn.add_formula(key.source.clone(), is_link));
+                div()
+                    .text_size(style.font_size * scale)
+                    .child(render_cell_pieces(
+                        piece_id.clone(),
+                        style.look,
+                        gpui::px(0.).into(),
+                        &[CellPiece::Math(key.clone())],
+                        self.on_formula_press(editor),
+                        style.text.color,
+                        &|markdown| {
+                            MarkdownElement::new(markdown.clone(), MarkdownStyle::default())
+                                .into_any_element()
+                        },
+                    ))
+                    .into_any_element()
+            }
         };
         let element = div()
+            .when_some(formula_bounds, |this, bounds| {
+                this.on_children_prepainted(move |children, _, _| {
+                    bounds.set(children.first().copied())
+                })
+            })
             .id(piece_id.clone())
             .debug_selector(move || piece_id.to_string())
             .min_w_0()

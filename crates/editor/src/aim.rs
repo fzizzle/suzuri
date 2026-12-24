@@ -87,15 +87,16 @@ impl Editor {
     }
 
     /// Ends an aimed press, before the editor ends the selection that was begun with it. That goes
-    /// by what is drawn, and would move a cursor inside a drawing to the start of it.
-    pub(crate) fn settle_aim(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// by what is drawn, and would move a cursor inside a drawing to the start of it. Returns
+    /// whether the cursor is where the press was aimed.
+    pub(crate) fn settle_aim(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(AimedPress {
             place,
             unaimed: Some(_),
             ..
         }) = self.aimed_press.take()
         else {
-            return;
+            return false;
         };
         let is_at_place = self
             .selections
@@ -106,6 +107,7 @@ impl Editor {
                 selections.select_ranges([place..place]);
             });
         }
+        is_at_place
     }
 
     fn put_pending_cursor(&mut self, place: Anchor, window: &mut Window, cx: &mut Context<Self>) {
