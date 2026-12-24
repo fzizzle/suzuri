@@ -431,8 +431,8 @@ fire on every brace. The citation and heading shortcuts bind `cmd-alt-*` on macO
 `ctrl-alt-*` on Linux only. Also taken: `cmd-1`…`cmd-9` (pane switching) and
 `ctrl-1`…`ctrl-9` (tab switching), which is why headings use Google Docs'
 `cmd-alt` digits rather than Typora's `cmd` digits. `cmd-b` and `ctrl-b` belong to
-the left side bar, in a note too, so bold is `cmd-ctrl-shift-b` on macOS (`cmd-ctrl-b`
-is the branch picker) and `alt-b` on Linux and Windows.
+the left side bar, in a note too, so bold is `cmd-ctrl-b` on macOS (the branch
+picker everywhere else) and `alt-b` on Linux and Windows.
 
 ## Adding a setting
 
