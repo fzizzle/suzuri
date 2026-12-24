@@ -18,8 +18,9 @@ use util::ResultExt as _;
 
 use crate::{
     AskMeLater, BlockRenderKind, InlineKind, LinkDestination, LivePreviewAddon, MARKDOWN,
-    MarkerSet, OpenIn, RENDERED_WIKILINK_SCHEME, ToggleSheet, ask_again, copy_selected_table_unit,
-    delete_selected_table_unit, open_link_in, reading, sheet,
+    MarkerSet, OpenIn, RENDERED_WIKILINK_SCHEME, TableUnit, ToggleSheet, ask_again,
+    copy_selected_table_unit, delete_selected_table_unit, fresh_table_at, open_link_in, reading,
+    sheet,
 };
 
 /// What was clicked.
@@ -223,6 +224,13 @@ pub(crate) fn open_for_cell(
                     (table.start.to_offset(&snapshot)..=table.end.to_offset(&snapshot))
                         .contains(&start)
                 });
+            // The only column of a table cannot be deleted.
+            let can_cut_unit = !is_read
+                && addon.selected_table_unit.as_ref().is_some_and(|selected| {
+                    matches!(selected.unit, TableUnit::Row(_))
+                        || fresh_table_at(editor, &selected.table_range, cx)
+                            .is_some_and(|(_, table)| table.header.len() > 1)
+                });
             let can_copy =
                 has_unit || !is_body && is_read && reading::has_selected_text(editor, cx);
             let is_plain = drawn.is_none();
@@ -252,7 +260,7 @@ pub(crate) fn open_for_cell(
                 let menu = menu
                     .context(focus_handle)
                     .when(has_unit, |menu| {
-                        table_unit_lines(menu, !is_read, weak_editor.clone())
+                        table_unit_lines(menu, can_cut_unit, weak_editor.clone())
                     })
                     .when(can_copy && !has_unit, |menu| {
                         menu.action("Copy", Box::new(Copy))

@@ -471,6 +471,33 @@ async fn test_a_selected_row_or_column_is_cut_and_copied(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+async fn test_the_only_column_of_a_table_is_not_cut(cx: &mut TestAppContext) {
+    let note = "topˇ\n\n|Name|\n|-|\n|one|\n\nend\n";
+    let mut cx = open(note, cx).await;
+    select_unit(TableUnit::Column(0), &mut cx);
+    right_click_on("mdlp-cell-0-0", &mut cx.cx);
+    assert_eq!(lines(&mut cx.cx), ["Copy", "Cover the Page Below"]);
+    choose("MENU_ITEM-Copy", &mut cx.cx);
+    assert_eq!(clipboard(&mut cx.cx).as_deref(), Some("Name\none"));
+
+    // Its rows are.
+    select_unit(TableUnit::Row(0), &mut cx);
+    right_click_on("mdlp-cell-0-0", &mut cx.cx);
+    assert_eq!(lines(&mut cx.cx), ["Cut", "Copy", "Cover the Page Below"]);
+}
+
+#[gpui::test]
+async fn test_the_source_of_the_only_column_stays_as_it_is(cx: &mut TestAppContext) {
+    let note = "topˇ\n\n|Name|\n|-|\n|one|\n\nend\n";
+    let mut cx = open(note, cx).await;
+    select_unit(TableUnit::Column(0), &mut cx);
+    cx.dispatch_action(editor::actions::Cut);
+    draw(&mut cx.cx);
+    assert_eq!(clipboard(&mut cx.cx).as_deref(), Some("Name\none"));
+    cx.assert_editor_state(note);
+}
+
+#[gpui::test]
 async fn test_a_selected_row_is_only_copied_on_a_page(cx: &mut TestAppContext) {
     let mut cx = open(&format!("topˇ\n\n{TABLE}\nend\n"), cx).await;
     cx.dispatch_action(ToggleReadingMode);

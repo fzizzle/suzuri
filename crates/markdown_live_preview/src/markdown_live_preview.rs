@@ -6595,15 +6595,17 @@ fn apply_table_structural_change(
             }
         }
         TableStructuralChange::DeleteColumn(index) => {
-            if header.len() > 1 && index < header.len() {
-                header.remove(index);
-                if index < alignments.len() {
-                    alignments.remove(index);
-                }
-                for row in &mut rows {
-                    if index < row.len() {
-                        row.remove(index);
-                    }
+            // The last column stays, and the source as it is written.
+            if header.len() <= 1 || index >= header.len() {
+                return;
+            }
+            header.remove(index);
+            if index < alignments.len() {
+                alignments.remove(index);
+            }
+            for row in &mut rows {
+                if index < row.len() {
+                    row.remove(index);
                 }
             }
         }
