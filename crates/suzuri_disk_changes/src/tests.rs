@@ -11,7 +11,7 @@ use std::{
 };
 use util::{path, rel_path::rel_path, test::TempTree};
 use workspace::{
-    MultiWorkspace,
+    CloseIntent, MultiWorkspace,
     item::{Item as _, SerializableItem as _},
 };
 
@@ -1378,4 +1378,67 @@ async fn one_notice_is_for_the_note_in_front(cx: &mut TestAppContext) {
     assert_eq!(file(&fs).await, both);
     draw(cx);
     assert!(cx.debug_bounds(STRIP).is_none());
+}
+
+async fn prepare_to_close(
+    intent: CloseIntent,
+    workspace: &Entity<Workspace>,
+    cx: &mut VisualTestContext,
+) {
+    workspace.update(cx, |workspace, _| {
+        if workspace.database_id().is_none() {
+            workspace.set_random_database_id();
+        }
+    });
+    // The database knows the window, as it does of one that has been open for a moment.
+    workspace
+        .update_in(cx, |workspace, window, cx| {
+            workspace.flush_serialization(window, cx)
+        })
+        .await;
+    let is_ready = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.prepare_to_close(intent, window, cx)
+    });
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    assert!(is_ready.await.unwrap());
+}
+
+/// So that nobody finds an old file who opens it elsewhere the next minute.
+#[gpui::test]
+async fn quitting_writes_the_file(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let cx = &mut cx;
+    write(&editor, "Second.", "Mine.", cx);
+    prepare_to_close(CloseIntent::Quit, &workspace, cx).await;
+    assert_eq!(file(&fs).await, NOTE.replace("Second.", "Mine."));
+
+    write(&editor, "Fourth.", "More.", cx);
+    prepare_to_close(CloseIntent::CloseWindow, &workspace, cx).await;
+    assert_eq!(file(&fs).await, page(&editor, cx));
+}
+
+#[gpui::test]
+async fn quitting_does_not_overwrite_another_version(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    fs.pause_events();
+    write(&editor, "Second.", "Mine.", &mut cx);
+    let mine = page(&editor, &cx);
+    let elsewhere = NOTE.replace("Second.", "Theirs.");
+    write_elsewhere(&fs, &elsewhere, &cx).await;
+    prepare_to_close(CloseIntent::Quit, &workspace, &mut cx).await;
+    assert_eq!(file(&fs).await, elsewhere);
+
+    let (workspace, editor, cx) = restart(
+        workspace,
+        editor,
+        fs.clone(),
+        &mut cx,
+        async |_: &FakeFs, _: &VisualTestContext| {},
+    )
+    .await;
+    wait(SETTLED, &cx);
+    assert!(is_told(&workspace, &editor, &cx));
+    assert_eq!(page(&editor, &cx), mine);
+    assert_eq!(file(&fs).await, elsewhere);
 }
