@@ -9989,14 +9989,10 @@ impl CalloutBodyEditor {
                     .log_err();
                 // The source takes the place of this editor, which then never hears that the
                 // button came up. It would end the press at the next click anywhere, once it is
-                // drawn again, and bring the cursor back here.
+                // drawn again, and bring the cursor back here. This runs again for the change, when
+                // no press is left to end.
                 if has_pending_selection {
-                    body_editor.update(cx, |body, cx| {
-                        let effects = editor::SelectionEffects::no_scroll();
-                        body.change_selections(effects, window, cx, |selections| {
-                            selections.select_ranges([head..head]);
-                        });
-                    });
+                    body_editor.update(cx, |body, cx| body.end_unheard_press(window, cx));
                 }
             })
             .detach();

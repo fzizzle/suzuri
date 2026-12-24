@@ -1457,6 +1457,18 @@ impl Editor {
         }
     }
 
+    /// SUZURI: Ends a press whose release this editor will not hear of, with a cursor where the
+    /// press got to. A press that selects columns lasts beyond any change of the selection, so
+    /// changing that is not enough. Afterwards [`Self::has_pending_selection`] is false, also for
+    /// those who hear of the change.
+    pub fn end_unheard_press(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.columnar_selection_state.take();
+        let head = self.selections.newest_anchor().head();
+        self.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+            selections.select_ranges([head..head]);
+        });
+    }
+
     fn begin_columnar_selection(
         &mut self,
         position: DisplayPoint,
