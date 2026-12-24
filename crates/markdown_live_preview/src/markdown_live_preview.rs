@@ -9932,7 +9932,9 @@ impl CalloutBodyEditor {
                 if reading::is_reading(body.read(cx)) {
                     return reading::body_selected(&body, window, cx);
                 }
+                let body_editor = body.clone();
                 let body = body.read(cx);
+                let has_pending_selection = body.has_pending_selection();
                 let Some(parent) = body
                     .addon::<LivePreviewAddon>()
                     .and_then(|addon| addon.callout.clone())
@@ -9953,6 +9955,17 @@ impl CalloutBodyEditor {
                         window.focus(&focus_handle, cx);
                     })
                     .log_err();
+                // The source takes the place of this editor, which then never hears that the
+                // button came up. It would end the press at the next click anywhere, once it is
+                // drawn again, and bring the cursor back here.
+                if has_pending_selection {
+                    body_editor.update(cx, |body, cx| {
+                        let effects = SelectionEffects::no_scroll();
+                        body.change_selections(effects, window, cx, |selections| {
+                            selections.select_ranges([head..head]);
+                        });
+                    });
+                }
             })
             .detach();
         editor.update(cx, |editor, cx| recompute(editor, cx));
