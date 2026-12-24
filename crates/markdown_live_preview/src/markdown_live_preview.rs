@@ -518,6 +518,11 @@ fn attach_live_preview(
                         let text = cx.read_from_clipboard().and_then(|item| item.text());
                         return type_over_selected_cells(editor, text.as_deref(), window, cx);
                     }
+                    if let Some(room) = beside::room_at_cursor(editor, cx)
+                        && cx.read_from_clipboard().is_some()
+                    {
+                        room.make(editor, window, cx);
+                    }
                     editor::items::paste_clipboard_image(editor, cx)
                 })
                 .unwrap_or(false);
@@ -1500,8 +1505,13 @@ impl Addon for LivePreviewAddon {
     }
 
     fn typed_text(&self) -> Option<editor::TypedText> {
-        let is_selected = self.selected_cells.is_some() || self.selected_table_unit.is_some();
-        is_selected.then_some(type_over_selected_cells as editor::TypedText)
+        if self.selected_cells.is_some() || self.selected_table_unit.is_some() {
+            return Some(type_over_selected_cells);
+        }
+        self.applied_blocks
+            .iter()
+            .any(|block| beside::has_ends_of_its_own(&block.kind))
+            .then_some(beside::type_beside_widget as editor::TypedText)
     }
 
     fn blocks_to_reveal_before(
@@ -4133,9 +4143,10 @@ impl gpui::Element for ClipLeft {
         let mask = self.mask(window);
         window.with_content_mask(Some(mask), |window| {
             let hitbox = self.beside.as_ref().map(|beside| {
+                let bottom = beside.foot.unwrap_or(bounds.bottom());
                 let line = gpui::Bounds::from_corners(
                     gpui::point(self.text_left, bounds.top()),
-                    gpui::point(beside.right, bounds.bottom()),
+                    gpui::point(beside.right, bottom.max(bounds.bottom())),
                 );
                 window.insert_hitbox(line, gpui::HitboxBehavior::Normal)
             });
@@ -4148,14 +4159,14 @@ impl gpui::Element for ClipLeft {
         &mut self,
         _id: Option<&gpui::GlobalElementId>,
         _inspector_id: Option<&gpui::InspectorElementId>,
-        _bounds: gpui::Bounds<gpui::Pixels>,
+        bounds: gpui::Bounds<gpui::Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
         hitbox: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
         if let Some((beside, hitbox)) = self.beside.take().zip(hitbox.take()) {
-            beside.listen(hitbox, window);
+            beside.listen(hitbox, bounds.bottom(), window);
         }
         let mask = self.mask(window);
         window.with_content_mask(Some(mask), |window| self.child.paint(window, cx));

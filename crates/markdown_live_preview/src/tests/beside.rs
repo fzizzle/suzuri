@@ -149,6 +149,24 @@ async fn test_a_letter_typed_after_a_click_beside_the_properties(cx: &mut TestAp
     }
 }
 
+/// Without a line break at the end of the note, no line is there to click on.
+#[gpui::test]
+async fn test_a_letter_typed_after_a_click_below_the_last_widget(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    for (note, typed) in [
+        (format!("top\n\n{TABLE}"), "\n\nx"),
+        (format!("top\n\n{CALLOUT}"), "x"),
+        ("top\n\n![shot](a.png)".to_string(), "x"),
+    ] {
+        set_note(&mut vault, &note);
+        let at = margin_beside(&mut vault, Left, 1.) + point(px(300.), px(100.));
+        vault.cx.simulate_click(at, Modifiers::none());
+        draw(&mut vault);
+        type_text(&mut vault, "x");
+        assert_eq!(finished_note(&mut vault), format!("{note}{typed}"));
+    }
+}
+
 #[gpui::test]
 async fn test_a_letter_typed_after_a_click_on_a_picture(cx: &mut TestAppContext) {
     let mut vault = open(cx, "").await;

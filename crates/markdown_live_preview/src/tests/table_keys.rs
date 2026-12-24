@@ -127,6 +127,63 @@ fn put_cursor(vault: &mut Vault, place: usize) {
     });
     draw(vault);
 }
+
+/// At the start of a table, or after its last `|`, a letter would break it or not be shown.
+#[gpui::test]
+async fn test_what_is_typed_at_an_end_of_a_widget_gets_a_line_of_its_own(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    let table = "| a | b |\n| - | - |\n| 1 | 2 |";
+
+    let first = format!("{table}\n\nend\n");
+    set_note(&mut vault, &first);
+    put_cursor(&mut vault, first.len() - 2);
+    for _ in 0..3 {
+        vault.cx.dispatch_action(MoveUp);
+        draw(&mut vault);
+    }
+    type_text(&mut vault, "xy");
+    assert_eq!(text(&mut vault), format!("xy\n\n{first}"));
+
+    let last = format!("top\n\n{table}");
+    set_note(&mut vault, &last);
+    for _ in 0..3 {
+        vault.cx.dispatch_action(MoveDown);
+        draw(&mut vault);
+    }
+    type_text(&mut vault, "xy");
+    assert_eq!(text(&mut vault), format!("{last}\n\nxy"));
+
+    set_note(&mut vault, &first);
+    vault
+        .cx
+        .update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("word".into())));
+    vault.cx.dispatch_action(Paste);
+    draw(&mut vault);
+    assert_eq!(text(&mut vault), format!("word\n\n{first}"));
+
+    let properties = "---\ntitle: One\n---";
+    set_note(&mut vault, &format!("{properties}\n\nend\n"));
+    type_text(&mut vault, "xy");
+    assert_eq!(text(&mut vault), format!("{properties}\n\nxy\n\nend\n"));
+}
+
+/// A table is drawn from its second line on, while the rest of it is still being typed.
+#[gpui::test]
+async fn test_a_table_can_be_typed_by_hand(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    let lines = ["| a | b |", "| - | - |", "|1|2|", "| 3 | 4 |"];
+    set_note(&mut vault, "");
+    for (index, line) in lines.iter().enumerate() {
+        if index > 0 {
+            vault.cx.dispatch_action(Newline);
+        }
+        for letter in line.chars() {
+            type_text(&mut vault, &letter.to_string());
+        }
+    }
+    assert_eq!(text(&mut vault), lines.join("\n"));
+}
+
 #[gpui::test]
 async fn test_a_field_stays_open_while_another_window_is_in_front(cx: &mut TestAppContext) {
     let mut vault = open(cx, "").await;

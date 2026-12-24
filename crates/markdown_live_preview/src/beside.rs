@@ -3,6 +3,9 @@
 //! would go before the first `|` of a table. Beside text a press goes to the line it is next to,
 //! and so it does here. A table and the properties are written in where they are drawn, so letting
 //! go opens the first or the last cell of that line.
+//!
+//! The keys can bring the cursor to either end of such a drawing too, and a click below the last one
+//! of a note does. What is typed there gets a line of its own.
 
 use std::ops::Range;
 
@@ -14,12 +17,16 @@ use gpui::{
     App, Context, Entity, Hitbox, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point,
     WeakEntity, Window,
 };
-use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _, ToPoint as _};
+use multi_buffer::{
+    Anchor, MultiBufferOffset, MultiBufferRow, MultiBufferSnapshot, ToOffset as _, ToPoint as _,
+};
+use text::Point as TextPoint;
 
 use crate::{
     AppliedBlock, BlockRenderKind, FrontmatterValue, LivePreviewAddon, active_cell_editor,
-    column::TextRoom, fresh_table_at, page, parse_frontmatter_properties, reading::is_reading,
-    start_cell_edit, start_property_edit, still_page::selections_open_source,
+    column::TextRoom, exclude_math_pipes, fresh_table_at, page, parse_frontmatter_properties,
+    reading::is_reading, start_cell_edit, start_property_edit, still_page::selections_open_source,
+    unescaped_table_pipes,
 };
 
 /// A drawing and the room beside it, in this frame.
@@ -30,6 +37,8 @@ pub(crate) struct Beside {
     text: Range<Pixels>,
     /// The right edge of the editor.
     pub(crate) right: Pixels,
+    /// The lower edge of the editor, for what the note ends with: below that is no line to press.
+    pub(crate) foot: Option<Pixels>,
 }
 
 impl Beside {
@@ -46,16 +55,21 @@ impl Beside {
         let entity = editor.upgrade()?;
         let note = entity.read(block_cx.app);
         let bounds = note.last_bounds().filter(|_| !is_reading(note))?;
+        let snapshot = note.buffer().read(block_cx.app).snapshot(block_cx.app);
+        let is_last = find_widget(note, widget)
+            .is_some_and(|applied| applied.range.end.to_offset(&snapshot) == snapshot.len());
         Some(Self {
             editor: editor.clone(),
             widget,
             text: bounds.left() + room.left..bounds.left() + room.right(),
             right: bounds.right(),
+            foot: is_last.then(|| bounds.bottom()),
         })
     }
 
-    /// Goes before the drawing is painted, so that it hears first of a press that is its own.
-    pub(crate) fn listen(self, hitbox: Hitbox, window: &mut Window) {
+    /// Goes before the drawing is painted, so that it hears first of a press that is its own. The
+    /// drawing ends at `bottom`, and what the note ends with has the room below it too.
+    pub(crate) fn listen(self, hitbox: Hitbox, bottom: Pixels, window: &mut Window) {
         let Self {
             editor,
             widget,
@@ -94,7 +108,7 @@ impl Beside {
             {
                 pressed_editor
                     .update(cx, |editor, cx| {
-                        aim(editor, widget, &text, event.position, cx);
+                        aim(editor, widget, &text, bottom, event.position, cx);
                     })
                     // The editor was closed.
                     .ok();
@@ -104,7 +118,7 @@ impl Beside {
             if phase.bubble()
                 && event.button == MouseButton::Left
                 && let Some(editor) = editor.upgrade()
-                && let Some(line) = written_line(editor.read(cx), widget, cx)
+                && let Some(line) = written_line(editor.read(cx), widget, bottom, cx)
             {
                 // First the editor hears of it too, and ends its press.
                 window.defer(cx, move |window, cx| open_field(&editor, line, window, cx));
@@ -151,6 +165,7 @@ fn aim(
     editor: &mut Editor,
     widget: CustomBlockId,
     text: &Range<Pixels>,
+    bottom: Pixels,
     at: Point<Pixels>,
     cx: &mut Context<Editor>,
 ) {
@@ -160,7 +175,7 @@ fn aim(
     if is_aimed {
         return;
     }
-    if let Some(place) = place_beside(editor, widget, text, at, cx) {
+    if let Some(place) = place_beside(editor, widget, text, bottom, at, cx) {
         editor.aim_press(at, place);
     }
 }
@@ -169,12 +184,16 @@ fn place_beside(
     editor: &Editor,
     widget: CustomBlockId,
     text: &Range<Pixels>,
+    bottom: Pixels,
     at: Point<Pixels>,
     cx: &Context<Editor>,
 ) -> Option<Anchor> {
     let applied = find_widget(editor, widget)?;
     if !applied.kind.stays_drawn_when_selected() && !selections_open_source(editor) {
         return None;
+    }
+    if at.y >= bottom {
+        return Some(applied.range.end);
     }
     let editor_id = cx.entity_id();
     let ink = page::drawn_ink(editor_id, editor.addon::<LivePreviewAddon>()?, widget);
@@ -206,9 +225,15 @@ struct WrittenLine {
     place: Anchor,
 }
 
-/// The line that the press now ending was beside. A press that selected text opens nothing.
-fn written_line(editor: &Editor, widget: CustomBlockId, cx: &App) -> Option<WrittenLine> {
-    let (_, place) = editor.aimed_press()?;
+/// The line that the press now ending was beside. A press that selected text opens nothing, and
+/// neither does one below the drawing.
+fn written_line(
+    editor: &Editor,
+    widget: CustomBlockId,
+    bottom: Pixels,
+    cx: &App,
+) -> Option<WrittenLine> {
+    let (_, place) = editor.aimed_press().filter(|(at, _)| at.y < bottom)?;
     let applied = find_widget(editor, widget)?;
     let is_table = match applied.kind {
         BlockRenderKind::Table(_) => true,
@@ -325,4 +350,127 @@ pub(crate) fn put_cursor_at_end(
             selections.select_ranges([place..place]);
         });
     });
+}
+
+/// Whether a letter before or after the source of a drawing breaks it, as one before the first `|`
+/// of a table does. The cursor does not show there.
+pub(crate) fn has_ends_of_its_own(kind: &BlockRenderKind) -> bool {
+    matches!(
+        kind,
+        BlockRenderKind::Table(_) | BlockRenderKind::Frontmatter
+    )
+}
+
+/// Room for text at an end of a table or of the properties.
+pub(crate) struct Room {
+    at: TextPoint,
+    /// The lines that go in at that place.
+    lines: String,
+    /// Whether the text goes before those lines, not after them.
+    is_before: bool,
+}
+
+impl Room {
+    pub(crate) fn make(self, editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+        editor.transact(window, cx, |editor, window, cx| {
+            let at = self.at.to_offset(&editor.buffer().read(cx).snapshot(cx));
+            let cursor = if self.is_before {
+                at
+            } else {
+                at + self.lines.len()
+            };
+            editor.edit([(at..at, self.lines)], cx);
+            editor.change_selections(Default::default(), window, cx, |selections| {
+                selections.select_ranges([cursor..cursor]);
+            });
+        });
+    }
+}
+
+/// See [`editor::Addon::typed_text`]. The text goes to the cursor as always, which has a line of its
+/// own by then. A table that is typed by hand goes on where it ends, with a space or a `|`.
+pub(crate) fn type_beside_widget(
+    editor: &mut Editor,
+    text: Option<&str>,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> bool {
+    let goes_on = text.is_some_and(|text| {
+        text.is_empty() || text.starts_with(|sign: char| sign.is_whitespace() || sign == '|')
+    });
+    if !goes_on && let Some(room) = room_at_cursor(editor, cx) {
+        room.make(editor, window, cx);
+    }
+    false
+}
+
+/// `None` where the cursor is not at an end of a drawn table or of the properties.
+pub(crate) fn room_at_cursor(editor: &Editor, cx: &App) -> Option<Room> {
+    let addon = editor.addon::<LivePreviewAddon>()?;
+    if editor.selections.count() != 1 || editor.read_only(cx) {
+        return None;
+    }
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let selection = editor.selections.newest_anchor();
+    let cursor = selection.head().to_point(&snapshot);
+    if selection.tail().to_point(&snapshot) != cursor {
+        return None;
+    }
+    addon
+        .applied_blocks
+        .iter()
+        .filter(|applied| !applied.below)
+        .find_map(|applied| room_at(applied, cursor, &snapshot))
+}
+
+fn room_at(
+    applied: &AppliedBlock,
+    cursor: TextPoint,
+    snapshot: &MultiBufferSnapshot,
+) -> Option<Room> {
+    let start = applied.range.start.to_point(snapshot);
+    let end = applied.range.end.to_point(snapshot);
+    if cursor.row != start.row && cursor.row != end.row {
+        return None;
+    }
+    let line_end = TextPoint::new(cursor.row, snapshot.line_len(MultiBufferRow(cursor.row)));
+    let text_of = |range: Range<TextPoint>| snapshot.text_for_range(range).collect::<String>();
+    let before = text_of(TextPoint::new(cursor.row, 0)..cursor);
+    let is_at_start = cursor.row == start.row && before.trim().is_empty();
+    let is_at_end = cursor.row == end.row && text_of(cursor..line_end).trim().is_empty();
+    match &applied.kind {
+        BlockRenderKind::Table(_) if is_at_start => Some(Room {
+            at: cursor,
+            lines: format!("\n\n{before}"),
+            is_before: true,
+        }),
+        BlockRenderKind::Table(table) if is_at_end => is_full_row(&before, table.alignments.len())
+            .then(|| Room {
+                at: cursor,
+                lines: "\n\n".into(),
+                is_before: false,
+            }),
+        // Nothing can be written above the properties. Until they are read again, the line that was
+        // just begun below them counts as theirs.
+        BlockRenderKind::Frontmatter
+            if is_at_start || is_at_end && matches!(before.trim(), "---" | "+++") =>
+        {
+            Some(Room {
+                at: end,
+                lines: "\n\n".into(),
+                is_before: false,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Whether a row of a table has all its cells and is closed. Until then, what is typed after it is
+/// the text of the next cell.
+fn is_full_row(row: &str, columns: usize) -> bool {
+    let row = row.trim();
+    let mut pipes = unescaped_table_pipes(row);
+    exclude_math_pipes(row, &mut pipes);
+    pipes.last() == Some(&(row.len().saturating_sub(1)))
+        && pipes.len() >= columns + usize::from(row.starts_with('|'))
 }
