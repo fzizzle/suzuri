@@ -965,7 +965,8 @@ impl Item for Editor {
     }
 
     fn can_save(&self, cx: &App) -> bool {
-        // SUZURI: `capability`, because a page cannot be typed into but can be saved.
+        // SUZURI: `capability`, because a page or a list of results cannot be typed into but
+        // can be saved.
         if !self.capability(cx).editable() {
             return false;
         }
@@ -2008,7 +2009,7 @@ impl SearchableItem for Editor {
 
         if let Some(replacement) = replacement {
             self.transact(window, cx, |this, _, cx| {
-                this.edit([(identifier.clone(), replacement)], cx);
+                this.replace_ranges(vec![(identifier.clone(), replacement)], cx); // SUZURI
             });
         }
     }
@@ -2041,7 +2042,7 @@ impl SearchableItem for Editor {
 
         if !edits.is_empty() {
             self.transact(window, cx, |this, _, cx| {
-                this.edit(edits, cx);
+                this.replace_ranges(edits, cx); // SUZURI
             });
         }
     }

@@ -92,6 +92,7 @@ impl DiffMultibuffer {
             configure_editor(&mut diff_display_editor, cx);
             diff_display_editor.rhs_editor().update(cx, |editor, cx| {
                 editor.set_show_diff_review_button(true, cx);
+                editor.set_is_results_list(); // SUZURI
             });
             diff_display_editor
         });

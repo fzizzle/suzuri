@@ -60,6 +60,8 @@ mod editor_block_comment_tests;
 mod editor_tests;
 mod page; // SUZURI
 mod page_column; // SUZURI
+#[cfg(test)]
+mod results_list_tests; // SUZURI
 mod signature_help;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test;
@@ -1252,6 +1254,7 @@ pub struct Editor {
     expects_character_input: bool,
     use_modal_editing: bool,
     read_only: bool,
+    is_results_list: bool, // SUZURI: See `set_is_results_list`.
     leader_id: Option<CollaboratorId>,
     remote_id: Option<ViewId>,
     pub hover_state: HoverState,
@@ -2081,6 +2084,7 @@ impl Editor {
             .clone_state(&self.scroll_manager, &my_snapshot, &clone_snapshot, cx);
         clone.searchable = self.searchable;
         clone.read_only = self.read_only;
+        clone.is_results_list = self.is_results_list; // SUZURI
         clone.enable_mouse_wheel_zoom = self.enable_mouse_wheel_zoom;
         clone.enable_lsp_data = self.enable_lsp_data;
         clone.needs_initial_data_update = self.enable_lsp_data;
@@ -2645,6 +2649,7 @@ impl Editor {
             expects_character_input: !is_minimap,
             use_modal_editing: full_mode,
             read_only: is_minimap,
+            is_results_list: false, // SUZURI
             use_autoclose: true,
             use_auto_surround: true,
             auto_surround_suspended: false,
@@ -3614,14 +3619,46 @@ impl Editor {
     }
 
     pub fn read_only(&self, cx: &App) -> bool {
-        // SUZURI: Nothing can be typed into a page. What asks `capability` instead still can
-        // save it.
-        self.read_only || self.is_page() || self.buffer.read(cx).read_only()
+        // SUZURI: Nothing can be typed into a page or a list of results. What asks
+        // `capability` instead still can save them. See also `set_is_results_list`.
+        self.is_locked(cx) || self.only_shows_results(cx)
     }
 
     pub fn set_read_only(&mut self, read_only: bool) {
         self.read_only = read_only;
     }
+
+    // SUZURI: begin. A list of results shows the notes themselves, not copies.
+    /// Marks an editor that puts parts of several files on screen for somebody
+    /// to look through: a search, references, diagnostics, git changes. It is
+    /// read only unless `edit_in_results` is on, because typing there changed
+    /// notes without anybody noticing.
+    pub fn set_is_results_list(&mut self) {
+        self.is_results_list = true;
+    }
+
+    fn only_shows_results(&self, cx: &App) -> bool {
+        self.is_results_list && !EditorSettings::get_global(cx).edit_in_results
+    }
+
+    /// Whether nothing at all can change here, as on a page. In a list of
+    /// results a replace or a restore asked for by name works and can be undone.
+    pub fn is_locked(&self, cx: &App) -> bool {
+        self.read_only || self.is_page() || self.buffer.read(cx).read_only()
+    }
+
+    /// For replacing by name, which `edit_in_results` does not turn off.
+    pub(crate) fn replace_ranges(
+        &mut self,
+        edits: Vec<(Range<Anchor>, Arc<str>)>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_locked(cx) {
+            self.buffer
+                .update(cx, |buffer, cx| buffer.edit(edits, None, cx));
+        }
+    }
+    // SUZURI: end
 
     pub fn set_use_selection_highlight(&mut self, highlight: bool) {
         self.use_selection_highlight = highlight;
@@ -3920,6 +3957,7 @@ impl Editor {
                 cx.new(|cx| Editor::for_multibuffer(excerpt_buffer, Some(project), window, cx));
             workspace.add_item_to_active_pane(Box::new(editor.clone()), None, true, window, cx);
             editor.update(cx, |editor, cx| {
+                editor.set_is_results_list(); // SUZURI
                 editor.highlight_background(
                     HighlightKey::Editor,
                     &ranges_to_highlight,
@@ -5220,6 +5258,10 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
+        // SUZURI: As in `move_selection_on_drop`.
+        if self.read_only(cx) {
+            return Ok(());
+        }
         struct Tabstop<T> {
             is_end_tabstop: bool,
             ranges: Vec<Range<T>>,
@@ -7718,6 +7760,10 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // SUZURI: Upstream lets a drag move text in an editor that is read only.
+        if self.read_only(cx) {
+            return;
+        }
         let display_map = self.display_map.update(cx, |map, cx| map.snapshot(cx));
         let buffer = display_map.buffer_snapshot();
         let mut edits = Vec::new();
@@ -8259,11 +8305,22 @@ impl Editor {
     }
 
     pub fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only(cx) {
+        // SUZURI: Not `read_only`, a replace in a list of results can be taken back there.
+        if self.is_locked(cx) {
             return;
         }
 
-        if let Some(transaction_id) = self.buffer.update(cx, |buffer, cx| buffer.undo(cx)) {
+        // SUZURI: `MultiBuffer::undo` also takes back all that was written in the notes
+        // since. In a list of results nobody would see that, so only the replace goes.
+        let keep_later_edits = self.only_shows_results(cx);
+        if let Some(transaction_id) = self.buffer.update(cx, |buffer, cx| {
+            if keep_later_edits {
+                let transaction_id = buffer.last_transaction_id(cx)?;
+                buffer.undo_transaction(transaction_id, cx);
+                return Some(transaction_id);
+            }
+            buffer.undo(cx)
+        }) {
             let transaction = self.selection_history.transaction(transaction_id);
             if transaction.is_none() {
                 log::error!("No selection history for undone transaction; selection unchanged");
@@ -8290,7 +8347,8 @@ impl Editor {
     }
 
     pub fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only(cx) {
+        // SUZURI: As in `undo`.
+        if self.is_locked(cx) {
             return;
         }
 
@@ -9069,6 +9127,10 @@ impl Editor {
         self.end_selection(window, cx);
         // SUZURI: Vim's commands and the mouse get here without an editor action.
         self.prepare_edit(None, window, cx);
+        // SUZURI: `undo` takes back one change at a time there, so none may be grouped.
+        if self.only_shows_results(cx) {
+            self.finalize_last_transaction(cx);
+        }
         if let Some(tx_id) = self
             .buffer
             .update(cx, |buffer, cx| buffer.start_transaction_at(now, cx))
@@ -10902,7 +10964,14 @@ impl Editor {
             }
             None => {
                 let snapshot = self.display_snapshot(cx);
-                let selections = self.selections.all::<MultiBufferOffset>(&snapshot);
+                let mut selections = self.selections.all::<MultiBufferOffset>(&snapshot);
+                // SUZURI: Arrive with one cursor and nothing selected. The next key
+                // typed would otherwise replace the match in the note.
+                if self.only_shows_results(cx) {
+                    let mut newest = self.selections.newest::<MultiBufferOffset>(&snapshot);
+                    newest.collapse_to(newest.start, SelectionGoal::None);
+                    selections = vec![newest];
+                }
                 let multi_buffer = self.buffer.read(cx);
                 let multi_buffer_snapshot = &snapshot.buffer;
                 for selection in selections {
