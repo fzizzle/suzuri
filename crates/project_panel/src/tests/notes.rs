@@ -1,6 +1,7 @@
 #![cfg(test)]
 
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use file_finder::FileFinder;
+use gpui::{Entity, KeyContext, Keymap, Keystroke, TestAppContext, VisualTestContext};
 use project::{FakeFs, Fs as _, Project};
 use serde_json::{Value, json};
 use std::{path::Path, sync::Arc};
@@ -100,4 +101,83 @@ async fn test_a_new_file_in_a_folder_of_code_keeps_its_name(cx: &mut TestAppCont
     assert!(name_it(&panel, "Makefile", cx));
     confirm(&panel, cx).await;
     assert!(fs.is_file(Path::new(path!("/root/Makefile"))).await);
+}
+
+fn bind_keys(asset: &str, cx: &mut VisualTestContext) {
+    cx.update(|_, cx| {
+        let bindings =
+            settings::KeymapFile::load_asset_allow_partial_failure(asset, cx).expect("a keymap");
+        cx.clear_key_bindings();
+        cx.bind_keys(bindings);
+    });
+}
+
+/// A click in the file list leaves the keyboard there. Ctrl+P moved its selection, and the name
+/// typed next was given to another file.
+#[gpui::test]
+async fn test_the_finder_opens_from_the_file_list(cx: &mut TestAppContext) {
+    cx.update(file_finder::init);
+    let (_, panel, mut cx) = open_panel(json!({ "Beta.md": "", "Gamma.md": "" }), cx).await;
+    let cx = &mut cx;
+    cx.update(|_, cx| editor::init(cx));
+    let workspace = panel
+        .read_with(cx, |panel, _| panel.workspace.clone())
+        .upgrade()
+        .unwrap();
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.focus_panel::<ProjectPanel>(window, cx);
+    });
+    for keymap in ["keymaps/default-linux.json", "keymaps/default-windows.json"] {
+        bind_keys(keymap, cx);
+        select_path(&panel, "root/Gamma.md", cx);
+        panel.update_in(cx, |panel, window, cx| {
+            window.focus(&panel.focus_handle, cx);
+        });
+        cx.run_until_parked();
+        let selected = panel.read_with(cx, |panel, _| panel.selection);
+
+        cx.simulate_keystrokes("ctrl-p");
+        cx.run_until_parked();
+        workspace.update(cx, |workspace, cx| {
+            assert!(
+                workspace.active_modal::<FileFinder>(cx).is_some(),
+                "{keymap}"
+            );
+        });
+        assert_eq!(panel.read_with(cx, |panel, _| panel.selection), selected);
+        cx.dispatch_action(menu::Cancel);
+        cx.run_until_parked();
+
+        cx.simulate_keystrokes("up");
+        assert_ne!(panel.read_with(cx, |panel, _| panel.selection), selected);
+    }
+}
+
+#[gpui::test]
+fn test_the_finder_opens_from_the_other_lists(cx: &mut TestAppContext) {
+    init_test(cx);
+    cx.update(|cx| {
+        for keymap in ["keymaps/default-linux.json", "keymaps/default-windows.json"] {
+            let bindings =
+                settings::KeymapFile::load_asset_allow_partial_failure(keymap, cx).unwrap();
+            let keymap = Keymap::new(bindings);
+            for (place, action) in [
+                ("ProjectPanel menu not_editing", "file_finder::Toggle"),
+                ("OutlinePanel menu not_editing", "file_finder::Toggle"),
+                ("CollabPanel menu not_editing", "file_finder::Toggle"),
+                ("GitPanel menu ChangesList", "file_finder::Toggle"),
+                ("GitPanel menu HistoryList", "file_finder::Toggle"),
+                ("ThreadsSidebar menu not_searching", "file_finder::Toggle"),
+                // Where a name is typed, the key belongs to the field.
+                ("ProjectPanel menu editing", "menu::SelectPrevious"),
+                ("Picker menu", "menu::SelectPrevious"),
+            ] {
+                let contexts =
+                    ["Workspace", "Dock", place].map(|context| KeyContext::parse(context).unwrap());
+                let (bindings, _) =
+                    keymap.bindings_for_input(&[Keystroke::parse("ctrl-p").unwrap()], &contexts);
+                assert_eq!(bindings[0].action().name(), action, "{place}");
+            }
+        }
+    });
 }

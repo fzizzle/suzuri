@@ -15183,6 +15183,7 @@ dependencies = [
  "collections",
  "criterion",
  "editor",
+ "file_finder",
  "file_icons",
  "fs",
  "futures 0.3.34",

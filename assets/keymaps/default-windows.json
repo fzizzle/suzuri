@@ -1093,6 +1093,15 @@
     },
   },
   {
+    // SUZURI: Ctrl+P finds a note also from the lists beside it. Without this, the binding to
+    // menu::SelectPrevious above has it there, and what is typed next goes to the list.
+    "context": "((ProjectPanel || OutlinePanel || CollabPanel) && not_editing) || (GitPanel && (ChangesList || HistoryList)) || (ThreadsSidebar && not_searching)",
+    "use_key_equivalents": true,
+    "bindings": {
+      "ctrl-p": "file_finder::Toggle",
+    },
+  },
+  {
     "context": "GitPanel",
     "bindings": {
       "ctrl-1": "git_panel::ActivateChangesTab",
