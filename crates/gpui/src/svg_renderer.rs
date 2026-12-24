@@ -169,7 +169,9 @@ impl SvgRenderer {
                 if db.is_empty() {
                     *db = fontdb.lock().database.clone();
                 }
-                let id = default_font_resolver(font, db).or_else(|| {
+                // SUZURI: `sans_serif_stand_in`
+                let id = sans_serif_stand_in(font, db).or_else(|| default_font_resolver(font, db));
+                let id = id.or_else(|| {
                     // fontdb doesn't recognize CSS system font keywords like "system-ui"
                     // or "ui-sans-serif", so fall back to sans-serif before any face.
                     let sans_query = usvg::fontdb::Query {
@@ -514,34 +516,121 @@ fn load_bundled_fonts(asset_source: &dyn AssetSource, db: &mut usvg::fontdb::Dat
 // fontdb defaults generic families to Microsoft fonts ("Arial", "Times New Roman")
 // which aren't installed on most Linux systems. fontconfig normally overrides these,
 // but when it fails the defaults remain and all generic family queries return None.
+//
+// SUZURI: fontdb takes the last alias of fontconfig for each of them, where fontconfig itself
+// starts with the first. Where the URW fonts are installed that is a font of symbols for serif, with
+// Greek signs in the places of the Latin letters: the m of a label was drawn as a mu. So on such
+// systems the choice is made here.
 fn fix_generic_font_families(db: &mut usvg::fontdb::Database) {
     use usvg::fontdb::{Family, Query};
 
-    let families_and_fallbacks: &[(Family<'_>, &str)] = &[
-        (Family::SansSerif, "IBM Plex Sans"),
+    // The last of each is bundled.
+    let families_and_fallbacks: [(Family<'_>, &[&str]); 5] = [
+        (
+            Family::SansSerif,
+            &[
+                "Liberation Sans",
+                "Noto Sans",
+                "DejaVu Sans",
+                "IBM Plex Sans",
+            ],
+        ),
         // No serif font bundled; use sans-serif as best available fallback.
-        (Family::Serif, "IBM Plex Sans"),
-        (Family::Monospace, "Lilex"),
-        (Family::Cursive, "IBM Plex Sans"),
-        (Family::Fantasy, "IBM Plex Sans"),
+        (
+            Family::Serif,
+            &[
+                "Noto Serif",
+                "Liberation Serif",
+                "DejaVu Serif",
+                "IBM Plex Sans",
+            ],
+        ),
+        (
+            Family::Monospace,
+            &["Liberation Mono", "DejaVu Sans Mono", "Lilex"],
+        ),
+        (Family::Cursive, &["IBM Plex Sans"]),
+        (Family::Fantasy, &["IBM Plex Sans"]),
     ];
 
-    for (family, fallback_name) in families_and_fallbacks {
-        let query = Query {
-            families: &[*family],
-            ..Default::default()
+    for (family, fallback_names) in families_and_fallbacks {
+        let is_installed = |family| {
+            let query = Query {
+                families: &[family],
+                ..Default::default()
+            };
+            db.query(&query).is_some()
         };
-        if db.query(&query).is_none() {
-            match family {
-                Family::SansSerif => db.set_sans_serif_family(*fallback_name),
-                Family::Serif => db.set_serif_family(*fallback_name),
-                Family::Monospace => db.set_monospace_family(*fallback_name),
-                Family::Cursive => db.set_cursive_family(*fallback_name),
-                Family::Fantasy => db.set_fantasy_family(*fallback_name),
-                _ => {}
-            }
+        let is_from_fontconfig = cfg!(any(target_os = "linux", target_os = "freebsd"));
+        if !is_from_fontconfig && is_installed(family) {
+            continue;
+        }
+        let Some(name) = fallback_names
+            .iter()
+            .copied()
+            .find(|name| is_installed(Family::Name(name)))
+        else {
+            continue;
+        };
+        match family {
+            Family::SansSerif => db.set_sans_serif_family(name),
+            Family::Serif => db.set_serif_family(name),
+            Family::Monospace => db.set_monospace_family(name),
+            Family::Cursive => db.set_cursive_family(name),
+            Family::Fantasy => db.set_fantasy_family(name),
+            Family::Name(_) => {}
         }
     }
+}
+
+/// SUZURI: Fonts without serifs that pictures often name, and that many computers do not have.
+const SANS_SERIF_NAMES: &[&str] = &[
+    "-apple-system",
+    "Arial",
+    "Calibri",
+    "Helvetica",
+    "Helvetica Neue",
+    "Roboto",
+    "Segoe UI",
+    "system-ui",
+    "ui-sans-serif",
+    "Verdana",
+];
+
+/// SUZURI: What such a font is drawn in when nothing that the picture names is here. The library
+/// takes a font with serifs for every name it does not find.
+fn sans_serif_stand_in(font: &usvg::Font, db: &usvg::fontdb::Database) -> Option<usvg::fontdb::ID> {
+    use usvg::fontdb::{Family, Query, Style, Weight};
+
+    let mut is_sans_serif = false;
+    for family in font.families() {
+        let usvg::FontFamily::Named(name) = family else {
+            return None;
+        };
+        let query = Query {
+            families: &[Family::Name(name)],
+            ..Default::default()
+        };
+        if db.query(&query).is_some() {
+            return None;
+        }
+        is_sans_serif |= SANS_SERIF_NAMES
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(name));
+    }
+    if !is_sans_serif {
+        return None;
+    }
+    db.query(&Query {
+        families: &[Family::SansSerif],
+        weight: Weight(font.weight()),
+        style: match font.style() {
+            usvg::FontStyle::Normal => Style::Normal,
+            usvg::FontStyle::Italic => Style::Italic,
+            usvg::FontStyle::Oblique => Style::Oblique,
+        },
+        ..Default::default()
+    })
 }
 
 #[cfg(test)]
@@ -799,6 +888,47 @@ mod tests {
                 "Expected generic family {family:?} to resolve after fix_generic_font_families"
             );
         }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[test]
+    fn what_fontconfig_says_last_is_not_taken_for_a_generic_family() {
+        let mut db = db_with_bundled_fonts();
+        db.set_serif_family("Lilex");
+        db.set_sans_serif_family("Lilex");
+        fix_generic_font_families(&mut db);
+        for family in [Family::Serif, Family::SansSerif] {
+            let query = Query {
+                families: &[family],
+                ..Default::default()
+            };
+            let face = db.query(&query).and_then(|id| db.face(id));
+            let name = &face.expect("a face").families[0].0;
+            assert_eq!(name, "IBM Plex Sans", "{family:?}");
+        }
+    }
+
+    #[test]
+    fn a_missing_font_without_serifs_is_drawn_without_them() -> Result<()> {
+        let renderer = SvgRenderer::new(Arc::new(BundledFonts));
+        for (weight, style) in [("400", "normal"), ("700", "italic")] {
+            let width = |family| {
+                let font = SvgTextFont {
+                    family,
+                    size: 40.,
+                    weight,
+                    style,
+                };
+                renderer.measure_text_width("6 kN m", &font)
+            };
+            let sans_serif = width("sans-serif")?;
+            assert!(sans_serif > 0.);
+            for family in ["-apple-system", "no such font, -APPLE-SYSTEM"] {
+                assert_eq!(width(family)?, sans_serif, "{family}");
+            }
+            assert_eq!(width("-apple-system, monospace")?, width("monospace")?);
+        }
+        Ok(())
     }
 
     #[test]
