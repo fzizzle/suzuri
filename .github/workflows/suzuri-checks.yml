@@ -71,28 +71,40 @@ jobs:
           cargo nextest run --locked $CRATES --no-fail-fast --no-tests=warn \
             --partition count:${{ matrix.part }}/4 2>&1 | tee tests.log ||
             echo "Some fail, see below."
-      # Only a test that does not fail in the original counts.
+      # Only a test that does not fail in the original counts. These fail there for the
+      # same reasons (run of 24 December 2026).
       - name: Name the tests that fail
         run: |
           cat > known.txt <<'END'
-          test_save_prompt_when_dirty_multi_buffer_closed_with_some_of_its_dirty_items_not_present_in_the_pane
-          test_prompting_to_save_only_on_last_item_for_entry
-          test_no_save_prompt_when_multi_buffer_dirty_items_closed
-          test_failed_close_window_resets_removing
-          test_dont_save_single_file_reloads_from_disk
-          test_close_all_items
-          test_markdown_injections_with_same_start_and_different_ends
+          agent_ui inline_assistant::tests::test_accepted_assist_releases_buffer
+          git_ui git_panel::tests::test_history_tab_pane_navigation_focuses_rendered_panel
+          git_ui git_panel::tests::test_toggle_without_repository
+          language buffer_tests::test_bracket_colorization_indices_remain_stable_across_row_chunks
+          language syntax_map::syntax_map_tests::test_markdown_injections_with_same_start_and_different_ends
+          project_panel project_panel_tests::test_focus_follows_mouse_into_blank_area
+          project_panel tests::undo::undo_create_dirty_file
+          workspace pane::tests::test_close_all_items
+          workspace pane::tests::test_dont_save_single_file_reloads_from_disk
+          workspace tests::test_failed_close_window_resets_removing
+          workspace tests::test_no_save_prompt_when_multi_buffer_dirty_items_closed
+          workspace tests::test_prompting_to_save_only_on_last_item_for_entry
+          workspace tests::test_save_prompt_when_dirty_multi_buffer_closed_with_some_of_its_dirty_items_not_present_in_the_pane
+          zed::bin/zed zed::tests::test_open_paths_action
+          zed::bin/zed zed::tests::test_pane_actions
+          zed::bin/zed zed::tests::test_quit_checks_all_workspaces_for_dirty_items
+          zed::bin/zed zed::tests::test_reload_checks_all_workspaces_for_dirty_items
+          zed::bin/zed zed::tests::test_window_edit_state_restoring_disabled
           END
           sed 's/\x1b\[[0-9;]*m//g' tests.log > plain.log
           sed -nE 's/^ *(FAIL|TIMEOUT|SIG[A-Z]+|LEAK-FAIL) +\[[^]]*\] *(\([^)]*\) *)?//p' plain.log | sort -u > failed.txt
           {
             echo "### Known before"
-            grep -F -f known.txt failed.txt || true
+            grep -x -F -f known.txt failed.txt || true
             echo "### New"
-            grep -v -F -f known.txt failed.txt || true
+            grep -v -x -F -f known.txt failed.txt || true
           } | tee -a "$GITHUB_STEP_SUMMARY"
           grep -qE '^ *Summary \[' plain.log || { echo "::error::The tests did not get to their end."; exit 1; }
-          if grep -q -v -F -f known.txt failed.txt; then exit 1; fi
+          if grep -q -v -x -F -f known.txt failed.txt; then exit 1; fi
       - uses: actions/upload-artifact@v6
         if: ${{ !cancelled() }}
         with:
