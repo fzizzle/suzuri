@@ -35,19 +35,28 @@ async fn open<'a>(cx: &'a mut TestAppContext, note: &str) -> Vault<'a> {
         ("code.rs", "fn main() {}\n"),
     ];
     let mut vault = Vault::open(cx, &files, "Note.md", "").await;
-    settings(&mut vault, |content| {
-        content.editor.gutter = Some(settings::GutterContent {
-            line_numbers: Some(false),
-            runnables: Some(false),
-            breakpoints: Some(false),
-            bookmarks: Some(false),
-            folds: Some(false),
-            ..Default::default()
-        });
-        content.git.get_or_insert_default().git_gutter = Some(settings::GitGutterSetting::Hide);
-    });
+    show_gutter(&mut vault, false);
     resize(&mut vault, 900.);
     vault
+}
+
+/// Everything there can be in the gutter, or nothing, without which a note has its column.
+pub(super) fn show_gutter(vault: &mut Vault, is_shown: bool) {
+    settings(vault, |content| {
+        content.editor.gutter = Some(settings::GutterContent {
+            line_numbers: Some(is_shown),
+            runnables: Some(is_shown),
+            breakpoints: Some(is_shown),
+            bookmarks: Some(is_shown),
+            folds: Some(is_shown),
+            ..Default::default()
+        });
+        content.git.get_or_insert_default().git_gutter = Some(if is_shown {
+            settings::GitGutterSetting::TrackedFiles
+        } else {
+            settings::GitGutterSetting::Hide
+        });
+    });
 }
 
 fn settings(vault: &mut Vault, change: impl FnOnce(&mut settings::SettingsContent)) {

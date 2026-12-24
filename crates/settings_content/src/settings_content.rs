@@ -8,6 +8,7 @@ mod language_model;
 pub mod merge_from;
 mod project;
 mod serde_helper;
+mod tab_bar;
 mod terminal;
 mod theme;
 mod title_bar;
@@ -28,6 +29,7 @@ pub use serde_helper::{
     serialize_f32_with_two_decimal_places, serialize_optional_f32_with_two_decimal_places,
 };
 use settings_json::parse_json_with_comments;
+pub use tab_bar::*;
 pub use terminal::*;
 pub use theme::*;
 pub use title_bar::*;

@@ -26,7 +26,7 @@ pub type RangeColors = (
 impl Editor {
     /// Whether the text is a finished page. Nothing can be typed into one, it has no gutter, no
     /// current line and nothing that belongs to the place of the cursor, and an item that is one
-    /// has neither tab bar, toolbar nor status bar around it.
+    /// has neither toolbar nor status bar around it.
     pub fn is_page(&self) -> bool {
         self.addons.values().any(|addon| addon.is_page())
     }
