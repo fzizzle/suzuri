@@ -1,0 +1,296 @@
+//! Where the rows of a derivation are drawn, so that a caller can point at one
+//! of them.
+
+use ratex_layout::{LayoutBox, layout_box::BoxContent};
+use ratex_types::display_item::{DisplayItem, DisplayList};
+
+use crate::cover_rows::blank_rows_of_only_environment;
+
+/// Where a row of a formula is drawn, in em from the top left of the formula.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RowPlace {
+    pub top_em: f32,
+    pub bottom_em: f32,
+    /// Where its first sign starts.
+    pub left_em: f32,
+}
+
+struct Array<'a> {
+    left: f64,
+    width: f64,
+    row_heights: &'a [f64],
+    row_depths: &'a [f64],
+    /// From its top down to the formula's baseline.
+    offset: f64,
+}
+
+/// The places of the rows of `source` that are not empty, or nothing when the
+/// drawing does not have the same rows.
+pub(crate) fn row_places(
+    source: &str,
+    root: &LayoutBox,
+    display_list: &DisplayList,
+) -> Vec<RowPlace> {
+    places(source, root, display_list).unwrap_or_default()
+}
+
+fn places(source: &str, root: &LayoutBox, display_list: &DisplayList) -> Option<Vec<RowPlace>> {
+    let mut blank = blank_rows_of_only_environment(source)?;
+    let mut arrays = Vec::new();
+    find_arrays(root, 0., &mut arrays);
+    // Of several, the source does not tell which one has the rows.
+    let [array] = arrays.as_slice() else {
+        return None;
+    };
+    // The engine leaves out an empty last row.
+    if blank.len() == array.row_heights.len() + 1 && blank.last() == Some(&true) {
+        blank.pop();
+    }
+    if blank.len() != array.row_heights.len() {
+        return None;
+    }
+
+    // The height is the drawing's and not the root's, because the engine moves
+    // a drawing down that reaches above its box.
+    let mut top = display_list.height - array.offset;
+    let mut places = Vec::new();
+    for ((height, depth), blank) in array.row_heights.iter().zip(array.row_depths).zip(blank) {
+        let bottom = top + height + depth;
+        if !blank {
+            let left = display_list
+                .items
+                .iter()
+                .map(origin)
+                .filter(|(x, y)| {
+                    (array.left..array.left + array.width).contains(x) && (top..bottom).contains(y)
+                })
+                .map(|(x, _)| x)
+                .reduce(f64::min)
+                // A row can be there without any ink.
+                .unwrap_or(array.left);
+            places.push(RowPlace {
+                top_em: top as f32,
+                bottom_em: bottom as f32,
+                left_em: left as f32,
+            });
+        }
+        top = bottom;
+    }
+    Some(places)
+}
+
+/// The arrays that stand on the formula's own baseline at its own size.
+fn find_arrays<'a>(layout_box: &'a LayoutBox, left: f64, arrays: &mut Vec<Array<'a>>) {
+    match &layout_box.content {
+        BoxContent::HBox(children) => {
+            let mut left = left;
+            for child in children {
+                find_arrays(child, left, arrays);
+                left += child.width;
+            }
+        }
+        BoxContent::LeftRight {
+            left: delimiter,
+            inner,
+            ..
+        } => find_arrays(inner, left + delimiter.width, arrays),
+        BoxContent::Array {
+            row_heights,
+            row_depths,
+            offset,
+            ..
+        } => arrays.push(Array {
+            left,
+            width: layout_box.width,
+            row_heights,
+            row_depths,
+            offset: *offset,
+        }),
+        _ => {}
+    }
+}
+
+fn origin(item: &DisplayItem) -> (f64, f64) {
+    match item {
+        DisplayItem::GlyphPath { x, y, .. }
+        | DisplayItem::Line { x, y, .. }
+        | DisplayItem::Rect { x, y, .. }
+        | DisplayItem::Path { x, y, .. } => (*x, *y),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{MathStyle, MathTheme, RenderedMath, render_to_svg, row_count, row_starts};
+
+    fn typeset(source: &str) -> RenderedMath {
+        render_to_svg(source, MathStyle::Display, &MathTheme::default())
+            .unwrap_or_else(|error| panic!("{source} should render: {error:#}"))
+    }
+
+    fn assert_in_order(source: &str, rendered: &RenderedMath) {
+        let height = rendered.height_em + rendered.depth_em;
+        let mut last_bottom = 0.;
+        for row in &rendered.rows {
+            assert!(row.top_em >= last_bottom - 0.01, "{source}: {rendered:?}");
+            assert!(row.bottom_em > row.top_em, "{source}: {rendered:?}");
+            assert!((0.0..rendered.width_em).contains(&row.left_em), "{source}");
+            last_bottom = row.bottom_em;
+        }
+        assert!(last_bottom <= height + 0.01, "{source}: {rendered:?}");
+    }
+
+    #[test]
+    fn rows_of_an_aligned_derivation_are_in_order() {
+        let source = r"\begin{aligned} a &= b \\ &= c \\ &= d \end{aligned}";
+        let rendered = typeset(source);
+        assert_eq!(rendered.rows.len(), 3);
+        assert_in_order(source, &rendered);
+    }
+
+    #[test]
+    fn a_row_starts_at_its_first_sign() {
+        let rows = typeset(r"\begin{aligned} a &= x \\ &= x \end{aligned}").rows;
+        assert_eq!(rows.len(), 2);
+        assert!(rows[1].left_em > rows[0].left_em + 0.3, "{rows:?}");
+
+        // What stands beside the rows is on the baseline of one of them.
+        let source = r"y = \begin{cases} a \\ b \\ c \end{cases}";
+        let rows = typeset(source).rows;
+        assert_eq!(rows.len(), 3);
+        assert!(rows[0].left_em > 1.5, "{rows:?}");
+        for row in &rows {
+            assert!((row.left_em - rows[0].left_em).abs() < 0.01, "{rows:?}");
+        }
+    }
+
+    #[test]
+    fn a_matrix_in_a_cell_does_not_hide_the_rows() {
+        let source =
+            r"\begin{aligned} a &= \begin{pmatrix} F \\ G \end{pmatrix} \\ &= c \end{aligned}";
+        let rendered = typeset(source);
+        assert_eq!(rendered.rows.len(), 2);
+        assert_in_order(source, &rendered);
+    }
+
+    #[test]
+    fn a_tall_row_gets_its_full_height() {
+        let source = r"\begin{aligned} a &= b \\ &= \frac{c}{d} \\ &= e \end{aligned}";
+        let rendered = typeset(source);
+        assert_eq!(rendered.rows.len(), 3);
+        assert_in_order(source, &rendered);
+        let height = |index: usize| rendered.rows[index].bottom_em - rendered.rows[index].top_em;
+        assert!(height(1) > height(0) + 0.3);
+    }
+
+    #[test]
+    fn a_fraction_above_the_array_shifts_the_rows() {
+        let array = r"\begin{aligned} a &= b \\ &= c \end{aligned}";
+        let alone = typeset(array);
+        for source in [
+            format!(r"\left( {array} \right."),
+            format!(r"\frac{{\frac{{1}}{{2}}}}{{\frac{{3}}{{4}}}} + {array}"),
+            format!(r"x^{{x^{{x^{{x^x}}}}}} \left\{{ {array} \right\}}"),
+        ] {
+            let rendered = typeset(&source);
+            assert_eq!(rendered.rows.len(), 2, "{source}");
+            assert_in_order(&source, &rendered);
+            assert!(rendered.rows[0].left_em > alone.rows[0].left_em, "{source}");
+            // The baseline is what the rows are placed by.
+            for (row, row_alone) in rendered.rows.iter().zip(&alone.rows) {
+                let above =
+                    |row: &RowPlace, rendered: &RenderedMath| rendered.height_em - row.top_em;
+                assert!((above(row, &rendered) - above(row_alone, &alone)).abs() < 0.01);
+            }
+        }
+    }
+
+    #[test]
+    fn a_formula_without_rows_has_none() {
+        for source in [r"E = mc^2", r"\begin{pmatrix} a & b \end{pmatrix}"] {
+            assert_eq!(typeset(source).rows, [], "{source}");
+        }
+    }
+
+    #[test]
+    fn rows_that_disagree_with_the_source_are_dropped() {
+        for source in [
+            r"\begin{pmatrix} a \\ b \end{pmatrix}",
+            r"\boxed{\begin{aligned} a &= b \\ &= c \end{aligned}}",
+            // Which of the two the rows in the source belong to is not known.
+            r"\begin{pmatrix} a \\ b \end{pmatrix} \begin{aligned} a &= b \\ &= c \end{aligned}",
+            // The only array on the baseline is not the one with those rows.
+            r"\begin{bmatrix} F \\ G \end{bmatrix} = \boxed{\begin{aligned} a &= b \\ &= c \end{aligned}}",
+            r"\boxed{\begin{aligned} a &= b \\ &= c \end{aligned}} = \begin{bmatrix} F \\ G \end{bmatrix}",
+            r"\begin{pmatrix} \begin{cases} a \\ b \end{cases} \\ c \end{pmatrix}",
+        ] {
+            assert_eq!(typeset(source).rows, [], "{source}");
+        }
+    }
+
+    #[test]
+    fn empty_rows_have_no_place() {
+        let source = r"\begin{aligned} a &= b \\ \\ &= c \\ \end{aligned}";
+        let rendered = typeset(source);
+        assert_eq!(row_count(source), 2);
+        assert_eq!(row_starts(source).len(), 2);
+        assert_eq!(rendered.rows.len(), 2);
+        assert_in_order(source, &rendered);
+        assert!(rendered.rows[1].top_em > rendered.rows[0].bottom_em + 0.5);
+    }
+
+    #[test]
+    fn covered_rows_keep_their_places() {
+        let source = r"\begin{aligned} a &= b \\ &= c \\ &= d \end{aligned}";
+        let covered = crate::cover_rows(source, 1).expect("there are rows to cover");
+        let (whole, covered) = (typeset(source).rows, typeset(&covered).rows);
+        assert_eq!(covered.len(), 3);
+        assert_eq!(whole[0], covered[0]);
+        for (whole, covered) in whole.iter().zip(&covered) {
+            assert!((whole.top_em - covered.top_em).abs() < 0.01);
+            assert!((whole.bottom_em - covered.bottom_em).abs() < 0.01);
+        }
+    }
+
+    /// What the formulas gave before their rows were looked for. An engine
+    /// update may change the numbers, looking for rows may not.
+    #[test]
+    fn the_svg_is_unchanged() {
+        for (source, width_em, height_em, depth_em, svg_len) in [
+            (r"E = mc^2", 3.8399456, 0.864108, 0.0, 9120),
+            (
+                r"\sum_{i=1}^{n} i = \frac{n(n+1)}{2}",
+                7.229427,
+                1.731397,
+                1.357669,
+                18124,
+            ),
+            (
+                r"\begin{pmatrix} a & b \\ c & d \end{pmatrix}",
+                3.5213,
+                1.45,
+                0.95003,
+                8585,
+            ),
+            (
+                r"\begin{aligned} a &= b \\ &= c \end{aligned}",
+                2.2946856,
+                1.6,
+                1.1,
+                6188,
+            ),
+        ] {
+            let rendered = typeset(source);
+            for (now, before) in [
+                (rendered.width_em, width_em),
+                (rendered.height_em, height_em),
+                (rendered.depth_em, depth_em),
+            ] {
+                let difference: f32 = now - before;
+                assert!(difference.abs() < 1e-5, "{source}: {now} was {before}");
+            }
+            assert_eq!(rendered.svg.len(), svg_len, "{source}");
+        }
+    }
+}

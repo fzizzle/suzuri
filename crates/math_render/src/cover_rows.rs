@@ -9,6 +9,8 @@ const ROW_ENVIRONMENTS: &[&str] = &["aligned", "align", "align*", "split", "gath
 struct Rows<'a> {
     environment: &'a str,
     rows: Vec<Row>,
+    /// Whether every other environment is inside one of the rows.
+    is_only_environment: bool,
 }
 
 struct Row {
@@ -20,7 +22,9 @@ struct Row {
 /// The same formula with every row after the first `shown` drawn invisibly, so
 /// nothing moves. `None` when it has fewer than two rows.
 pub fn cover_rows(source: &str, shown: usize) -> Option<String> {
-    let Rows { environment, rows } = parse_rows(source)?;
+    let Rows {
+        environment, rows, ..
+    } = parse_rows(source)?;
     let written = written_rows(&rows).collect::<Vec<_>>();
     if written.len() < 2 {
         return None;
@@ -104,6 +108,19 @@ pub fn row_starts(source: &str) -> Vec<usize> {
     })
 }
 
+/// Whether each row is empty, counting the empty ones that [`row_count`] leaves
+/// out. `None` when the formula has no rows to speak of, or has another
+/// environment before, around or after them: which of the two a drawn row
+/// belongs to is not known then.
+pub(crate) fn blank_rows_of_only_environment(source: &str) -> Option<Vec<bool>> {
+    let Rows {
+        rows,
+        is_only_environment,
+        ..
+    } = parse_rows(source)?;
+    is_only_environment.then(|| rows.iter().map(|row| row.blank).collect())
+}
+
 fn written_rows(rows: &[Row]) -> impl Iterator<Item = usize> {
     rows.iter()
         .enumerate()
@@ -114,11 +131,13 @@ fn written_rows(rows: &[Row]) -> impl Iterator<Item = usize> {
 /// The rows of the outermost [`ROW_ENVIRONMENTS`] environment.
 fn parse_rows(source: &str) -> Option<Rows<'_>> {
     let mut tokens = Tokens::new(source);
+    let mut follows_another = false;
     let environment = loop {
-        if let Token::Begin(name) = tokens.next()?.1
-            && ROW_ENVIRONMENTS.contains(&name)
-        {
-            break name;
+        if let Token::Begin(name) = tokens.next()?.1 {
+            if ROW_ENVIRONMENTS.contains(&name) {
+                break name;
+            }
+            follows_another = true;
         }
     };
 
@@ -152,7 +171,13 @@ fn parse_rows(source: &str) -> Option<Rows<'_>> {
             _ => {}
         }
     }
-    Some(Rows { environment, rows })
+    let is_only_environment =
+        !follows_another && !tokens.any(|(_, token)| matches!(token, Token::Begin(_)));
+    Some(Rows {
+        environment,
+        rows,
+        is_only_environment,
+    })
 }
 
 fn row(source: &str, cells: Vec<Range<usize>>) -> Row {
@@ -218,7 +243,7 @@ fn split_labels(cell: &str) -> CellContent {
 }
 
 #[derive(Clone, Copy)]
-enum Token<'a> {
+pub(crate) enum Token<'a> {
     Open,
     Close,
     Begin(&'a str),
@@ -231,13 +256,13 @@ enum Token<'a> {
     Other,
 }
 
-struct Tokens<'a> {
+pub(crate) struct Tokens<'a> {
     source: &'a str,
-    position: usize,
+    pub(crate) position: usize,
 }
 
 impl<'a> Tokens<'a> {
-    fn new(source: &'a str) -> Self {
+    pub(crate) fn new(source: &'a str) -> Self {
         Self {
             source,
             position: 0,

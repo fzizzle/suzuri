@@ -11,6 +11,7 @@ use std::{
 };
 use workspace::searchable::{SearchToken, SearchableItem as _};
 
+mod aim;
 mod ask_again;
 mod before_edit;
 mod callout_title;
@@ -18,6 +19,7 @@ mod comments;
 mod frames_page;
 mod mouse_before_paint;
 mod note_files;
+mod note_menu;
 mod note_place;
 mod number_check;
 mod pdf_page;
@@ -9436,7 +9438,7 @@ async fn test_table_with_math_pipes_renders_and_edits(cx: &mut TestAppContext) {
         table.rows[0][3].clone()
     });
     let editor = cx.editor.downgrade();
-    cx.update(|window, cx| start_cell_edit(editor, cell, window, cx));
+    cx.update(|window, cx| start_cell_edit(editor, cell, None, window, cx));
     cx.update_editor(|editor, window, cx| {
         let cell = editor
             .addon::<LivePreviewAddon>()

@@ -423,7 +423,7 @@ pub(crate) fn register(editor: &mut Editor, cx: &mut Context<Editor>) -> Vec<Sub
 
 /// The start of the line `AskMeLater` is about, or `None` where it can do
 /// nothing.
-fn line_to_ask_about(editor: &Editor, cx: &App) -> Option<Anchor> {
+pub(crate) fn line_to_ask_about(editor: &Editor, cx: &App) -> Option<Anchor> {
     let addon = editor.addon::<LivePreviewAddon>()?;
     addon.markers.as_ref()?;
     // The note's own cursor stays where it was while the reader types in one

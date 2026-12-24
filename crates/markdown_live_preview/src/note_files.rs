@@ -18,7 +18,7 @@ use gpui::{
 use project::{PathChange, Project, Worktree};
 use ui::prelude::*;
 use unicode_normalization::UnicodeNormalization as _;
-use workspace::Workspace;
+use workspace::{Pane, Workspace};
 
 use super::{LivePreviewAddon, apply_decorations, is_note_extension, jump_to_heading, reading};
 
@@ -694,26 +694,57 @@ pub(crate) fn find_file_for_click(
     })
 }
 
+/// Where a file opens that a link leads to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum OpenIn {
+    /// In the pane of the note with the link.
+    Place,
+    /// In the pane to the right of it, which is made when there is none.
+    Beside,
+}
+
+impl OpenIn {
+    /// The pane to ask the workspace for, which has one of its own when that is `None`.
+    pub(crate) fn pane(
+        self,
+        workspace: &mut Workspace,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> Option<WeakEntity<Pane>> {
+        match self {
+            Self::Place => None,
+            Self::Beside => Some(workspace.adjacent_pane(window, cx).downgrade()),
+        }
+    }
+}
+
 /// Opens a file a link leads to. One inside the project opens as its own;
 /// anything else is opened by absolute path, which the workspace adds as a
 /// single-file worktree.
 pub(crate) fn open_file(
     workspace: &mut Workspace,
     path: PathBuf,
+    place: OpenIn,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Task<anyhow::Result<Box<dyn workspace::ItemHandle>>> {
     match workspace.project().read(cx).find_project_path(&path, cx) {
-        Some(project_path) => workspace.open_path(project_path, None, true, window, cx),
+        Some(project_path) => {
+            let pane = place.pane(workspace, window, cx);
+            workspace.open_path(project_path, pane, true, window, cx)
+        }
+        None if place == OpenIn::Beside => workspace.split_abs_path(path, false, window, cx),
         None => workspace.open_abs_path(path, workspace::OpenOptions::default(), window, cx),
     }
 }
 
 /// Opens the note a wikilink names when the opened folder holds none, which is
 /// always so for a note opened on its own.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn open_note_by_name(
     note: &str,
     section: Option<String>,
+    place: OpenIn,
     note_directory: Option<PathBuf>,
     workspace: Entity<Workspace>,
     editor: WeakEntity<Editor>,
@@ -746,7 +777,7 @@ pub(crate) fn open_note_by_name(
             };
             let item = workspace
                 .update_in(cx, |workspace, window, cx| {
-                    open_file(workspace, path, window, cx)
+                    open_file(workspace, path, place, window, cx)
                 })?
                 .await?;
             if let Some(section) = section

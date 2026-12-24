@@ -800,6 +800,7 @@ impl EditorElement {
                 window,
                 cx,
             );
+            editor.follow_aim(event.position, window, cx); // SUZURI
         }
         cx.stop_propagation();
     }
@@ -911,6 +912,9 @@ impl EditorElement {
                         window,
                         cx,
                     );
+                    // SUZURI
+                    editor.follow_aim(event.position, window, cx);
+                    editor.settle_aim(window, cx);
                     editor.selection_drag_state = SelectionDragState::None;
                     cx.stop_propagation();
                     return;
@@ -970,6 +974,7 @@ impl EditorElement {
             _ => {}
         }
 
+        editor.settle_aim(window, cx); // SUZURI
         if end_selection {
             editor.select(SelectPhase::End, window, cx);
         }
@@ -1097,6 +1102,10 @@ impl EditorElement {
         window: &mut Window,
         cx: &mut Context<Editor>,
     ) {
+        // SUZURI
+        if editor.is_still_aimed(event.position, window, cx) {
+            return;
+        }
         if editor.has_autoscroll_request()
             || !editor.has_pending_selection()
                 && matches!(editor.selection_drag_state, SelectionDragState::None)

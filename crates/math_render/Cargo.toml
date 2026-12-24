@@ -15,6 +15,7 @@ doctest = false
 [dependencies]
 anyhow.workspace = true
 gpui.workspace = true
+ratex-font.workspace = true
 ratex-layout.workspace = true
 ratex-parser.workspace = true
 ratex-svg = { workspace = true, features = ["embed-fonts"] }

@@ -51,10 +51,12 @@ use text::Point;
 use ui::{Checkbox, ContextMenu, ContextMenuEntry, ToggleState, prelude::*};
 use util::ResultExt as _;
 
+use aim::{DrawnFormula, OnFormulaPress, PressedSign};
 pub use ask_again::AskMeLater;
 use before_edit::SourceForCommand;
 use callout_title::CalloutTitle;
 pub use frames_page::ExportedPage;
+use note_files::OpenIn;
 use reading::{
     measures::{CODE_SCALE, Measures, TABLE_HEADER_WEIGHT},
     page::{Look, Typesetting},
@@ -1380,6 +1382,10 @@ impl Addon for LivePreviewAddon {
 
     fn settle_opened_place(&self) -> Option<editor::SettleOpenedPlace> {
         Some(reading::settle_opened_place)
+    }
+
+    fn context_menu(&self) -> Option<editor::AddonContextMenu> {
+        Some(note_menu::build)
     }
 
     fn link_at(
@@ -3548,7 +3554,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     .flatten();
                 render_callout_block(
                     *kind,
-                    CalloutTitle::new(title, collapsed, &mut block_math),
+                    CalloutTitle::new(title, collapsed, marker.range.clone(), &mut block_math),
                     body,
                     weak_editor.clone(),
                     marker.range.clone(),
@@ -4911,8 +4917,11 @@ fn fold_placeholder(
         InlineKind::Math { source, style } => {
             let source = source.clone();
             let style = *style;
+            let range = marker.range.clone();
             Arc::new(move |fold_id, _, cx| {
                 let source = source.clone();
+                let editor = editor.clone();
+                let range = range.clone();
                 let is_read = reading::is_read(&editor, cx);
                 at_editor_font_size(move |font_size, cx| {
                     let text_color = cx.theme().colors().editor_foreground;
@@ -4939,14 +4948,21 @@ fn fold_placeholder(
                                 look,
                                 cx,
                             );
+                            let formula = DrawnFormula::new(key.clone(), *width_em, *height_em);
+                            let selector = formula.selector();
                             div()
                                 .relative()
                                 .h(layout.element_height())
                                 .w(layout.width)
                                 .pt(layout.pad_top)
                                 .pb(layout.pad_bottom)
+                                .on_children_prepainted(formula.follow())
+                                .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                                    formula.aim(&editor, &range, event, window, cx)
+                                })
                                 .child(
                                     svg()
+                                        .debug_selector(selector)
                                         .data(document)
                                         .text_color(text_color)
                                         .h(layout.height)
@@ -5640,9 +5656,12 @@ fn fit_table_column_widths(
 
 /// Starts editing a table cell: mounts a focused single-line editor over it,
 /// committing on enter/tab/blur and cancelling on escape.
+///
+/// The cursor goes to the sign of a formula that was `pressed` in it.
 fn start_cell_edit(
     weak_editor: WeakEntity<Editor>,
     cell_range: Range<Anchor>,
+    pressed: Option<PressedSign>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -5656,9 +5675,12 @@ fn start_cell_edit(
     // note: moving the cursor there is handed on by `callout_body_editor`.
     if callout_parent(&weak_editor, cx).is_some() {
         main_editor.update(cx, |editor, cx| {
-            let cell_start = cell_range.start;
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let cell: String = snapshot.text_for_range(cell_range.clone()).collect();
+            let place = pressed.and_then(|pressed| pressed.place_in(&cell));
+            let cursor = cell_range.start.to_offset(&snapshot) + place.unwrap_or(0);
             editor.change_selections(Default::default(), window, cx, |selections| {
-                selections.select_anchor_ranges([cell_start..cell_start]);
+                selections.select_ranges([cursor..cursor]);
             });
         });
         return;
@@ -5692,6 +5714,12 @@ fn start_cell_edit(
     let cell_editor = cx.new(|cx| {
         let mut editor = Editor::single_line(window, cx);
         editor.set_text(text.trim(), window, cx);
+        if let Some(place) = pressed.and_then(|pressed| pressed.place_in(text.trim())) {
+            let place = MultiBufferOffset(place);
+            editor.change_selections(Default::default(), window, cx, |selections| {
+                selections.select_ranges([place..place]);
+            });
+        }
         editor
     });
 
@@ -5743,7 +5771,7 @@ fn start_cell_edit(
                 })
                 .log_err();
                 match next {
-                    Some(next) => start_cell_edit(weak.clone(), next, window, cx),
+                    Some(next) => start_cell_edit(weak.clone(), next, None, window, cx),
                     None => {
                         weak.update(cx, |editor, cx| refocus_main_editor(editor, window, cx))
                             .log_err();
@@ -6777,6 +6805,7 @@ fn render_cell_pieces(
     look: Look,
     space: gpui::AbsoluteLength,
     pieces: &[CellPiece],
+    on_formula_press: OnFormulaPress,
     math_color: Hsla,
     markdown_element: &dyn Fn(&Entity<Markdown>) -> MarkdownElement,
 ) -> AnyElement {
@@ -6815,6 +6844,12 @@ fn render_cell_pieces(
                 CellPiece::Math(key) => {
                     let key = key.clone();
                     let piece_id = SharedString::from(format!("{cell_id}-piece-{index}"));
+                    let on_formula_press = on_formula_press.clone();
+                    let index_among_same = pieces
+                        .iter()
+                        .take(index)
+                        .filter(|piece| matches!(piece, CellPiece::Math(other) if *other == key))
+                        .count();
                     at_editor_font_size(move |font_size, cx| {
                         match cx
                             .try_global::<MathCache>()
@@ -6840,6 +6875,8 @@ fn render_cell_pieces(
                                     look,
                                     cx,
                                 );
+                                let formula = DrawnFormula::new(key.clone(), *width_em, *height_em);
+                                let selector = formula.selector();
                                 div()
                                     .debug_selector(move || piece_id.to_string())
                                     .relative()
@@ -6848,8 +6885,19 @@ fn render_cell_pieces(
                                     .w(layout.width)
                                     .pt(layout.pad_top)
                                     .pb(layout.pad_bottom)
+                                    .on_children_prepainted(formula.follow())
+                                    .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                                        on_formula_press(
+                                            &formula,
+                                            index_among_same,
+                                            event,
+                                            window,
+                                            cx,
+                                        )
+                                    })
                                     .child(
                                         svg()
+                                            .debug_selector(selector)
                                             .data(document)
                                             .text_color(math_color)
                                             .h(layout.height)
@@ -6942,6 +6990,11 @@ fn render_table_block(
         let colors = block_cx.app.theme().colors().clone();
         let style_of_rows = style;
         let text_pressed = Rc::new(std::cell::Cell::new(false));
+        let pressed_sign = Rc::new(std::cell::Cell::new(None));
+        let on_formula_press: OnFormulaPress = Rc::new({
+            let pressed_sign = pressed_sign.clone();
+            move |formula, index, event, _, _| pressed_sign.set(formula.pressed(index, event))
+        });
         let is_read = look.is_reading();
         let cell_markdown_element = |markdown: &Entity<Markdown>, style: &MarkdownStyle| {
             let editor = editor.clone();
@@ -7302,7 +7355,8 @@ fn render_table_block(
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         cx.stop_propagation();
                         if !editable {
-                            start_cell_edit(weak.clone(), normalize_range.clone(), window, cx);
+                            let table = normalize_range.clone();
+                            start_cell_edit(weak.clone(), table, None, window, cx);
                             return;
                         }
                         weak.update(cx, |editor, cx| {
@@ -7337,6 +7391,7 @@ fn render_table_block(
                             look,
                             space,
                             pieces,
+                            on_formula_press.clone(),
                             colors.editor_foreground,
                             &|markdown| {
                                 let style = header_style.as_ref().filter(|_| is_header);
@@ -7350,8 +7405,10 @@ fn render_table_block(
                     .cursor_text()
                     .on_mouse_down(MouseButton::Left, {
                         let text_pressed = text_pressed.clone();
+                        let pressed_sign = pressed_sign.clone();
                         move |_, window, cx| {
                             cx.stop_propagation();
+                            let pressed = pressed_sign.take();
                             // The cell's markdown sees the press first and
                             // claims any press on its text. One it did not
                             // report as plain text landed on a link, which it
@@ -7360,7 +7417,7 @@ fn render_table_block(
                             if window.default_prevented() && !pressed_plain_text {
                                 return;
                             }
-                            start_cell_edit(weak.clone(), cell_range.clone(), window, cx);
+                            start_cell_edit(weak.clone(), cell_range.clone(), pressed, window, cx);
                         }
                     });
             }
@@ -8339,8 +8396,15 @@ fn render_image_block(
                         {
                             addon.selected_image = Some(range);
                         }
-                        let menu =
-                            image_context_menu(image_path, editor.project().cloned(), window, cx);
+                        let project = editor.project().cloned();
+                        let menu = image_context_menu(
+                            cx.weak_entity(),
+                            menu_range.clone(),
+                            image_path,
+                            project,
+                            window,
+                            cx,
+                        );
                         editor.deploy_mouse_context_menu(event.position, menu, window, cx);
                         cx.notify();
                     })
@@ -8825,6 +8889,7 @@ fn open_rendered_link(
         _ => destination.to_string(),
     };
     open_markdown_link_from(
+        OpenIn::Place,
         editor,
         &destination,
         source_note.parent().map(Path::to_path_buf),
@@ -8839,10 +8904,20 @@ fn open_link(
     window: &mut Window,
     cx: &mut App,
 ) {
+    open_link_in(OpenIn::Place, editor, destination, window, cx);
+}
+
+fn open_link_in(
+    place: OpenIn,
+    editor: &WeakEntity<Editor>,
+    destination: &LinkDestination,
+    window: &mut Window,
+    cx: &mut App,
+) {
     match destination {
-        LinkDestination::Wikilink(target) => open_wikilink(editor, target, window, cx),
+        LinkDestination::Wikilink(target) => open_wikilink_in(place, editor, target, window, cx),
         LinkDestination::Markdown(destination) => {
-            open_markdown_link(editor, destination, window, cx)
+            open_markdown_link_from(place, editor, destination, None, window, cx)
         }
     }
 }
@@ -8858,12 +8933,13 @@ fn open_markdown_link(
     window: &mut Window,
     cx: &mut App,
 ) {
-    open_markdown_link_from(editor, destination, None, window, cx);
+    open_markdown_link_from(OpenIn::Place, editor, destination, None, window, cx);
 }
 
 /// `open_markdown_link`, resolving a relative path against `base_directory`
 /// instead of the editor's note when one is given.
 fn open_markdown_link_from(
+    place: OpenIn,
     editor: &WeakEntity<Editor>,
     destination: &str,
     base_directory: Option<PathBuf>,
@@ -9022,7 +9098,7 @@ fn open_markdown_link_from(
                 if let Some(target) = remote_target {
                     return workspace.open_resolved_path(target, window, cx);
                 }
-                note_files::open_file(workspace, path, window, cx)
+                note_files::open_file(workspace, path, place, window, cx)
             })?;
             let item = open.await?;
             if let Some(page_index) = pdf_page_index {
@@ -9047,6 +9123,16 @@ fn open_markdown_link_from(
 /// and only moves the cursor. A name no note answers to is reported in a
 /// toast rather than silently doing nothing.
 fn open_wikilink(editor: &WeakEntity<Editor>, target: &str, window: &mut Window, cx: &mut App) {
+    open_wikilink_in(OpenIn::Place, editor, target, window, cx);
+}
+
+fn open_wikilink_in(
+    place: OpenIn,
+    editor: &WeakEntity<Editor>,
+    target: &str,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let source_note = editor_source_note(editor, cx);
     let body_directory = callout_parent(editor, cx).and_then(|parent| parent.base_directory);
     let editor = &note_editor(editor, cx);
@@ -9072,6 +9158,7 @@ fn open_wikilink(editor: &WeakEntity<Editor>, target: &str, window: &mut Window,
         pdf_page::open_wikilinked_page(
             file,
             page_index,
+            place,
             source_directory,
             workspace,
             editor.clone(),
@@ -9102,6 +9189,7 @@ fn open_wikilink(editor: &WeakEntity<Editor>, target: &str, window: &mut Window,
             note_files::open_note_by_name(
                 note,
                 section,
+                place,
                 source_directory,
                 workspace,
                 editor.clone(),
@@ -9114,7 +9202,8 @@ fn open_wikilink(editor: &WeakEntity<Editor>, target: &str, window: &mut Window,
     };
 
     let open = workspace.update(cx, |workspace, cx| {
-        workspace.open_path(path, None, true, window, cx)
+        let pane = place.pane(workspace, window, cx);
+        workspace.open_path(path, pane, true, window, cx)
     });
     let origin = editor.clone();
     window
@@ -9176,7 +9265,7 @@ fn open_embedded_note(
         return;
     };
     workspace.update(cx, |workspace, cx| {
-        note_files::open_file(workspace, path, window, cx).detach_and_log_err(cx);
+        note_files::open_file(workspace, path, OpenIn::Place, window, cx).detach_and_log_err(cx);
     });
 }
 
@@ -10023,6 +10112,7 @@ fn render_math_block(
         };
 
         let is_read = reading::is_read(&editor, cx);
+        let mut drawn = None;
         let content = match cx
             .try_global::<MathCache>()
             .and_then(|cache| cache.entries.get(&key))
@@ -10045,10 +10135,13 @@ fn render_math_block(
                 if !is_covered {
                     *last_drawing.lock() = Some(drawing);
                 }
+                let formula = DrawnFormula::new(key.clone(), *width_em, *height_em);
+                drawn = Some(formula.clone());
                 div()
                     .relative()
                     .flex_none()
-                    .child(element)
+                    .on_children_prepainted(formula.follow())
+                    .child(element.debug_selector(formula.selector()))
                     // Below its own source the formula is still being written.
                     .children(number_check::mismatch_line(
                         block_cx.block_id,
@@ -10094,6 +10187,13 @@ fn render_math_block(
             .flex()
             .justify_center()
             .items_center()
+            .when_some(drawn, |this, formula| {
+                let editor = editor.clone();
+                let range = range.clone();
+                this.on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                    formula.aim(&editor, &range, event, window, cx)
+                })
+            })
             .when(!below, |this| {
                 this.cursor(reading::widget_cursor(&editor, cx))
                     .on_mouse_down(
@@ -10940,9 +11040,11 @@ fn local_image_path(destination: &str, base_directory: Option<&Path>) -> Option<
     std::fs::canonicalize(&path).ok()
 }
 
-/// The right-click menu for an image widget. Its reveal entry targets the
-/// image file, where the editor's default menu would target the note.
+/// The right-click menu for an image widget. What it copies is the image's
+/// line of the note, which shows the same image where it is pasted.
 fn image_context_menu(
+    editor: WeakEntity<Editor>,
+    range: Range<Anchor>,
     image_path: Option<PathBuf>,
     project: Option<Entity<Project>>,
     window: &mut Window,
@@ -10950,8 +11052,17 @@ fn image_context_menu(
 ) -> Entity<ContextMenu> {
     ContextMenu::build(window, cx, |menu, _, _| {
         let reveal_path = image_path.clone();
-        menu.item(
-            ContextMenuEntry::new(ui::utils::reveal_in_file_manager_label(false))
+        menu.entry("Copy", None, move |_, cx| {
+            let source = editor.read_with(cx, |editor, cx| {
+                let snapshot = editor.buffer().read(cx).snapshot(cx);
+                snapshot.text_for_range(range.clone()).collect::<String>()
+            });
+            if let Some(source) = source.log_err() {
+                cx.write_to_clipboard(ClipboardItem::new_string(source));
+            }
+        })
+        .item(
+            ContextMenuEntry::new("Show in Folder")
                 .disabled(image_path.is_none())
                 .handler(move |_, cx| {
                     let Some(path) = reveal_path.as_deref() else {
@@ -13714,6 +13825,7 @@ fn heading_level(node: tree_sitter::Node) -> u32 {
     6
 }
 
+mod aim;
 mod ask_again;
 mod before_edit;
 mod callout_title;
@@ -13721,6 +13833,7 @@ mod comments;
 mod diagram_tab;
 mod frames_page;
 mod note_files;
+mod note_menu;
 mod number_check;
 mod pdf_page;
 mod question_strip;

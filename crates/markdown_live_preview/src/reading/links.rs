@@ -45,6 +45,21 @@ pub(crate) fn link_at(
         }));
     }
 
+    let destination = link_in_text(markers, offset, snapshot)?;
+    Some(when_free(move |editor, window, cx| {
+        open_link(editor, &destination, window, cx)
+    }))
+}
+
+/// Where the link leads that is written as text at `offset`, not drawn as its label.
+pub(crate) fn link_in_text(
+    markers: &MarkerSet,
+    offset: MultiBufferOffset,
+    snapshot: &MultiBufferSnapshot,
+) -> Option<LinkDestination> {
+    let holds = |range: &Range<Anchor>| {
+        (range.start.to_offset(snapshot)..range.end.to_offset(snapshot)).contains(&offset)
+    };
     let destination = if let Some(range) = markers.link_text.iter().find(|range| holds(range)) {
         let text: String = snapshot.text_for_range(range.clone()).collect();
         let row = range.end.to_point(snapshot).row;
@@ -56,13 +71,11 @@ pub(crate) fn link_at(
     } else if markers.code.iter().any(holds) {
         None
     } else {
-        let column = offset.to_point(snapshot).column as usize;
-        address_at(&line, column).map(str::to_string)
+        let place = offset.to_point(snapshot);
+        let line = line_at(Point::new(place.row, 0), snapshot);
+        address_at(&line, place.column as usize).map(str::to_string)
     }?;
-    let destination = LinkDestination::Markdown(SharedString::from(destination));
-    Some(when_free(move |editor, window, cx| {
-        open_link(editor, &destination, window, cx)
-    }))
+    Some(LinkDestination::Markdown(SharedString::from(destination)))
 }
 
 /// A link that is opened once the editor it was clicked in can be asked again.

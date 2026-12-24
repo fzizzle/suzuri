@@ -49,6 +49,7 @@ pub mod semantic_tokens;
 mod split;
 pub mod split_editor_view;
 
+mod aim; // SUZURI
 mod bookmarks;
 #[cfg(test)]
 mod code_completion_tests;
@@ -867,6 +868,19 @@ impl Editor {
         }
     }
 
+    pub(crate) fn addon_context_menu(
+        &mut self,
+        point: DisplayPoint,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<ui::ContextMenu>> {
+        let menu = self
+            .addons
+            .values()
+            .find_map(|addon| addon.context_menu())?;
+        menu(self, point, window, cx)
+    }
+
     /// Off while Vim takes the keys as commands.
     pub fn input_enabled(&self) -> bool {
         self.input_enabled
@@ -875,6 +889,12 @@ impl Editor {
 
 pub type BeforeEdit = fn(&mut Editor, Option<&dyn Action>, &mut Window, &mut Context<Editor>);
 pub type BeforeSelection = fn(&mut Editor, &mut Context<Editor>);
+pub type AddonContextMenu = fn(
+    &mut Editor,
+    DisplayPoint,
+    &mut Window,
+    &mut Context<Editor>,
+) -> Option<Entity<ui::ContextMenu>>;
 // SUZURI: end
 
 /// Addons allow storing per-editor state in other crates (e.g. Vim)
@@ -913,6 +933,12 @@ pub trait Addon: 'static {
 
     // SUZURI: Runs when a note that opens at a place in it is drawn for the first time.
     fn settle_opened_place(&self) -> Option<SettleOpenedPlace> {
+        None
+    }
+
+    // SUZURI: The menu of a right click, where the editor's own is not what is wanted. When the
+    // function gives none, the editor shows its own.
+    fn context_menu(&self) -> Option<AddonContextMenu> {
         None
     }
 
@@ -1165,6 +1191,7 @@ pub struct Editor {
     hide_local_cursors: bool,        // SUZURI: see `set_show_local_cursors`
     is_over_page_link: bool,         // SUZURI: see `page`
     page_column: Option<PageColumn>, // SUZURI
+    aimed_press: Option<aim::AimedPress>, // SUZURI
     columnar_selection_state: Option<ColumnarSelectionState>,
     add_selections_state: Option<AddSelectionsState>,
     select_next_state: Option<SelectNextState>,
@@ -2558,6 +2585,7 @@ impl Editor {
             hide_local_cursors: false, // SUZURI
             is_over_page_link: false,  // SUZURI
             page_column: None,         // SUZURI
+            aimed_press: None,         // SUZURI
             last_focused_descendant: None,
             buffer: multi_buffer.clone(),
             display_map: display_map.clone(),
