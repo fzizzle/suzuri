@@ -1002,7 +1002,7 @@ fn task(line: &str) -> Option<(&str, &str)> {
     Some((marker, text.trim_start()))
 }
 
-/// Whether there is nothing but tasks, and what is written under each of them.
+/// Whether there is nothing but tasks, and text or lists under each of them.
 pub(super) fn is_only_tasks(markdown: &str) -> bool {
     let (blocks, has_others) = read_blocks(markdown);
     let Some(first) = blocks.first().filter(|block| block.is_task) else {
