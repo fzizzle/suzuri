@@ -101,33 +101,44 @@ fn in_the_long_line(cx: &mut EditorTestContext) -> gpui::Point<Pixels> {
     place("aa\n%%secret%%\nbb\n\na loˇng line\n\ncc", cx)
 }
 
+/// A note stands in a column while nothing is shown in the gutter, and its text starts elsewhere.
+fn put_in_column(is_in_column: bool, cx: &mut EditorTestContext) {
+    cx.update_editor(|editor, _, cx| {
+        editor.set_show_gutter(!is_in_column, cx);
+        assert_eq!(editor.page_column(cx).is_some(), is_in_column);
+    });
+}
+
 #[gpui::test]
 async fn test_a_drag_before_the_paint_ends_where_the_pointer_is(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;
     let none = Modifiers::none();
-    set_note(NOTE, true, &mut cx);
-    let start = place("ˇaa\n%%secret%%\nbb\n\na long line\n\ncc", &mut cx);
-    let inside = in_the_long_line(&mut cx);
-    let past_the_end =
-        place("aa\n%%secret%%\nbb\n\na long lineˇ\n\ncc", &mut cx) + gpui::point(px(60.), px(0.));
-
-    for (to, click_count, selected) in [
-        (inside, 1, "«aa\n%%secret%%\nbb\n\na loˇ»ng line\n\ncc"),
-        (
-            past_the_end,
-            1,
-            "«aa\n%%secret%%\nbb\n\na long lineˇ»\n\ncc",
-        ),
-        (inside, 2, "«aa\n%%secret%%\nbb\n\na longˇ» line\n\ncc"),
-        (inside, 3, "«aa\n%%secret%%\nbb\n\na long line\nˇ»\ncc"),
-    ] {
+    for is_in_column in [false, true] {
+        put_in_column(is_in_column, &mut cx);
         set_note(NOTE, true, &mut cx);
-        let steps = [
-            press(start, MouseButton::Left, click_count, none),
-            drag_to(to, none),
-        ];
-        before_the_next_paint(steps, &mut cx);
-        cx.assert_editor_state(selected);
+        let start = place("ˇaa\n%%secret%%\nbb\n\na long line\n\ncc", &mut cx);
+        let inside = in_the_long_line(&mut cx);
+        let past_the_end = place("aa\n%%secret%%\nbb\n\na long lineˇ\n\ncc", &mut cx)
+            + gpui::point(px(60.), px(0.));
+
+        for (to, click_count, selected) in [
+            (inside, 1, "«aa\n%%secret%%\nbb\n\na loˇ»ng line\n\ncc"),
+            (
+                past_the_end,
+                1,
+                "«aa\n%%secret%%\nbb\n\na long lineˇ»\n\ncc",
+            ),
+            (inside, 2, "«aa\n%%secret%%\nbb\n\na longˇ» line\n\ncc"),
+            (inside, 3, "«aa\n%%secret%%\nbb\n\na long line\nˇ»\ncc"),
+        ] {
+            set_note(NOTE, true, &mut cx);
+            let steps = [
+                press(start, MouseButton::Left, click_count, none),
+                drag_to(to, none),
+            ];
+            before_the_next_paint(steps, &mut cx);
+            cx.assert_editor_state(selected);
+        }
     }
 }
 
@@ -157,29 +168,32 @@ async fn test_columns_end_where_the_pointer_is(cx: &mut TestAppContext) {
         ..Modifiers::secondary_key(cx)
     });
     const PAGE: &str = "ˇaa\nbb\n\na long line\n\ncc";
-    set_note(PAGE, true, &mut cx);
-    let first = place("aˇa\nbb\n\na long line\n\ncc", &mut cx);
-    let long = place("aa\nbb\n\naˇ long line\n\ncc", &mut cx);
-    let inside_long = place("aa\nbb\n\na loˇng line\n\ncc", &mut cx);
-    let past_the_first = gpui::point(inside_long.x, first.y);
-
-    for (from, to, selected) in [
-        (
-            first,
-            inside_long,
-            "new\nnew\na«aˇ»\nb«bˇ»\n\na« loˇ»ng line\n\ncc",
-        ),
-        (
-            long,
-            past_the_first,
-            "new\nnew\na«aˇ»\nb«bˇ»\n\na« loˇ»ng line\n\ncc",
-        ),
-    ] {
+    for is_in_column in [false, true] {
+        put_in_column(is_in_column, &mut cx);
         set_note(PAGE, true, &mut cx);
-        before_the_next_paint([press(from, MouseButton::Left, 1, columns)], &mut cx);
-        let steps = [insert_lines_at_the_top(&mut cx), drag_to(to, columns)];
-        before_the_next_paint(steps, &mut cx);
-        cx.assert_editor_state(selected);
+        let first = place("aˇa\nbb\n\na long line\n\ncc", &mut cx);
+        let long = place("aa\nbb\n\naˇ long line\n\ncc", &mut cx);
+        let inside_long = place("aa\nbb\n\na loˇng line\n\ncc", &mut cx);
+        let past_the_first = gpui::point(inside_long.x, first.y);
+
+        for (from, to, selected) in [
+            (
+                first,
+                inside_long,
+                "new\nnew\na«aˇ»\nb«bˇ»\n\na« loˇ»ng line\n\ncc",
+            ),
+            (
+                long,
+                past_the_first,
+                "new\nnew\na«aˇ»\nb«bˇ»\n\na« loˇ»ng line\n\ncc",
+            ),
+        ] {
+            set_note(PAGE, true, &mut cx);
+            before_the_next_paint([press(from, MouseButton::Left, 1, columns)], &mut cx);
+            let steps = [insert_lines_at_the_top(&mut cx), drag_to(to, columns)];
+            before_the_next_paint(steps, &mut cx);
+            cx.assert_editor_state(selected);
+        }
     }
 }
 
@@ -291,9 +305,8 @@ async fn test_a_link_on_a_page_that_has_changed_is_found(cx: &mut TestAppContext
         let map = editor.display_snapshot(cx);
         let y = editor.window_y_of_text(multi_buffer::Anchor::Min, &map, window, cx);
         let bounds = editor.last_bounds().expect("the page is drawn");
-        let measures = crate::reading::measures::Measures::new(cx);
-        let margin =
-            ((bounds.size.width - measures.column_width()) / 2.).max(measures.least_side_margin());
+        let column = editor.page_column(cx).expect("a page has a column");
+        let margin = (bounds.size.width - column.text_width(bounds.size.width)) / 2.;
         gpui::point(
             bounds.left() + margin + px(80.),
             y.expect("the text is drawn").start + px(8.),

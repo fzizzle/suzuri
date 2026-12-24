@@ -340,3 +340,55 @@ async fn test_a_click_on_a_formula_that_stays_drawn(cx: &mut TestAppContext) {
     click(FORMULA, MathStyle::Inline, sign, Right, &mut cx);
     assert_eq!(cx.display_text(), page);
 }
+
+/// In the column formulas have the size of the words beside them, and stand in the middle or after
+/// the hanging mark of a list. `-` stands for the sign that is clicked, the only one of its kind.
+#[gpui::test]
+async fn test_a_click_on_a_sign_in_the_column(cx: &mut TestAppContext) {
+    const IN_A_FONT: &str = r"\mathrm{A + B \to C - D}";
+    let words = "**bold** word ".repeat(12);
+    let notes = [
+        (
+            format!("So {words}${IN_A_FONT}$ holds.\n"),
+            MathStyle::Inline,
+        ),
+        (
+            format!("- one\n  - {words}${IN_A_FONT}$ holds.\n"),
+            MathStyle::Inline,
+        ),
+        (
+            format!("12. {words}${IN_A_FONT}$ holds.\n"),
+            MathStyle::Inline,
+        ),
+        (format!("$${IN_A_FONT}$$\n\nend\n"), MathStyle::Display),
+        (
+            format!("- one\n\n  $${IN_A_FONT}$$\n\nend\n"),
+            MathStyle::Display,
+        ),
+        (
+            format!("> [!note] **Case** ${IN_A_FONT}$ here\n> text\n"),
+            MathStyle::Inline,
+        ),
+    ];
+    let sign = nth(IN_A_FONT, "-", 0);
+    let mut cx = open("ˇtop\n", cx).await;
+    cx.update_editor(|editor, _, cx| editor.set_show_gutter(false, cx));
+    cx.cx
+        .simulate_resize(gpui::size(gpui::px(1100.), gpui::px(900.)));
+    for (note, style) in notes {
+        for half in [Left, Right] {
+            cx.set_state(&format!("ˇtop\n\n{note}"));
+            draw(&mut cx);
+            let column = cx.update_editor(|editor, _, cx| editor.page_column(cx));
+            assert!(column.is_some(), "the note stands in its column");
+            click(IN_A_FONT, style, sign, half, &mut cx);
+            let place = match half {
+                Left => sign,
+                Right => sign + 1,
+            };
+            let (before, after) = IN_A_FONT.split_at(place);
+            let clicked = note.replace(IN_A_FONT, &format!("{before}ˇ{after}"));
+            cx.assert_editor_state(&format!("top\n\n{clicked}"));
+        }
+    }
+}

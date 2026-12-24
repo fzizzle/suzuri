@@ -369,6 +369,7 @@ impl<'a> Iterator for InlayChunks<'a> {
                             }),
                             constrain_width: false,
                             measured_width: None,
+                            hangs_line: false,
                         });
                         self.highlight_styles.inlay_hint
                     }
@@ -399,6 +400,7 @@ impl<'a> Iterator for InlayChunks<'a> {
                                 }),
                                 constrain_width: false,
                                 measured_width: None,
+                                hangs_line: false,
                             });
                         }
                         self.highlight_styles.inlay_hint

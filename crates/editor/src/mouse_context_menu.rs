@@ -58,7 +58,8 @@ impl MouseContextMenu {
         let editor_snapshot = editor.snapshot(window, cx);
         let content_origin = editor.last_bounds?.origin
             + Point {
-                x: editor.gutter_dimensions.width,
+                // SUZURI: Where the menu is laid out from, or a column would move it away from the mouse.
+                x: editor.gutter_dimensions.full_width(),
                 y: Pixels::ZERO,
             };
         let source_position = editor.to_pixel_point(source, &editor_snapshot, window, cx)?;

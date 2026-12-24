@@ -43,20 +43,33 @@ impl FormulaText {
         self.words.is_empty()
     }
 
-    /// The words over as many rows as they need, in the text style of the
-    /// element around them. That should be [`TextColumn::font`], which formulas
-    /// are lined up with. They are LaTeX until [`set_layer_formulas`] has had them
-    /// typeset.
+    /// The words over as many rows as they need, in an element with this font
+    /// and size. The font should be [`TextColumn::font`] or its italic, because
+    /// formulas and words are put on the baseline of that one. The formulas are
+    /// LaTeX until [`set_layer_formulas`] has had them typeset.
     pub fn render(
         &self,
         column: TextColumn,
+        font: &Font,
+        font_size: Pixels,
         color: Hsla,
         word_gap: Pixels,
+        window: &Window,
         cx: &App,
     ) -> AnyElement {
-        draw_words(&self.words, column.look, color, word_gap, cx)
-            .text_color(color)
-            .into_any_element()
+        let look = column.look;
+        draw_words(
+            &self.words,
+            look,
+            font,
+            font_size,
+            color,
+            word_gap,
+            window,
+            cx,
+        )
+        .text_color(color)
+        .into_any_element()
     }
 
     fn math_keys(&self) -> impl Iterator<Item = &MathKey> {
@@ -99,7 +112,7 @@ pub fn display_formula(latex: &SharedString, column: TextColumn, color: Hsla) ->
                     height_em: *height_em,
                 };
                 drawing
-                    .element(font_size, column.look, Pixels::MAX, color)
+                    .element(font_size, column.look, Pixels::MAX, color, cx)
                     .debug_selector(|| "mdlp-layer-formula".into())
                     .h_auto()
                     .max_w_full()

@@ -14,6 +14,7 @@ use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 mod asked;
 
 use super::*;
+use crate::callout_title::Marks;
 use asked::{PartPath, Statement, fold, is_asking, is_part_name, part_name};
 use page_layer::{TextColumn, text_column};
 
@@ -540,46 +541,70 @@ fn draw(
             Edge::Bottom => this.border_b(STRIP_BORDER),
         })
         .border_color(colors.border_variant)
-        .font(font)
+        .font(font.clone())
         .line_height(context.line_height)
         .text_color(color)
         .cursor_pointer()
         .block_mouse_except_scroll()
         .on_click(on_click)
-        .child(draw_words(words, look, color, space, cx).w(column.width))
+        .child(draw_words(words, look, &font, font_size, color, space, window, cx).w(column.width))
         .into_any_element()
 }
 
-/// Lets words follow each other over as many rows as they need.
+/// Lets words follow each other over as many rows as they need. The element around them has
+/// `font` at `font_size`.
 pub(crate) fn draw_words(
     words: &[Word],
     look: Look,
+    font: &Font,
+    font_size: Pixels,
     color: Hsla,
     word_gap: Pixels,
+    window: &Window,
     cx: &App,
 ) -> gpui::Div {
     h_flex()
         .flex_wrap()
         .gap_x(word_gap)
         .children(words.iter().map(|word| {
-            h_flex()
-                .flex_none()
-                .whitespace_nowrap()
-                .children(word.iter().map(|piece| draw_piece(piece, look, color, cx)))
+            h_flex().flex_none().whitespace_nowrap().children(
+                word.iter()
+                    .map(|piece| draw_piece(piece, look, font, font_size, color, window, cx)),
+            )
         }))
 }
 
-fn draw_piece(piece: &Piece, look: Look, color: Hsla, cx: &App) -> AnyElement {
+fn draw_piece(
+    piece: &Piece,
+    look: Look,
+    font: &Font,
+    font_size: Pixels,
+    color: Hsla,
+    window: &Window,
+    cx: &App,
+) -> AnyElement {
     match piece {
-        Piece::Text { text, style } => div()
-            .when(style.bold, |this| this.font_weight(FontWeight::BOLD))
-            .when(style.italic, |this| this.italic())
-            .when_some(
-                inline_code_font_family(look, cx).filter(|_| style.code),
-                |this, family| this.font_family(family),
+        Piece::Text { text, style } => {
+            let marks = Marks {
+                bold: style.bold,
+                italic: style.italic,
+                code: style.code,
+                struck: false,
+            };
+            let font = level_text::font_with(font, marks, look, cx);
+            level_text::on_baseline(
+                div()
+                    .font(font.clone())
+                    .child(text.clone())
+                    .into_any_element(),
+                text,
+                &[font],
+                font_size,
+                look,
+                window,
+                cx,
             )
-            .child(text.clone())
-            .into_any_element(),
+        }
         Piece::Math(key) => {
             let key = key.clone();
             at_editor_font_size(move |font_size, cx| {

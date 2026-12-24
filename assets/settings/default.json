@@ -185,6 +185,10 @@
     // sides of an equals sign are numbers and they disagree. Hovering over the
     // formula says what each side gives.
     "number_check": false,
+    // SUZURI: Whether a note stands in a column in the middle while it is
+    // written, as wide as in reading mode (`reading.column_width` below).
+    // Without effect while the gutter shows line numbers or anything else.
+    "column": true,
     // SUZURI: How notes look in reading mode (ctrl-e, or cmd-e on macOS).
     "reading": {
       // The font family. Falls back to the UI font family if unset.

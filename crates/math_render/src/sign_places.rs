@@ -16,7 +16,7 @@ use ratex_types::{Color, DisplayItem, PathCommand};
 use crate::{
     MathStyle, RowPlace,
     cover_rows::{Token, Tokens},
-    literal_text,
+    font_spacing, literal_text,
     row_places::row_places,
 };
 
@@ -119,7 +119,10 @@ fn drawn_signs(source: &str, style: MathStyle) -> Option<(Vec<SignPlace>, Vec<Ro
 
 fn parse_apart(source: &str) -> Option<Vec<Node>> {
     let text = format!("{}{source}", " ".repeat(SPACE_BEFORE));
-    literal_text::parse_in_place(&text).ok()
+    let mut nodes = literal_text::parse_in_place(&text).ok()?;
+    // As in the drawing, or everything after an operator would be found too far to the left.
+    font_spacing::space_operators_in_fonts(&mut nodes);
+    Some(nodes)
 }
 
 /// A sign of the source, to which everything belongs that is drawn in its colour.
@@ -791,6 +794,33 @@ mod tests {
         assert_eq!(
             clicked(source, "-", 1),
             ["M(x) = -P(Lˇ-x)", "M(x) = -P(L-ˇx)"]
+        );
+    }
+
+    /// The drawing has room around the operators in a font, so their places have it too.
+    #[test]
+    fn a_click_on_an_operator_in_a_font_leads_to_it() {
+        let source = r"\mathrm{CH_4+2O_2\to CO_2-H}";
+        assert_eq!(
+            written(source),
+            [
+                "C", "H", "4", "+", "2", "O", "2", r"\to", "C", "O", "2", "-", "H"
+            ]
+        );
+        assert_eq!(
+            clicked(source, "-", 0),
+            [
+                r"\mathrm{CH_4+2O_2\to CO_2ˇ-H}",
+                r"\mathrm{CH_4+2O_2\to CO_2-ˇH}"
+            ]
+        );
+        let drawn = crate::render_to_svg(source, MathStyle::Display, &Default::default())
+            .expect("the formula is drawn");
+        let last = signs(source).pop().expect("there are signs");
+        assert!(
+            (last.right - f64::from(drawn.width_em)).abs() < 0.02,
+            "{last:?} ends a drawing {} em wide",
+            drawn.width_em
         );
     }
 

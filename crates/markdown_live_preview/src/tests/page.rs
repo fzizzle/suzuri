@@ -219,7 +219,8 @@ async fn test_a_formula_is_measured_by_its_ink(cx: &mut TestAppContext) {
             .expect("the formula is typeset")
     });
     let em = cx.update(|_, cx| {
-        theme_settings::ThemeSettings::get_global(cx).buffer_font_size(cx) * MATH_FONT_SCALE
+        theme_settings::ThemeSettings::get_global(cx).buffer_font_size(cx)
+            * Look::Writing.formula_scale(cx)
     });
 
     let found = thing("mc^2", &mut cx);
@@ -307,17 +308,23 @@ async fn test_a_picture_and_a_table_are_found(cx: &mut TestAppContext) {
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    let text_left = drawn(&mut cx).text_left();
+    let page = drawn(&mut cx);
+    let middle = (page.text_left() + page.bounds().right()) / 2.;
+    let assert_in_the_middle = |bounds: &Bounds<Pixels>| {
+        let off = (bounds.center().x - middle).abs();
+        assert!(off < px(20.), "{bounds:?} is off {middle:?}");
+    };
 
     let bounds = place_of(&picture, &mut cx);
     // With the border it has when it is selected.
     assert_near(bounds.size.width, px(104.));
-    assert_near(bounds.left(), text_left);
+    assert_in_the_middle(&bounds);
     let found = at(bounds.center().y, &mut cx);
     assert_eq!(read(found, &mut cx), Some((ThingKind::Picture, picture)));
 
     let bounds = place_of("| 1 |", &mut cx);
-    assert_eq!(bounds.left(), text_left);
+    assert!(bounds.size.width < px(400.));
+    assert_in_the_middle(&bounds);
     let found = at(bounds.center().y, &mut cx);
     assert_eq!(
         read(found, &mut cx),

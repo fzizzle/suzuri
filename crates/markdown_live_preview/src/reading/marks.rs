@@ -100,6 +100,7 @@ pub(super) fn placeholder(
         merge_adjacent: false,
         type_tag: Some(TypeId::of::<LivePreviewFoldTag>()),
         collapsed_text: Some(SharedString::from(" ".repeat(spaces))),
+        ..FoldPlaceholder::default()
     };
     (placeholder, hasher.finish())
 }

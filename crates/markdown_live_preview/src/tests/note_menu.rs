@@ -335,7 +335,10 @@ async fn test_the_question_box_opens_at_the_line_of_a_page(cx: &mut TestAppConte
     switch(&mut vault);
     let line = y_of(&mut vault, "para006");
     let left = vault.editor.read_with(vault.cx, |editor, _| {
-        f32::from(editor.window_x_of_lines().expect("the page is drawn"))
+        let left = editor.window_x_of_lines().expect("the page is drawn");
+        let edge = editor.last_bounds().expect("the page is drawn").left();
+        assert!(left > edge + gpui::px(10.), "{left:?} is not in the column");
+        f32::from(left)
     });
     let word = gpui::point(gpui::px(left + 8.), gpui::px(line + 8.));
     click(word, MouseButton::Right, vault.cx);

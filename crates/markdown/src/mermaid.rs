@@ -544,7 +544,12 @@ pub(crate) fn render_mermaid_diagram(
                     &scroll_handle,
                     on_zoom.clone(),
                 )
-                .child(image_element.w(display_size.width).h(display_size.height))
+                .child(
+                    image_element
+                        .w(display_size.width)
+                        .h(display_size.height)
+                        .when(style.centered_diagrams, |image| image.mx_auto()), // SUZURI
+                )
                 .into_any_element();
                 with_mermaid_horizontal_scrollbar(source_offset, &scroll_handle, body, window, cx)
             };

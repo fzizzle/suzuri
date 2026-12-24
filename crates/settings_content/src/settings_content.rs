@@ -1693,6 +1693,12 @@ pub struct MarkdownLivePreviewSettingsContent {
     ///
     /// Default: false
     pub number_check: Option<bool>,
+    // SUZURI: the column while writing.
+    /// Whether a note stands in a column in the middle while it is written, the
+    /// same as in reading mode. Without effect while the gutter shows anything.
+    ///
+    /// Default: true
+    pub column: Option<bool>,
     // SUZURI: reading mode.
     /// How notes look in reading mode.
     pub reading: Option<MarkdownReadingSettingsContent>,
