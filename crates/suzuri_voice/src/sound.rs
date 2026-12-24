@@ -398,12 +398,11 @@ impl Keeper {
             Ok(device) => {
                 self.device = Some(device);
                 self.opened_at = now;
+                // Opening may have taken longer than a device may be silent.
+                self.last_call = now;
                 let was_told = self.told.take().is_some();
                 match self.side {
-                    Side::Microphone => {
-                        self.last_call = now;
-                        self.send(SoundEvent::Listening);
-                    }
+                    Side::Microphone => self.send(SoundEvent::Listening),
                     Side::Speaker if was_told => self.send(SoundEvent::LoudspeakerBack),
                     Side::Speaker => {}
                 }
@@ -1148,6 +1147,28 @@ mod tests {
         assert_eq!(talk.events(), [], "it is told once");
         devices.play(960);
         assert_eq!(talk.next_event(), SoundEvent::LoudspeakerBack);
+    }
+
+    #[test]
+    fn test_a_loudspeaker_that_opens_slowly_is_not_missing() {
+        let devices = FakeDevices::default();
+        let mut talk = devices.start_with(Timings {
+            retry: Duration::ZERO,
+            look: Duration::from_millis(1),
+            no_sound: Duration::from_secs(60),
+            not_playing: Duration::from_secs(1),
+        });
+        assert_eq!(talk.next_event(), SoundEvent::Listening);
+        devices.wait_until_both_are_open();
+        talk.sound.player().play(1, 48_000, &tone(48_000, 0.1));
+        let gate = devices.0.speaker_gate.lock();
+        devices.0.speaker.lock().lose(SoundProblem::NoSpeaker);
+        thread::sleep(Duration::from_millis(1_200));
+        drop(gate);
+        wait_for(|| (devices.0.speaker.lock().openings == 2).then_some(()));
+        devices.play(960);
+        thread::sleep(Duration::from_millis(30));
+        assert_eq!(talk.events(), [SoundEvent::PieceStarted { piece: 1 }]);
     }
 
     #[test]
