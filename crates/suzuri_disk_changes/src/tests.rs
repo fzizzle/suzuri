@@ -1125,3 +1125,69 @@ async fn accents_survive_another_encoding(cx: &mut TestAppContext) {
     answer(&editor, Keeper::take_the_other, cx);
     assert_eq!(page(&editor, cx), theirs);
 }
+
+fn close_tab(
+    workspace: &Entity<Workspace>,
+    cx: &mut VisualTestContext,
+) -> Task<anyhow::Result<()>> {
+    let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+    let close = pane.update_in(cx, |pane, window, cx| {
+        pane.close_active_item(&workspace::CloseActiveItem::default(), window, cx)
+    });
+    cx.run_until_parked();
+    close
+}
+
+fn has_tabs(workspace: &Entity<Workspace>, cx: &VisualTestContext) -> bool {
+    workspace.read_with(cx, |workspace, cx| workspace.active_item(cx).is_some())
+}
+
+#[gpui::test]
+async fn closing_a_tab_can_keep_both(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let cx = &mut cx;
+    write(&editor, "Second.", "Mine.", cx);
+    write_elsewhere(&fs, &NOTE.replace("Second.", "Theirs."), cx).await;
+    wait(SETTLED, cx);
+    let close = close_tab(&workspace, cx);
+    cx.simulate_prompt_answer("Keep both");
+    wait(SETTLED, cx);
+    close.await.unwrap();
+    let both = NOTE.replace("Second.", "Mine.\n\nTheirs.");
+    assert_eq!(file(&fs).await, both);
+    assert!(!has_tabs(&workspace, cx));
+}
+
+/// Closed at once, before what needs no answer was joined by itself.
+#[gpui::test]
+async fn closing_a_tab_at_once_joins_changes_in_different_blocks(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let cx = &mut cx;
+    write(&editor, "Third.", "Mine.", cx);
+    write_elsewhere(&fs, &NOTE.replace("First.", "Theirs."), cx).await;
+    let close = close_tab(&workspace, cx);
+    cx.simulate_prompt_answer("Keep both");
+    wait(SETTLED, cx);
+    close.await.unwrap();
+    let both = NOTE.replace("First.", "Theirs.").replace("Third.", "Mine.");
+    assert_eq!(file(&fs).await, both);
+    assert!(!has_tabs(&workspace, cx));
+}
+
+/// The question can stand there while the two versions are joined behind it.
+#[gpui::test]
+async fn an_answer_that_comes_late_changes_nothing(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let cx = &mut cx;
+    write(&editor, "Third.", "Mine.", cx);
+    write_elsewhere(&fs, &NOTE.replace("First.", "Theirs."), cx).await;
+    let close = close_tab(&workspace, cx);
+    wait(SETTLED, cx);
+    let both = NOTE.replace("First.", "Theirs.").replace("Third.", "Mine.");
+    assert_eq!(file(&fs).await, both);
+    cx.simulate_prompt_answer("Keep both");
+    wait(SETTLED, cx);
+    close.await.unwrap();
+    assert_eq!(file(&fs).await, both);
+    assert!(!has_tabs(&workspace, cx));
+}

@@ -31,7 +31,7 @@ use workspace::{
     notifications::{
         DetachAndPromptErr as _, NotificationId, simple_message_notification::MessageNotification,
     },
-    pane::Event as PaneEvent,
+    pane::{Event as PaneEvent, KeepsBoth},
 };
 
 const LOOK_AGAIN: Duration = Duration::from_millis(250);
@@ -82,6 +82,28 @@ pub fn init(cx: &mut App) {
         },
     )
     .detach();
+}
+
+/// Gives the question of a tab that is being closed the answer that loses nothing.
+struct WhileClosing(WeakEntity<Keeper>);
+
+impl KeepsBoth for WhileClosing {
+    fn can_keep_both(&self, item: &dyn ItemHandle, cx: &App) -> bool {
+        note_buffer(item, cx).is_some_and(|buffer| can_be_joined(buffer.read(cx)))
+    }
+
+    fn keep_both(
+        &self,
+        item: Box<dyn ItemHandle>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<bool>> {
+        self.0
+            .update(cx, |keeper, cx| {
+                keeper.keep_both_while_closing(item, window, cx)
+            })
+            .unwrap_or_else(|error| Task::ready(Err(error)))
+    }
 }
 
 /// Why something on a page is not in its file.
@@ -159,6 +181,8 @@ impl Keeper {
     }
 
     fn watch_pane(pane: &Entity<Pane>, window: &mut Window, cx: &mut Context<Self>) {
+        let while_closing = Rc::new(WhileClosing(cx.weak_entity()));
+        pane.update(cx, |pane, _| pane.set_keeps_both(while_closing));
         cx.subscribe_in(pane, window, |keeper, _, event, window, cx| {
             // `ChangeItemTitle` is sent whenever an item may have become dirty or clean, or
             // its file has changed.
@@ -606,37 +630,46 @@ impl Keeper {
         }
         let is_told = self.is_told(key, cx);
         self.run(key, window, cx, async move |item, project, keeper, cx| {
-            if !is_told {
-                // Saved by hand before it was certain that this is not our own saving.
-                cx.background_executor().timer(AT_REST).await;
-                if cx.update(|_, cx| trouble(item.as_ref(), cx))? != Some(Trouble::Changed) {
-                    save(item.as_ref(), project, cx).await?;
-                    return Ok(None);
-                }
-            }
-            loop {
-                let base = keeper.read_with(cx, |keeper, _| keeper.base(key))?;
-                let versions = Versions::of(item.as_ref(), base, cx).await?;
-                if !versions.are_latest(cx).await {
-                    continue;
-                }
-                let is_on_page = keeper.update_in(cx, |keeper, window, cx| {
-                    let is_on_page = keeper.put_on_page(key, &versions, cx);
-                    if is_on_page
-                        && shows_the_place
-                        && let Some(place) = versions.joined.other_version_at
-                        && let Some(editor) = item.downcast::<Editor>()
-                    {
-                        show_place(&editor, place, window, cx);
-                    }
-                    is_on_page
-                })?;
-                if is_on_page {
-                    save(item.as_ref(), project, cx).await?;
-                    return cx.update(|_, cx| versions.message(item.as_ref(), cx));
-                }
-            }
+            put_both_together(
+                item.as_ref(),
+                project,
+                keeper,
+                key,
+                is_told,
+                shows_the_place,
+                cx,
+            )
+            .await
         });
+    }
+
+    /// Resolves to whether nothing is left that the file does not have.
+    fn keep_both_while_closing(
+        &mut self,
+        item: Box<dyn ItemHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<bool>> {
+        let key = note_key(item.as_ref(), cx);
+        cx.spawn_in(window, async move |keeper, cx| {
+            // They may be put together behind the question at this very moment.
+            wait_while_busy(&keeper, key, cx).await?;
+            if !cx.update(|_, cx| item.is_dirty(cx))? {
+                return Ok(true);
+            }
+            keeper.update_in(cx, |keeper, window, cx| {
+                keeper.check_all(window, cx);
+                let is_told = keeper.is_told(key, cx);
+                keeper.run(key, window, cx, async move |item, project, keeper, cx| {
+                    let item = item.as_ref();
+                    put_both_together(item, project, keeper, key, is_told, false, cx).await?;
+                    // The page is gone before anything said about it is read.
+                    Ok(None)
+                });
+            })?;
+            wait_while_busy(&keeper, key, cx).await?;
+            cx.update(|_, cx| !item.is_dirty(cx))
+        })
     }
 
     fn take_the_other(&mut self, key: EntityId, window: &mut Window, cx: &mut Context<Self>) {
@@ -673,6 +706,60 @@ impl Keeper {
             Ok(None)
         });
     }
+}
+
+async fn put_both_together(
+    item: &dyn ItemHandle,
+    project: Entity<Project>,
+    keeper: &WeakEntity<Keeper>,
+    key: EntityId,
+    is_told: bool,
+    shows_the_place: bool,
+    cx: &mut AsyncWindowContext,
+) -> Result<Option<SharedString>> {
+    if !is_told {
+        // Asked for before it was certain that this is not our own saving.
+        cx.background_executor().timer(AT_REST).await;
+        if cx.update(|_, cx| trouble(item, cx))? != Some(Trouble::Changed) {
+            save(item, project, cx).await?;
+            return Ok(None);
+        }
+    }
+    loop {
+        let base = keeper.read_with(cx, |keeper, _| keeper.base(key))?;
+        let versions = Versions::of(item, base, cx).await?;
+        if !versions.are_latest(cx).await {
+            continue;
+        }
+        let is_on_page = keeper.update_in(cx, |keeper, window, cx| {
+            let is_on_page = keeper.put_on_page(key, &versions, cx);
+            if is_on_page
+                && shows_the_place
+                && let Some(place) = versions.joined.other_version_at
+                && let Some(editor) = item.downcast::<Editor>()
+            {
+                show_place(&editor, place, window, cx);
+            }
+            is_on_page
+        })?;
+        if is_on_page {
+            save(item, project, cx).await?;
+            return cx.update(|_, cx| versions.message(item, cx));
+        }
+    }
+}
+
+async fn wait_while_busy(
+    keeper: &WeakEntity<Keeper>,
+    key: EntityId,
+    cx: &mut AsyncWindowContext,
+) -> Result<()> {
+    while keeper.read_with(cx, |keeper, _| {
+        keeper.notes.get(&key).is_some_and(|note| note.is_busy)
+    })? {
+        cx.background_executor().timer(LOOK_AGAIN).await;
+    }
+    Ok(())
 }
 
 /// Finds out what became of the two versions of a note. What can be put together without
