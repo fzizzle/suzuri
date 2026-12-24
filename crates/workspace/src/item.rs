@@ -300,6 +300,12 @@ pub trait Item: Focusable + EventEmitter<Self::Event> + Render + Sized {
         false
     }
 
+    // SUZURI: Looks at the files that are about to be written over. A change to one is reported
+    // with a delay, or never. Afterwards `has_conflict` knows of it.
+    fn look_at_files(&mut self, _cx: &mut Context<Self>) -> Task<()> {
+        Task::ready(())
+    }
+
     fn save(
         &mut self,
         _options: SaveOptions,
@@ -541,6 +547,7 @@ pub trait ItemHandle: 'static + Send {
     fn has_conflict(&self, cx: &App) -> bool;
     fn can_save(&self, cx: &App) -> bool;
     fn can_save_as(&self, cx: &App) -> bool;
+    fn look_at_files(&self, cx: &mut App) -> Task<()>; // SUZURI
     fn save(
         &self,
         options: SaveOptions,
@@ -1099,6 +1106,11 @@ impl<T: Item> ItemHandle for Entity<T> {
 
     fn can_save_as(&self, cx: &App) -> bool {
         self.read(cx).can_save_as(cx)
+    }
+
+    // SUZURI
+    fn look_at_files(&self, cx: &mut App) -> Task<()> {
+        self.update(cx, |item, cx| item.look_at_files(cx))
     }
 
     fn save(

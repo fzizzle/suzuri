@@ -2257,6 +2257,16 @@ impl Pane {
             }
             return Ok(true);
         };
+        // SUZURI: begin. Another version that nobody has heard of yet is not written over.
+        let looks_at_files = cx.update(|_window, cx| match save_intent {
+            SaveIntent::Save | SaveIntent::FormatAndSave | SaveIntent::SaveWithoutFormat => true,
+            SaveIntent::SaveAs | SaveIntent::Overwrite => false,
+            _ => item.is_dirty(cx),
+        })?;
+        if looks_at_files {
+            cx.update(|_window, cx| item.look_at_files(cx))?.await;
+        }
+        // SUZURI: end
         let Some(item_ix) = pane.read_with(cx, |pane, _| pane.index_for_item(item)) else {
             return Ok(true);
         };

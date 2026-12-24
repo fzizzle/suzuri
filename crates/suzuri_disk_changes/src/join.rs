@@ -18,9 +18,17 @@ pub(crate) struct Joined {
     pub(crate) other_version_at: Option<usize>,
 }
 
-/// Without a `base`, the text both versions started from, nobody can tell which of them
-/// was changed: everything that differs is kept twice.
-pub(crate) fn join(base: Option<&str>, ours: &str, theirs: &str) -> Joined {
+/// The text both versions started from.
+#[derive(Clone, Copy)]
+pub(crate) struct Base<'a> {
+    pub(crate) text: &'a str,
+    /// The blocks that came from the file. All others were written here.
+    pub(crate) read: &'a HashSet<String>,
+}
+
+/// Without a `base`, nobody can tell which of the versions was changed: everything that
+/// differs is kept twice.
+pub(crate) fn join(base: Option<Base>, ours: &str, theirs: &str) -> Joined {
     let ours = Blocks::of(ours);
     let theirs = Blocks::of(theirs);
     let mut page = Page {
@@ -28,15 +36,65 @@ pub(crate) fn join(base: Option<&str>, ours: &str, theirs: &str) -> Joined {
         is_clean: ours.is_whole && theirs.is_whole && !ours.is_empty() && !theirs.is_empty(),
         other_version_at: None,
     };
-    if let Some(base) = base {
-        let base = Blocks::of(base);
+    if let Some(Base { text, read }) = base {
+        let base = Blocks::of(text);
         page.is_clean &= base.is_whole;
-        page.place_changes(&base.blocks, &ours.blocks, &theirs.blocks);
+        page.place_changes(&base.blocks, &ours.blocks, &theirs.blocks, read);
     } else {
         page.is_clean = false;
         page.place_both(&ours.blocks, &theirs.blocks);
     }
     page.finish(&ours, &theirs)
+}
+
+pub(crate) fn blocks(text: &str) -> HashSet<String> {
+    new_blocks("", text).into_iter().collect()
+}
+
+/// The blocks of `after` that are not in `before`.
+pub(crate) fn new_blocks(before: &str, after: &str) -> Vec<String> {
+    let before = Blocks::of(before);
+    let after = Blocks::of(after);
+    let known = texts(&before.blocks);
+    after
+        .blocks
+        .iter()
+        .filter(|block| !known.contains(block.text))
+        .map(|block| block.text.to_string())
+        .collect()
+}
+
+fn texts<'a>(blocks: &[Block<'a>]) -> HashSet<&'a str> {
+    blocks.iter().map(|block| block.text).collect()
+}
+
+/// Whether something that was written here is gone in `after`, and not only put in other words.
+/// `read` is what came from the file.
+pub(crate) fn takes_out(before: &str, after: &str, read: &HashSet<String>) -> bool {
+    let before = Blocks::of(before).blocks;
+    let after = Blocks::of(after).blocks;
+    let left = texts(&after);
+    changes(&before, &after).into_iter().any(|change| {
+        let new = &after[change.new];
+        before[change.old].iter().any(|old| {
+            let is_reworded = new
+                .iter()
+                .any(|new| !read.contains(new.text) && has_words_of(new.text, old.text));
+            is_taken_out(old, &left, read) && !is_reworded
+        })
+    })
+}
+
+fn is_taken_out(block: &Block, left: &HashSet<&str>, read: &HashSet<String>) -> bool {
+    !read.contains(block.text) && !left.contains(block.text)
+}
+
+/// Whether at least half of the words of `old` are in `new`.
+fn has_words_of(new: &str, old: &str) -> bool {
+    let new = new.split_whitespace().collect::<HashSet<_>>();
+    let count = old.split_whitespace().count();
+    let kept = old.split_whitespace().filter(|word| new.contains(word));
+    kept.count() * 2 >= count
 }
 
 #[derive(Clone, Copy)]
@@ -247,6 +305,19 @@ fn meet(one: &Range<usize>, other: &Range<usize>) -> bool {
     one == other || (one.start < other.end && other.start < one.end)
 }
 
+/// Whether `theirs` can be the beginning of a file that was not written to its end: the last
+/// blocks are missing, or the last one stops in the middle.
+fn is_cut_off(base: &[Block], theirs: &[Block], change: &Change) -> bool {
+    let old = &base[change.old.clone()];
+    let new = &theirs[change.new.clone()];
+    let left = texts(theirs);
+    let is_shorter = new.len() < old.len() && old.iter().any(|block| !left.contains(block.text));
+    let stops = new.last().zip(old.last()).is_some_and(|(new, old)| {
+        new.gap.is_empty() && new.text != old.text && old.text.starts_with(new.text)
+    });
+    change.old.end == base.len() && (is_shorter || stops)
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Side {
     Ours,
@@ -261,9 +332,20 @@ struct Page<'a> {
 }
 
 impl<'a> Page<'a> {
-    fn place_changes(&mut self, base: &[Block], ours: &[Block<'a>], theirs: &[Block<'a>]) {
+    fn place_changes(
+        &mut self,
+        base: &[Block],
+        ours: &[Block<'a>],
+        theirs: &[Block<'a>],
+        read: &HashSet<String>,
+    ) {
         let mut our_changes = changes(base, ours).into_iter().peekable();
-        let mut their_changes = changes(base, theirs).into_iter().peekable();
+        let their_changes = changes(base, theirs);
+        let they_are_cut_off = their_changes
+            .last()
+            .is_some_and(|change| is_cut_off(base, theirs, change));
+        let mut their_changes = their_changes.into_iter().peekable();
+        let left_by_them = texts(theirs);
         // Up to here everything is placed.
         let mut in_base = 0;
         let mut in_ours = 0;
@@ -304,6 +386,11 @@ impl<'a> Page<'a> {
             };
             let our_part = part(in_ours, our_length_change);
             let their_part = part(in_theirs, their_length_change);
+            // A program that writes back an old copy has not seen what was written here since.
+            let they_take_out = (they_are_cut_off && their_changes.peek().is_none())
+                || base[place.clone()]
+                    .iter()
+                    .any(|block| is_taken_out(block, &left_by_them, read));
             self.blocks.extend(&ours[in_ours..our_part.start]);
             in_base = place.end;
             in_ours = our_part.end;
@@ -313,7 +400,7 @@ impl<'a> Page<'a> {
             let their_blocks = &theirs[their_part];
             let side = match (our_length_change, their_length_change) {
                 (Some(_), None) => Side::Ours,
-                (None, Some(_)) => Side::Theirs,
+                (None, Some(_)) if !they_take_out => Side::Theirs,
                 _ if is_same(our_blocks, their_blocks) => {
                     self.blocks.extend(our_blocks);
                     continue;
@@ -409,6 +496,13 @@ mod tests {
     use super::*;
 
     const NOTE: &str = "# Beam\n\nFirst.\n\nSecond.\n\nThird.\n\nFourth.\n\nFifth.\n";
+
+    /// With a base that nobody has changed here since it was read.
+    fn join(base: Option<&str>, ours: &str, theirs: &str) -> Joined {
+        let read = super::blocks(base.unwrap_or_default());
+        let base = base.map(|text| Base { text, read: &read });
+        super::join(base, ours, theirs)
+    }
 
     fn blocks(text: &str) -> Vec<&str> {
         Blocks::of(text)
@@ -522,6 +616,73 @@ mod tests {
             &format!("{NOTE}\nTheirs.\n"),
         );
         assert_asks(NOTE, &second, "");
+    }
+
+    #[test]
+    fn what_was_written_here_is_not_taken_out() {
+        let read = super::blocks(NOTE);
+        let saved = NOTE.replace("First.", "First.\n\nWritten here.");
+        let base = Some(Base {
+            text: &saved,
+            read: &read,
+        });
+        let ours = saved.replace("Fourth.", "Fourth, by hand.");
+        let more = NOTE.replace("First.", "First.\n\nTheirs.");
+        for (theirs, expected) in [
+            (NOTE, ours.clone()),
+            (
+                more.as_str(),
+                ours.replace("Written here.", "Written here.\n\nTheirs."),
+            ),
+        ] {
+            let joined = super::join(base, &ours, theirs);
+            assert!(!joined.is_clean);
+            assert_eq!(joined.text, expected);
+        }
+
+        // What was read can be deleted, and what was written here can be moved.
+        for theirs in [
+            saved.replace("Second.\n\n", ""),
+            saved
+                .replace("Written here.\n\n", "")
+                .replace("Second.", "Second.\n\nWritten here."),
+        ] {
+            assert!(super::join(base, &ours, &theirs).is_clean, "{theirs}");
+        }
+    }
+
+    #[test]
+    fn a_file_that_ends_early_is_not_joined() {
+        let ours = NOTE.replace("First.", "First, by hand.");
+        for end in ["Third.\n\n", "Fourth.\n\n", "Fif", "Four"] {
+            let theirs = &NOTE[..NOTE.find(end).unwrap() + end.len()];
+            let joined = join(Some(NOTE), &ours, theirs);
+            assert!(!joined.is_clean, "{theirs}");
+            for block in blocks(&ours) {
+                assert!(blocks(&joined.text).contains(&block), "{block} is lost");
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_taken_out_is_told_from_what_is_reworded() {
+        let read = super::blocks(NOTE);
+        let before = NOTE.replace("First.", "First.\n\nThe plate cools in air.");
+        for after in [
+            NOTE.to_string(),
+            NOTE.replace("First.", "First.\n\nSomething else entirely."),
+        ] {
+            assert!(takes_out(&before, &after, &read), "{after}");
+        }
+        for after in [
+            before.replace("cools", "cools down"),
+            before.replace("Second.\n\n", ""),
+            before.clone(),
+        ] {
+            assert!(!takes_out(&before, &after, &read), "{after}");
+        }
+        let longer = NOTE.replace("Fifth.", "Fifth. And more.");
+        assert!(takes_out(&longer, NOTE, &read));
     }
 
     #[test]
@@ -641,7 +802,8 @@ mod tests {
             }
             if !versions.iter().any(|version| version.is_empty()) {
                 assert_eq!(join(Some(&base), &ours, &base).text, ours);
-                assert_eq!(join(Some(&base), &base, &theirs).text, theirs);
+                let joined = join(Some(&base), &base, &theirs);
+                assert!(!joined.is_clean || joined.text == theirs);
             }
         }
         assert!(joined_cleanly > 300, "only {joined_cleanly} joined");

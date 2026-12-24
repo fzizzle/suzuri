@@ -44,6 +44,7 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 use text::{BufferId, BufferSnapshot, OffsetRangeExt, Selection, ToPoint as _};
 use ui::{IconDecorationKind, prelude::*};
@@ -979,6 +980,50 @@ impl Item for Editor {
         }
     }
 
+    // SUZURI
+    fn look_at_files(&mut self, cx: &mut Context<Self>) -> Task<()> {
+        let buffers = self
+            .buffer()
+            .read(cx)
+            .all_buffers()
+            .into_iter()
+            .map(|buffer| buffer.read(cx).base_buffer().unwrap_or(buffer))
+            .filter(|buffer| !buffer.read(cx).has_conflict())
+            .collect::<HashSet<_>>();
+        let refreshes = refresh_files(&buffers, cx);
+        cx.spawn(async move |_, cx| {
+            for refresh in refreshes {
+                // Fails for a file that was deleted, which its buffer knows then.
+                refresh.await.ok();
+            }
+            for buffer in buffers {
+                // What Suzuri itself has just written looks like a change until it is done.
+                for _ in 0..OWN_SAVE_CHECKS {
+                    if !buffer.read_with(cx, |buffer, _| has_newer_file(buffer)) {
+                        break;
+                    }
+                    cx.background_executor().timer(OWN_SAVE_CHECK).await;
+                }
+                let reload = buffer.update(cx, |buffer, cx| {
+                    if !has_newer_file(buffer) {
+                        return None;
+                    }
+                    if buffer.is_dirty() {
+                        // Its time can be earlier, which a buffer does not take for a change.
+                        buffer.set_conflict();
+                        cx.notify();
+                        return None;
+                    }
+                    Some(buffer.reload(cx))
+                });
+                if let Some(reload) = reload {
+                    // Called off when the buffer is loaded again by somebody else.
+                    reload.await.ok();
+                }
+            }
+        })
+    }
+
     fn save(
         &mut self,
         options: SaveOptions,
@@ -1047,19 +1092,7 @@ impl Item for Editor {
             // due in between would overwrite it, so look at the files first.
             let mut buffers_to_save = buffers_to_save;
             if options.autosave {
-                let refreshes = cx.update(|_, cx| {
-                    buffers_to_save
-                        .iter()
-                        .filter_map(|buffer| {
-                            let file = File::from_dyn(buffer.read(cx).file())?;
-                            let (worktree, path) = (file.worktree.clone(), file.path.clone());
-                            file.disk_state.mtime()?;
-                            worktree.update(cx, |worktree, cx| {
-                                Some(worktree.as_local()?.refresh_entry(path, None, cx))
-                            })
-                        })
-                        .collect::<Vec<_>>()
-                })?;
+                let refreshes = cx.update(|_, cx| refresh_files(&buffers_to_save, cx))?;
                 for refresh in refreshes {
                     // Fails for a file that was deleted, which is checked for below.
                     refresh.await.ok();
@@ -1069,14 +1102,7 @@ impl Item for Editor {
                         let is_deleted = buffer
                             .file()
                             .is_some_and(|file| file.disk_state().is_deleted());
-                        // A file that came from another computer keeps the time at which it
-                        // was written there, which can be before it was last saved here.
-                        let is_older = buffer
-                            .file()
-                            .and_then(|file| file.disk_state().mtime())
-                            .zip(buffer.saved_mtime())
-                            .is_some_and(|(mtime, saved)| saved.bad_is_greater_than(mtime));
-                        !buffer.has_conflict() && !is_deleted && !is_older
+                        !buffer.has_conflict() && !is_deleted && !has_newer_file(buffer)
                     })
                 });
             }
@@ -2446,6 +2472,40 @@ fn path_for_file<'a>(
     }
 }
 
+/// SUZURI: How often, and how long after each other, a file is looked at again that may be one
+/// that Suzuri is writing.
+const OWN_SAVE_CHECKS: usize = 5;
+const OWN_SAVE_CHECK: Duration = Duration::from_millis(100);
+
+/// SUZURI: Has the worktrees read again when the files of `buffers` were changed.
+fn refresh_files(
+    buffers: &HashSet<Entity<Buffer>>,
+    cx: &mut App,
+) -> Vec<Task<Result<Option<project::Entry>>>> {
+    buffers
+        .iter()
+        .filter_map(|buffer| {
+            let file = File::from_dyn(buffer.read(cx).file())?;
+            let (worktree, path) = (file.worktree.clone(), file.path.clone());
+            worktree.update(cx, |worktree, cx| {
+                Some(worktree.as_local()?.refresh_entry(path, None, cx))
+            })
+        })
+        .collect()
+}
+
+/// SUZURI: Whether the file is not the one that was last loaded or saved here. One that came from
+/// another computer keeps the time at which it was written there, which can be earlier.
+fn has_newer_file(buffer: &Buffer) -> bool {
+    buffer.file().is_some_and(|file| {
+        file.is_local()
+            && file
+                .disk_state()
+                .mtime()
+                .is_some_and(|mtime| buffer.saved_mtime() != Some(mtime))
+    })
+}
+
 /// Restores serialized buffer contents by overwriting the buffer with saved text.
 /// This is somewhat wasteful since we load the whole buffer from disk then overwrite it,
 /// but keeps implementation simple as we don't need to persist all metadata from loading
@@ -2460,6 +2520,9 @@ fn restore_serialized_buffer_contents(
     // the next edit will mark the buffer as dirty/conflicted.
     if mtime.is_some() {
         buffer.did_reload(buffer.version(), buffer.line_ending(), mtime, cx);
+    // SUZURI: There was no file when the text was stored, so this one is somebody else's.
+    } else if buffer.saved_mtime().is_some() && buffer.text() != contents {
+        buffer.set_conflict();
     }
     buffer.set_text(contents, cx);
     if let Some(entry) = buffer.peek_undo_stack() {

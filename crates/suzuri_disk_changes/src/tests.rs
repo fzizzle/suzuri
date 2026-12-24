@@ -896,3 +896,232 @@ fn says_when() {
     assert_eq!(when(at(22, 23, 59), now), "yesterday at 23:59");
     assert_eq!(when(at(3, 9, 0), now), "on 3 December");
 }
+
+/// Saving by hand looks at the file as autosave does.
+#[gpui::test]
+async fn saving_by_hand_notices_a_change_not_yet_reported(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let cx = &mut cx;
+    fs.pause_events();
+    write(&editor, "Second.", "Mine.", cx);
+    write_elsewhere(&fs, &NOTE.replace("Second.", "Theirs."), cx).await;
+    cx.dispatch_action(Save { save_intent: None });
+    wait(SETTLED, cx);
+    assert!(!cx.has_pending_prompt());
+    let both = NOTE.replace("Second.", "Mine.\n\nTheirs.");
+    assert_eq!(file(&fs).await, both);
+    assert_eq!(page(&editor, cx), both);
+    assert!(!is_told(&workspace, &editor, cx));
+
+    // A page nobody has typed in follows the file.
+    let elsewhere = both.replace("Fourth.", "Even more.");
+    set_earlier_time(&fs);
+    write_elsewhere(&fs, &elsewhere, cx).await;
+    cx.dispatch_action(Save { save_intent: None });
+    wait(SETTLED, cx);
+    assert_eq!(file(&fs).await, elsewhere);
+    assert_eq!(page(&editor, cx), elsewhere);
+}
+
+#[gpui::test]
+async fn closing_a_tab_notices_a_change_not_yet_reported(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    close_before_the_change_is_reported(&fs, &workspace, &editor, &mut cx).await;
+}
+
+#[gpui::test]
+async fn closing_a_tab_notices_an_unreported_change_with_an_earlier_time(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    set_earlier_time(&fs);
+    close_before_the_change_is_reported(&fs, &workspace, &editor, &mut cx).await;
+}
+
+async fn close_before_the_change_is_reported(
+    fs: &FakeFs,
+    workspace: &Entity<Workspace>,
+    editor: &Entity<Editor>,
+    cx: &mut VisualTestContext,
+) {
+    fs.pause_events();
+    write(editor, "Second.", "Mine.", cx);
+    let elsewhere = NOTE.replace("Second.", "Theirs.");
+    write_elsewhere(fs, &elsewhere, cx).await;
+    let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+    let close = pane.update_in(cx, |pane, window, cx| {
+        pane.close_active_item(&workspace::CloseActiveItem::default(), window, cx)
+    });
+    // Before autosave is due.
+    for _ in 0..8 {
+        wait(Duration::from_millis(100), cx);
+    }
+    assert_eq!(file(fs).await, elsewhere);
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    close.await.unwrap();
+    assert!(page(editor, cx).contains("Mine."));
+}
+
+/// An agent that read the note before the student went on writing in it writes its copy back.
+#[gpui::test]
+async fn an_old_copy_does_not_take_out_what_was_written_here(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let cx = &mut cx;
+    write(&editor, "First.", "First.\n\nWritten here.", cx);
+    wait(SETTLED, cx);
+    let saved = page(&editor, cx);
+    assert_eq!(file(&fs).await, saved);
+
+    write(&editor, "Fourth.", "Mine.", cx);
+    let old_copy = NOTE.replace("# Beam", "# Beams");
+    write_elsewhere(&fs, &old_copy, cx).await;
+    wait(SETTLED, cx);
+    assert!(is_told(&workspace, &editor, cx));
+    assert_eq!(file(&fs).await, old_copy);
+    answer(&editor, keep_both, cx);
+    let both = saved
+        .replace("# Beam", "# Beams")
+        .replace("Fourth.", "Mine.");
+    assert_eq!(page(&editor, cx), both);
+    assert_eq!(file(&fs).await, both);
+
+    // With nothing unsaved the page follows the file, but not without saying so.
+    wait(Duration::from_secs(10), cx);
+    write_elsewhere(&fs, &both.replace("Third.", "Theirs."), cx).await;
+    wait(SETTLED, cx);
+    assert!(!is_said_to_be_mended(&workspace, &editor, cx));
+    write_elsewhere(&fs, &old_copy, cx).await;
+    wait(SETTLED, cx);
+    assert_eq!(page(&editor, cx), old_copy);
+    assert!(is_said_to_be_mended(&workspace, &editor, cx));
+    undo(&editor, cx);
+    assert!(page(&editor, cx).contains("Written here."));
+}
+
+#[gpui::test]
+async fn a_file_that_ends_early_is_asked_about(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let cx = &mut cx;
+    write(&editor, "First.", "Mine.", cx);
+    write_elsewhere(&fs, &NOTE[..NOTE.find("ird.").unwrap()], cx).await;
+    wait(SETTLED, cx);
+    assert!(is_told(&workspace, &editor, cx));
+    assert_eq!(page(&editor, cx), NOTE.replace("First.", "Mine."));
+    answer(&editor, keep_both, cx);
+    assert!(file(&fs).await.contains("Third.\n\nFourth."));
+}
+
+async fn open_new_note(
+    cx: &mut TestAppContext,
+) -> (
+    Arc<FakeFs>,
+    Entity<Workspace>,
+    Entity<Editor>,
+    VisualTestContext,
+) {
+    let fs = notes(cx, NOTE).await;
+    let (workspace, editor, mut cx) =
+        open_window(fs.clone(), path!("/notes").as_ref(), "new.md", cx).await;
+    editor.update_in(&mut cx, |editor, window, cx| {
+        editor.insert("Mine.\n", window, cx)
+    });
+    cx.run_until_parked();
+    (fs, workspace, editor, cx)
+}
+
+#[gpui::test]
+async fn a_note_without_a_file_gets_one(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_new_note(cx).await;
+    let cx = &mut cx;
+    let path = Path::new(path!("/notes/new.md"));
+    assert!(!fs.is_file(path).await);
+    wait(AUTOSAVE_DELAY + AUTOSAVE_GRACE, cx);
+    assert_eq!(fs.load(path).await.unwrap(), "Mine.\n");
+    editor.update_in(cx, |editor, window, cx| {
+        editor.insert("More.\n", window, cx)
+    });
+    wait(AUTOSAVE_DELAY, cx);
+    assert_eq!(fs.load(path).await.unwrap(), "Mine.\nMore.\n");
+    assert!(!is_told(&workspace, &editor, cx));
+}
+
+#[gpui::test]
+async fn a_file_made_while_closed_is_not_overwritten(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_new_note(cx).await;
+    let path = Path::new(path!("/notes/new.md"));
+    let (workspace, editor, cx) = restart(
+        workspace,
+        editor,
+        fs.clone(),
+        &mut cx,
+        async |fs: &FakeFs, _: &VisualTestContext| {
+            fs.write(path, b"Theirs.\n").await.unwrap();
+        },
+    )
+    .await;
+    wait(Duration::from_secs(10), &cx);
+    assert_eq!(page(&editor, &cx), "Mine.\n");
+    assert_eq!(fs.load(path).await.unwrap(), "Theirs.\n");
+    assert!(is_told(&workspace, &editor, &cx));
+}
+
+/// The file can change once more while the two versions are being put together.
+#[gpui::test]
+async fn only_the_version_that_was_read_is_written_over(cx: &mut TestAppContext) {
+    let (fs, _workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let cx = &mut cx;
+    write(&editor, "Second.", "Mine.", cx);
+    write_elsewhere(&fs, &NOTE.replace("Second.", "Theirs."), cx).await;
+    fs.pause_events();
+    let of_now = cx.update(|window, cx| {
+        let editor = editor.clone();
+        window.spawn(cx, async move |cx| {
+            let versions = Versions::of(&editor, None, cx).await.unwrap();
+            let was_latest = versions.are_latest(cx).await;
+            (versions, was_latest)
+        })
+    });
+    let (versions, was_latest) = of_now.await;
+    assert!(was_latest);
+    write_elsewhere(&fs, &NOTE.replace("Second.", "Later."), cx).await;
+    let is_latest = cx
+        .update(|window, cx| window.spawn(cx, async move |cx| versions.are_latest(cx).await))
+        .await;
+    assert!(!is_latest);
+}
+
+#[gpui::test]
+async fn undoing_the_other_version_later_is_told(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let cx = &mut cx;
+    write(&editor, "First.", "Mine.", cx);
+    write_elsewhere(&fs, &NOTE.replace("Fourth.", "Theirs."), cx).await;
+    wait(SETTLED, cx);
+    let both = page(&editor, cx);
+    assert!(both.contains("Theirs."));
+    wait(Duration::from_secs(10), cx);
+    write(&editor, "Second.", "More.", cx);
+    undo(&editor, cx);
+    assert_eq!(page(&editor, cx), both);
+    assert!(!is_said_to_be_mended(&workspace, &editor, cx));
+    undo(&editor, cx);
+    assert!(!page(&editor, cx).contains("Theirs."));
+    assert!(is_said_to_be_mended(&workspace, &editor, cx));
+}
+
+#[gpui::test]
+async fn accents_survive_another_encoding(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let cx = &mut cx;
+    write(&editor, "Second.", "Mine.", cx);
+    let path = Path::new(path!("/notes/note.md"));
+    let theirs = "La poutre est chargée et le problème reste entier après la mise à l'épreuve.\n";
+    let bytes = theirs
+        .chars()
+        .map(|character| character as u8)
+        .collect::<Vec<_>>();
+    fs.write(path, &bytes).await.unwrap();
+    wait(SETTLED, cx);
+    assert!(is_told(&workspace, &editor, cx));
+    answer(&editor, Keeper::take_the_other, cx);
+    assert_eq!(page(&editor, cx), theirs);
+}
