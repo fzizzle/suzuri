@@ -159,6 +159,7 @@ impl BufferDiagnosticsEditor {
             editor.disable_inline_diagnostics();
             editor.set_max_diagnostics_severity(max_severity, cx);
             editor.set_all_diagnostics_active(cx);
+            editor.set_is_results_list(); // SUZURI
             editor
         });
 

@@ -11,9 +11,28 @@ pub(crate) fn suzuri_page() -> SettingsPage {
         title: "Suzuri",
         items: auto_sync_section()
             .into_iter()
+            .chain(results_section())
             .chain(command_list_section())
             .collect(),
     }
+}
+
+fn results_section() -> [SettingsPageItem; 2] {
+    [
+        SettingsPageItem::SectionHeader("Search Results"),
+        SettingsPageItem::SettingItem(SettingItem {
+            title: "Edit in Results",
+            description: "Change notes by typing in a list of search results, references, diagnostics or changes. When off, typing over search results starts a new search.",
+            field: Box::new(SettingField::<bool> {
+                organization_override: None,
+                json_path: Some("edit_in_results"),
+                pick: |content| content.editor.edit_in_results.as_ref(),
+                write: |content, value, _| content.editor.edit_in_results = value,
+            }),
+            metadata: None,
+            files: USER,
+        }),
+    ]
 }
 
 fn auto_sync_section() -> [SettingsPageItem; 3] {

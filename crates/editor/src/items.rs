@@ -636,6 +636,11 @@ fn deserialize_anchor(anchor: proto::EditorAnchor, buffer: &MultiBufferSnapshot)
 impl Item for Editor {
     type Event = EditorEvent;
 
+    // SUZURI
+    fn is_page(&self) -> bool {
+        self.is_page()
+    }
+
     fn handle_drop(
         &self,
         _active_pane: &workspace::Pane,
@@ -643,6 +648,10 @@ impl Item for Editor {
         _window: &mut Window,
         cx: &mut App,
     ) -> bool {
+        // SUZURI: What is dropped on a page opens, as over any other item.
+        if self.is_page() {
+            return false;
+        }
         // Drops anywhere on a markdown buffer insert links (Obsidian-style);
         // the pane's split zones cover wide edge bands that made insertion
         // unreliable when they took precedence. Splitting is still available
@@ -711,12 +720,15 @@ impl Item for Editor {
                 false
             } else {
                 self.set_scroll_anchor(scroll_anchor, window, cx);
-                self.change_selections(
-                    SelectionEffects::default().nav_history(false).unfold(),
-                    window,
-                    cx,
-                    |s| s.select_ranges([offset..offset]),
-                );
+                // SUZURI: On a page the cursor is not seen, and the place is what was on screen.
+                let effects = if self.is_page() {
+                    SelectionEffects::no_scroll()
+                } else {
+                    SelectionEffects::default()
+                };
+                self.change_selections(effects.nav_history(false).unfold(), window, cx, |s| {
+                    s.select_ranges([offset..offset])
+                });
                 true
             }
         } else {
@@ -953,7 +965,9 @@ impl Item for Editor {
     }
 
     fn can_save(&self, cx: &App) -> bool {
-        if self.read_only(cx) {
+        // SUZURI: `capability`, because a page or a list of results cannot be typed into but
+        // can be saved.
+        if !self.capability(cx).editable() {
             return false;
         }
         let buffer = &self.buffer().read(cx);
@@ -971,7 +985,8 @@ impl Item for Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
-        if self.read_only(cx) {
+        // SUZURI: See `can_save`.
+        if !self.capability(cx).editable() {
             return Task::ready(Ok(()));
         }
         // Add meta data tracking # of auto saves
@@ -1994,7 +2009,7 @@ impl SearchableItem for Editor {
 
         if let Some(replacement) = replacement {
             self.transact(window, cx, |this, _, cx| {
-                this.edit([(identifier.clone(), replacement)], cx);
+                this.replace_ranges(vec![(identifier.clone(), replacement)], cx); // SUZURI
             });
         }
     }
@@ -2027,7 +2042,7 @@ impl SearchableItem for Editor {
 
         if !edits.is_empty() {
             self.transact(window, cx, |this, _, cx| {
-                this.edit(edits, cx);
+                this.replace_ranges(edits, cx); // SUZURI
             });
         }
     }

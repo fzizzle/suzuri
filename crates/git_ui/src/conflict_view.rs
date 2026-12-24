@@ -47,7 +47,8 @@ pub fn register_editor(editor: &mut Editor, buffer: Entity<MultiBuffer>, cx: &mu
     let is_singleton = editor.buffer().read(cx).is_singleton();
     if !editor.mode().is_full()
         || (!is_singleton && !editor.buffer().read(cx).all_diff_hunks_expanded())
-        || editor.read_only(cx)
+        || editor.is_locked(cx)
+    // SUZURI: Not `read_only`, the buttons work in a list of changes.
     {
         return;
     }

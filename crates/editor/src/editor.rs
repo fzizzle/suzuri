@@ -58,6 +58,10 @@ mod edit_prediction_tests;
 mod editor_block_comment_tests;
 #[cfg(test)]
 mod editor_tests;
+mod page; // SUZURI
+mod page_column; // SUZURI
+#[cfg(test)]
+mod results_list_tests; // SUZURI
 mod signature_help;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test;
@@ -133,6 +137,8 @@ pub use multi_buffer::{
     MultiBufferOffset, MultiBufferOffsetUtf16, MultiBufferSnapshot, PathKey, RowInfo, ToOffset,
     ToPoint,
 };
+pub use page::{PageLink, RangeColors}; // SUZURI
+pub use page_column::PageColumn; // SUZURI
 pub use split::{DiffStyleControls, SplittableEditor, ToggleSplitDiff};
 pub use split_editor_view::SplitEditorView;
 pub use text::Bias;
@@ -892,6 +898,17 @@ pub trait Addon: 'static {
         None
     }
 
+    // SUZURI: Whether the editor shows a finished page to read, not a text to write in. See
+    // `Editor::is_page`.
+    fn is_page(&self) -> bool {
+        false
+    }
+
+    // SUZURI: What a plain click on the text of a page opens.
+    fn link_at(&self, _: MultiBufferOffset, _: &MultiBufferSnapshot) -> Option<PageLink> {
+        None
+    }
+
     fn extend_key_context(&self, _: &mut KeyContext, _: &App) {}
 
     fn render_buffer_header_controls(
@@ -1133,6 +1150,9 @@ pub struct Editor {
     /// When inline assist editors are linked, they all render cursors because
     /// typing enters text into each of them, even the ones that aren't focused.
     pub(crate) show_cursor_when_unfocused: bool,
+    hide_local_cursors: bool,        // SUZURI: see `set_show_local_cursors`
+    is_over_page_link: bool,         // SUZURI: see `page`
+    page_column: Option<PageColumn>, // SUZURI
     columnar_selection_state: Option<ColumnarSelectionState>,
     add_selections_state: Option<AddSelectionsState>,
     select_next_state: Option<SelectNextState>,
@@ -1234,6 +1254,7 @@ pub struct Editor {
     expects_character_input: bool,
     use_modal_editing: bool,
     read_only: bool,
+    is_results_list: bool, // SUZURI: See `set_is_results_list`.
     leader_id: Option<CollaboratorId>,
     remote_id: Option<ViewId>,
     pub hover_state: HoverState,
@@ -1410,6 +1431,7 @@ pub struct EditorSnapshot {
     pub mode: EditorMode,
     show_gutter: bool,
     offset_content: bool,
+    page_column: Option<PageColumn>, // SUZURI
     sticky_line_number_digits: usize,
     show_line_numbers: Option<bool>,
     number_deleted_lines: bool,
@@ -2062,6 +2084,7 @@ impl Editor {
             .clone_state(&self.scroll_manager, &my_snapshot, &clone_snapshot, cx);
         clone.searchable = self.searchable;
         clone.read_only = self.read_only;
+        clone.is_results_list = self.is_results_list; // SUZURI
         clone.enable_mouse_wheel_zoom = self.enable_mouse_wheel_zoom;
         clone.enable_lsp_data = self.enable_lsp_data;
         clone.needs_initial_data_update = self.enable_lsp_data;
@@ -2519,6 +2542,9 @@ impl Editor {
         let mut editor = Self {
             focus_handle,
             show_cursor_when_unfocused: false,
+            hide_local_cursors: false, // SUZURI
+            is_over_page_link: false,  // SUZURI
+            page_column: None,         // SUZURI
             last_focused_descendant: None,
             buffer: multi_buffer.clone(),
             display_map: display_map.clone(),
@@ -2623,6 +2649,7 @@ impl Editor {
             expects_character_input: !is_minimap,
             use_modal_editing: full_mode,
             read_only: is_minimap,
+            is_results_list: false, // SUZURI
             use_autoclose: true,
             use_auto_surround: true,
             auto_surround_suspended: false,
@@ -2999,7 +3026,9 @@ impl Editor {
         }
 
         // Disable vim contexts when a sub-editor (e.g. rename/inline assistant) is focused.
-        if !self.focus_handle(cx).contains_focused(window, cx)
+        // SUZURI: What has the focus on a page is a part of it, such as a selected cell.
+        if self.is_page()
+            || !self.focus_handle(cx).contains_focused(window, cx)
             || (self.is_focused(window) || self.mouse_menu_is_focused(window, cx))
         {
             for addon in self.addons.values() {
@@ -3305,8 +3334,9 @@ impl Editor {
 
         EditorSnapshot {
             mode: self.mode.clone(),
-            show_gutter: self.show_gutter,
+            show_gutter: self.show_gutter && !self.is_page(), // SUZURI
             offset_content: self.offset_content,
+            page_column: self.page_column, // SUZURI
             sticky_line_number_digits: self
                 .search_results_hold
                 .map_or(0, |hold| hold.min_line_number_digits),
@@ -3326,8 +3356,11 @@ impl Editor {
                 .as_ref()
                 .map(|display_map| display_map.update(cx, |map, cx| map.snapshot(cx))),
             is_focused: self.focus_handle.is_focused(window),
+            // SUZURI
             current_line_highlight: self
-                .current_line_highlight
+                .is_page()
+                .then_some(CurrentLineHighlight::None)
+                .or(self.current_line_highlight)
                 .unwrap_or_else(|| EditorSettings::get_global(cx).current_line_highlight),
             gutter_hovered: self.gutter_hovered,
         }
@@ -3586,12 +3619,46 @@ impl Editor {
     }
 
     pub fn read_only(&self, cx: &App) -> bool {
-        self.read_only || self.buffer.read(cx).read_only()
+        // SUZURI: Nothing can be typed into a page or a list of results. What asks
+        // `capability` instead still can save them. See also `set_is_results_list`.
+        self.is_locked(cx) || self.only_shows_results(cx)
     }
 
     pub fn set_read_only(&mut self, read_only: bool) {
         self.read_only = read_only;
     }
+
+    // SUZURI: begin. A list of results shows the notes themselves, not copies.
+    /// Marks an editor that puts parts of several files on screen for somebody
+    /// to look through: a search, references, diagnostics, git changes. It is
+    /// read only unless `edit_in_results` is on, because typing there changed
+    /// notes without anybody noticing.
+    pub fn set_is_results_list(&mut self) {
+        self.is_results_list = true;
+    }
+
+    fn only_shows_results(&self, cx: &App) -> bool {
+        self.is_results_list && !EditorSettings::get_global(cx).edit_in_results
+    }
+
+    /// Whether nothing at all can change here, as on a page. In a list of
+    /// results a replace or a restore asked for by name works and can be undone.
+    pub fn is_locked(&self, cx: &App) -> bool {
+        self.read_only || self.is_page() || self.buffer.read(cx).read_only()
+    }
+
+    /// For replacing by name, which `edit_in_results` does not turn off.
+    pub(crate) fn replace_ranges(
+        &mut self,
+        edits: Vec<(Range<Anchor>, Arc<str>)>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_locked(cx) {
+            self.buffer
+                .update(cx, |buffer, cx| buffer.edit(edits, None, cx));
+        }
+    }
+    // SUZURI: end
 
     pub fn set_use_selection_highlight(&mut self, highlight: bool) {
         self.use_selection_highlight = highlight;
@@ -3890,6 +3957,7 @@ impl Editor {
                 cx.new(|cx| Editor::for_multibuffer(excerpt_buffer, Some(project), window, cx));
             workspace.add_item_to_active_pane(Box::new(editor.clone()), None, true, window, cx);
             editor.update(cx, |editor, cx| {
+                editor.set_is_results_list(); // SUZURI
                 editor.highlight_background(
                     HighlightKey::Editor,
                     &ranges_to_highlight,
@@ -5073,7 +5141,8 @@ impl Editor {
     }
 
     fn current_user_player_color(&self, cx: &mut App) -> PlayerColor {
-        if self.read_only(cx) {
+        // SUZURI: What is selected on a page looks as it does while writing.
+        if self.read_only(cx) && !self.is_page() {
             cx.theme().players().read_only()
         } else {
             self.style.as_ref().unwrap().local_player
@@ -5189,6 +5258,10 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
+        // SUZURI: As in `move_selection_on_drop`.
+        if self.read_only(cx) {
+            return Ok(());
+        }
         struct Tabstop<T> {
             is_end_tabstop: bool,
             ranges: Vec<Range<T>>,
@@ -7687,6 +7760,10 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // SUZURI: Upstream lets a drag move text in an editor that is read only.
+        if self.read_only(cx) {
+            return;
+        }
         let display_map = self.display_map.update(cx, |map, cx| map.snapshot(cx));
         let buffer = display_map.buffer_snapshot();
         let mut edits = Vec::new();
@@ -8228,11 +8305,22 @@ impl Editor {
     }
 
     pub fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only(cx) {
+        // SUZURI: Not `read_only`, a replace in a list of results can be taken back there.
+        if self.is_locked(cx) {
             return;
         }
 
-        if let Some(transaction_id) = self.buffer.update(cx, |buffer, cx| buffer.undo(cx)) {
+        // SUZURI: `MultiBuffer::undo` also takes back all that was written in the notes
+        // since. In a list of results nobody would see that, so only the replace goes.
+        let keep_later_edits = self.only_shows_results(cx);
+        if let Some(transaction_id) = self.buffer.update(cx, |buffer, cx| {
+            if keep_later_edits {
+                let transaction_id = buffer.last_transaction_id(cx)?;
+                buffer.undo_transaction(transaction_id, cx);
+                return Some(transaction_id);
+            }
+            buffer.undo(cx)
+        }) {
             let transaction = self.selection_history.transaction(transaction_id);
             if transaction.is_none() {
                 log::error!("No selection history for undone transaction; selection unchanged");
@@ -8259,7 +8347,8 @@ impl Editor {
     }
 
     pub fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only(cx) {
+        // SUZURI: As in `undo`.
+        if self.is_locked(cx) {
             return;
         }
 
@@ -9038,6 +9127,10 @@ impl Editor {
         self.end_selection(window, cx);
         // SUZURI: Vim's commands and the mouse get here without an editor action.
         self.prepare_edit(None, window, cx);
+        // SUZURI: `undo` takes back one change at a time there, so none may be grouped.
+        if self.only_shows_results(cx) {
+            self.finalize_last_transaction(cx);
+        }
         if let Some(tx_id) = self
             .buffer
             .update(cx, |buffer, cx| buffer.start_transaction_at(now, cx))
@@ -9295,7 +9388,7 @@ impl Editor {
     pub fn minimap(&self) -> Option<&Entity<Self>> {
         self.minimap
             .as_ref()
-            .filter(|_| self.minimap_visibility.visible())
+            .filter(|_| self.minimap_visibility.visible() && !self.is_page()) // SUZURI: page
     }
 
     pub fn set_masked(&mut self, masked: bool, cx: &mut Context<Self>) {
@@ -10245,6 +10338,7 @@ impl Editor {
     pub fn show_local_cursors(&self, window: &mut Window, cx: &mut App) -> bool {
         (self.read_only(cx) || self.blink_manager.read(cx).visible())
             && self.focus_handle.is_focused(window)
+            && !self.hide_local_cursors // SUZURI
     }
 
     pub fn set_show_cursor_when_unfocused(&mut self, is_enabled: bool, cx: &mut Context<Self>) {
@@ -10870,7 +10964,14 @@ impl Editor {
             }
             None => {
                 let snapshot = self.display_snapshot(cx);
-                let selections = self.selections.all::<MultiBufferOffset>(&snapshot);
+                let mut selections = self.selections.all::<MultiBufferOffset>(&snapshot);
+                // SUZURI: Arrive with one cursor and nothing selected. The next key
+                // typed would otherwise replace the match in the note.
+                if self.only_shows_results(cx) {
+                    let mut newest = self.selections.newest::<MultiBufferOffset>(&snapshot);
+                    newest.collapse_to(newest.start, SelectionGoal::None);
+                    selections = vec![newest];
+                }
                 let multi_buffer = self.buffer.read(cx);
                 let multi_buffer_snapshot = &snapshot.buffer;
                 for selection in selections {

@@ -2556,3 +2556,67 @@ fn random_lsp_diagnostic(
         ..Default::default()
     }
 }
+
+// SUZURI: The list shows the files themselves, see `Editor::set_is_results_list`.
+#[gpui::test]
+async fn test_typing_over_diagnostics_changes_no_file(cx: &mut TestAppContext) {
+    init_test(cx);
+    let text = "# Formula book\n\nA bar is an EA/L spring.\n";
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/notes"), json!({ "book.md": text }))
+        .await;
+    let project = Project::test(fs, [path!("/notes").as_ref()], cx).await;
+    let lsp_store = project.read_with(cx, |project, _| project.lsp_store());
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    let workspace = window
+        .read_with(cx, |window, _| window.workspace().clone())
+        .unwrap();
+    lsp_store.update(cx, |lsp_store, cx| {
+        lsp_store
+            .update_diagnostics(
+                LanguageServerId(0),
+                lsp::PublishDiagnosticsParams {
+                    uri: lsp::Uri::from_file_path(path!("/notes/book.md")).unwrap(),
+                    diagnostics: vec![lsp::Diagnostic {
+                        range: lsp::Range::new(lsp::Position::new(2, 0), lsp::Position::new(2, 5)),
+                        severity: Some(lsp::DiagnosticSeverity::ERROR),
+                        message: lsp::DiagnosticMessage::from("the link has no target"),
+                        ..Default::default()
+                    }],
+                    version: None,
+                },
+                None,
+                DiagnosticSourceKind::Pushed,
+                &[],
+                cx,
+            )
+            .unwrap();
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        ProjectDiagnosticsEditor::deploy(workspace, &Deploy, window, cx);
+    });
+    cx.executor()
+        .advance_clock(DIAGNOSTICS_UPDATE_DEBOUNCE + Duration::from_millis(10));
+    cx.run_until_parked();
+
+    let editor = workspace.read_with(cx, |workspace, cx| {
+        let diagnostics = workspace
+            .active_item_as::<ProjectDiagnosticsEditor>(cx)
+            .unwrap();
+        diagnostics.read(cx).editor.clone()
+    });
+    editor.update_in(cx, |editor, window, cx| {
+        assert!(editor.text(cx).contains("EA/L"));
+        window.focus(&editor.focus_handle(cx), cx);
+    });
+    cx.simulate_input("typed");
+    cx.dispatch_action(editor::actions::SelectAll);
+    cx.simulate_input("typed");
+    cx.dispatch_action(editor::actions::Backspace);
+    editor.update(cx, |editor, cx| {
+        for buffer in editor.buffer().read(cx).all_buffers() {
+            assert_eq!(buffer.read(cx).text(), text);
+        }
+    });
+}
