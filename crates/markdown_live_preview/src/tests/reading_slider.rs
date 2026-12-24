@@ -111,11 +111,11 @@ async fn test_a_slider_works_on_a_page(cx: &mut TestAppContext) {
     let mut vault = read(cx, &note).await;
     let diagram = bounds(&mut vault, "mdlp-page-x");
     assert_eq!(diagram.size, gpui::size(px(200.), px(136.)));
-    let left = vault.editor.read_with(vault.cx, |editor, cx| {
-        let bounds = editor.last_bounds().expect("the note is drawn");
-        bounds.left() + (bounds.size.width - Measures::new(cx).column_width()) / 2.
-    });
-    assert!((diagram.left() - left).abs() <= px(1.), "in the column");
+    let page = vault
+        .editor
+        .read_with(vault.cx, |editor, _| *editor.last_bounds().expect("drawn"));
+    let beside = diagram.center().x - page.center().x;
+    assert!(beside.abs() <= px(1.), "in the middle of the page");
 
     // By the hand, on the picture and on the slider.
     let at = |x: f32, y: f32| diagram.origin + gpui::point(px(x), px(y));
