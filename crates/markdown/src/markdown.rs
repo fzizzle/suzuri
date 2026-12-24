@@ -140,6 +140,8 @@ pub struct MarkdownStyle {
     pub table_columns_min_size: bool,
     pub soft_break_as_hard_break: bool,
     pub rounded_images: bool,
+    /// SUZURI: Whether a diagram narrower than the text stands in the middle.
+    pub centered_diagrams: bool,
     /// Theme used for palette lookups during rendering. Falls back to the
     /// active theme when `None`.
     pub theme: Option<Arc<Theme>>,
@@ -178,6 +180,7 @@ impl Default for MarkdownStyle {
             table_columns_min_size: false,
             soft_break_as_hard_break: false,
             rounded_images: true,
+            centered_diagrams: false, // SUZURI
             theme: None,
         }
     }
