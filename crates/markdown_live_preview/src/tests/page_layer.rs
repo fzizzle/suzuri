@@ -477,3 +477,41 @@ async fn test_a_callout_body_has_no_layer(cx: &mut TestAppContext) {
     attach(TestLayer::new(0), &mut cx);
     assert_eq!(bounds(FOOT, &mut cx).bottom(), page(&mut cx).bottom());
 }
+
+#[gpui::test]
+async fn test_the_end_of_a_page_is_not_under_a_layer(cx: &mut TestAppContext) {
+    let note = (0..80)
+        .map(|index| format!("Line {index}.\n\n"))
+        .collect::<String>();
+    let mut cx = open(&format!("ˇ{note}Last."), cx).await;
+    press(&mut cx, crate::reading::ToggleReadingMode);
+    attach(TestLayer::new(0), &mut cx);
+
+    press(&mut cx, editor::actions::MoveToEnd);
+    let foot = cx.cx.debug_bounds(FOOT).expect("the layer is drawn");
+    let last = cx.update_editor(|editor, window, cx| {
+        let map = editor.display_snapshot(cx);
+        let end = map
+            .buffer_snapshot()
+            .anchor_after(MultiBufferOffset(note.len()));
+        editor
+            .window_y_of_text(end, &map, window, cx)
+            .expect("the note is drawn")
+    });
+    assert!((last.end - foot.top()).abs() < px(2.), "{last:?} {foot:?}");
+
+    // Without the layer the page ends at its foot again.
+    detach(&mut cx);
+    press(&mut cx, editor::actions::MoveToBeginning);
+    press(&mut cx, editor::actions::MoveToEnd);
+    let last = cx.update_editor(|editor, window, cx| {
+        let map = editor.display_snapshot(cx);
+        let end = map
+            .buffer_snapshot()
+            .anchor_after(MultiBufferOffset(note.len()));
+        editor
+            .window_y_of_text(end, &map, window, cx)
+            .expect("the note is drawn")
+    });
+    assert!((last.end - foot.bottom()).abs() < px(2.), "{last:?}");
+}

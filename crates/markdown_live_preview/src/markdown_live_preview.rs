@@ -12,6 +12,7 @@
 use std::{
     any::TypeId,
     borrow::Cow,
+    cell::Cell,
     collections::BTreeMap,
     ops::Range,
     path::{Path, PathBuf},
@@ -921,6 +922,7 @@ fn attach_live_preview(
         reading: reading::NoteReading::new(callout.is_none().then_some(window)),
         places: Default::default(),
         page_layer: None,
+        covered_foot: Default::default(),
         layer_formulas: HashSet::default(),
         callout,
         _subscriptions: subscriptions,
@@ -1025,6 +1027,8 @@ struct LivePreviewAddon {
     places: Arc<parking_lot::Mutex<page::Places>>,
     /// What another crate draws over the note. See [`set_page_layer`].
     page_layer: Option<Rc<dyn PageLayer>>,
+    /// See [`page_layer::covered_foot`].
+    covered_foot: Rc<Cell<Pixels>>,
     /// The formulas that layer shows, which the note keeps typeset for it.
     layer_formulas: HashSet<MathKey>,
     /// Set on an editor that draws a callout's body: where its text really

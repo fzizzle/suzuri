@@ -1,13 +1,17 @@
 //! What the keys and the mouse do on a page: they move it, select in it and fold it, and change
 //! nothing in it but the tick of a task.
 
-use std::time::{Duration, Instant};
+use std::{
+    ops::Range,
+    time::{Duration, Instant},
+};
 
 use editor::{Editor, EditorEvent, SelectionEffects, actions as keys};
 use gpui::{
     Action, App, ClipboardItem, Context, Entity, Focusable as _, Subscription, WeakEntity, Window,
 };
-use multi_buffer::{Anchor, MultiBufferOffset};
+use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToPoint as _};
+use text::Point;
 use zed_actions::{
     buffer_search,
     editor::{MoveDown, MoveUp},
@@ -16,7 +20,7 @@ use zed_actions::{
 use super::{is_reading, place};
 use crate::{
     LivePreviewAddon, commit_active_cell, commit_active_property, frames_page, note_editor,
-    question_strip, range_in_note, sheet,
+    page_layer, question_strip, range_in_note, sheet,
 };
 
 const LINES_PER_KEY: f64 = 3.;
@@ -48,7 +52,7 @@ pub(crate) fn register(
         }),
         on_page::<MoveDown>(editor, cx, |editor, window, cx| {
             if !(sheet::is_laid(editor)
-                && end_of_page(editor, cx) <= scrolled(editor, cx)
+                && end_of_page(editor, window, cx) <= scrolled(editor, cx)
                 && sheet::uncover_next(editor, window, cx))
             {
                 glide(editor, LINES_PER_KEY, window, cx);
@@ -185,10 +189,13 @@ pub(super) fn scrolled(editor: &Editor, cx: &mut Context<Editor>) -> f64 {
     editor.display_snapshot(cx).visual_y_for_row(row)
 }
 
-/// How far it can be scrolled by the keys: until its last line stands at the bottom.
-fn end_of_page(editor: &Editor, cx: &mut Context<Editor>) -> f64 {
+/// How far it can be scrolled by the keys: until its last line stands at the bottom, or on what
+/// is drawn there over the page.
+fn end_of_page(editor: &mut Editor, window: &Window, cx: &mut Context<Editor>) -> f64 {
+    let covered = page_layer::covered_foot(editor) / place::line_height(editor, window, cx);
+    let visible = editor.visible_line_count().unwrap_or_default() - f64::from(covered);
     let map = editor.display_snapshot(cx);
-    let row = map.max_scroll_row(editor.visible_line_count().unwrap_or_default(), 0.);
+    let row = map.max_scroll_row(visible, 0.);
     map.visual_y_for_row(row.max(0.))
 }
 
@@ -201,7 +208,7 @@ pub(super) fn scroll_by_lines(
 ) -> bool {
     let from = scrolled(editor, cx);
     // The wheel can have gone further.
-    let end = end_of_page(editor, cx).max(from);
+    let end = end_of_page(editor, window, cx).max(from);
     let to = (from + lines).clamp(0., end);
     if to == from {
         return false;
@@ -308,6 +315,43 @@ pub(super) fn bodies(editor: &Editor) -> Vec<Entity<Editor>> {
 /// Whether there is anything on the page to copy.
 pub(crate) fn has_selected_text(editor: &Editor, cx: &mut App) -> bool {
     has_selection(editor) || selected_text(editor, cx).is_some()
+}
+
+/// What is selected on a page, also in a callout or a quote, whose text has a selection of its
+/// own. `None` with nothing selected, and while the note is written.
+pub fn selected_on_page(editor: &Editor, cx: &mut App) -> Option<Range<Point>> {
+    if !is_reading(editor) {
+        return None;
+    }
+    let map = editor.display_snapshot(cx);
+    if has_selection(editor) {
+        let range = editor.selections.newest::<Point>(&map).range();
+        return (!is_whole_widget(editor, &range, map.buffer_snapshot())).then_some(range);
+    }
+    bodies(editor).into_iter().find_map(|body| {
+        body.update(cx, |body, cx| {
+            let range = selected_on_page(body, cx)?;
+            // The text of an embedded note is in no place of this one.
+            let parent = body
+                .addon::<LivePreviewAddon>()?
+                .callout
+                .as_ref()
+                .filter(|parent| parent.edits_parent())?;
+            let snapshot = map.buffer_snapshot();
+            Some(parent.position(range.start, snapshot)..parent.position(range.end, snapshot))
+        })
+    })
+}
+
+/// A click on a formula selects all of its source, which is not on the page.
+fn is_whole_widget(editor: &Editor, range: &Range<Point>, snapshot: &MultiBufferSnapshot) -> bool {
+    editor.addon::<LivePreviewAddon>().is_some_and(|addon| {
+        addon.applied_blocks.iter().any(|block| {
+            !block.below
+                && block.range.start.to_point(snapshot) == range.start
+                && block.range.end.to_point(snapshot) == range.end
+        })
+    })
 }
 
 /// The source of what is selected in a callout, a quote or an embedded note.

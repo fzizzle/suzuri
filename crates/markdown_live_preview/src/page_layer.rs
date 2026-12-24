@@ -3,7 +3,7 @@
 //! first, so both go through here.
 
 use editor::{SoftWrap, TextOverlayContext};
-use gpui::{Bounds, px};
+use gpui::{Bounds, canvas, px};
 
 use super::*;
 use question_strip::DrawnStrip;
@@ -105,6 +105,14 @@ pub fn text_column(
     }
 }
 
+/// How much of the foot of the page was under a layer or a question asked again when it was
+/// drawn last.
+pub(crate) fn covered_foot(editor: &Editor) -> Pixels {
+    editor
+        .addon::<LivePreviewAddon>()
+        .map_or(px(0.), |addon| addon.covered_foot.get())
+}
+
 fn layer(editor: &Editor) -> Option<Rc<dyn PageLayer>> {
     editor.addon::<LivePreviewAddon>()?.page_layer.clone()
 }
@@ -153,18 +161,21 @@ pub(crate) fn draw(
         None => LayerElements::default(),
     };
     let (top, foot) = match (strip, foot) {
-        (Some(DrawnStrip::Top(strip)), foot) => (Some(strip), foot.map(at_the_foot)),
-        (Some(DrawnStrip::Foot(strip)), None) => (None, Some(at_the_foot(strip))),
+        (Some(DrawnStrip::Top(strip)), foot) => (Some(strip), foot),
+        (Some(DrawnStrip::Foot(strip)), None) => (None, Some(strip)),
         (Some(DrawnStrip::Foot(strip)), Some(foot)) => {
-            let foot = v_flex()
-                .size_full()
-                .justify_end()
-                .child(foot)
-                .child(div().flex_none().child(strip));
+            let foot = v_flex().child(foot).child(div().flex_none().child(strip));
             (None, Some(foot.into_any_element()))
         }
-        (None, foot) => (None, foot.map(at_the_foot)),
+        (None, foot) => (None, foot),
     };
+    let covered = editor
+        .read(cx)
+        .addon::<LivePreviewAddon>()?
+        .covered_foot
+        .clone();
+    covered.set(px(0.));
+    let foot = foot.map(|foot| at_the_foot(foot, covered));
     let mut elements = [over_page, top, foot]
         .into_iter()
         .flatten()
@@ -181,11 +192,22 @@ pub(crate) fn draw(
     elements.pop()
 }
 
-fn at_the_foot(element: AnyElement) -> AnyElement {
+/// `covered` is told how high the element is.
+fn at_the_foot(element: AnyElement, covered: Rc<Cell<Pixels>>) -> AnyElement {
+    let measure = canvas(
+        move |bounds, _, _| covered.set(bounds.size.height),
+        |_, _, _, _| {},
+    );
     v_flex()
         .size_full()
         .justify_end()
-        .child(element)
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .child(element)
+                .child(measure.absolute().inset_0()),
+        )
         .into_any_element()
 }
 

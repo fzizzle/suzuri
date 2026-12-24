@@ -280,6 +280,10 @@ mod tests {
 
     fn commands() -> Vec<Command> {
         let mut commands = vec![
+            command(
+                "voice::ToggleTalking",
+                "Starts talking with Claude about this note, or ends the talk.",
+            ),
             command("buffer_search::Deploy", "Finds text in the open file."),
             command("editor::Backtab", "Removes a tab character or outdents."),
             command("editor::ConvertToRot47", "Applies ROT47 to the selection."),
@@ -364,6 +368,8 @@ mod tests {
             ("toggle sheet", "markdown: toggle sheet"),
             ("markdown::ToggleSheet", "markdown: toggle sheet"),
             ("tglsheet", "markdown: toggle sheet"),
+            ("voice", "voice: toggle talking"),
+            ("talk", "voice: toggle talking"),
         ] {
             assert_eq!(
                 first_answer(&commands, typed).as_deref(),

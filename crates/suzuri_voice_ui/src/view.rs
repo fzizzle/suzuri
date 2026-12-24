@@ -11,8 +11,8 @@ use gpui::{
     Window, canvas, div,
 };
 use markdown_live_preview::{
-    LayerElements, PageLayer, Thing, ThingKind, bounds_of, set_layer_formulas, set_page_layer,
-    text_column, thing_at, thing_containing, thing_nearest, thing_of_attention,
+    LayerElements, PageLayer, Thing, ThingKind, bounds_of, reading::is_reading, set_layer_formulas,
+    set_page_layer, text_column, thing_at, thing_containing, thing_nearest, thing_of_attention,
 };
 use multi_buffer::{MultiBufferSnapshot, ToOffset as _};
 use suzuri_voice::claude_code::INSTALL_PAGE;
@@ -937,6 +937,10 @@ fn overlap(thing: &Thing, other: &Thing, text: &MultiBufferSnapshot) -> bool {
 /// Whether the student has selected something in the thing they are at, or the
 /// thing itself.
 fn is_selected(note: &Entity<Editor>, attention: &Thing, cx: &App) -> bool {
+    // Nothing else has the attention on a page.
+    if is_reading(note.read(cx)) {
+        return true;
+    }
     let text = text_of(note, cx);
     let selection = note.read(cx).selections.newest_anchor().range();
     let start = selection.start.to_offset(&text);
@@ -992,6 +996,7 @@ mod tests {
 
     use editor::SelectionEffects;
     use gpui::{Bounds, Modifiers, TestAppContext, VisualTestContext, point, px, size};
+    use markdown_live_preview::reading::ToggleReadingMode;
     use multi_buffer::{Anchor, MultiBufferOffset};
 
     use super::*;
@@ -1242,6 +1247,25 @@ mod tests {
         put_cursor("The first", &note, cx);
         rest(cx);
         assert_beside("The first", &desk, &note, cx);
+    }
+
+    #[gpui::test]
+    async fn test_the_line_lies_beside_what_was_clicked_on_a_page(cx: &mut TestAppContext) {
+        let (desk, note, cx) = listen(NOTE, cx).await;
+        cx.simulate_resize(size(px(1400.), px(900.)));
+        cx.dispatch_action(ToggleReadingMode);
+        draw(cx);
+        rest(cx);
+        for text in ["&= c + d", "The last", "The plate", "a &= b", "The first"] {
+            click_on(text, &note, cx);
+            rest(cx);
+            assert_beside(text, &desk, &note, cx);
+            let left = bounds(text, &note, cx).left();
+            let line = line(&desk, cx).expect("the line is on the page");
+            assert!(left - line.start.x < px(20.), "it is close to {text:?}");
+        }
+        let text = note.read_with(cx, |note, cx| note.text(cx));
+        assert_eq!(text, NOTE, "a click on a page changes nothing");
     }
 
     #[gpui::test]

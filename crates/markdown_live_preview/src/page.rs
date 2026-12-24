@@ -25,6 +25,7 @@ use text::Bias;
 use crate::{
     AppliedBlock, BlockMarker, BlockRenderKind, CalloutParent, CalloutSyntax, LivePreviewAddon,
     MathCache, MathEntry, callout_body, plain_quote_body, quarto_callout_body,
+    reading::{is_reading, marks_result, selected_on_page},
     sheet::pieces,
 };
 
@@ -107,10 +108,15 @@ pub fn thing_nearest(editor: &Entity<Editor>, window_y: Pixels, cx: &App) -> Opt
 }
 
 /// What the reader is at: the selected picture, else the table with the
-/// selected cell, else what the cursor is in or the selection covers. `None`
-/// when that is not on screen.
+/// selected cell, else what the cursor is in or the selection covers. A note
+/// that is read shows no cursor, so there it is what is selected or was just
+/// found. `None` when that is not on screen.
 pub fn thing_of_attention(editor: &Entity<Editor>, cx: &mut App) -> Option<Thing> {
+    let selected = editor.update(cx, |editor, cx| selected_on_page(editor, cx));
     let page = Page::new(editor, cx)?;
+    if is_reading(editor.read(cx)) && selected.is_none() && !marks_result(editor.read(cx)) {
+        return None;
+    }
     let addon = page.addon;
     let picture = addon.selected_image.as_ref();
     let table = addon
@@ -125,7 +131,12 @@ pub fn thing_of_attention(editor: &Entity<Editor>, cx: &mut App) -> Option<Thing
             .selected_table_unit
             .as_ref()
             .map(|unit| &unit.table_range));
-    let selection = editor.read(cx).selections.newest_anchor().range();
+    let selection = match selected {
+        Some(range) => {
+            page.snapshot.anchor_after(range.start)..page.snapshot.anchor_before(range.end)
+        }
+        None => editor.read(cx).selections.newest_anchor().range(),
+    };
     // What was selected may have been deleted since.
     [
         (picture, Some(ThingKind::Picture)),

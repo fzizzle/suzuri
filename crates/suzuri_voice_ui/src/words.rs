@@ -977,6 +977,7 @@ fn plain(parts: &[TextPart]) -> String {
 mod tests {
     use editor::Editor;
     use gpui::{Bounds, Entity, Point, TestAppContext, VisualTestContext, point, size};
+    use markdown_live_preview::reading::ToggleReadingMode;
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -1198,6 +1199,25 @@ mod tests {
         draw(cx);
         assert_eq!(cursor(cx), cursor_before);
         assert_eq!(places(cx), before);
+    }
+
+    #[gpui::test]
+    async fn test_the_words_stand_in_the_column_of_a_page(cx: &mut TestAppContext) {
+        let (desk, note, cx) = talk(cx).await;
+        cx.dispatch_action(ToggleReadingMode);
+        draw(cx);
+        show(words("Why?", &long_sentence()), &desk, cx);
+        wait(160, cx);
+        let page = note.read_with(cx, |note, _| note.drawn_text().expect("drawn"));
+        let sentence = bounds(SENTENCE, cx);
+        assert!(page.text_left() > page.bounds().left() + px(100.));
+        assert!((sentence.left() - page.text_left()).abs() < px(1.));
+        // As much room is left on the right of the column.
+        let left = sentence.left() - page.bounds().left();
+        let right = page.bounds().right() - sentence.right();
+        assert!((left - right).abs() < px(20.), "{left} and {right}");
+        let strip = bounds(STRIP, cx);
+        assert!((strip.left() - page.bounds().left()).abs() < px(0.1));
     }
 
     #[gpui::test]

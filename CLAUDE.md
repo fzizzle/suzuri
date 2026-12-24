@@ -462,6 +462,15 @@ whether the note is still in front; the microphone is closed when it is not, so 
 that upstream drops there matters. `Pane::unpreview_item_if_preview` keeps the tab that
 a talk starts in.
 
+**On a page being read** there is no cursor, so "this" is what is selected or was just
+found, else what was clicked, else what is nearest to where one reads
+(`thing_of_attention`, `reading::selected_on_page`). `TextColumn` carries the look of the
+note, so that words at the foot have the column and the font of the page, and the page can
+be scrolled until its end stands on them (`page_layer::covered_foot`).
+`test_things_are_found_on_a_page`, `test_on_a_page_only_what_is_selected_has_the_attention`,
+`test_the_end_of_a_page_is_not_under_a_layer` and, in `suzuri_voice_ui`, the tests with
+`page` in their names fail if a merge drops it.
+
 **It draws nothing while nothing moves.**
 `test_the_page_is_drawn_only_while_something_on_it_moves` counts the frames of a talk that
 listens in silence and of one that waits for Claude.
@@ -486,7 +495,8 @@ app opens the microphone, so only the app needs the entitlement for it.
 - The real engines, only on GitHub: the job `voice-helper` in
   `.github/workflows/suzuri-study-linux.yml` and in `suzuri-study-mac.yml` runs the
   ignored tests of `crates/suzuri_voice_helper/tests/speech.rs`. The jobs `linux` and
-  `mac` check the program again in the finished tarball and disk image. On `voice-part-1`
+  `mac` check the program again in the finished tarball and disk image, `mac` on a newer
+  system than the one it was built on and with the same tests. On `voice-part-1`
   they run only for a push whose last commit message holds `[app]`.
 - The ordinary tests of the other two crates on a Mac:
   `.github/workflows/suzuri-voice-tests-mac.yml`, after a push that changes one of them.

@@ -66,8 +66,10 @@ fn go_to_result(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edito
     // A result can be a place without a text of its own.
     if !offsets(&found, &snapshot).is_empty() {
         let window_id = window.window_handle().window_id();
-        let next_key = cx.observe_keystrokes(move |editor, _, window, cx| {
-            if window.window_handle().window_id() == window_id {
+        let next_key = cx.observe_keystrokes(move |editor, event, window, cx| {
+            // Shift by itself starts a talk, which can be about what was found.
+            if window.window_handle().window_id() == window_id && !event.keystroke.is_modifier_key()
+            {
                 forget_result(editor, cx);
             }
         });
@@ -86,7 +88,7 @@ fn go_to_result(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edito
     place::bring_into_view(editor, found.start, window, cx);
 }
 
-pub(super) fn marks_result(editor: &Editor) -> bool {
+pub(crate) fn marks_result(editor: &Editor) -> bool {
     editor
         .addon::<LivePreviewAddon>()
         .is_some_and(|addon| addon.reading.matches.next_key.is_some())

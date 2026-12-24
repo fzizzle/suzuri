@@ -14,7 +14,9 @@ use gpui::{
     App, AppContext as _, Asset as _, Context, Entity, ImageAssetLoader, RenderImage, Resource,
     Task,
 };
-use markdown_live_preview::{LinkedFile, covered_from, find_linked_file, is_note_extension};
+use markdown_live_preview::{
+    LinkedFile, covered_from, find_linked_file, is_note_extension, reading::selected_on_page,
+};
 use multi_buffer::MultiBufferRow;
 use suzuri_voice::{
     context::{
@@ -270,7 +272,8 @@ fn rows_on_screen(
 
 fn selected(editor: &Editor, cx: &mut Context<Editor>) -> Option<Selected> {
     let snapshot = editor.display_snapshot(cx);
-    let selection = editor.selections.newest_adjusted(&snapshot);
+    let selection = selected_on_page(editor, cx)
+        .unwrap_or_else(|| editor.selections.newest_adjusted(&snapshot).range());
     let (start, mut end) = (selection.start, selection.end);
     if start == end {
         return None;

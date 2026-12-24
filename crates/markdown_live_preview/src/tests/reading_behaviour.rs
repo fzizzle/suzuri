@@ -914,6 +914,20 @@ async fn test_a_result_is_marked_until_the_next_key_or_click(cx: &mut TestAppCon
         }
         assert_eq!(marked(&mut vault, &editor, RESULT), ["velocity"]);
 
+        // A talk that starts with Shift is about what was found.
+        vault.cx.simulate_modifiers_change(Modifiers::shift());
+        vault.cx.simulate_modifiers_change(Modifiers::none());
+        assert_eq!(marked(&mut vault, &editor, RESULT), ["velocity"]);
+        let thing = vault
+            .cx
+            .update(|_, cx| crate::thing_of_attention(&editor, cx))
+            .expect("the result is on the screen");
+        let found = editor.read_with(vault.cx, |editor, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            snapshot.text_for_range(thing.range).collect::<String>()
+        });
+        assert_eq!(found, "the **velocity** of it");
+
         if ends_with_key {
             press(&mut vault, "down");
         } else {
