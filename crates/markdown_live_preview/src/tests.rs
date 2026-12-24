@@ -9444,6 +9444,36 @@ async fn test_inline_fraction_row_keeps_clear_of_its_neighbours(cx: &mut TestApp
     );
 }
 
+/// A formula is drawn with a small margin that holds no ink to speak of. It must not make a
+/// line taller that the typeset formula fits.
+#[gpui::test]
+async fn test_margin_of_inline_math_does_not_grow_its_row(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    // Fits a row of these heights without its margin and not with it.
+    for line_height in [1.55, 1.6] {
+        cx.update(|_, cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.theme.buffer_line_height =
+                        Some(settings::BufferLineHeight::Custom(line_height));
+                });
+            });
+        });
+        cx.set_state(indoc::indoc! {r"
+            ˇplain line
+            a $\frac{a}{b}$ b
+        "});
+        cx.executor().run_until_parked();
+        let height = cx.update_editor(|editor, _, cx| {
+            editor
+                .display_snapshot(cx)
+                .line_style_for_row(editor::display_map::DisplayRow(1))
+                .map(|style| style.line_height)
+        });
+        assert_eq!(height, None, "line height {line_height}");
+    }
+}
+
 #[gpui::test]
 async fn test_table_with_math_pipes_renders_and_edits(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;
