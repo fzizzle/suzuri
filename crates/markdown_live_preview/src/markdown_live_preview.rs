@@ -455,7 +455,8 @@ fn attach_live_preview(
     let weak_editor = cx.weak_entity();
     subscriptions.push(
         editor.register_action::<ToggleLivePreview>(move |_, _window, cx| {
-            weak_editor
+            // A diagram in a callout can have the keys.
+            note_editor(&weak_editor, cx)
                 .update(cx, |editor, cx| {
                     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
                         let enabled = addon

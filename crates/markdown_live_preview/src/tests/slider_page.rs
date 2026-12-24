@@ -1368,3 +1368,48 @@ async fn test_a_note_without_diagrams_asks_for_nothing(cx: &mut TestAppContext) 
     let has_store = vault.cx.update(|_, cx| crate::frames_page::has_store(cx));
     assert!(!has_store);
 }
+
+#[gpui::test]
+async fn test_a_diagram_that_is_not_drawn_has_no_keys(cx: &mut TestAppContext) {
+    let note = "Intro\n\n![[x.html]]\n\nEnd\n";
+    let mut vault = open(cx, note, &[("x.html", &five("a"))]).await;
+    put_cursor(&mut vault, Point::new(0, 0));
+    let click_diagram = |vault: &mut Vault| {
+        let diagram = bounds(vault, "mdlp-page-x");
+        click(vault, diagram.center());
+        assert!(is_focused(vault, 0));
+    };
+    click_diagram(&mut vault);
+    step(&mut vault, ToggleLivePreview);
+    assert!(note_has_focus(&mut vault));
+    vault.cx.simulate_input("!");
+    assert_eq!(text(&mut vault), format!("!{note}"));
+    step(&mut vault, ToggleLivePreview);
+    draw(&mut vault);
+    assert!(note_has_focus(&mut vault));
+
+    click_diagram(&mut vault);
+    step(&mut vault, ToggleSheet);
+    assert_eq!(vault.cx.debug_bounds("mdlp-page-x"), None);
+    assert!(note_has_focus(&mut vault));
+}
+
+#[gpui::test]
+async fn test_from_a_diagram_in_a_callout_the_whole_note_shows_its_source(cx: &mut TestAppContext) {
+    let note = "Intro\n\n> [!note] Title\n> ![[x.html]]\n\n![[y.html]]\n\nEnd\n";
+    let good = five("a");
+    let mut vault = open(cx, note, &[("x.html", &good), ("y.html", &good)]).await;
+    let editor = vault.editor.clone();
+    callout_body_editors(&editor, vault.cx);
+    draw(&mut vault);
+    let diagram = bounds(&mut vault, "mdlp-page-x");
+    click(&mut vault, diagram.center());
+    step(&mut vault, ToggleLivePreview);
+    assert_eq!(vault.cx.debug_bounds("mdlp-page-y"), None);
+    draw(&mut vault);
+    assert!(note_has_focus(&mut vault));
+    step(&mut vault, ToggleLivePreview);
+    draw(&mut vault);
+    bounds(&mut vault, "mdlp-page-x");
+    bounds(&mut vault, "mdlp-page-y");
+}

@@ -11251,6 +11251,12 @@ impl Editor {
         mouse_context_menu::deploy_context_menu(self, None, position, window, cx);
     }
 
+    /// SUZURI: for one that is not drawn anymore. The editor would give it the
+    /// focus once more, and nobody would have the keys.
+    pub fn forget_focused_descendant(&mut self) {
+        self.last_focused_descendant = None;
+    }
+
     pub fn is_focused(&self, window: &Window) -> bool {
         self.focus_handle.is_focused(window)
     }

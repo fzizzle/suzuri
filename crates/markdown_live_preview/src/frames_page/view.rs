@@ -120,6 +120,8 @@ pub(crate) struct DiagramView {
     /// there.
     pub(super) editor: WeakEntity<Editor>,
     range: Range<Anchor>,
+    /// The editor of the note, which outlives that of a callout.
+    note: WeakEntity<Editor>,
     pub(super) focus_handle: FocusHandle,
     chosen: Option<Chosen>,
     pub(super) motion: Motion,
@@ -158,6 +160,7 @@ impl InSight {
                         playing.wait();
                     }
                     view.lose_sight(cx);
+                    view.leave_undrawn(cx);
                 }
             })
             // The note was closed.
@@ -200,6 +203,7 @@ impl DiagramView {
             target,
             replaces_picture,
             diagrams,
+            note: note_editor(&editor, cx),
             editor,
             range,
             focus_handle,
@@ -504,27 +508,50 @@ impl DiagramView {
     /// The editor goes on drawing the block that has the focus after it was
     /// scrolled away. Whoever types then is writing in the note.
     fn leave_unseen(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(note) = note_editor(&self.editor, cx).upgrade() else {
-            return;
-        };
-        let is_seen = note
-            .read(cx)
-            .last_bounds()
-            .is_none_or(|note| note.intersects(&bounds));
+        let is_seen = note_editor(&self.editor, cx).upgrade().is_none_or(|note| {
+            let note = note.read(cx).last_bounds();
+            note.is_none_or(|note| note.intersects(&bounds))
+        });
         if is_seen {
             return;
         }
         let this = cx.weak_entity();
         window.defer(cx, move |window, cx| {
-            let has_focus = this.update(cx, |this, _| {
-                let has_focus = this.focus_handle.is_focused(window);
-                this.is_left |= has_focus;
-                has_focus
-            });
-            if has_focus.unwrap_or(false) {
-                window.focus(&note.focus_handle(cx), cx);
-            }
+            this.update(cx, |this, cx| this.give_keys_to_note(window, cx))
+                // The note was closed.
+                .ok();
         });
+    }
+
+    /// The note shows its source now, or a sheet covers it. The editor has the
+    /// focus back and would give it to the diagram again.
+    fn leave_undrawn(&self, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        cx.defer(move |cx| {
+            cx.with_window(this.entity_id(), |window, cx| {
+                this.update(cx, |this, cx| {
+                    if this.shown.is_none()
+                        && let Some(note) = this.note.upgrade()
+                        && (this.focus_handle.is_focused(window)
+                            || note.focus_handle(cx).is_focused(window))
+                    {
+                        note.update(cx, |note, _| note.forget_focused_descendant());
+                        this.give_keys_to_note(window, cx);
+                    }
+                })
+                // The note was closed.
+                .ok();
+            });
+        });
+    }
+
+    fn give_keys_to_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focus_handle.is_focused(window)
+            && let Some(note) = self.note.upgrade()
+        {
+            self.is_left = true;
+            window.focus(&note.focus_handle(cx), cx);
+        }
     }
 
     // --- Mouse ---
