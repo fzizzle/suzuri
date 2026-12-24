@@ -77,14 +77,15 @@ jobs:
         run: script/fetch-speech-files "$SPEECH_FILES"
 
       # Once more from a folder that knows nothing of the source, and with the
-      # few variables that the app passes on.
+      # few variables that the app passes on. An app can have a name with a space.
       - name: Let it speak and listen
         run: |
           mkdir voice-tests
           cargo test --locked -p suzuri_voice_helper --test speech --no-run --message-format json |
             jq -r 'select(.reason == "compiler-artifact" and .target.name == "speech") | .executable // empty' |
             xargs -I{} cp {} voice-tests/speech
-          elsewhere=$(mktemp -d)
+          elsewhere="$(mktemp -d)/Suzuri Study.app"
+          mkdir "$elsewhere"
           cp -R voice-prefix "$elsewhere/Contents"
           cp voice-tests/speech "$elsewhere/"
           cd "$elsewhere"
@@ -319,7 +320,11 @@ jobs:
             fail "The app itself needs libraries of the speech program."
           fi
 
-          /usr/libexec/PlistBuddy -c "Print :NSMicrophoneUsageDescription" "$contents/Info.plist"
+          # What the system says when it asks for the microphone.
+          for key in CFBundleName NSMicrophoneUsageDescription; do
+            /usr/libexec/PlistBuddy -c "Print :$key" "$contents/Info.plist" | tee answer.txt
+            grep -q Suzuri answer.txt || fail "$key does not name the app."
+          done
           codesign -d --entitlements - --xml "$volume/Suzuri.app" | tee entitlements.xml
           grep -q com.apple.security.device.audio-input entitlements.xml
 

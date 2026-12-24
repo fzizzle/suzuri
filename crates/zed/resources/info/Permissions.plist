@@ -17,7 +17,7 @@
 <key>NSLocationWhenInUseUsageDescription</key>
 <string>An application in Zed wants to use your location information while active.</string>
 <key>NSMicrophoneUsageDescription</key>
-<string>An application in Zed wants to use your microphone.</string>
+<string>Suzuri listens while you talk about a note, and in calls.</string>
 <key>NSSpeechRecognitionUsageDescription</key>
 <string>An application in Zed wants to use speech recognition.</string>
 <key>NSRemindersUsageDescription</key>
