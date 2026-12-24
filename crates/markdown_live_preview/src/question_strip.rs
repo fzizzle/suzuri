@@ -12,7 +12,6 @@ use gpui::{ClickEvent, px};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 use super::*;
-use crate::reading::measures::Measures;
 
 actions!(
     markdown,
@@ -213,8 +212,17 @@ fn render(
         Strip::AskedAgain { .. } => Edge::Top,
     };
     let look = Look::of(editor.read(cx));
+    let is_in_column = editor.read(cx).page_column(cx).is_some();
     let mut element = draw(
-        words, look, soft_wrap, border, on_click, context, window, cx,
+        words,
+        look,
+        soft_wrap,
+        is_in_column,
+        border,
+        on_click,
+        context,
+        window,
+        cx,
     );
     let question = match &strip {
         // A note opens at its top with the cursor there, so at the foot this
@@ -374,6 +382,7 @@ fn draw(
     words: &[Word],
     look: Look,
     soft_wrap: SoftWrap,
+    is_in_column: bool,
     border: Edge,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     context: &TextOverlayContext,
@@ -385,13 +394,15 @@ fn draw(
     let font_id = window.text_system().resolve_font(&font);
     let em = window.text_system().em_layout_width(font_id, font_size);
     let space = window.text_system().layout_width(font_id, font_size, ' ');
-    // The editor wraps lines two characters short of its edge.
-    let mut text_width = context.text_bounds.size.width - context.margin - em * 2.;
+    // The editor wraps lines two characters short of its edge, and those in a column at its end.
+    let right_margin = if is_in_column {
+        context.margin
+    } else {
+        em * 2.
+    };
+    let mut text_width = context.text_bounds.size.width - context.margin - right_margin;
     if let SoftWrap::Bounded(columns) = soft_wrap {
         text_width = text_width.min(em * columns as f32);
-    }
-    if look.is_reading() {
-        text_width = text_width.min(Measures::new(cx).column_width());
     }
     let colors = cx.theme().colors();
     let color = colors.text_muted;

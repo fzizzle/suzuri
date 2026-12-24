@@ -35,6 +35,7 @@ use super::{
 use crate::{
     AppliedBlock, BlockRenderKind, BodyMapping, LivePreviewAddon, MarkerSet, buffer_base_directory,
     callout_parent,
+    column::TextRoom,
     note_files::{self, Lookup},
     pdf_page::{TextMetrics, UNKNOWN_METRICS},
     range_in_callout_parent, reading, recompute, reveal_source_on_mouse_down,
@@ -167,7 +168,7 @@ impl NoteDiagrams {
         let metrics = self.editors.get(editor).copied().unwrap_or(UNKNOWN_METRICS);
         block
             .and_then(|block| self.diagram_size(block, &metrics, cx))
-            .map_or(1, |size| rows_for(size, &metrics))
+            .map_or(1, |size| rows_for(size.height, px(metrics.line_height)))
     }
 
     /// `None` for the quiet line.
@@ -377,8 +378,8 @@ fn recompute_later(editors: impl IntoIterator<Item = WeakEntity<Editor>>, cx: &m
     });
 }
 
-fn rows_for(size: Size<Pixels>, metrics: &TextMetrics) -> u32 {
-    ((f32::from(size.height) / metrics.line_height).ceil() as u32).max(1)
+fn rows_for(height: Pixels, line_height: Pixels) -> u32 {
+    ((height / line_height).ceil() as u32).max(1)
 }
 
 fn resize_blocks(editor: &mut Editor, cx: &mut Context<Editor>) {
@@ -536,7 +537,8 @@ pub(crate) fn render_page_block(
     Arc::new(move |block_cx| {
         let metrics = TextMetrics::of(&editor, block_cx);
         let line_height = block_cx.line_height;
-        let (content, rows): (AnyElement, u32) = match &block {
+        let room = TextRoom::of(&editor, indent_columns, block_cx);
+        let (content, height): (AnyElement, Pixels) = match &block {
             Some(block) => {
                 let view = view.get_or_init(|| {
                     diagrams.update(block_cx.app, |diagrams, cx| {
@@ -555,10 +557,7 @@ pub(crate) fn render_page_block(
                     diagrams.editors.insert(editor.clone(), metrics);
                     diagrams.diagram_size(block, &metrics, cx)
                 });
-                let size = diagram_size.unwrap_or(size(
-                    px(metrics.text_width - metrics.em_width * indent_columns as f32),
-                    line_height,
-                ));
+                let size = diagram_size.unwrap_or(size(room.width, line_height));
                 let content = div()
                     .w(size.width)
                     .h(size.height)
@@ -571,34 +570,38 @@ pub(crate) fn render_page_block(
                     .child(
                         view.clone()
                             .cached(StyleRefinement::default().w(size.width).h(size.height)),
-                    )
-                    .into_any_element();
-                (
-                    content,
-                    diagram_size.map_or(1, |size| rows_for(size, &metrics)),
-                )
+                    );
+                (content.into_any_element(), size.height)
             }
             None => {
                 let muted = block_cx.app.theme().colors().text_muted;
                 let name = note_files::render_absent_image(&name, is_missing, muted);
-                (name, 1)
+                (name, line_height)
             }
         };
-        if rows < block_cx.height {
+        let rows = rows_for(height, line_height);
+        let is_too_high = rows < block_cx.height;
+        if is_too_high {
             diagrams.update(block_cx.app, |diagrams, cx| {
                 diagrams.schedule_resize(block_cx.window, cx)
             });
         }
+        // A pixel less, so that rounding cannot make it a row taller.
+        let whole_rows = |rows: u32| line_height * rows as f32 - px(1.);
+        // On a page being read a block takes the room it needs.
+        let height = if reading::is_read(&editor, block_cx.app) {
+            height.min(whole_rows(rows))
+        } else {
+            whole_rows(rows)
+        };
         div()
-            .pl(block_cx.margins.gutter.full_width() + block_cx.em_width * indent_columns as f32)
-            .w(block_cx.max_width)
-            // A pixel less, so that rounding cannot make it a row taller.
-            .h(line_height * rows.max(block_cx.height) as f32 - px(1.))
+            .when(is_too_high, |this| this.h(whole_rows(block_cx.height)))
+            // In its own rows, so that it stays where it is when the block gets its height.
+            .child(room.in_the_middle(content).h(height))
             .on_mouse_down(
                 MouseButton::Left,
                 reveal_source_on_mouse_down(editor.clone(), range.start),
             )
-            .child(content)
             .into_any_element()
     })
 }

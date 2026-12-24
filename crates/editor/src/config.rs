@@ -252,7 +252,7 @@ impl Editor {
 
     pub fn soft_wrap_mode(&self, cx: &App) -> SoftWrap {
         // SUZURI: See `PageColumn`.
-        if self.page_column.is_some() {
+        if self.page_column(cx).is_some() {
             return SoftWrap::EditorWidth;
         }
         let settings = self.buffer.read(cx).language_settings(cx);

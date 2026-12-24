@@ -23,7 +23,7 @@ use gpui::{
     Subscription, WeakEntity, Window, WindowId, actions,
 };
 
-use crate::{LivePreviewAddon, MarkdownLivePreviewSettings, recompute, set_callout_parent};
+use crate::{LivePreviewAddon, MarkdownLivePreviewSettings, column, recompute, set_callout_parent};
 use settings::Settings as _;
 use workspace::Workspace;
 
@@ -221,6 +221,7 @@ pub(crate) fn register(
         }),
         // While writing, the size is asked for wherever something is drawn.
         theme_settings::observe_buffer_font_size_adjustment(cx, |editor, cx| {
+            column::refresh(editor, cx);
             if is_reading(editor) {
                 page::set_text(editor, cx);
             }
@@ -293,7 +294,7 @@ fn follow(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
 }
 
 /// Whether the addon's editor shows a whole note. A cell of a notebook does not.
-fn is_note(addon: &LivePreviewAddon) -> bool {
+pub(crate) fn is_note(addon: &LivePreviewAddon) -> bool {
     addon.markers.is_some() && addon.callout.is_none() && !addon.reveal_requires_focus
 }
 

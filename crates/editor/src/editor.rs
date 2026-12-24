@@ -3329,7 +3329,7 @@ impl Editor {
             mode: self.mode.clone(),
             show_gutter: self.show_gutter && !self.is_page(), // SUZURI
             offset_content: self.offset_content,
-            page_column: self.page_column, // SUZURI
+            page_column: self.page_column(cx), // SUZURI
             sticky_line_number_digits: self
                 .search_results_hold
                 .map_or(0, |hold| hold.min_line_number_digits),

@@ -13,7 +13,7 @@ const LINE: f32 = 100. + 14.5;
 
 /// Five settings on a canvas of 200 by 100, which start at the third. Nothing
 /// in the drawings says which one it is.
-fn five(label: &str) -> String {
+pub(super) fn five(label: &str) -> String {
     let svgs = (0..5)
         .map(|setting| {
             svg(&format!(

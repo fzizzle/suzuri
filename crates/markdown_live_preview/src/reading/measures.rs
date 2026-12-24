@@ -1,6 +1,7 @@
 //! The measures of a page being read, taken from Obsidian. All of them follow the size of the
 //! text, and no other place holds a number of its own.
 
+use editor::PageColumn;
 use gpui::{App, FontWeight, Pixels, SharedString, px};
 use settings::Settings as _;
 use theme_settings::ThemeSettings;
@@ -90,9 +91,14 @@ impl Measures {
         self.text_size * self.column_width
     }
 
-    /// What stays free on each side of the column in a narrow pane.
-    pub fn least_side_margin(&self) -> Pixels {
-        self.scaled(24.0)
+    /// The column in the middle of its pane, with what stays free beside it in a narrow one.
+    pub fn column(&self) -> PageColumn {
+        PageColumn {
+            width: self.column_width(),
+            margin_share: 0.08,
+            least_margin: px(24.0),
+            most_margin: px(64.0),
+        }
     }
 
     pub fn above_first_line(&self) -> Pixels {
