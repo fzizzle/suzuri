@@ -194,7 +194,7 @@ pub(crate) fn jump_to(
         return false;
     }
     if leaves_here {
-        place::settle_cursor(editor, window, cx);
+        place::settle_cursor(editor, place::Wanted::Anything, window, cx);
     }
     editor.change_selections(
         SelectionEffects::scroll(Autoscroll::focused()).nav_history(leaves_here),

@@ -16,7 +16,7 @@ use zed_actions::{
 use super::{is_reading, place};
 use crate::{
     LivePreviewAddon, commit_active_cell, commit_active_property, frames_page, note_editor,
-    range_in_note, sheet,
+    question_strip, range_in_note, sheet,
 };
 
 const LINES_PER_KEY: f64 = 3.;
@@ -116,7 +116,7 @@ pub(crate) fn register(
         editor,
         cx,
         |editor, window, cx| {
-            place::settle_cursor(editor, window, cx);
+            place::settle_cursor(editor, place::Wanted::Anything, window, cx);
             false
         },
     ));
@@ -258,7 +258,17 @@ fn stop(editor: &mut Editor) {
 
 fn turn_page(editor: &mut Editor, direction: f64, window: &mut Window, cx: &mut Context<Editor>) {
     stop(editor);
+    let from = scrolled(editor, cx);
     let page = editor.visible_line_count().unwrap_or_default() - LINES_KEPT;
+    // The text under a pinned question on the lower of the two pages has to be on the other one.
+    let top = if direction > 0. {
+        editor.display_snapshot(cx).row_for_visual_y(from + page)
+    } else {
+        editor.scroll_position(cx).y
+    };
+    let line_height = place::line_height(editor, window, cx);
+    let covered = question_strip::covered_at(editor, top, line_height, cx);
+    let page = page - f64::from(covered / line_height);
     scroll_by_lines(editor, page.max(1.) * direction, window, cx);
 }
 

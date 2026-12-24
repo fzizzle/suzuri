@@ -274,7 +274,7 @@ fn follow(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     let is_in_use = focus_handle.contains_focused(window, cx);
     let place = place::Place::take(editor, window, cx);
     if is_reading(editor) {
-        place::settle_cursor(editor, window, cx);
+        place::settle_cursor(editor, place::Wanted::Paragraph, window, cx);
     } else {
         behaviour::finish_editing(editor, cx);
     }
@@ -338,7 +338,7 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
 /// Before a command that works at the cursor. On a page nobody sees where that was left.
 pub(crate) fn settle_cursor(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     if is_reading(editor) {
-        place::settle_cursor(editor, window, cx);
+        place::settle_cursor(editor, place::Wanted::Anything, window, cx);
     }
 }
 

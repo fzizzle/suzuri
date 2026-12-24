@@ -392,6 +392,93 @@ async fn test_the_cursor_waits_or_goes_where_the_reader_is(cx: &mut TestAppConte
     assert!(line.starts_with(&first), "{line} instead of {first}");
 }
 
+/// A cursor in a formula or a callout opens its source, and what is below moves.
+#[gpui::test]
+async fn test_no_source_opens_when_the_reader_goes_on_writing(cx: &mut TestAppContext) {
+    let widgets = "$$\nx = 1\n$$\n\n> [!note] Box\n> inside\n\n";
+    let note = format!(
+        "{}{widgets}{}",
+        long_note(),
+        long_note().replace("para", "tail")
+    );
+    let mut vault = read(cx, &[("Note.md", &note)], "Note.md").await;
+    switch(&mut vault);
+    for _ in 0..3 {
+        let row = active(&mut vault).update(vault.cx, |editor, cx| {
+            let map = editor.display_snapshot(cx);
+            editor::display_map::ToDisplayPoint::to_display_point(&Point::new(120, 0), &map).row()
+        });
+        active(&mut vault).update_in(vault.cx, |editor, window, cx| {
+            editor.set_scroll_position(gpui::point(0., f64::from(row.0)), window, cx);
+        });
+        frames(&mut vault);
+    }
+    let below = y_of(&mut vault, "tail000");
+    assert!(below > 0. && below < 300., "{below}");
+    switch(&mut vault);
+    let row = cursor_row(&mut vault) as usize;
+    let line = note.lines().nth(row).expect("the cursor is in the note");
+    assert!(line.starts_with("tail000"), "{line}");
+}
+
+/// A pinned question lies on the first lines of the page.
+#[gpui::test]
+async fn test_nothing_is_missed_under_a_pinned_question(cx: &mut TestAppContext) {
+    let question = "one word of a long question after the other ".repeat(6);
+    let note = format!("> [!question] What\n> {question}\n\n{}", long_note());
+    let mut vault = read(cx, &[("Note.md", &note)], "Note.md").await;
+    vault.cx.update(|_, cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings
+                    .markdown_live_preview
+                    .get_or_insert_default()
+                    .pinned_question = Some(true);
+            });
+        });
+    });
+    switch(&mut vault);
+    let top = |vault: &mut Vault| {
+        let top = active(vault).read_with(vault.cx, |editor, _| {
+            editor.last_bounds().expect("the note is drawn").top()
+        });
+        let strip = vault.cx.debug_bounds("mdlp-question-strip");
+        f32::from(strip.map_or(top, |strip| strip.bottom()))
+    };
+    let seen = |vault: &mut Vault| {
+        let top = top(vault);
+        (0..60)
+            .filter(|index| {
+                let y = y_of(vault, &format!("para{index:03}"));
+                y >= top - 1. && y + 24. <= 601.
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut pages = vec![seen(&mut vault)];
+    for key in ["space", "space", "shift-space", "shift-space"] {
+        press(&mut vault, key);
+        pages.push(seen(&mut vault));
+    }
+    for (index, pair) in pages.windows(2).enumerate() {
+        let (above, below) = if index < 2 {
+            (&pair[0], &pair[1])
+        } else {
+            (&pair[1], &pair[0])
+        };
+        assert!(above.last() >= below.first(), "{above:?}, then {below:?}");
+        assert!(above.first() < below.first(), "{above:?}, then {below:?}");
+    }
+
+    // Nor is the cursor put there.
+    press(&mut vault, "space");
+    assert!(vault.cx.debug_bounds("mdlp-question-strip").is_some());
+    let first = seen(&mut vault)[0];
+    switch(&mut vault);
+    let row = cursor_row(&mut vault) as usize;
+    let line = note.lines().nth(row).expect("the cursor is in the note");
+    assert!(line.starts_with(&format!("para{first:03}")), "{line}");
+}
+
 /// Something in the toolbar of a pane.
 struct Bar(&'static str, ToolbarItemLocation);
 
