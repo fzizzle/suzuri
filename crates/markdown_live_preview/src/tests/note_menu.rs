@@ -333,10 +333,18 @@ async fn test_the_question_box_opens_at_the_line_of_a_page(cx: &mut TestAppConte
     cx.update(|cx| cx.set_global(db::AppDatabase::test_new()));
     let mut vault = read(cx, &[("Note.md", &long_note())], "Note.md").await;
     switch(&mut vault);
+    vault
+        .cx
+        .simulate_resize(gpui::size(gpui::px(1400.), gpui::px(800.)));
+    frames(&mut vault);
     let line = y_of(&mut vault, "para006");
-    let left = vault.editor.read_with(vault.cx, |editor, _| {
-        f32::from(editor.window_x_of_lines().expect("the page is drawn"))
+    // The column of the page is in the middle of the window.
+    let left = vault.editor.read_with(vault.cx, |editor, cx| {
+        let column = f32::from(crate::reading::measures::Measures::new(cx).column_width());
+        let bounds = editor.last_bounds().expect("the page is drawn");
+        f32::from(bounds.left()) + (f32::from(bounds.size.width) - column) / 2.
     });
+    assert!(left > 100., "{left}");
     let word = gpui::point(gpui::px(left + 8.), gpui::px(line + 8.));
     click(word, MouseButton::Right, vault.cx);
     choose("MENU_ITEM-Ask Me About This Line…", vault.cx);
