@@ -93,7 +93,9 @@ impl State {
         for file in files {
             // A link that leads nowhere is there too.
             match std::fs::symlink_metadata(file) {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                // What cannot even be looked at, as when its name is too long, cannot be written
+                // over either. A file where the folder of the drawings should be is in the way.
+                Err(error) if error.kind() != std::io::ErrorKind::NotADirectory => continue,
                 _ if is_own(file, note, records) => state = Self::Own,
                 _ => return Self::Foreign(file.clone()),
             }
@@ -188,6 +190,24 @@ mod tests {
         assert_eq!(place(&note), Place::Ours(output.clone()));
     }
 
+    /// Looking for room beside the file came to no end when a number made the name too long.
+    #[gpui::test]
+    async fn a_name_with_no_room_for_a_number() {
+        let records = KeyValueStore::open_test_db("a_name_with_no_room_for_a_number").await;
+        let folder = tempfile::tempdir().expect("a folder");
+        let name = "n".repeat(250);
+        let output = folder.path().join(format!("{name}.pdf"));
+        fs::write(&output, "of the teacher").expect("a file");
+        let note = folder.path().join(format!("{name}.md"));
+        assert_eq!(
+            place(Format::Pdf, &output, &[], &note, &records),
+            Place::Taken {
+                name: format!("{name}.pdf"),
+                beside: folder.path().join(format!("{name} 2.pdf")),
+            }
+        );
+    }
+
     #[gpui::test]
     async fn drawings_replace_no_other_drawings() {
         let records = KeyValueStore::open_test_db("drawings_replace_no_other_drawings").await;
@@ -214,6 +234,12 @@ mod tests {
         );
         // The other documents have the drawings inside.
         assert_eq!(place(Format::Html), Place::Ours(output.clone()));
+        let in_the_way = folder.path().join("L05-2-drawings");
+        fs::write(&in_the_way, "no folder").expect("a file");
+        assert!(matches!(
+            place(Format::Latex),
+            Place::Taken { beside, .. } if beside == folder.path().join("L05 3.tex")
+        ));
 
         remember(&[file], &note, &records)
             .await
