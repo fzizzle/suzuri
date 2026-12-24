@@ -554,3 +554,50 @@ async fn test_the_end_of_a_page_is_not_under_a_layer(cx: &mut TestAppContext) {
     });
     assert!((last.end - foot.bottom()).abs() < px(2.), "{last:?}");
 }
+
+#[gpui::test]
+async fn test_a_match_is_not_left_under_a_layer(cx: &mut TestAppContext) {
+    let note = (0..80)
+        .map(|index| format!("Line {index}.\n\n"))
+        .collect::<String>();
+    let mut cx = open(&format!("ˇ{note}"), cx).await;
+    press(&mut cx, crate::reading::ToggleReadingMode);
+    let layer = TestLayer {
+        text: FormulaText::new(&[TextPart::Text("many words ".repeat(60).into())]),
+        ..TestLayer::new(0)
+    };
+    attach(layer, &mut cx);
+    let foot = bounds(FOOT, &mut cx);
+    // The editor itself keeps a match clear of the edge of the page.
+    assert!(foot.size.height > px(200.), "{foot:?}");
+    let place_of = |index: usize, cx: &mut EditorTestContext| {
+        let start = note.find(&format!("Line {index}.")).expect("in the note");
+        let start = MultiBufferOffset(start);
+        cx.update_editor(|editor, window, cx| {
+            let map = editor.display_snapshot(cx);
+            let start = map.buffer_snapshot().anchor_after(start);
+            let place = editor.window_y_of_text(start, &map, window, cx);
+            place.expect("the note is drawn")
+        })
+    };
+    let covered = (0..80)
+        .find(|index| place_of(*index, &mut cx).end > foot.top() + px(5.))
+        .expect("the page goes on");
+    assert!(place_of(covered, &mut cx).start < foot.bottom());
+
+    let start = note.find(&format!("Line {covered}.")).expect("in the note");
+    cx.update_editor(|editor, window, cx| {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let found = snapshot.anchor_before(MultiBufferOffset(start))
+            ..snapshot.anchor_after(MultiBufferOffset(start + 4));
+        let matches = [found];
+        editor.update_matches(&matches, Some(0), Default::default(), window, cx);
+        editor.activate_match(0, &matches, Default::default(), window, cx);
+    });
+    for _ in 0..5 {
+        cx.cx.update(|window, cx| window.simulate_next_frame(cx));
+        draw(&mut cx);
+    }
+    let found = place_of(covered, &mut cx);
+    assert!(found.end < foot.top(), "{found:?} {foot:?}");
+}

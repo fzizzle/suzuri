@@ -468,10 +468,11 @@ a talk starts in.
 found, else what was clicked, else what is nearest to where one reads
 (`thing_of_attention`, `reading::selected_on_page`). `TextColumn` carries the look of the
 note, so that words at the foot have the column and the font of the page, and the page can
-be scrolled until its end stands on them (`page_layer::covered_foot`).
+be scrolled until its end stands on them, and a match is not left under them
+(`page_layer::covered_foot`). The words give way to a cursor under them only in writing.
 `test_things_are_found_on_a_page`, `test_on_a_page_only_what_is_selected_has_the_attention`,
-`test_the_end_of_a_page_is_not_under_a_layer` and, in `suzuri_voice_ui`, the tests with
-`page` in their names fail if a merge drops it.
+`test_the_end_of_a_page_is_not_under_a_layer`, `test_a_match_is_not_left_under_a_layer`
+and, in `suzuri_voice_ui`, the tests with `page` in their names fail if a merge drops it.
 
 **It draws nothing while nothing moves.**
 `test_the_page_is_drawn_only_while_something_on_it_moves` counts the frames of a talk that
