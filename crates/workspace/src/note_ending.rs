@@ -1,12 +1,12 @@
 //! SUZURI: A note saved under a name without an ending gets `.md`, in a folder of notes. Whoever
-//! asked for the name has only asked about a file called just that, so whether the note with the
-//! ending is there already is asked here.
+//! asked for the name has only looked for a file called just that on the disk, so whether the note
+//! with the ending is there already, or is open and was never saved, is asked here.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use gpui::{AsyncWindowContext, Entity, PromptLevel};
-use project::Project;
+use project::{Project, ProjectPath};
 use util::rel_path::RelPath;
 
 use crate::ItemHandle;
@@ -19,21 +19,23 @@ pub(crate) async fn path_to_save(
     chosen: PathBuf,
     cx: &mut AsyncWindowContext,
 ) -> Result<Option<PathBuf>> {
-    let note = cx.update(|_, cx| {
+    let (note, own_path) = cx.update(|_, cx| {
         let project = project.read(cx);
         // Nobody could tell a guest whether the note is there.
         let is_note = !project.is_via_collab()
             && item.suggested_filename(cx).ends_with(".md")
             && suzuri_notes::is_folder_of_notes(project, cx);
-        is_note.then(|| with_note_ending(&chosen)).flatten()
+        let note = is_note.then(|| with_note_ending(&chosen)).flatten();
+        (note, item.project_path(cx))
     })?;
-    let Some(note) = note.filter(|note| *note != chosen) else {
+    let own_path = own_path.as_ref();
+    let Some(note) = note else {
         return Ok(Some(chosen));
     };
     if is_there(project, &chosen, cx).await == Some(File) {
         return Ok(Some(chosen));
     }
-    if !is_taken(project, &note, cx).await {
+    if !is_taken(project, &note, own_path, cx).await {
         return Ok(Some(note));
     }
 
@@ -52,7 +54,7 @@ pub(crate) async fn path_to_save(
             let mut number = 2;
             loop {
                 let beside = suzuri_notes::numbered_path(&note, number);
-                if !is_taken(project, &beside, cx).await {
+                if !is_taken(project, &beside, own_path, cx).await {
                     return Ok(Some(beside));
                 }
                 number += 1;
@@ -69,12 +71,18 @@ fn with_note_ending(path: &Path) -> Option<PathBuf> {
 }
 
 /// Whether a note is called `path` already. One made in the finder is only open until it is saved
-/// for the first time, and saving another under its name would close it with what is in it.
-async fn is_taken(project: &Entity<Project>, path: &Path, cx: &mut AsyncWindowContext) -> bool {
+/// for the first time, and saving another under its name would close it with what is in it. The
+/// note that is being saved, at `own_path`, is not in its own way.
+async fn is_taken(
+    project: &Entity<Project>,
+    path: &Path,
+    own_path: Option<&ProjectPath>,
+    cx: &mut AsyncWindowContext,
+) -> bool {
     let is_open = project.read_with(cx, |project, cx| {
-        project
-            .find_project_path(path, cx)
-            .is_some_and(|path| project.get_open_buffer(&path, cx).is_some())
+        project.find_project_path(path, cx).is_some_and(|path| {
+            Some(&path) != own_path && project.get_open_buffer(&path, cx).is_some()
+        })
     });
     is_open || is_there(project, path, cx).await.is_some()
 }

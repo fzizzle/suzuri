@@ -119,8 +119,18 @@ mod tests {
         answer: Option<&str>,
         cx: &mut VisualTestContext,
     ) {
+        save(SaveIntent::Save, workspace, name, answer, cx).await;
+    }
+
+    async fn save(
+        intent: SaveIntent,
+        workspace: &Entity<Workspace>,
+        name: &str,
+        answer: Option<&str>,
+        cx: &mut VisualTestContext,
+    ) {
         let save = workspace.update_in(cx, |workspace, window, cx| {
-            workspace.save_active_item(SaveIntent::Save, window, cx)
+            workspace.save_active_item(intent, window, cx)
         });
         cx.run_until_parked();
         let path = PathBuf::from(path!("/folder")).join(name);
@@ -219,28 +229,34 @@ mod tests {
         assert_eq!(on_disk(&fs, "L05.md").await.unwrap(), "newest");
     }
 
+    async fn open(
+        workspace: &Entity<Workspace>,
+        name: &str,
+        cx: &mut VisualTestContext,
+    ) -> Entity<Editor> {
+        let opened = workspace.update_in(cx, |workspace, window, cx| {
+            let path = Path::new(path!("/folder")).join(name);
+            let path = workspace.project().read(cx).find_project_path(path, cx);
+            workspace.open_path(path.unwrap(), None, true, window, cx)
+        });
+        opened.await.unwrap();
+        active_editor(workspace, cx)
+    }
+
     /// A note made in the finder is not on the disk before it is saved. Its tab was closed, with
-    /// what was in it, when another page was saved under its name without the ending.
+    /// what was in it, when another page was saved under its name.
     #[gpui::test]
-    async fn test_a_name_without_an_ending_leaves_an_unsaved_note(cx: &mut TestAppContext) {
+    async fn test_the_name_of_an_unsaved_note_leaves_it_there(cx: &mut TestAppContext) {
         let (fs, workspace, mut cx) = open_folder(json!({ "L05.md": "old" }), cx).await;
         let cx = &mut cx;
-        workspace
-            .update_in(cx, |workspace, window, cx| {
-                let project = workspace.project().read(cx);
-                let path = project
-                    .find_project_path(path!("/folder/L06.md"), cx)
-                    .unwrap();
-                workspace.open_path(path, None, true, window, cx)
-            })
-            .await
-            .unwrap();
-        let unsaved = active_editor(&workspace, cx);
+        let unsaved = open(&workspace, "L06.md", cx).await;
         unsaved.update_in(cx, |note, window, cx| note.insert("unsaved", window, cx));
 
-        write(&workspace, "new", cx);
-        save_as(&workspace, "L06", Some("Keep both"), cx).await;
-        assert_eq!(on_disk(&fs, "L06 2.md").await.unwrap(), "new");
+        for (typed, name) in [("L06", "L06 2.md"), ("L06.md", "L06 3.md")] {
+            write(&workspace, typed, cx);
+            save_as(&workspace, typed, Some("Keep both"), cx).await;
+            assert_eq!(on_disk(&fs, name).await.unwrap(), typed);
+        }
         assert!(on_disk(&fs, "L06.md").await.is_none());
         workspace.update(cx, |workspace, cx| {
             assert!(
@@ -250,6 +266,25 @@ mod tests {
             );
         });
         assert_eq!(unsaved.read_with(cx, |note, cx| note.text(cx)), "unsaved");
+    }
+
+    /// Its tab was closed as the one that is replaced.
+    #[gpui::test]
+    async fn test_a_note_saved_under_its_own_name_stays_open(cx: &mut TestAppContext) {
+        let (fs, workspace, mut cx) = open_folder(json!({ "L05.md": "" }), cx).await;
+        let cx = &mut cx;
+        for (name, typed, answer) in [
+            ("L05.md", "L05.md", None),
+            ("L05.md", "L05", Some("Replace")),
+            // This one was never saved, and is not in its own way.
+            ("L06.md", "L06.md", None),
+        ] {
+            let note = open(&workspace, name, cx).await;
+            note.update_in(cx, |note, window, cx| note.set_text(typed, window, cx));
+            save(SaveIntent::SaveAs, &workspace, typed, answer, cx).await;
+            assert_eq!(on_disk(&fs, name).await.unwrap(), typed);
+            assert_eq!(active_editor(&workspace, cx), note, "{name} as {typed}");
+        }
     }
 
     #[gpui::test]

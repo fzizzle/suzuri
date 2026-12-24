@@ -674,9 +674,18 @@ fn names_a_note(edit_state: &EditState, project: &Project, cx: &App) -> bool {
     } else {
         project
             .worktree_for_id(edit_state.worktree_id, cx)
-            .and_then(|worktree| worktree.read(cx).entry_for_id(edit_state.entry_id))
-            .is_some_and(|entry| {
-                let ending = entry.path.extension().unwrap_or_default();
+            .is_some_and(|worktree| {
+                let worktree = worktree.read(cx);
+                let Some(entry) = worktree.entry_for_id(edit_state.entry_id) else {
+                    return false;
+                };
+                // A file that was opened by itself has no path in its worktree.
+                let path = if entry.path.is_empty() {
+                    worktree.root_name()
+                } else {
+                    &entry.path
+                };
+                let ending = path.extension().unwrap_or_default();
                 entry.is_file() && ending.eq_ignore_ascii_case("md")
             })
     };
@@ -2280,11 +2289,15 @@ impl ProjectPanel {
                     // whereas renaming the root should resolve it against its
                     // parent directory. Otherwise, renaming `bar/` to `foo/`
                     // would report a false collision with `bar/foo/`.
-                    if !project.entry_is_worktree_root(entry.id, cx)
-                        && let Some(existing) = worktree.read(cx).entry_for_path(&new_path)
-                        && existing.id != entry.id
-                    {
-                        already_exists = true;
+                    if !project.entry_is_worktree_root(entry.id, cx) {
+                        already_exists = match worktree.read(cx).entry_for_path(&new_path) {
+                            Some(existing) => existing.id != entry.id,
+                            // SUZURI
+                            None => {
+                                let new_path = (edit_state.worktree_id, new_path).into();
+                                project.is_open_as_another(&new_path, entry.id, cx)
+                            }
+                        };
                     }
                 };
                 if already_exists {
@@ -2388,6 +2401,13 @@ impl ProjectPanel {
             }
             edited_entry_id = entry.id;
             new_project_path = (worktree_id, new_path).into();
+            // SUZURI
+            let project = self.project.read(cx);
+            if !project.entry_is_worktree_root(entry.id, cx)
+                && project.is_open_as_another(&new_project_path, entry.id, cx)
+            {
+                return None;
+            }
 
             // Before renaming, keep track of which directories will need to be
             // created, so we can remove these when undoing.
@@ -3803,8 +3823,17 @@ impl ProjectPanel {
         let mut disambiguation_range = None;
         let mut ix = 0;
         {
+            let project = self.project.read(cx);
             let worktree = worktree.read(cx);
-            while worktree.entry_for_path(&new_path).is_some() {
+            let worktree_id = worktree.id();
+            while worktree.entry_for_path(&new_path).is_some()
+                // SUZURI
+                || project.is_open_as_another(
+                    &(worktree_id, new_path.clone()).into(),
+                    source.entry_id,
+                    cx,
+                )
+            {
                 new_path.pop();
 
                 let mut new_file_name = file_name_without_extension.to_string();

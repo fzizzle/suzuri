@@ -2,6 +2,7 @@
 
 use file_finder::FileFinder;
 use gpui::{Entity, KeyContext, Keymap, Keystroke, TestAppContext, VisualTestContext};
+use language::Buffer;
 use project::{FakeFs, Fs as _, Project};
 use serde_json::{Value, json};
 use std::{path::Path, sync::Arc};
@@ -9,18 +10,27 @@ use util::path;
 use workspace::MultiWorkspace;
 
 use crate::{
-    NewDirectory, NewFile, ProjectPanel, Rename, ValidationState,
-    project_panel_tests::{init_test, select_path},
+    Cut, NewDirectory, NewFile, Paste, ProjectPanel, Rename, ValidationState,
+    project_panel_tests::{drag_entries_onto, init_test, select_path},
 };
 
 async fn open_panel(
     folder: Value,
     cx: &mut TestAppContext,
 ) -> (Arc<FakeFs>, Entity<ProjectPanel>, VisualTestContext) {
+    open_panel_at(path!("/root"), folder, cx).await
+}
+
+/// Opens `path`, which is the folder or something in it.
+async fn open_panel_at(
+    path: &str,
+    folder: Value,
+    cx: &mut TestAppContext,
+) -> (Arc<FakeFs>, Entity<ProjectPanel>, VisualTestContext) {
     init_test(cx);
     let fs = FakeFs::new(cx.executor());
     fs.insert_tree(path!("/root"), folder).await;
-    let project = Project::test(fs.clone(), [path!("/root").as_ref()], cx).await;
+    let project = Project::test(fs.clone(), [path.as_ref()], cx).await;
     let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
     let workspace = window
         .read_with(cx, |multi, _| multi.workspace().clone())
@@ -139,6 +149,90 @@ async fn test_a_note_renamed_without_an_ending_stays_a_note(cx: &mut TestAppCont
     select_path(&panel, "root/L06.md", cx);
     panel.update_in(cx, |panel, window, cx| panel.rename(&Rename, window, cx));
     assert!(!name_it(&panel, "L05", cx));
+}
+
+/// A note made in the finder is not on the disk before it is saved, and was then saved over the one
+/// that had got its name.
+#[gpui::test]
+async fn test_a_note_does_not_get_the_name_of_an_unsaved_one(cx: &mut TestAppContext) {
+    let (fs, panel, mut cx) = open_panel(json!({ "L05.md": "", "L07.md": "" }), cx).await;
+    let cx = &mut cx;
+    let _open = open_notes(&panel, ["L05.md", "L06.md"], cx).await;
+    assert!(!fs.is_file(Path::new(path!("/root/L06.md"))).await);
+    // Whether the renamed one is open or not.
+    for old in ["L05.md", "L07.md"] {
+        select_path(&panel, &format!("root/{old}"), cx);
+        panel.update_in(cx, |panel, window, cx| panel.rename(&Rename, window, cx));
+        assert!(!name_it(&panel, "L06", cx), "{old}");
+        let renamed = panel.update_in(cx, |panel, window, cx| panel.confirm_edit(true, window, cx));
+        assert!(renamed.is_none(), "{old}");
+        assert!(name_it(&panel, "L08", cx), "{old}");
+        assert!(name_it(&panel, old, cx), "its own name");
+        panel.update_in(cx, |panel, window, cx| {
+            panel.cancel(&menu::Cancel, window, cx)
+        });
+    }
+    assert!(fs.is_file(Path::new(path!("/root/L05.md"))).await);
+}
+
+/// Opens notes that need not be there yet. They stay open as long as what this returns.
+async fn open_notes(
+    panel: &Entity<ProjectPanel>,
+    names: [&str; 2],
+    cx: &mut VisualTestContext,
+) -> Vec<Entity<Buffer>> {
+    let project = panel.read_with(cx, |panel, _| panel.project.clone());
+    let mut open = Vec::new();
+    for name in names {
+        let buffer = project.update(cx, |project, cx| {
+            let path = Path::new(path!("/root")).join(name);
+            let path = project.find_project_path(path, cx).unwrap();
+            project.open_buffer(path, cx)
+        });
+        open.push(buffer.await.unwrap());
+    }
+    open
+}
+
+#[gpui::test]
+async fn test_a_moved_note_does_not_get_the_name_of_an_unsaved_one(cx: &mut TestAppContext) {
+    let (fs, panel, mut cx) = open_panel(json!({ "TD": { "L06.md": "moved" } }), cx).await;
+    let cx = &mut cx;
+    select_path(&panel, "root/TD/L06.md", cx);
+    let _open = open_notes(&panel, ["TD/L06.md", "L06.md"], cx).await;
+    let [there, unsaved, numbered] = [
+        path!("/root/TD/L06.md"),
+        path!("/root/L06.md"),
+        path!("/root/L06 copy.md"),
+    ]
+    .map(Path::new);
+
+    drag_entries_onto(&panel, &["root/TD/L06.md"], "root", false, cx);
+    assert_eq!(fs.load(there).await.unwrap(), "moved");
+    assert!(!fs.is_file(unsaved).await);
+
+    select_path(&panel, "root/TD/L06.md", cx);
+    panel.update_in(cx, |panel, window, cx| panel.cut(&Cut, window, cx));
+    select_path(&panel, "root", cx);
+    panel.update_in(cx, |panel, window, cx| panel.paste(&Paste, window, cx));
+    cx.run_until_parked();
+    assert_eq!(fs.load(numbered).await.unwrap(), "moved");
+    assert!(!fs.is_file(there).await);
+    assert!(!fs.is_file(unsaved).await);
+}
+
+/// Windows does not rename what was opened by itself.
+#[cfg(not(target_os = "windows"))]
+#[gpui::test]
+async fn test_a_note_opened_by_itself_stays_a_note(cx: &mut TestAppContext) {
+    let (fs, panel, mut cx) = open_panel_at("/root/L05.md", json!({ "L05.md": "" }), cx).await;
+    let cx = &mut cx;
+    select_path(&panel, "L05.md", cx);
+    panel.update_in(cx, |panel, window, cx| panel.rename(&Rename, window, cx));
+    assert!(name_it(&panel, "Gauss points", cx));
+    confirm(&panel, cx).await;
+    assert!(fs.is_file(Path::new("/root/Gauss points.md")).await);
+    assert!(!fs.is_file(Path::new("/root/L05.md")).await);
 }
 
 #[gpui::test]

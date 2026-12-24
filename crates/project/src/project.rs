@@ -2756,6 +2756,13 @@ impl Project {
 
         let worktree_id = worktree.read(cx).id();
         let is_root_entry = self.entry_is_worktree_root(entry_id, cx);
+        // SUZURI
+        if !is_root_entry && self.is_open_as_another(&new_path, entry_id, cx) {
+            return Task::ready(Err(anyhow::Error::from(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "A note with this name is open and was never saved.",
+            ))));
+        }
 
         let lsp_store = self.lsp_store().downgrade();
         cx.spawn(async move |project, cx| {
@@ -3567,6 +3574,19 @@ impl Project {
 
     pub fn get_open_buffer(&self, path: &ProjectPath, cx: &App) -> Option<Entity<Buffer>> {
         self.buffer_store.read(cx).get_by_path(path)
+    }
+
+    /// SUZURI: Whether a note other than the entry `renamed` is open at `path`. One made in the
+    /// finder is not on the disk before it is saved, and would then be saved over the renamed one.
+    pub fn is_open_as_another(
+        &self,
+        path: &ProjectPath,
+        renamed: ProjectEntryId,
+        cx: &App,
+    ) -> bool {
+        self.get_open_buffer(path, cx).is_some_and(|buffer| {
+            File::from_dyn(buffer.read(cx).file()).and_then(|file| file.entry_id) != Some(renamed)
+        })
     }
 
     fn register_buffer(&mut self, buffer: &Entity<Buffer>, cx: &mut Context<Self>) -> Result<()> {

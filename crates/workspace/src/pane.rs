@@ -2548,8 +2548,11 @@ impl Pane {
                     let new_path = ProjectPath { worktree_id, path };
 
                     pane.update_in(cx, |pane, window, cx| {
-                        if let Some(item) = pane.item_for_path(new_path.clone(), cx) {
-                            pane.remove_item(item.item_id(), false, false, window, cx);
+                        // SUZURI: a note saved under its own name stays open.
+                        if let Some(replaced) = pane.item_for_path(new_path.clone(), cx)
+                            && replaced.item_id() != item.item_id()
+                        {
+                            pane.remove_item(replaced.item_id(), false, false, window, cx);
                         }
 
                         item.save_as(project.clone(), new_path, window, cx)
