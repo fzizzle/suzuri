@@ -511,6 +511,62 @@ async fn test_a_double_click_in_the_title_of_a_callout_selects_the_word(cx: &mut
     cx.assert_editor_state("top\n\n> [!note] Some **«boldˇ»** title\n> text\n");
 }
 
+/// A point in the drawn body of the callout "Beam", on its second line, `columns` letters after
+/// the start of the text.
+fn in_callout_body(columns: f32, cx: &mut EditorTestContext) -> gpui::Point<Pixels> {
+    let callout = cx
+        .cx
+        .debug_bounds("mdlp-callout-Beam")
+        .expect("the callout is drawn");
+    let title = cx
+        .cx
+        .debug_bounds("mdlp-callout-title-Beam")
+        .expect("the title is drawn");
+    let letter = title.size.height * 0.5;
+    // The body lies under the title, with a little room around it.
+    let body_top = title.bottom() + gpui::px(4.);
+    let body_bottom = callout.bottom() - gpui::px(4.);
+    gpui::point(
+        title.left() + letter * columns,
+        body_top + (body_bottom - body_top) * 0.75,
+    )
+}
+
+#[gpui::test]
+async fn test_a_double_click_in_the_body_of_a_callout_selects_the_word(cx: &mut TestAppContext) {
+    let note =
+        "ˇbefore\n\n> [!note] Beam\n> line one of the callout\n> a **strong** line two\n\nafter\n";
+    let mut cx = open(note, cx).await;
+    let at = in_callout_body(2.7, &mut cx);
+    click_again(at, 1, &mut cx);
+    click_again(at, 2, &mut cx);
+    cx.assert_editor_state(
+        "before\n\n> [!note] Beam\n> line one of the callout\n> a **«strongˇ»** line two\n\nafter\n",
+    );
+    click_again(at, 3, &mut cx);
+    cx.assert_editor_state(
+        "before\n\n> [!note] Beam\n> line one of the callout\n«> a **strong** line two\nˇ»\nafter\n",
+    );
+}
+
+#[gpui::test]
+async fn test_a_double_click_in_a_plain_quote_selects_the_word(cx: &mut TestAppContext) {
+    let note = "ˇbefore\n\n> a **strong** line one\n> and line two\n\nafter\n";
+    let mut cx = open(note, cx).await;
+    let quote = cx
+        .cx
+        .debug_bounds("markdown-quote")
+        .expect("the quote is drawn");
+    let letter = quote.size.height * 0.25;
+    let at = gpui::point(
+        quote.left() + gpui::px(20.) + letter * 2.0,
+        quote.top() + quote.size.height * 0.25,
+    );
+    click_again(at, 1, &mut cx);
+    click_again(at, 2, &mut cx);
+    cx.assert_editor_state("before\n\n> a **«strongˇ»** line one\n> and line two\n\nafter\n");
+}
+
 #[gpui::test]
 async fn test_a_hand_that_shakes_in_a_double_click_selects_only_the_word(cx: &mut TestAppContext) {
     let mut cx = open(&format!("ˇ{MARKED}"), cx).await;

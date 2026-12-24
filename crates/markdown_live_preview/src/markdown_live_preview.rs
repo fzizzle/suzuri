@@ -5688,6 +5688,9 @@ fn reveal_at_source_index(
             editor.change_selections(Default::default(), window, cx, |selections| {
                 selections.select_ranges([offset..offset]);
             });
+            // SUZURI: The editor never hears of this press, so a second one is about this place.
+            let place = snapshot.anchor_after(offset);
+            editor.remember_first_press(window.mouse_position(), place, cx);
         })
         .is_ok()
 }

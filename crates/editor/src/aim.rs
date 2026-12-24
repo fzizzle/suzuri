@@ -57,13 +57,25 @@ impl Editor {
         let place = map
             .buffer_snapshot()
             .anchor_after(position.to_offset(&map, Bias::Left));
+        self.remember_first_press(at, place, cx);
+        position
+    }
+
+    /// Remembers a first press at `at` that the editor does not hear of, as one on a drawing that
+    /// shows the text under it. A second press at the same place is about `place`, not about the
+    /// text that is under the mouse by then.
+    pub fn remember_first_press(
+        &mut self,
+        at: Point<Pixels>,
+        place: Anchor,
+        cx: &mut Context<Self>,
+    ) {
         self.first_press = Some(FirstPress {
             at,
             place,
-            edit_count: map.buffer_snapshot().edit_count(),
+            edit_count: self.display_snapshot(cx).buffer_snapshot().edit_count(),
             has_moved: false,
         });
-        position
     }
 
     /// Says where a press at `at` puts the cursor. What is drawn calls it when it is pressed, which
