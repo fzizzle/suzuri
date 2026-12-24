@@ -657,3 +657,124 @@ async fn test_a_turned_page_passes_nothing_under_a_layer(cx: &mut TestAppContext
         "{later_first}, then {before_last}"
     );
 }
+
+#[gpui::test]
+async fn test_a_turned_page_leaves_out_a_question_asked_again_once(cx: &mut TestAppContext) {
+    let note = (0..120)
+        .map(|index| format!("Line {index}.\n\n"))
+        .collect::<String>();
+    let mut cx = open(&format!("ˇ{note}"), cx).await;
+    press(&mut cx, crate::reading::ToggleReadingMode);
+    ask_again(2, &mut cx);
+    let covered = bounds(STRIP, &mut cx).size.height;
+    let page = page(&mut cx);
+    let top_of_note = |cx: &mut EditorTestContext| {
+        cx.update_editor(|editor, window, cx| {
+            let map = editor.display_snapshot(cx);
+            let place = editor.window_y_of_text(Anchor::Min, &map, window, cx);
+            place.expect("the note is drawn").start
+        })
+    };
+    let before = top_of_note(&mut cx);
+    let line_height = cx.update_editor(|editor, window, cx| {
+        let style = editor.style(cx);
+        style.text.line_height_in_pixels(window.rem_size())
+    });
+
+    press(&mut cx, editor::actions::MovePageDown::default());
+    let moved = before - top_of_note(&mut cx);
+    let expected = page.size.height - covered - line_height * 2.;
+    assert!((moved - expected).abs() < px(2.), "{moved}, not {expected}");
+    press(&mut cx, editor::actions::MovePageUp::default());
+    let back = before - top_of_note(&mut cx);
+    assert!(back.abs() < px(2.), "{back} from where it was");
+}
+
+/// Presses Down until the sheet is moved, and returns where the last line that shows is then.
+fn uncover(cx: &mut EditorTestContext) -> Range<Pixels> {
+    let covered_from = |cx: &mut EditorTestContext| {
+        cx.update_editor(|editor, _, _| {
+            let addon = editor.addon::<LivePreviewAddon>().expect("live preview");
+            addon.sheet.as_ref().map(|sheet| sheet.from)
+        })
+    };
+    let before = covered_from(cx).expect("the sheet is laid");
+    for _ in 0..200 {
+        press(cx, zed_actions::editor::MoveDown);
+        let Some(from) = covered_from(cx) else {
+            panic!("the note is over");
+        };
+        if from != before {
+            return cx.update_editor(|editor, window, cx| {
+                let map = editor.display_snapshot(cx);
+                let place = editor.window_y_of_text(from, &map, window, cx);
+                place.expect("the note is drawn")
+            });
+        }
+    }
+    panic!("nothing was uncovered");
+}
+
+#[gpui::test]
+async fn test_what_is_uncovered_on_a_page_is_not_under_a_layer(cx: &mut TestAppContext) {
+    let note = (0..80)
+        .map(|index| format!("Line {index}.\n\n"))
+        .collect::<String>();
+    let mut cx = open(&format!("ˇ{note}"), cx).await;
+    press(&mut cx, crate::reading::ToggleReadingMode);
+    let layer = TestLayer {
+        text: FormulaText::new(&[TextPart::Text("many words ".repeat(60).into())]),
+        ..TestLayer::new(0)
+    };
+    attach(layer, &mut cx);
+    let foot = bounds(FOOT, &mut cx);
+    assert!(foot.size.height > px(200.), "{foot:?}");
+    press(&mut cx, ToggleSheet);
+    assert!(has_sheet(&mut cx));
+    let mut lowest = px(0.);
+    for _ in 0..40 {
+        let last = uncover(&mut cx);
+        assert!(last.end <= foot.top() + px(1.), "{last:?} under {foot:?}");
+        lowest = lowest.max(last.end);
+    }
+    assert!(foot.top() - lowest < px(60.), "it got down to the layer");
+}
+
+#[gpui::test]
+async fn test_a_tall_piece_is_not_uncovered_under_the_question(cx: &mut TestAppContext) {
+    let lines = (0..60)
+        .map(|index| format!("Line {index}.\n\n"))
+        .collect::<String>();
+    let tall = "many words of one answer ".repeat(400);
+    let note = format!("## Exercise 1\n\nFind it.\n\n### Step\n\n{lines}{tall}\n\nEnd.\n\nLast.\n");
+    let mut cx = open(&format!("ˇ{note}"), cx).await;
+    cx.update_editor(|editor, window, cx| {
+        editor.set_soft_wrap_mode(SoftWrap::EditorWidth, cx);
+        let end = MultiBufferOffset(note.find("Line 59.").expect("in the note"));
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([end..end]);
+        });
+    });
+    cx.dispatch_action(crate::question_strip::TogglePinnedQuestion);
+    draw(&mut cx);
+    press(&mut cx, ToggleSheet);
+    assert!(has_sheet(&mut cx));
+    press(&mut cx, crate::reading::ToggleReadingMode);
+    uncover(&mut cx);
+    let strip = bounds(STRIP, &mut cx);
+    let tall = cx.update_editor(|editor, window, cx| {
+        let map = editor.display_snapshot(cx);
+        let start = MultiBufferOffset(note.find("many words").expect("in the note"));
+        let start = map.buffer_snapshot().anchor_after(start);
+        let place = editor.window_y_of_text(start, &map, window, cx);
+        place.expect("the note is drawn")
+    });
+    assert!(
+        tall.start >= strip.bottom() - px(1.),
+        "{tall:?} under {strip:?}"
+    );
+    assert!(
+        tall.start < strip.bottom() + px(60.),
+        "{tall:?} is at the top"
+    );
+}

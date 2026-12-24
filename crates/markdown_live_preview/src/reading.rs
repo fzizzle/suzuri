@@ -33,7 +33,7 @@ pub(crate) use behaviour::{
     register as register_keys, selected_for_search,
 };
 pub(crate) use links::{jump_to, link_at, link_in_text, link_text, passes_over_missing};
-pub(crate) use place::{first_text_on_screen, screen_y, settle_opened_place};
+pub(crate) use place::{first_text_on_screen, line_height, screen_y, settle_opened_place};
 pub(crate) use search::{marked, marked_title, marks_result, redraw as mark_matches, show_result};
 
 actions!(

@@ -156,7 +156,7 @@ fn scroll_by(editor: &mut Editor, distance: Pixels, window: &mut Window, cx: &mu
     super::behaviour::scroll_by_lines(editor, f64::from(distance / line_height), window, cx);
 }
 
-pub(super) fn line_height(editor: &mut Editor, window: &Window, cx: &Context<Editor>) -> Pixels {
+pub(crate) fn line_height(editor: &mut Editor, window: &Window, cx: &Context<Editor>) -> Pixels {
     editor
         .style(cx)
         .text
@@ -197,7 +197,7 @@ pub(crate) fn screen_y(
     Some(y)
 }
 
-/// Where the row of a table or the line of code is that has the text at `position`. `None` for the
+/// Where the row of a table or a formula or the line of code is that has the text at `position`. `None` for the
 /// very start of the widget, which stands for all of it, and until the widget is drawn.
 fn row_in_widget(
     editor: &Editor,
@@ -226,6 +226,9 @@ fn row_in_widget(
             let line = row.checked_sub(1)?;
             let start = (block.top() + above + line_height * line as f32).min(block.bottom());
             Some(start..(start + line_height).min(block.bottom()))
+        }
+        BlockRenderKind::Math { .. } => {
+            page::drawn_formula_row(editor_id, editor, widget, position, cx)
         }
         _ => None,
     }

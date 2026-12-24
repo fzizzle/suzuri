@@ -20,7 +20,8 @@ use zed_actions::editor::MoveDown;
 use crate::{
     BlockMarker, BlockRenderKind, InlineKind, LivePreviewAddon, MarkerSet, MathCache, MathEntry,
     MathKey, ToggleSheet, apply_decorations, apply_heading_line_styles, ask_again,
-    hidden_placeholder, math_rows::InlineMath, reading, render_math_entry,
+    hidden_placeholder, math_rows::InlineMath, page_layer, question_strip, reading,
+    render_math_entry,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -552,6 +553,8 @@ fn keep_selections_before(
 
 /// Scrolls as little as it takes to show the piece the cursor starts, which
 /// is the last thing on the page. One taller than the window shows its top.
+/// On a page that is read, what lies over its edges stays there, while it gives
+/// way to the cursor of somebody who writes.
 fn scroll_to_piece(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     let Some(visible_rows) = editor.visible_line_count() else {
         return;
@@ -563,7 +566,15 @@ fn scroll_to_piece(editor: &mut Editor, window: &mut Window, cx: &mut Context<Ed
     } = piece_at_cursor(editor, &snapshot);
     let mut position = editor.scroll_position(cx);
     let scrolled = snapshot.visual_y_for_row(position.y);
-    let target = scrolled.max(bottom - visible_rows).min(top);
+    let (mut lowest, mut highest) = (bottom - visible_rows, top);
+    if reading::is_reading(editor) {
+        let line_height = reading::line_height(editor, window, cx);
+        let top_row = snapshot.row_for_visual_y(top);
+        let covered = question_strip::covered_at(editor, top_row, line_height, cx);
+        highest -= f64::from(covered / line_height);
+        lowest += f64::from(page_layer::covered_foot(editor) / line_height);
+    }
+    let target = scrolled.max(lowest).min(highest).max(0.);
     if target != scrolled {
         position.y = snapshot.row_for_visual_y(target);
         editor.set_scroll_position(position, window, cx);

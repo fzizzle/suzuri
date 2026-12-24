@@ -21,7 +21,8 @@ pub struct LayerElements {
 
 /// Something drawn over a note that moves none of its text.
 pub trait PageLayer: 'static {
-    /// Called on every layout of the note. Must not notify.
+    /// Called on every layout of the note, with a page that ends where a question asked again
+    /// begins. Must not notify.
     fn draw(
         &self,
         page: &TextOverlayContext,
@@ -157,13 +158,26 @@ pub(crate) fn draw(
     cx: &mut App,
 ) -> Option<AnyElement> {
     let LayerElements { over_page, foot } = match layer(editor.read(cx)) {
-        Some(layer) => layer.draw(page, editor, window, cx),
+        Some(layer) => {
+            let mut text_bounds = page.text_bounds;
+            if let Some(DrawnStrip::Foot(_, height)) = &strip {
+                text_bounds.size.height = (text_bounds.size.height - *height).max(px(0.));
+            }
+            let above_strip = TextOverlayContext {
+                text_bounds,
+                margin: page.margin,
+                line_height: page.line_height,
+                top_row: page.top_row,
+                cursor_y: page.cursor_y,
+            };
+            layer.draw(&above_strip, editor, window, cx)
+        }
         None => LayerElements::default(),
     };
     let (top, foot) = match (strip, foot) {
         (Some(DrawnStrip::Top(strip)), foot) => (Some(strip), foot),
-        (Some(DrawnStrip::Foot(strip)), None) => (None, Some(strip)),
-        (Some(DrawnStrip::Foot(strip)), Some(foot)) => {
+        (Some(DrawnStrip::Foot(strip, _)), None) => (None, Some(strip)),
+        (Some(DrawnStrip::Foot(strip, _)), Some(foot)) => {
             let foot = v_flex().child(foot).child(div().flex_none().child(strip));
             (None, Some(foot.into_any_element()))
         }

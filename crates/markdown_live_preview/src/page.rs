@@ -161,7 +161,8 @@ pub fn thing_containing(editor: &Entity<Editor>, range: Range<Anchor>, cx: &App)
     page.containing(page.offsets(&range))
 }
 
-/// Where a thing is drawn in the window, cut off at the edges of the text area.
+/// Where a thing is drawn in the window, cut off at the edges of the text area and
+/// at a question pinned to the top of it.
 /// `None` when it is not drawn. This is cheap enough for every frame, and
 /// inside [`PageLayer::draw`](crate::PageLayer::draw) it is about that frame.
 pub fn bounds_of(editor: &Entity<Editor>, thing: &Thing, cx: &App) -> Option<Bounds<Pixels>> {
@@ -315,6 +316,26 @@ pub(crate) fn drawn_block(
     places.drawn.blocks.get(&(editor, block))?.whole
 }
 
+/// Where the row of a formula with the text at `position` was drawn last, from the top of the
+/// window, or all of the formula when it has no rows to tell apart.
+pub(crate) fn drawn_formula_row(
+    editor_id: EntityId,
+    editor: &Editor,
+    formula: &AppliedBlock,
+    position: text::Point,
+    cx: &App,
+) -> Option<Range<Pixels>> {
+    let page = Page::of(editor_id, editor, cx)?;
+    let place = page.place(formula)?;
+    let offset = position.to_offset(&page.snapshot).0;
+    let row = page.formula_rows(formula).and_then(|rows| {
+        let is_at_or_after = |row: &FormulaRow| row.range.start <= offset;
+        rows.bounds(rows.rows.iter().rposition(is_at_or_after)?, place.ink?)
+    });
+    let bounds = row.or(place.whole)?;
+    Some(bounds.top()..bounds.bottom())
+}
+
 fn placed(
     editor: &WeakEntity<Editor>,
     part: Part,
@@ -452,8 +473,11 @@ struct Page<'a> {
 
 impl<'a> Page<'a> {
     fn new(editor: &Entity<Editor>, cx: &'a App) -> Option<Self> {
-        let editor_id = editor.entity_id();
-        let editor = editor.read(cx);
+        Self::of(editor.entity_id(), editor.read(cx), cx)
+    }
+
+    /// For an editor that is being updated, which cannot be read through its entity.
+    fn of(editor_id: EntityId, editor: &'a Editor, cx: &'a App) -> Option<Self> {
         Some(Self {
             editor_id,
             addon: editor.addon::<LivePreviewAddon>()?,
@@ -883,7 +907,11 @@ impl<'a> Page<'a> {
             (None, ThingKind::FormulaRow { .. }) => self.row_bounds(&thing.range),
             (None, _) => self.whole_bounds(&thing.range),
         }?;
-        let visible = bounds.intersect(&self.drawn.as_ref()?.bounds());
+        let mut seen = self.drawn.as_ref()?.bounds();
+        let covered = self.addon.question_strip.covered().min(seen.size.height);
+        seen.origin.y += covered;
+        seen.size.height -= covered;
+        let visible = bounds.intersect(&seen);
         // Scrolling goes by whole pixels, so what is just out of sight can
         // still reach a fraction of one into it.
         (visible.size.height > px(0.5) && visible.size.width > px(0.)).then_some(visible)

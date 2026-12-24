@@ -92,6 +92,11 @@ pub(crate) struct QuestionStrip {
 }
 
 impl QuestionStrip {
+    /// How much of the top of the page is under a pinned question.
+    pub(crate) fn covered(&self) -> Pixels {
+        self.covered
+    }
+
     fn is_pinned(&self, cx: &App) -> bool {
         self.pinned_override
             .unwrap_or_else(|| MarkdownLivePreviewSettings::get_global(cx).pinned_question)
@@ -205,7 +210,8 @@ pub(crate) fn show_asked_again(
 /// The strip, by the edge of the text it stands at.
 pub(crate) enum DrawnStrip {
     Top(AnyElement),
-    Foot(AnyElement),
+    /// With its height.
+    Foot(AnyElement, Pixels),
 }
 
 fn render(
@@ -258,7 +264,13 @@ fn render(
     let question = match &strip {
         // A note opens at its top with the cursor there, so at the foot this
         // one is clear of both.
-        Strip::AskedAgain { .. } => return Some(DrawnStrip::Foot(element)),
+        Strip::AskedAgain { .. } => {
+            // Measured on another one, since this one is laid out where it is put.
+            let height = draw(&words, column, border, |_, _, _| {}, context, window, cx)
+                .layout_as_root(context.text_bounds.size.into(), window, cx)
+                .height;
+            return Some(DrawnStrip::Foot(element, height));
+        }
         Strip::PinnedQuestion(question) => question,
     };
     typeset_formulas(editor, &question.text, cx);
@@ -285,15 +297,16 @@ pub(crate) fn covered(editor: &Editor) -> Pixels {
         .map_or(px(0.), |addon| addon.question_strip.covered)
 }
 
-/// How much of a page of which `top_row` is the first row is under the strip, or how much could
-/// be if that question has not been drawn yet.
+/// How much of a page of which `top_row` is the first row is under a pinned question, or how much
+/// could be if that question has not been drawn yet. One that is asked again stands at the foot,
+/// which `page_layer::covered_foot` measures.
 pub(crate) fn covered_at(
     editor: &mut Editor,
     top_row: f64,
     line_height: Pixels,
     cx: &mut Context<Editor>,
 ) -> Pixels {
-    let Some(strip) = strip_at(editor, top_row, cx) else {
+    let Some(strip @ Strip::PinnedQuestion(_)) = strip_at(editor, top_row, cx) else {
         return px(0.);
     };
     let drawn = editor
@@ -502,6 +515,7 @@ pub(crate) fn go_to(
 // --- Drawing ---
 
 /// The side of the strip that the page is on.
+#[derive(Clone, Copy)]
 enum Edge {
     Top,
     Bottom,

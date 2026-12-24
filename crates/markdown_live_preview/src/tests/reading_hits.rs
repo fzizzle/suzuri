@@ -238,3 +238,67 @@ async fn test_a_search_starts_with_what_is_selected(cx: &mut TestAppContext) {
     select(&mut vault, &bodies[0], "velocity of");
     assert_eq!(to_search(&mut vault), "velocity of");
 }
+
+#[gpui::test]
+async fn test_a_hit_in_a_tall_formula_is_brought_into_view(cx: &mut TestAppContext) {
+    // One that fits on the page, and one that does not.
+    for rows in [8, 40] {
+        let formula = |letter: &str, mark: &str| {
+            let rows = (0..rows)
+                .map(|row| format!("{mark}{letter}_{{{row:03}}} &= {row} \\\\\n"))
+                .collect::<String>();
+            format!("\n{mark}\\begin{{aligned}}\n{rows}{mark}\\end{{aligned}}\n{mark}")
+        };
+        let note = format!(
+            "{}$${}$$\n\n{}> [!note] Box\n> $${}$$\n\n{}",
+            paragraphs(30),
+            formula("a", ""),
+            paragraphs(30),
+            formula("b", "> "),
+            paragraphs(40)
+        );
+        let mut vault = read(cx, &[("Note.md", &note)], "Note.md").await;
+        switch(&mut vault);
+        for letter in ["a", "b"] {
+            let selector = format!("mdlp-formula-{}", formula(letter, ""));
+            let selector: &'static str = Box::leak(selector.into_boxed_str());
+            let row_at = |vault: &mut Vault, row: usize| {
+                let drawn = vault.cx.debug_bounds(selector);
+                let drawn = drawn.unwrap_or_else(|| panic!("{letter} of {rows} is drawn"));
+                let height = f32::from(drawn.size.height) / rows as f32;
+                let top = f32::from(drawn.top()) + height * row as f32;
+                top..top + height
+            };
+            go_to(&mut vault, &format!("{letter}_{{000}}"));
+            let first = row_at(&mut vault, 0);
+            assert_in_view(&mut vault, first, &format!("the first row of {letter}"));
+
+            // Until only the first rows can be seen, at the foot of the page. A press of the key
+            // moves it by three lines.
+            for _ in 0..60 {
+                let foot = page(&mut vault).end;
+                if row_at(&mut vault, 0).start > foot - 120. {
+                    break;
+                }
+                press(&mut vault, "up");
+            }
+            let (first, last) = (row_at(&mut vault, 0), row_at(&mut vault, rows - 1));
+            assert_in_view(
+                &mut vault,
+                first,
+                &format!("still the first row of {letter}"),
+            );
+            assert!(last.end > page(&mut vault).end, "{last:?} is not seen yet");
+
+            for row in [rows - 1, 0, rows / 2] {
+                go_to(&mut vault, &format!("{letter}_{{{row:03}}}"));
+                let place = row_at(&mut vault, row);
+                assert_in_view(
+                    &mut vault,
+                    place,
+                    &format!("row {row} of {rows} of {letter}"),
+                );
+            }
+        }
+    }
+}
