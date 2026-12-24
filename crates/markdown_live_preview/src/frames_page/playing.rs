@@ -11,6 +11,7 @@ use gpui::{Context, Subscription, Task, Window};
 
 use super::{
     diagram::Diagram,
+    speed::Speed,
     view::{DiagramView, GLIDE, Motion, last_setting},
 };
 
@@ -26,11 +27,15 @@ const REST_AT_THE_ENDS: f32 = 0.3;
 const LONGEST_GAP: f32 = 0.25;
 
 pub(super) struct Playing {
+    /// Its line asked for it, and not the reader.
+    pub(super) is_by_itself: bool,
     /// In settings, also between two when only real ones are shown.
     position: f32,
     is_onward: bool,
     /// Seconds left before it turns around.
     rest: f32,
+    /// Since it was last moved.
+    speed: Speed,
     /// When it was last moved, unless it waits.
     moved_at: Option<Instant>,
     /// For how many seconds from then nothing changes.
@@ -40,11 +45,19 @@ pub(super) struct Playing {
 }
 
 impl Playing {
-    fn new(position: f32, diagram: &Diagram, activation: Subscription) -> Self {
+    fn new(
+        position: f32,
+        diagram: &Diagram,
+        speed: Speed,
+        is_by_itself: bool,
+        activation: Subscription,
+    ) -> Self {
         Self {
+            is_by_itself,
             position,
             is_onward: position < last_setting(diagram),
             rest: 0.,
+            speed,
             moved_at: None,
             still_for: 0.,
             next_change: None,
@@ -68,7 +81,7 @@ impl Playing {
 
     fn advance(&mut self, now: Instant, diagram: &Diagram) {
         let last = last_setting(diagram);
-        let speed = speed(diagram);
+        let pace = self.pace(diagram);
         let mut left = self.moved_at.replace(now).map_or(0., |before| {
             let gap = now.duration_since(before).as_secs_f32();
             gap.min(self.still_for + LONGEST_GAP)
@@ -80,9 +93,9 @@ impl Playing {
                 left -= rested;
                 continue;
             }
-            let time_to_end = self.way_to_end(last) / speed;
+            let time_to_end = self.way_to_end(last) / pace;
             if left < time_to_end {
-                let way = speed * left;
+                let way = pace * left;
                 self.position += if self.is_onward { way } else { -way };
                 return;
             }
@@ -116,13 +129,17 @@ impl Playing {
             };
             let way = to_next.min(self.way_to_end(last_setting(diagram)));
             // Right between two settings it is still on the one it came from.
-            way.max(0.) / speed(diagram) + 0.001
+            way.max(0.) / self.pace(diagram) + 0.001
         })
+    }
+
+    /// In settings for each second.
+    fn pace(&self, diagram: &Diagram) -> f32 {
+        ordinary_pace(diagram) * self.speed.factor()
     }
 }
 
-/// In settings for each second.
-fn speed(diagram: &Diagram) -> f32 {
+fn ordinary_pace(diagram: &Diagram) -> f32 {
     let count = diagram.setting_count();
     let one_way = if count < MANY_SETTINGS {
         (FOR_EACH_SETTING * count as f32).max(SHORTEST_WAY)
@@ -136,9 +153,30 @@ fn speed(diagram: &Diagram) -> f32 {
 impl DiagramView {
     pub(super) fn toggle_playing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.playing.is_some() {
-            self.stop_playing(cx);
+            self.take_by_hand(cx);
             return;
         }
+        self.start_playing(false, window, cx);
+        if self.playing.is_none() {
+            return;
+        }
+        let others = self
+            .diagrams
+            .update(cx, |diagrams, _| diagrams.all_views())
+            // The note is being closed.
+            .unwrap_or_default();
+        let this = cx.entity();
+        for other in others.iter().filter(|other| **other != this) {
+            other.update(cx, |other, cx| other.stop_playing(cx));
+        }
+    }
+
+    pub(super) fn start_playing(
+        &mut self,
+        is_by_itself: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(diagram) = self.diagram(cx).cloned() else {
             return;
         };
@@ -146,24 +184,16 @@ impl DiagramView {
             return;
         }
         let activation = cx.observe_window_activation(window, |_, _, cx| cx.notify());
-        self.playing = Some(Playing::new(self.position(cx), &diagram, activation));
+        self.playing = Some(Playing::new(
+            self.position(cx),
+            &diagram,
+            self.speed(cx),
+            is_by_itself,
+            activation,
+        ));
         // Or it would play under a hand that still holds it and moves nothing.
         self.drag = None;
         cx.notify();
-
-        let this = cx.weak_entity();
-        let other = self
-            .diagrams
-            .update(cx, |diagrams, _| diagrams.last_played.replace(this.clone()))
-            // The note is being closed.
-            .ok()
-            .flatten();
-        if let Some(other) = other.filter(|other| *other != this) {
-            other
-                .update(cx, |other, cx| other.stop_playing(cx))
-                // Its place in the note is gone.
-                .ok();
-        }
     }
 
     /// Has it come to rest on the nearest setting, if it plays.
@@ -186,6 +216,7 @@ impl DiagramView {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        let speed = self.speed(cx);
         let Some(playing) = &mut self.playing else {
             return;
         };
@@ -196,6 +227,7 @@ impl DiagramView {
         let now = cx.background_executor().now();
         let only_real_settings = cx.reduce_motion();
         playing.advance(now, diagram);
+        playing.speed = speed;
         let setting = diagram.nearest(playing.position);
         let position = if only_real_settings {
             setting as f32

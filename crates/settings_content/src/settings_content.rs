@@ -1693,6 +1693,12 @@ pub struct MarkdownLivePreviewSettingsContent {
     ///
     /// Default: false
     pub number_check: Option<bool>,
+    // SUZURI: diagrams with a slider.
+    /// How fast diagrams with a slider play: 0.25, 0.5, 1, 1.5 or 2 times the
+    /// ordinary speed. Any other number is taken as the nearest of these.
+    ///
+    /// Default: 1.0
+    pub diagram_speed: Option<f32>,
     // SUZURI: the column while writing.
     /// Whether a note stands in a column in the middle while it is written, the
     /// same as in reading mode. Without effect while the gutter shows anything.
