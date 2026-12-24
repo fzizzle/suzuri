@@ -2796,6 +2796,8 @@
     "Markdown": {
       "use_on_type_format": false,
       "remove_trailing_whitespace_on_save": false,
+      // Saved in the middle of a sentence at the end of a note, it would go on in the next line.
+      "ensure_final_newline_on_save": false,
       "allow_rewrap": "anywhere",
       "soft_wrap": "editor_width",
       "completions": {

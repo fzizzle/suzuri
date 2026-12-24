@@ -208,7 +208,7 @@ async fn test_nothing_on_a_page_can_be_changed(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn test_a_task_can_be_ticked_and_is_saved(cx: &mut TestAppContext) {
-    let note = "words\n\n- [ ] one\n- [ ] two\n";
+    let note = "words\n\n- [ ] one\n- [ ] two";
     let mut vault = read(cx, &[("Note.md", note)], "Note.md").await;
     switch(&mut vault);
     let y = y_of(&mut vault, "- [ ] two") + 8.;
@@ -219,7 +219,8 @@ async fn test_a_task_can_be_ticked_and_is_saved(cx: &mut TestAppContext) {
             break;
         }
     }
-    assert_eq!(text(&mut vault), "words\n\n- [ ] one\n- [x] two\n");
+    let ticked = "words\n\n- [ ] one\n- [x] two";
+    assert_eq!(text(&mut vault), ticked);
 
     let editor = active(&mut vault);
     let project = vault
@@ -233,6 +234,8 @@ async fn test_a_task_can_be_ticked_and_is_saved(cx: &mut TestAppContext) {
         .await
         .expect("the note is saved");
     assert!(!editor.read_with(vault.cx, |editor, cx| editor.is_dirty(cx)));
+    // Without an end of its last line, behind which one would go on with a sentence.
+    assert_eq!(text(&mut vault), ticked);
 }
 
 #[gpui::test]
