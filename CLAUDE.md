@@ -497,8 +497,9 @@ app opens the microphone, so only the app needs the entitlement for it.
   `.github/workflows/suzuri-study-linux.yml` and in `suzuri-study-mac.yml` runs the
   ignored tests of `crates/suzuri_voice_helper/tests/speech.rs`. The jobs `linux` and
   `mac` check the program again in the finished tarball and disk image, `mac` on a newer
-  system than the one it was built on and with the same tests. On `voice-part-1`
-  they run only for a push whose last commit message holds `[app]`.
+  system than the one it was built on and with the same tests. When `voice-helper` fails,
+  `mac` still builds the app, without speech and with that in the name of the artifact.
+  On `voice-part-1` they run only for a push whose last commit message holds `[app]`.
 - The ordinary tests of the other two crates on a Mac:
   `.github/workflows/suzuri-voice-tests-mac.yml`, after a push that changes one of them.
   GitHub often has no Mac free for a quarter of an hour and then gives up ("not acquired

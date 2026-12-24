@@ -116,11 +116,14 @@ jobs:
           if-no-files-found: error
           path: voice-tests
 
+  # Without a speech program from the job before, the app is built all the same:
+  # talks are in writing in it, and its artifact says so in its name.
   mac:
     needs: voice-helper
     # On the branch of the voice mode only when it is asked for, because it takes
-    # long.
+    # long. A cancelled job before means that a later push has taken over.
     if: >-
+      !cancelled() && needs.voice-helper.result != 'cancelled' &&
       github.repository == 'fzizzle/suzuri' &&
       (github.ref_name == 'study-tools' || contains(github.event.head_commit.message, '[app]'))
     concurrency:
@@ -187,13 +190,19 @@ jobs:
             cargo clean --release --target aarch64-apple-darwin -p "$package"
           done
 
+      - name: Say that there is no speech program
+        if: needs.voice-helper.result != 'success'
+        run: echo "::warning::This app has no speech program, because the job voice-helper failed."
+
       - name: Fetch the speech program of the job before
+        if: needs.voice-helper.result == 'success'
         uses: actions/download-artifact@v7
         with:
           name: voice-prefix-mac
           path: ${{ runner.temp }}
 
       - name: Unpack it for the app
+        if: needs.voice-helper.result == 'success'
         run: |
           mkdir "$RUNNER_TEMP/voice-prefix"
           tar -xzf "$RUNNER_TEMP/voice-prefix.tar.gz" -C "$RUNNER_TEMP/voice-prefix"
@@ -239,7 +248,7 @@ jobs:
         run: |
           cd target/aarch64-apple-darwin/release
           app=dmg/Suzuri.app
-          for bin in zed cli git suzuri-voice-helper; do
+          for bin in zed cli git ${SUZURI_VOICE_PREFIX:+suzuri-voice-helper}; do
             lipo "$app/Contents/MacOS/$bin" -verify_arch arm64
           done
           codesign --verify --deep --strict --verbose=2 "$app"
@@ -249,7 +258,7 @@ jobs:
           cat SHA256SUMS
       - uses: actions/upload-artifact@v6
         with:
-          name: Suzuri-Study-arm64
+          name: Suzuri-Study-arm64${{ needs.voice-helper.result != 'success' && '-without-speech' || '' }}
           retention-days: 14
           if-no-files-found: error
           path: |
@@ -259,6 +268,7 @@ jobs:
       # From the disk image, which is all that the student gets. It comes after
       # the upload: a failure here is no reason to lose the app.
       - name: Check the speech program in the disk image
+        if: needs.voice-helper.result == 'success'
         shell: bash
         run: |
           fail() {
@@ -296,15 +306,19 @@ jobs:
           hdiutil detach "$volume"
 
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        if: needs.voice-helper.result == 'success'
         with:
           path: ${{ env.SPEECH_FILES }}
           key: speech-files-${{ hashFiles('crates/suzuri_voice/src/helper/speech_files.json') }}
       - run: script/fetch-speech-files "$SPEECH_FILES"
+        if: needs.voice-helper.result == 'success'
       - uses: actions/download-artifact@v7
+        if: needs.voice-helper.result == 'success'
         with:
           name: voice-tests-mac
           path: ${{ runner.temp }}/voice-tests
       - name: Let the speech program in the disk image speak and listen
+        if: needs.voice-helper.result == 'success'
         shell: bash
         run: |
           volume="$RUNNER_TEMP/volume"
