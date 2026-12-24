@@ -19,8 +19,6 @@ pub struct TextOverlayContext {
     /// The top of the highest visible cursor's row, from the top of `text_bounds`. Negative
     /// when that row is partly scrolled away, `None` when no cursor is visible.
     pub cursor_y: Option<Pixels>,
-    /// Where that row ends. A heading is higher than one line.
-    pub cursor_end: Option<Pixels>,
 }
 
 /// Builds the element to draw at the top left of the text, or `None` for nothing.
@@ -151,10 +149,10 @@ pub(crate) fn prepaint_text_overlay(
     };
     // The scroll position is snapped to whole pixels, so a row scrolled just out of view can
     // still reach a tiny fraction of a pixel into it.
-    let cursor_row = cursor_rows
+    let cursor_y = cursor_rows
         .filter(|row| row_y(row.0 + 1) > px(0.5) && row_y(row.0) < text_bounds.size.height)
         .min()
-        .map(|row| row_y(row.0)..row_y(row.0 + 1));
+        .map(|row| row_y(row.0));
 
     let context = TextOverlayContext {
         text_bounds,
@@ -162,8 +160,7 @@ pub(crate) fn prepaint_text_overlay(
         line_height,
         top_row: snapshot
             .row_after_visual_offset(scroll_row, f64::from(sticky_header_height / line_height)),
-        cursor_y: cursor_row.as_ref().map(|row| row.start),
-        cursor_end: cursor_row.map(|row| row.end),
+        cursor_y,
     };
     let mut element = overlay(&context, window, cx)?;
     element.prepaint_as_root(text_bounds.origin, text_bounds.size.into(), window, cx);

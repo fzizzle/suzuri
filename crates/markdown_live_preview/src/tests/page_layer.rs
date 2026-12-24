@@ -34,7 +34,7 @@ struct TestLayer {
     formula: RefCell<Option<SharedString>>,
     width: Pixels,
     /// At least.
-    height: Cell<Pixels>,
+    height: Pixels,
 }
 
 impl TestLayer {
@@ -46,7 +46,7 @@ impl TestLayer {
             text: FormulaText::new(&[]),
             formula: RefCell::new(None),
             width: px(300.),
-            height: Cell::new(px(40.)),
+            height: px(40.),
         }
     }
 }
@@ -77,7 +77,7 @@ impl PageLayer for TestLayer {
                 v_flex()
                     .debug_selector(|| FOOT.into())
                     .w_full()
-                    .min_h(self.height.get())
+                    .min_h(self.height)
                     .child(
                         div()
                             .debug_selector(|| WORDS.into())
@@ -568,7 +568,7 @@ async fn open_long_note(cx: &mut TestAppContext) -> EditorTestContext {
 
 fn high_layer() -> TestLayer {
     TestLayer {
-        height: Cell::new(px(160.)),
+        height: px(160.),
         ..TestLayer::new(0)
     }
 }
@@ -670,14 +670,6 @@ async fn test_a_layer_moves_the_text_only_from_under_itself(cx: &mut TestAppCont
             draw(&mut cx);
         }
         assert_eq!(scrolled(&mut cx), row);
-        // The words go on to another line meanwhile.
-        layer.height.set(px(200.));
-        for _ in 0..3 {
-            draw(&mut cx);
-        }
-        assert_eq!(scrolled(&mut cx), row, "the layer has grown");
-        layer.height.set(px(160.));
-        draw(&mut cx);
     }
     for row in [0., 60.] {
         layer.draws.set(false);
@@ -687,67 +679,4 @@ async fn test_a_layer_moves_the_text_only_from_under_itself(cx: &mut TestAppCont
         draw(&mut cx);
         assert_eq!(scrolled(&mut cx), row);
     }
-}
-
-#[gpui::test]
-async fn test_a_layer_that_grows_moves_the_cursor_it_reaches(cx: &mut TestAppContext) {
-    let mut cx = open_long_note(cx).await;
-    let layer = attach(TestLayer::new(0), &mut cx);
-    // The lowest line that is above it. It goes on to be that when the text has moved.
-    for _ in 0..40 {
-        press(&mut cx, zed_actions::editor::MoveDown);
-    }
-    for height in [80., 120., 160., 200., 240.] {
-        layer.height.set(px(height));
-        draw(&mut cx);
-        draw(&mut cx);
-        assert_cursor_above_foot(&mut cx);
-    }
-}
-
-#[gpui::test]
-async fn test_no_part_of_a_heading_with_the_cursor_is_under_a_layer(cx: &mut TestAppContext) {
-    let above = "Line.\n".repeat(80);
-    let below = "\nLine.".repeat(80);
-    let mut cx = open(&format!("{above}\n# ˇHeading\n{below}"), cx).await;
-    let heading = |cx: &mut EditorTestContext| {
-        cx.update_editor(|editor, window, cx| {
-            let map = editor.display_snapshot(cx);
-            let place = editor.selections.newest_anchor().head();
-            let first = map.buffer_snapshot().anchor_before(MultiBufferOffset(0));
-            let line = editor
-                .window_y_of_text(first, &map, window, cx)
-                .expect("the note is drawn");
-            let heading = editor
-                .window_y_of_text(place, &map, window, cx)
-                .expect("the note is drawn");
-            (heading, line.end - line.start)
-        })
-    };
-
-    // The heading ends where the page does.
-    cx.update_editor(|editor, window, cx| {
-        editor.set_scroll_position(gpui::point(0., 0.), window, cx);
-    });
-    draw(&mut cx);
-    let page_end = page(&mut cx).bottom();
-    let (place, line_height) = heading(&mut cx);
-    assert!(place.end - place.start > line_height + px(4.), "{place:?}");
-    let rows = f64::from((place.end - page_end) / line_height);
-    cx.update_editor(|editor, window, cx| {
-        editor.set_scroll_position(gpui::point(0., rows), window, cx);
-    });
-    draw(&mut cx);
-    let (place, _) = heading(&mut cx);
-    assert!((place.end - page_end).abs() < px(2.), "{place:?}");
-
-    // Lower than what a heading is higher than a line.
-    let layer = TestLayer::new(0);
-    layer.height.set(px(4.));
-    attach(layer, &mut cx);
-    draw(&mut cx);
-    let (place, _) = heading(&mut cx);
-    let foot = bounds(FOOT, &mut cx);
-    assert!(foot.size.height < px(8.), "{foot:?}");
-    assert!(place.end <= foot.top() + px(1.), "{place:?} {foot:?}");
 }

@@ -174,18 +174,14 @@ pub(crate) fn draw(
     let covered_before = covered.replace(px(0.));
     let foot = foot.map(|foot| {
         let weak_editor = editor.downgrade();
-        let cursor_row = page.cursor_y.zip(page.cursor_end);
+        let cursor_end = page.cursor_y.map(|y| y + page.line_height);
         let page_height = page.text_bounds.size.height;
         at_the_foot(foot, move |height, window, cx| {
             covered.set(height);
             // Only when it is the foot that has come to the cursor: who has scrolled the cursor
-            // under it, or away, is not pulled back, not even when the foot grows.
-            let foot_before = page_height - covered_before;
-            let foot = page_height - height;
+            // under it, or away, is not pulled back.
             let hides_cursor = height > covered_before
-                && cursor_row.is_some_and(|(start, end)| {
-                    foot_before - start > px(0.5) && end - foot > px(0.5)
-                });
+                && cursor_end.is_some_and(|end| end - (page_height - height) > px(0.5));
             if hides_cursor {
                 weak_editor
                     .update(cx, |_, cx| cx.defer_in(window, keep_cursor_above_foot))
