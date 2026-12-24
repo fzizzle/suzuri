@@ -310,14 +310,11 @@ async fn test_the_keys_go_on_to_the_note_after_the_menu_of_a_callout(cx: &mut Te
     cx.simulate_input("x");
     cx.assert_editor_state("topxˇ\n\n> [!note] Box\n> with $e-f$ in it\n");
 
-    // Its text has no menu.
-    let bounds = body.read_with(&cx.cx, |body, _| {
-        *body.last_bounds().expect("the callout is drawn")
-    });
-    let word = bounds.origin + gpui::point(gpui::px(8.), gpui::px(8.));
+    // Its text has the menu of the note, and the cursor of the note is where it was pressed.
+    let word = place_of("with", &body, &mut cx.cx);
     click(word, MouseButton::Right, &mut cx.cx);
     cx.simulate_input("y");
-    cx.assert_editor_state("topxyˇ\n\n> [!note] Box\n> with $e-f$ in it\n");
+    cx.assert_editor_state("topx\n\n> [!note] Box\n> yˇwith $e-f$ in it\n");
 }
 
 #[gpui::test]
@@ -662,31 +659,89 @@ async fn test_the_menu_of_a_page_opens_at_the_mouse(cx: &mut TestAppContext) {
 }
 
 /// The text of a callout is not written in where it is drawn, so nothing may look as if it were.
+/// Its menu is the note's, and the callout never has the cursor of its own.
 #[gpui::test]
-async fn test_a_right_click_on_the_text_of_a_callout_does_nothing(cx: &mut TestAppContext) {
-    let mut cx = open(
-        "topˇ\n\n> [!note] Box\n> with words in it\n>\n> | a |\n> |---|\n> | b |\n",
-        cx,
-    )
-    .await;
+async fn test_a_right_click_on_the_text_of_a_callout_opens_the_menu_of_the_note(
+    cx: &mut TestAppContext,
+) {
+    let note = "topˇ\n\n> [!note] Box\n> with words in it\n>\n> | a |\n> |---|\n> | b |\n";
+    let mut cx = open(note, cx).await;
     cx.update(|window, _| window.activate_window());
     draw(&mut cx.cx);
-    let body = only_callout_body(&mut cx);
     let focused = Rc::new(std::cell::Cell::new(0));
-    let _subscription = cx.update(|_, cx| {
-        let focused = focused.clone();
-        cx.subscribe(&body, move |_, event: &EditorEvent, _| {
-            if matches!(event, EditorEvent::Focused) {
-                focused.set(focused.get() + 1);
-            }
-        })
-    });
-    let word = place_of("with words", &body, &mut cx.cx);
-    let cell = cx.cx.debug_bounds("mdlp-cell-0-0").expect("it is drawn");
-    for at in [word, cell.center()] {
+    let mut subscriptions = Vec::new();
+    for is_cell in [false, true] {
+        cx.set_state(note);
+        draw(&mut cx.cx);
+        let body = only_callout_body(&mut cx);
+        subscriptions.push(cx.update(|_, cx| {
+            let focused = focused.clone();
+            cx.subscribe(&body, move |_, event: &EditorEvent, _| {
+                if matches!(event, EditorEvent::Focused) {
+                    focused.set(focused.get() + 1);
+                }
+            })
+        }));
+        let at = if is_cell {
+            cx.cx
+                .debug_bounds("mdlp-cell-0-0")
+                .expect("it is drawn")
+                .center()
+        } else {
+            place_of("with words", &body, &mut cx.cx)
+        };
         click(at, MouseButton::Right, &mut cx.cx);
-        assert_eq!(lines(&mut cx.cx), Vec::<&str>::new());
+        assert_eq!(lines(&mut cx.cx), ["Cut", "Copy", "Paste"]);
         assert_eq!(focused.get(), 0, "the callout has no cursor of its own");
         assert!(cx.update_editor(|editor, window, _| editor.is_focused(window)));
     }
+}
+
+#[gpui::test]
+async fn test_the_menu_of_the_text_of_a_callout_works_in_the_note(cx: &mut TestAppContext) {
+    let mut cx = open("topˇ\n\n> [!note] Box\n> with words in it\n\nend\n", cx).await;
+    cx.update(|window, _| window.activate_window());
+    draw(&mut cx.cx);
+    let body = only_callout_body(&mut cx);
+    let word = place_of("with words", &body, &mut cx.cx);
+    click(word, MouseButton::Right, &mut cx.cx);
+    assert_eq!(
+        lines(&mut cx.cx),
+        ["Cut", "Copy", "Paste", "Cover the Page Below"]
+    );
+    cx.assert_editor_state("top\n\n> [!note] Box\n> ˇwith words in it\n\nend\n");
+    cx.cx
+        .write_to_clipboard(ClipboardItem::new_string("new ".into()));
+    choose("MENU_ITEM-Paste", &mut cx.cx);
+    cx.assert_editor_state("top\n\n> [!note] Box\n> new ˇwith words in it\n\nend\n");
+}
+
+#[gpui::test]
+async fn test_what_is_selected_in_a_callout_is_copied_from_its_menu(cx: &mut TestAppContext) {
+    let note = "top\n\n> with words in it\n";
+    let mut vault = read(cx, &[("Note.md", note)], "Note.md").await;
+    switch(&mut vault);
+    let y = gpui::px(y_of(&mut vault, "with words") + 8.);
+    let (from, to) = (
+        gpui::point(gpui::px(200.), y),
+        gpui::point(gpui::px(400.), y),
+    );
+    vault
+        .cx
+        .simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    vault
+        .cx
+        .simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    vault
+        .cx
+        .simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    frames(&mut vault);
+    click(gpui::point(gpui::px(210.), y), MouseButton::Right, vault.cx);
+    assert!(lines(vault.cx).contains(&"Copy"));
+    choose("MENU_ITEM-Copy", vault.cx);
+    let copied = clipboard(vault.cx).expect("something is copied");
+    assert!(
+        !copied.is_empty() && "with words in it".contains(copied.trim()),
+        "{copied}"
+    );
 }

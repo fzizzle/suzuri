@@ -18,8 +18,9 @@ use util::ResultExt as _;
 
 use crate::{
     AskMeLater, BlockRenderKind, InlineKind, LinkDestination, LivePreviewAddon, MARKDOWN,
-    MarkerSet, OpenIn, RENDERED_WIKILINK_SCHEME, TableUnit, ToggleSheet, ask_again,
-    copy_selected_in_table, cut_selected_in_table, fresh_table_at, open_link_in, reading, sheet,
+    MarkerSet, OpenIn, RENDERED_WIKILINK_SCHEME, TableUnit, ToggleSheet, ask_again, callout_parent,
+    copy_selected_in_table, cut_selected_in_table, fresh_table_at, open_link_in, range_in_note,
+    reading, sheet,
 };
 
 /// What was clicked.
@@ -71,16 +72,31 @@ pub(crate) fn build(
         return None;
     }
     let addon = editor.addon::<LivePreviewAddon>()?;
-    let markers = addon.markers.clone();
-    let has_sheet = addon.sheet.is_some();
     let is_body = addon.callout.is_some();
     // A cell of a notebook.
     if !is_body && !editor.mode().is_full() {
         return None;
     }
 
+    let offset = point.to_offset(&editor.display_snapshot(cx), Bias::Left);
+    build_at(editor, offset, window, cx)
+}
+
+/// The menu for the place at `offset`, which is in the text of the editor. A display point inside
+/// a drawn block would be moved to the start of it, so a place that is not drawn is given by its
+/// offset.
+fn build_at(
+    editor: &mut Editor,
+    offset: MultiBufferOffset,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> Option<Entity<ContextMenu>> {
+    let addon = editor.addon::<LivePreviewAddon>()?;
+    let markers = addon.markers.clone();
+    let has_sheet = addon.sheet.is_some();
+    let is_body = addon.callout.is_some();
+
     let map = editor.display_snapshot(cx);
-    let offset = point.to_offset(&map, Bias::Left);
     let is_selected = is_selected(editor, offset, cx);
     let widget = editor
         .addon::<LivePreviewAddon>()
@@ -92,8 +108,9 @@ pub(crate) fn build(
         (None, None) => Thing::Line,
     };
     let is_widget = matches!(thing, Thing::Widget(_));
-    // The text of a callout is a copy, whose cursor and selection are the note's.
-    if is_body && (is_widget || matches!(thing, Thing::Line)) {
+    // The text of a callout is a copy, whose cursor and selection are the note's. So is its menu.
+    if is_body && (is_selected || is_widget || matches!(thing, Thing::Line)) {
+        open_in_note(map.buffer_snapshot().anchor_before(offset), window, cx);
         return None;
     }
     if !is_body && !is_selected && !is_widget {
@@ -183,6 +200,35 @@ pub(crate) fn build(
 
 const ASK: &str = "Ask Me About This Line…";
 
+/// Opens the menu of the note for a place in the text of one of its callouts, as if the note had
+/// been clicked there. While the note is written this puts its cursor there, as any click does.
+fn open_in_note(place: Anchor, window: &mut Window, cx: &mut Context<Editor>) {
+    let body = cx.weak_entity();
+    let mouse = window.mouse_position();
+    // The note asks its callouts what is selected in them, and this is one.
+    window.defer(cx, move |window, cx| {
+        let is_of_another_note = is_of_another_note(&body, cx);
+        let (note, range) = range_in_note(&body, place..place, cx);
+        note.update(cx, |note, cx| {
+            if is_of_another_note && !reading::is_reading(note) {
+                return;
+            }
+            let offset = range.start.to_offset(&note.buffer().read(cx).snapshot(cx));
+            if let Some(menu) = build_at(note, offset, window, cx) {
+                note.deploy_mouse_context_menu(mouse, menu, window, cx);
+                cx.notify();
+            }
+        })
+        .log_err();
+    });
+}
+
+/// Whether `body` draws the text of an embedded note, which is in no place of this one.
+fn is_of_another_note(body: &WeakEntity<Editor>, cx: &App) -> bool {
+    callout_parent(body, cx)
+        .is_some_and(|parent| !parent.edits_parent() || is_of_another_note(&parent.editor, cx))
+}
+
 /// The menu of a right click in a cell of a table, which knows what the editor does not: which
 /// cell it was, and what is drawn there.
 pub(crate) fn open_for_cell(
@@ -212,6 +258,7 @@ pub(crate) fn open_for_cell(
             cx.stop_propagation();
             // The text of a callout is a copy.
             if is_body && drawn.is_none() {
+                open_in_note(cell.start, window, cx);
                 return;
             }
 
