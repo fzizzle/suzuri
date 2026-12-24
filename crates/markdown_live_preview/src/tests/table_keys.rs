@@ -1,0 +1,87 @@
+//! What is typed while something is selected or open in a table.
+
+use super::beside::{finished_note, set_note, type_text};
+use super::column::{bounds, draw, open};
+use super::note_files::Vault;
+use super::*;
+use editor::actions::{Backspace, MoveRight, Newline, Paste};
+use gpui::MouseButton;
+
+const NOTE: &str = "top\n\n| a | b |\n| - | - |\n| 1 | 2 |\n| 3 | 4 |\n\nend\n";
+
+fn click(vault: &mut Vault, selector: &'static str) {
+    let at = bounds(vault, selector).center();
+    vault.cx.simulate_click(at, Modifiers::none());
+    draw(vault);
+}
+
+fn text(vault: &mut Vault) -> String {
+    vault
+        .editor
+        .read_with(vault.cx, |editor, cx| editor.text(cx))
+}
+
+fn selected_unit(vault: &mut Vault) -> Option<TableUnit> {
+    vault.editor.read_with(vault.cx, |editor, _| {
+        let addon = editor.addon::<LivePreviewAddon>()?;
+        Some(addon.selected_table_unit.as_ref()?.unit)
+    })
+}
+
+/// Selects the cells of the first row that are not the header, and the ones below them.
+fn drag_over_cells(vault: &mut Vault) {
+    let from = bounds(vault, "mdlp-cell-0-0").center();
+    let to = bounds(vault, "mdlp-cell-1-1").center();
+    let button = MouseButton::Left;
+    vault
+        .cx
+        .simulate_mouse_down(from, button, Modifiers::none());
+    draw(vault);
+    vault.cx.simulate_mouse_move(to, button, Modifiers::none());
+    vault.cx.simulate_mouse_up(to, button, Modifiers::none());
+    draw(vault);
+}
+
+#[gpui::test]
+async fn test_typing_over_selected_cells_replaces_them(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    let replaced = |text: &str| {
+        NOTE.replace("| 1 | 2 |", &format!("| {text} |  |"))
+            .replace("| 3 | 4 |", "|  |  |")
+    };
+
+    set_note(&mut vault, NOTE);
+    drag_over_cells(&mut vault);
+    type_text(&mut vault, "new");
+    assert_eq!(finished_note(&mut vault), replaced("new"));
+
+    set_note(&mut vault, NOTE);
+    drag_over_cells(&mut vault);
+    vault.cx.dispatch_action(Newline);
+    draw(&mut vault);
+    assert_eq!(text(&mut vault), NOTE);
+    vault
+        .cx
+        .update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("two\nlines".into())));
+    vault.cx.dispatch_action(Paste);
+    draw(&mut vault);
+    assert_eq!(finished_note(&mut vault), replaced("two lines"));
+}
+
+#[gpui::test]
+async fn test_typing_with_a_selected_column_writes_nothing(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    set_note(&mut vault, NOTE);
+    click(&mut vault, "mdlp-column-handle-1");
+    assert_eq!(selected_unit(&mut vault), Some(TableUnit::Column(1)));
+    type_text(&mut vault, "x");
+    assert_eq!(finished_note(&mut vault), NOTE);
+
+    // Once the cursor moves, the keys are for the text again.
+    vault.cx.dispatch_action(MoveRight);
+    draw(&mut vault);
+    assert_eq!(selected_unit(&mut vault), None);
+    vault.cx.dispatch_action(Backspace);
+    type_text(&mut vault, "x");
+    assert_eq!(finished_note(&mut vault), NOTE.replace("top", "xop"));
+}

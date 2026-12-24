@@ -401,6 +401,7 @@ fn attach_live_preview(
                         addon.selected_image = None;
                     }
                     addon.selected_cells = None;
+                    addon.selected_table_unit = None;
                 }
                 let mouse_released = editor.selections.pending_anchor().is_none();
                 if let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
@@ -510,9 +511,13 @@ fn attach_live_preview(
     // embed link (Obsidian-style); text pastes pass through untouched.
     let weak_editor = cx.weak_entity();
     subscriptions.push(
-        editor.register_action::<editor::actions::Paste>(move |_, _window, cx| {
+        editor.register_action::<editor::actions::Paste>(move |_, window, cx| {
             let handled = weak_editor
                 .update(cx, |editor, cx| {
+                    if is_selected_in_table(editor) {
+                        let text = cx.read_from_clipboard().and_then(|item| item.text());
+                        return type_over_selected_cells(editor, text.as_deref(), window, cx);
+                    }
                     editor::items::paste_clipboard_image(editor, cx)
                 })
                 .unwrap_or(false);
@@ -521,6 +526,11 @@ fn attach_live_preview(
             }
         }),
     );
+
+    subscriptions.extend([
+        ignore_with_selected_cells::<editor::actions::Newline>(editor, cx),
+        ignore_with_selected_cells::<editor::actions::Tab>(editor, cx),
+    ]);
 
     // Copy/Cut take a selected table row/column as text; cell editing and
     // source selection can't span cells, so this is the only way to copy one.
@@ -1379,6 +1389,11 @@ impl Addon for LivePreviewAddon {
     fn before_selection(&self) -> Option<editor::BeforeSelection> {
         (self.markers.is_some() && !self.reading.on)
             .then_some(before_edit::prepare_selection as editor::BeforeSelection)
+    }
+
+    fn typed_text(&self) -> Option<editor::TypedText> {
+        let is_selected = self.selected_cells.is_some() || self.selected_table_unit.is_some();
+        is_selected.then_some(type_over_selected_cells as editor::TypedText)
     }
 
     fn blocks_to_reveal_before(
@@ -6283,6 +6298,60 @@ fn clear_selected_table_cells(weak_editor: &WeakEntity<Editor>, cx: &mut App) ->
         });
         cx.notify();
         true
+    })
+}
+
+fn is_selected_in_table(editor: &Editor) -> bool {
+    editor
+        .addon::<LivePreviewAddon>()
+        .is_some_and(|addon| addon.typed_text().is_some())
+}
+
+/// Writes text over the selected cells, in the first of them, which opens for more. The cursor is
+/// somewhere else in the note, so without this the text would go there. A selected row or column
+/// takes no text, as it is deleted and not emptied by a key.
+///
+/// Returns whether anything is selected in a table.
+fn type_over_selected_cells(
+    editor: &mut Editor,
+    text: Option<&str>,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> bool {
+    if !is_selected_in_table(editor) {
+        return false;
+    }
+    let first = selected_cells_in_table(editor, cx).and_then(|(rows, columns, structure)| {
+        structure
+            .cell_at((*rows.start(), *columns.start()))
+            .filter(|cell| **cell != (Anchor::Min..Anchor::Min))
+            .cloned()
+    });
+    if let Some((first, text)) = first.zip(text.filter(|text| !text.is_empty())) {
+        let text = text.to_string();
+        let weak_editor = cx.weak_entity();
+        // Opening a cell needs the editor, which is taken here.
+        window.defer(cx, move |window, cx| {
+            clear_selected_table_cells(&weak_editor, cx);
+            write_in_cell(&weak_editor, first, &text, window, cx);
+        });
+    }
+    true
+}
+
+/// For a key that would change the text at the cursor, which is not at the selected cells.
+fn ignore_with_selected_cells<A: Action>(
+    editor: &mut Editor,
+    cx: &mut Context<Editor>,
+) -> Subscription {
+    let weak_editor = cx.weak_entity();
+    editor.register_action::<A>(move |_, _, cx| {
+        let is_ignored = weak_editor
+            .read_with(cx, |editor, _| is_selected_in_table(editor))
+            .unwrap_or(false);
+        if !is_ignored {
+            cx.propagate();
+        }
     })
 }
 
