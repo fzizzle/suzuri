@@ -4864,7 +4864,7 @@ mod tests {
             })
             .unwrap();
         cx.background_executor.run_until_parked();
-        cx.simulate_prompt_answer("Overwrite");
+        cx.simulate_prompt_answer("Keep this one"); // SUZURI
         save_task.await.unwrap();
         window
             .update(cx, |_, _, cx| {
