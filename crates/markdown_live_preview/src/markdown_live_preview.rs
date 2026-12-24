@@ -900,7 +900,7 @@ fn attach_live_preview(
         last_resize_at: None,
         image_move: None,
         callout_collapse: Vec::new(),
-        concealed_math: Vec::new(),
+        inline_math: Vec::new(),
         math_keys: HashSet::default(),
         math_line_styles: BTreeMap::new(),
         reveal_requires_focus: callout.is_some(),
@@ -986,10 +986,9 @@ struct LivePreviewAddon {
     /// overriding the `+`/`-` their syntax asks for. Anchored, so the state
     /// follows the callout as text above it changes.
     callout_collapse: Vec<(Range<Anchor>, bool)>,
-    /// Inline formulas concealed behind their rendered image this pass and
-    /// not replaced by a block widget,
-    /// whose rows `apply_math_line_styles` grows to fit.
-    concealed_math: Vec<(Range<Anchor>, MathKey)>,
+    /// Inline formulas of this pass not replaced by a block widget, whose rows
+    /// `apply_math_line_styles` grows to fit.
+    inline_math: Vec<math_rows::InlineMath>,
     /// Includes table and display formulas, which need a repaint even when
     /// they cannot change an inline row height.
     math_keys: HashSet<MathKey>,
@@ -2448,9 +2447,9 @@ const MATH_LINE_STEPS_PER_ROW: f32 = 8.0;
 /// row for a plain subscript such as `x_{ij}`, so prose keeps an even pitch.
 const MATH_ROW_CLEARANCE_EM: f32 = 0.1;
 
-/// Grows each row holding a concealed inline formula that, with its
-/// clearance, is taller than the line, such as a fraction or a matrix, so the
-/// formula does not paint over or against the rows around it.
+/// Grows each row holding an inline formula that, with its clearance, is
+/// taller than the line, such as a fraction or a matrix, so the formula does
+/// not paint over or against the rows around it.
 fn apply_math_line_styles(editor: &mut Editor, cx: &mut Context<Editor>) {
     let Some(addon) = editor.addon::<LivePreviewAddon>() else {
         return;
@@ -2467,14 +2466,18 @@ fn apply_math_line_styles(editor: &mut Editor, cx: &mut Context<Editor>) {
     };
     let mut desired: BTreeMap<usize, Vec<Range<Anchor>>> = BTreeMap::new();
     if let Some(cache) = cx.try_global::<MathCache>() {
-        for (range, key) in &addon.concealed_math {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        for formula in &addon.inline_math {
             let Some(MathEntry::Ready {
                 baseline_fraction,
                 width_em,
                 height_em,
                 ..
-            }) = cache.entries.get(key)
+            }) = cache.entries.get(&formula.key)
             else {
+                if let Some(key) = formula.style_while_typed(&addon.math_line_styles, &snapshot) {
+                    desired.entry(key).or_default().push(formula.range.clone());
+                }
                 continue;
             };
             let layout = InlineMathLayout::new(
@@ -2493,7 +2496,7 @@ fn apply_math_line_styles(editor: &mut Editor, cx: &mut Context<Editor>) {
             desired
                 .entry(MATH_LINE_STYLE_END - steps)
                 .or_default()
-                .push(range.clone());
+                .push(formula.range.clone());
         }
     }
     if desired == addon.math_line_styles {
@@ -2661,9 +2664,11 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         )
     });
     let mut concealments = Vec::new();
-    let mut concealed_math = Vec::new();
+    let mut inline_math = Vec::new();
     if let Some(page_plan) = &page_plan {
         page_plan.conceal(&mut concealments, &weak_editor, cx);
+    } else {
+        list_hang::conceal(&markers, &snapshot, &mut concealments);
     }
     for (index, marker) in markers.inline.iter().enumerate() {
         let start = marker.range.start.to_point(&snapshot);
@@ -2672,6 +2677,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             continue;
         }
         if reveal.reveals_inline(index) {
+            inline_math.extend(math_rows::InlineMath::shown_as_source(marker));
             continue;
         }
         // The plan of the page draws these.
@@ -2688,7 +2694,11 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 source: source.clone(),
                 style: *style,
             };
-            concealed_math.push((marker.range.clone(), key));
+            inline_math.push(math_rows::InlineMath {
+                range: marker.range.clone(),
+                key,
+                shows_source: false,
+            });
         }
         concealments.push(Concealment {
             range: marker.range.clone(),
@@ -2843,7 +2853,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         }
     }
     if let Some(sheet) = &sheet {
-        sheet.cover(&mut concealments, &mut concealed_math, &snapshot);
+        sheet.cover(&mut concealments, &mut inline_math, &snapshot);
     }
     editor.set_concealments(TypeId::of::<LivePreviewFoldTag>(), concealments.clone(), cx);
     if !quote_gap_ranges.is_empty() {
@@ -3721,8 +3731,8 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         .map(|block| block.range.start.to_offset(&snapshot)..block.range.end.to_offset(&snapshot))
         .collect::<Vec<_>>();
     replaced.sort_by_key(|range| range.start);
-    concealed_math.retain(|(range, _)| {
-        let start = range.start.to_offset(&snapshot);
+    inline_math.retain(|formula| {
+        let start = formula.range.start.to_offset(&snapshot);
         replaced
             .partition_point(|block| block.start <= start)
             .checked_sub(1)
@@ -3732,9 +3742,9 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
 
     // A table or body editor requests its own math. Requesting it from
     // the host too would typeset even the contents of collapsed callouts.
-    let mut math_keys = concealed_math
+    let mut math_keys = inline_math
         .iter()
-        .map(|(_, key)| key)
+        .map(|formula| &formula.key)
         .chain(new_applied_blocks.iter().flat_map(|block| &block.math_keys))
         .chain(
             editor
@@ -3755,7 +3765,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
 
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
         addon.image_files = image_files;
-        addon.concealed_math = concealed_math;
+        addon.inline_math = inline_math;
         addon.concealments = concealments;
         addon.applied_blocks = new_applied_blocks;
         addon.last_reveal = Some(reveal);
@@ -3908,7 +3918,7 @@ fn clear_decorations(
     editor.set_concealments(TypeId::of::<LivePreviewFoldTag>(), Vec::new(), cx);
     editor.clear_highlights(HighlightKey::MarkdownLivePreview(QUOTE_PARAGRAPH_GAP), cx);
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-        addon.concealed_math.clear();
+        addon.inline_math.clear();
         addon.concealments.clear();
         // Nothing left is drawn, so there is no page to cover.
         addon.sheet = None;
@@ -4409,12 +4419,6 @@ impl gpui::Global for MathCache {}
 /// coordinates keep their precision.
 const MATH_LAYOUT_EM: f32 = 64.0;
 
-/// Formulas render at this multiple of the buffer font size. The KaTeX fonts
-/// have a visibly smaller x-height than code fonts, so at 1:1 math looks
-/// shrunken next to prose; this is the same ratio KaTeX's own stylesheet
-/// applies (`.katex { font-size: 1.21em }`).
-const MATH_FONT_SCALE: f32 = 1.21;
-
 // This only bounds the reusable payload after the last editor lets go.
 // Visible formulas must stay available to the render closures.
 const INACTIVE_MATH_BYTES: usize = 8 * 1024 * 1024;
@@ -4735,7 +4739,7 @@ impl InlineMathLayout {
         let descent = text_system.descent(font_id, font_size).abs();
         let text_baseline = (line_height - ascent - descent) / 2.0 + ascent;
 
-        let math_em = font_size * look.formula_scale();
+        let math_em = font_size * look.formula_scale(cx);
         let height = math_em * height_em;
         let width = math_em * width_em;
         // The editor centers inline elements in the line (element top lands at
@@ -4973,6 +4977,7 @@ fn fold_placeholder(
         merge_adjacent: false,
         type_tag: Some(TypeId::of::<LivePreviewFoldTag>()),
         collapsed_text,
+        ..FoldPlaceholder::default()
     }
 }
 
@@ -4997,6 +5002,7 @@ fn soft_break_placeholder(look: Look) -> FoldPlaceholder {
         merge_adjacent: false,
         type_tag: Some(TypeId::of::<LivePreviewFoldTag>()),
         collapsed_text: Some(SharedString::new_static(" ")),
+        ..FoldPlaceholder::default()
     }
 }
 
@@ -5007,6 +5013,7 @@ fn hidden_placeholder() -> FoldPlaceholder {
         merge_adjacent: false,
         type_tag: Some(TypeId::of::<LivePreviewFoldTag>()),
         collapsed_text: Some(SharedString::new_static("")),
+        ..FoldPlaceholder::default()
     }
 }
 
@@ -6781,7 +6788,7 @@ fn render_cell_pieces(
     space: gpui::AbsoluteLength,
     pieces: &[CellPiece],
     math_color: Hsla,
-    markdown_element: &dyn Fn(&Entity<Markdown>) -> MarkdownElement,
+    markdown_element: &dyn Fn(&Entity<Markdown>) -> AnyElement,
 ) -> AnyElement {
     // `min_w_0` is load-bearing: as a flex item the markdown container would
     // otherwise take its min-content width, which for text measured without a
@@ -7325,7 +7332,25 @@ fn render_table_block(
                             colors.editor_foreground,
                             &|markdown| {
                                 let style = header_style.as_ref().filter(|_| is_header);
-                                cell_markdown_element(markdown, style.unwrap_or(&style_of_rows))
+                                let style = style.unwrap_or(&style_of_rows);
+                                let cx = &*block_cx.app;
+                                let mut font = look.font(cx);
+                                if is_header {
+                                    font.weight = match look {
+                                        Look::Writing => FontWeight::BOLD,
+                                        Look::Reading => TABLE_HEADER_WEIGHT,
+                                    };
+                                }
+                                let source = markdown.read(cx).source();
+                                level_text::on_baseline(
+                                    cell_markdown_element(markdown, style).into_any_element(),
+                                    source,
+                                    &level_text::fonts_of(source, &font, look, cx),
+                                    look.text_size(cx),
+                                    look,
+                                    block_cx.window,
+                                    cx,
+                                )
                             },
                         ),
                         &editor,
@@ -9985,8 +10010,8 @@ fn render_math_block(
                     width_em: *width_em,
                     height_em: *height_em,
                 };
-                let height = drawing.size(font_size, look, available_width).height;
-                let element = drawing.element(font_size, look, available_width, text_color);
+                let height = drawing.size(font_size, look, available_width, cx).height;
+                let element = drawing.element(font_size, look, available_width, text_color, cx);
                 // Typing lifts the sheet, and then all of it was drawn last.
                 if !is_covered {
                     *last_drawing.lock() = Some(drawing);
@@ -13680,6 +13705,9 @@ mod column;
 mod comments;
 mod diagram_tab;
 mod frames_page;
+mod level_text;
+mod list_hang;
+mod math_rows;
 mod note_files;
 mod number_check;
 mod pdf_page;

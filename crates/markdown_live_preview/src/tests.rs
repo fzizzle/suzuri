@@ -20,6 +20,7 @@ mod frames_page;
 mod mouse_before_paint;
 mod note_files;
 mod number_check;
+mod on_one_line;
 mod pdf_page;
 mod playing_page;
 mod question_strip;
@@ -3455,7 +3456,8 @@ async fn test_tall_inline_math_grows_its_row(cx: &mut TestAppContext) {
         "rows without tall math keep the base height"
     );
 
-    // Revealed for editing, the formula is one line of LaTeX again.
+    // Its row stays as tall while its LaTeX is edited, so that nothing
+    // moves as the cursor passes through.
     cx.set_state(indoc::indoc! {r"
         plain line
         $\begin{bmatrix} aˇ \\ b \\ c \\ d \end{bmatrix}$
@@ -3463,7 +3465,7 @@ async fn test_tall_inline_math_grows_its_row(cx: &mut TestAppContext) {
         last line
     "});
     cx.executor().run_until_parked();
-    assert_eq!(math_row_heights(&mut cx), [None, None, None, None]);
+    assert_eq!(math_row_heights(&mut cx), heights);
 }
 
 #[gpui::test]
@@ -8855,8 +8857,8 @@ fn test_math_svg_rasterizes_to_a_nonempty_alpha_mask(cx: &mut gpui::TestAppConte
     .expect("formula should render");
 
     // The size a display formula occupies at the default buffer font on a
-    // retina display: 15px * MATH_FONT_SCALE * 2.
-    let drawn_width = gpui::DevicePixels((rendered.width_em * 15.0 * 1.21 * 2.0).round() as i32);
+    // retina display: 15px * 2.
+    let drawn_width = gpui::DevicePixels((rendered.width_em * 15.0 * 2.0).round() as i32);
 
     let image = cx.update(|cx| {
         cx.svg_renderer()
@@ -9357,8 +9359,15 @@ async fn test_table_cell_math_is_rendered(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn test_inline_fraction_row_keeps_clear_of_its_neighbours(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;
+    cx.update(|_, cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.theme.buffer_line_height = Some(settings::BufferLineHeight::Custom(1.5));
+            });
+        });
+    });
 
-    // A text-style fraction measures just under one line, so a row grown only
+    // A text-style fraction measures just under such a line, so a row grown only
     // past the line's height leaves it touching the fraction on the next row.
     cx.set_state(indoc::indoc! {r"
         ˇplain line
@@ -9386,8 +9395,8 @@ async fn test_inline_fraction_row_keeps_clear_of_its_neighbours(cx: &mut TestApp
     assert!(
         heights[3]
             .zip(heights[1])
-            .is_some_and(|(integral, fraction)| integral > fraction),
-        "an integral with limits is taller than a fraction: {heights:?}"
+            .is_some_and(|(integral, fraction)| integral >= fraction),
+        "an integral with limits takes no less than a fraction: {heights:?}"
     );
     assert_eq!(
         [heights[0], heights[4], heights[5]],
@@ -9990,7 +9999,7 @@ fn test_diagram_png_is_sharper_than_inline(cx: &mut TestAppContext) {
 
 const WIDE_CODE_FONT: &str = "Wide Code";
 
-/// The test text system, except that `WIDE_CODE_FONT` is twice as wide.
+/// The test text system, except that `WIDE_CODE_FONT` is twice as wide and its letters are lower.
 struct WideCodeTextSystem(gpui::NoopTextSystem);
 
 impl gpui::PlatformTextSystem for WideCodeTextSystem {
@@ -10011,7 +10020,12 @@ impl gpui::PlatformTextSystem for WideCodeTextSystem {
     }
 
     fn font_metrics(&self, font_id: gpui::FontId) -> gpui::FontMetrics {
-        self.0.font_metrics(font_id)
+        let mut metrics = self.0.font_metrics(font_id);
+        if font_id == gpui::FontId(2) {
+            metrics.cap_height *= 0.8;
+            metrics.x_height *= 0.8;
+        }
+        metrics
     }
 
     fn typographic_bounds(

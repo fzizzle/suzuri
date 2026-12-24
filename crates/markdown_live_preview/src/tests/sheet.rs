@@ -25,7 +25,7 @@ const NOTE: &str = indoc::indoc! {r"
     let code = 1;
     ```
 
-    Tall $\frac{a}{b}$ and `mono` end.
+    Tall $\dfrac{a}{b}$ and `mono` end.
 "};
 
 const DERIVATION: &str = indoc::indoc! {r"

@@ -12,6 +12,7 @@ use gpui::{ClickEvent, px};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 use super::*;
+use crate::callout_title::Marks;
 
 actions!(
     markdown,
@@ -477,26 +478,45 @@ fn draw(
                 .w(text_width.max(px(0.)))
                 .gap_x(space)
                 .children(words.iter().map(|word| {
-                    h_flex()
-                        .flex_none()
-                        .whitespace_nowrap()
-                        .children(word.iter().map(|piece| draw_piece(piece, look, color, cx)))
+                    h_flex().flex_none().whitespace_nowrap().children(
+                        word.iter()
+                            .map(|piece| draw_piece(piece, look, color, font_size, window, cx)),
+                    )
                 })),
         )
         .into_any_element()
 }
 
-fn draw_piece(piece: &Piece, look: Look, color: Hsla, cx: &App) -> AnyElement {
+fn draw_piece(
+    piece: &Piece,
+    look: Look,
+    color: Hsla,
+    font_size: Pixels,
+    window: &Window,
+    cx: &App,
+) -> AnyElement {
     match piece {
-        Piece::Text { text, style } => div()
-            .when(style.bold, |this| this.font_weight(FontWeight::BOLD))
-            .when(style.italic, |this| this.italic())
-            .when_some(
-                inline_code_font_family(look, cx).filter(|_| style.code),
-                |this, family| this.font_family(family),
+        Piece::Text { text, style } => {
+            let marks = Marks {
+                bold: style.bold,
+                italic: style.italic,
+                code: style.code,
+                struck: false,
+            };
+            let font = level_text::font_with(&look.font(cx), marks, look, cx);
+            level_text::on_baseline(
+                div()
+                    .font(font.clone())
+                    .child(text.clone())
+                    .into_any_element(),
+                text,
+                &[font],
+                font_size,
+                look,
+                window,
+                cx,
             )
-            .child(text.clone())
-            .into_any_element(),
+        }
         Piece::Math(key) => {
             let key = key.clone();
             at_editor_font_size(move |font_size, cx| {

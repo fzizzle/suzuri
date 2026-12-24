@@ -28,11 +28,11 @@ use ui::prelude::*;
 use super::{
     callout, is_reading,
     marks::{self, Mark},
-    measures::{self, FORMULA_SCALE, HEADING_WEIGHT, Measures},
+    measures::{self, HEADING_WEIGHT, Measures},
 };
 use crate::{
-    BlockRenderKind, Extraction, HeadingMetrics, LivePreviewAddon, MATH_FONT_SCALE,
-    MarkdownHeadingStyle, MarkerSet, callout_parent,
+    BlockRenderKind, Extraction, HeadingMetrics, LivePreviewAddon, MarkdownHeadingStyle, MarkerSet,
+    callout_parent,
     column::{self, TextRoom},
     heading_metrics, heading_visual_rows, note_font,
     sheet::Sheet,
@@ -104,11 +104,9 @@ impl Look {
         }
     }
 
-    pub(crate) fn formula_scale(self) -> f32 {
-        match self {
-            Self::Writing => MATH_FONT_SCALE,
-            Self::Reading => FORMULA_SCALE,
-        }
+    /// The size of a formula beside the text around it.
+    pub(crate) fn formula_scale(self, cx: &App) -> f32 {
+        measures::formula_scale(&self.font(cx), cx)
     }
 
     pub(crate) fn text_style(self, cx: &App) -> TextStyleRefinement {
@@ -323,6 +321,12 @@ pub(crate) struct ListItem {
     mark: Mark,
     /// How many items it is in, counting itself.
     depth: usize,
+}
+
+impl ListItem {
+    pub(crate) fn words_start(&self) -> Anchor {
+        self.marker.end
+    }
 }
 
 impl Extraction<'_> {

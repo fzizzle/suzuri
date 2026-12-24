@@ -58,6 +58,7 @@ mod edit_prediction_tests;
 mod editor_block_comment_tests;
 #[cfg(test)]
 mod editor_tests;
+mod hanging_lines; // SUZURI
 mod page; // SUZURI
 mod page_column; // SUZURI
 #[cfg(test)]

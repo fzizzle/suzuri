@@ -181,8 +181,14 @@ pub(crate) struct FormulaDrawing {
 }
 
 impl FormulaDrawing {
-    pub(crate) fn size(&self, font_size: Pixels, look: Look, available: Pixels) -> Size<Pixels> {
-        let em = font_size * look.formula_scale();
+    pub(crate) fn size(
+        &self,
+        font_size: Pixels,
+        look: Look,
+        available: Pixels,
+        cx: &App,
+    ) -> Size<Pixels> {
+        let em = font_size * look.formula_scale(cx);
         fit_display_math(
             gpui::size(em * self.width_em, em * self.height_em),
             available,
@@ -195,8 +201,9 @@ impl FormulaDrawing {
         look: Look,
         available: Pixels,
         color: Hsla,
+        cx: &App,
     ) -> Svg {
-        let size = self.size(font_size, look, available);
+        let size = self.size(font_size, look, available, cx);
         svg()
             .data(&self.svg)
             .text_color(color)
@@ -361,6 +368,7 @@ pub(crate) fn unfinished_formula(
                     Look::Writing,
                     available,
                     colors.editor_foreground,
+                    cx,
                 )),
         )
         .when_some(error, |this, error| {
