@@ -950,6 +950,11 @@ pub trait Addon: 'static {
         None
     }
 
+    // SUZURI: What is selected on a page, for `Editor::selection_to_search`.
+    fn selected_on_page(&self, _: &Editor, _: &mut App) -> Option<Range<Point>> {
+        None
+    }
+
     // SUZURI: How much of the foot of the editor lies under something that the addon draws over
     // the text. The cursor is kept above it. See `Editor::height_above_foot`.
     fn covered_foot(&self) -> Pixels {

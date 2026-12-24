@@ -5,8 +5,8 @@
 use std::{ops::Range, rc::Rc, sync::Arc};
 
 use gpui::{App, Context, Hsla, Window};
-use language::Bias;
-use multi_buffer::{Anchor, ToOffset as _};
+use language::{Bias, Point};
+use multi_buffer::{Anchor, ToOffset as _, ToPoint as _};
 use theme::Theme;
 
 use crate::{
@@ -63,6 +63,30 @@ impl Editor {
                 show(editor, found, window, cx);
             }
         });
+    }
+
+    /// What a search starts with: the selection, or where the cursor is. `None` when the reader
+    /// sees neither, as on a page with nothing selected, or in the source of a widget, all of which
+    /// the selections of the display map would take for selected.
+    pub(crate) fn selection_to_search(
+        &self,
+        map: &DisplaySnapshot,
+        cx: &mut App,
+    ) -> Option<Range<Point>> {
+        if self.is_page() {
+            return self
+                .addons
+                .values()
+                .find_map(|addon| addon.selected_on_page(self, cx));
+        }
+        if self.selections.line_mode() {
+            return Some(self.selections.newest_adjusted(map).range());
+        }
+        let buffer = map.buffer_snapshot();
+        let selection = self.selections.newest_anchor();
+        let selected = selection.start.to_point(buffer)..selection.end.to_point(buffer);
+        let is_in_widget = selected.is_empty() && !self.selections.newest::<Point>(map).is_empty();
+        (!is_in_widget).then_some(selected)
     }
 
     /// The selections of a page that are only cursors. One in the source of a widget would show

@@ -1417,6 +1417,10 @@ impl Addon for LivePreviewAddon {
         Some(reading::show_result)
     }
 
+    fn selected_on_page(&self, editor: &Editor, cx: &mut App) -> Option<Range<Point>> {
+        reading::selected_for_search(editor, cx)
+    }
+
     fn covered_foot(&self) -> Pixels {
         // A page is moved by its keys, which leave room for it themselves.
         if self.reading.on {

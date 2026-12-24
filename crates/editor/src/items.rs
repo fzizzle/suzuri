@@ -1969,7 +1969,10 @@ impl SearchableItem for Editor {
         let setting = seed_query_override
             .unwrap_or_else(|| EditorSettings::get_global(cx).seed_search_query_from_cursor);
         let snapshot = self.snapshot(window, cx);
-        let selection = self.selections.newest_adjusted(&snapshot.display_snapshot);
+        // SUZURI: Not `newest_adjusted`, which takes a cursor in a widget for all of its source.
+        let Some(selection) = self.selection_to_search(&snapshot.display_snapshot, cx) else {
+            return String::new();
+        };
         let buffer_snapshot = snapshot.buffer_snapshot();
 
         match setting {

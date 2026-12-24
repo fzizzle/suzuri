@@ -1,8 +1,10 @@
 //! What is found on a page is brought into view, also where it is in the middle of something that
-//! is drawn as a whole.
+//! is drawn as a whole, and what a search starts with.
 
 use super::note_files::Vault;
-use super::reading_behaviour::{active, frames, open_result, press, read, switch, y_of};
+use super::reading_behaviour::{
+    active, frames, open_result, press, put_cursor, read, switch, y_of,
+};
 use super::*;
 
 /// Where the page is on the screen.
@@ -175,4 +177,64 @@ async fn test_going_to_the_same_hit_again_stays_there(cx: &mut TestAppContext) {
     go_to(&mut vault, "line060");
     let y = y_of(&mut vault, "line060");
     assert_in_view(&mut vault, y..y + 20., "after scrolling away");
+}
+
+fn to_search(vault: &mut Vault) -> String {
+    active(vault).update_in(vault.cx, |editor, window, cx| {
+        editor.query_suggestion(None, window, cx)
+    })
+}
+
+fn select(vault: &mut Vault, editor: &Entity<Editor>, words: &str) {
+    editor.update_in(vault.cx, |editor, window, cx| {
+        let start = editor.text(cx).find(words).expect("in the note");
+        let range = MultiBufferOffset(start)..MultiBufferOffset(start + words.len());
+        editor.change_selections(
+            editor::SelectionEffects::no_scroll(),
+            window,
+            cx,
+            |selections| selections.select_ranges([range]),
+        );
+    });
+    frames(vault);
+}
+
+#[gpui::test]
+async fn test_a_search_starts_with_what_is_selected(cx: &mut TestAppContext) {
+    let formula = "$$\n\\frac{a}{b}\n$$";
+    let note = format!(
+        "---\nlang: en\n---\nplain words here\n\n{formula}\n\n> [!note] Box\n> the velocity of it\n\nend\n"
+    );
+    let mut vault = read(cx, &[("Note.md", &note)], "Note.md").await;
+    let editor = active(&mut vault);
+
+    // Writing, with the cursor in the properties, in a word and in a selection.
+    put_cursor(&mut vault, 0);
+    assert_eq!(to_search(&mut vault), "");
+    select(&mut vault, &editor, "words here");
+    assert_eq!(to_search(&mut vault), "words here");
+    put_cursor(&mut vault, 3);
+    assert_eq!(to_search(&mut vault), "plain");
+    select(&mut vault, &editor, "words");
+    editor.update(vault.cx, |editor, _| editor.selections.set_line_mode(true));
+    assert_eq!(to_search(&mut vault), "plain words here");
+    editor.update(vault.cx, |editor, _| editor.selections.set_line_mode(false));
+
+    // On a page nobody sees the cursor.
+    put_cursor(&mut vault, 0);
+    switch(&mut vault);
+    assert_eq!(to_search(&mut vault), "");
+    select(&mut vault, &editor, "words here");
+    assert_eq!(to_search(&mut vault), "words here");
+    select(&mut vault, &editor, formula);
+    assert_eq!(to_search(&mut vault), "");
+    // What the last search has found in a callout.
+    select(&mut vault, &editor, "velocity");
+    assert_eq!(to_search(&mut vault), "velocity");
+
+    put_cursor(&mut vault, 3);
+    let bodies = callout_body_editors(&editor, vault.cx);
+    assert_eq!(bodies.len(), 1, "the callout is drawn");
+    select(&mut vault, &bodies[0], "velocity of");
+    assert_eq!(to_search(&mut vault), "velocity of");
 }
