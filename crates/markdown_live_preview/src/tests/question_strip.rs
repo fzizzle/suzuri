@@ -1385,6 +1385,29 @@ fn test_a_plan_is_no_question() {
 }
 
 #[test]
+fn test_tasks_with_work_on_one_of_them_are_a_question() {
+    let tasks = "- [ ] (a) Find the force.\n- [ ] (b) Show that it is stable.";
+    for after in [
+        "#### (a) The force",
+        "### (a) The force",
+        "### Log\n\n#### b) Stable",
+    ] {
+        let note = format!("### Exercise 3\n{tasks}\n\n{after}\nwork\n");
+        let questions = questions(&note);
+        assert!(question_for(&note, &questions, "work").is_some(), "{note}");
+    }
+    for (title, after) in [
+        ("Exercise 3", "### (c) The mass"),
+        ("Exercise 3", "## (a) The force"),
+        ("Exercise 3", "### Exercise 4\n\n#### (a) The force"),
+        ("(d) Exercise 3", "### (a) The force"),
+    ] {
+        let note = format!("### {title}\n{tasks}\n\n{after}\nwork\n");
+        assert!(questions(&note).is_empty(), "{note}");
+    }
+}
+
+#[test]
 fn test_a_plan_ends_the_question_before_it() {
     let note = "### Exercise 2\nHow?\n\n### Exercise 3\n- [ ] Write the plan\n\n### Log\nwork\n";
     let questions = questions(note);

@@ -967,13 +967,26 @@ fn candidates(text: &str, headings: &[Heading], callouts: Vec<QuestionCallout>) 
             .get(heading.end..body_end)
             .unwrap_or_default()
             .trim_end();
+        let mut statement = Statement::new(body);
         // A list of tasks is a plan, unless what comes after it answers it.
+        let answers = |next: &Heading| {
+            // Beside a heading with a number or a letter of its own stand sections of the note.
+            next.level > section_level(heading)
+                && part_name(next.title)
+                    .is_some_and(|name| statement.part_at([&name].into_iter()).is_some())
+        };
         let is_plan = is_only_tasks(body)
             && !following
                 .iter()
                 .find(|next| next.level <= heading.level)
-                .is_some_and(|next| next.level == heading.level && names_solution(next.title));
-        let statement = Statement::new(if is_plan { "" } else { body });
+                .is_some_and(|next| next.level == heading.level && names_solution(next.title))
+            && !following
+                .iter()
+                .take_while(|next| next.level >= heading.level && !is_question_heading(next.title))
+                .any(answers);
+        if is_plan {
+            statement = Statement::new("");
+        }
         // The whole question can be in the heading itself.
         let asked = statement.asked().or_else(|| {
             let (name, asked) = heading.title.split_once([':', '—', '–', '·'])?;
