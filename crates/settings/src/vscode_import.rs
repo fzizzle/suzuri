@@ -218,6 +218,7 @@ impl VsCodeSettings {
             citations: None,
             markdown_export: None,
             auto_sync: None,
+            voice: None, // SUZURI
             typeset_preview: None,
             markdown_preview: None,
             journal: None,

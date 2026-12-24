@@ -229,6 +229,24 @@
     // computers. Sync Now checks at once.
     "pull_interval_minutes": 5,
   },
+  // Voice settings (Document > Talk About This Note).
+  "voice": {
+    // The model that answers.
+    //
+    // 1. Use Claude Opus, and Claude Sonnet when the note and what goes with
+    //    it are long:
+    //      "auto"
+    // 2. Always use the same Claude model, for example:
+    //      "sonnet"
+    // 3. Use a model that is set up in Suzuri, as "provider/model":
+    //      "ollama/qwen3:8b"
+    "model": "auto",
+    // Whether answers are written on the page instead of spoken.
+    "quiet": false,
+    // Whether pressing Shift twice in a note starts a talk, and pressing it
+    // twice again ends it.
+    "shift_twice": true,
+  },
   // Live Typst and LaTeX preview settings
   "typeset_preview": {
     // Which engine compiles .tex files.

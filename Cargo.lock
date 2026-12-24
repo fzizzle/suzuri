@@ -18899,6 +18899,102 @@ dependencies = [
 ]
 
 [[package]]
+name = "suzuri_voice"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "audio",
+ "base64 0.22.1",
+ "block2 0.6.2",
+ "collections",
+ "cpal",
+ "db",
+ "futures 0.3.34",
+ "gpui",
+ "http_client",
+ "image",
+ "indoc",
+ "language_model",
+ "libc",
+ "libwebrtc",
+ "log",
+ "objc2 0.6.3",
+ "parking_lot",
+ "paths",
+ "pretty_assertions",
+ "pulldown-cmark 0.13.6",
+ "rand 0.9.4",
+ "serde",
+ "serde_json",
+ "settings",
+ "sha2 0.10.9",
+ "similar",
+ "smol",
+ "suzuri_voice_helper",
+ "task",
+ "tempfile",
+ "util",
+ "uuid",
+ "which",
+]
+
+[[package]]
+name = "suzuri_voice_helper"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "log",
+ "rand 0.9.4",
+ "serde",
+ "serde_json",
+ "transcribe-cpp",
+]
+
+[[package]]
+name = "suzuri_voice_ui"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "client",
+ "collections",
+ "command_palette_hooks",
+ "db",
+ "editor",
+ "fs",
+ "futures 0.3.34",
+ "gpui",
+ "http_client",
+ "image",
+ "indoc",
+ "language",
+ "log",
+ "markdown_live_preview",
+ "menu",
+ "multi_buffer",
+ "paths",
+ "pdf_viewer",
+ "pretty_assertions",
+ "project",
+ "serde_json",
+ "settings",
+ "smol",
+ "suzuri_voice",
+ "suzuri_voice_helper",
+ "task",
+ "tempfile",
+ "text",
+ "theme",
+ "theme_settings",
+ "tree-sitter-md",
+ "ui",
+ "util",
+ "workspace",
+ "zlog",
+]
+
+[[package]]
 name = "sval"
 version = "2.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -20337,6 +20433,34 @@ dependencies = [
  "cc",
  "windows-targets 0.52.6",
 ]
+
+[[package]]
+name = "transcribe-cpp"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ed958c9cb5e615db6d234747d45c02d20dafd7f61a67a89fde9c4cba4523ebba"
+dependencies = [
+ "log",
+ "thiserror 2.0.21",
+ "transcribe-cpp-sys",
+ "transcribe-cpp-types",
+]
+
+[[package]]
+name = "transcribe-cpp-sys"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f20aca77f01e07a7080ee850286b03518e65514b7478348287d2c7a7c69473e"
+dependencies = [
+ "cmake",
+ "serde_json",
+]
+
+[[package]]
+name = "transcribe-cpp-types"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e7f97482b15eaef61f3233de7ddbf6b0fcef437e87df2f714408c4b79112d91"
 
 [[package]]
 name = "trash"
@@ -24268,6 +24392,7 @@ dependencies = [
  "suzuri_recovery",
  "suzuri_sync",
  "suzuri_update",
+ "suzuri_voice_ui",
  "svg_preview",
  "sysinfo 0.39.6",
  "system_specs",

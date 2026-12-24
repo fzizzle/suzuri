@@ -4,16 +4,23 @@
 
 use std::num::NonZeroU32;
 
+use gpui::App;
+use project::DisableAiSettings;
+use settings::Settings as _;
+
 use crate::{SettingField, SettingItem, SettingsPage, SettingsPageItem, USER};
 
-pub(crate) fn suzuri_page() -> SettingsPage {
+pub(crate) fn suzuri_page(cx: &App) -> SettingsPage {
+    let mut items = Vec::from(auto_sync_section());
+    items.extend(results_section());
+    items.extend(command_list_section());
+    // There is no voice then.
+    if !DisableAiSettings::get_global(cx).disable_ai {
+        items.extend(voice_section());
+    }
     SettingsPage {
         title: "Suzuri",
-        items: auto_sync_section()
-            .into_iter()
-            .chain(results_section())
-            .chain(command_list_section())
-            .collect(),
+        items: items.into(),
     }
 }
 
@@ -99,4 +106,122 @@ fn command_list_section() -> [SettingsPageItem; 2] {
             files: USER,
         }),
     ]
+}
+
+fn voice_section() -> [SettingsPageItem; 4] {
+    [
+        SettingsPageItem::SectionHeader("Voice"),
+        SettingsPageItem::SettingItem(SettingItem {
+            title: "Model",
+            description: "The model that answers. \"auto\" takes Claude Opus, and Claude Sonnet for a long note. A Claude model such as \"sonnet\" is used for every note, and \"provider/model\" names one that is set up in Suzuri.",
+            field: Box::new(SettingField::<String> {
+                organization_override: None,
+                json_path: Some("voice.model"),
+                pick: |content| content.voice.as_ref()?.model.as_ref(),
+                write: |content, value, _| {
+                    content.voice.get_or_insert_default().model = value;
+                },
+            }),
+            metadata: None,
+            files: USER,
+        }),
+        SettingsPageItem::SettingItem(SettingItem {
+            title: "Quiet",
+            description: "Write answers on the page instead of speaking them.",
+            field: Box::new(SettingField::<bool> {
+                organization_override: None,
+                json_path: Some("voice.quiet"),
+                pick: |content| content.voice.as_ref()?.quiet.as_ref(),
+                write: |content, value, _| {
+                    content.voice.get_or_insert_default().quiet = value;
+                },
+            }),
+            metadata: None,
+            files: USER,
+        }),
+        SettingsPageItem::SettingItem(SettingItem {
+            title: "Press Shift Twice to Talk",
+            description: "Start and end a talk with Shift. Without it, use the command or give it a key of your own.",
+            field: Box::new(SettingField::<bool> {
+                organization_override: None,
+                json_path: Some("voice.shift_twice"),
+                pick: |content| content.voice.as_ref()?.shift_twice.as_ref(),
+                write: |content, value, _| {
+                    content.voice.get_or_insert_default().shift_twice = value;
+                },
+            }),
+            metadata: None,
+            files: USER,
+        }),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{TestAppContext, UpdateGlobal as _};
+    use settings::SettingsStore;
+
+    use super::*;
+
+    fn titles(cx: &App) -> Vec<&'static str> {
+        let page = suzuri_page(cx);
+        let titles = page.items.iter().map(|item| match item {
+            SettingsPageItem::SettingItem(item) => item.title,
+            SettingsPageItem::SectionHeader(title) => title,
+            _ => panic!("nothing else is on the page"),
+        });
+        titles.collect()
+    }
+
+    /// The page finds a field and its default by this path, so a slip in it
+    /// shows nothing.
+    #[gpui::test]
+    fn test_every_setting_on_the_page_has_a_default(cx: &mut TestAppContext) {
+        let defaults =
+            settings::parse_json_with_comments::<serde_json::Value>(&settings::default_settings())
+                .expect("valid defaults");
+        let page = cx.update(|cx| {
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            suzuri_page(cx)
+        });
+        let mut settings = 0;
+        for item in &page.items {
+            let SettingsPageItem::SettingItem(item) = item else {
+                continue;
+            };
+            let path = item.field.json_path().expect("a path");
+            let default = path
+                .split('.')
+                .try_fold(&defaults, |value, key| value.get(key));
+            assert!(default.is_some(), "{path}");
+            settings += 1;
+        }
+        assert_eq!(settings, 7);
+    }
+
+    #[gpui::test]
+    fn test_without_ai_the_page_says_nothing_of_the_voice(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            assert!(titles(cx).contains(&"Voice"));
+            SettingsStore::update_global(cx, |store, cx| {
+                let settings = store.set_user_settings(r#"{ "disable_ai": true }"#, cx);
+                settings.result().expect("valid settings");
+            });
+            assert_eq!(
+                titles(cx),
+                [
+                    "Auto Sync",
+                    "Sync Delay",
+                    "Pull Interval",
+                    "Search Results",
+                    "Edit in Results",
+                    "Command List",
+                    "Show Programming Commands",
+                ]
+            );
+        });
+    }
 }

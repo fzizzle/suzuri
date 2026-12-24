@@ -1,5 +1,5 @@
 use super::*;
-use crate::sheet::{Sheet, lay_sheet, uncover_next};
+use crate::sheet::{Sheet, covered_from, lay_sheet, uncover_next};
 use editor::{
     SelectionEffects,
     actions::{
@@ -452,6 +452,47 @@ async fn test_the_sheet_never_changes_the_text(cx: &mut TestAppContext) {
         press(&mut cx, Cancel);
         assert_eq!(state(&mut cx), before);
     }
+}
+
+fn covered(cx: &mut EditorTestContext) -> Option<Point> {
+    cx.update_editor(|editor, _, cx| covered_from(editor, cx))
+}
+
+#[gpui::test]
+async fn test_covered_from_is_none_without_a_sheet(cx: &mut TestAppContext) {
+    let mut cx = open(NOTE, cx).await;
+    assert_eq!(covered(&mut cx), None);
+}
+
+#[gpui::test]
+async fn test_covered_from_is_the_first_covered_line(cx: &mut TestAppContext) {
+    let mut cx = open(NOTE, cx).await;
+    press(&mut cx, ToggleSheet);
+    // The heading, not the blank line above it.
+    assert_eq!(covered(&mut cx), Some(Point::new(3, 0)));
+}
+
+#[gpui::test]
+async fn test_covered_from_reaches_into_a_derivation(cx: &mut TestAppContext) {
+    let mut cx = open(DERIVATION, cx).await;
+    press(&mut cx, ToggleSheet);
+    for expected in [
+        Point::new(2, 0),
+        Point::new(5, 2),
+        Point::new(6, 2),
+        Point::new(10, 0),
+    ] {
+        assert_eq!(covered(&mut cx), Some(expected));
+        press(&mut cx, MoveDown);
+    }
+    assert_eq!(sheet(&mut cx), None);
+    assert_eq!(covered(&mut cx), None);
+
+    press(&mut cx, MoveUp);
+    press(&mut cx, ToggleSheet);
+    assert!(covered(&mut cx).is_some());
+    press(&mut cx, Cancel);
+    assert_eq!(covered(&mut cx), None);
 }
 
 #[gpui::test]

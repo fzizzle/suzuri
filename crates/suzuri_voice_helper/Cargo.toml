@@ -1,0 +1,32 @@
+[package]
+name = "suzuri_voice_helper"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/suzuri_voice_helper.rs"
+doctest = false
+
+[[bin]]
+name = "suzuri-voice-helper"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+libc.workspace = true
+log.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+
+[dev-dependencies]
+rand.workspace = true
+
+# A compiler flag and not a feature, because script/clippy turns all features on
+# and everybody would then need the speech libraries.
+[target.'cfg(suzuri_speech)'.dependencies]
+transcribe-cpp = { version = "=0.6.0", default-features = false, features = ["dynamic-backends"] }

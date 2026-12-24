@@ -22,6 +22,8 @@ mod note_files;
 mod note_menu;
 mod note_place;
 mod number_check;
+mod page;
+mod page_layer;
 mod pdf_page;
 mod playing_page;
 mod question_strip;
@@ -5105,6 +5107,7 @@ async fn test_repeated_callouts_with_long_display_math_settle_in_one_frame(
                 height_em: 1.,
                 svg: Arc::from(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec()),
                 number_mismatch: None,
+                rows: Arc::from([]),
             },
         );
     });
@@ -5200,6 +5203,7 @@ async fn test_callout_grows_for_a_tall_inline_formula(cx: &mut TestAppContext) {
             height_em: 4.,
             svg: Arc::from(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec()),
             number_mismatch: None,
+            rows: Arc::from([]),
         },
         &mut cx,
     );
@@ -10636,6 +10640,7 @@ fn test_math_eviction_preserves_shared_results_until_the_last_reader_leaves() {
             height_em: 1.,
             baseline_fraction: 0.,
             number_mismatch: None,
+            rows: Arc::from([]),
         },
     );
     cache.unsubscribe(&key, &first);

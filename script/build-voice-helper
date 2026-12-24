@@ -1,0 +1,260 @@
+#!/usr/bin/env bash
+# Builds the speech program with its real engines into a new folder:
+#   script/build-voice-helper <prefix>
+#
+# On x86_64 Linux, for beside the app's own folders:
+#   <prefix>/libexec/suzuri-voice-helper
+#   <prefix>/lib/voice/*.so
+#   <prefix>/share/suzuri-voice/{espeak-ng-data,licenses}
+# On a Mac with Apple Silicon, for Contents in the app, and signed ad hoc:
+#   <prefix>/MacOS/suzuri-voice-helper
+#   <prefix>/Frameworks/*.{dylib,so}
+#   <prefix>/Resources/suzuri-voice/{espeak-ng-data,licenses}
+#
+# Needs the network, a C++ compiler, CMake 3.26 or newer, git and jq. The built
+# Piper is kept in SUZURI_PIPER_DIR and used again until this script changes.
+# That has to be a folder of its own.
+set -euo pipefail
+
+fail() {
+  echo "${0##*/}: $*" >&2
+  exit 1
+}
+
+[[ $# -eq 1 && -n "$1" ]] || fail "usage: script/build-voice-helper <prefix>"
+[[ ! -e "$1" ]] || fail "$1 is there already"
+
+# The Mac has neither `realpath -m` nor `sha256sum` on every version.
+absolute() {
+  [[ "$1" == /* ]] && echo "$1" || echo "$PWD/$1"
+}
+checksum() {
+  if command -v sha256sum > /dev/null; then sha256sum; else shasum -a 256; fi | cut -d ' ' -f 1
+}
+
+self=$(absolute "${BASH_SOURCE[0]}")
+finished=$(absolute "$1")
+cd "$(dirname "$self")/.."
+mkdir -p target
+piper_dir=$(absolute "${SUZURI_PIPER_DIR:-target/voice-piper}")
+# The whole folder is replaced when Piper has to be built again.
+if [[ -e "$piper_dir" && ! -f "$piper_dir/built-by" ]]; then
+  [[ -d "$piper_dir" && -z "$(ls -A "$piper_dir")" ]] ||
+    fail "$piper_dir was not made by this script, so SUZURI_PIPER_DIR has to name another folder"
+fi
+
+# Version 1.9.2. The commit fixes everything below it: Piper's own build file
+# names the commits of espeak-ng and open_jtalk, and the checksum of onnxruntime.
+piper_repository=https://github.com/OHF-Voice/piper1-gpl.git
+piper_commit=d38c23a6bfcd8f35341a01f44136883a622402bd
+piper_options=()
+
+case "$(uname -sm)" in
+  "Linux x86_64")
+    system=linux
+    tools=(readelf strip)
+    threads_here=$(nproc)
+    folders=(libexec lib/voice share/suzuri-voice)
+    onnxruntime=onnxruntime-linux-x64-1.22.0
+    ;;
+  "Darwin arm64")
+    system=mac
+    tools=(otool install_name_tool codesign strip)
+    threads_here=$(sysctl -n hw.ncpu)
+    folders=(MacOS Frameworks Resources/suzuri-voice)
+    # As old as the app itself allows, see osx_minimum_system_version. From 1.19
+    # on, Microsoft's onnxruntime needs macOS 13.3.
+    export MACOSX_DEPLOYMENT_TARGET=12.0
+    onnxruntime=onnxruntime-osx-arm64-1.18.1
+    piper_options=(
+      -DONNXRUNTIME_VERSION=1.18.1
+      -DONNXRUNTIME_URL="https://github.com/microsoft/onnxruntime/releases/download/v1.18.1/$onnxruntime.tgz"
+      -DONNXRUNTIME_SHA256=f3356203e9b6f5023168a12db74b1060ab397f8f3ce8f5cb2c2bd9e7f1195b01
+    )
+    ;;
+  *) fail "only for x86_64 Linux and for Apple Silicon" ;;
+esac
+
+work=$(mktemp -d "$PWD/target/voice-work.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+
+for tool in cmake git jq "${tools[@]}"; do
+  command -v "$tool" > /dev/null || fail "$tool is not installed"
+done
+cmake_version=$(cmake --version | sed -n '1s/^cmake version //p')
+[[ "$(printf '3.26\n%s\n' "$cmake_version" | sort -V | head -n 1)" == 3.26 ]] ||
+  fail "Piper needs CMake 3.26, and this is $cmake_version"
+
+build_piper() {
+  local source="$work/piper" build="$work/piper-build" stage="$work/piper-stage"
+
+  git init --quiet "$source"
+  git -C "$source" fetch --quiet --depth 1 "$piper_repository" "$piper_commit"
+  git -C "$source" checkout --quiet FETCH_HEAD
+  [[ "$(git -C "$source" rev-parse HEAD)" == "$piper_commit" ]] || fail "this is not Piper's commit"
+
+  # Our one change: at most two threads, like the rest of the speech program,
+  # because Piper has no setting for it. THIRD-PARTY.md tells about it.
+  local threads='static const int MAX_INTRA_OP_THREADS ='
+  local code="$source/libpiper/src/piper.cpp"
+  [[ "$(grep -cxF "$threads 4;" "$code")" == 1 ]] || fail "Piper sets its threads in another way now"
+  sed "s/^$threads 4;\$/$threads 2;/" "$code" > "$work/piper.cpp"
+  mv "$work/piper.cpp" "$code"
+  grep -qxF "$threads 2;" "$code" || fail "Piper's threads were not changed"
+
+  cmake -S "$source/libpiper" -B "$build" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX="$stage" \
+    -DCMAKE_INSTALL_LIBDIR=lib \
+    -DCMAKE_DISABLE_FIND_PACKAGE_onnxruntime=ON \
+    ${piper_options[@]+"${piper_options[@]}"}
+  cmake --build "$build" --parallel "$threads_here"
+  cmake --install "$build"
+
+  local licenses="$stage/licenses"
+  local espeak="$build/espeak_ng/src/espeak_ng_external"
+  local openjtalk="$build/open_jtalk/src/openjtalk_external/src"
+  mkdir -p "$licenses"
+  cp "$source/COPYING" "$licenses/piper.txt"
+  cp "$source/licenses/LICENSE.g2pW-Apache-2.0" "$licenses/piper-g2pw.txt"
+  cp "$espeak/COPYING" "$licenses/espeak-ng.txt"
+  cp "$espeak/COPYING.APACHE" "$licenses/espeak-ng-apache.txt"
+  cp "$espeak/COPYING.BSD2" "$licenses/espeak-ng-bsd2.txt"
+  cp "$espeak/COPYING.UCD" "$licenses/espeak-ng-ucd.txt"
+  cp "$openjtalk/COPYING" "$licenses/open_jtalk.txt"
+  cp "$openjtalk/mecab/COPYING" "$licenses/open_jtalk-mecab.txt"
+  cp "$source/libpiper/lib/$onnxruntime/LICENSE" "$licenses/onnxruntime.txt"
+  cp "$source/libpiper/lib/$onnxruntime/ThirdPartyNotices.txt" "$licenses/onnxruntime-third-party.txt"
+
+  checksum < "$self" > "$stage/built-by"
+  rm -rf "$piper_dir"
+  mkdir -p "$(dirname "$piper_dir")"
+  mv "$stage" "$piper_dir"
+}
+
+if [[ "$(cat "$piper_dir/built-by" 2> /dev/null)" == "$(checksum < "$self")" ]]; then
+  echo "Piper is there already"
+else
+  build_piper
+fi
+
+# These would replace the flags in the settings, or build other libraries than
+# the ones Cargo.lock names.
+unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS TRANSCRIBE_DIR TRANSCRIBE_CMAKE_ARGS CMAKE_ARGS
+SUZURI_PIPER_DIR="$piper_dir" CARGO_PROFILE_RELEASE_DEBUG=false cargo build \
+  --config .cargo/voice-helper-config.toml \
+  --locked \
+  --release \
+  --package suzuri_voice_helper \
+  --bin suzuri-voice-helper \
+  --target-dir target/voice-helper \
+  --message-format json-render-diagnostics > "$work/messages.json"
+
+program=$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "suzuri-voice-helper")
+  | .executable // empty' "$work/messages.json")
+transcribe=$(jq -r 'select(.reason == "build-script-executed"
+  and (.package_id | contains("transcribe-cpp-sys@"))) | .out_dir' "$work/messages.json")
+[[ -f "$program" && -d "$transcribe" ]] || fail "Cargo does not tell where the program and its libraries are"
+manifest="$transcribe/lib/transcribe-link.json"
+[[ "$(jq -r .backend_dl "$manifest")" == true ]] || fail "transcribe.cpp was built without its modules"
+libraries="$transcribe/$(jq -r .lib_dir "$manifest")"
+modules="$transcribe/$(jq -r .module_dir "$manifest")"
+
+prefix="$work/prefix"
+programs="$prefix/${folders[0]}"
+lib="$prefix/${folders[1]}"
+share="$prefix/${folders[2]}"
+mkdir -p "$programs" "$lib" "$share/licenses"
+
+# Under the name the loader asks for, which is not the name the linker uses.
+copy_library() {
+  local name
+  if [[ "$system" == mac ]]; then
+    name=$(otool -D "$1" | tail -n 1)
+    name=${name##*/}
+  else
+    name=$(LC_ALL=C readelf -d "$1" | sed -n 's/.*(SONAME).*\[\(.*\)\]$/\1/p')
+  fi
+  [[ -n "$name" ]] || fail "$1 has no name of its own"
+  cp -L "$1" "$lib/$name"
+}
+[[ "$system" == mac ]] && ending=dylib || ending=so
+for library in "$libraries"/lib{transcribe,ggml,ggml-base}."$ending" \
+  "$piper_dir"/lib/lib{piper,onnxruntime}."$ending"; do
+  copy_library "$library"
+done
+# On x86_64 one for each generation of processors. They are looked for by file
+# name, which ends in .so on the Mac too.
+cp -L "$modules"/libggml-cpu*.so "$lib/"
+cp "$program" "$programs/"
+chmod 755 "$programs"/* "$lib"/*
+
+search_paths() {
+  otool -l "$1" | awk '$1 == "cmd" { is_path = $2 == "LC_RPATH" } is_path && $1 == "path" { print $2 }'
+}
+
+# Lets every file look beside itself and nowhere else.
+finish_for_mac() {
+  local file path wanted
+  for file in "$programs"/* "$lib"/*; do
+    [[ "$file" == "$programs"/* ]] && wanted=@executable_path/../Frameworks || wanted=@loader_path
+    for path in $(search_paths "$file"); do
+      [[ "$path" == "$wanted" ]] || install_name_tool -delete_rpath "$path" "$file"
+    done
+    [[ -n "$(search_paths "$file")" ]] || install_name_tool -add_rpath "$wanted" "$file"
+    strip -x "$file"
+    codesign --force --sign - "$file"
+  done
+}
+
+# A file that asks for something outside of the system and this folder, or for a
+# newer system than the app, works here and not on another Mac.
+check_for_mac() {
+  local file name oldest
+  for file in "$programs"/* "$lib"/*; do
+    while read -r name _; do
+      case "$name" in
+        /usr/lib/* | /System/Library/*) ;;
+        @rpath/*) [[ -f "$lib/${name#@rpath/}" ]] || fail "${file##*/} needs $name, which is not there" ;;
+        *) fail "${file##*/} needs $name" ;;
+      esac
+    done < <(otool -L "$file" | tail -n +2)
+    oldest=$(otool -l "$file" | awk '$1 == "minos" { print $2 }')
+    [[ "$(printf '%s\n12.0\n' "$oldest" | sort -V | tail -n 1)" == 12.0 ]] ||
+      fail "${file##*/} needs macOS $oldest"
+    codesign --verify --strict "$file"
+  done
+}
+
+if [[ "$system" == mac ]]; then
+  finish_for_mac
+else
+  strip "$programs/suzuri-voice-helper"
+  strip --strip-unneeded "$lib"/*
+fi
+
+cp -r "$piper_dir/share/espeak-ng-data" "$share/"
+# Greek too: a French voice asks it for the name of a Greek letter, and would
+# pass over a σ without a sound.
+find "$share/espeak-ng-data" -maxdepth 1 -name '*_dict' \
+  ! -name en_dict ! -name fr_dict ! -name el_dict -delete
+
+cp crates/suzuri_voice_helper/THIRD-PARTY.md "$share/licenses/"
+cp "$piper_dir"/licenses/* "$share/licenses/"
+transcribe_source=$(jq -r 'select(.reason == "compiler-artifact"
+  and (.package_id | contains("transcribe-cpp-sys@"))) | .manifest_path' "$work/messages.json" | head -n 1)
+transcribe_source=$(dirname "$transcribe_source")
+cp "$transcribe_source/LICENSE" "$share/licenses/transcribe.cpp.txt"
+cp "$transcribe_source/THIRD-PARTY-LICENSES.md" "$share/licenses/transcribe.cpp-third-party.md"
+
+if [[ "$system" == mac ]]; then
+  check_for_mac
+else
+  missing=$(ldd "$programs/suzuri-voice-helper" "$lib"/libggml-cpu-*.so | grep 'not found' || true)
+  [[ -z "$missing" ]] || fail "libraries are missing: $missing"
+fi
+"$programs/suzuri-voice-helper" --check
+
+mkdir -p "$(dirname "$finished")"
+mv "$prefix" "$finished"
+du -sh "$finished"

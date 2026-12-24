@@ -1,0 +1,1534 @@
+//! Talks that are spoken. The speech program is the real server with stand-in
+//! engines on a thread, and the devices are fakes that a test calls itself.
+
+use std::{
+    any::Any,
+    f32::consts::TAU,
+    io::{self, Read, Write},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+        mpsc as blocking,
+    },
+    task::Poll,
+    thread,
+    time::Instant,
+};
+
+use futures::{
+    AsyncWrite, TryStreamExt as _,
+    channel::{mpsc, oneshot},
+};
+use gpui::BackgroundExecutor;
+use http_client::{AsyncBody, FakeHttpClient, Response};
+use pretty_assertions::assert_eq;
+use suzuri_voice::{
+    helper::{
+        Helper, HelperEvents,
+        files::{FilesState, Purpose, SpeechFile, SpeechFiles},
+    },
+    sound::{
+        SoundProblem,
+        devices::{Devices, Format, Hear, Lost, Speak},
+    },
+};
+use suzuri_voice_helper::{
+    protocol::{FromHelper, Reply, Start, encode_from_helper},
+    server::{self, Engines, Recogniser, Voice as SpeakingVoice},
+    stand_in::stand_in_engines,
+};
+use tempfile::TempDir;
+
+use super::*;
+use crate::{
+    question_field::FIELD,
+    timings::{THINKING_PASS, THINKING_PASSES},
+};
+
+const CHANNELS: usize = 2;
+/// 20 ms.
+const STEP: usize = 960;
+/// A voice that is given this breaks off without a sound.
+const NOT_SPOKEN: &str = "This breaks the voice.";
+
+/// What there is for speaking and listening, and what became of it.
+pub(super) struct SpeechStandIn {
+    pub(super) has_program: bool,
+    /// What the next speech programs do.
+    pub(super) program: ProgramKind,
+    pub(super) programs: Vec<ProgramStandIn>,
+    pub(super) devices: FakeDevices,
+    understanding: Arc<Mutex<Understanding>>,
+    folder: TempDir,
+}
+
+/// What passes through the recogniser of every speech program.
+#[derive(Default)]
+struct Understanding {
+    /// In place of how long the sound was.
+    text: Option<&'static str>,
+    /// The one it was told to hear last.
+    language: Option<Language>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum ProgramKind {
+    Works,
+    CannotLoad,
+    CannotRecognise,
+    CannotStart,
+}
+
+pub(super) struct ProgramStandIn {
+    /// What it writes, which ends when this is closed.
+    output: mpsc::UnboundedSender<io::Result<Vec<u8>>>,
+    /// Is disconnected once the server has ended.
+    runs: blocking::Receiver<()>,
+    pub(super) start: Start,
+}
+
+impl ProgramStandIn {
+    fn end(&self) {
+        self.output.close_channel();
+    }
+
+    pub(super) fn has_ended(&self) -> bool {
+        self.runs.try_recv() == Err(blocking::TryRecvError::Disconnected)
+    }
+}
+
+const FILE_BYTES: usize = 1_000_000;
+/// Of a million times the letter a.
+const FILE_SHA256: &str = "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0";
+const FILE_NAMES: [&str; 3] = ["recogniser", "activity", "voice"];
+
+impl SpeechStandIn {
+    pub(super) fn new() -> Self {
+        Self {
+            has_program: false,
+            program: ProgramKind::Works,
+            programs: Vec::new(),
+            devices: FakeDevices::default(),
+            understanding: Arc::default(),
+            folder: tempfile::tempdir().expect("a folder"),
+        }
+    }
+
+    pub(super) fn files(&self) -> SpeechFiles {
+        let purposes = [
+            Purpose::Recogniser,
+            Purpose::Activity,
+            Purpose::Voice {
+                language: Language::English,
+                gain_decibels: 0.,
+            },
+        ];
+        let list = FILE_NAMES
+            .into_iter()
+            .zip(purposes)
+            .map(|(name, purpose)| SpeechFile {
+                name: name.into(),
+                purpose,
+                url: format!("https://files.example/{name}"),
+                bytes: FILE_BYTES as u64,
+                sha256: FILE_SHA256.into(),
+            });
+        SpeechFiles::at(self.folder.path().join("speech"), list.collect())
+    }
+
+    pub(super) fn remove_files(&self) {
+        // Nothing depends on it.
+        std::fs::remove_dir_all(self.folder.path()).ok();
+    }
+
+    fn write_files(&self, content: u8) {
+        let folder = self.folder.path().join("speech");
+        std::fs::create_dir_all(&folder).expect("a folder");
+        for name in FILE_NAMES {
+            std::fs::write(folder.join(name), vec![content; FILE_BYTES]).expect("written");
+        }
+    }
+
+    pub(super) fn start(
+        &mut self,
+        start: Start,
+        executor: &BackgroundExecutor,
+    ) -> anyhow::Result<(Helper, HelperEvents)> {
+        let kind = self.program;
+        if kind == ProgramKind::CannotStart {
+            anyhow::bail!("it cannot start");
+        }
+        // Without pipes, so that no other thread has to look at them.
+        let (input, received_input) = blocking::channel();
+        let (output, received_output) = mpsc::unbounded();
+        let (is_running, runs) = blocking::channel();
+        let their_output = output.clone();
+        let understanding = self.understanding.clone();
+        thread::spawn(move || {
+            let input = Input {
+                messages: received_input,
+                rest: io::Cursor::default(),
+            };
+            let ends = their_output.clone();
+            // It ends with an error when it cannot load, and when nobody listens.
+            let engines = |start: &Start| engines(kind, start, understanding);
+            server::run(input, Output(their_output), engines).ok();
+            ends.close_channel();
+            drop(is_running);
+        });
+        self.programs.push(ProgramStandIn {
+            output,
+            runs,
+            start: start.clone(),
+        });
+        let output = received_output.into_async_read();
+        Ok(Helper::over(output, ToThread(input), start, executor))
+    }
+}
+
+fn engines(
+    kind: ProgramKind,
+    start: &Start,
+    understanding: Arc<Mutex<Understanding>>,
+) -> anyhow::Result<Engines> {
+    if kind == ProgramKind::CannotLoad {
+        anyhow::bail!("a file is damaged");
+    }
+    let mut engines = stand_in_engines(start)?;
+    engines.recogniser = if kind == ProgramKind::CannotRecognise {
+        Box::new(BrokenRecogniser)
+    } else {
+        Box::new(WatchedRecogniser {
+            recogniser: engines.recogniser,
+            understanding,
+        })
+    };
+    let voices = engines.voices.into_iter();
+    engines.voices = voices
+        .map(|(language, voice)| (language, Box::new(BreakingVoice(voice)) as Box<_>))
+        .collect();
+    Ok(engines)
+}
+
+struct WatchedRecogniser {
+    recogniser: Box<dyn Recogniser>,
+    understanding: Arc<Mutex<Understanding>>,
+}
+
+impl Recogniser for WatchedRecogniser {
+    fn text(&mut self, sound: &[f32], language: Language) -> anyhow::Result<String> {
+        let text = self.recogniser.text(sound, language)?;
+        if text.is_empty() {
+            return Ok(text);
+        }
+        let mut understanding = lock(&self.understanding);
+        understanding.language = Some(language);
+        Ok(understanding.text.map_or(text, str::to_string))
+    }
+}
+
+struct BrokenRecogniser;
+
+impl Recogniser for BrokenRecogniser {
+    fn text(&mut self, _: &[f32], _: Language) -> anyhow::Result<String> {
+        Err(server::EngineGone("it broke".into()).into())
+    }
+}
+
+struct BreakingVoice(Box<dyn SpeakingVoice>);
+
+impl SpeakingVoice for BreakingVoice {
+    fn speak(
+        &mut self,
+        text: &str,
+        on_sound: &mut dyn FnMut(&[f32], u32) -> bool,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(text != NOT_SPOKEN, "it broke");
+        self.0.speak(text, on_sound)
+    }
+}
+
+struct Input {
+    messages: blocking::Receiver<Vec<u8>>,
+    rest: io::Cursor<Vec<u8>>,
+}
+
+impl Read for Input {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        loop {
+            let count = self.rest.read(buffer)?;
+            if count > 0 {
+                return Ok(count);
+            }
+            match self.messages.recv() {
+                Ok(message) => self.rest = io::Cursor::new(message),
+                Err(blocking::RecvError) => return Ok(0),
+            }
+        }
+    }
+}
+
+struct Output(mpsc::UnboundedSender<io::Result<Vec<u8>>>);
+
+impl Write for Output {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let sent = self.0.unbounded_send(Ok(bytes.to_vec()));
+        sent.map_err(|_| io::ErrorKind::BrokenPipe)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+struct ToThread(blocking::Sender<Vec<u8>>);
+
+impl AsyncWrite for ToThread {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let sent = self.0.send(bytes.to_vec());
+        Poll::Ready(
+            sent.map(|()| bytes.len())
+                .map_err(|_| io::ErrorKind::BrokenPipe.into()),
+        )
+    }
+
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_close(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+/// Devices that hold on to the callbacks. What they do is not seen by the real
+/// ones, and no time passes in them.
+#[derive(Clone, Default)]
+pub(super) struct FakeDevices(Arc<DevicesState>);
+
+#[derive(Default)]
+struct DevicesState {
+    microphone: Mutex<Option<Hear>>,
+    lose_microphone: Mutex<Option<Lost>>,
+    speaker: Mutex<Option<Speak>>,
+    microphone_openings: AtomicUsize,
+    /// Devices that are open now.
+    open: AtomicUsize,
+    has_no_speaker: Mutex<bool>,
+}
+
+struct OpenDevice(Arc<DevicesState>);
+
+impl OpenDevice {
+    fn new(state: &Arc<DevicesState>) -> Box<dyn Any> {
+        state.open.fetch_add(1, Ordering::SeqCst);
+        Box::new(Self(state.clone()))
+    }
+}
+
+impl Drop for OpenDevice {
+    fn drop(&mut self) {
+        self.0.open.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+const FORMAT: Format = Format {
+    rate: 48_000,
+    channels: CHANNELS as u16,
+};
+
+impl Devices for FakeDevices {
+    fn microphone(
+        &mut self,
+        make: Box<dyn FnOnce(Format) -> Hear>,
+        lost: Lost,
+    ) -> Result<Box<dyn Any>, SoundProblem> {
+        self.0.microphone_openings.fetch_add(1, Ordering::SeqCst);
+        *lock(&self.0.microphone) = Some(make(FORMAT));
+        *lock(&self.0.lose_microphone) = Some(lost);
+        Ok(OpenDevice::new(&self.0))
+    }
+
+    fn speaker(
+        &mut self,
+        make: Box<dyn FnOnce(Format) -> Speak>,
+        _: Lost,
+    ) -> Result<Box<dyn Any>, SoundProblem> {
+        if *lock(&self.0.has_no_speaker) {
+            return Err(SoundProblem::NoSpeaker);
+        }
+        *lock(&self.0.speaker) = Some(make(FORMAT));
+        Ok(OpenDevice::new(&self.0))
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl FakeDevices {
+    pub(super) fn openings(&self) -> usize {
+        self.0.microphone_openings.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn are_open(&self) -> bool {
+        self.0.open.load(Ordering::SeqCst) == 2
+    }
+
+    pub(super) fn are_closed(&self) -> bool {
+        self.0.open.load(Ordering::SeqCst) == 0
+    }
+
+    fn hear(&self, samples: &[f32]) {
+        let samples = samples.iter().flat_map(|sample| [*sample; CHANNELS]);
+        if let Some(microphone) = &mut *lock(&self.0.microphone) {
+            microphone(&samples.collect::<Vec<_>>());
+        }
+    }
+
+    /// Returns whether it could be heard.
+    pub(super) fn play(&self) -> bool {
+        let mut out = vec![0.; STEP * CHANNELS];
+        if let Some(speaker) = &mut *lock(&self.0.speaker) {
+            speaker(&mut out, Duration::ZERO);
+        }
+        out.iter().any(|sample| *sample != 0.)
+    }
+}
+
+/// Someone who says "a", over and over.
+fn speech(step: usize) -> Vec<f32> {
+    let samples = (step * STEP..).take(STEP);
+    let samples = samples.map(|index| {
+        let time = index as f32 / 48_000.;
+        let turn = TAU * (130. * time + 5. * (TAU * 0.7 * time).sin());
+        let buzz = (1..=12).map(|harmonic| (turn * harmonic as f32).sin() / harmonic as f32);
+        let syllable = 0.3 + 0.7 * (TAU * 3.7 * time).sin().abs();
+        0.3 * syllable * buzz.sum::<f32>()
+    });
+    samples.collect()
+}
+
+/// A room is never as quiet as a microphone that gives nothing.
+fn quiet_room() -> Vec<f32> {
+    let samples = (0..STEP).map(|index| if index % 2 == 0 { 1e-4 } else { -1e-4 });
+    samples.collect()
+}
+
+impl Desk<'_> {
+    /// Nobody has ever talked here, and the speech files are missing.
+    pub(super) async fn first_aloud(cx: &mut TestAppContext) -> Desk<'_> {
+        cx.executor().allow_parking();
+        let desk = Desk::first(cx).await;
+        desk.outside.borrow_mut().speech.has_program = true;
+        desk
+    }
+
+    /// Everything is there for talking aloud.
+    pub(super) async fn aloud(cx: &mut TestAppContext) -> Desk<'_> {
+        cx.executor().allow_parking();
+        let desk = Desk::new(cx).await;
+        {
+            let speech = &mut desk.outside.borrow_mut().speech;
+            speech.has_program = true;
+            speech.write_files(b'a');
+        }
+        desk
+    }
+
+    pub(super) fn devices(&self) -> FakeDevices {
+        self.outside.borrow().speech.devices.clone()
+    }
+
+    pub(super) fn programs(&self) -> usize {
+        self.outside.borrow().speech.programs.len()
+    }
+
+    fn end_program(&self) {
+        let outside = self.outside.borrow();
+        let program = outside.speech.programs.last();
+        program.expect("a speech program runs").end();
+    }
+
+    /// The server and the devices are on threads of their own, so this waits for
+    /// what they do and not for a time.
+    #[track_caller]
+    pub(super) fn until(&mut self, what: &str, mut happens: impl FnMut(&mut Self) -> bool) {
+        let start = Instant::now();
+        loop {
+            self.cx.run_until_parked();
+            if happens(self) {
+                draw(self.cx);
+                return;
+            }
+            assert!(start.elapsed() < Duration::from_secs(20), "never: {what}");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Starts a talk aloud, and waits until it can be heard.
+    #[track_caller]
+    pub(super) fn start_aloud(&mut self) {
+        self.start(StartedBy::Voice);
+        self.until("the devices are open", |desk| desk.devices().are_open());
+    }
+
+    #[track_caller]
+    fn speak_until(&mut self, what: &str, mut happens: impl FnMut(&mut Self) -> bool) {
+        let devices = self.devices();
+        let mut step = 0;
+        self.until(what, |desk| {
+            devices.hear(&speech(step));
+            step += 1;
+            devices.play();
+            desk.cx.run_until_parked();
+            happens(desk)
+        });
+    }
+
+    #[track_caller]
+    pub(super) fn be_quiet_until(
+        &mut self,
+        what: &str,
+        mut happens: impl FnMut(&mut Self) -> bool,
+    ) {
+        let devices = self.devices();
+        self.until(what, |desk| {
+            devices.hear(&quiet_room());
+            devices.play();
+            desk.cx.run_until_parked();
+            happens(desk)
+        });
+    }
+
+    /// Long enough not to be taken for a cough.
+    #[track_caller]
+    fn speak_a_sentence(&mut self) {
+        let mut steps = 0;
+        self.speak_until("speech is noticed", |desk| {
+            steps += usize::from(look(desk) == Some(LineLook::Hearing));
+            steps > 50
+        });
+    }
+
+    /// Asks a question aloud.
+    #[track_caller]
+    pub(super) fn ask_aloud(&mut self) {
+        let asked = self.asked().len();
+        self.speak_a_sentence();
+        self.be_quiet_until("the question is asked", |desk| desk.asked().len() > asked);
+    }
+
+    #[track_caller]
+    pub(super) fn listen_until_shown(&mut self, sentence: &str) {
+        self.be_quiet_until(sentence, |desk| {
+            desk.sentence().as_deref() == Some(sentence)
+        });
+    }
+
+    /// In how many frames the page is drawn in so many seconds in a quiet room,
+    /// on a screen with 50 frames a second.
+    fn drawings_in(&mut self, seconds: f32) -> usize {
+        const STEPS_IN_A_SECOND: f32 = 50.;
+        let devices = self.devices();
+        let drawings = |desk: &mut Self| desk.desk.view.read_with(desk.cx, |view, _| view.drawings);
+        let mut drawn = 0;
+        for _ in 0..(seconds * STEPS_IN_A_SECOND) as usize {
+            let before = drawings(self);
+            devices.hear(&quiet_room());
+            self.cx
+                .executor()
+                .advance_clock(Duration::from_secs_f32(1. / STEPS_IN_A_SECOND));
+            self.cx.run_until_parked();
+            self.cx.update(|window, cx| window.simulate_next_frame(cx));
+            self.cx.run_until_parked();
+            // A screen shows several drawings of one step once.
+            drawn += usize::from(drawings(self) > before);
+        }
+        drawn
+    }
+
+    /// Whether anything of a talk still runs or is open.
+    #[track_caller]
+    pub(super) fn everything_ends(&mut self) {
+        self.until("the devices are closed", |desk| desk.devices().are_closed());
+        self.until("the programs have ended", |desk| {
+            let outside = desk.outside.borrow();
+            outside
+                .speech
+                .programs
+                .iter()
+                .all(ProgramStandIn::has_ended)
+        });
+    }
+
+    pub(super) fn talk_state(&mut self) -> Option<State> {
+        let driver = self.driver();
+        driver.read_with(self.cx, |driver, _| {
+            driver.running.as_ref().map(|running| running.talk.state())
+        })
+    }
+
+    pub(super) fn last_question(&mut self) -> String {
+        let words = self.words().expect("the question is shown");
+        plain(&words.said)
+    }
+
+    /// A server for the speech files that sends one for every permission.
+    pub(super) fn serve_files(&mut self) -> Server {
+        let (permit, permits) = blocking::channel::<oneshot::Receiver<u16>>();
+        let permits = Arc::new(Mutex::new(permits));
+        let requests = Arc::new(AtomicUsize::new(0));
+        let client = FakeHttpClient::create({
+            let requests = requests.clone();
+            move |_| {
+                requests.fetch_add(1, Ordering::SeqCst);
+                let permitted = lock(&permits).try_recv();
+                async move {
+                    let status = permitted?.await?;
+                    let content = vec![b'a'; FILE_BYTES];
+                    let response = Response::builder().status(status);
+                    Ok(response.body(AsyncBody::from(content))?)
+                }
+            }
+        });
+        self.cx.update(|_, cx| cx.set_http_client(client));
+        let senders = (0..8).map(|_| {
+            let (sender, receiver) = oneshot::channel();
+            permit.send(receiver).expect("the server is there");
+            sender
+        });
+        Server {
+            permits: senders.collect(),
+            requests,
+        }
+    }
+}
+
+pub(super) struct Server {
+    /// Each is given with the status of the answer.
+    permits: std::collections::VecDeque<oneshot::Sender<u16>>,
+    requests: Arc<AtomicUsize>,
+}
+
+impl Server {
+    fn answer_next(&mut self, status: u16) {
+        let permit = self.permits.pop_front().expect("few files are sent");
+        permit.send(status).expect("a file was asked for");
+    }
+
+    fn send_next(&mut self) {
+        self.answer_next(200);
+    }
+
+    fn refuse_next(&mut self) {
+        self.answer_next(404);
+    }
+
+    pub(super) fn send_all(&mut self) {
+        for permit in self.permits.drain(..) {
+            // Nobody asks for more than there is.
+            permit.send(200).ok();
+        }
+    }
+
+    fn requests(&self) -> usize {
+        self.requests.load(Ordering::SeqCst)
+    }
+}
+
+const FETCHING: &str =
+    "Fetching the speech files. Go on working, the line appears when it is ready.";
+const QUIET: &str = "Quiet: writing, not speaking.";
+const STOPPED: &str = "The speech program stopped. You can still write your question.";
+const NEEDS_FILES: &str = "Talking needs speech files on this computer.";
+const NOT_FETCHED: &str = "The speech files could not be fetched.";
+
+#[gpui::test]
+async fn test_a_spoken_question_is_answered_aloud(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    desk.start_aloud();
+    assert_eq!(look(&mut desk), Some(LineLook::Listening));
+    assert_eq!(
+        desk.notice().as_deref(),
+        Some("I have Cooling open. What are you looking at?")
+    );
+    let start = desk.outside.borrow().speech.programs[0].start.clone();
+    assert_eq!(start.language, Language::English);
+
+    desk.ask_aloud();
+    let (turn, question) = desk.asked().pop().expect("it was asked");
+    assert!(question.contains("heard "), "{question}");
+    assert_eq!(look(&mut desk), Some(LineLook::Thinking));
+    let said = desk.words().expect("the question is shown").said;
+    assert!(plain(&said).starts_with("heard "), "{said:?}");
+
+    // Each sentence is shown when it can be heard, and not before.
+    let text = "@at 5\nIt leaves there.\n@at 11\nThe air takes it.\n".to_string();
+    desk.event(PartnerEvent::Text { turn, text });
+    desk.event(PartnerEvent::Done { turn });
+    assert_eq!(desk.sentence().as_deref(), Some(""));
+    let devices = desk.devices();
+    let mut is_heard = false;
+    desk.until("the voice is heard", |_| {
+        is_heard |= devices.play();
+        is_heard
+    });
+    desk.listen_until_shown("It leaves there.");
+    assert_eq!(look(&mut desk), Some(LineLook::Speaking));
+    assert_eq!(desk.beside(), "The heat leaves through both faces.");
+    desk.listen_until_shown("The air takes it.");
+    assert_eq!(desk.beside(), "The air is still.");
+    assert_eq!(desk.stored("Cooling.md"), None, "it is still being said");
+
+    desk.be_quiet_until("it listens again", |desk| {
+        look(desk) == Some(LineLook::Listening)
+    });
+    let stored = desk.stored("Cooling.md").expect("the talk is stored");
+    assert_eq!(stored.turns.len(), 1);
+    assert!(!stored.turns[0].typed && !stored.turns[0].cut);
+
+    desk.ask_for(UserRequest::End);
+    desk.everything_ends();
+}
+
+#[gpui::test]
+async fn test_going_on_after_a_pause_makes_one_question(cx: &mut TestAppContext) {
+    let seconds = |question: &str| {
+        let seconds = question
+            .strip_prefix("heard ")
+            .and_then(|rest| rest.strip_suffix(" seconds"))
+            .and_then(|seconds| seconds.parse::<f32>().ok());
+        seconds.unwrap_or_else(|| panic!("not one text: {question}"))
+    };
+    let mut desk = Desk::aloud(cx).await;
+    desk.start_aloud();
+    desk.ask_aloud();
+    let first = seconds(&desk.last_question());
+    desk.ask_aloud();
+    // More than a second was said after the pause.
+    let both = seconds(&desk.last_question());
+    assert!(both > first + 1., "{first} and then {both}");
+}
+
+const FRENCH_NOTE: &str = "\
+# Le refroidissement
+
+La plaque se refroidit lentement, et la chaleur part par les deux faces.
+";
+
+#[gpui::test]
+async fn test_a_french_note_is_listened_to_in_french(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    desk.note = desk
+        .desk
+        .open_text("Refroidissement.md", FRENCH_NOTE, desk.cx)
+        .await;
+    desk.start_aloud();
+    desk.end_program();
+    desk.until("another one runs", |desk| desk.programs() == 2);
+    let outside = desk.outside.borrow();
+    let programs = outside.speech.programs.iter();
+    let languages: Vec<_> = programs.map(|program| program.start.language).collect();
+    assert_eq!(languages, [Language::French; 2]);
+}
+
+#[gpui::test]
+async fn test_the_running_program_is_told_of_another_language(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    let understanding = desk.outside.borrow().speech.understanding.clone();
+    desk.start_aloud();
+    lock(&understanding).text = Some("In French.");
+    desk.speak_a_sentence();
+    desk.be_quiet_until("it is understood", |desk| {
+        look(desk) == Some(LineLook::Listening)
+    });
+    assert_eq!(lock(&understanding).language, Some(Language::English));
+    assert_eq!(desk.asked().len(), 0, "it is said to the app");
+
+    lock(&understanding).text = None;
+    desk.ask_aloud();
+    assert_eq!(lock(&understanding).language, Some(Language::French));
+    assert_eq!(desk.programs(), 1);
+}
+
+#[gpui::test]
+async fn test_speaking_over_it_cuts_the_sentence(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    desk.start_aloud();
+    desk.ask_aloud();
+    let sentence = "The heat goes through the plate and leaves on both of its faces at once.";
+    desk.answer(&format!("{sentence}\nThe air takes it.\n"));
+    desk.listen_until_shown(sentence);
+    let devices = desk.devices();
+    let mut steps_heard = 0;
+    desk.until("some words are heard", |_| {
+        steps_heard += usize::from(devices.play());
+        steps_heard > 50
+    });
+
+    // The loudspeaker waits meanwhile, as the voice would be over too soon.
+    let mut step = 0;
+    desk.until("the sentence is cut", |desk| {
+        devices.hear(&speech(step));
+        step += 1;
+        desk.cx.run_until_parked();
+        desk.words().is_some_and(|words| words.cut)
+    });
+    let cut = desk.sentence().expect("the words that were heard");
+    let heard = cut
+        .strip_suffix(" —")
+        .expect("a dash at the end")
+        .to_string();
+    assert!(
+        heard.len() > 5 && heard.len() < sentence.len() && sentence.starts_with(&heard),
+        "{heard}"
+    );
+    // The fade is over within 60 ms, and then there is nothing.
+    for _ in 0..4 {
+        devices.play();
+    }
+    for _ in 0..50 {
+        assert!(!devices.play(), "it goes on speaking");
+    }
+
+    desk.speak_a_sentence();
+    let asked = desk.asked().len();
+    desk.be_quiet_until("the next question", |desk| desk.asked().len() > asked);
+    let (_, message) = desk.asked().pop().expect("it was asked");
+    assert!(message.contains(&heard), "{message}");
+    assert!(!message.contains("The air takes it."), "{message}");
+}
+
+#[gpui::test]
+async fn test_a_voice_that_fails_does_not_hold_the_talk(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    desk.start_aloud();
+    desk.ask_aloud();
+    desk.answer(&format!("{NOT_SPOKEN}\nThe air takes it.\n"));
+    desk.listen_until_shown(NOT_SPOKEN);
+    desk.listen_until_shown("The air takes it.");
+    let devices = desk.devices();
+    let mut is_heard = false;
+    desk.until("the second one is heard", |_| {
+        is_heard |= devices.play();
+        is_heard
+    });
+    desk.be_quiet_until("it listens again", |desk| {
+        look(desk) == Some(LineLook::Listening)
+    });
+    let stored = desk.stored("Cooling.md").expect("the turn is kept");
+    assert_eq!(stored.turns[0].answer.len(), 2);
+    assert_eq!(desk.programs(), 1);
+}
+
+#[gpui::test]
+async fn test_the_speech_program_is_started_again_once(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    desk.start_aloud();
+    desk.ask_aloud();
+    desk.answer("The heat goes through the plate and leaves on both faces.\n");
+    desk.listen_until_shown("The heat goes through the plate and leaves on both faces.");
+    desk.end_program();
+    desk.until("another one runs", |desk| desk.programs() == 2);
+    assert_eq!(desk.devices().openings(), 1, "the microphone stays open");
+
+    // What was not said to its end is said by the new one, and it hears.
+    desk.be_quiet_until("the turn is over", |desk| {
+        desk.stored("Cooling.md").is_some()
+    });
+    desk.ask_aloud();
+    let turn = desk.asked().pop().expect("it was asked").0;
+    desk.end_program();
+    desk.until("it is said", |desk| {
+        desk.notice().as_deref() == Some(STOPPED)
+    });
+    assert_eq!(desk.programs(), 2);
+    let text = "It leaves there.\nThe air takes it.\n".to_string();
+    desk.event(PartnerEvent::Text { turn, text });
+    desk.event(PartnerEvent::Done { turn });
+    let words = desk.words().expect("the answer is written");
+    assert!(words.stays);
+    assert_eq!(plain(&words.sentence), "It leaves there. The air takes it.");
+    desk.everything_ends();
+    assert!(desk.is_talking());
+
+    // After a minute it is worth another try.
+    desk.wait(60);
+    desk.start(StartedBy::Voice);
+    desk.until("it listens again", |desk| {
+        desk.devices().are_open() && look(desk) == Some(LineLook::Listening)
+    });
+    desk.ask_aloud();
+    desk.end_program();
+    desk.until("a fourth one runs", |desk| desk.programs() == 4);
+}
+
+#[gpui::test]
+async fn test_damaged_files_are_offered_again(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    {
+        let speech = &mut desk.outside.borrow_mut().speech;
+        speech.write_files(b'b');
+        speech.program = ProgramKind::CannotLoad;
+    }
+    desk.start(StartedBy::Voice);
+    desk.until("the files are offered", |desk| {
+        desk.notice().as_deref() == Some(NEEDS_FILES)
+    });
+    assert_eq!(desk.programs(), 1, "it would end again");
+    assert!(desk.is_talking());
+    desk.everything_ends();
+
+    let mut server = desk.serve_files();
+    desk.outside.borrow_mut().speech.program = ProgramKind::Works;
+    desk.press(NoticeAction::Download);
+    server.send_all();
+    desk.until("it listens", |desk| desk.devices().are_open());
+    assert_eq!(server.requests(), FILE_NAMES.len());
+    assert_eq!(look(&mut desk), Some(LineLook::Listening));
+    desk.ask_aloud();
+
+    // With files that are whole it can only be said.
+    desk.ask_for(UserRequest::End);
+    desk.outside.borrow_mut().speech.program = ProgramKind::CannotLoad;
+    desk.start(StartedBy::Voice);
+    desk.until("it is said", |desk| {
+        desk.notice().as_deref() == Some(STOPPED)
+    });
+    desk.wait(1);
+    assert_eq!(desk.notice().as_deref(), Some(STOPPED));
+}
+
+#[gpui::test]
+async fn test_damaged_files_are_offered_beside_a_written_answer(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    {
+        let speech = &mut desk.outside.borrow_mut().speech;
+        speech.write_files(b'b');
+        speech.program = ProgramKind::CannotLoad;
+    }
+    desk.write("Why?");
+    desk.answer("Because.\n");
+    // The second time they have been removed, and nothing is started.
+    for _ in 0..2 {
+        desk.start(StartedBy::Voice);
+        desk.until("the files are offered", |desk| {
+            desk.notice().as_deref() == Some(NEEDS_FILES)
+        });
+        assert_eq!(desk.programs(), 1);
+        desk.wait(6);
+        assert_eq!(desk.sentence().as_deref(), Some("Because."));
+    }
+
+    let mut server = desk.serve_files();
+    desk.outside.borrow_mut().speech.program = ProgramKind::Works;
+    desk.start(StartedBy::Voice);
+    desk.until("the files are offered", |desk| {
+        desk.notice().as_deref() == Some(NEEDS_FILES)
+    });
+    desk.press(NoticeAction::Download);
+    // While they are on their way there is nothing to offer.
+    desk.start(StartedBy::Voice);
+    draw(desk.cx);
+    assert!(desk.cx.debug_bounds(FIELD).is_some());
+    server.send_all();
+    desk.until("it listens", |desk| desk.devices().are_open());
+}
+
+#[gpui::test]
+async fn test_a_first_use_from_nothing_to_listening(cx: &mut TestAppContext) {
+    let mut desk = Desk::first_aloud(cx).await;
+    let mut server = desk.serve_files();
+    desk.start(StartedBy::Voice);
+    assert_eq!(
+        desk.notice().as_deref(),
+        Some("Talking needs speech files on this computer: 3 MB, once.")
+    );
+    assert_eq!((desk.programs(), server.requests()), (0, 0));
+
+    desk.press(NoticeAction::Download);
+    assert_eq!(desk.notice().as_deref(), Some(FETCHING));
+    assert_eq!(server.requests(), 1);
+    // It is reported ten times a second and no more.
+    for _ in 0..2 {
+        desk.wait_a_moment();
+        server.send_next();
+        draw(desk.cx);
+    }
+    assert_eq!(desk.detail().as_deref(), Some("1 of 3 MB"));
+    assert_eq!((desk.programs(), desk.sessions()), (0, 0));
+    assert!(!desk.is_talking());
+
+    // The student agreed to what is sent with the download.
+    server.send_all();
+    desk.until("it listens", |desk| desk.devices().are_open());
+    assert_eq!(look(&mut desk), Some(LineLook::Listening));
+    assert_eq!(desk.sessions(), 1);
+    assert_ne!(desk.notice().as_deref(), Some(FETCHING));
+    desk.ask_aloud();
+}
+
+#[gpui::test]
+async fn test_the_download_with_reduced_motion(cx: &mut TestAppContext) {
+    let mut desk = Desk::first_aloud(cx).await;
+    desk.cx.update(|_, cx| cx.set_reduce_motion(true));
+    let mut server = desk.serve_files();
+    desk.start(StartedBy::Voice);
+    // The notice is gone at once, and the note with it.
+    desk.press(NoticeAction::Download);
+    assert_eq!(desk.notice().as_deref(), Some(FETCHING));
+
+    // Put away, it does not come back with every megabyte.
+    desk.escape();
+    assert_eq!(desk.notice(), None);
+    server.send_next();
+    draw(desk.cx);
+    assert_eq!(desk.notice(), None);
+    desk.start(StartedBy::Voice);
+    assert_eq!(desk.notice().as_deref(), Some(FETCHING), "it is asked for");
+    assert_eq!(server.requests(), 2, "there is one download");
+    server.send_all();
+    desk.until("it listens", |desk| desk.devices().are_open());
+}
+
+#[gpui::test]
+async fn test_a_download_that_was_stopped_says_nothing(cx: &mut TestAppContext) {
+    let mut desk = Desk::first_aloud(cx).await;
+    let mut server = desk.serve_files();
+    desk.start(StartedBy::Voice);
+    desk.press(NoticeAction::Download);
+    desk.wait_a_moment();
+    server.send_next();
+    // The report is on its way when it is stopped.
+    desk.press(NoticeAction::StopDownload);
+    desk.wait_a_moment();
+    assert_eq!(desk.notice(), None);
+    assert_eq!(desk.cx.debug_bounds(view::PAGE), None);
+    let driver = desk.driver();
+    assert!(driver.read_with(desk.cx, |driver, _| driver.download.is_none()));
+    desk.wait(60);
+    assert_eq!((desk.notice(), desk.is_talking()), (None, false));
+}
+
+#[gpui::test]
+async fn test_a_download_ends_when_the_voice_is_switched_off(cx: &mut TestAppContext) {
+    for sends_all in [false, true] {
+        let mut desk = Desk::first_aloud(cx).await;
+        let mut server = desk.serve_files();
+        desk.start(StartedBy::Voice);
+        desk.press(NoticeAction::Download);
+        set_user_settings(json!({ "disable_ai": true }), desk.cx);
+        desk.wait_a_moment();
+        if sends_all {
+            server.send_all();
+        } else {
+            server.send_next();
+        }
+        draw(desk.cx);
+        let driver = desk.driver();
+        assert!(driver.read_with(desk.cx, |driver, _| driver.download.is_none()));
+        assert_eq!((desk.notice(), desk.is_talking()), (None, false));
+        assert_eq!(desk.devices().openings(), 0);
+    }
+}
+
+#[gpui::test]
+async fn test_only_what_was_said_is_agreed_to(cx: &mut TestAppContext) {
+    let mut desk = Desk::first_aloud(cx).await;
+    let mut server = desk.serve_files();
+    desk.start(StartedBy::Voice);
+    desk.press(NoticeAction::Download);
+    set_user_settings(
+        json!({ "cursor_blink": false, "voice": { "model": "ollama/qwen3:8b" } }),
+        desk.cx,
+    );
+    // Somebody else would get the note now, and the notice does not say so.
+    desk.start(StartedBy::Voice);
+    assert_eq!(desk.notice().as_deref(), Some(FETCHING));
+    server.send_all();
+    let notice = "qwen3:8b gets your words, this note and the notes it links to.";
+    desk.until("it is said", |desk| {
+        desk.notice().as_deref() == Some(notice)
+    });
+    assert!(!desk.is_talking());
+    desk.press(NoticeAction::Agree);
+    desk.until("it listens", |desk| desk.devices().are_open());
+}
+
+#[gpui::test]
+async fn test_a_download_that_fails_is_offered_again(cx: &mut TestAppContext) {
+    let mut desk = Desk::first_aloud(cx).await;
+    let refuses = FakeHttpClient::create(|_| async {
+        Ok(Response::builder().status(404).body(AsyncBody::empty())?)
+    });
+    desk.cx.update(|_, cx| cx.set_http_client(refuses));
+    desk.start(StartedBy::Voice);
+    desk.press(NoticeAction::Download);
+    assert_eq!(desk.notice().as_deref(), Some(NOT_FETCHED));
+
+    let mut server = desk.serve_files();
+    desk.press(NoticeAction::Download);
+    server.send_all();
+    desk.until("it listens", |desk| desk.devices().are_open());
+}
+
+#[gpui::test]
+async fn test_a_written_answer_comes_back_after_a_failed_download(cx: &mut TestAppContext) {
+    let mut desk = Desk::first_aloud(cx).await;
+    let mut server = desk.serve_files();
+    desk.start(StartedBy::Voice);
+    desk.press(NoticeAction::Download);
+    desk.write("Why?");
+    desk.answer("Because.\n");
+    server.refuse_next();
+    draw(desk.cx);
+    assert_eq!(desk.notice().as_deref(), Some(NOT_FETCHED));
+    desk.wait(6);
+    assert_eq!(desk.sentence().as_deref(), Some("Because."));
+
+    // The offer went with the notice, so it is made again. It fails a second time
+    // while the answer is off the page.
+    desk.start(StartedBy::Voice);
+    desk.until("the files are offered", |desk| {
+        desk.notice().as_deref() == Some(NEEDS_FILES)
+    });
+    desk.press(NoticeAction::Download);
+    server.refuse_next();
+    draw(desk.cx);
+    assert_eq!(desk.notice().as_deref(), Some(NOT_FETCHED));
+    desk.wait(6);
+    assert_eq!(desk.sentence().as_deref(), Some("Because."));
+
+    // It does not come back in the place of what came after it.
+    desk.start(StartedBy::Voice);
+    desk.until("the files are offered", |desk| {
+        desk.notice().as_deref() == Some(NEEDS_FILES)
+    });
+    desk.write("And then?");
+    desk.wait(6);
+    assert_eq!(desk.last_question(), "And then?");
+    assert_eq!(desk.sentence().as_deref(), Some(""));
+    assert_eq!(desk.devices().openings(), 0);
+}
+
+#[gpui::test]
+async fn test_a_download_that_ends_elsewhere_opens_nothing(cx: &mut TestAppContext) {
+    let mut desk = Desk::first_aloud(cx).await;
+    let mut server = desk.serve_files();
+    desk.start(StartedBy::Voice);
+    desk.press(NoticeAction::Download);
+    desk.desk.open("Other.md", desk.cx).await;
+    server.send_all();
+    let driver = desk.driver();
+    desk.until("the files are there", |desk| {
+        driver.read_with(desk.cx, |driver, _| driver.download.is_none())
+    });
+    desk.wait_a_moment();
+    assert!(!desk.is_talking());
+    assert_eq!((desk.programs(), desk.sessions()), (0, 0));
+    assert_eq!(desk.devices().openings(), 0);
+    assert_eq!(
+        desk.outside.borrow().speech.files().state(),
+        FilesState::Ready
+    );
+
+    desk.note = desk.desk.open("Cooling.md", desk.cx).await;
+    assert_eq!(desk.notice(), None);
+    desk.start_aloud();
+    assert_eq!((desk.programs(), desk.sessions()), (1, 1));
+}
+
+#[gpui::test]
+async fn test_write_instead_during_the_download(cx: &mut TestAppContext) {
+    let mut desk = Desk::first_aloud(cx).await;
+    let mut server = desk.serve_files();
+    desk.start(StartedBy::Voice);
+    desk.press(NoticeAction::Download);
+    desk.write("Why?");
+    assert_eq!(desk.asked().len(), 1);
+    desk.answer("Because.\n");
+    desk.wait_a_moment();
+    server.send_next();
+    draw(desk.cx);
+    assert_eq!(desk.sentence().as_deref(), Some("Because."), "it is read");
+    assert_eq!(desk.devices().openings(), 0);
+
+    server.send_all();
+    desk.until("it listens", |desk| desk.devices().are_open());
+    // It hears, although the written answer still stands there.
+    assert_eq!(look(&mut desk), Some(LineLook::Listening));
+    assert_eq!(desk.sentence().as_deref(), Some("Because."));
+    assert_eq!(desk.sessions(), 1);
+    desk.ask_aloud();
+    assert_eq!(desk.asked().len(), 2);
+}
+
+#[gpui::test]
+async fn test_quiet_opens_no_loudspeaker_sound_and_says_so(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    set_user_settings(
+        json!({ "cursor_blink": false, "voice": { "quiet": true } }),
+        desk.cx,
+    );
+    desk.start_aloud();
+    assert_eq!(desk.notice().as_deref(), Some(QUIET));
+    desk.ask_aloud();
+    desk.answer("It leaves there.\nThe air takes it.\n");
+    let words = desk.words().expect("the answer is written");
+    assert!(words.stays);
+    assert_eq!(look(&mut desk), Some(LineLook::Listening));
+    let devices = desk.devices();
+    for _ in 0..50 {
+        desk.cx.run_until_parked();
+        assert!(!devices.play());
+    }
+}
+
+#[gpui::test]
+async fn test_without_a_speech_program_it_can_be_written_to(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    desk.outside.borrow_mut().speech.program = ProgramKind::CannotStart;
+    desk.start(StartedBy::Voice);
+    desk.until("it is said", |desk| {
+        desk.notice().as_deref() == Some(STOPPED)
+    });
+    assert!(desk.is_talking());
+    assert_eq!(desk.devices().openings(), 0);
+    desk.write("Why?");
+    desk.answer("Because.\n");
+    assert_eq!(desk.sentence().as_deref(), Some("Because."));
+
+    desk.ask_for(UserRequest::End);
+    desk.outside.borrow_mut().speech.has_program = false;
+    desk.start(StartedBy::Voice);
+    desk.until("it is said", |desk| desk.notice().is_some());
+    let notice = desk.notice().expect("it is said");
+    assert!(notice.starts_with("This version cannot listen"), "{notice}");
+    desk.write("Why not?");
+    assert!(desk.is_talking());
+}
+
+#[gpui::test]
+async fn test_a_recogniser_that_breaks_leaves_writing(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    desk.outside.borrow_mut().speech.program = ProgramKind::CannotRecognise;
+    desk.start_aloud();
+    desk.speak_a_sentence();
+    desk.be_quiet_until("it is said", |desk| {
+        desk.notice().as_deref() == Some(STOPPED)
+    });
+    // The program is of no use any more, and none is started.
+    desk.everything_ends();
+    assert_eq!(desk.programs(), 1);
+    desk.write("Why?");
+    desk.answer("Because.\n");
+    assert_eq!(desk.sentence().as_deref(), Some("Because."));
+}
+
+#[gpui::test]
+async fn test_what_is_still_said_keeps_its_place_when_the_model_stops(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    desk.start_aloud();
+    desk.ask_aloud();
+    let (turn, _) = desk.asked().pop().expect("it was asked");
+    let text = "@at 5\nIt leaves there.\n@at 11\nThe air takes it.\n".to_string();
+    desk.event(PartnerEvent::Text { turn, text });
+    let problem = Problem::Stopped;
+    desk.event(PartnerEvent::Failed {
+        turn: None,
+        problem,
+    });
+    assert!(desk.is_dropped(0));
+    desk.listen_until_shown("It leaves there.");
+    assert_eq!(desk.beside(), "The heat leaves through both faces.");
+    desk.listen_until_shown("The air takes it.");
+    assert_eq!(desk.beside(), "The air is still.");
+    desk.be_quiet_until("another session is open", |desk| desk.sessions() == 2);
+}
+
+#[gpui::test]
+async fn test_toggling_quiet_in_a_spoken_talk(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    desk.start_aloud();
+    desk.ask_aloud();
+    let sentence = "The heat goes through the plate and leaves on both of its faces at once.";
+    desk.answer(&format!("{sentence}\n"));
+    desk.listen_until_shown(sentence);
+    desk.cx.dispatch_action(crate::ToggleQuiet);
+    draw(desk.cx);
+    let stays = desk.words().map(|words| words.stays);
+    assert!(desk.notice().as_deref() == Some(QUIET) || stays == Some(true));
+    let devices = desk.devices();
+    for _ in 0..4 {
+        devices.play();
+    }
+    for _ in 0..50 {
+        desk.cx.run_until_parked();
+        assert!(!devices.play(), "it goes on speaking");
+    }
+    assert_eq!(look(&mut desk), Some(LineLook::Listening));
+
+    desk.cx.dispatch_action(crate::ToggleQuiet);
+    draw(desk.cx);
+    assert_eq!(desk.notice().as_deref(), Some("Speaking again."));
+    desk.ask_aloud();
+    desk.answer("It leaves there.\n");
+    let mut is_heard = false;
+    desk.until("the voice is heard", |_| {
+        is_heard |= devices.play();
+        is_heard
+    });
+    assert_eq!(desk.devices().openings(), 1);
+}
+
+#[gpui::test]
+async fn test_toggling_quiet_in_a_written_talk(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    desk.write("Why?");
+    desk.answer("Because.\n");
+    assert_eq!(look(&mut desk), Some(LineLook::Speaking));
+    desk.cx.dispatch_action(crate::ToggleQuiet);
+    draw(desk.cx);
+    assert_eq!(desk.notice().as_deref(), Some(QUIET));
+    assert_eq!(desk.devices().openings(), 0);
+
+    // The files are there, so that it can speak as is asked of it.
+    desk.cx.dispatch_action(crate::ToggleQuiet);
+    draw(desk.cx);
+    desk.until("it listens", |desk| desk.devices().are_open());
+    assert_eq!(desk.notice(), None);
+    assert_eq!(desk.sentence().as_deref(), Some("Because."));
+    desk.ask_for(UserRequest::End);
+
+    // Without them they are offered, and nothing can end the talk by mistake.
+    for name in FILE_NAMES {
+        let folder = desk.outside.borrow().speech.folder.path().join("speech");
+        std::fs::remove_file(folder.join(name)).expect("it was there");
+    }
+    desk.write("Why?");
+    desk.answer("Because.\n");
+    desk.ask_for(UserRequest::Quiet(true));
+    desk.ask_for(UserRequest::Quiet(false));
+    assert_eq!(desk.notice().as_deref(), Some(NEEDS_FILES));
+    assert!(desk.is_talking());
+    assert_eq!(desk.devices().openings(), 1);
+}
+
+#[gpui::test]
+async fn test_shift_twice_in_a_written_talk_speaks_or_opens_the_field(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    desk.write("Why?");
+    desk.answer("Because.\n");
+    desk.start(StartedBy::Voice);
+    desk.until("it listens", |desk| desk.devices().are_open());
+    assert_eq!(desk.sessions(), 1, "it is the same talk");
+    assert!(desk.is_talking());
+    desk.ask_for(UserRequest::End);
+
+    desk.outside.borrow_mut().speech.has_program = false;
+    desk.write("Why?");
+    desk.answer("Because.\n");
+    desk.start(StartedBy::Voice);
+    draw(desk.cx);
+    assert!(desk.cx.debug_bounds(FIELD).is_some());
+    assert!(desk.is_talking());
+    assert_eq!(desk.sentence().as_deref(), Some("Because."));
+    // It is open already.
+    desk.start(StartedBy::Voice);
+    assert!(desk.cx.debug_bounds(FIELD).is_some());
+}
+
+#[gpui::test]
+async fn test_quiet_without_speech_files_opens_the_field(cx: &mut TestAppContext) {
+    let mut desk = Desk::first_aloud(cx).await;
+    set_user_settings(
+        json!({ "cursor_blink": false, "voice": { "quiet": true } }),
+        desk.cx,
+    );
+    desk.start(StartedBy::Voice);
+    draw(desk.cx);
+    assert!(desk.cx.debug_bounds(FIELD).is_some());
+    assert_eq!((desk.notice(), desk.is_talking()), (None, false));
+    desk.cx.simulate_input("Why?");
+    desk.cx.dispatch_action(menu::Confirm);
+    draw(desk.cx);
+    desk.press(NoticeAction::Agree);
+    assert!(desk.asked()[0].1.ends_with("Why?"));
+    assert_eq!(desk.devices().openings(), 0);
+}
+
+#[gpui::test]
+async fn test_the_microphone_is_open_only_in_front(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    desk.start_aloud();
+    desk.ask_aloud();
+    let sentence = "The heat goes through the plate and leaves on both of its faces at once.";
+    desk.answer(&format!("{sentence}\n"));
+    desk.listen_until_shown(sentence);
+    desk.ask_for(UserRequest::Pause);
+    desk.until("the devices are closed", |desk| desk.devices().are_closed());
+    assert_eq!(desk.programs(), 1);
+
+    // The voice goes on in another loudspeaker, with the same program.
+    desk.ask_for(UserRequest::Resume);
+    desk.until("they are open again", |desk| desk.devices().are_open());
+    assert_eq!((desk.programs(), desk.devices().openings()), (1, 2));
+    desk.listen_until_shown(sentence);
+    desk.be_quiet_until("the turn is over", |desk| {
+        look(desk) == Some(LineLook::Listening)
+    });
+
+    // Whatever wants to listen when the note is not in front does not.
+    desk.note = desk.desk.open("Other.md", desk.cx).await;
+    desk.until("the devices are closed", |desk| desk.devices().are_closed());
+    desk.ask_for(UserRequest::Resume);
+    assert_eq!(desk.talk_state(), Some(State::Away));
+    desk.desk.open("Cooling.md", desk.cx).await;
+    desk.until("they are open again", |desk| desk.devices().are_open());
+    desk.cx.deactivate_window();
+    desk.until("the devices are closed", |desk| desk.devices().are_closed());
+    desk.ask_for(UserRequest::Resume);
+    assert_eq!(desk.talk_state(), Some(State::Away));
+    assert_eq!(desk.devices().openings(), 3);
+}
+
+#[gpui::test]
+async fn test_a_microphone_that_is_lost(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    desk.start_aloud();
+    let lose = |desk: &Desk| {
+        let devices = desk.devices();
+        let mut lost = lock(&devices.0.lose_microphone);
+        (lost.as_mut().expect("it was open"))(SoundProblem::NoMicrophone);
+    };
+    lose(&desk);
+    desk.until("it is said", |desk| {
+        desk.notice().as_deref() == Some("No microphone found.")
+    });
+    assert_eq!(look(&mut desk), Some(LineLook::CannotHear));
+    desk.until("it is back", |desk| look(desk) == Some(LineLook::Listening));
+    desk.wait_a_moment();
+    assert_eq!(desk.notice(), None);
+    desk.ask_aloud();
+}
+
+#[gpui::test]
+async fn test_without_a_loudspeaker_the_answers_are_written(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    *lock(&desk.devices().0.has_no_speaker) = true;
+    desk.start(StartedBy::Voice);
+    desk.until("it is said", |desk| {
+        desk.notice().as_deref() == Some("No loudspeaker found. The answers are written.")
+    });
+    desk.ask_aloud();
+    desk.answer("Because.\n");
+    assert!(desk.words().expect("the answer").stays);
+    assert_eq!(look(&mut desk), Some(LineLook::Listening));
+
+    *lock(&desk.devices().0.has_no_speaker) = false;
+    desk.until("it is back", |desk| desk.devices().are_open());
+    desk.ask_aloud();
+    desk.answer("It leaves there.\n");
+    desk.listen_until_shown("It leaves there.");
+    assert_eq!(look(&mut desk), Some(LineLook::Speaking));
+}
+
+/// The student leaves the note while they speak and comes back at once. What is
+/// still on its way from before would be a clip that never ends.
+#[gpui::test]
+async fn test_nothing_heard_before_a_pause_counts_after_it(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    desk.start_aloud();
+    // Both requests come before anybody has looked at what the program says.
+    let sent = {
+        let outside = desk.outside.borrow();
+        let program = outside.speech.programs.last().expect("one runs");
+        let started = Reply::SpeechStarted { utterance: 1 };
+        let bytes = encode_from_helper(&FromHelper::Reply(started)).expect("a message");
+        program.output.unbounded_send(Ok(bytes))
+    };
+    sent.expect("the talk listens to it");
+    for _ in 0..2 {
+        // Some of it is under way, and how much depends on the seed.
+        desk.cx.executor().tick();
+    }
+    let view = desk.desk.view.clone();
+    view.update(desk.cx, |_, cx| {
+        cx.emit(UserRequest::Pause);
+        cx.emit(UserRequest::Resume);
+    });
+    desk.until("it listens again", |desk| desk.devices().are_open());
+    desk.be_quiet_until("nobody is heard", |desk| {
+        look(desk) == Some(LineLook::Listening)
+    });
+}
+
+#[gpui::test]
+async fn test_ending_closes_everything(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    for ending in 0..4 {
+        desk.start_aloud();
+        desk.ask_aloud();
+        desk.answer("It leaves there.\n");
+        match ending {
+            0 => desk.ask_for(UserRequest::End),
+            1 => {
+                set_user_settings(json!({ "disable_ai": true }), desk.cx);
+                set_user_settings(json!({ "cursor_blink": false }), desk.cx);
+            }
+            2 => {
+                desk.cx.update(|_, cx| crate::delete_all_talks(cx));
+                draw(desk.cx);
+            }
+            _ => {
+                desk.cx.update(|_, cx| {
+                    cx.remove_global::<Voice>();
+                });
+            }
+        }
+        desk.everything_ends();
+        assert_eq!(desk.programs(), ending + 1);
+        assert_eq!(desk.devices().openings(), ending + 1);
+    }
+}
+
+#[gpui::test]
+async fn test_the_page_is_drawn_only_while_something_on_it_moves(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    desk.start_aloud();
+    // What was read is told first.
+    desk.drawings_in(6.);
+    assert_eq!(desk.notice(), None);
+    assert_eq!(desk.talk_state(), Some(State::Listening));
+    assert_eq!(desk.drawings_in(60.), 0, "it listens in silence");
+
+    desk.ask_aloud();
+    assert_eq!(desk.talk_state(), Some(State::Thinking));
+    let passes = (THINKING_PASS * THINKING_PASSES).as_secs_f32();
+    let drawings = desk.drawings_in(passes);
+    let frames = (passes * 50.) as usize;
+    assert!(drawings >= frames * 9 / 10, "{drawings} of {frames}");
+    desk.drawings_in(0.5);
+    assert_eq!(desk.drawings_in(15.), 0, "the line has come to rest");
+    assert_eq!(desk.talk_state(), Some(State::Thinking));
+
+    desk.answer("Because.\n");
+    desk.listen_until_shown("Because.");
+    desk.be_quiet_until("it was said", |desk| {
+        desk.talk_state() == Some(State::Listening)
+    });
+    desk.drawings_in(8.);
+    assert_eq!(desk.drawings_in(60.), 0, "it listens again");
+}

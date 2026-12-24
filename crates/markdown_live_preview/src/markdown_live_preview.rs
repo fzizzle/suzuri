@@ -39,7 +39,7 @@ use language::{
     language_settings::SoftWrap,
 };
 use markdown::{HeadingLevelStyles, Markdown, MarkdownElement, MarkdownFont, MarkdownStyle};
-use math_render::{MathStyle, MathTheme};
+use math_render::{MathStyle, MathTheme, RowPlace};
 use multi_buffer::{
     Anchor, MultiBuffer, MultiBufferOffset, MultiBufferRow, MultiBufferSnapshot, ToOffset as _,
     ToPoint as _,
@@ -55,12 +55,23 @@ use aim::{DrawnFormula, OnFormulaPress, PressedSign};
 pub use ask_again::AskMeLater;
 use before_edit::SourceForCommand;
 use callout_title::CalloutTitle;
+pub use formula_text::{
+    FormulaSizes, FormulaText, TextPart, display_formula, formula_sizes, set_layer_formulas,
+};
 pub use frames_page::ExportedPage;
 use note_files::OpenIn;
+pub use note_files::{LinkedFile, find_linked_file};
+pub use page::{
+    Thing, ThingKind, bounds_of, thing_at, thing_containing, thing_nearest, thing_of_attention,
+};
+pub use page_layer::{
+    LayerElements, PageLayer, TextColumn, set_page_layer, text_column, text_font,
+};
 use reading::{
     measures::{CODE_SCALE, Measures, TABLE_HEADER_WEIGHT},
     page::{Look, Typesetting},
 };
+pub use sheet::covered_from;
 
 actions!(
     markdown,
@@ -270,7 +281,7 @@ pub fn init(cx: &mut App) {
 
 /// The font a rendered note is drawn in: the buffer font, with its family
 /// replaced when `markdown_preview.font_family` names one.
-fn note_font(cx: &App) -> Font {
+pub fn note_font(cx: &App) -> Font {
     let mut font = theme_settings::ThemeSettings::get_global(cx)
         .buffer_font
         .clone();
@@ -647,6 +658,7 @@ fn attach_live_preview(
 
     if callout.is_none() {
         subscriptions.extend(before_edit::register(editor, cx));
+        subscriptions.push(page_layer::register(editor, cx));
         subscriptions.extend(ask_again::register(editor, cx));
         subscriptions.extend(sheet::register(editor, window, cx));
         subscriptions.extend(frames_page::register(editor, cx));
@@ -907,6 +919,9 @@ fn attach_live_preview(
         question_strip: Default::default(),
         ask_again: Default::default(),
         reading: reading::NoteReading::new(callout.is_none().then_some(window)),
+        places: Default::default(),
+        page_layer: None,
+        layer_formulas: HashSet::default(),
         callout,
         _subscriptions: subscriptions,
     });
@@ -1006,6 +1021,12 @@ struct LivePreviewAddon {
     question_strip: question_strip::QuestionStrip,
     ask_again: ask_again::AskAgain,
     reading: reading::NoteReading,
+    /// Where the widgets are drawn. The body of a callout shares the note's.
+    places: Arc<parking_lot::Mutex<page::Places>>,
+    /// What another crate draws over the note. See [`set_page_layer`].
+    page_layer: Option<Rc<dyn PageLayer>>,
+    /// The formulas that layer shows, which the note keeps typeset for it.
+    layer_formulas: HashSet<MathKey>,
     /// Set on an editor that draws a callout's body: where its text really
     /// lives. See [`callout_body_editor`].
     callout: Option<CalloutParent>,
@@ -2566,6 +2587,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     let image_cache = addon.image_cache.clone();
     let pdf_pages = addon.pdf_pages.clone();
     let diagrams = addon.diagrams.clone();
+    let places = addon.places.clone();
     let mut image_files = std::mem::take(&mut addon.image_files);
     let callout_collapse = addon.callout_collapse.clone();
     let applied_blocks = std::mem::take(&mut addon.applied_blocks);
@@ -3201,6 +3223,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 image_cache: image_cache.clone(),
                 pdf_pages: pdf_pages.clone(),
                 diagrams: diagrams.clone(),
+                places: places.clone(),
             }
         };
         let render = match &marker.kind {
@@ -3754,7 +3777,12 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             editor
                 .addon::<LivePreviewAddon>()
                 .into_iter()
-                .flat_map(|addon| addon.question_strip.math_keys()),
+                .flat_map(|addon| {
+                    addon
+                        .question_strip
+                        .math_keys()
+                        .chain(&addon.layer_formulas)
+                }),
         )
         .cloned()
         .collect::<HashSet<_>>();
@@ -3921,7 +3949,9 @@ fn clear_decorations(
 ) {
     editor.set_concealments(TypeId::of::<LivePreviewFoldTag>(), Vec::new(), cx);
     editor.clear_highlights(HighlightKey::MarkdownLivePreview(QUOTE_PARAGRAPH_GAP), cx);
+    let mut math_keys = HashSet::default();
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        math_keys.clone_from(&addon.layer_formulas);
         addon.concealed_math.clear();
         addon.concealments.clear();
         // Nothing left is drawn, so there is no page to cover.
@@ -3929,7 +3959,7 @@ fn clear_decorations(
         addon.last_piece = None;
         addon.uncovered_piece = None;
     }
-    update_math_requests(editor, HashSet::default(), cx);
+    update_math_requests(editor, math_keys, cx);
     apply_math_line_styles(editor, cx);
     if !applied_blocks.is_empty() {
         let block_ids = applied_blocks
@@ -4389,6 +4419,8 @@ enum MathEntry {
         /// disagree. Kept whatever the setting says, so that turning the
         /// number check on needs no new render.
         number_mismatch: Option<SharedString>,
+        /// Where its rows are, if they can be told.
+        rows: Arc<[RowPlace]>,
     },
     /// The formula does not parse. Callers keep showing the source, which is
     /// also what the user needs to see in order to fix it, marked with the
@@ -4569,6 +4601,7 @@ fn render_math_entry(key: &MathKey) -> MathEntry {
             baseline_fraction: rendered.baseline_fraction(),
             width_em: rendered.width_em,
             height_em: rendered.height_em + rendered.depth_em,
+            rows: rendered.rows.into(),
             svg: Arc::from(rendered.svg.into_bytes()),
             number_mismatch: math_render::check_numbers(&key.source)
                 .map(|mismatch| mismatch.description().into()),
@@ -4943,6 +4976,7 @@ fn fold_placeholder(
                             width_em,
                             height_em,
                             number_mismatch,
+                            ..
                         }) => {
                             let layout = InlineMathLayout::new(
                                 *baseline_fraction,
@@ -6865,6 +6899,7 @@ fn render_cell_pieces(
                                 width_em,
                                 height_em,
                                 number_mismatch,
+                                ..
                             }) => {
                                 let line_id = ElementId::Name(piece_id.clone());
                                 // The row centers its pieces, as the editor
@@ -8476,7 +8511,12 @@ fn render_image_block(
             // right of any image narrower than that cap. As a flex item it
             // shrink-wraps the image instead. Pinned by
             // `test_a_block_child_fills_its_parent_but_a_flex_child_hugs`.
-            .child(div().flex().max_w(max_width).child(content))
+            .child(div().flex().max_w(max_width).child(page::placed_ink(
+                &editor,
+                content.into_any_element(),
+                block_cx.block_id,
+                block_cx.app,
+            )))
             .into_any_element()
     })
 }
@@ -9659,6 +9699,7 @@ struct CalloutBodyEditor {
     image_cache: Entity<RetainAllImageCache>,
     pdf_pages: Entity<pdf_page::PageStore>,
     diagrams: Entity<frames_page::NoteDiagrams>,
+    places: Arc<parking_lot::Mutex<page::Places>>,
 }
 
 /// Where the text of an embedded body editor lives in `editor`.
@@ -9737,6 +9778,30 @@ impl CalloutParent {
         // The note may have been edited since the body was made from it.
         snapshot.clip_point(Point::new(row, column), language::Bias::Left)
     }
+
+    /// The position in the body of a position in the parent, or `None` for one
+    /// before the body. The other way round than [`Self::position`].
+    fn body_position(&self, position: Point, snapshot: &MultiBufferSnapshot) -> Option<Point> {
+        let (first_row_offset, indent_columns) = match self.mapping {
+            BodyMapping::Embed => return None,
+            BodyMapping::CalloutQuote => (1, Some(0)),
+            BodyMapping::PlainQuote {
+                first_row_offset,
+                indent_columns,
+            } => (first_row_offset, Some(indent_columns)),
+            BodyMapping::Quarto { first_row_offset } => (first_row_offset, None),
+        };
+        let start_row = self.range.start.to_point(snapshot).row;
+        let row = position.row.checked_sub(start_row + first_row_offset)?;
+        let prefix = indent_columns.map_or(0, |indent_columns| {
+            let line_len = snapshot.line_len(MultiBufferRow(position.row));
+            let line: String = snapshot
+                .text_for_range(Point::new(position.row, 0)..Point::new(position.row, line_len))
+                .collect();
+            quote_line_prefix_len(&line, indent_columns) as u32
+        });
+        Some(Point::new(row, position.column.saturating_sub(prefix)))
+    }
 }
 
 /// How long parsing a callout's body may hold up the frame that first shows
@@ -9790,6 +9855,7 @@ impl CalloutBodyEditor {
         CalloutBodyElement {
             child: editor.clone().into_any_element(),
             editor,
+            places: self.places.clone(),
         }
     }
 
@@ -9838,6 +9904,7 @@ impl CalloutBodyEditor {
                 addon.image_cache = self.image_cache.clone();
                 addon.pdf_pages = self.pdf_pages.clone();
                 addon.diagrams = self.diagrams.clone();
+                addon.places = self.places.clone();
             }
             editor
         });
@@ -9896,6 +9963,7 @@ impl CalloutBodyEditor {
 struct CalloutBodyElement {
     editor: Entity<Editor>,
     child: AnyElement,
+    places: Arc<parking_lot::Mutex<page::Places>>,
 }
 
 impl CalloutBodyElement {
@@ -9937,6 +10005,7 @@ impl gpui::Element for CalloutBodyElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
+        page::record_body(&self.places, &self.editor);
         let measured = self.last_row(cx);
         self.child.prepaint(window, cx);
         if self.last_row(cx) != measured {
@@ -10182,7 +10251,7 @@ fn render_math_block(
                 ))
                 .into_any_element(),
         };
-
+        let content = page::placed_ink(&editor, content, block_cx.block_id, cx);
         let content = reading::marked(content, &editor, &range, cx);
         let cx = &*cx;
         div()
@@ -13843,10 +13912,13 @@ mod before_edit;
 mod callout_title;
 mod comments;
 mod diagram_tab;
+mod formula_text;
 mod frames_page;
 mod note_files;
 mod note_menu;
 mod number_check;
+mod page;
+mod page_layer;
 mod pdf_page;
 mod question_strip;
 pub mod reading;

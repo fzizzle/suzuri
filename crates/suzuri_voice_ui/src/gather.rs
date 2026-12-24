@@ -1,0 +1,872 @@
+//! Reads the note from the editor, and what it leads to from the disk.
+
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use anyhow::Context as _;
+use collections::HashSet;
+use editor::{DisplayPoint, Editor, display_map::DisplayRow};
+use fs::Fs;
+use futures::{FutureExt as _, StreamExt as _, stream};
+use gpui::{
+    App, AppContext as _, Asset as _, Context, Entity, ImageAssetLoader, RenderImage, Resource,
+    Task,
+};
+use markdown_live_preview::{LinkedFile, covered_from, find_linked_file, is_note_extension};
+use multi_buffer::MultiBufferRow;
+use suzuri_voice::{
+    context::{
+        Figure, MAX_PICTURES, NoteSource, OtherNote, Rows, Selected, Situation, picture,
+        scan::{LinkTarget, nearest_first, scan},
+    },
+    partner::Picture,
+};
+use text::{Bias, Point};
+use util::ResultExt as _;
+
+const MAX_LINKS: usize = 100;
+const MAX_LINKED_NOTE_BYTES: u64 = 1024 * 1024;
+const PICTURES_AT_A_TIME: usize = 4;
+
+/// The note as it stands, with what the student has in front of them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoteView {
+    pub text: String,
+    pub situation: Situation,
+}
+
+/// Copies the whole text, so only for a question.
+pub fn note_view(editor: &mut Editor, beside: Option<Rows>, cx: &mut Context<Editor>) -> NoteView {
+    let covered_from = covered_from(editor, cx).map(|start| start.row);
+    NoteView {
+        text: editor.buffer().read(cx).snapshot(cx).text(),
+        situation: Situation {
+            on_screen: rows_on_screen(editor, covered_from, cx),
+            beside,
+            selected: selected(editor, cx),
+            covered_from,
+        },
+    }
+}
+
+/// The open note with its figures and the notes it links to. Files are found the
+/// way a click finds them.
+pub fn gather(editor: &Entity<Editor>, cx: &mut App) -> Task<NoteSource> {
+    let NoteView { text, situation } = editor.update(cx, |editor, cx| note_view(editor, None, cx));
+    let on_screen = situation.on_screen;
+    let (title, own_path, fs) = {
+        let editor = editor.read(cx);
+        let buffer = editor.buffer().read(cx).as_singleton();
+        let file = buffer.and_then(|buffer| buffer.read(cx).file().cloned());
+        let title = file
+            .as_ref()
+            .map_or_else(|| "Untitled".to_string(), |file| title(file.file_name(cx)));
+        let own_path = file.and_then(|file| Some(file.as_local()?.abs_path(cx)));
+        let fs = editor
+            .project()
+            .map(|project| project.read(cx).fs().clone());
+        (title, own_path, fs)
+    };
+    let editor = editor.downgrade();
+    cx.spawn(async move |cx| {
+        let (text, found) = cx
+            .background_spawn(async move {
+                let found = scan(&text);
+                (text, found)
+            })
+            .await;
+
+        let mut linked = Vec::new();
+        let targets = nearest_first(found.links, on_screen.as_ref());
+        for target in targets.into_iter().take(MAX_LINKS) {
+            let link = match target {
+                LinkTarget::Note(name) => LinkedFile::Note(name),
+                LinkTarget::File(path) => LinkedFile::File(path),
+            };
+            let Some(editor) = editor.upgrade() else {
+                break;
+            };
+            linked.extend(cx.update(|cx| find_linked_file(&editor, link, cx)).await);
+            // A search looks through all files of the project, and there can be many.
+            smol::future::yield_now().await;
+        }
+
+        let mut figures: Vec<Figure> = Vec::new();
+        for link in found.figures {
+            match figures
+                .iter_mut()
+                .find(|figure| figure.name == link.destination)
+            {
+                Some(figure) => figure.rows.push(link.row),
+                None => figures.push(Figure {
+                    rows: vec![link.row],
+                    name: link.destination,
+                    picture: None,
+                }),
+            }
+        }
+        figures.sort_by_key(|figure| figure.distance(on_screen.as_ref()));
+        let mut found_figures: Vec<(Option<PathBuf>, Figure)> = Vec::new();
+        for mut figure in figures {
+            let Some(editor) = editor
+                .upgrade()
+                .filter(|_| found_figures.len() < MAX_PICTURES)
+            else {
+                found_figures.push((None, figure));
+                continue;
+            };
+            let link = LinkedFile::File(figure.name.clone());
+            let path = cx.update(|cx| find_linked_file(&editor, link, cx)).await;
+            smol::future::yield_now().await;
+            let same = found_figures
+                .iter_mut()
+                .find(|(found_path, _)| path.is_some() && *found_path == path);
+            if let Some((_, same)) = same {
+                same.rows.append(&mut figure.rows);
+                continue;
+            }
+            if let Some(name) = path.as_ref().and_then(|path| path.file_name()) {
+                figure.name = name.to_string_lossy().into_owned();
+            }
+            found_figures.push((path, figure));
+        }
+
+        let pictures = cx.update(|cx| {
+            let mut loads = Vec::new();
+            for (path, _) in &found_figures {
+                let image = path.as_ref().map(|path| {
+                    ImageAssetLoader::load(Resource::Path(path.as_path().into()), cx).boxed()
+                });
+                let executor = cx.background_executor().clone();
+                let load = async move {
+                    let image = image?.await.log_err()?;
+                    as_picture(&image).log_err().map(Arc::new)
+                };
+                loads.push(async move { executor.spawn(load).await }.boxed());
+            }
+            cx.background_spawn(
+                stream::iter(loads)
+                    .buffered(PICTURES_AT_A_TIME)
+                    .collect::<Vec<_>>(),
+            )
+        });
+        let linked = match fs {
+            Some(fs) => {
+                cx.background_spawn(async move { read_notes(linked, own_path, fs).await })
+                    .await
+            }
+            None => Vec::new(),
+        };
+        let figures = found_figures
+            .into_iter()
+            .zip(pictures.await)
+            .map(|((_, figure), picture)| Figure { picture, ..figure })
+            .collect();
+        NoteSource {
+            title,
+            text,
+            on_screen,
+            figures,
+            linked,
+        }
+    })
+}
+
+fn title(file_name: &str) -> String {
+    file_name
+        .rsplit_once('.')
+        .filter(|(_, extension)| is_note_extension(extension))
+        .map_or(file_name, |(name, _)| name)
+        .to_string()
+}
+
+/// In the order given, each once and without the open note.
+async fn read_notes(
+    paths: Vec<PathBuf>,
+    own_path: Option<PathBuf>,
+    fs: Arc<dyn Fs>,
+) -> Vec<OtherNote> {
+    let mut seen = HashSet::default();
+    if let Some(own_path) = own_path {
+        // A new note has a path before it has a file.
+        seen.insert(fs.canonicalize(&own_path).await.unwrap_or(own_path));
+    }
+    let mut notes = Vec::new();
+    for path in paths {
+        let Some(real_path) = fs.canonicalize(&path).await.log_err() else {
+            continue;
+        };
+        if !seen.insert(real_path) || is_drawing(&path) {
+            continue;
+        }
+        let is_wanted = fs
+            .metadata(&path)
+            .await
+            .log_err()
+            .flatten()
+            .is_some_and(|file| !file.is_dir && !file.is_fifo && file.len <= MAX_LINKED_NOTE_BYTES);
+        if is_wanted && let Some(text) = fs.load(&path).await.log_err() {
+            notes.push(OtherNote {
+                path,
+                text: text.replace("\r\n", "\n").into(),
+            });
+        }
+    }
+    notes
+}
+
+/// An Excalidraw drawing is kept in a note as packed data, which says nothing.
+fn is_drawing(path: &Path) -> bool {
+    path.file_stem()
+        .is_some_and(|name| name.to_string_lossy().ends_with(".excalidraw"))
+}
+
+fn as_picture(image: &RenderImage) -> anyhow::Result<Picture> {
+    let size = image.size(0);
+    let mut pixels = image.as_bytes(0).context("the picture is empty")?.to_vec();
+    // GPUI keeps blue first.
+    for pixel in pixels.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    let pixels = image::RgbaImage::from_raw(
+        u32::try_from(size.width.0)?,
+        u32::try_from(size.height.0)?,
+        pixels,
+    )
+    .context("the picture is cut off")?;
+    picture::shrink(pixels)
+}
+
+/// The lines of the note that show, by how high each is drawn. `None` before the
+/// first drawing, or when all are covered.
+fn rows_on_screen(
+    editor: &Editor,
+    covered_from: Option<u32>,
+    cx: &mut Context<Editor>,
+) -> Option<Rows> {
+    let visible_lines = editor.visible_line_count()?;
+    let top = editor.scroll_position(cx).y;
+    let snapshot = editor.display_snapshot(cx);
+    let bottom = snapshot.row_after_visual_offset(top, visible_lines);
+    // A sliver of a line that is scrolled out does not count.
+    let last_row = snapshot.max_point().row().0;
+    let top_row = ((top + 0.05) as u32).min(last_row);
+    let bottom_row = ((bottom - 0.05) as u32).clamp(top_row, last_row);
+    let row = |row, bias| {
+        snapshot
+            .display_point_to_point(DisplayPoint::new(DisplayRow(row), 0), bias)
+            .row
+    };
+    let first = row(top_row, Bias::Left);
+    let mut last = row(bottom_row, Bias::Right);
+    if let Some(covered_from) = covered_from {
+        // The covered text hangs on the last row that shows.
+        last = last.min(covered_from.checked_sub(1)?);
+    }
+    (first <= last).then_some(first..=last)
+}
+
+fn selected(editor: &Editor, cx: &mut Context<Editor>) -> Option<Selected> {
+    let snapshot = editor.display_snapshot(cx);
+    let selection = editor.selections.newest_adjusted(&snapshot);
+    let (start, mut end) = (selection.start, selection.end);
+    if start == end {
+        return None;
+    }
+    let buffer = snapshot.buffer_snapshot();
+    if end.column == 0 {
+        // The line break is selected, and nothing of the line after it.
+        let row = end.row.saturating_sub(1);
+        end = Point::new(row, buffer.line_len(MultiBufferRow(row)));
+        if start == end && start.column > 0 {
+            return None;
+        }
+    }
+    let is_whole_lines =
+        start.column == 0 && end.column == buffer.line_len(MultiBufferRow(end.row));
+    Some(Selected {
+        rows: start.row..=end.row,
+        text: (!is_whole_lines).then(|| buffer.text_for_range(start..end).collect()),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use editor::{SelectionEffects, scroll::Autoscroll};
+    use fs::FakeFs;
+    use gpui::{TestAppContext, VisualTestContext, px, size};
+    use indoc::indoc;
+    use language::{Language, LanguageConfig};
+    use markdown_live_preview::ToggleSheet;
+    use pretty_assertions::assert_eq;
+    use project::Project;
+    use settings::SettingsStore;
+    use suzuri_voice::{
+        context::TalkContext,
+        partner::{MessagePart, Question},
+    };
+    use workspace::{MultiWorkspace, Workspace};
+
+    use super::*;
+    use crate::tests::draw;
+
+    /// A folder on disk with one of its notes open. Pictures and the names of
+    /// files are read from the disk itself, so the project's fake file system
+    /// holds the same files at the same paths.
+    struct Vault<'a> {
+        folder: PathBuf,
+        file_system: Arc<FakeFs>,
+        workspace: Entity<Workspace>,
+        note: Entity<Editor>,
+        cx: &'a mut VisualTestContext,
+        _directory: tempfile::TempDir,
+    }
+
+    impl<'a> Vault<'a> {
+        async fn open(cx: &'a mut TestAppContext, files: &[(&str, &[u8])], note: &str) -> Self {
+            Self::open_on(cx, files, note, "", true).await
+        }
+
+        /// `opened` is what the window is opened on: the folder when empty.
+        async fn open_on(
+            cx: &'a mut TestAppContext,
+            files: &[(&str, &[u8])],
+            note: &str,
+            opened: &str,
+            is_vault: bool,
+        ) -> Self {
+            cx.update(|cx| {
+                zlog::init_test();
+                let settings = SettingsStore::test(cx);
+                cx.set_global(settings);
+                theme_settings::init(theme::LoadThemes::JustBase, cx);
+                editor::init(cx);
+                markdown_live_preview::init(cx);
+            });
+            let directory = tempfile::tempdir().expect("a folder for the test");
+            let folder = std::fs::canonicalize(directory.path()).expect("the folder is there");
+            let file_system = FakeFs::new(cx.executor());
+            if is_vault {
+                std::fs::create_dir(folder.join(".obsidian")).expect("a mark of the vault");
+            }
+            for (path, content) in files {
+                let path = folder.join(path);
+                let parent = path.parent().expect("a file is in a folder");
+                std::fs::create_dir_all(parent).expect("a folder for the file");
+                std::fs::write(&path, content).expect("the file is written");
+                file_system.create_dir(parent).await.expect("a folder");
+                file_system.insert_file(&path, content.to_vec()).await;
+            }
+            let opened = if opened.is_empty() {
+                folder.clone()
+            } else {
+                folder.join(opened)
+            };
+            let project = Project::test(file_system.clone(), [opened.as_path()], cx).await;
+            project.read_with(cx, |project, _| {
+                project.languages().add(language::markdown_lang());
+                project.languages().add(markdown_inline());
+            });
+            let (root, cx) =
+                cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+            let workspace = root.read_with(cx, |root, _| root.workspace().clone());
+            let note = workspace
+                .update_in(cx, |workspace, window, cx| {
+                    workspace.open_abs_path(folder.join(note), Default::default(), window, cx)
+                })
+                .await
+                .expect("the note opens")
+                .downcast::<Editor>()
+                .expect("in an editor");
+            draw(cx);
+            Self {
+                folder,
+                file_system,
+                workspace,
+                note,
+                cx,
+                _directory: directory,
+            }
+        }
+
+        async fn gather(&mut self) -> NoteSource {
+            let note = self.note.clone();
+            self.cx.update(|_, cx| gather(&note, cx)).await
+        }
+
+        fn view(&mut self) -> NoteView {
+            self.note
+                .update(self.cx, |note, cx| note_view(note, None, cx))
+        }
+
+        fn resize(&mut self, height: f32) {
+            self.cx.simulate_resize(size(px(800.), px(height)));
+            self.draw();
+        }
+
+        fn press(&mut self, action: &str) {
+            self.cx.update(|window, cx| {
+                let action = cx.build_action(action, None).expect("an action");
+                window.dispatch_action(action, cx);
+            });
+            self.draw();
+        }
+
+        fn draw(&mut self) {
+            // What a callout holds gets its height in the frame after the first.
+            draw(self.cx);
+            draw(self.cx);
+        }
+
+        fn select(&mut self, start: (u32, u32), end: (u32, u32)) {
+            self.note.update_in(self.cx, |note, window, cx| {
+                note.change_selections(
+                    SelectionEffects::scroll(Autoscroll::newest()),
+                    window,
+                    cx,
+                    |selections| {
+                        selections
+                            .select_ranges([Point::new(start.0, start.1)..Point::new(end.0, end.1)])
+                    },
+                );
+            });
+            self.draw();
+        }
+    }
+
+    fn markdown_inline() -> Arc<Language> {
+        Arc::new(
+            Language::new(
+                LanguageConfig {
+                    name: "Markdown-Inline".into(),
+                    hidden: true,
+                    ..LanguageConfig::default()
+                },
+                Some(tree_sitter_md::INLINE_LANGUAGE.into()),
+            )
+            .with_highlights_query(include_str!(
+                "../../grammars/src/markdown-inline/highlights.scm"
+            ))
+            .expect("a query that can be read"),
+        )
+    }
+
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(width, height, image::Rgb([200, 100, 50]))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .expect("a picture");
+        png.into_inner()
+    }
+
+    fn titles(source: &NoteSource) -> Vec<String> {
+        source
+            .linked
+            .iter()
+            .map(|note| {
+                let name = note.path.file_name().expect("a file has a name");
+                name.to_string_lossy().into_owned()
+            })
+            .collect()
+    }
+
+    #[gpui::test]
+    async fn test_unsaved_text_is_what_is_sent(cx: &mut TestAppContext) {
+        let mut vault = Vault::open(cx, &[("Beam.md", b"It bends.\n")], "Beam.md").await;
+        vault.note.update_in(vault.cx, |note, window, cx| {
+            note.insert("Not saved. ", window, cx)
+        });
+        let source = vault.gather().await;
+        assert_eq!(source.title, "Beam");
+        assert_eq!(source.text, "Not saved. It bends.\n");
+        assert_eq!(vault.view().text, source.text);
+        let on_disk = vault
+            .file_system
+            .load(&vault.folder.join("Beam.md"))
+            .await
+            .expect("the file");
+        assert_eq!(on_disk, "It bends.\n");
+    }
+
+    #[gpui::test]
+    async fn test_linked_notes_come_nearest_to_the_screen_first(cx: &mut TestAppContext) {
+        let filler = "A line of the note.\n\n".repeat(40);
+        let note = format!(
+            "[[Top]] and [[Beam]]\n\n{filler}[[Middle]]\n\n{filler}\
+             [[Bottom]] and [again](sub/Bottom.md) and [[Drawing.excalidraw]]\n"
+        );
+        let mut vault = Vault::open(
+            cx,
+            &[
+                ("Beam.md", note.as_bytes()),
+                ("Top.md", b"top"),
+                ("Middle.qmd", b"middle"),
+                ("sub/Bottom.md", b"first\r\nsecond"),
+                ("Drawing.excalidraw.md", b"packed"),
+            ],
+            "Beam.md",
+        )
+        .await;
+        vault.resize(300.);
+        assert_eq!(
+            titles(&vault.gather().await),
+            ["Top.md", "Middle.qmd", "Bottom.md"]
+        );
+
+        let last_row = note.lines().count() as u32 - 1;
+        vault.select((last_row, 0), (last_row, 0));
+        let source = vault.gather().await;
+        let on_screen = source.on_screen.clone().expect("the note was drawn");
+        assert!(on_screen.contains(&last_row) && *on_screen.start() > 80);
+        assert_eq!(titles(&source), ["Bottom.md", "Middle.qmd", "Top.md"]);
+        assert_eq!(&*source.linked[0].text, "first\nsecond");
+    }
+
+    #[gpui::test]
+    async fn test_figures_are_read_as_the_preview_finds_them(cx: &mut TestAppContext) {
+        let note = indoc! {"
+            ![[plot.png]]
+
+            > [!note] Seen from the side
+            > ![[beam.png|300]]
+
+            ![drawn](figures/a%20line.svg)
+
+            ![[gone.png]] ![](Beam.md)
+
+            ![the same](figures/plot.png)
+        "};
+        let line = br#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20">
+            <path d="M0 10H40" stroke="black"/></svg>"#;
+        let mut vault = Vault::open(
+            cx,
+            &[
+                ("Beam.md", note.as_bytes()),
+                ("figures/plot.png", &png(60, 30)),
+                ("figures/beam.png", &png(1500, 750)),
+                ("figures/a line.svg", line),
+            ],
+            "Beam.md",
+        )
+        .await;
+        let source = vault.gather().await;
+        let mut figures = source
+            .figures
+            .iter()
+            .map(|figure| {
+                let size = figure
+                    .picture
+                    .as_ref()
+                    .map(|picture| (picture.width, picture.height));
+                (figure.rows.clone(), figure.name.as_str(), size)
+            })
+            .collect::<Vec<_>>();
+        figures.sort();
+        assert_eq!(
+            figures,
+            [
+                (vec![0, 9], "plot.png", Some((60, 30))),
+                (vec![3], "beam.png", Some((1200, 600))),
+                (vec![5], "a line.svg", Some((80, 40))),
+                (vec![7], "Beam.md", None),
+                (vec![7], "gone.png", None),
+            ]
+        );
+        assert_eq!(titles(&source), Vec::<String>::new());
+
+        let plot = source
+            .figures
+            .iter()
+            .find(|figure| figure.name == "plot.png");
+        let plot = plot
+            .and_then(|figure| figure.picture.as_ref())
+            .expect("a picture");
+        let pixels = image::load_from_memory(&plot.png).expect("a PNG").to_rgb8();
+        assert_eq!(pixels.get_pixel(5, 5), &image::Rgb([200, 100, 50]));
+    }
+
+    #[gpui::test]
+    async fn test_only_the_nearest_figures_are_read(cx: &mut TestAppContext) {
+        let picture = png(4, 4);
+        let names = (0..25)
+            .map(|number| format!("{number}.png"))
+            .collect::<Vec<_>>();
+        let note = names
+            .iter()
+            .map(|name| format!("![[{name}]]\n{}", "\nline\n".repeat(20)))
+            .collect::<String>();
+        let mut files = vec![("Beam.md", note.as_bytes())];
+        files.extend(names.iter().map(|name| (name.as_str(), picture.as_slice())));
+        let mut vault = Vault::open(cx, &files, "Beam.md").await;
+        // At the end of the note, where the nearest are not the first.
+        let last_row = note.lines().count() as u32 - 1;
+        vault.select((last_row, 0), (last_row, 0));
+        let source = vault.gather().await;
+        assert_eq!(source.figures.len(), 25);
+        let mut not_read = source
+            .figures
+            .iter()
+            .filter(|figure| figure.picture.is_none())
+            .map(|figure| figure.name.as_str())
+            .collect::<Vec<_>>();
+        not_read.sort();
+        assert_eq!(not_read, ["0.png", "1.png", "2.png", "3.png", "4.png"]);
+        let (context, _) = TalkContext::open(source, None);
+        assert_eq!(context.summary().pictures, MAX_PICTURES);
+    }
+
+    #[gpui::test]
+    async fn test_a_note_alone_without_a_folder(cx: &mut TestAppContext) {
+        let mut vault = Vault::open_on(
+            cx,
+            &[
+                ("Beam.md", b"As in [[Lab]].\n"),
+                ("Lab.md", b"Steel."),
+                ("Neighbour.md", b"Not linked."),
+            ],
+            "Beam.md",
+            "Beam.md",
+            false,
+        )
+        .await;
+        let source = vault.gather().await;
+        assert_eq!(source.title, "Beam");
+        assert_eq!(titles(&source), ["Lab.md"]);
+    }
+
+    #[gpui::test]
+    async fn test_an_unsaved_new_note_has_only_its_text(cx: &mut TestAppContext) {
+        let mut vault = Vault::open(cx, &[("Beam.md", b"It bends.\n")], "Beam.md").await;
+        let project = vault
+            .workspace
+            .read_with(vault.cx, |workspace, _| workspace.project().clone());
+        let note = vault.cx.update(|window, cx| {
+            let buffer = project.update(cx, |project, cx| {
+                project.create_local_buffer("A new thought.", None, false, cx)
+            });
+            cx.new(|cx| Editor::for_buffer(buffer, Some(project), window, cx))
+        });
+        let source = vault.cx.update(|_, cx| gather(&note, cx)).await;
+        assert_eq!(
+            source,
+            NoteSource {
+                title: "Untitled".into(),
+                text: "A new thought.".into(),
+                ..NoteSource::default()
+            }
+        );
+        vault.draw();
+    }
+
+    #[gpui::test]
+    async fn test_the_rows_on_screen_are_those_that_show(cx: &mut TestAppContext) {
+        let note = format!(
+            "Start\n\n{}# Heading\n\n> [!note] Callout\n> one\n>\n> two\n\n{}",
+            "line\n".repeat(20),
+            "line\n".repeat(30)
+        );
+        let mut vault = Vault::open(cx, &[("Beam.md", note.as_bytes())], "Beam.md").await;
+        vault.resize(300.);
+        let all_fit = vault.view().situation.on_screen.expect("it was drawn");
+        assert_eq!(*all_fit.start(), 0);
+        assert!((8..16).contains(all_fit.end()), "{all_fit:?}");
+
+        // The heading is the first line, whole, and then the callout, whose last
+        // line shows only if the callout does to its end.
+        let mut ends = Vec::new();
+        for height in [100., 200., 260., 300., 400.] {
+            vault.resize(height);
+            vault.note.update_in(vault.cx, |note, window, cx| {
+                let snapshot = note.display_snapshot(cx);
+                let top = editor::display_map::ToDisplayPoint::to_display_point(
+                    &Point::new(22, 0),
+                    &snapshot,
+                );
+                let top = f64::from(top.row().0);
+                note.set_scroll_position(gpui::point(0., top), window, cx);
+            });
+            vault.draw();
+            let on_screen = vault.view().situation.on_screen.expect("it was drawn");
+            assert_eq!(*on_screen.start(), 22, "at a height of {height}");
+            assert!(
+                !(24..27).contains(on_screen.end()),
+                "a callout is there to its last line, not to {}",
+                on_screen.end()
+            );
+            ends.push(*on_screen.end());
+        }
+        assert!(ends.is_sorted() && ends.contains(&27), "{ends:?}");
+    }
+
+    #[gpui::test]
+    async fn test_nothing_under_the_sheet_is_on_screen(cx: &mut TestAppContext) {
+        let note = indoc! {r"
+            Before
+
+            First line
+            of a paragraph.
+
+            $$
+            \begin{aligned}
+            a &= b \\
+              &= c \\
+              &= d
+            \end{aligned}
+            $$
+
+            After
+        "};
+        let mut vault = Vault::open(cx, &[("Beam.md", note.as_bytes())], "Beam.md").await;
+        assert_eq!(vault.view().situation.covered_from, None);
+        vault.cx.dispatch_action(ToggleSheet);
+        vault.draw();
+        let mut shown = Vec::new();
+        while let Situation {
+            covered_from: Some(covered_from),
+            on_screen,
+            ..
+        } = vault.view().situation
+        {
+            shown.push((covered_from, on_screen.expect("something shows")));
+            assert!(shown.len() < 10, "{shown:?}");
+            vault.press("editor::MoveDown");
+        }
+        // One press only moves the cursor to the second line of the paragraph.
+        shown.dedup();
+        assert_eq!(
+            shown,
+            [(2, 0..=0), (5, 0..=3), (8, 0..=7), (9, 0..=8), (13, 0..=11)]
+        );
+    }
+
+    #[gpui::test]
+    async fn test_the_selection_is_told(cx: &mut TestAppContext) {
+        let note = "One line\nTwo lines\n\nThree lines\n";
+        let mut vault = Vault::open(cx, &[("Beam.md", note.as_bytes())], "Beam.md").await;
+        let mut selected = |start, end| {
+            vault.select(start, end);
+            vault
+                .view()
+                .situation
+                .selected
+                .map(|selected| (selected.rows, selected.text))
+        };
+        assert_eq!(selected((0, 0), (0, 0)), None);
+        assert_eq!(selected((1, 4), (1, 4)), None);
+        assert_eq!(
+            selected((1, 4), (1, 9)),
+            Some((1..=1, Some("lines".into())))
+        );
+        assert_eq!(selected((0, 0), (2, 0)), Some((0..=1, None)));
+        assert_eq!(selected((0, 0), (1, 9)), Some((0..=1, None)));
+        assert_eq!(
+            selected((0, 4), (1, 3)),
+            Some((0..=1, Some("line\nTwo".into())))
+        );
+        assert_eq!(
+            selected((1, 4), (2, 0)),
+            Some((1..=1, Some("lines".into())))
+        );
+        assert_eq!(selected((1, 9), (2, 0)), None);
+    }
+
+    #[gpui::test]
+    async fn test_gathering_reads_nothing_outside(cx: &mut TestAppContext) {
+        let mut vault = Vault::open(
+            cx,
+            &[
+                (
+                    "Beam.md",
+                    b"[a](../../secret.md) [b](sub) [[sub]] [c](sub/) ![[../../secret.png]] [[Lab]]\n",
+                ),
+                ("sub/Lab.md", b"Steel."),
+            ],
+            "Beam.md",
+        )
+        .await;
+        let source = vault.gather().await;
+        assert_eq!(titles(&source), ["Lab.md"]);
+        assert_eq!(source.figures.len(), 1);
+        assert!(source.figures.iter().all(|figure| figure.picture.is_none()));
+    }
+
+    #[gpui::test]
+    async fn test_the_first_message_from_a_real_note(cx: &mut TestAppContext) {
+        let note = indoc! {"
+            ---
+            lang: en
+            ---
+            # Beam
+
+            ![[beam.png]]
+
+            It bends as in [[Method]], tried in [the lab](Lab.md).
+        "};
+        let mut vault = Vault::open(
+            cx,
+            &[
+                ("Beam.md", note.as_bytes()),
+                ("Method.md", b"# Method\n\nCut, then sum.\n"),
+                ("Lab.md", b"Steel."),
+                ("Other.md", b"Not linked."),
+                ("beam.png", &png(60, 30)),
+            ],
+            "Beam.md",
+        )
+        .await;
+        let source = vault.gather().await;
+        let (mut context, opening) = TalkContext::open(source, None);
+        let text = |parts: &[MessagePart]| {
+            parts
+                .iter()
+                .map(|part| match part {
+                    MessagePart::Text(text) => text.clone(),
+                    MessagePart::Picture(picture) => {
+                        format!("#{}x{}", picture.width, picture.height)
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        assert_eq!(
+            text(&opening.message.parts),
+            indoc! {"
+                Open note, \"Beam\":
+
+                1| ---
+                2| lang: en
+                3| ---
+                4| # Beam
+                6| ![[beam.png]]
+                8| It bends as in [[Method]], tried in [the lab](Lab.md).
+                The figure on line 6:
+                #60x30
+                Linked note \"Method\":
+                # Method
+
+                Cut, then sum.
+
+                Linked note \"Lab\":
+                Steel.
+                The student has not said anything yet. Just say: ok"}
+        );
+
+        vault.select((7, 3), (7, 8));
+        let NoteView {
+            text: now,
+            situation,
+        } = vault.view();
+        let question = Question {
+            text: "What does this mean?".into(),
+            typed: false,
+            replaces: false,
+            heard: None,
+        };
+        assert_eq!(
+            text(&context.question(&now, &situation, &question).parts),
+            "[On screen: lines 1 to 8. Selected on line 8: \"bends\".]\nWhat does this mean?"
+        );
+    }
+}

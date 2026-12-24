@@ -5,7 +5,7 @@
 use std::{borrow::Cow, ops::RangeInclusive};
 
 use editor::{
-    Bias, DisplayPoint, SelectionEffects, SoftWrap, TextOverlayContext, display_map::DisplayRow,
+    Bias, DisplayPoint, SelectionEffects, TextOverlayContext, display_map::DisplayRow,
     scroll::Autoscroll,
 };
 use gpui::{ClickEvent, px};
@@ -14,8 +14,8 @@ use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 mod asked;
 
 use super::*;
-use crate::reading::measures::Measures;
 use asked::{PartPath, Statement, fold, is_asking, is_part_name, part_name};
+use page_layer::{TextColumn, text_column};
 
 actions!(
     markdown,
@@ -121,6 +121,7 @@ pub(crate) fn attach(editor: &mut Editor, cx: &mut Context<Editor>) -> Subscript
             let weak_editor = weak_editor.clone();
             move |context, window, cx| {
                 let editor = weak_editor.upgrade()?;
+                page::finish_frame(&editor, cx);
                 sheet::keep_piece_in_view(&editor, window, cx);
                 let mut covered = px(0.);
                 let strip = render(&editor, context, &mut covered, window, cx);
@@ -129,7 +130,7 @@ pub(crate) fn attach(editor: &mut Editor, cx: &mut Context<Editor>) -> Subscript
                         addon.question_strip.covered = covered;
                     }
                 });
-                strip
+                page_layer::draw(&editor, strip, context, window, cx)
             }
         })),
         cx,
@@ -200,13 +201,19 @@ pub(crate) fn show_asked_again(
     cx.notify();
 }
 
+/// The strip, by the edge of the text it stands at.
+pub(crate) enum DrawnStrip {
+    Top(AnyElement),
+    Foot(AnyElement),
+}
+
 fn render(
     editor: &Entity<Editor>,
     context: &TextOverlayContext,
     covered: &mut Pixels,
     window: &mut Window,
     cx: &mut App,
-) -> Option<AnyElement> {
+) -> Option<DrawnStrip> {
     let strip = editor.update(cx, |editor, cx| strip_at(editor, context.top_row, cx))?;
     let words = editor
         .read(cx)
@@ -216,7 +223,6 @@ fn render(
         .get(strip.text().as_ref())
         .filter(|words| !words.is_empty())?
         .clone();
-    let soft_wrap = editor.read(cx).soft_wrap_mode(cx);
     let on_click = {
         let editor = editor.downgrade();
         let strip = strip.clone();
@@ -230,12 +236,11 @@ fn render(
         Strip::PinnedQuestion(_) => Edge::Bottom,
         Strip::AskedAgain { .. } => Edge::Top,
     };
-    let look = Look::of(editor.read(cx));
+    let column = text_column(context, editor, window, cx);
     let words = words_that_fit(editor, &words, cx, |words, cx| {
         let height = draw(
             words,
-            look,
-            soft_wrap,
+            column,
             Edge::Bottom,
             |_, _, _| {},
             context,
@@ -248,21 +253,11 @@ fn render(
         // both have a tall formula.
         strip_height(context) - height > px(0.5)
     });
-    let mut element = draw(
-        &words, look, soft_wrap, border, on_click, context, window, cx,
-    );
+    let mut element = draw(&words, column, border, on_click, context, window, cx);
     let question = match &strip {
         // A note opens at its top with the cursor there, so at the foot this
         // one is clear of both.
-        Strip::AskedAgain { .. } => {
-            return Some(
-                v_flex()
-                    .size_full()
-                    .justify_end()
-                    .child(element)
-                    .into_any_element(),
-            );
-        }
+        Strip::AskedAgain { .. } => return Some(DrawnStrip::Foot(element)),
         Strip::PinnedQuestion(question) => question,
     };
     typeset_formulas(editor, &question.text, cx);
@@ -273,13 +268,13 @@ fn render(
     // The row right below the strip is clear of it, give or take rounding.
     let covers_cursor = context
         .cursor_y
-        .filter(|_| !look.is_reading())
+        .filter(|_| !column.look.is_reading())
         .is_some_and(|cursor_y| height - STRIP_BORDER - cursor_y > px(0.5));
     if covers_cursor {
         return None;
     }
     *covered = height;
-    Some(element)
+    Some(DrawnStrip::Top(element))
 }
 
 /// How much of the top of the page was under a pinned question when it was drawn last.
@@ -511,30 +506,20 @@ enum Edge {
     Bottom,
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw(
     words: &[Word],
-    look: Look,
-    soft_wrap: SoftWrap,
+    column: TextColumn,
     border: Edge,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     context: &TextOverlayContext,
     window: &Window,
     cx: &App,
 ) -> AnyElement {
+    let look = column.look;
     let font = look.font(cx);
     let font_size = window.text_style().font_size.to_pixels(window.rem_size());
     let font_id = window.text_system().resolve_font(&font);
-    let em = window.text_system().em_layout_width(font_id, font_size);
     let space = window.text_system().layout_width(font_id, font_size, ' ');
-    // The editor wraps lines two characters short of its edge.
-    let mut text_width = context.text_bounds.size.width - context.margin - em * 2.;
-    if let SoftWrap::Bounded(columns) = soft_wrap {
-        text_width = text_width.min(em * columns as f32);
-    }
-    if look.is_reading() {
-        text_width = text_width.min(Measures::new(cx).column_width());
-    }
     let colors = cx.theme().colors();
     let color = colors.text_muted;
 
@@ -544,7 +529,7 @@ fn draw(
         .w(context.text_bounds.size.width)
         .max_h(strip_height(context))
         .overflow_hidden()
-        .pl(context.margin)
+        .pl(column.left)
         // A see-through theme must not let the page show through the strip.
         .bg(Hsla {
             a: 1.,
@@ -561,19 +546,27 @@ fn draw(
         .cursor_pointer()
         .block_mouse_except_scroll()
         .on_click(on_click)
-        .child(
-            h_flex()
-                .flex_wrap()
-                .w(text_width.max(px(0.)))
-                .gap_x(space)
-                .children(words.iter().map(|word| {
-                    h_flex()
-                        .flex_none()
-                        .whitespace_nowrap()
-                        .children(word.iter().map(|piece| draw_piece(piece, look, color, cx)))
-                })),
-        )
+        .child(draw_words(words, look, color, space, cx).w(column.width))
         .into_any_element()
+}
+
+/// Lets words follow each other over as many rows as they need.
+pub(crate) fn draw_words(
+    words: &[Word],
+    look: Look,
+    color: Hsla,
+    word_gap: Pixels,
+    cx: &App,
+) -> gpui::Div {
+    h_flex()
+        .flex_wrap()
+        .gap_x(word_gap)
+        .children(words.iter().map(|word| {
+            h_flex()
+                .flex_none()
+                .whitespace_nowrap()
+                .children(word.iter().map(|piece| draw_piece(piece, look, color, cx)))
+        }))
 }
 
 fn draw_piece(piece: &Piece, look: Look, color: Hsla, cx: &App) -> AnyElement {
@@ -1173,14 +1166,15 @@ pub(crate) fn words(markdown: &str) -> Vec<Word> {
     words
 }
 
-struct WordWriter {
+#[derive(Default)]
+pub(crate) struct WordWriter {
     formulas: Vec<MathKey>,
-    words: Vec<Word>,
+    pub words: Vec<Word>,
     in_word: bool,
 }
 
 impl WordWriter {
-    fn write(&mut self, text: &str, style: PieceStyle) {
+    pub(crate) fn write(&mut self, text: &str, style: PieceStyle) {
         let mut run = String::new();
         for character in text.chars() {
             let formula = (character as usize)
@@ -1209,7 +1203,7 @@ impl WordWriter {
         }
     }
 
-    fn push(&mut self, piece: Piece) {
+    pub(crate) fn push(&mut self, piece: Piece) {
         match self.words.last_mut().filter(|_| self.in_word) {
             Some(word) => word.push(piece),
             None => self.words.push(vec![piece]),

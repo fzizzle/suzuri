@@ -1,0 +1,4 @@
+# The speech program with its real engines, see script/build-voice-helper.
+# Cargo adds this to the flags of config.toml, which RUSTFLAGS would replace.
+[target.'cfg(all())']
+rustflags = ["--cfg", "suzuri_speech"]

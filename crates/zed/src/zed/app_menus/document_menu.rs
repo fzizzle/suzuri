@@ -29,6 +29,9 @@ pub fn document_menu(cx: &App) -> Menu {
         MenuItem::action("Cover the Page Below", markdown_live_preview::ToggleSheet),
         MenuItem::action("Ask Me About This Line…", markdown_live_preview::AskMeLater),
         MenuItem::separator(),
+        MenuItem::action("Talk About This Note", suzuri_voice_ui::ToggleTalking),
+        MenuItem::action("Write a Question", suzuri_voice_ui::WriteQuestion),
+        MenuItem::separator(),
         export_submenu(),
         MenuItem::separator(),
         MenuItem::submenu(Menu::new("Sync").items([

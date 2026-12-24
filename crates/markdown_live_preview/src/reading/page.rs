@@ -802,7 +802,8 @@ pub(crate) fn draw_block(
         reading.on.then(|| inset.unwrap_or_default())
     });
     let Some(inset) = inset else {
-        return render(block_cx);
+        let child = render(block_cx);
+        return crate::page::placed_block(editor, indent_columns, child, block_cx);
     };
     if inset.is_nothing {
         return div().into_any_element();
@@ -825,7 +826,7 @@ pub(crate) fn draw_block(
     // The block adds the indentation of its source.
     margins.gutter.margin += space_width(text_size, block_cx.app) * spaces as f32
         - block_cx.em_width * indent_columns as f32;
-    let child = render(&mut BlockContext {
+    let mut inner = BlockContext {
         window: &mut *block_cx.window,
         app: &mut *block_cx.app,
         anchor_x: block_cx.anchor_x,
@@ -838,7 +839,10 @@ pub(crate) fn draw_block(
         selected: block_cx.selected,
         editor_style: block_cx.editor_style,
         indent_guide_padding: block_cx.indent_guide_padding,
-    });
+    };
+    let child = render(&mut inner);
+    // Within the room above, and at the indentation of the page.
+    let child = crate::page::placed_block(editor, indent_columns, child, &inner);
     let look = Look::Reading;
     div()
         .pt(block_cx.line_height * inset.above)

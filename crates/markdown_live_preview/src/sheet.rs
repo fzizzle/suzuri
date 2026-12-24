@@ -12,7 +12,7 @@ use editor::{
 };
 use gpui::{App, Context, DispatchPhase, Entity, SharedString, Subscription, Window};
 use math_render::MathStyle;
-use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _};
+use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
 use text::{Bias, Point};
 use util::ResultExt as _;
 use zed_actions::editor::MoveDown;
@@ -498,6 +498,29 @@ fn follow_selections(editor: &mut Editor, window: &mut Window, cx: &mut Context<
     } else {
         keep_selections_before(editor, from.0, window, cx);
     }
+}
+
+/// Where the first text under the sheet starts. In a derivation that shows only
+/// some of its rows, that is the first of the others. `None` without a sheet.
+pub fn covered_from(editor: &Editor, cx: &mut App) -> Option<Point> {
+    let sheet = sheet(editor)?;
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let from = sheet.from.to_offset(&snapshot);
+    let covered_row = sheet.shown_rows.and_then(|shown_rows| {
+        let markers = markers(editor)?;
+        let derivation = Derivation::ending_at(from.0, &markers, &snapshot.text(), &snapshot, cx)?;
+        let (start, _) = derivation.after(shown_rows)?;
+        Some(start)
+    });
+    let start = covered_row.unwrap_or_else(|| {
+        let blank = snapshot
+            .chars_at(from)
+            .take_while(|character| character.is_whitespace())
+            .map(char::len_utf8)
+            .sum::<usize>();
+        from.0 + blank
+    });
+    Some(MultiBufferOffset(start).to_point(&snapshot))
 }
 
 fn keep_selections_before(

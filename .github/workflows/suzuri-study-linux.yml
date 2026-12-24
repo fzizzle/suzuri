@@ -1,17 +1,138 @@
-# An optimised Linux build of the study tools branch, for trying it out. It
-# publishes nothing: the tarball is an artifact of the run.
+# An optimised Linux build of the study tools branch, for trying it out, and the
+# speech program of its voice mode. It publishes nothing: the tarballs are
+# artifacts of the run.
 name: Suzuri study tools for Linux
 on:
   push:
-    branches: [study-tools]
+    branches: [study-tools, voice-part-1]
 permissions:
   contents: read
-concurrency:
-  group: suzuri-study-linux
-  cancel-in-progress: true
 jobs:
-  linux:
+  # Builds the speech program with its real engines, which nobody has to build
+  # on their own computer, and lets it speak and listen.
+  voice-helper:
     if: github.repository == 'fzizzle/suzuri'
+    # Old enough for the libraries to run wherever the app does.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    concurrency:
+      # On the branch of the voice mode, a push that asks for the app stands apart:
+      # a later one that does not would end this job, and the app would never be
+      # built.
+      group: suzuri-voice-helper-${{ github.ref_name }}${{ github.ref_name != 'study-tools' && contains(github.event.head_commit.message, '[app]') && '-app' || '' }}
+      cancel-in-progress: true
+    defaults:
+      run:
+        # Named, so that a failure inside a pipe counts.
+        shell: bash
+    env:
+      CARGO_INCREMENTAL: "0"
+      SUZURI_PIPER_DIR: /home/runner/voice-piper
+      SPEECH_FILES: /home/runner/speech-files
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: voice-helper-x86_64
+          workspaces: |
+            . -> target
+            . -> target/voice-helper
+          cache-on-failure: true
+
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ env.SUZURI_PIPER_DIR }}
+          key: voice-piper-ubuntu-22.04-x86_64-${{ hashFiles('script/build-voice-helper') }}
+
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ env.SPEECH_FILES }}
+          key: speech-files-${{ hashFiles('crates/suzuri_voice/src/helper/speech_files.json') }}
+
+      - name: Ordinary tests, with the stand-in engines
+        run: cargo test --locked -p suzuri_voice_helper
+
+      - name: Build the speech program
+        run: script/build-voice-helper voice-prefix
+
+      # script/clippy never sees the real engines. With the settings of the build
+      # above nothing has to be built twice.
+      - name: Clippy, with the real engines
+        env:
+          CARGO_PROFILE_RELEASE_DEBUG: "false"
+        run: |
+          cargo clippy --locked --release --config .cargo/voice-helper-config.toml --target-dir target/voice-helper \
+            -p suzuri_voice_helper --bin suzuri-voice-helper -- -D warnings
+
+      - name: Fetch the speech files
+        run: script/fetch-speech-files "$SPEECH_FILES"
+
+      # The same tests three times: here, on the oldest system the app runs on,
+      # and on a new one. The containers hold nothing but the system, and without
+      # a network the program has to have all it needs.
+      - name: Let it speak and listen
+        run: |
+          mkdir voice-tests
+          cargo test --locked -p suzuri_voice_helper --test speech --no-run --message-format json |
+            jq -r 'select(.reason == "compiler-artifact" and .target.name == "speech") | .executable // empty' |
+            xargs -I{} cp {} voice-tests/speech
+          SUZURI_VOICE_HELPER="$PWD/voice-prefix/libexec/suzuri-voice-helper" SUZURI_SPEECH_FILES="$SPEECH_FILES" \
+            voice-tests/speech --ignored --nocapture --test-threads=1
+          for system in ubuntu:22.04 archlinux:latest; do
+            echo "::group::$system"
+            in_container=(docker run --rm --network none
+              -v "$PWD/voice-prefix:/voice:ro" -v "$PWD/voice-tests:/tests:ro" -v "$SPEECH_FILES:/files:ro"
+              -e SUZURI_VOICE_HELPER=/voice/libexec/suzuri-voice-helper -e SUZURI_SPEECH_FILES=/files
+              "$system")
+            docker pull --quiet "$system"
+            "${in_container[@]}" /voice/libexec/suzuri-voice-helper --check | tee check.json
+            jq -e '.engines == "speech"' check.json
+            "${in_container[@]}" /tests/speech --ignored --nocapture --test-threads=1
+            echo "::endgroup::"
+          done
+
+      # A processor of 2008 without AVX, imitated. An instruction that only the
+      # processor of this machine has would end the program.
+      - name: Let it speak and listen on an old processor
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-user
+          cat > voice-tests/old-processor <<END
+          #!/bin/sh
+          exec qemu-x86_64 -cpu Nehalem "$PWD/voice-prefix/libexec/suzuri-voice-helper" "\$@"
+          END
+          chmod +x voice-tests/old-processor
+          voice-tests/old-processor --check
+          SUZURI_VOICE_HELPER="$PWD/voice-tests/old-processor" SUZURI_SPEECH_FILES="$SPEECH_FILES" \
+            voice-tests/speech --ignored --nocapture --test-threads=1 test_says_and_hears_english
+
+      # As a tar, because an artifact does not keep what may be executed.
+      - name: Pack it
+        run: |
+          tar -C voice-prefix -czf voice-prefix.tar.gz .
+          tar -tzvf voice-prefix.tar.gz | grep -v /espeak-ng-data/
+          du -sh voice-prefix voice-prefix/* voice-prefix.tar.gz
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: voice-prefix
+          retention-days: 14
+          if-no-files-found: error
+          path: voice-prefix.tar.gz
+
+  linux:
+    needs: voice-helper
+    # On the branch of the voice mode only when it is asked for, because it takes
+    # half an hour.
+    if: >-
+      github.repository == 'fzizzle/suzuri' &&
+      (github.ref_name == 'study-tools' || contains(github.event.head_commit.message, '[app]'))
+    concurrency:
+      group: suzuri-study-linux-${{ github.ref_name }}
+      cancel-in-progress: ${{ github.ref_name == 'study-tools' }}
     # The oldest hosted image still offered, as suzuri-release.yml uses.
     runs-on: ubuntu-22.04
     timeout-minutes: 350
@@ -58,6 +179,18 @@ jobs:
           key: study-linux-x86_64
           cache-on-failure: true
 
+      - name: Fetch the speech program of the job before
+        uses: actions/download-artifact@v7
+        with:
+          name: voice-prefix
+          path: ${{ runner.temp }}
+
+      - name: Unpack it for the tarball
+        run: |
+          mkdir "$RUNNER_TEMP/voice-prefix"
+          tar -xzf "$RUNNER_TEMP/voice-prefix.tar.gz" -C "$RUNNER_TEMP/voice-prefix"
+          echo "SUZURI_VOICE_PREFIX=$RUNNER_TEMP/voice-prefix" >> "$GITHUB_ENV"
+
       - name: Build tarball
         run: ./script/bundle-linux
 
@@ -86,3 +219,40 @@ jobs:
           path: |
             target/release/suzuri-linux-x86_64.tar.gz
             target/release/SHA256SUMS
+
+      # The program has to find all it needs in the tarball, here and on a system
+      # with nothing else on it. The editor must not find any of that, because
+      # the graphics drivers it loads would too (#136). It comes after the upload:
+      # a failure here, or a container that cannot be fetched, is no reason to lose
+      # a tarball that took an hour to build.
+      - name: Check the speech program in the tarball
+        shell: bash
+        run: |
+          fail() {
+            echo "::error::$*"
+            exit 1
+          }
+          mkdir "$RUNNER_TEMP/unpacked"
+          tar -xzf target/release/suzuri-linux-x86_64.tar.gz -C "$RUNNER_TEMP/unpacked"
+          app="$RUNNER_TEMP/unpacked/suzuri.app"
+
+          "$app/libexec/suzuri-voice-helper" --check | tee check.json
+          jq -e '.engines == "speech"' check.json
+          docker run --rm --network none -v "$app:/suzuri.app:ro" ubuntu:22.04 \
+            /suzuri.app/libexec/suzuri-voice-helper --check | tee check.json
+          jq -e '.engines == "speech"' check.json
+
+          libraries='lib(piper|onnxruntime|transcribe|ggml)'
+          [ "$(ls "$app/lib/voice" | grep -oE "^$libraries" | sort -u | wc -l)" = 4 ] ||
+            fail "The libraries of the speech program are not all in lib/voice."
+          if find "$app" -path "$app/lib/voice" -prune -o -print | grep -E "/$libraries[^/]*$"; then
+            fail "These belong in lib/voice."
+          fi
+          ldd "$app/libexec/zed-editor" "$app/bin/suzuri" | tee needed.txt
+          if grep -E "$libraries|/lib/voice/" needed.txt; then
+            fail "The app itself needs libraries of the speech program."
+          fi
+
+          for notice in THIRD-PARTY.md piper.txt espeak-ng.txt open_jtalk.txt onnxruntime.txt transcribe.cpp.txt; do
+            [ -s "$app/share/suzuri-voice/licenses/$notice" ] || fail "The notice $notice is missing."
+          done

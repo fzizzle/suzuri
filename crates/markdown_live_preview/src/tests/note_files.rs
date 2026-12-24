@@ -1,5 +1,7 @@
 use super::*;
-use crate::note_files::{Lookup, RESCAN_INTERVAL, index_count, scan_count};
+use crate::note_files::{
+    LinkedFile, Lookup, RESCAN_INTERVAL, find_linked_file, index_count, scan_count,
+};
 use gpui::VisualTestContext;
 use project::Fs as _;
 use workspace::{MultiWorkspace, Workspace};
@@ -24,12 +26,26 @@ impl<'a> Vault<'a> {
         note: &str,
         opened: &str,
     ) -> Self {
+        Self::open_folder(cx, files, note, opened, true).await
+    }
+
+    /// Without the mark of a vault, nothing tells which folder a note belongs
+    /// to but what the window was opened on.
+    async fn open_folder(
+        cx: &'a mut TestAppContext,
+        files: &[(&str, &str)],
+        note: &str,
+        opened: &str,
+        is_vault: bool,
+    ) -> Self {
         init_test(cx);
         let directory = tempfile::tempdir().expect("failed to create a temp dir");
         let folder =
             std::fs::canonicalize(directory.path()).expect("the temp dir should canonicalize");
         let fs = project::FakeFs::new(cx.executor());
-        std::fs::create_dir(folder.join(".obsidian")).expect("failed to mark the vault");
+        if is_vault {
+            std::fs::create_dir(folder.join(".obsidian")).expect("failed to mark the vault");
+        }
         for (path, content) in files {
             write_file(&fs, &folder.join(path), content).await;
         }
@@ -92,6 +108,12 @@ impl<'a> Vault<'a> {
             let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
             buffer.read(cx).file()?.file_system_abs_path(cx)
         })
+    }
+
+    async fn linked(&mut self, link: LinkedFile) -> Option<PathBuf> {
+        let editor = self.editor.clone();
+        let file = self.cx.update(|_, cx| find_linked_file(&editor, link, cx));
+        file.await
     }
 
     fn scans(&mut self) -> usize {
@@ -372,6 +394,87 @@ async fn test_a_note_opened_alone_follows_a_wikilink(cx: &mut TestAppContext) {
     vault.cx.run_until_parked();
     let other = vault.folder.join("methods/Other.md");
     assert_eq!(vault.active_file(), Some(other));
+}
+
+fn note(name: &str) -> LinkedFile {
+    LinkedFile::Note(name.to_string())
+}
+
+fn file(destination: &str) -> LinkedFile {
+    LinkedFile::File(destination.to_string())
+}
+
+#[gpui::test]
+async fn test_a_linked_note_is_the_one_a_click_opens(cx: &mut TestAppContext) {
+    let mut vault = Vault::open(
+        cx,
+        &[
+            ("week/Note.md", "See [[Method]]\n"),
+            ("Method.md", "top\n"),
+            ("week/Method.md", "beside\n"),
+            ("other/Proof.md", "elsewhere\n"),
+        ],
+        "week/Note.md",
+        "",
+    )
+    .await;
+    for name in ["Method", "week/Method", "Method.md", "Proof", "Proof#Step"] {
+        let link = vault.editor.downgrade();
+        vault
+            .cx
+            .update(|window, cx| open_wikilink(&link, name, window, cx));
+        vault.cx.run_until_parked();
+        let opened = vault.active_file();
+        assert_ne!(opened, Some(vault.folder.join("week/Note.md")), "{name}");
+        assert_eq!(vault.linked(note(name)).await, opened, "{name}");
+    }
+    for name in ["Nowhere", "", "#Step"] {
+        assert_eq!(vault.linked(note(name)).await, None, "{name}");
+    }
+}
+
+#[gpui::test]
+async fn test_a_linked_file_is_found_by_name_and_by_path(cx: &mut TestAppContext) {
+    let mut vault = Vault::open(
+        cx,
+        &[
+            ("week/Note.md", "Intro\n"),
+            ("figures/my plot.png", "png"),
+            ("figures/plot.png", "png"),
+        ],
+        "week/Note.md",
+        "week/Note.md",
+    )
+    .await;
+    for (destination, path) in [
+        ("../figures/my%20plot.png", "figures/my plot.png"),
+        ("plot.png", "figures/plot.png"),
+    ] {
+        let expected = vault.folder.join(path);
+        assert_eq!(vault.linked(file(destination)).await, Some(expected));
+    }
+    for destination in ["gone.png", "", "https://example.com/plot.png"] {
+        assert_eq!(vault.linked(file(destination)).await, None, "{destination}");
+    }
+}
+
+#[gpui::test]
+async fn test_a_note_opened_alone_finds_its_neighbours(cx: &mut TestAppContext) {
+    let mut vault = Vault::open_folder(
+        cx,
+        &[
+            ("week/Note.md", "See [[Other]] and [[Above]]\n"),
+            ("week/Other.md", "beside\n"),
+            ("Above.md", "above\n"),
+        ],
+        "week/Note.md",
+        "week/Note.md",
+        false,
+    )
+    .await;
+    let other = vault.folder.join("week/Other.md");
+    assert_eq!(vault.linked(note("Other")).await, Some(other));
+    assert_eq!(vault.linked(note("Above")).await, None);
 }
 
 #[gpui::test]
