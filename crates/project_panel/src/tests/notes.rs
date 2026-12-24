@@ -9,7 +9,7 @@ use util::path;
 use workspace::MultiWorkspace;
 
 use crate::{
-    NewDirectory, NewFile, ProjectPanel, ValidationState,
+    NewDirectory, NewFile, ProjectPanel, Rename, ValidationState,
     project_panel_tests::{init_test, select_path},
 };
 
@@ -101,6 +101,56 @@ async fn test_a_new_file_in_a_folder_of_code_keeps_its_name(cx: &mut TestAppCont
     assert!(name_it(&panel, "Makefile", cx));
     confirm(&panel, cx).await;
     assert!(fs.is_file(Path::new(path!("/root/Makefile"))).await);
+}
+
+#[gpui::test]
+async fn test_a_note_renamed_without_an_ending_stays_a_note(cx: &mut TestAppContext) {
+    let (fs, panel, mut cx) = open_panel(
+        json!({ "L05.md": "", "L06.md": "", "slides.pdf": "", "Lectures": {} }),
+        cx,
+    )
+    .await;
+    let cx = &mut cx;
+    for (old, typed, new) in [
+        ("L05.md", "Gauss points", "Gauss points.md"),
+        // An ending that was typed stays, and other files and folders are called what one likes.
+        ("Gauss points.md", "Gauss points.txt", "Gauss points.txt"),
+        ("slides.pdf", "slides", "slides"),
+        ("Lectures", "Week 1", "Week 1"),
+    ] {
+        select_path(&panel, &format!("root/{old}"), cx);
+        panel.update_in(cx, |panel, window, cx| panel.rename(&Rename, window, cx));
+        assert!(name_it(&panel, typed, cx), "{typed}");
+        confirm(&panel, cx).await;
+        let root = Path::new(path!("/root"));
+        assert!(
+            fs.metadata(&root.join(new)).await.unwrap().is_some(),
+            "{new}"
+        );
+        assert!(
+            fs.metadata(&root.join(old)).await.unwrap().is_none(),
+            "{old}"
+        );
+    }
+
+    // The name is said to be taken while it is typed.
+    fs.insert_file(path!("/root/L05.md"), Vec::new()).await;
+    cx.run_until_parked();
+    select_path(&panel, "root/L06.md", cx);
+    panel.update_in(cx, |panel, window, cx| panel.rename(&Rename, window, cx));
+    assert!(!name_it(&panel, "L05", cx));
+}
+
+#[gpui::test]
+async fn test_a_file_of_code_can_lose_its_ending(cx: &mut TestAppContext) {
+    let (fs, panel, mut cx) =
+        open_panel(json!({ "main.rs": "", "a.md": "", "b.rs": "" }), cx).await;
+    let cx = &mut cx;
+    select_path(&panel, "root/a.md", cx);
+    panel.update_in(cx, |panel, window, cx| panel.rename(&Rename, window, cx));
+    assert!(name_it(&panel, "README", cx));
+    confirm(&panel, cx).await;
+    assert!(fs.is_file(Path::new(path!("/root/README"))).await);
 }
 
 fn bind_keys(asset: &str, cx: &mut VisualTestContext) {
