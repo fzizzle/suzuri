@@ -909,6 +909,7 @@ fn attach_live_preview(
         decoration_passes: 0,
         markdown_blocks: HashMap::default(),
         callout_bodies: Vec::new(),
+        table_cells: Vec::new(),
         body_cache: Default::default(),
         selected_image: None,
         active_cell: None,
@@ -972,6 +973,12 @@ struct LivePreviewAddon {
     decoration_passes: usize,
     markdown_blocks: HashMap<(usize, usize), (String, Entity<Markdown>, Subscription)>,
     callout_bodies: Vec<Arc<CalloutBody>>,
+    /// The Markdown of the text in each table's cells, by where the table
+    /// starts, then by the data row (`None` for the header), the column and
+    /// the piece of the cell. Kept from one pass to the next, so that a table
+    /// drawn again after an edit does not show its cells empty until they are
+    /// parsed again.
+    table_cells: Vec<(Anchor, TableCells)>,
     body_cache: Arc<parking_lot::Mutex<CalloutBodyCache>>,
     /// The image widget currently selected (Obsidian-style click state),
     /// identified by its marker range.
@@ -2728,6 +2735,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     let applied_blocks = std::mem::take(&mut addon.applied_blocks);
     let mut markdown_blocks = std::mem::take(&mut addon.markdown_blocks);
     let callout_bodies = std::mem::take(&mut addon.callout_bodies);
+    let table_cells = std::mem::take(&mut addon.table_cells);
     let body_cache = addon.body_cache.clone();
     let sheet = addon.sheet.clone();
 
@@ -2771,6 +2779,19 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             (start, body)
         })
         .filter(|(start, _)| callout_starts.contains(start))
+        .collect::<HashMap<_, _>>();
+
+    // The cells of a table that is still there, drawn again or not.
+    let table_starts = markers
+        .blocks
+        .iter()
+        .filter(|marker| matches!(marker.kind, BlockRenderKind::Table(_)))
+        .map(|marker| marker.range.start.to_offset(&snapshot))
+        .collect::<HashSet<_>>();
+    let mut table_cells = table_cells
+        .into_iter()
+        .map(|(start, cells)| (start.to_offset(&snapshot), cells))
+        .filter(|(start, _)| table_starts.contains(start))
         .collect::<HashMap<_, _>>();
 
     // Session restore can resurrect concealments saved as folds by older
@@ -3224,6 +3245,10 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         .collect::<HashSet<_>>();
     let mut new_applied_blocks = Vec::new();
     let mut block_ids_to_remove = HashSet::default();
+    // What a table that is drawn again was on the page, for the new one to
+    // start at, so that nothing below it moves for a frame.
+    let mut removed_tables = HashMap::default();
+    let mut display_snapshot = None;
     for mut applied in applied_blocks {
         let start = applied.range.start.to_offset(&snapshot).0;
         let end = applied.range.end.to_offset(&snapshot).0;
@@ -3255,6 +3280,24 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             continue;
         }
 
+        if let BlockRenderKind::Table(structure) = &applied.kind {
+            let display_snapshot =
+                display_snapshot.get_or_insert_with(|| editor.display_snapshot(cx));
+            let measured = display_snapshot
+                .block_for_id(BlockId::Custom(applied.block_id))
+                .map(|block| block.height())
+                .filter(|height| *height > 0);
+            if let Some(measured) = measured {
+                removed_tables.insert(
+                    start,
+                    RemovedTable {
+                        rows: structure.rows.len(),
+                        measured,
+                        estimate: applied.height_estimate,
+                    },
+                );
+            }
+        }
         block_ids_to_remove.insert(applied.block_id);
     }
 
@@ -3323,6 +3366,17 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 diagrams.update(cx, |diagrams, cx| {
                     diagrams.rows(&weak_editor, page.as_ref(), cx)
                 })
+            }
+            BlockRenderKind::Table(structure) => {
+                let start = marker.range.start.to_offset(&snapshot).0;
+                match removed_tables.get(&start) {
+                    Some(old) if old.rows == structure.rows.len() => old.measured,
+                    // Rows came or went, which the estimate knows the size of.
+                    Some(old) => {
+                        (old.measured + marker.height_estimate).saturating_sub(old.estimate)
+                    }
+                    None => marker.height_estimate,
+                }
             }
             _ => marker.height_estimate,
         };
@@ -3461,62 +3515,94 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 )
             }
             BlockRenderKind::Table(structure) => {
-                let cell_markdown = |text: &str, cx: &mut Context<Editor>| {
-                    cx.new(|cx| {
-                        // A pipe table row cannot contain a newline, so `<br>`
-                        // is the only way to break a line inside a cell; that
-                        // needs the HTML parser other blocks already enable.
-                        Markdown::new_with_options(
-                            SharedString::from(text.to_string()),
-                            language_registry.clone(),
-                            None,
-                            markdown::MarkdownOptions {
-                                parse_html: true,
-                                ..Default::default()
-                            },
-                            cx,
-                        )
-                    })
-                };
-                let mut cell_pieces = |range: &Range<Anchor>, cx: &mut Context<Editor>| {
-                    let start = range.start.to_offset(&snapshot);
-                    let end = range.end.to_offset(&snapshot);
-                    let text: String = snapshot.text_for_range(start..end).collect();
-                    let text = comments::without_comments(text.trim());
-                    let text = wikilink_link_text(text.trim()).into_owned();
-                    split_cell_math(&text)
-                        .into_iter()
-                        .map(|piece| match piece {
-                            CellSegment::Text {
-                                text,
-                                space_before,
-                                space_after,
-                            } => CellPiece::Text {
-                                markdown: cell_markdown(text, cx),
-                                space_before,
-                                space_after,
-                            },
-                            CellSegment::Math(source) => {
-                                let key = MathKey {
-                                    source: SharedString::from(source.to_string()),
-                                    style: MathStyle::Inline,
-                                };
-                                block_math.push(key.clone());
-                                CellPiece::Math(key)
+                let table_start = marker.range.start.to_offset(&snapshot);
+                let mut kept_cells = table_cells.remove(&table_start).unwrap_or_default();
+                let mut used_cells = TableCells::default();
+                // A cell keeps its Markdown through an edit: a new one is empty
+                // until it is parsed, which would show the cell blank for a
+                // frame. Reset to other text, the old parse stays in view
+                // until the new one is ready.
+                let mut cell_markdown =
+                    |text: &str, key: (Option<usize>, usize, usize), cx: &mut Context<Editor>| {
+                        let markdown = match kept_cells.remove(&key) {
+                            Some(markdown) => {
+                                markdown.update(cx, |markdown, cx| {
+                                    markdown.reset(SharedString::from(text.to_string()), cx)
+                                });
+                                markdown
                             }
-                        })
-                        .collect::<Vec<_>>()
-                };
+                            None => cx.new(|cx| {
+                                // A pipe table row cannot contain a newline, so `<br>`
+                                // is the only way to break a line inside a cell; that
+                                // needs the HTML parser other blocks already enable.
+                                Markdown::new_with_options(
+                                    SharedString::from(text.to_string()),
+                                    language_registry.clone(),
+                                    None,
+                                    markdown::MarkdownOptions {
+                                        parse_html: true,
+                                        ..Default::default()
+                                    },
+                                    cx,
+                                )
+                            }),
+                        };
+                        used_cells.insert(key, markdown.clone());
+                        markdown
+                    };
+                let mut cell_pieces =
+                    |range: &Range<Anchor>,
+                     row: Option<usize>,
+                     column: usize,
+                     cx: &mut Context<Editor>| {
+                        let start = range.start.to_offset(&snapshot);
+                        let end = range.end.to_offset(&snapshot);
+                        let text: String = snapshot.text_for_range(start..end).collect();
+                        let text = comments::without_comments(text.trim());
+                        let text = wikilink_link_text(text.trim()).into_owned();
+                        split_cell_math(&text)
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, piece)| match piece {
+                                CellSegment::Text {
+                                    text,
+                                    space_before,
+                                    space_after,
+                                } => CellPiece::Text {
+                                    markdown: cell_markdown(text, (row, column, index), cx),
+                                    space_before,
+                                    space_after,
+                                },
+                                CellSegment::Math(source) => {
+                                    let key = MathKey {
+                                        source: SharedString::from(source.to_string()),
+                                        style: MathStyle::Inline,
+                                    };
+                                    block_math.push(key.clone());
+                                    CellPiece::Math(key)
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                    };
                 let header_markdown: Vec<Vec<CellPiece>> = structure
                     .header
                     .iter()
-                    .map(|range| cell_pieces(range, cx))
+                    .enumerate()
+                    .map(|(column, range)| cell_pieces(range, None, column, cx))
                     .collect();
                 let rows_markdown: Vec<Vec<Vec<CellPiece>>> = structure
                     .rows
                     .iter()
-                    .map(|row| row.iter().map(|range| cell_pieces(range, cx)).collect())
+                    .enumerate()
+                    .map(|(row, cells)| {
+                        cells
+                            .iter()
+                            .enumerate()
+                            .map(|(column, range)| cell_pieces(range, Some(row), column, cx))
+                            .collect()
+                    })
                     .collect();
+                table_cells.insert(table_start, used_cells);
                 let column_metrics = table_column_metrics(structure, &snapshot);
                 render_table_block(
                     structure.clone(),
@@ -3948,6 +4034,10 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         addon.last_pass_at = cx.background_executor().now();
         addon.markdown_blocks = markdown_blocks;
         addon.callout_bodies = callout_bodies.into_values().collect();
+        addon.table_cells = table_cells
+            .into_iter()
+            .map(|(start, cells)| (snapshot.anchor_before(start), cells))
+            .collect();
     }
     if let Some(page_plan) = page_plan {
         page_plan.apply(editor, cx);
@@ -7164,6 +7254,19 @@ fn aligned(style: &MarkdownStyle, alignment: CellAlignment) -> MarkdownStyle {
     };
     style
 }
+
+/// A table's block as it was on the page, when a new one takes its place.
+struct RemovedTable {
+    rows: usize,
+    /// Its height in rows, as the page measured it.
+    measured: u32,
+    /// The height it was first drawn at, before it was measured.
+    estimate: u32,
+}
+
+/// The Markdown of the texts in one table's cells: the data row (`None` for the
+/// header), the column, and the index of the piece in the cell.
+type TableCells = HashMap<(Option<usize>, usize, usize), Entity<Markdown>>;
 
 /// What a table cell draws: its Markdown runs and the formulas between them.
 enum CellPiece {

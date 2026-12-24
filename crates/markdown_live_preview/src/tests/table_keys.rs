@@ -282,3 +282,167 @@ async fn test_a_cell_that_is_written_grows_and_wraps_in_the_letter_of_the_note(
     );
     assert_eq!(finished_note(&mut vault), written);
 }
+
+/// Rows with line breaks, so that the table is taller than its estimate.
+const TALL_NOTE: &str = "top\n\n| a | b |\n| - | - |\n| 1<br>x<br>y | 2 |\n| 3 | 4 |\n\nend\n";
+
+struct DrawnTable {
+    block: editor::display_map::CustomBlockId,
+    /// As the page measured it.
+    height: u32,
+    /// What it was made with, before it was measured again.
+    made_at: u32,
+    /// How tall it was guessed to be, before it was on the page.
+    estimate: u32,
+    /// The Markdown of each cell: what it is, whether it is being parsed, and
+    /// whether what it shows is empty.
+    cells: Vec<(gpui::EntityId, bool, bool)>,
+}
+
+fn drawn_table(vault: &mut Vault) -> DrawnTable {
+    vault.editor.update(vault.cx, |editor, cx| {
+        let addon = editor.addon::<LivePreviewAddon>().expect("it is a note");
+        let (block, estimate, made_at) = addon
+            .applied_blocks
+            .iter()
+            .find(|applied| matches!(applied.kind, BlockRenderKind::Table(_)))
+            .map(|applied| {
+                let made_at = applied.properties.height.expect("it has a height");
+                (applied.block_id, applied.height_estimate, made_at)
+            })
+            .expect("a table is drawn");
+        let cells = addon
+            .table_cells
+            .iter()
+            .flat_map(|(_, cells)| cells.values())
+            .map(|markdown| {
+                let id = markdown.entity_id();
+                let markdown = markdown.read(cx);
+                let shown = markdown.parsed_markdown_snapshot();
+                (id, markdown.is_parsing(), shown.source().is_empty())
+            })
+            .collect();
+        let height = editor
+            .display_snapshot(cx)
+            .block_for_id(BlockId::Custom(block))
+            .expect("it is on the page")
+            .height();
+        DrawnTable {
+            block,
+            height,
+            made_at,
+            estimate,
+            cells,
+        }
+    })
+}
+
+/// Writes into the note and has the addon draw it, with no time for the
+/// parsing of the new text in between: a frame drawn now sees what is there.
+fn rewrite(vault: &mut Vault, from: &str, to: &str) {
+    vault.editor.update(vault.cx, |editor, cx| {
+        let at = editor.text(cx).find(from).expect("it is in the note");
+        editor.buffer().update(cx, |buffer, cx| {
+            buffer.edit(
+                [(
+                    MultiBufferOffset(at)..MultiBufferOffset(at + from.len()),
+                    to,
+                )],
+                None,
+                cx,
+            )
+        });
+        recompute(editor, cx);
+    });
+}
+
+/// What a table that was drawn again has to be like: made new, with the
+/// Markdown of its cells and its height as they were, apart from what the
+/// change itself changes.
+#[track_caller]
+fn assert_drawn_again(
+    vault: &mut Vault,
+    before: &DrawnTable,
+    grown: u32,
+    parsing: usize,
+    what: &str,
+) {
+    let after = drawn_table(vault);
+    assert!(
+        after.block != before.block,
+        "{what}: the table is drawn again"
+    );
+    // The page measures the new block at once, so what shows is the height it
+    // was made with. Rows that came or went change it by what the estimate says.
+    assert_eq!(
+        after.estimate - before.estimate,
+        grown,
+        "{what}: the estimate"
+    );
+    assert_eq!(
+        after.made_at,
+        before.height + after.estimate - before.estimate,
+        "{what}: the height it is made with"
+    );
+    let kept = after
+        .cells
+        .iter()
+        .filter(|(id, ..)| before.cells.iter().any(|(old, ..)| old == id))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        kept.len(),
+        before.cells.len(),
+        "{what}: every cell keeps its Markdown"
+    );
+    assert!(
+        kept.iter().all(|(_, _, is_empty)| !is_empty),
+        "{what}: no cell is shown empty"
+    );
+    assert_eq!(
+        kept.iter().filter(|(_, is_parsing, _)| *is_parsing).count(),
+        parsing,
+        "{what}: only what was changed is parsed again"
+    );
+}
+
+#[gpui::test]
+async fn test_a_table_drawn_again_keeps_its_cells_and_its_height(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    set_note(&mut vault, TALL_NOTE);
+    let drawn = drawn_table(&mut vault);
+    assert_eq!(drawn.cells.len(), 6);
+    assert!(
+        drawn
+            .cells
+            .iter()
+            .all(|(_, parsing, empty)| !parsing && !empty)
+    );
+
+    // One letter in a cell.
+    rewrite(&mut vault, "| 3 |", "| 33 |");
+    assert_drawn_again(&mut vault, &drawn, 0, 1, "a letter");
+    draw(&mut vault);
+
+    // The text of a cell, put in by Enter.
+    let drawn = drawn_table(&mut vault);
+    click(&mut vault, "mdlp-cell-1-1");
+    vault.cx.dispatch_action(editor::actions::MoveToEndOfLine {
+        stop_at_soft_wraps: true,
+    });
+    type_text(&mut vault, " and more");
+    vault.cx.update(|window, cx| {
+        let newline: &dyn gpui::Action = &Newline;
+        window.dispatch_action(newline.boxed_clone(), cx)
+    });
+    vault
+        .editor
+        .update(vault.cx, |editor, cx| recompute(editor, cx));
+    assert_drawn_again(&mut vault, &drawn, 0, 1, "Enter");
+    assert!(text(&mut vault).contains("4 and more"));
+    draw(&mut vault);
+
+    // A row at the end, which is a row taller than it was.
+    let drawn = drawn_table(&mut vault);
+    rewrite(&mut vault, "and more |\n", "and more |\n| 5 | 6 |\n");
+    assert_drawn_again(&mut vault, &drawn, 1, 0, "a row");
+}
