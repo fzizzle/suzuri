@@ -28,7 +28,10 @@ pub(crate) use block::{
 };
 pub(crate) use lines::{PageLine, iframes};
 pub(crate) use wish::{PageWish, width_range};
-pub use {on_paper::ExportedPage, wish::words_on_paper};
+pub use {
+    on_paper::ExportedPage,
+    wish::{brackets_on_paper, words_on_paper},
+};
 
 #[cfg(test)]
 pub(crate) use {

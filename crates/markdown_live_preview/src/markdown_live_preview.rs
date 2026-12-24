@@ -54,7 +54,7 @@ use util::ResultExt as _;
 pub use ask_again::AskMeLater;
 use before_edit::SourceForCommand;
 use callout_title::CalloutTitle;
-pub use frames_page::{ExportedPage, words_on_paper};
+pub use frames_page::{ExportedPage, brackets_on_paper, words_on_paper};
 
 actions!(
     markdown,

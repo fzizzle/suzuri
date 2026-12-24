@@ -95,19 +95,29 @@ impl PageWish {
 /// included, or where it is to go.
 pub(crate) fn width_range(brackets: &str) -> Range<usize> {
     brackets
-        .match_indices('|')
-        .filter_map(|(start, _)| {
+        .rmatch_indices('|')
+        .find_map(|(start, _)| {
             let word = &brackets[start + 1..];
             let word = word.split('|').next().unwrap_or(word);
             matches!(Word::read(word), Some(Word::Width(_)))
                 .then_some(start..start + 1 + word.len())
         })
-        .last()
         .unwrap_or(brackets.len()..brackets.len())
 }
 
-/// The words between a picture's brackets or after the `|` of its embed, but
-/// for those that only a diagram that plays can follow.
+/// What stands between a picture's brackets, but for what only a diagram that
+/// plays can follow.
+pub fn brackets_on_paper(brackets: &str) -> String {
+    let (description, words) = brackets.split_once('|').unwrap_or((brackets, ""));
+    let (description, words) = (words_on_paper(description), words_on_paper(words));
+    if words.is_empty() {
+        description
+    } else {
+        format!("{description}|{words}")
+    }
+}
+
+/// The same for what comes after the first `|` of a picture's embed.
 pub fn words_on_paper(words: &str) -> String {
     words
         .split('|')
@@ -190,6 +200,7 @@ mod tests {
     #[test]
     fn paper_does_not_play() {
         assert_eq!(words_on_paper("autoplay|400|0.5x"), "400");
-        assert_eq!(words_on_paper("A beam|400"), "A beam|400");
+        assert_eq!(brackets_on_paper("autoplay|400|0.5x"), "|400");
+        assert_eq!(brackets_on_paper("A beam|2x|autoplay"), "A beam");
     }
 }

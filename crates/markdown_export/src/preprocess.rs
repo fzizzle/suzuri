@@ -23,7 +23,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use markdown_live_preview::{ExportedPage, words_on_paper};
+use markdown_live_preview::{ExportedPage, brackets_on_paper, words_on_paper};
 
 use crate::note::{Note, is_blank_or_quoted_blank};
 
@@ -1155,7 +1155,7 @@ fn convert_image_widths(segment: &str) -> String {
         let destination = &remainder[1..paren];
         // Such a picture can stand for a diagram that plays, beside it.
         let alt = if extension_of(destination).as_deref() == Some("svg") {
-            words_on_paper(alt)
+            brackets_on_paper(alt)
         } else {
             alt.to_string()
         };
