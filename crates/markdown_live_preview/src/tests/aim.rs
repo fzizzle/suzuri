@@ -1,7 +1,10 @@
 //! A click on a sign of a drawn formula puts the cursor at that sign in the source.
 
+use super::column;
+use super::note_files::Vault;
 use super::*;
 use crate::reading::ToggleReadingMode;
+use gpui::EntityInputHandler as _;
 use gpui::{MouseButton, VisualTestContext};
 
 const FORMULA: &str = "M(x) = -P(L-x)";
@@ -511,60 +514,94 @@ async fn test_a_double_click_in_the_title_of_a_callout_selects_the_word(cx: &mut
     cx.assert_editor_state("top\n\n> [!note] Some **«boldˇ»** title\n> text\n");
 }
 
-/// A point in the drawn body of the callout "Beam", on its second line, `columns` letters after
-/// the start of the text.
-fn in_callout_body(columns: f32, cx: &mut EditorTestContext) -> gpui::Point<Pixels> {
-    let callout = cx
-        .cx
-        .debug_bounds("mdlp-callout-Beam")
-        .expect("the callout is drawn");
-    let title = cx
-        .cx
-        .debug_bounds("mdlp-callout-title-Beam")
-        .expect("the title is drawn");
-    let letter = title.size.height * 0.5;
-    // The body lies under the title, with a little room around it.
-    let body_top = title.bottom() + gpui::px(4.);
-    let body_bottom = callout.bottom() - gpui::px(4.);
-    gpui::point(
-        title.left() + letter * columns,
-        body_top + (body_bottom - body_top) * 0.75,
-    )
+/// Presses and releases `at` as the `click_count`th click of a row, in a note on the centred page.
+fn click_page(vault: &mut Vault, at: gpui::Point<Pixels>, click_count: usize) {
+    vault.cx.simulate_event(gpui::MouseDownEvent {
+        position: at,
+        button: MouseButton::Left,
+        modifiers: Modifiers::none(),
+        click_count,
+        first_mouse: false,
+    });
+    column::draw(vault);
+    vault.cx.simulate_event(gpui::MouseUpEvent {
+        position: at,
+        button: MouseButton::Left,
+        modifiers: Modifiers::none(),
+        click_count,
+    });
+    column::draw(vault);
+}
+
+/// The text the note has selected.
+fn selected_in(vault: &mut Vault) -> String {
+    vault.editor.update(vault.cx, |editor, cx| {
+        let map = editor.display_snapshot(cx);
+        let range = editor.selections.newest::<Point>(&map).range();
+        editor
+            .buffer()
+            .read(cx)
+            .snapshot(cx)
+            .text_for_range(range)
+            .collect()
+    })
+}
+
+/// Double clicks on the first letter of the bold word `**strong**` in the drawn body of a callout
+/// or a quote, on the centred page. The body is drawn by an editor of its own, which joins its
+/// lines into one, so the word lies to the right of where the line before it ends in the note.
+async fn double_click_on_strong(note: &str, third_click: &str, cx: &mut TestAppContext) {
+    let mut vault = column::open(cx, note).await;
+    let editor = vault.editor.clone();
+    // The innermost body is the one that holds the word.
+    let body = callout_body_editors(&editor, vault.cx)
+        .into_iter()
+        .filter(|body| body.read_with(vault.cx, |body, cx| body.text(cx).contains("**strong**")))
+        .min_by_key(|body| body.read_with(vault.cx, |body, cx| body.text(cx).len()))
+        .expect("the body is drawn by an editor of its own");
+    let text = body.read_with(vault.cx, |body, cx| body.text(cx));
+    let word = text.find("strong").expect("the word is in the body");
+    let newline = text[..word].rfind('\n').expect("a line before the word");
+    let mut drawn = |offset: usize| {
+        body.update_in(vault.cx, |editor, window, cx| {
+            let bounds = *editor.last_bounds().expect("the body is drawn");
+            editor
+                .bounds_for_range(offset..offset + 1, bounds, window, cx)
+                .expect("the text has a position")
+        })
+    };
+    let letter = drawn(word);
+    let end_of_line_before = drawn(newline);
+    assert!(
+        letter.left() > end_of_line_before.left() && letter.top() < end_of_line_before.bottom(),
+        "the lines are joined: {letter:?} after {end_of_line_before:?}"
+    );
+    let at = gpui::point(letter.left() + px(2.), letter.center().y);
+    click_page(&mut vault, at, 1);
+    click_page(&mut vault, at, 2);
+    assert_eq!(selected_in(&mut vault), "strong");
+    click_page(&mut vault, at, 3);
+    assert_eq!(selected_in(&mut vault), third_click);
 }
 
 #[gpui::test]
 async fn test_a_double_click_in_the_body_of_a_callout_selects_the_word(cx: &mut TestAppContext) {
-    let note =
-        "ˇbefore\n\n> [!note] Beam\n> line one of the callout\n> a **strong** line two\n\nafter\n";
-    let mut cx = open(note, cx).await;
-    let at = in_callout_body(2.7, &mut cx);
-    click_again(at, 1, &mut cx);
-    click_again(at, 2, &mut cx);
-    cx.assert_editor_state(
-        "before\n\n> [!note] Beam\n> line one of the callout\n> a **«strongˇ»** line two\n\nafter\n",
-    );
-    click_again(at, 3, &mut cx);
-    cx.assert_editor_state(
-        "before\n\n> [!note] Beam\n> line one of the callout\n«> a **strong** line two\nˇ»\nafter\n",
-    );
+    double_click_on_strong(
+        "before\n\n> [!note] Beam\n> line one of the callout\n> a **strong** line two\n\nafter\n",
+        "> a **strong** line two\n",
+        cx,
+    )
+    .await;
 }
 
 #[gpui::test]
 async fn test_a_double_click_in_a_plain_quote_selects_the_word(cx: &mut TestAppContext) {
-    let note = "ˇbefore\n\n> a **strong** line one\n> and line two\n\nafter\n";
-    let mut cx = open(note, cx).await;
-    let quote = cx
-        .cx
-        .debug_bounds("markdown-quote")
-        .expect("the quote is drawn");
-    let letter = quote.size.height * 0.25;
-    let at = gpui::point(
-        quote.left() + gpui::px(20.) + letter * 2.0,
-        quote.top() + quote.size.height * 0.25,
-    );
-    click_again(at, 1, &mut cx);
-    click_again(at, 2, &mut cx);
-    cx.assert_editor_state("before\n\n> a **«strongˇ»** line one\n> and line two\n\nafter\n");
+    double_click_on_strong(
+        "before\n\n> line one of the quote\n> a **strong** line two\n\nafter\n",
+        "> a **strong** line two\n",
+        cx,
+    )
+    .await;
 }
 
 #[gpui::test]

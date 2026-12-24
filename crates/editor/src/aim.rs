@@ -78,6 +78,16 @@ impl Editor {
         });
     }
 
+    /// Whether the first press that this editor heard of was at `at`, and nothing has been
+    /// written since. Of two changes of the selection, only one that follows a press is a click.
+    pub fn is_first_press_at(&self, at: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        let edit_count = self.display_snapshot(cx).buffer_snapshot().edit_count();
+        self.first_press.as_ref().is_some_and(|first| {
+            (at - first.at).magnitude() < f64::from(STILL_DISTANCE)
+                && first.edit_count == edit_count
+        })
+    }
+
     /// Says where a press at `at` puts the cursor. What is drawn calls it when it is pressed, which
     /// is before the editor hears of the press.
     pub fn aim_press(&mut self, at: Point<Pixels>, place: Anchor) {
