@@ -4782,7 +4782,7 @@ fn window_and_layout_page() -> SettingsPage {
             SettingsPageItem::SectionHeader("Tab Bar"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Show Tab Bar",
-                description: "Show the tab bar in the editor.",
+                description: "When to show the tab bar in the editor.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("tab_bar.show"),

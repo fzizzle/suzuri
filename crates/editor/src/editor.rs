@@ -61,6 +61,7 @@ mod editor_tests;
 mod page; // SUZURI
 mod page_column; // SUZURI
 mod signature_help;
+mod tab_bar; // SUZURI
 #[cfg(any(test, feature = "test-support"))]
 pub mod test;
 mod text_overlay; // SUZURI

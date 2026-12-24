@@ -374,7 +374,7 @@ pub trait Item: Focusable + EventEmitter<Self::Event> + Render + Sized {
     }
 
     /// SUZURI: Whether the item is a finished page to read. Nothing is drawn around one but the
-    /// title bar and open panels: neither tab bar, toolbar nor status bar.
+    /// title bar, the tab bar and open panels: neither toolbar nor status bar.
     fn is_page(&self) -> bool {
         false
     }

@@ -1988,13 +1988,15 @@ or
 
 ### Show
 
-- Description: Whether or not to show the tab bar in the editor.
+- Description: When to show the tab bar in the editor.
 - Setting: `show`
 - Default: `true`
 
 **Options**
 
-`boolean` values
+1. Always show the tab bar: `true`
+2. Show the tab bar of a pane while several files are open in it: `"when_several"`
+3. Never show the tab bar: `false`
 
 ### Navigation History Buttons
 

@@ -7451,8 +7451,8 @@ pub fn render_breadcrumb_text(
         text_style.color = Color::Muted.color(cx);
 
         if index == 0
-            && !workspace::TabBarSettings::get_global(cx).show
             && active_item.is_dirty(cx)
+            && !crate::tab_bar::is_item_below_tab_bar(active_item, cx) // SUZURI
             && let Some(styled_element) = apply_dirty_filename_style(&segment, &text_style, cx)
         {
             return styled_element;

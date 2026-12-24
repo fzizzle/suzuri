@@ -1631,7 +1631,14 @@
   "max_tabs": null,
   // Settings related to the editor's tab bar.
   "tab_bar": {
-    // Whether or not to show the tab bar in the editor
+    // When to show the tab bar in the editor.
+    //
+    // 1. Always:
+    //    "show": true
+    // 2. In each pane while several files are open in it:
+    //    "show": "when_several"
+    // 3. Never:
+    //    "show": false
     "show": true,
     // Whether or not to show the navigation history buttons.
     "show_nav_history_buttons": true,

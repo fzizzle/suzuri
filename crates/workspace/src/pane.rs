@@ -1,3 +1,5 @@
+mod tab_bar_visibility;
+
 use crate::{
     CloseWindow, NewCenterTerminal, NewFile, NewTerminal, OpenInTerminal, OpenOptions,
     OpenTerminal, OpenVisible, SplitDirection, ToggleFileFinder, ToggleProjectSymbols, ToggleZoom,
@@ -44,6 +46,7 @@ use std::{
     },
     time::Duration,
 };
+use tab_bar_visibility::TabBarState;
 use theme_settings::ThemeSettings;
 use ui::{
     ContextMenu, ContextMenuEntry, ContextMenuItem, DecoratedIcon, IconButtonShape, IconDecoration,
@@ -419,7 +422,9 @@ pub struct Pane {
     can_split_predicate:
         Option<Arc<dyn Fn(&mut Self, &dyn Any, &mut Window, &mut Context<Self>) -> bool>>,
     can_toggle_zoom: bool,
-    should_display_tab_bar: Rc<dyn Fn(&Window, &mut Context<Pane>) -> bool>,
+    /// Without one the setting decides, see `tab_bar_visibility.rs`.
+    should_display_tab_bar: Option<Rc<dyn Fn(&Window, &mut Context<Pane>) -> bool>>,
+    tab_bar_state: TabBarState, // SUZURI
     should_display_welcome_page: bool,
     render_tab_bar_buttons: Rc<
         dyn Fn(
@@ -601,7 +606,8 @@ impl Pane {
             can_drop_predicate,
             can_split_predicate: None,
             can_toggle_zoom: true,
-            should_display_tab_bar: Rc::new(|_, cx| TabBarSettings::get_global(cx).show),
+            should_display_tab_bar: None,
+            tab_bar_state: TabBarState::default(),
             should_display_welcome_page: false,
             render_tab_bar_buttons: Rc::new(default_render_tab_bar_buttons),
             render_tab_bar: Rc::new(Self::render_tab_bar),
@@ -827,7 +833,7 @@ impl Pane {
     where
         F: 'static + Fn(&Window, &mut Context<Pane>) -> bool,
     {
-        self.should_display_tab_bar = Rc::new(should_display_tab_bar);
+        self.should_display_tab_bar = Some(Rc::new(should_display_tab_bar));
     }
 
     pub fn set_should_display_welcome_page(&mut self, should_display_welcome_page: bool) {
@@ -4425,9 +4431,7 @@ impl Render for Pane {
             .read(cx)
             .contribute_context(&mut key_context, cx);
 
-        let should_display_tab_bar = self.should_display_tab_bar.clone();
-        let display_tab_bar = should_display_tab_bar(window, cx)
-            && !self.active_item().is_some_and(|item| item.is_page(cx)); // SUZURI
+        let display_tab_bar = self.update_tab_bar_seen(window, cx); // SUZURI
         let Some(project) = self.project.upgrade() else {
             return div().track_focus(&self.focus_handle(cx));
         };
@@ -4599,7 +4603,13 @@ impl Render for Pane {
                     cx.propagate();
                 }
             }))
-            .when(self.active_item().is_some() && display_tab_bar, |pane| {
+            // SUZURI
+            .on_drag_move::<DraggedTab>(cx.listener(Self::dragged_over))
+            .on_drag_move::<DraggedSelection>(cx.listener(Self::dragged_over))
+            .when(accepts_external_paths, |pane| {
+                pane.on_drag_move::<ExternalPaths>(cx.listener(Self::dragged_over))
+            })
+            .when(display_tab_bar, |pane| {
                 pane.child((self.render_tab_bar.clone())(self, window, cx))
             })
             .child({
