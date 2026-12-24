@@ -45,6 +45,7 @@ The fork's own changes are small and additive:
 | Voice mode: talking with Claude about the open note, aloud or in writing (see "Voice mode") | `crates/suzuri_voice/` (the talk, what Claude is sent, the sound), `crates/suzuri_voice_ui/` (what is drawn and the keys), `crates/suzuri_voice_helper/` (the speech program), `Cargo.toml` (three members, three paths), `crates/zed/Cargo.toml` (one dependency), `crates/zed/src/main.rs` (`init`, after `markdown_live_preview::init`), `crates/zed/src/zed/app_menus/document_menu.rs` (two entries) |
 | What the voice mode asks live preview: which paragraph, formula, row of a derivation or picture is where on the page (`page.rs`), where the sheet begins, which file a link leads to, and room for another crate to draw over a note (`page_layer.rs`). That crate goes through the layer because the editor has room for one overlay, and Escape has to reach the topmost thing first | `crates/markdown_live_preview/src/page.rs`, `page_layer.rs`, `formula_text.rs`, `sheet.rs` (`covered_from`), `note_files.rs` (`find_linked_file`), `question_strip.rs` (hands its strip to the layer), `markdown_live_preview.rs` (exports, fields of the addon, `page::placed_block` and `placed_ink` around drawn blocks) |
 | Where the rows of a drawn derivation are, so that the voice's line can lie beside one of them | `crates/math_render/src/row_places.rs`, `crates/math_render/src/cover_rows.rs` (`blank_rows_of_only_environment`), `crates/math_render/src/math_render.rs` (`RenderedMath::rows`) |
+| A modifier that is held while an input method writes text is no tap by itself, so that two capitals do not count as Shift twice and start a talk. `test_a_modifier_held_for_text_of_an_input_method_is_no_tap` fails if a merge drops it | `crates/gpui/src/window.rs` (`Window::saw_text_input`), `crates/gpui/src/platform.rs` (`PlatformInputHandler`, two calls), `crates/gpui/src/key_dispatch.rs` (the test) |
 | Settings of the voice mode (`voice.model`, `voice.quiet`, `voice.shift_twice`). Their section is not on the page while `disable_ai` is on | `crates/settings_content/src/settings_content.rs` (`VoiceSettingsContent`, its field, its name in `fallible_options`), `crates/settings/src/vscode_import.rs` (one line), `assets/settings/default.json`, `crates/settings_ui/src/suzuri_page.rs`, `crates/settings_ui/src/page_data.rs` (hands `cx` to that page) |
 | The words of the Mac when it asks for the microphone, which name Suzuri and not Zed | `crates/zed/resources/info/Permissions.plist` (`NSMicrophoneUsageDescription`) |
 | The speech program with its real engines, built on GitHub and put into the Linux tarball and the Mac app (see "Voice mode") | `script/build-voice-helper`, `script/fetch-speech-files`, `.cargo/voice-helper-config.toml`, `script/bundle-linux` and `script/bundle-mac` (blocks that do nothing without `SUZURI_VOICE_PREFIX`), `.github/workflows/suzuri-study-linux.yml`, `.github/workflows/suzuri-study-mac.yml`, `.github/workflows/suzuri-voice-tests-mac.yml` |
@@ -467,10 +468,11 @@ a talk starts in.
 found, else what was clicked, else what is nearest to where one reads
 (`thing_of_attention`, `reading::selected_on_page`). `TextColumn` carries the look of the
 note, so that words at the foot have the column and the font of the page, and the page can
-be scrolled until its end stands on them (`page_layer::covered_foot`).
+be scrolled until its end stands on them, and a match is not left under them
+(`page_layer::covered_foot`). The words give way to a cursor under them only in writing.
 `test_things_are_found_on_a_page`, `test_on_a_page_only_what_is_selected_has_the_attention`,
-`test_the_end_of_a_page_is_not_under_a_layer` and, in `suzuri_voice_ui`, the tests with
-`page` in their names fail if a merge drops it.
+`test_the_end_of_a_page_is_not_under_a_layer`, `test_a_match_is_not_left_under_a_layer`
+and, in `suzuri_voice_ui`, the tests with `page` in their names fail if a merge drops it.
 
 **It draws nothing while nothing moves.**
 `test_the_page_is_drawn_only_while_something_on_it_moves` counts the frames of a talk that

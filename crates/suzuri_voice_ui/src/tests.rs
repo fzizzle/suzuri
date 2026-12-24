@@ -17,7 +17,9 @@ use workspace::{MultiWorkspace, Workspace};
 
 use crate::{
     DeleteAllTalks, StartedBy, StopSpeaking, TalkView, ToggleQuiet, ToggleTalking, UserRequest,
-    VoiceSettings, WriteQuestion, view,
+    VoiceSettings, WriteQuestion,
+    timings::{NOTICE_STAYS, WORDS_LEAVE},
+    view,
 };
 
 /// A window with a few made-up files, and what the student asked for in it.
@@ -378,6 +380,26 @@ async fn test_quiet_is_remembered(cx: &mut TestAppContext) {
     cx.dispatch_action(ToggleQuiet);
     assert_eq!(stored_quiet(&desk, cx).await, Some(true));
     assert_eq!(desk.requests(), [], "there is no talk to tell");
+    let notice = |cx: &mut VisualTestContext| {
+        cx.read(|cx| {
+            let strip = desk.view.read(cx).notice.as_ref();
+            strip.map(|strip| strip.notice.sentence.to_string())
+        })
+    };
+    let quiet = "Quiet: writing, not speaking.";
+    assert_eq!(notice(cx).as_deref(), Some(quiet));
+    cx.dispatch_action(ToggleQuiet);
+    assert_eq!(stored_quiet(&desk, cx).await, Some(false));
+    assert_eq!(notice(cx).as_deref(), Some("Speaking again."));
+    cx.dispatch_action(ToggleQuiet);
+    assert_eq!(stored_quiet(&desk, cx).await, Some(true));
+    assert_eq!(notice(cx).as_deref(), Some(quiet));
+    cx.executor().advance_clock(NOTICE_STAYS);
+    draw(cx);
+    cx.executor().advance_clock(WORDS_LEAVE);
+    draw(cx);
+    assert_eq!(notice(cx), None);
+    assert_eq!(cx.debug_bounds(view::PAGE), None);
 
     set_user_settings(json!({ "voice": { "quiet": true } }), cx);
     desk.start(&note, cx);

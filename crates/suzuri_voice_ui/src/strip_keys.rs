@@ -1,5 +1,6 @@
 //! The strip at the foot of the page by keyboard: F6 goes to it, arrows and Tab
-//! choose what can be done, Enter does it and Escape goes back.
+//! choose what can be done, Enter does it and Escape goes back. In a long written
+//! answer the arrows scroll.
 
 use editor::Editor;
 use gpui::{AnyWindowHandle, App, Context, Entity, FocusHandle, Keystroke, Subscription, Window};
@@ -7,8 +8,8 @@ use workspace::FocusNextPart;
 
 use crate::{TalkView, talk_view};
 
-/// One handle for each thing that can be done, by its place. The strip has the
-/// keyboard while one of them has the focus.
+/// One handle for each thing that can be done, by its place, or one for a written
+/// answer. The strip has the keyboard while one of them has the focus.
 #[derive(Default)]
 pub(crate) struct StripKeys {
     handles: Vec<FocusHandle>,
@@ -23,6 +24,10 @@ impl StripKeys {
 
     pub(crate) fn handle(&self, index: usize) -> Option<&FocusHandle> {
         self.handles.get(index)
+    }
+
+    pub(crate) fn focused(&self, window: &Window) -> Option<&FocusHandle> {
+        self.handle(self.chosen(window)?)
     }
 
     pub(crate) fn choose(&mut self, index: usize, window: &mut Window, cx: &mut App) {
@@ -102,6 +107,9 @@ pub(crate) fn intercept(keystroke: &Keystroke, window: &mut Window, cx: &mut App
         return;
     }
     view.update(cx, |view, cx| {
+        if !modifiers.shift && view.scroll_answer(&keystroke.key, cx) {
+            return;
+        }
         match (keystroke.key.as_str(), modifiers.shift) {
             ("right" | "down" | "tab", false) => view.choose_next_action(true, window, cx),
             ("left" | "up", false) | ("tab", true) => view.choose_next_action(false, window, cx),
@@ -126,13 +134,21 @@ mod tests {
         question_field::FIELD,
         sentences::{Condition, notice},
         tests::{TestDesk, draw},
-        words::{NOTICE, STRIP, Words},
+        timings::WORDS_LEAVE,
+        words::{NOTICE, SENTENCE, SENTENCE_TEXT, STRIP, Words},
     };
 
     const NOTE: &str = "The load bends the beam.\n";
 
     /// A talk about a note with the cursor in it, and the keys the app has.
     async fn talk(cx: &mut TestAppContext) -> (TestDesk, Entity<Editor>, &mut VisualTestContext) {
+        talk_about(NOTE, cx).await
+    }
+
+    async fn talk_about<'a>(
+        text: &str,
+        cx: &'a mut TestAppContext,
+    ) -> (TestDesk, Entity<Editor>, &'a mut VisualTestContext) {
         let (desk, cx) = TestDesk::new(cx).await;
         cx.update(|_, cx| {
             let keys = settings::KeymapFile::load_asset_allow_partial_failure(
@@ -141,7 +157,7 @@ mod tests {
             );
             cx.bind_keys(keys.expect("the keymap is read"));
         });
-        let note = desk.open_text("Made up.md", NOTE, cx).await;
+        let note = desk.open_text("Made up.md", text, cx).await;
         desk.start(&note, cx);
         (desk, note, cx)
     }
@@ -224,12 +240,104 @@ mod tests {
             cx.update(|window, cx| window.focused(cx))
         };
         let without = next_part(cx);
-        tell(Condition::Talk(Notice::Offline), &desk, cx);
+        let offline = Notice::Offline { asks_later: true };
+        tell(Condition::Talk(offline), &desk, cx);
         assert!(next_part(cx) == without, "a notice with nothing to do");
         show_words(&desk, cx);
         assert!(next_part(cx) == without, "words");
         desk.update_view(cx, |view, _, cx| view.close(cx));
         assert!(next_part(cx) == without, "no talk");
+    }
+
+    #[gpui::test]
+    async fn test_a_long_answer_is_scrolled_by_keyboard(cx: &mut TestAppContext) {
+        let (desk, note, cx) = talk(cx).await;
+        let answer = Words {
+            sentence: vec![markdown_live_preview::TextPart::Text(
+                "The load bends the beam and the beam resists. "
+                    .repeat(40)
+                    .into(),
+            )],
+            stays: true,
+            ..Words::default()
+        };
+        desk.update_view(cx, |view, _, cx| view.show_words(answer.clone(), cx));
+        wait(Duration::from_millis(160), cx);
+        let top = |cx: &mut VisualTestContext| {
+            let text = cx.debug_bounds(SENTENCE_TEXT);
+            text.expect("the answer is shown").top()
+        };
+        let shown = cx.debug_bounds(SENTENCE).expect("it is shown").size.height;
+        let start = top(cx);
+        press("f6", cx);
+        assert!(!is_in_note(&note, cx));
+        press("down", cx);
+        let row = start - top(cx);
+        assert!(row > gpui::px(10.), "{row}");
+        press("up up", cx);
+        assert_eq!(top(cx), start);
+        press("pagedown", cx);
+        assert!(start - top(cx) > row * 2.);
+        let seen_twice = shown - (start - top(cx));
+        assert!(seen_twice > row - gpui::px(1.), "the last row was faded");
+        press("pagedown pagedown pagedown pagedown pagedown", cx);
+        let end = top(cx);
+        press("down", cx);
+        assert_eq!(top(cx), end);
+        press("pageup", cx);
+        let read_to = top(cx);
+        assert!(read_to > end);
+        press("escape", cx);
+        assert!(is_in_note(&note, cx));
+        assert!(cx.debug_bounds(STRIP).is_some());
+
+        // Something that was not for Claude has stood in its place.
+        show_words(&desk, cx);
+        desk.update_view(cx, |view, _, cx| view.show_words(answer, cx));
+        wait(Duration::from_millis(160), cx);
+        assert_eq!(top(cx), read_to);
+        assert_eq!(note.read_with(cx, |note, cx| note.text(cx)), NOTE);
+    }
+
+    #[gpui::test]
+    async fn test_keys_on_the_strip_do_not_move_a_page(cx: &mut TestAppContext) {
+        let text = format!("{NOTE}\n").repeat(80);
+        let (desk, note, cx) = talk_about(&text, cx).await;
+        cx.dispatch_action(markdown_live_preview::reading::ToggleReadingMode);
+        draw(cx);
+        let answer = Words {
+            sentence: vec![markdown_live_preview::TextPart::Text(
+                "The load bends the beam and the beam resists. "
+                    .repeat(40)
+                    .into(),
+            )],
+            stays: true,
+            ..Words::default()
+        };
+        desk.update_view(cx, |view, _, cx| view.show_words(answer, cx));
+        wait(Duration::from_millis(160), cx);
+        let answer_top = |cx: &mut VisualTestContext| {
+            let text = cx.debug_bounds(SENTENCE_TEXT);
+            text.expect("the answer is shown").top()
+        };
+        let page_top = |cx: &mut VisualTestContext| {
+            wait(Duration::from_secs(1), cx);
+            note.update(cx, |note, cx| note.scroll_position(cx)).y
+        };
+        let start = answer_top(cx);
+        press("f6 down pagedown", cx);
+        let read_to = answer_top(cx);
+        assert!(read_to < start);
+        assert_eq!(page_top(cx), 0.);
+        press("escape", cx);
+        assert!(is_in_note(&note, cx));
+        press("pagedown", cx);
+        assert!(page_top(cx) > 0.);
+        assert_eq!(answer_top(cx), read_to);
+        press("escape", cx);
+        wait(WORDS_LEAVE, cx);
+        assert_eq!(cx.debug_bounds(STRIP), None);
+        assert_eq!(note.read_with(cx, |note, cx| note.text(cx)), text);
     }
 
     #[gpui::test]
@@ -418,7 +526,7 @@ mod tests {
         let changes: [(&str, Change); 4] = [
             ("the notice goes", |view, cx| view.show_notice(None, cx)),
             ("there is nothing to do", |view, cx| {
-                let condition = Condition::Talk(Notice::Offline);
+                let condition = Condition::Talk(Notice::Offline { asks_later: true });
                 view.show_notice(Some(notice(&condition, &ModelChoice::ClaudeByLength)), cx)
             }),
             ("words come", |view, cx| {

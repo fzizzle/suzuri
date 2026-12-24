@@ -176,7 +176,8 @@ struct RunningTalk {
     row: Option<TalkRow>,
     /// Wakes the talk at `Talk::next_wake`.
     timer: Option<(Instant, Task<()>)>,
-    signing_in: Option<Task<()>>,
+    /// One for each terminal, as any of them can be the one that works.
+    signing_in: Vec<Task<()>>,
 }
 
 impl Talking {
@@ -214,16 +215,21 @@ impl Talking {
             UserRequest::Agree => self.agree(cx),
             UserRequest::SignIn => self.sign_in(cx),
             UserRequest::Download => self.download_requested(cx),
-            UserRequest::StopDownload => self.stop_download(),
-            UserRequest::Write(question) if self.running.is_none() => {
-                if let Some(wanted) = &mut self.wanted {
+            UserRequest::StopDownload => self.stop_download(cx),
+            UserRequest::Write(question) => {
+                self.view
+                    .update(cx, |view, _| view.question_is_sent(question));
+                if self.running.is_some() {
+                    self.handle(Input::Typed(question.to_string()), cx);
+                } else if let Some(wanted) = &mut self.wanted {
                     wanted.questions.push(question.clone());
+                } else {
+                    self.give_up_wanted(cx);
                 }
             }
             // "Not now". There is no talk to look back on.
-            UserRequest::End if self.running.is_none() => self.wanted = None,
-            UserRequest::Write(_)
-            | UserRequest::End
+            UserRequest::End if self.running.is_none() => self.give_up_wanted(cx),
+            UserRequest::End
             | UserRequest::StopSpeech
             | UserRequest::Quiet(_)
             | UserRequest::Pause
@@ -256,6 +262,14 @@ impl Talking {
         self.handle(Input::End, cx);
         self.view.update(cx, |view, cx| view.close(cx));
         self.want(note, by, questions, cx);
+    }
+
+    /// No talk begins, and what was asked for it can be read and asked again.
+    pub(super) fn give_up_wanted(&mut self, cx: &mut Context<Self>) {
+        self.wanted = None;
+        if self.running.is_none() {
+            self.view.update(cx, |view, cx| view.give_question_back(cx));
+        }
     }
 
     /// Whether a notice stands on the page that the student has to answer first.
@@ -327,7 +341,7 @@ impl Talking {
             }
         });
         if let Some(running) = &mut self.running {
-            running.signing_in = Some(signing_in);
+            running.signing_in.push(signing_in);
         }
     }
 
@@ -372,7 +386,7 @@ impl Talking {
             StartedBy::Voice => note_to_start_with(&note, cx),
         });
         let Some(note) = note else {
-            self.wanted = None;
+            self.give_up_wanted(cx);
             return;
         };
         let speech_program = self.outside.speech_program().is_some();
@@ -389,7 +403,7 @@ impl Talking {
         let condition = next_step(&readiness);
         if is_in_writing && !matches!(condition, Some(Condition::Talk(_))) {
             // The talk begins with what is written there.
-            self.wanted = None;
+            self.give_up_wanted(cx);
             open_question_field(&note, &self.view, cx);
             return;
         }
@@ -480,7 +494,7 @@ impl Talking {
             speech: Speech::new(speech),
             row,
             timer: None,
-            signing_in: None,
+            signing_in: Vec::new(),
         });
         self.view.update(cx, |view, cx| view.set_talking(true, cx));
         self.carry_out_all(outputs, cx);
@@ -546,8 +560,13 @@ impl Talking {
             running.page.new_words_come();
         }
         let now = cx.background_executor().now();
+        let was_asked = running.talk.is_asked();
         let outputs = running.talk.handle(input, now);
         self.carry_out_all(outputs, cx);
+        let running = self.running.as_ref();
+        if was_asked && running.is_some_and(|running| !running.talk.is_asked()) {
+            self.view.update(cx, |view, cx| view.give_question_back(cx));
+        }
     }
 
     fn carry_out_all(&mut self, outputs: Vec<Output>, cx: &mut Context<Self>) {
@@ -693,6 +712,7 @@ impl Talking {
             view.set_speaking(false, cx);
             view.set_talking(false, cx);
             view.set_in_writing(false);
+            view.give_question_back(cx);
             if view.note().is_none() {
                 // The note has gone, or may not be talked about any more.
                 view.close(cx);

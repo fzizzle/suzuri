@@ -3,7 +3,7 @@
 
 use editor::Editor;
 use futures::{StreamExt as _, channel::mpsc::unbounded};
-use gpui::{Context, Entity, Task};
+use gpui::{App, Context, Entity, Task};
 use settings::Settings as _;
 use suzuri_voice::{
     helper::files::{DownloadProblem, FilesState, Progress},
@@ -11,10 +11,12 @@ use suzuri_voice::{
     talk::{Input, State},
 };
 use util::ResultExt as _;
+use workspace::Workspace;
 
 use super::{Talking, speech::WithoutFiles};
 use crate::{
-    VoiceSettings, apply::tell, follow::call_is_running, is_enabled, sentences::Condition,
+    VoiceSettings, apply::tell, follow::call_is_running, is_enabled, note_in_front,
+    sentences::Condition,
 };
 
 /// The one download. Dropping it stops the download, and nothing more is reported.
@@ -42,7 +44,7 @@ impl Talking {
             while let Some(progress) = received_reports.next().await {
                 this.update(cx, |this, cx| {
                     if !is_enabled(cx) {
-                        this.stop_download();
+                        this.stop_download(cx);
                     } else if let Some(download) = &mut this.download {
                         download.last = progress;
                         this.show_download(cx);
@@ -69,9 +71,9 @@ impl Talking {
         });
     }
 
-    pub(super) fn stop_download(&mut self) {
+    pub(super) fn stop_download(&mut self, cx: &mut Context<Self>) {
         self.download = None;
-        self.wanted = None;
+        self.give_up_wanted(cx);
     }
 
     /// Shows how far the download is, if there is one and room for it.
@@ -96,9 +98,28 @@ impl Talking {
                 self.handle(Input::SpeechReady, cx);
             }
         } else {
+            let wanted = self.wanted.as_ref();
+            let note = wanted.and_then(|wanted| wanted.note.upgrade());
             // This forgets the talk when the note is not in front any more.
             self.start_with(FilesState::Ready, cx);
+            if self.running.is_none() && self.wanted.is_none() {
+                self.tell_that_files_are_here(note, cx);
+            }
             self.let_go_of_note(cx);
+        }
+    }
+
+    /// Nothing opens where the student does not expect it, but the end of the
+    /// download was promised to be seen.
+    fn tell_that_files_are_here(&mut self, note: Option<Entity<Editor>>, cx: &mut Context<Self>) {
+        let note = note
+            .or_else(|| self.view.read(cx).note())
+            .or_else(|| any_note_in_front(cx));
+        let Some(note) = note else {
+            return;
+        };
+        if self.view.read(cx).note().as_ref() == Some(&note) || self.attach(&note, cx) {
+            self.tell_about_files(&Condition::SpeechFilesHere, cx);
         }
     }
 
@@ -151,4 +172,16 @@ impl Talking {
             }
         });
     }
+}
+
+fn any_note_in_front(cx: &mut App) -> Option<Entity<Editor>> {
+    let active = cx.active_window();
+    active.into_iter().chain(cx.windows()).find_map(|window| {
+        let note = window.update(cx, |_, window, cx| {
+            let workspace = Workspace::for_window(window, cx)?;
+            note_in_front(workspace.read(cx), cx)
+        });
+        // A window that has gone has no note.
+        note.ok().flatten()
+    })
 }

@@ -4,7 +4,7 @@
 use anyhow::{Context as _, Result};
 use db::{
     AppDatabase, query,
-    sqlez::{domain::Domain, thread_safe_connection::ThreadSafeConnection},
+    sqlez::{connection::Connection, domain::Domain, thread_safe_connection::ThreadSafeConnection},
     sqlez_macros::sql,
 };
 use gpui::App;
@@ -96,37 +96,48 @@ impl TalksDb {
 
     /// Adds a turn to a talk, and the talk with its first turn.
     pub async fn keep(&self, talk: TalkRow, turn: Turn, now: i64) -> Result<()> {
+        let keep = move |connection: &Connection| {
+            // `INSERT OR REPLACE` would delete the turns of the talk.
+            connection.exec_bound(sql!(
+                INSERT INTO suzuri_talks(id, abs_path, began_at, last_at)
+                VALUES (?1, ?2, ?3, ?4)
+                ON CONFLICT(id) DO UPDATE SET last_at = MAX(last_at, excluded.last_at)
+            ))?((talk.id, talk.abs_path, talk.began_at, now))
+            .context("keeping the talk")?;
+            connection.exec_bound(sql!(
+                INSERT INTO suzuri_talk_turns(talk_id, asked_at, question, typed, answer, cut)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            ))?((
+                talk.id,
+                now,
+                turn.question,
+                turn.typed,
+                text(&turn.answer),
+                turn.cut,
+            ))
+            .context("keeping the turn")
+        };
         self.write(move |connection| {
-            connection.with_savepoint("keep_turn", || {
-                // `INSERT OR REPLACE` would delete the turns of the talk.
-                connection.exec_bound(sql!(
-                    INSERT INTO suzuri_talks(id, abs_path, began_at, last_at)
-                    VALUES (?1, ?2, ?3, ?4)
-                    ON CONFLICT(id) DO UPDATE SET last_at = MAX(last_at, excluded.last_at)
-                ))?((talk.id, talk.abs_path, talk.began_at, now))
-                .context("keeping the talk")?;
-                connection.exec_bound(sql!(
-                    INSERT INTO suzuri_talk_turns(talk_id, asked_at, question, typed, answer, cut)
-                    VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                ))?((
-                    talk.id,
-                    now,
-                    turn.question,
-                    turn.typed,
-                    text(&turn.answer),
-                    turn.cut,
-                ))
-                .context("keeping the turn")
+            // When a page is full, rows move to another one. What they leave behind
+            // would outlast their deletion.
+            leaving_no_trace(connection, || {
+                connection.with_savepoint("keep_turn", || keep(connection))
             })
         })
         .await
     }
 
-    // The turns go with their talks.
-    query! {
-        pub async fn delete_all() -> Result<()> {
-            DELETE FROM suzuri_talks
-        }
+    /// The turns go with their talks, and nothing of either can be found in the
+    /// file any more.
+    pub async fn delete_all(&self) -> Result<()> {
+        self.write(|connection| {
+            leaving_no_trace(connection, || {
+                connection.exec(sql!(DELETE FROM suzuri_talks))?()
+            })?;
+            // The log holds what was written last, also after it was deleted.
+            connection.exec("PRAGMA wal_checkpoint(TRUNCATE)")?()
+        })
+        .await
     }
 
     query! {
@@ -147,6 +158,15 @@ impl TalksDb {
             ORDER BY asked_at, id
         }
     }
+}
+
+/// Has SQLite overwrite what this write frees, and not only mark it as free.
+fn leaving_no_trace(connection: &Connection, write: impl FnOnce() -> Result<()>) -> Result<()> {
+    connection.exec("PRAGMA secure_delete=ON")?()?;
+    let written = write();
+    // It would slow down everything else that is written.
+    connection.exec("PRAGMA secure_delete=OFF")?()?;
+    written
 }
 
 /// The answer as Claude would write it, which `Reply` reads back.
@@ -197,6 +217,35 @@ mod tests {
 
     fn latest(database: &TalksDb, abs_path: &str) -> Option<StoredTalk> {
         database.latest(abs_path.into()).unwrap()
+    }
+
+    #[gpui::test]
+    async fn deleted_talks_are_not_in_the_file(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let folder = tempfile::tempdir().unwrap();
+        let connection = db::open_db::<TalksDb>(folder.path(), db::GlobalDbScope).await;
+        let database = TalksDb(connection);
+        // So many, and of such lengths, that rows are moved from page to page.
+        for number in 0..60 {
+            let answer = "Because zyzzyva is rare. ".repeat(number % 7 * 9 + 1);
+            let turn = turn("Why is zyzzyva here?", &answer);
+            database
+                .keep(talk(number as i64 / 5, NOTE), turn, BEGAN_AT)
+                .await
+                .unwrap();
+        }
+        let is_on_disk = || {
+            let file = db::db_path(folder.path(), db::GlobalDbScope);
+            let log = file.with_extension("sqlite-wal");
+            [file, log].iter().any(|path| {
+                let bytes = std::fs::read(path).unwrap_or_default();
+                bytes.windows(7).any(|bytes| bytes == b"zyzzyva")
+            })
+        };
+        assert!(is_on_disk());
+        database.delete_all().await.unwrap();
+        assert_eq!(latest(&database, NOTE), None);
+        assert!(!is_on_disk());
     }
 
     #[gpui::test]
