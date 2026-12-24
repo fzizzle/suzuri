@@ -2036,6 +2036,10 @@ impl TableStructure {
 struct ActiveTableCell {
     cell_range: Range<Anchor>,
     editor: Entity<Editor>,
+    /// What the field said when it was opened or last written into the note.
+    /// While it still says that, the note is left alone: another program can
+    /// have changed it since.
+    written: String,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -2043,6 +2047,8 @@ struct ActivePropertyEdit {
     frontmatter_range: Range<Anchor>,
     target: PropertyEditTarget,
     editor: Entity<Editor>,
+    /// As in [`ActiveTableCell`].
+    written: String,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -6144,6 +6150,7 @@ fn start_cell_edit(
             addon.selected_cells = None;
             addon.active_cell = Some(ActiveTableCell {
                 cell_range,
+                written: cell_editor.read(cx).text(cx),
                 editor: cell_editor,
                 _subscriptions: subscriptions,
             });
@@ -6705,7 +6712,11 @@ fn write_active_cell(editor: &mut Editor, cx: &mut Context<Editor>) {
     else {
         return;
     };
-    let text = active.editor.read(cx).text(cx).replace('\n', " ");
+    let field = active.editor.read(cx).text(cx);
+    if field.trim() == active.written.trim() {
+        return;
+    }
+    let text = field.replace('\n', " ");
     let snapshot = editor.buffer().read(cx).snapshot(cx);
     let start = active.cell_range.start.to_offset(&snapshot);
     let end = active.cell_range.end.to_offset(&snapshot);
@@ -6738,6 +6749,7 @@ fn write_active_cell(editor: &mut Editor, cx: &mut Context<Editor>) {
         && let Some(active) = &mut addon.active_cell
     {
         active.cell_range = written;
+        active.written = field;
     }
     cx.notify();
 }
@@ -11253,6 +11265,7 @@ fn install_property_editor(
             addon.active_property = Some(ActivePropertyEdit {
                 frontmatter_range,
                 target,
+                written: property_editor.read(cx).text(cx),
                 editor: property_editor,
                 _subscriptions: subscriptions,
             });
@@ -11308,6 +11321,10 @@ fn write_active_value(editor: &mut Editor, cx: &mut Context<Editor>) {
     let PropertyEditTarget::Value { key } = &active.target else {
         return;
     };
+    let field = active.editor.read(cx).text(cx);
+    if field.trim() == active.written.trim() {
+        return;
+    }
     let text = property_text(active, cx);
     let snapshot = editor.buffer().read(cx).snapshot(cx);
     let Some((span, current)) =
@@ -11333,6 +11350,11 @@ fn write_active_value(editor: &mut Editor, cx: &mut Context<Editor>) {
             cx,
         );
     });
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
+        && let Some(active) = &mut addon.active_property
+    {
+        active.written = field;
+    }
     cx.notify();
 }
 

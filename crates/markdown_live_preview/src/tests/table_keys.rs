@@ -193,24 +193,7 @@ async fn test_a_field_stays_open_while_another_window_is_in_front(cx: &mut TestA
         (false, "title: OneAB\n", "title: OneABCD\n"),
     ] {
         set_note(&mut vault, &note);
-        if is_cell {
-            click(&mut vault, "mdlp-cell-0-0");
-        } else {
-            let weak_editor = vault.editor.downgrade();
-            let range = vault.editor.read_with(vault.cx, |editor, _| {
-                let addon = editor.addon::<LivePreviewAddon>().expect("it is a note");
-                addon
-                    .applied_blocks
-                    .iter()
-                    .find(|applied| applied.kind == BlockRenderKind::Frontmatter)
-                    .map(|applied| applied.range.clone())
-                    .expect("the properties are drawn")
-            });
-            vault.cx.update(|window, cx| {
-                start_property_edit(weak_editor, range, "title".into(), window, cx);
-            });
-            draw(&mut vault);
-        }
+        open_field(&mut vault, is_cell);
         vault.cx.dispatch_action(editor::actions::MoveToEndOfLine {
             stop_at_soft_wraps: true,
         });
@@ -230,6 +213,50 @@ async fn test_a_field_stays_open_while_another_window_is_in_front(cx: &mut TestA
     }
 }
 
+/// Opens the first cell below the header, or the title of the properties.
+fn open_field(vault: &mut Vault, is_cell: bool) {
+    if is_cell {
+        return click(vault, "mdlp-cell-0-0");
+    }
+    let weak_editor = vault.editor.downgrade();
+    let range = vault.editor.read_with(vault.cx, |editor, _| {
+        let addon = editor.addon::<LivePreviewAddon>().expect("it is a note");
+        addon
+            .applied_blocks
+            .iter()
+            .find(|applied| applied.kind == BlockRenderKind::Frontmatter)
+            .map(|applied| applied.range.clone())
+            .expect("the properties are drawn")
+    });
+    vault.cx.update(|window, cx| {
+        start_property_edit(weak_editor, range, "title".into(), window, cx);
+    });
+    draw(vault);
+}
+
+#[gpui::test]
+async fn test_an_open_field_leaves_alone_what_another_program_wrote(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    let note = format!("---\ntitle: One\n---\n\n{NOTE}");
+    for (is_cell, before, after) in [
+        (true, "| 1AB |", "| other |"),
+        (false, "title: OneAB\n", "title: other\n"),
+    ] {
+        set_note(&mut vault, &note);
+        open_field(&mut vault, is_cell);
+        vault.cx.dispatch_action(editor::actions::MoveToEndOfLine {
+            stop_at_soft_wraps: true,
+        });
+        type_text(&mut vault, "AB");
+        vault.cx.deactivate_window();
+        draw(&mut vault);
+        let written = text(&mut vault);
+        rewrite(&mut vault, before, after);
+        vault.cx.update(|window, _| window.activate_window());
+        draw(&mut vault);
+        assert_eq!(finished_note(&mut vault), written.replace(before, after));
+    }
+}
 #[gpui::test]
 async fn test_a_double_click_on_a_column_handle_selects_the_column(cx: &mut TestAppContext) {
     let mut vault = open(cx, "").await;
