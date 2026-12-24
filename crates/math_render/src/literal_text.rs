@@ -7,13 +7,22 @@ use ratex_parser::{Mode, ParseNode, ParseResult, Parser, macro_expander::MacroDe
 
 /// Only a source that RaTeX refuses is read again, so every other formula stays as it was.
 pub(crate) fn parse(source: &str) -> ParseResult<Vec<ParseNode>> {
-    ratex_parser::parse(source).or_else(|error| {
-        // A `%` in a text is a percent sign, but between formulas it opens a comment.
-        [true, false]
-            .into_iter()
-            .find_map(|has_comments| parse_literal_text(source, has_comments).ok())
-            .ok_or(error)
-    })
+    ratex_parser::parse(source).or_else(|error| parse_refused(source).ok_or(error))
+}
+
+/// The same, with the places of the signs counted from the start of `source`, whose spaces the
+/// engine otherwise takes off.
+pub(crate) fn parse_in_place(source: &str) -> ParseResult<Vec<ParseNode>> {
+    Parser::new(source)
+        .parse()
+        .or_else(|error| parse_refused(source).ok_or(error))
+}
+
+fn parse_refused(source: &str) -> Option<Vec<ParseNode>> {
+    // A `%` in a text is a percent sign, but between formulas it opens a comment.
+    [true, false]
+        .into_iter()
+        .find_map(|has_comments| parse_literal_text(source, has_comments).ok())
 }
 
 fn parse_literal_text(source: &str, has_comments: bool) -> ParseResult<Vec<ParseNode>> {
@@ -42,6 +51,9 @@ fn literal_in_text<const CHARACTER: char>() -> MacroDefinition {
         // The type of a token is in a crate that this one does not depend on, so take one from
         // the expander.
         let mut token = expander.future().clone();
+        // `CHARACTER` is what stands before that one.
+        token.loc.end = token.loc.start;
+        token.loc.start = token.loc.end.saturating_sub(CHARACTER.len_utf8());
         token.text = match CHARACTER {
             '^' if is_text => "\\textasciicircum".to_string(),
             _ if is_text => format!("\\{CHARACTER}"),

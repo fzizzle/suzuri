@@ -18776,6 +18776,7 @@ dependencies = [
  "chrono",
  "clock",
  "collections",
+ "db",
  "editor",
  "gpui",
  "imara-diff",

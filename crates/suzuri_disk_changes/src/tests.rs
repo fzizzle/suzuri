@@ -138,6 +138,14 @@ fn page(editor: &Entity<Editor>, cx: &VisualTestContext) -> String {
     editor.read_with(cx, |editor, cx| editor.text(cx))
 }
 
+/// The line at the top of the screen.
+fn first_line(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> String {
+    editor.update(cx, |editor, cx| {
+        let row = editor.scroll_position(cx).y as usize;
+        editor.text(cx).lines().nth(row).unwrap().to_string()
+    })
+}
+
 fn undo(editor: &Entity<Editor>, cx: &mut VisualTestContext) {
     editor.update_in(cx, |editor, window, cx| {
         editor.undo(&Default::default(), window, cx)
@@ -182,6 +190,16 @@ fn answer(
 
 fn keep_both(keeper: &mut Keeper, key: EntityId, window: &mut Window, cx: &mut Context<Keeper>) {
     keeper.keep_both(key, true, window, cx);
+}
+
+/// What saving by hand does.
+fn keep_both_in_place(
+    keeper: &mut Keeper,
+    key: EntityId,
+    window: &mut Window,
+    cx: &mut Context<Keeper>,
+) {
+    keeper.keep_both(key, false, window, cx);
 }
 
 /// Quits and starts again. The page is written down and read again as the app does it.
@@ -536,6 +554,45 @@ async fn paused_saving_is_told_after_a_restart(cx: &mut TestAppContext) {
     write(&editor, "More.", "Even more.", cx);
     wait(SETTLED, cx);
     assert_eq!(file(&fs).await, page(&editor, cx));
+}
+
+/// The place where a note was left holds while the notice stands above it, and while the
+/// other version is put on the page higher up.
+#[gpui::test]
+async fn a_note_stays_at_its_place_when_both_versions_are_kept(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_global(db::AppDatabase::test_new()));
+    let note = (0..80)
+        .map(|index| format!("Sentence {index} of the note.\n\n"))
+        .collect::<String>();
+    let (fs, workspace, editor, mut cx) = open_note(&note, cx).await;
+    write(&editor, "Sentence 3 ", "My sentence ", &mut cx);
+    let theirs = "Their sentence.\n\nOne more.\n\nAnd another.";
+    let elsewhere = note.replace("Sentence 3 of the note.", theirs);
+    write_elsewhere(&fs, &elsewhere, &cx).await;
+    editor.update_in(&mut cx, |editor, window, cx| {
+        editor.set_scroll_position(gpui::point(0., 60.), window, cx)
+    });
+    wait(SETTLED, &cx);
+    assert!(is_told(&workspace, &editor, &cx));
+    assert_eq!(first_line(&editor, &mut cx), "Sentence 30 of the note.");
+
+    let (workspace, editor, mut cx) = restart(
+        workspace,
+        editor,
+        fs.clone(),
+        &mut cx,
+        async |_: &FakeFs, _: &VisualTestContext| {},
+    )
+    .await;
+    wait(SETTLED, &cx);
+    assert!(is_told(&workspace, &editor, &cx));
+    assert_eq!(first_line(&editor, &mut cx), "Sentence 30 of the note.");
+
+    answer(&editor, keep_both_in_place, &mut cx);
+    let both = page(&editor, &cx);
+    assert!(both.contains("My sentence of the note.") && both.contains(theirs));
+    assert_eq!(file(&fs).await, both);
+    assert_eq!(first_line(&editor, &mut cx), "Sentence 30 of the note.");
 }
 
 /// Nobody can tell any more what the two versions started from, so not even changes in

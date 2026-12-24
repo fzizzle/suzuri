@@ -10,12 +10,13 @@ use std::{cmp::Ordering, collections::HashMap, ops::Range};
 
 use ratex_font::{FontId, get_char_metrics};
 use ratex_layout::{LayoutOptions, layout, to_display_list};
-use ratex_parser::{Mode, ParseNode as Node, Parser, parse_node::ArrayTag};
+use ratex_parser::{Mode, ParseNode as Node, parse_node::ArrayTag};
 use ratex_types::{Color, DisplayItem, PathCommand};
 
 use crate::{
     MathStyle, RowPlace,
     cover_rows::{Token, Tokens},
+    literal_text,
     row_places::row_places,
 };
 
@@ -117,9 +118,8 @@ fn drawn_signs(source: &str, style: MathStyle) -> Option<(Vec<SignPlace>, Vec<Ro
 }
 
 fn parse_apart(source: &str) -> Option<Vec<Node>> {
-    // `ratex_parser::parse` would take the spaces off again.
     let text = format!("{}{source}", " ".repeat(SPACE_BEFORE));
-    Parser::new(&text).parse().ok()
+    literal_text::parse_in_place(&text).ok()
 }
 
 /// A sign of the source, to which everything belongs that is drawn in its colour.
@@ -877,6 +877,14 @@ mod tests {
             ),
             (r"\mathbf{F} \mathrm{d}x", vec!["F", "d", "x"]),
             (
+                r"[k] = \text{[k_loc]}_e",
+                vec!["[", "k", "]", "=", "[", "k", "_", "l", "o", "c", "]", "e"],
+            ),
+            (
+                r"\text{5% & n#1_} + \alpha",
+                vec!["5", "%", "&", "n", "#", "1", "_", "+", r"\alpha"],
+            ),
+            (
                 r"f'(x) = f''_a",
                 vec!["f", "'", "(", "x", ")", "=", "f", "'", "'", "a"],
             ),
@@ -926,6 +934,14 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn a_click_on_an_underscore_in_a_text_leads_to_it() {
+        assert_eq!(
+            clicked(r"x = \text{[k_loc]}", "_", 0),
+            [r"x = \text{[kˇ_loc]}", r"x = \text{[k_ˇloc]}"]
+        );
     }
 
     #[test]
