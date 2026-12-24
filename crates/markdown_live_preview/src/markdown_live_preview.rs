@@ -9637,6 +9637,8 @@ fn render_callout_block(
             .when(collapsed, |this| {
                 this.flex().flex_col().h_full().justify_center()
             })
+            .relative()
+            .children(body.as_ref().map(|body| aim_beside(&body.body, &editor)))
             .pl(gutter_width)
             .w(width)
             .cursor(reading::widget_cursor(&editor, block_cx.app))
@@ -9749,6 +9751,8 @@ fn render_quote_block(
             .flex_col()
             .justify_center()
             .h_full()
+            .relative()
+            .children(body.as_ref().map(|body| aim_beside(&body.body, &editor)))
             .pl(gutter_width)
             .w(max_width)
             .cursor(reading::widget_cursor(&editor, block_cx.app))
@@ -9771,6 +9775,71 @@ fn render_quote_block(
             )
             .into_any_element()
     })
+}
+
+/// Lies under a callout or a quote. A press in the margin beside its text puts the cursor on the
+/// line that is drawn there. The editor by itself only finds the start of the block.
+fn aim_beside(body: &Arc<CalloutBody>, editor: &WeakEntity<Editor>) -> impl IntoElement {
+    let body = body.clone();
+    let editor = editor.clone();
+    gpui::canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                if phase != gpui::DispatchPhase::Capture
+                    || !matches!(event.button, MouseButton::Left | MouseButton::Middle)
+                    || !(bounds.top()..bounds.bottom()).contains(&event.position.y)
+                    || !aim::shows_source(&editor, event, window, cx)
+                {
+                    return;
+                }
+                if let Some(place) = place_beside(&body, event.position, cx) {
+                    editor
+                        .update(cx, |editor, _| editor.aim_press(event.position, place))
+                        // The editor was closed.
+                        .ok();
+                }
+            })
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+/// The start of the line beside `position`, or its end when that is on the right. `None` in the
+/// text, which has a mouse of its own, and above it.
+fn place_beside(
+    body: &CalloutBody,
+    position: gpui::Point<gpui::Pixels>,
+    cx: &App,
+) -> Option<Anchor> {
+    let (editor, parent) = {
+        let state = body.state.lock();
+        (state.editor.clone()?, state.parent.clone())
+    };
+    let drawn = editor.read(cx).drawn_text()?;
+    let bounds = drawn.bounds();
+    if bounds.contains(&position) || position.y < bounds.top() {
+        return None;
+    }
+    let row = drawn.row_at(position.y.min(bounds.bottom() - gpui::px(1.)))?;
+    let map = &drawn.snapshot().display_snapshot;
+    let column = if position.x < bounds.left() {
+        0
+    } else {
+        map.line_len(row)
+    };
+    let point = editor::DisplayPoint::new(row, column).to_point(map);
+    let snapshot = parent
+        .editor
+        .upgrade()?
+        .read(cx)
+        .buffer()
+        .read(cx)
+        .snapshot(cx);
+    Some(snapshot.anchor_before(parent.position(point, &snapshot)))
 }
 
 /// How positions inside a body editor map back into the enclosing editor.

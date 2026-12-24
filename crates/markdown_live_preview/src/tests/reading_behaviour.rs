@@ -1442,3 +1442,34 @@ async fn test_what_was_selected_in_a_quote_is_not_selected_when_the_page_ends(
     assert!(!has_selected(&mut vault));
     assert_eq!(text(&mut vault), note);
 }
+
+/// A press in the margin of a callout or a quote, left or right of its text, puts the cursor at
+/// the start or at the end of the line that is drawn at that height.
+async fn assert_margins_aim_at_the_line(cx: &mut TestAppContext, opening: &str) {
+    let note = format!("top\n\n{opening}> first\n>\n> second\n>\n> third\n\nend\n");
+    let mut vault = read(cx, &[("Note.md", &note)], "Note.md").await;
+    super::column::show_gutter(&mut vault, false);
+    frames(&mut vault);
+    let row = row_in(&note, "third");
+    for (x, column) in [(20., 2), (780., 7)] {
+        put_cursor(&mut vault, 0);
+        let y = y_of(&mut vault, "third") + 8.;
+        click(&mut vault, x, y);
+        let head = active(&mut vault).update(vault.cx, |editor, cx| {
+            let map = editor.display_snapshot(cx);
+            editor.selections.newest::<Point>(&map).head()
+        });
+        assert_eq!(head, Point::new(row, column), "pressed at {x}");
+    }
+    assert_eq!(text(&mut vault), note);
+}
+
+#[gpui::test]
+async fn test_a_press_beside_a_callout_goes_to_the_line_there(cx: &mut TestAppContext) {
+    assert_margins_aim_at_the_line(cx, "> [!note] Box\n").await;
+}
+
+#[gpui::test]
+async fn test_a_press_beside_a_quote_goes_to_the_line_there(cx: &mut TestAppContext) {
+    assert_margins_aim_at_the_line(cx, "> zero\n>\n").await;
+}
