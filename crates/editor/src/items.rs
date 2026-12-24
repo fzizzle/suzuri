@@ -1053,7 +1053,14 @@ impl Item for Editor {
                         let is_deleted = buffer
                             .file()
                             .is_some_and(|file| file.disk_state().is_deleted());
-                        !buffer.has_conflict() && !is_deleted
+                        // A file that came from another computer keeps the time at which it
+                        // was written there, which can be before it was last saved here.
+                        let is_older = buffer
+                            .file()
+                            .and_then(|file| file.disk_state().mtime())
+                            .zip(buffer.saved_mtime())
+                            .is_some_and(|(mtime, saved)| saved.bad_is_greater_than(mtime));
+                        !buffer.has_conflict() && !is_deleted && !is_older
                     })
                 });
             }

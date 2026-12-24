@@ -1,25 +1,44 @@
-//! Asks what to do when a file with unsaved edits changes on disk.
+//! Sees to it that nobody writes into a note that is not being saved without being told.
 //!
-//! Autosave refuses to write over such a file, but it does so silently: the edits
-//! stop being saved, and nothing says that an agent rewrote the file underneath
-//! them. This shows one notification per conflict, which unlike a dialog cannot
-//! take a keystroke meant for the text being typed.
+//! Saving stands still while a note was changed or deleted somewhere else and the page has
+//! something the file does not, so that neither version is thrown away. A page can already
+//! be in that state when it opens, after a restart for example, so what counts is the state
+//! of every open page and not the moment it changes. A notice says so for as long as it
+//! lasts. Unlike a dialog it cannot take a keystroke meant for the text being typed.
+//!
+//! Changes in different blocks of a note need no answer: both are put on the page.
 
-use collections::HashSet;
-use gpui::{App, AppContext as _, Context, DismissEvent, Entity, SharedString, WeakEntity, Window};
-use project::ProjectPath;
-use std::{cell::RefCell, rc::Rc};
-use util::ResultExt as _;
+mod join;
+
+use anyhow::{Context as _, Result};
+use chrono::{DateTime, Local};
+use collections::HashMap;
+use editor::{Editor, MultiBufferOffset, SelectionEffects, scroll::Autoscroll};
+use gpui::{
+    App, AppContext as _, AsyncWindowContext, Context, Entity, EntityId, InteractiveElement as _,
+    SharedString, Subscription, Task, WeakEntity, Window,
+};
+use join::Joined;
+use language::{Buffer, BufferEvent, DiskState, File as _, text_diff};
+use project::{File, MTime, Project};
+use std::{ops::Range, sync::Arc, time::Duration};
+use util::{ResultExt as _, rel_path::RelPath};
 use workspace::{
-    ItemHandle, Pane, Toast, WeakItemHandle, Workspace,
+    AutosaveSetting, ItemHandle, Pane, Save, SaveIntent, SaveWithoutFormat, Toast, WeakItemHandle,
+    Workspace,
     item::{ItemBufferKind, SaveOptions},
     notifications::{NotificationId, simple_message_notification::MessageNotification},
     pane::Event as PaneEvent,
 };
 
-/// The files already asked about, so that a dismissed notification stays dismissed
-/// until its conflict is resolved.
-type AskedAbout = Rc<RefCell<HashSet<ProjectPath>>>;
+const LOOK_AGAIN: Duration = Duration::from_millis(250);
+/// Suzuri's own saving looks like a change from somewhere else for a moment, and another
+/// program may still be writing the file. What stays the same for this long is neither.
+const AT_REST: Duration = Duration::from_secs(1);
+/// A file that never comes to rest is told about all the same.
+const PATIENCE: Duration = Duration::from_secs(5);
+/// How long after it was due an autosave counts as one that did not happen.
+const AUTOSAVE_GRACE: Duration = Duration::from_secs(2);
 
 pub fn init(cx: &mut App) {
     cx.observe_new(
@@ -27,329 +46,888 @@ pub fn init(cx: &mut App) {
             let Some(window) = window else {
                 return;
             };
-            let asked_about = AskedAbout::default();
-            for pane in workspace.panes().to_vec() {
-                watch_pane(&pane, asked_about.clone(), window, cx);
-            }
-            cx.subscribe_in(&cx.entity(), window, move |_, _, event, window, cx| {
-                if let workspace::Event::PaneAdded(pane) = event {
-                    watch_pane(pane, asked_about.clone(), window, cx);
-                }
-            })
-            .detach();
+            let this = cx.entity();
+            let panes = workspace.panes().to_vec();
+            let keeper = cx.new(|cx| Keeper::new(&this, &panes, window, cx));
+            // Saving by hand is an answer too: it asks for the page to be kept, and with
+            // both versions in the note there is nothing left to choose.
+            workspace.register_action_renderer(move |div, workspace, _, cx| {
+                let Some(key) = workspace
+                    .active_item(cx)
+                    .and_then(|item| keeper.read(cx).can_keep_both(item.as_ref(), cx))
+                else {
+                    return div;
+                };
+                let keep_both = {
+                    let keeper = keeper.clone();
+                    move |window: &mut Window, cx: &mut App| {
+                        keeper.update(cx, |keeper, cx| keeper.keep_both(key, false, window, cx))
+                    }
+                };
+                div.on_action({
+                    let keep_both = keep_both.clone();
+                    move |save: &Save, window, cx| match save.save_intent {
+                        None | Some(SaveIntent::Save) => keep_both(window, cx),
+                        Some(_) => cx.propagate(),
+                    }
+                })
+                .on_action(move |_: &SaveWithoutFormat, window, cx| keep_both(window, cx))
+            });
         },
     )
     .detach();
 }
 
-fn watch_pane(
-    pane: &Entity<Pane>,
-    asked_about: AskedAbout,
-    window: &mut Window,
-    cx: &mut Context<Workspace>,
-) {
-    cx.subscribe_in(pane, window, move |workspace, _, event, _, cx| {
-        // `ChangeItemTitle` is sent whenever an item's dirty or conflict state may
-        // have changed.
-        if matches!(
-            event,
-            PaneEvent::ChangeItemTitle | PaneEvent::RemovedItem { .. }
-        ) {
-            update_notifications(workspace, &asked_about, cx);
+/// Why something on a page is not in its file.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Trouble {
+    /// The file was changed somewhere else, and saving waits so as not to overwrite it.
+    Changed,
+    /// The file is no longer there, and saving would quietly bring it back.
+    Gone,
+    /// Nothing is in the way, so it is saved shortly, unless that fails.
+    Unsaved,
+}
+
+/// Knows for every note open in a window whether it is being saved.
+struct Keeper {
+    workspace: WeakEntity<Workspace>,
+    /// By buffer, as a note can be open in two panes.
+    notes: HashMap<EntityId, Note>,
+}
+
+struct Note {
+    item: Box<dyn WeakItemHandle>,
+    trouble: Option<Trouble>,
+    /// Whether the text that was last loaded or saved is the one that both versions started
+    /// from. It is not for a page that came back after a restart with the file changed in
+    /// the meantime: that was loaded with the other version.
+    base_is_known: bool,
+    /// Runs until the trouble is told, mended or gone.
+    watch: Option<Task<()>>,
+    /// An answer is being carried out. What the page looks like meanwhile means nothing.
+    is_busy: bool,
+    _buffer_events: Option<Subscription>,
+}
+
+enum Notice {
+    Changed {
+        at: Option<MTime>,
+        can_keep_both: bool,
+    },
+    Gone,
+    NotSaved {
+        reason: SharedString,
+    },
+}
+
+impl Keeper {
+    fn new(
+        workspace: &Entity<Workspace>,
+        panes: &[Entity<Pane>],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        for pane in panes {
+            Self::watch_pane(pane, window, cx);
         }
-    })
-    .detach();
-}
-
-fn notification_id(path: &ProjectPath) -> NotificationId {
-    struct ChangedOnDisk;
-
-    NotificationId::composite::<ChangedOnDisk>(SharedString::from(format!(
-        "{}:{}",
-        path.worktree_id,
-        path.path.as_unix_str()
-    )))
-}
-
-fn update_notifications(
-    workspace: &mut Workspace,
-    asked_about: &AskedAbout,
-    cx: &mut Context<Workspace>,
-) {
-    let conflicts = workspace
-        .panes()
-        .iter()
-        .flat_map(|pane| pane.read(cx).items())
-        .filter(|item| {
-            item.buffer_kind(cx) == ItemBufferKind::Singleton
-                && item.is_dirty(cx)
-                && item.has_conflict(cx)
-                && item.can_save(cx)
-                && !item.has_deleted_file(cx)
+        cx.subscribe_in(workspace, window, |keeper, _, event, window, cx| {
+            if let workspace::Event::PaneAdded(pane) = event {
+                Self::watch_pane(pane, window, cx);
+                keeper.check_all(window, cx);
+            }
         })
-        .filter_map(|item| Some((item.project_path(cx)?, item.boxed_clone())))
-        .collect::<Vec<_>>();
-
-    let mut asked_about = asked_about.borrow_mut();
-    asked_about.retain(|path| {
-        let in_conflict = conflicts.iter().any(|(other, _)| other == path);
-        if !in_conflict {
-            workspace.dismiss_notification(&notification_id(path), cx);
+        .detach();
+        cx.defer_in(window, |keeper, window, cx| keeper.check_all(window, cx));
+        Self {
+            workspace: workspace.downgrade(),
+            notes: HashMap::default(),
         }
-        in_conflict
-    });
-    for (path, item) in conflicts {
-        if asked_about.insert(path.clone()) {
-            notify(workspace, &path, item.as_ref(), cx);
+    }
+
+    fn watch_pane(pane: &Entity<Pane>, window: &mut Window, cx: &mut Context<Self>) {
+        cx.subscribe_in(pane, window, |keeper, _, event, window, cx| {
+            // `ChangeItemTitle` is sent whenever an item may have become dirty or clean, or
+            // its file has changed.
+            if matches!(
+                event,
+                PaneEvent::ChangeItemTitle
+                    | PaneEvent::AddItem { .. }
+                    | PaneEvent::RemovedItem { .. }
+            ) {
+                keeper.check_all(window, cx);
+            }
+        })
+        .detach();
+    }
+
+    fn check_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let mut items: HashMap<EntityId, Box<dyn ItemHandle>> = HashMap::default();
+        for item in workspace
+            .read(cx)
+            .panes()
+            .iter()
+            .flat_map(|pane| pane.read(cx).items())
+            .filter(|item| item.buffer_kind(cx) == ItemBufferKind::Singleton)
+        {
+            // Of a note that is open twice, once only for reading, the other one counts.
+            let key = note_key(item.as_ref(), cx);
+            if items.get(&key).is_none_or(|item| !item.can_save(cx)) {
+                items.insert(key, item.boxed_clone());
+            }
+        }
+        let closed = self
+            .notes
+            .iter()
+            .filter(|(key, note)| !note.is_busy && !items.contains_key(*key))
+            .map(|(key, _)| *key)
+            .collect::<Vec<_>>();
+        for key in closed {
+            self.notes.remove(&key);
+            self.withdraw_notice(key, cx);
+        }
+        for (key, item) in items {
+            self.check(key, item.as_ref(), window, cx);
+        }
+    }
+
+    fn check_note(&mut self, key: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        match self.notes.get(&key).and_then(|note| note.item.upgrade()) {
+            Some(item) if item.can_save(cx) => self.check(key, item.as_ref(), window, cx),
+            _ => self.check_all(window, cx),
+        }
+    }
+
+    fn check(
+        &mut self,
+        key: EntityId,
+        item: &dyn ItemHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let trouble = trouble(item, cx);
+        let is_told = self.is_told(key, cx);
+        let buffer = note_buffer(item, cx);
+        let is_in_step = buffer
+            .as_ref()
+            .is_some_and(|buffer| is_in_step(buffer.read(cx)));
+        let note = self.notes.entry(key).or_insert_with(|| Note {
+            item: item.downgrade_item(),
+            trouble: None,
+            base_is_known: false,
+            watch: None,
+            is_busy: false,
+            _buffer_events: buffer.map(|buffer| Self::watch_buffer(key, &buffer, window, cx)),
+        });
+        note.item = item.downgrade_item();
+        note.base_is_known |= is_in_step;
+        if note.is_busy {
+            return;
+        }
+        let is_looked_after = trouble.is_none() || is_told || note.watch.is_some();
+        if note.trouble == trouble && is_looked_after {
+            return;
+        }
+        note.trouble = trouble;
+        note.watch = trouble.map(|trouble| Self::look(key, trouble, window, cx));
+        // What saving by hand does is decided when the window is drawn.
+        cx.notify();
+        if is_told {
+            self.withdraw_notice(key, cx);
+        }
+    }
+
+    fn watch_buffer(
+        key: EntityId,
+        buffer: &Entity<Buffer>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        cx.subscribe_in(buffer, window, move |keeper, _, event, window, cx| {
+            match event {
+                // Whoever goes on writing is told again, even after all the notices were
+                // swept away.
+                BufferEvent::Edited { .. } => keeper.check_note(key, window, cx),
+                // Somebody typed while the other version was being put on the page. What
+                // was loaded last is then the page as it was, not what both started from.
+                BufferEvent::Reloaded => {
+                    if let Some(note) = keeper.notes.get_mut(&key)
+                        && note.trouble == Some(Trouble::Changed)
+                    {
+                        note.base_is_known = false;
+                    }
+                }
+                _ => {}
+            }
+        })
+    }
+
+    fn look(
+        key: EntityId,
+        trouble: Trouble,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        cx.spawn_in(window, async move |keeper, cx| {
+            let notice = match trouble {
+                Trouble::Changed => look_at_change(&keeper, key, cx).await,
+                Trouble::Gone => {
+                    // Some programs save by deleting a file and writing it again.
+                    cx.background_executor().timer(AT_REST).await;
+                    Some(Notice::Gone)
+                }
+                Trouble::Unsaved => wait_for_autosave(&keeper, key, cx).await,
+            };
+            keeper
+                .update_in(cx, |keeper, window, cx| {
+                    let Some(note) = keeper.notes.get_mut(&key).filter(|note| !note.is_busy) else {
+                        return;
+                    };
+                    note.watch = None;
+                    if let Some(notice) = notice {
+                        keeper.tell(key, notice, cx);
+                    }
+                    keeper.check_note(key, window, cx);
+                })
+                // The window was closed.
+                .ok();
+        })
+    }
+
+    /// The note, if it is still in that trouble.
+    fn note_in(&self, key: EntityId, expected: Trouble, cx: &App) -> Option<Box<dyn ItemHandle>> {
+        self.notes
+            .get(&key)?
+            .item
+            .upgrade()
+            .filter(|item| trouble(item.as_ref(), cx) == Some(expected))
+    }
+
+    fn base_is_known(&self, key: EntityId) -> bool {
+        self.notes.get(&key).is_some_and(|note| note.base_is_known)
+    }
+
+    fn can_keep_both(&self, item: &dyn ItemHandle, cx: &App) -> Option<EntityId> {
+        let key = note_key(item, cx);
+        let note = self.notes.get(&key)?;
+        (note.trouble == Some(Trouble::Changed)
+            && note_buffer(item, cx).is_some_and(|buffer| can_be_joined(buffer.read(cx))))
+        .then_some(key)
+    }
+
+    fn is_told(&self, key: EntityId, cx: &App) -> bool {
+        self.workspace
+            .read_with(cx, |workspace, _| {
+                workspace.has_notification(&notice_id(key))
+            })
+            .unwrap_or(false)
+    }
+
+    fn withdraw_notice(&self, key: EntityId, cx: &mut Context<Self>) {
+        self.workspace
+            .update(cx, |workspace, cx| {
+                workspace.dismiss_notification(&notice_id(key), cx)
+            })
+            .log_err();
+    }
+
+    fn tell(&mut self, key: EntityId, notice: Notice, cx: &mut Context<Self>) {
+        let Some(item) = self.notes.get(&key).and_then(|note| note.item.upgrade()) else {
+            return;
+        };
+        if let Notice::Changed { .. } = notice
+            && let Some(buffer) = note_buffer(item.as_ref(), cx)
+        {
+            buffer.update(cx, |buffer, cx| {
+                // A file that travelled here can be older than the one that was saved here
+                // last, which a buffer does not take for a change.
+                if !buffer.has_conflict() {
+                    buffer.set_conflict();
+                    cx.notify();
+                }
+            });
+        }
+        let name = note_name(item.as_ref(), cx);
+        let is_note = item
+            .project_path(cx)
+            .is_some_and(|path| is_markdown(&path.path));
+        let kind = if is_note { "note" } else { "file" };
+        let keeper = cx.weak_entity();
+        self.workspace
+            .update(cx, |workspace, cx| {
+                workspace.show_notification(notice_id(key), cx, |cx| {
+                    cx.new(|cx| notice.into_notification(key, name, kind, keeper, cx))
+                })
+            })
+            .log_err();
+    }
+
+    /// Carries out an answer. Whatever comes of it, the note is looked at again afterwards.
+    fn run(
+        &mut self,
+        key: EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        work: impl AsyncFnOnce(
+            Box<dyn ItemHandle>,
+            Entity<Project>,
+            &WeakEntity<Self>,
+            &mut AsyncWindowContext,
+        ) -> Result<Option<SharedString>>
+        + 'static,
+    ) {
+        let project = self
+            .workspace
+            .read_with(cx, |workspace, _| workspace.project().clone());
+        let Some((note, project)) = self.notes.get_mut(&key).zip(project.log_err()) else {
+            return;
+        };
+        let Some(item) = note.item.upgrade() else {
+            return;
+        };
+        note.is_busy = true;
+        note.watch = Some(cx.spawn_in(window, async move |keeper, cx| {
+            let result = work(item, project, &keeper, cx).await;
+            keeper
+                .update_in(cx, |keeper, window, cx| {
+                    keeper.finish(key, result, window, cx)
+                })
+                // The window was closed.
+                .ok();
+        }));
+        self.withdraw_notice(key, cx);
+    }
+
+    fn finish(
+        &mut self,
+        key: EntityId,
+        result: Result<Option<SharedString>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(note) = self.notes.get_mut(&key) else {
+            return;
+        };
+        note.is_busy = false;
+        note.watch = None;
+        note.trouble = None;
+        match result {
+            Ok(Some(message)) => {
+                self.workspace
+                    .update(cx, |workspace, cx| {
+                        let toast = Toast::new(toast_id(key), message.to_string());
+                        workspace.show_toast(toast.autohide(), cx)
+                    })
+                    .log_err();
+            }
+            Ok(None) => {}
+            Err(error) => {
+                log::error!("could not save a note: {error:#}");
+                note.trouble = note
+                    .item
+                    .upgrade()
+                    .and_then(|item| trouble(item.as_ref(), cx));
+                if note.trouble.is_some() {
+                    self.tell(key, Notice::not_saved(&error), cx);
+                }
+            }
+        }
+        self.check_all(window, cx);
+    }
+
+    fn keep_both(
+        &mut self,
+        key: EntityId,
+        shows_the_place: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.notes.get(&key).is_some_and(|note| note.is_busy) {
+            return;
+        }
+        let is_told = self.is_told(key, cx);
+        self.run(key, window, cx, async move |item, project, keeper, cx| {
+            if !is_told {
+                // Saved by hand before it was certain that this is not our own saving.
+                cx.background_executor().timer(AT_REST).await;
+                if cx.update(|_, cx| trouble(item.as_ref(), cx))? != Some(Trouble::Changed) {
+                    save(item.as_ref(), project, cx).await?;
+                    return Ok(None);
+                }
+            }
+            loop {
+                let base_is_known = keeper.read_with(cx, |keeper, _| keeper.base_is_known(key))?;
+                let versions = Versions::of(item.as_ref(), base_is_known, cx).await?;
+                let is_on_page = cx.update(|window, cx| {
+                    let is_on_page = versions.put_on_page(cx);
+                    if is_on_page
+                        && shows_the_place
+                        && let Some(place) = versions.joined.other_version_at
+                        && let Some(editor) = item.downcast::<Editor>()
+                    {
+                        show_place(&editor, place, window, cx);
+                    }
+                    is_on_page
+                })?;
+                if is_on_page {
+                    save(item.as_ref(), project, cx).await?;
+                    return cx.update(|_, cx| versions.message(&note_name(item.as_ref(), cx)));
+                }
+            }
+        });
+    }
+
+    fn take_the_other(&mut self, key: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        self.run(key, window, cx, async move |item, project, _, cx| {
+            cx.update(|window, cx| item.reload(project, window, cx))?
+                .await?;
+            cx.update(|_, cx| {
+                // Left as it is if something was typed at that very moment. It is asked
+                // again then.
+                (!item.has_conflict(cx)).then(|| {
+                    let name = note_name(item.as_ref(), cx);
+                    format!("“{name}” is now the other version. Undo brings yours back.").into()
+                })
+            })
+        });
+    }
+
+    fn keep_this(&mut self, key: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        self.run(key, window, cx, async move |item, project, _, cx| {
+            save(item.as_ref(), project, cx).await?;
+            Ok(None)
+        });
+    }
+
+    fn try_again(&mut self, key: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        self.run(key, window, cx, async move |item, project, _, cx| {
+            match cx.update(|_, cx| trouble(item.as_ref(), cx))? {
+                Some(Trouble::Gone) => save(item.as_ref(), project, cx).await?,
+                Some(Trouble::Unsaved) => {
+                    cx.update(|window, cx| Pane::autosave_item(item.as_ref(), project, window, cx))?
+                        .await?
+                }
+                // Something else happened to the file since, which is told in its own words.
+                Some(Trouble::Changed) | None => {}
+            }
+            Ok(None)
+        });
+    }
+}
+
+/// Finds out what became of the two versions of a note. What can be put together without
+/// asking is.
+async fn look_at_change(
+    keeper: &WeakEntity<Keeper>,
+    key: EntityId,
+    cx: &mut AsyncWindowContext,
+) -> Option<Notice> {
+    let started = cx.background_executor().now();
+    let mut last_change = None;
+    loop {
+        cx.background_executor().timer(LOOK_AGAIN).await;
+        let (item, buffer, base_is_known) = keeper
+            .read_with(cx, |keeper, cx| {
+                let item = keeper.note_in(key, Trouble::Changed, cx)?;
+                let buffer = note_buffer(item.as_ref(), cx);
+                Some((item, buffer, keeper.base_is_known(key)))
+            })
+            .ok()??;
+        let versions = match buffer {
+            Some(_) => Versions::of(item.as_ref(), base_is_known, cx)
+                .await
+                .log_err(),
+            None => None,
+        };
+        if let Some(versions) = &versions
+            && versions.are_the_same
+        {
+            versions.buffer.update(cx, |buffer, cx| {
+                buffer.did_save(versions.version.clone(), versions.at, cx)
+            });
+            return None;
+        }
+
+        let at = versions.as_ref().and_then(|versions| versions.at);
+        let now = cx.background_executor().now();
+        let at_rest_since = match last_change {
+            Some((last_at, since)) if last_at == at => since,
+            _ => now,
+        };
+        last_change = Some((at, at_rest_since));
+        let is_at_rest = now.duration_since(at_rest_since) >= AT_REST;
+        if !is_at_rest && now.duration_since(started) < PATIENCE {
+            continue;
+        }
+
+        if let Some(versions) = versions.filter(|versions| versions.can_be_joined) {
+            if is_at_rest && versions.joined.is_clean {
+                let is_on_page = keeper
+                    .update_in(cx, |keeper, window, cx| {
+                        let is_on_page = versions.put_on_page(cx);
+                        if is_on_page {
+                            keeper.run(key, window, cx, async move |item, project, _, cx| {
+                                save(item.as_ref(), project, cx).await?;
+                                cx.update(|_, cx| versions.message(&note_name(item.as_ref(), cx)))
+                            });
+                        }
+                        is_on_page
+                    })
+                    .ok()?;
+                if is_on_page {
+                    return None;
+                }
+                // Written on in the meantime.
+                continue;
+            }
+            return Some(Notice::Changed {
+                at,
+                can_keep_both: true,
+            });
+        }
+        return Some(Notice::Changed {
+            at,
+            can_keep_both: false,
+        });
+    }
+}
+
+/// An autosave that fails says nothing, and none is due for a page that came back with
+/// something unsaved until the next letter is typed. So it is tried once more here.
+async fn wait_for_autosave(
+    keeper: &WeakEntity<Keeper>,
+    key: EntityId,
+    cx: &mut AsyncWindowContext,
+) -> Option<Notice> {
+    loop {
+        let unsaved = |keeper: &Keeper, cx: &App| {
+            let item = keeper.note_in(key, Trouble::Unsaved, cx)?;
+            let version = note_buffer(item.as_ref(), cx)?.read(cx).version();
+            let delay = autosave_delay(item.as_ref(), cx)?;
+            Some((item, version, delay))
+        };
+        let (_, version, delay) = keeper.read_with(cx, unsaved).ok()??;
+        cx.background_executor().timer(delay + AUTOSAVE_GRACE).await;
+        let (item, version_now, _) = keeper.read_with(cx, unsaved).ok()??;
+        if version != version_now {
+            continue;
+        }
+        let project = keeper
+            .read_with(cx, |keeper, cx| {
+                keeper
+                    .workspace
+                    .read_with(cx, |workspace, _| workspace.project().clone())
+            })
+            .ok()?
+            .ok()?;
+        let autosave = cx
+            .update(|window, cx| Pane::autosave_item(item.as_ref(), project, window, cx))
+            .ok()?;
+        if let Err(error) = autosave.await {
+            log::error!("could not save a note: {error:#}");
+            return Some(Notice::not_saved(&error));
         }
     }
 }
 
-#[derive(Clone, Copy)]
-enum Resolution {
-    Reload,
-    Overwrite,
+/// The page and the file at one moment, and what comes of putting them together.
+struct Versions {
+    buffer: Entity<Buffer>,
+    /// Of the page.
+    version: clock::Global,
+    /// When the file was written.
+    at: Option<MTime>,
+    are_the_same: bool,
+    can_be_joined: bool,
+    joined: Joined,
+    /// What makes the joined text of the page.
+    edits: Vec<(Range<usize>, Arc<str>)>,
 }
 
-fn notify(
-    workspace: &mut Workspace,
-    path: &ProjectPath,
-    item: &dyn ItemHandle,
-    cx: &mut Context<Workspace>,
-) {
-    let name = item.tab_content_text(0, cx);
-    let weak_workspace = cx.weak_entity();
-    let item: Rc<dyn WeakItemHandle> = Rc::from(item.downgrade_item());
-    let resolve = move |resolution| {
-        let workspace = weak_workspace.clone();
-        let item = item.clone();
-        move |window: &mut Window, cx: &mut Context<MessageNotification>| {
-            resolve_conflict(resolution, item.as_ref(), workspace.clone(), window, cx);
-            cx.emit(DismissEvent);
-        }
-    };
-    workspace.show_notification(notification_id(path), cx, |cx| {
-        cx.new(|cx| {
-            MessageNotification::new(
-                "Saving is paused so that your unsaved edits do not overwrite the new version.",
-                cx,
+impl Versions {
+    async fn of(
+        item: &dyn ItemHandle,
+        base_is_known: bool,
+        cx: &mut AsyncWindowContext,
+    ) -> Result<Self> {
+        let (buffer, load) = cx.update(|_, cx| {
+            let buffer = note_buffer(item, cx).context("not a text file")?;
+            let file = File::from_dyn(buffer.read(cx).file()).context("has no file")?;
+            let (worktree, path) = (file.worktree.clone(), file.path.clone());
+            let load = worktree.update(cx, |worktree, cx| worktree.load_file(&path, cx));
+            anyhow::Ok((buffer, load))
+        })??;
+        let other = load.await?;
+        let (page, saved_version, can_be_joined) = buffer.read_with(cx, |buffer, _| {
+            (
+                buffer.text_snapshot(),
+                buffer.saved_version().clone(),
+                can_be_joined(buffer) && buffer.encoding() == other.encoding,
             )
-            .with_title(format!("{name} changed on disk"))
-            .primary_message("Reload from Disk")
-            .primary_on_click(resolve(Resolution::Reload))
-            .secondary_message("Overwrite with My Version")
-            .secondary_on_click(resolve(Resolution::Overwrite))
-            .show_suppress_button(false)
+        });
+        let at = other.file.disk_state().mtime();
+        let version = page.version().clone();
+        let (are_the_same, joined, edits) = cx
+            .background_spawn(async move {
+                let ours = page.text();
+                let theirs = other.text.to_string();
+                let base = base_is_known.then(|| page.rope_for_version(&saved_version).to_string());
+                let joined = join::join(base.as_deref(), &ours, &theirs);
+                let edits = text_diff(&ours, &joined.text);
+                (ours == theirs, joined, edits)
+            })
+            .await;
+        Ok(Self {
+            buffer,
+            version,
+            at,
+            are_the_same,
+            can_be_joined,
+            joined,
+            edits,
         })
+    }
+
+    /// Says no if the page was written on since. One Undo takes it back.
+    fn put_on_page(&self, cx: &mut App) -> bool {
+        self.buffer.update(cx, |buffer, cx| {
+            if buffer.version() != self.version {
+                return false;
+            }
+            if !self.edits.is_empty() {
+                buffer.finalize_last_transaction();
+                buffer.start_transaction();
+                buffer.edit(self.edits.iter().cloned(), None, cx);
+                buffer.end_transaction(cx);
+                buffer.finalize_last_transaction();
+            }
+            true
+        })
+    }
+
+    fn message(&self, name: &str) -> Option<SharedString> {
+        if self.edits.is_empty() {
+            return None;
+        }
+        let message = if self.joined.is_clean {
+            format!(
+                "“{name}” was also changed somewhere else. Both changes are on this page now. \
+                 Undo takes the other one out."
+            )
+        } else {
+            format!(
+                "Both versions are in “{name}” now. Where they differ, yours comes first. \
+                 Undo takes the other one out."
+            )
+        };
+        Some(message.into())
+    }
+}
+
+async fn save(
+    item: &dyn ItemHandle,
+    project: Entity<Project>,
+    cx: &mut AsyncWindowContext,
+) -> Result<()> {
+    let options = SaveOptions {
+        format: false,
+        force_format: false,
+        autosave: false,
+    };
+    cx.update(|window, cx| item.save(options, project, window, cx))?
+        .await
+}
+
+fn show_place(editor: &Entity<Editor>, place: usize, window: &mut Window, cx: &mut App) {
+    let place = MultiBufferOffset(place);
+    editor.update(cx, |editor, cx| {
+        editor.change_selections(
+            SelectionEffects::scroll(Autoscroll::center()),
+            window,
+            cx,
+            |selections| selections.select_ranges([place..place]),
+        )
     });
 }
 
-fn resolve_conflict(
-    resolution: Resolution,
-    item: &dyn WeakItemHandle,
-    workspace: WeakEntity<Workspace>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let Some((item, project)) = item.upgrade().zip(
-        workspace
-            .read_with(cx, |workspace, _| workspace.project().clone())
-            .log_err(),
-    ) else {
-        return;
-    };
-    let name = item.tab_content_text(0, cx);
-    let task = match resolution {
-        Resolution::Reload => item.reload(project, window, cx),
-        Resolution::Overwrite => item.save(
-            SaveOptions {
-                format: false,
-                force_format: false,
-                autosave: false,
-            },
-            project,
-            window,
-            cx,
-        ),
-    };
-    cx.spawn(async move |cx| {
-        let succeeded = task.await.log_err().is_some() && !cx.update(|cx| item.has_conflict(cx));
-        if !succeeded {
-            struct ResolutionFailed;
+fn note_buffer(item: &dyn ItemHandle, cx: &App) -> Option<Entity<Buffer>> {
+    item.downcast::<Editor>()?
+        .read(cx)
+        .buffer()
+        .read(cx)
+        .as_singleton()
+}
 
-            let message = match resolution {
-                Resolution::Reload => format!("Could not reload {name} from disk"),
-                Resolution::Overwrite => format!("Could not save {name}"),
-            };
-            workspace
-                .update(cx, |workspace, cx| {
-                    workspace.show_toast(
-                        Toast::new(NotificationId::unique::<ResolutionFailed>(), message),
-                        cx,
-                    )
-                })
-                .log_err();
+fn note_key(item: &dyn ItemHandle, cx: &App) -> EntityId {
+    note_buffer(item, cx).map_or_else(|| item.item_id(), |buffer| buffer.entity_id())
+}
+
+fn note_name(item: &dyn ItemHandle, cx: &App) -> SharedString {
+    let name = item.tab_content_text(0, cx);
+    [".md", ".markdown"]
+        .iter()
+        .find_map(|extension| name.strip_suffix(*extension))
+        .map_or_else(|| name.clone(), |name| name.to_string().into())
+}
+
+fn trouble(item: &dyn ItemHandle, cx: &App) -> Option<Trouble> {
+    if !item.is_dirty(cx) || !item.can_save(cx) {
+        return None;
+    }
+    let Some(buffer) = note_buffer(item, cx) else {
+        return if item.has_deleted_file(cx) {
+            Some(Trouble::Gone)
+        } else {
+            item.has_conflict(cx).then_some(Trouble::Changed)
+        };
+    };
+    let buffer = buffer.read(cx);
+    match buffer.file()?.disk_state() {
+        DiskState::Deleted => Some(Trouble::Gone),
+        // It had a file when it was last open.
+        DiskState::New if buffer.saved_mtime().is_some() => Some(Trouble::Gone),
+        DiskState::Present { mtime, .. }
+            if buffer.has_conflict()
+                || buffer
+                    .saved_mtime()
+                    .is_some_and(|saved| saved.bad_is_greater_than(mtime)) =>
+        {
+            Some(Trouble::Changed)
         }
+        _ => (item.can_autosave(cx) && autosave_delay(item, cx).is_some())
+            .then_some(Trouble::Unsaved),
+    }
+}
+
+fn autosave_delay(item: &dyn ItemHandle, cx: &App) -> Option<Duration> {
+    match item.workspace_settings(cx).autosave {
+        AutosaveSetting::AfterDelay { milliseconds } => Some(Duration::from_millis(milliseconds.0)),
+        _ => None,
+    }
+}
+
+/// Whether the text that was last loaded or saved is what the file has.
+fn is_in_step(buffer: &Buffer) -> bool {
+    let mtime = buffer.file().and_then(|file| file.disk_state().mtime());
+    mtime.is_some() && mtime == buffer.saved_mtime() && !buffer.has_conflict()
+}
+
+fn can_be_joined(buffer: &Buffer) -> bool {
+    buffer
+        .file()
+        .is_some_and(|file| file.is_local() && is_markdown(file.path()))
+}
+
+fn is_markdown(path: &RelPath) -> bool {
+    path.extension().is_some_and(|extension| {
+        extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("markdown")
     })
-    .detach();
+}
+
+fn notice_id(key: EntityId) -> NotificationId {
+    struct NotBeingSaved;
+
+    NotificationId::composite::<NotBeingSaved>(("note", key))
+}
+
+fn toast_id(key: EntityId) -> NotificationId {
+    struct Mended;
+
+    NotificationId::composite::<Mended>(("note", key))
+}
+
+impl Notice {
+    fn not_saved(error: &anyhow::Error) -> Self {
+        let reason = error.root_cause().to_string();
+        let reason = reason.split(" (os error").next().unwrap_or_default();
+        Self::NotSaved {
+            reason: reason.trim_end_matches('.').to_string().into(),
+        }
+    }
+
+    /// Cannot be closed, as the note is not being saved until there is an answer.
+    fn into_notification(
+        self,
+        key: EntityId,
+        name: SharedString,
+        kind: &str,
+        keeper: WeakEntity<Keeper>,
+        cx: &mut App,
+    ) -> MessageNotification {
+        let answer = |answer: fn(&mut Keeper, EntityId, &mut Window, &mut Context<Keeper>)| {
+            let keeper = keeper.clone();
+            move |window: &mut Window, cx: &mut Context<MessageNotification>| {
+                keeper
+                    .update(cx, |keeper, cx| answer(keeper, key, window, cx))
+                    .log_err();
+            }
+        };
+        let notification = match self {
+            Self::Changed { at, can_keep_both } => {
+                let when = at.map_or_else(String::new, |at| {
+                    format!(", {}", when(at.timestamp_for_user().into(), Local::now()))
+                });
+                let notification = MessageNotification::new(
+                    format!(
+                        "What you wrote is safe on this page. The {kind} was also changed \
+                         somewhere else{when}. What you write now is not saved until you choose."
+                    ),
+                    cx,
+                );
+                if can_keep_both {
+                    notification
+                        .primary_message("Keep both")
+                        .primary_on_click(answer(|keeper, key, window, cx| {
+                            keeper.keep_both(key, true, window, cx)
+                        }))
+                } else {
+                    notification
+                        .primary_message("Keep this one")
+                        .primary_on_click(answer(Keeper::keep_this))
+                }
+                .secondary_message("Take the other one")
+                .secondary_on_click(answer(Keeper::take_the_other))
+            }
+            Self::Gone => MessageNotification::new(
+                format!(
+                    "What you wrote is still on this page, but the {kind} was deleted. \
+                     What you write now is not saved."
+                ),
+                cx,
+            )
+            .primary_message("Keep it")
+            .primary_on_click(answer(Keeper::keep_this)),
+            Self::NotSaved { reason } => MessageNotification::new(
+                format!(
+                    "What you wrote is safe on this page, but it could not be saved: {reason}."
+                ),
+                cx,
+            )
+            .primary_message("Try again")
+            .primary_on_click(answer(Keeper::try_again)),
+        };
+        notification
+            .with_title(name)
+            .show_close_button(false)
+            .show_suppress_button(false)
+    }
+}
+
+fn when(time: DateTime<Local>, now: DateTime<Local>) -> String {
+    let clock = time.format("%H:%M");
+    match now
+        .date_naive()
+        .signed_duration_since(time.date_naive())
+        .num_days()
+    {
+        0 => format!("today at {clock}"),
+        1 => format!("yesterday at {clock}"),
+        _ => time.format("on %-d %B").to_string(),
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use editor::Editor;
-    use gpui::{TestAppContext, UpdateGlobal as _, VisualTestContext};
-    use project::{FakeFs, Fs as _, Project};
-    use serde_json::json;
-    use settings::{AutosaveSetting, SettingsStore};
-    use std::{path::Path, sync::Arc, time::Duration};
-    use util::{path, rel_path::rel_path};
-    use workspace::MultiWorkspace;
-
-    const AUTOSAVE_DELAY: Duration = Duration::from_millis(1000);
-
-    async fn open_note(
-        cx: &mut TestAppContext,
-    ) -> (
-        Arc<FakeFs>,
-        Entity<Workspace>,
-        Entity<Editor>,
-        &mut VisualTestContext,
-    ) {
-        cx.update(|cx| {
-            let settings_store = SettingsStore::test(cx);
-            cx.set_global(settings_store);
-            theme_settings::init(theme::LoadThemes::JustBase, cx);
-            editor::init(cx);
-            init(cx);
-            SettingsStore::update_global(cx, |store, cx| {
-                store.update_user_settings(cx, |settings| {
-                    settings.workspace.autosave = Some(AutosaveSetting::AfterDelay {
-                        milliseconds: settings::DelayMs(1000),
-                    });
-                })
-            });
-        });
-        let fs = FakeFs::new(cx.executor());
-        fs.insert_tree(path!("/notes"), json!({ "note.md": "original" }))
-            .await;
-        let project = Project::test(fs.clone(), [path!("/notes").as_ref()], cx).await;
-        let worktree_id = project.read_with(cx, |project, cx| {
-            project.worktrees(cx).next().unwrap().read(cx).id()
-        });
-        let (multi_workspace, cx) =
-            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
-        let workspace =
-            multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
-        let editor = workspace
-            .update_in(cx, |workspace, window, cx| {
-                workspace.open_path((worktree_id, rel_path("note.md")), None, true, window, cx)
-            })
-            .await
-            .unwrap()
-            .downcast::<Editor>()
-            .unwrap();
-        cx.run_until_parked();
-        (fs, workspace, editor, cx)
-    }
-
-    fn type_text(editor: &Entity<Editor>, cx: &mut VisualTestContext) {
-        editor.update_in(cx, |editor, window, cx| {
-            editor.insert("typed ", window, cx);
-        });
-    }
-
-    async fn write_as_agent(fs: &FakeFs, text: &str) {
-        fs.write(Path::new(path!("/notes/note.md")), text.as_bytes())
-            .await
-            .unwrap();
-    }
-
-    async fn text_on_disk(fs: &FakeFs) -> String {
-        fs.load(Path::new(path!("/notes/note.md"))).await.unwrap()
-    }
-
-    fn notification_count(workspace: &Entity<Workspace>, cx: &VisualTestContext) -> usize {
-        workspace.read_with(cx, |workspace, _| workspace.notification_ids().len())
-    }
-
-    fn resolve(
-        resolution: Resolution,
-        workspace: &Entity<Workspace>,
-        editor: &Entity<Editor>,
-        cx: &mut VisualTestContext,
-    ) {
-        let item = ItemHandle::downgrade_item(editor);
-        let workspace = workspace.downgrade();
-        cx.update(|window, cx| {
-            resolve_conflict(resolution, item.as_ref(), workspace, window, cx);
-        });
-        cx.run_until_parked();
-    }
-
-    #[gpui::test]
-    async fn test_autosave_still_saves_without_a_conflict(cx: &mut TestAppContext) {
-        let (fs, workspace, editor, cx) = open_note(cx).await;
-        type_text(&editor, cx);
-        cx.executor().advance_clock(AUTOSAVE_DELAY);
-        cx.run_until_parked();
-        assert_eq!(text_on_disk(&fs).await, "typed original");
-        assert_eq!(notification_count(&workspace, cx), 0);
-    }
-
-    #[gpui::test]
-    async fn test_conflict_asks_once_and_reloads(cx: &mut TestAppContext) {
-        let (fs, workspace, editor, cx) = open_note(cx).await;
-        type_text(&editor, cx);
-        write_as_agent(&fs, "from the agent").await;
-        cx.run_until_parked();
-        assert_eq!(notification_count(&workspace, cx), 1);
-
-        cx.executor().advance_clock(AUTOSAVE_DELAY);
-        cx.run_until_parked();
-        assert_eq!(text_on_disk(&fs).await, "from the agent");
-
-        let ids = workspace.read_with(cx, |workspace, _| workspace.notification_ids());
-        workspace.update(cx, |workspace, cx| {
-            workspace.dismiss_notification(&ids[0], cx)
-        });
-        write_as_agent(&fs, "from the agent again").await;
-        type_text(&editor, cx);
-        cx.run_until_parked();
-        assert_eq!(notification_count(&workspace, cx), 0);
-
-        resolve(Resolution::Reload, &workspace, &editor, cx);
-        assert_eq!(
-            editor.read_with(cx, |editor, cx| editor.text(cx)),
-            "from the agent again"
-        );
-        assert_eq!(notification_count(&workspace, cx), 0);
-    }
-
-    #[gpui::test]
-    async fn test_overwriting_resolves_the_conflict(cx: &mut TestAppContext) {
-        let (fs, workspace, editor, cx) = open_note(cx).await;
-        type_text(&editor, cx);
-        write_as_agent(&fs, "from the agent").await;
-        cx.run_until_parked();
-        assert_eq!(notification_count(&workspace, cx), 1);
-
-        resolve(Resolution::Overwrite, &workspace, &editor, cx);
-        assert_eq!(text_on_disk(&fs).await, "typed original");
-        assert_eq!(notification_count(&workspace, cx), 0);
-    }
-
-    /// The file system reports a change some time after it happened, and autosave
-    /// may come due in between.
-    #[gpui::test]
-    async fn test_autosave_notices_a_change_not_yet_reported(cx: &mut TestAppContext) {
-        let (fs, workspace, editor, cx) = open_note(cx).await;
-        fs.pause_events();
-        type_text(&editor, cx);
-        write_as_agent(&fs, "from the agent").await;
-        cx.executor().advance_clock(AUTOSAVE_DELAY);
-        cx.run_until_parked();
-        assert_eq!(text_on_disk(&fs).await, "from the agent");
-        assert_eq!(notification_count(&workspace, cx), 1);
-    }
-}
+mod tests;

@@ -2239,9 +2239,11 @@ impl Pane {
         save_intent: SaveIntent,
         cx: &mut AsyncWindowContext,
     ) -> Result<bool> {
-        const CONFLICT_MESSAGE: &str = "This file has changed on disk since you started editing it. Do you want to overwrite it?";
+        // SUZURI: begin. Says first what is safe, and names what each button keeps.
+        const CONFLICT_MESSAGE: &str = "What you wrote is safe on this page. It was also changed somewhere else. Which one do you want to keep?";
 
-        const DELETED_MESSAGE: &str = "This file has been deleted on disk since you started editing it. Do you want to recreate it?";
+        const DELETED_MESSAGE: &str = "What you wrote is still on this page, but it was deleted somewhere else. Do you want to keep it?";
+        // SUZURI: end
 
         let path_style = project.read_with(cx, |project, cx| project.path_style(cx));
         if save_intent == SaveIntent::Skip {
@@ -2314,7 +2316,7 @@ impl Pane {
                         PromptLevel::Warning,
                         DELETED_MESSAGE,
                         None,
-                        &["Save", "Close", "Cancel"],
+                        &["Keep it", "Close", "Cancel"], // SUZURI
                         cx,
                     )
                 })?;
@@ -2349,7 +2351,7 @@ impl Pane {
                         PromptLevel::Warning,
                         CONFLICT_MESSAGE,
                         None,
-                        &["Overwrite", "Discard Edits", "Cancel"],
+                        &["Keep this one", "Take the other one", "Cancel"], // SUZURI
                         cx,
                     )
                 })?;

@@ -18771,9 +18771,15 @@ dependencies = [
 name = "suzuri_disk_changes"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "chrono",
+ "clock",
  "collections",
  "editor",
  "gpui",
+ "imara-diff",
+ "language",
+ "log",
  "project",
  "serde_json",
  "settings",
