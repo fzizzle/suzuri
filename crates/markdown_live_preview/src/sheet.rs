@@ -20,7 +20,7 @@ use zed_actions::editor::MoveDown;
 use crate::{
     BlockMarker, BlockRenderKind, InlineKind, LivePreviewAddon, MarkerSet, MathCache, MathEntry,
     MathKey, ToggleSheet, apply_decorations, apply_heading_line_styles, ask_again,
-    hidden_placeholder, reading, render_math_entry,
+    hidden_placeholder, math_rows::InlineMath, reading, render_math_entry,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -88,11 +88,11 @@ impl Sheet {
     pub(crate) fn cover(
         &self,
         concealments: &mut Vec<Concealment>,
-        concealed_math: &mut Vec<(Range<Anchor>, MathKey)>,
+        inline_math: &mut Vec<InlineMath>,
         snapshot: &MultiBufferSnapshot,
     ) {
         concealments.retain(|concealment| !self.covers(&concealment.range.start, snapshot));
-        concealed_math.retain(|(range, _)| !self.covers(&range.start, snapshot));
+        inline_math.retain(|formula| !self.covers(&formula.range.start, snapshot));
         concealments.push(Concealment {
             range: self.from..snapshot.anchor_before(snapshot.len()),
             placeholder: hidden_placeholder(),

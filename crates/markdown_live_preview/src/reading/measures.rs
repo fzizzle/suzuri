@@ -1,7 +1,7 @@
 //! The measures of a page being read, taken from Obsidian. All of them follow the size of the
 //! text, and no other place holds a number of its own.
 
-use gpui::{App, FontWeight, Pixels, SharedString, px};
+use gpui::{App, Font, FontWeight, Pixels, SharedString, px};
 use settings::Settings as _;
 use theme_settings::ThemeSettings;
 
@@ -15,9 +15,10 @@ pub const TABLE_HEADER_WEIGHT: FontWeight = FontWeight::SEMIBOLD;
 pub const CALLOUT_TITLE_WEIGHT: FontWeight = FontWeight::SEMIBOLD;
 /// How much of its kind's colour fills a callout.
 pub const CALLOUT_FILL: f32 = 0.1;
-/// The size of a formula beside the text around it, in place of `MATH_FONT_SCALE`. The capitals
-/// are as high as those of the text at this size.
-pub const FORMULA_SCALE: f32 = 1.0;
+/// The heights of the capitals and of the small letters in formulas, as multiples of their size.
+/// The figures are a little lower than the capitals.
+const FORMULA_CAPITALS: f32 = 0.683;
+const FORMULA_SMALL_LETTERS: f32 = 0.431;
 
 /// The size of a block of code beside the text around it.
 pub const CODE_SCALE: f32 = 0.875;
@@ -28,6 +29,22 @@ pub fn font_family(cx: &App) -> SharedString {
         .font_family
         .clone()
         .unwrap_or_else(|| ThemeSettings::get_global(cx).ui_font.family.clone())
+}
+
+/// The size of a formula beside text in `font`: that of the text, or as much smaller as it takes
+/// for its letters and figures to be no higher than those of the text.
+pub fn formula_scale(font: &Font, cx: &App) -> f32 {
+    let text_system = cx.text_system();
+    let font_id = text_system.resolve_font(font);
+    let one = px(1.0);
+    [
+        text_system.cap_height(font_id, one) / one / FORMULA_CAPITALS,
+        text_system.x_height(font_id, one) / one / FORMULA_SMALL_LETTERS,
+    ]
+    .into_iter()
+    // Old fonts do not say.
+    .filter(|scale| *scale > 0.5)
+    .fold(1.0, f32::min)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
