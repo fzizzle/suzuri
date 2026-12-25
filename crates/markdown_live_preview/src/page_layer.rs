@@ -13,6 +13,8 @@ use reading::page::Look;
 /// over each other in this order, the lowest first.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum LayerOwner {
+    /// The sheet of paper with the line that is typed on it.
+    Lines,
     /// The look at a formula while a note is studied.
     Study,
     /// The voice mode, on top.
@@ -21,7 +23,7 @@ pub enum LayerOwner {
 
 /// The layers of a note, each in the place of its owner.
 #[derive(Clone, Default)]
-pub(crate) struct PageLayers([Option<Rc<dyn PageLayer>>; 2]);
+pub(crate) struct PageLayers([Option<Rc<dyn PageLayer>>; 3]);
 
 impl PageLayers {
     pub(crate) fn is_none(&self) -> bool {
@@ -96,6 +98,12 @@ impl TextColumn {
     pub fn font(&self, cx: &App) -> Font {
         self.look.font(cx)
     }
+}
+
+/// The size of a formula's em on a note as it is now, where the formula has room.
+pub fn formula_em(editor: &Entity<Editor>, cx: &App) -> Pixels {
+    let look = Look::of(editor.read(cx));
+    look.text_size(cx) * look.formula_scale(cx)
 }
 
 /// The font of a note's text as it is now, and its size.

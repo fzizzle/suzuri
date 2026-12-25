@@ -68,13 +68,16 @@ pub use page::{
     Thing, ThingKind, bounds_of, thing_at, thing_containing, thing_nearest, thing_of_attention,
 };
 pub use page_layer::{
-    LayerElements, LayerOwner, PageLayer, TextColumn, set_page_layer, text_column, text_font,
+    LayerElements, LayerOwner, PageLayer, TextColumn, formula_em, set_page_layer, text_column,
+    text_font,
 };
 use reading::{
     measures::{CODE_SCALE, Measures, TABLE_HEADER_WEIGHT},
     page::{Look, Typesetting},
 };
-pub use sheet::covered_from;
+pub use sheet::{
+    CoveredFormula, covered_formula, covered_from, lay_sheet, lift_sheet, uncover_next,
+};
 
 actions!(
     markdown,
