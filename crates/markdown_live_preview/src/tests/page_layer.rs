@@ -1071,3 +1071,22 @@ async fn test_a_layer_can_keep_a_part_of_the_note_off_the_page(cx: &mut TestAppC
     assert_eq!(bodies(&mut cx), body);
     assert_eq!(cx.buffer_text(), text);
 }
+
+/// The stand takes a formula that was typeset for it and draws all of its picture.
+#[gpui::test]
+async fn test_a_kept_formula_is_as_wide_as_its_picture(cx: &mut TestAppContext) {
+    let mut cx = open("ˇWords.\n", cx).await;
+    let plain = r"v = \frac{d}{t}";
+    let numbered = r"v = \frac{d}{t} \tag{7}";
+    cx.update_editor(|editor, _, cx| {
+        let display = [plain.into(), numbered.into()];
+        set_layer_formulas(editor, LayerOwner::Stand, &[], &display, cx);
+    });
+    draw(&mut cx);
+    let width = |latex: &str, cx: &mut EditorTestContext| {
+        let formula = cx.update(|_, cx| crate::cached_display_formula(latex, cx));
+        formula.expect("it is typeset").width_em
+    };
+    let (plain, numbered) = (width(plain, &mut cx), width(numbered, &mut cx));
+    assert!(numbered > plain + 2., "{numbered} and {plain}");
+}

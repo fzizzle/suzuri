@@ -236,10 +236,11 @@ pub fn cached_display_formula(latex: &str, cx: &App) -> Option<CachedFormula> {
             svg,
             width_em,
             height_em,
+            numbers,
             ..
         } => Some(CachedFormula {
             svg: svg.clone(),
-            width_em: *width_em,
+            width_em: numbers.map_or(*width_em, |numbers| numbers.right_em),
             height_em: *height_em,
         }),
         _ => None,
