@@ -43,6 +43,18 @@ impl Editor {
         cx.notify();
     }
 
+    /// Has what is selected lie on this colour instead of the theme's.
+    pub fn set_selection_color(&mut self, color: Option<Hsla>, cx: &mut Context<Self>) {
+        if self.selection_color != color {
+            self.selection_color = color;
+            cx.notify();
+        }
+    }
+
+    pub fn selection_color(&self) -> Option<Hsla> {
+        self.selection_color
+    }
+
     /// The ranges behind which `key` puts a colour, for what is not drawn as text.
     pub fn background_highlight(&self, key: HighlightKey) -> Option<&RangeColors> {
         self.background_highlights.get(&key)
