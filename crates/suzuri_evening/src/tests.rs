@@ -1,6 +1,6 @@
 use std::{path::PathBuf, sync::Arc};
 
-use editor::SelectionEffects;
+use editor::{SelectionEffects, display_map::ToDisplayPoint as _};
 use fs::{FakeFs, Fs as _};
 use gpui::{
     Bounds, KeyUpEvent, Keystroke, Pixels, PlatformInput, TestAppContext, VisualTestContext, px,
@@ -711,7 +711,14 @@ The end.
 async fn good_night_in_the_book(
     width: f32,
     cx: &mut TestAppContext,
-) -> (Vec<Bounds<Pixels>>, Bounds<Pixels>, Bounds<Pixels>) {
+) -> (
+    Vec<Bounds<Pixels>>,
+    Bounds<Pixels>,
+    Bounds<Pixels>,
+    Pixels,
+    Entity<Evening>,
+    &mut VisualTestContext,
+) {
     let (desk, cx) = Desk::with_note(DERIVATION, cx).await;
     cx.simulate_resize(size(px(width), px(800.)));
     cx.dispatch_action(ToggleReadingMode);
@@ -727,7 +734,7 @@ async fn good_night_in_the_book(
         });
     });
     draw(cx);
-    let on_page = cx.update(|_, cx| {
+    let (on_page, lit_bottom) = cx.update(|_, cx| {
         let text = desk.note.read(cx).buffer().read(cx).snapshot(cx);
         let rows = |words: &str| {
             let start = text.text().find(words).expect("it is in the note");
@@ -743,8 +750,23 @@ async fn good_night_in_the_book(
         assert!(on_page.len() > 1, "the reason has two rows: {on_page:?}");
         on_page.extend(rows("Insert both into the bending formula:"));
         let formulas = formulas_on_page(&desk.note, cx);
+        // How far down the reason of the lit step and its formula reach.
+        let reason = rows("The outer fibre is half the height of the section away from the axis:");
+        let mut lit_bottom = px(0.);
+        for row in &reason {
+            lit_bottom = lit_bottom.max(row.bottom());
+        }
+        for formula in &formulas {
+            let picture = formula.picture;
+            if reason
+                .iter()
+                .any(|row| row.top() < picture.bottom() && picture.top() < row.bottom())
+            {
+                lit_bottom = lit_bottom.max(picture.bottom());
+            }
+        }
         on_page.extend(formulas.iter().map(|formula| formula.picture));
-        on_page
+        (on_page, lit_bottom)
     });
     cx.dispatch_action(GoodNight);
     draw(cx);
@@ -757,12 +779,12 @@ async fn good_night_in_the_book(
             Bounds::new(Default::default(), window.viewport_size()),
         )
     });
-    (on_page, field, window)
+    (on_page, field, window, lit_bottom, evening, cx)
 }
 
 #[gpui::test]
 async fn evening_words_cover_nothing_of_a_step(cx: &mut TestAppContext) {
-    let (on_page, field, window) = good_night_in_the_book(1600., cx).await;
+    let (on_page, field, window, ..) = good_night_in_the_book(1600., cx).await;
     assert!(field.intersects(&window), "{field:?}");
     for bounds in &on_page {
         assert!(!field.intersects(bounds), "{field:?} on {bounds:?}");
@@ -770,7 +792,21 @@ async fn evening_words_cover_nothing_of_a_step(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn evening_without_room_leaves_the_words_out(cx: &mut TestAppContext) {
-    let (_, field, window) = good_night_in_the_book(900., cx).await;
-    assert!(!field.intersects(&window), "{field:?} in {window:?}");
+async fn evening_without_room_still_shows_what_is_typed(cx: &mut TestAppContext) {
+    let (_, _, window, lit_bottom, evening, cx) = good_night_in_the_book(900., cx).await;
+    cx.simulate_input("what holds it up in the middle of the night");
+    draw(cx);
+    let input = evening.read_with(cx, |evening, _| evening.input.clone());
+    let (field, caret) = input.update(cx, |input, _| {
+        let text = input.drawn_text().expect("it is drawn");
+        let caret = input.selections.newest_anchor().head();
+        let row = caret.to_display_point(text.snapshot()).row();
+        (text.bounds(), text.row_bounds(row).expect("in sight"))
+    });
+    assert!(input.read_with(cx, |input, cx| input.text(cx).ends_with("night")));
+    for bounds in [field, caret] {
+        assert!(bounds.top() >= window.top() && bounds.bottom() <= window.bottom());
+        assert!(bounds.left() >= window.left() && bounds.right() <= window.right());
+    }
+    assert!(field.top() >= lit_bottom, "{field:?} {lit_bottom:?}");
 }

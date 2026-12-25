@@ -283,7 +283,7 @@ impl PageLayer for Morning {
         let boxes = tinted_boxes(note, cx);
         let mut place = placement(page, line, step, note, &boxes, &font, size, window, cx);
         let shown = has_words.then(|| {
-            place.set_words(|place| {
+            place.set_words(false, |place| {
                 let words = Words::shape(
                     self.words.clone(),
                     place,

@@ -51,6 +51,8 @@ pub(super) struct Placement {
     /// Set for a line of such a step, of which the words cover nothing.
     step: Option<BookStep>,
     is_left_out: bool,
+    /// There was no room for what is being typed, so it lies on what is dimmed below the step.
+    is_over_the_page: bool,
     em: Pixels,
 }
 
@@ -90,8 +92,11 @@ impl Placement {
 
     /// Puts the field for words as high as `shape` finds them in it. On a step of a book they
     /// stand below it if there is room up to what is next, else beside the column, else nowhere.
+    /// What is being typed is never out of sight: without room it stands below the step all the
+    /// same.
     pub(super) fn set_words<T>(
         &mut self,
+        is_typed: bool,
         mut shape: impl FnMut(&Self) -> (T, Pixels),
     ) -> Option<T> {
         let Some(step) = self.step else {
@@ -100,6 +105,7 @@ impl Placement {
             return Some(words);
         };
         self.field.origin.y = self.lit.bottom() + GAP;
+        let below = self.field;
         let (words, height) = shape(self);
         self.field.size.height = height;
         if self.field.bottom() <= step.next_top.unwrap_or(self.page.bottom()) {
@@ -114,6 +120,15 @@ impl Placement {
             if self.field.bottom() <= self.page.bottom() {
                 return Some(words);
             }
+        }
+        if is_typed {
+            self.field = below;
+            let (words, height) = shape(self);
+            self.field.size.height = height;
+            let lowest = self.page.bottom() - height - GAP;
+            self.field.origin.y = self.field.origin.y.min(lowest).max(self.page.top());
+            self.is_over_the_page = true;
+            return Some(words);
         }
         self.field.origin = point(self.lit.left(), self.lit.bottom());
         self.field.size.height = px(0.);
@@ -241,23 +256,11 @@ impl Paper {
                 } else {
                     written.into()
                 };
-                let is_there = place
-                    .set_words(|place| {
-                        let words = Words::shape(
-                            shown.clone(),
-                            place,
-                            font.clone(),
-                            font_size,
-                            ink,
-                            window,
-                        );
-                        ((), words.height().max(font_size * 1.28))
-                    })
-                    .is_some();
-                if !is_there {
-                    // It stays there to be typed into, out of sight.
-                    place.field.origin = viewport.bottom_right();
-                }
+                place.set_words(true, |place| {
+                    let words =
+                        Words::shape(shown.clone(), place, font.clone(), font_size, ink, window);
+                    ((), words.height().max(font_size * 1.28))
+                });
                 let mut field = div()
                     .flex()
                     .flex_col()
@@ -277,7 +280,7 @@ impl Paper {
                     )
                     .height;
                 field.prepaint_at(place.field.origin, window, cx);
-                if is_there && let Some(text) = input.read(cx).drawn_text() {
+                if let Some(text) = input.read(cx).drawn_text() {
                     let caret = input
                         .read(cx)
                         .selections
@@ -291,7 +294,7 @@ impl Paper {
                 frame.field = Some(field);
             } else {
                 frame.words = place
-                    .set_words(|place| {
+                    .set_words(false, |place| {
                         let words = Words::shape(
                             words.clone(),
                             place,
@@ -380,7 +383,7 @@ impl PageLayer for Paper {
         };
         let ink = cx.theme().colors().editor_foreground;
         let layout = place
-            .set_words(|place| {
+            .set_words(false, |place| {
                 let layout =
                     Words::shape(words.clone(), place, font.clone(), font_size, ink, window);
                 let height = layout.height();
@@ -453,6 +456,7 @@ pub(super) fn placement(
             .intersect(&bounds),
         step,
         is_left_out: false,
+        is_over_the_page: false,
         em,
         ground: tint.map_or_else(|| cx.theme().colors().editor_background, |tint| tint.color),
         tint,
@@ -667,7 +671,17 @@ pub(super) fn paint_band(place: Placement, opacity: f32, window: &mut Window) {
         // All of the step stays clear, and what is dimmed begins with what is next.
         Some(step) => {
             let top = place.lit.bottom();
-            (top, step.next_top.unwrap_or(top), place.column_right)
+            let next = step.next_top.unwrap_or(top);
+            if place.is_over_the_page {
+                // Behind all of the words, also where the page ends right below the step.
+                (
+                    top.min(place.field.top()),
+                    next.max(place.field.bottom()),
+                    place.column_right,
+                )
+            } else {
+                (top, next, place.column_right)
+            }
         }
         None => (
             place.line.bottom(),
