@@ -17,6 +17,7 @@ pub enum TextPart {
 
 /// Text that flows with its formulas in it. Build it when the text changes,
 /// and not on every frame.
+#[derive(Clone)]
 pub struct FormulaText {
     pub(crate) words: Vec<Word>,
 }
@@ -39,8 +40,32 @@ impl FormulaText {
         }
     }
 
+    /// A paragraph or a table cell as the note has it: emphasis and formulas are
+    /// drawn, and a link is its words.
+    pub fn from_markdown(markdown: &str) -> Self {
+        let has_marks = |character: char| "*_`$[<=~\\&!#|".contains(character);
+        if !markdown.contains(has_marks) {
+            // A dash or a number alone would be the start of a list.
+            return Self::new(&[TextPart::Text(markdown.to_string().into())]);
+        }
+        Self {
+            words: question_strip::words(markdown),
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.words.is_empty()
+    }
+
+    pub fn word_count(&self) -> usize {
+        self.words.len()
+    }
+
+    /// The first `count` words, with an ellipsis for the others.
+    pub fn cut_after(&self, count: usize) -> Self {
+        Self {
+            words: question_strip::cut_after(&self.words, count).into_owned(),
+        }
     }
 
     /// The words over as many rows as they need, in an element with this font
@@ -155,6 +180,35 @@ pub fn formula_sizes(texts: &[&FormulaText], display: &[SharedString], cx: &App)
         .iter()
         .filter_map(|latex| math_key(latex, MathStyle::Display));
     FormulaSizes(in_text.chain(display.map(|key| size(&key))).collect())
+}
+
+/// A formula as it has been typeset, for a layer that moves it.
+pub struct CachedFormula {
+    pub svg: Arc<[u8]>,
+    /// Its size in shares of the font size, before [`formula_scale`] is applied.
+    ///
+    /// [`formula_scale`]: reading::measures::formula_scale
+    pub width_em: f32,
+    pub height_em: f32,
+}
+
+/// `None` for a formula on a line of its own that has not been typeset. Asks for
+/// nothing: that is what [`set_layer_formulas`] is for.
+pub fn cached_display_formula(latex: &str, cx: &App) -> Option<CachedFormula> {
+    let key = math_key(latex, MathStyle::Display)?;
+    match cx.try_global::<MathCache>()?.entries.get(&key)? {
+        MathEntry::Ready {
+            svg,
+            width_em,
+            height_em,
+            ..
+        } => Some(CachedFormula {
+            svg: svg.clone(),
+            width_em: *width_em,
+            height_em: *height_em,
+        }),
+        _ => None,
+    }
 }
 
 /// Tells the note which formulas the layer of `owner` shows, inside text and on

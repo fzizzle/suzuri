@@ -39,7 +39,7 @@ const MAX_WORDS: usize = 240;
 const ROW_TOLERANCE: f64 = 0.05;
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Question {
+pub struct Question {
     /// Where the question stands in the note.
     pub source: Range<usize>,
     /// What it asks, as Markdown, without what is given for it.
@@ -1116,7 +1116,7 @@ fn candidates(text: &str, headings: &[Heading], callouts: Vec<QuestionCallout>) 
 
 /// The note's questions, in order. One is here once for each of its parts that
 /// a heading below it names, and these follow each other.
-pub(crate) fn questions(text: &str) -> Vec<Question> {
+pub fn questions(text: &str) -> Vec<Question> {
     let Outline { headings, callouts } = outline(text);
     let candidates = candidates(text, &headings, callouts);
     let mut questions = Vec::new();

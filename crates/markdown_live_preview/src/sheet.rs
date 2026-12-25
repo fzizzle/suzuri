@@ -231,7 +231,7 @@ pub(crate) fn toggle(editor: &mut Editor, window: &mut Window, cx: &mut Context<
 
 /// Covers everything after the piece that holds `below`. In a formula of
 /// several rows, everything after the row that holds it.
-pub(crate) fn lay_sheet(
+pub fn lay_sheet(
     editor: &mut Editor,
     below: Anchor,
     window: &mut Window,
@@ -334,7 +334,7 @@ pub(crate) fn uncover_next(
 }
 
 /// Uncovers the whole note. False when there is no sheet.
-pub(crate) fn lift_sheet(editor: &mut Editor, cx: &mut Context<Editor>) -> bool {
+pub fn lift_sheet(editor: &mut Editor, cx: &mut Context<Editor>) -> bool {
     if sheet(editor).is_none() {
         return false;
     }

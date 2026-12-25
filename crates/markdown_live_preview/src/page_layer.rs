@@ -15,13 +15,15 @@ use reading::page::Look;
 pub enum LayerOwner {
     /// The look at a formula while a note is studied.
     Study,
+    /// The stand: one step at a time over the note.
+    Stand,
     /// The voice mode, on top.
     Voice,
 }
 
 /// The layers of a note, each in the place of its owner.
 #[derive(Clone, Default)]
-pub(crate) struct PageLayers([Option<Rc<dyn PageLayer>>; 2]);
+pub(crate) struct PageLayers([Option<Rc<dyn PageLayer>>; 3]);
 
 impl PageLayers {
     pub(crate) fn is_none(&self) -> bool {
@@ -211,6 +213,8 @@ pub(crate) fn draw(
     }
     let mut top = None;
     match strip {
+        // The stand has the question in a line of its own there.
+        Some(DrawnStrip::Top(_)) if layers.0[LayerOwner::Stand as usize].is_some() => {}
         Some(DrawnStrip::Top(strip)) => top = Some(strip),
         Some(DrawnStrip::Foot(strip, _)) if feet.is_empty() => feet.push(strip),
         Some(DrawnStrip::Foot(strip, _)) => {

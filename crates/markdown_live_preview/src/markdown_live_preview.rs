@@ -59,7 +59,8 @@ use beside::Beside;
 use callout_title::CalloutTitle;
 use column::TextRoom;
 pub use formula_text::{
-    FormulaSizes, FormulaText, TextPart, display_formula, formula_sizes, set_layer_formulas,
+    CachedFormula, FormulaSizes, FormulaText, TextPart, cached_display_formula, display_formula,
+    formula_sizes, set_layer_formulas,
 };
 pub use frames_page::{ExportedPage, brackets_on_paper, words_on_paper};
 use note_files::OpenIn;
@@ -70,11 +71,12 @@ pub use page::{
 pub use page_layer::{
     LayerElements, LayerOwner, PageLayer, TextColumn, set_page_layer, text_column, text_font,
 };
+pub use question_strip::{Question, questions as note_questions};
 use reading::{
     measures::{CODE_SCALE, Measures, TABLE_HEADER_WEIGHT},
     page::{Look, Typesetting},
 };
-pub use sheet::covered_from;
+pub use sheet::{covered_from, lay_sheet, lift_sheet};
 
 actions!(
     markdown,
