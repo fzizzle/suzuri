@@ -643,6 +643,21 @@ impl Book {
         })
     }
 
+    /// The reason and the formula of the step that holds this place.
+    pub(crate) fn step_around(
+        &self,
+        position: &Anchor,
+        snapshot: &MultiBufferSnapshot,
+    ) -> Option<(Range<Anchor>, Anchor)> {
+        let step = self.reason_at(position, snapshot).or_else(|| {
+            let offset = position.to_offset(snapshot);
+            self.steps
+                .iter()
+                .find(|step| step.formula.to_offset(snapshot) == offset)
+        })?;
+        Some((step.reason.clone()?, step.formula))
+    }
+
     /// Whether a formula is drawn beside the text at this place.
     pub(crate) fn is_beside_formula(
         &self,

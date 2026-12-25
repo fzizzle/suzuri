@@ -12,8 +12,8 @@ use gpui::{
     size, transparent_black,
 };
 use markdown_live_preview::{
-    LayerElements, PageLayer, Thing, TintedBox, evening_line_bounds, sheet_is_laid, text_column,
-    text_font, tinted_boxes,
+    BookStep, LayerElements, PageLayer, Thing, TintedBox, book_step, evening_line_bounds,
+    sheet_is_laid, text_column, text_font, tinted_boxes,
 };
 use multi_buffer::ToOffset as _;
 use theme::ActiveTheme as _;
@@ -23,6 +23,8 @@ const GAP: Pixels = px(10.);
 const INSET: Pixels = px(3.);
 const BAND_FADE: Pixels = px(40.);
 const CORNER: Pixels = px(16.);
+/// The least width of a margin that takes words, in ems of the text.
+const MARGIN_EMS: f32 = 12.;
 
 #[derive(Clone, Copy)]
 pub(super) enum Scene {
@@ -40,9 +42,16 @@ pub(super) struct Placement {
     pub(super) line: Bounds<Pixels>,
     pub(super) field: Bounds<Pixels>,
     column_left: Pixels,
+    column_right: Pixels,
     ground: Hsla,
     tint: Option<TintedBox>,
     has_sheet: bool,
+    /// The line, and with it all of its step on a page set like a book.
+    pub(super) lit: Bounds<Pixels>,
+    /// Set for a line of such a step, of which the words cover nothing.
+    step: Option<BookStep>,
+    is_left_out: bool,
+    em: Pixels,
 }
 
 impl Placement {
@@ -56,14 +65,60 @@ impl Placement {
     }
 
     fn patch(self, words: Bounds<Pixels>, window: &Window) -> Bounds<Pixels> {
-        let light = self.line.union(&self.pen()).union(&words);
-        let patch = box_at(
+        let light = self.lit.union(&self.pen()).union(&words);
+        let mut patch = box_at(
             light.left() - px(28.),
             light.top() - px(18.),
             light.right() + px(28.),
             light.bottom() + px(18.),
         );
+        if let Some(next) = self.step.and_then(|step| step.next_top) {
+            // The dimming begins with what is next, not in the middle of it.
+            patch.size.height = next.max(words.bottom()) - patch.top();
+        }
         snap(patch.intersect(&self.page), window)
+    }
+
+    /// What the night of the morning leaves as it is, `spread` around it.
+    pub(super) fn hole(self, spread: Pixels) -> Bounds<Pixels> {
+        let mut hole = self.lit.dilate(spread);
+        if let Some(next) = self.step.and_then(|step| step.next_top) {
+            hole.size.height = next - hole.top();
+        }
+        hole
+    }
+
+    /// Puts the field for words as high as `shape` finds them in it. On a step of a book they
+    /// stand below it if there is room up to what is next, else beside the column, else nowhere.
+    pub(super) fn set_words<T>(
+        &mut self,
+        mut shape: impl FnMut(&Self) -> (T, Pixels),
+    ) -> Option<T> {
+        let Some(step) = self.step else {
+            let (words, height) = shape(self);
+            self.field.size.height = height;
+            return Some(words);
+        };
+        self.field.origin.y = self.lit.bottom() + GAP;
+        let (words, height) = shape(self);
+        self.field.size.height = height;
+        if self.field.bottom() <= step.next_top.unwrap_or(self.page.bottom()) {
+            return Some(words);
+        }
+        let left = self.column_right + GAP;
+        let width = self.page.right() - INSET - left;
+        if width >= self.em * MARGIN_EMS {
+            self.field = Bounds::new(point(left, self.line.top()), size(width, height));
+            let (words, height) = shape(self);
+            self.field.size.height = height;
+            if self.field.bottom() <= self.page.bottom() {
+                return Some(words);
+            }
+        }
+        self.field.origin = point(self.lit.left(), self.lit.bottom());
+        self.field.size.height = px(0.);
+        self.is_left_out = true;
+        None
     }
 }
 
@@ -180,6 +235,29 @@ impl Paper {
             && let Some((font, font_size)) = self.face.borrow().clone()
         {
             if let Some(input) = input {
+                let written = input.read(cx).text(cx);
+                let shown = if written.is_empty() {
+                    SharedString::from(super::QUESTION)
+                } else {
+                    written.into()
+                };
+                let is_there = place
+                    .set_words(|place| {
+                        let words = Words::shape(
+                            shown.clone(),
+                            place,
+                            font.clone(),
+                            font_size,
+                            ink,
+                            window,
+                        );
+                        ((), words.height().max(font_size * 1.28))
+                    })
+                    .is_some();
+                if !is_there {
+                    // It stays there to be typed into, out of sight.
+                    place.field.origin = viewport.bottom_right();
+                }
                 let mut field = div()
                     .flex()
                     .flex_col()
@@ -199,7 +277,7 @@ impl Paper {
                     )
                     .height;
                 field.prepaint_at(place.field.origin, window, cx);
-                if let Some(text) = input.read(cx).drawn_text() {
+                if is_there && let Some(text) = input.read(cx).drawn_text() {
                     let caret = input
                         .read(cx)
                         .selections
@@ -212,8 +290,20 @@ impl Paper {
                 }
                 frame.field = Some(field);
             } else {
-                frame.words = Words::shape(words, &place, font, font_size, ink, window);
-                place.field.size.height = frame.words.height();
+                frame.words = place
+                    .set_words(|place| {
+                        let words = Words::shape(
+                            words.clone(),
+                            place,
+                            font.clone(),
+                            font_size,
+                            ink,
+                            window,
+                        );
+                        let height = words.height();
+                        (words, height)
+                    })
+                    .unwrap_or_default();
             }
             frame.place = Some(place);
         }
@@ -280,16 +370,23 @@ impl PageLayer for Paper {
             self.keep_visible(page, line, note, window);
         }
         let boxes = tinted_boxes(note, cx);
-        let place =
-            line.map(|line| placement(page, line, note, &boxes, &font, font_size, window, cx));
+        let step = book_step(note, &self.line, cx);
+        let place = line
+            .map(|line| placement(page, line, step, note, &boxes, &font, font_size, window, cx));
         self.place.set(place);
         self.boxes.replace(boxes);
         let Some((words, mut place)) = resting.zip(place) else {
             return LayerElements::default();
         };
         let ink = cx.theme().colors().editor_foreground;
-        let layout = Words::shape(words, &place, font, font_size, ink, window);
-        place.field.size.height = layout.height();
+        let layout = place
+            .set_words(|place| {
+                let layout =
+                    Words::shape(words.clone(), place, font.clone(), font_size, ink, window);
+                let height = layout.height();
+                (layout, height)
+            })
+            .unwrap_or_default();
         let words = self.resting_words.clone();
         LayerElements {
             over_page: Some(
@@ -322,6 +419,7 @@ impl PageLayer for Paper {
 pub(super) fn placement(
     page: &TextOverlayContext,
     line: Bounds<Pixels>,
+    step: Option<BookStep>,
     note: &Entity<Editor>,
     boxes: &[TintedBox],
     font: &Font,
@@ -349,6 +447,13 @@ pub(super) fn placement(
             size((right - left).max(px(1.)), font_size * 1.28),
         ),
         column_left,
+        column_right: column_left + column.width,
+        lit: step
+            .map_or(line, |step| line.union(&step.bounds))
+            .intersect(&bounds),
+        step,
+        is_left_out: false,
+        em,
         ground: tint.map_or_else(|| cx.theme().colors().editor_background, |tint| tint.color),
         tint,
         has_sheet: sheet_is_laid(note.read(cx)),
@@ -499,7 +604,7 @@ impl Frame {
         }
     }
     fn paint_plates(&self, place: Placement, dusk: f32, window: &mut Window) {
-        let line = snap(place.line, window);
+        let line = snap(place.lit, window);
         for plate in around(self.viewport, line) {
             if plate.is_empty() {
                 continue;
@@ -555,10 +660,24 @@ pub(super) fn night_ground(ground: Hsla, ink: Hsla) -> Hsla {
 }
 
 pub(super) fn paint_band(place: Placement, opacity: f32, window: &mut Window) {
-    let bottom = place.field.bottom().min(place.page.bottom());
-    let top = place.line.bottom();
+    if place.is_left_out {
+        return;
+    }
+    let (top, bottom, right) = match place.step {
+        // All of the step stays clear, and what is dimmed begins with what is next.
+        Some(step) => {
+            let top = place.lit.bottom();
+            (top, step.next_top.unwrap_or(top), place.column_right)
+        }
+        None => (
+            place.line.bottom(),
+            place.field.bottom(),
+            place.field.right(),
+        ),
+    };
+    let bottom = bottom.min(place.page.bottom());
     let left = place.column_left - INSET;
-    let right = place.field.right() + INSET;
+    let right = right + INSET;
     let ground = place.ground.opacity(opacity);
     let paint = |window: &mut Window, strip: Bounds<Pixels>, background: gpui::Background| {
         if let Some(tint) = place.tint {
