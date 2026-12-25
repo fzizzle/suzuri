@@ -49,13 +49,16 @@ The layers add up like two resistances in a row, so that the wool, whose $\lambd
 The temperature outside is given, and with it the flux to the hall. From there one goes backwards through the wall until the wool is thick enough.
 ";
 
+/// How often one has to press Down to get into the second formula.
+const FORMULA_ROW: usize = 15;
+
 fn main() -> Result<()> {
     zlog::init();
     let output: PathBuf = std::env::args_os()
         .nth(1)
         .context("give a folder for the pictures")?
         .into();
-    // One of the three, so that they can be drawn side by side.
+    // One of them, so that they can be drawn side by side.
     let only = std::env::args().nth(2);
     std::fs::create_dir_all(&output)?;
     let data = tempfile::tempdir_in(&output)?;
@@ -67,6 +70,7 @@ fn main() -> Result<()> {
     for (name, theme, dimensions) in [
         ("night", "Suzuri Dark", wide),
         ("day", "Suzuri Light", wide),
+        ("writing", "Suzuri Dark", wide),
         ("narrow", "Suzuri Dark", size(px(560.), px(800.))),
     ] {
         if only.as_ref().is_some_and(|only| only != name) {
@@ -107,7 +111,14 @@ impl Stage {
                 let settings = r#"{
                     "theme": "THEME",
                     "scrollbar": { "show": "never" },
-                    "gutter": { "line_numbers": false, "folds": false },
+                    "git": { "git_gutter": "hide" },
+                    "gutter": {
+                        "line_numbers": false,
+                        "folds": false,
+                        "runnables": false,
+                        "breakpoints": false,
+                        "bookmarks": false
+                    },
                     "markdown_live_preview": {
                         "reading": { "font_family": "Crimson", "font_size": 21, "column_width": 30 }
                     }
@@ -203,7 +214,14 @@ impl Stage {
         self.wait(600)?;
 
         self.open_note()?;
-        self.dispatch(ToggleReadingMode)?;
+        if self.name == "writing" {
+            // Into the formula of the second question.
+            for _ in 0..FORMULA_ROW {
+                self.press("down")?;
+            }
+        } else {
+            self.dispatch(ToggleReadingMode)?;
+        }
         self.wait(600)?;
         self.shot("page")?;
         self.dispatch(suzuri_line::Open)?;

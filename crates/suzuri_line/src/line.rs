@@ -92,7 +92,7 @@ enum Phase {
     /// What was found stays where it is, and its page comes in around it.
     Arriving {
         note: Entity<Editor>,
-        place: Anchor,
+        place: Range<Anchor>,
         row: Option<Row>,
         y: Glide,
         veil: Glide,
@@ -699,7 +699,7 @@ impl TheLine {
         });
         self.phase = Phase::Arriving {
             note,
-            place: place.start,
+            place,
             row,
             y: glide,
             veil,
@@ -750,7 +750,7 @@ impl TheLine {
             } => {
                 let y_now = px(y.value(now));
                 note.update(cx, |note, cx| {
-                    note.scroll_text_to_window_y(*place, y_now, cx)
+                    note.scroll_text_to_window_y(place.start, y_now, cx)
                 });
                 !y.is_over(now) || !veil.is_over(now)
             }
@@ -785,7 +785,8 @@ impl TheLine {
             let mut veils = vec![(page, background.opacity(veil.value(now)))];
             let mut elements = Vec::new();
             if let Some(row) = row.as_ref().filter(|_| !veil.is_over(now)) {
-                let own = markdown_live_preview::drawn_line(note, *place, window, cx);
+                let own = markdown_live_preview::drawn_line(note, place.start, window, cx);
+                let end = markdown_live_preview::drawn_line(note, place.end, window, cx);
                 if let Some(own) = own.filter(|own| (own.top() - px(y.value(now))).abs() > px(1.)) {
                     // A short note does not go as far as that.
                     y.turn_to(own.top().into());
@@ -794,13 +795,16 @@ impl TheLine {
                 let available = size(column.width.into(), AvailableSpace::MinContent);
                 let measured = piece.layout_as_root(available, window, cx);
                 let place = point(column.left, px(y.value(now)));
-                // It stands there once, and not a second time on its page under it.
-                let own = own.map(|own| own.origin);
-                veils.extend(
-                    own.into_iter()
-                        .chain([place])
-                        .map(|origin| (Bounds::new(origin, measured), background)),
-                );
+                // It stands there once, and not a second time on its page under it, where the line of
+                // the cursor may show its marks.
+                let own = own.zip(end).map(|(own, end)| {
+                    Bounds::from_corners(
+                        point(page.left(), own.top()),
+                        point(page.right(), end.bottom()),
+                    )
+                });
+                let cover = own.into_iter().chain([Bounds::new(place, measured)]);
+                veils.extend(cover.map(|bounds| (bounds, background)));
                 elements.push((piece, place));
             }
             return Some(Drawing {
