@@ -43,7 +43,8 @@ pub(super) fn unknown_word(
     let unknown = unknown?;
     Some(
         div()
-            .id(id)
+            // The line of a mismatch has the plain one, and may be there as well.
+            .id((id.into(), "unknown"))
             .debug_selector(|| "mdlp-unknown-command".into())
             .absolute()
             .top_0()
