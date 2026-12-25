@@ -418,3 +418,47 @@ async fn test_the_line_opens_in_an_empty_window(cx: &mut TestAppContext) {
     open_line(cx);
     assert_eq!(desk.found(cx), ["Contraintes"]);
 }
+
+#[gpui::test]
+async fn test_a_piece_of_the_open_note_is_found_and_clicked(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let note = desk.open_note(cx).await;
+    open_line(cx);
+    cx.simulate_input("nothing is stored");
+    wait(700, cx);
+    assert_eq!(desk.found(cx).first().map(String::as_str), Some("Kiln"));
+    let row = cx.debug_bounds("the-line-row-0").expect("it is found");
+    cx.simulate_click(row.center(), Modifiers::none());
+    wait(3000, cx);
+    assert!(desk.line(cx).is_none());
+    let after = before(&note, cx);
+    assert!(after.is_focused);
+    assert_eq!(after.cursor, TextPoint::new(8, 0));
+    assert_eq!(after.text, NOTE);
+    // The page is closed again.
+    let line_at = |row, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            let snapshot = note.read(cx).buffer().read(cx).snapshot(cx);
+            let place = snapshot.anchor_before(TextPoint::new(row, 0));
+            markdown_live_preview::drawn_line(&note, place, window, cx).expect("it is drawn")
+        })
+    };
+    let (above, below) = (line_at(6, cx), line_at(8, cx));
+    assert!(below.top() - above.bottom() < above.size.height * 2.);
+}
+
+#[gpui::test]
+async fn test_without_motion_all_is_there_at_once(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let note = desk.open_note(cx).await;
+    let was = before(&note, cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    cx.dispatch_action(Open);
+    wait(60, cx);
+    let question = cx.debug_bounds(QUESTION).expect("the line is open");
+    wait(500, cx);
+    assert_eq!(cx.debug_bounds(QUESTION), Some(question));
+    press("escape", cx);
+    assert!(desk.line(cx).is_none());
+    assert_eq!(before(&note, cx), was);
+}
