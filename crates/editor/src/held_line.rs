@@ -78,6 +78,12 @@ impl Editor {
         cx.notify();
     }
 
+    /// Whether a line is held now. Nothing else may put the page back meanwhile, as that is a
+    /// scroll, which ends it.
+    pub fn holds_line(&self) -> bool {
+        self.scroll_manager.held_line.is_some()
+    }
+
     pub(crate) fn keep_held_line(
         &mut self,
         map: &DisplaySnapshot,

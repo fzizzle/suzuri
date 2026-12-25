@@ -149,11 +149,12 @@ fn hold(place: Place, editor: &mut Editor, window: &Window, cx: &mut Context<Edi
 }
 
 /// The window of a page that stands still. The editor itself sees to a place it was opened at,
-/// which it knows from when the page was whole.
+/// which it knows from when the page was whole, and to a line it holds while text comes in.
 fn held_in(note: &Editor) -> Option<WindowId> {
     let reading = &note.addon::<LivePreviewAddon>()?.reading;
     let is_moving = reading.glide.is_some() || reading.edge.travel.purpose().is_some();
-    let stands = is_reading(note) && !is_moving && note.opened_text().is_none();
+    let is_held = note.opened_text().is_some() || note.holds_line();
+    let stands = is_reading(note) && !is_moving && !is_held;
     reading.window.filter(|_| stands)
 }
 
