@@ -20,6 +20,7 @@ ratex-layout.workspace = true
 ratex-parser.workspace = true
 ratex-svg = { workspace = true, features = ["embed-fonts"] }
 ratex-types.workspace = true
+svgtypes.workspace = true
 usvg.workspace = true
 
 [dev-dependencies]
