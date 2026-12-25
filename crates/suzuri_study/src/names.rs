@@ -488,6 +488,8 @@ pub(crate) struct Words {
     means: Option<FormulaText>,
     sub: Option<FormulaText>,
     value: Option<FormulaText>,
+    /// The agent said it, and not the note.
+    pub(crate) is_agents: bool,
 }
 
 impl Words {
@@ -497,6 +499,7 @@ impl Words {
             means: text(&name.means),
             sub: name.sub.as_deref().and_then(text),
             value: name.value.as_deref().and_then(text),
+            is_agents: name.is_agents,
         }
     }
 
@@ -626,8 +629,11 @@ fn label(
         ink,
         quiet,
     } = look;
+    let slanted = words.is_agents.then(|| font.clone().italic());
+    let font = slanted.as_ref().unwrap_or(font);
     let text = |words: &FormulaText, size: Pixels, color: Hsla| {
         div()
+            .when_some(slanted.clone(), |text, slanted| text.font(slanted))
             .text_size(size)
             .line_height(size * 1.27)
             .child(words.render_centred(column, font, size, color, size * 0.27, window, cx))
@@ -1222,7 +1228,9 @@ impl Laid {
         let targets = targets(side, &parts, &labels, 4. * unit);
         let pieces = pieces(side, &parts);
         let entries = parts.labels.iter().map(|label| label.entry);
-        let places = colours::places(&entries.collect::<Vec<_>>());
+        let places = colours::places_behind(&entries.collect::<Vec<_>>(), |entry| {
+            words.get(&entry).is_some_and(|words| words.is_agents)
+        });
         Self {
             parts,
             labels,

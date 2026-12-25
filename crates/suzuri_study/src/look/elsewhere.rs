@@ -172,6 +172,7 @@ fn line_elsewhere(offset: usize) -> Stop {
     Stop {
         line: Line::Elsewhere(offset),
         step: None,
+        words: false,
         leans: false,
         names: false,
         elsewhere: true,
@@ -351,7 +352,7 @@ impl NoteStudy {
         };
         let (y, is_pointed) = looked_at(seen, has_pointer_moved, window);
         let reach = Measures::new(cx).line_height() * REACH;
-        let away = own.and_then(|stop| {
+        let away = own.filter(|stop| !stop.is_words_alone()).and_then(|stop| {
             let page = Page::new(study, &editor, cx);
             let bounds = bounds_of_line(stop.line, study, &page, &editor, cx)?;
             Some(px(distance(bounds, y).0))

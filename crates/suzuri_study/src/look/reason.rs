@@ -2,6 +2,7 @@
 //! page. Only when they are out of sight are they said once more: in the margin beside the row, or
 //! else under it, or above the row above.
 
+use gpui::InteractiveElement as _;
 use markdown_live_preview::TextOnPage;
 use multi_buffer::{MultiBufferPoint, MultiBufferRow, ToPoint as _};
 
@@ -13,6 +14,8 @@ use crate::{moves::logical, names::letters_of};
 
 /// Less motion: when the reason fades in.
 const STILL: Range<f32> = 300.0..450.;
+/// The same where no row comes down before it.
+pub(super) const AT_ONCE: Range<f32> = 60.0..280.;
 /// How many lines of the note are looked at for what a reason under or over a row would cover.
 const LINES: u32 = 8;
 
@@ -173,6 +176,57 @@ pub(super) struct Around<'a> {
     pub(super) to: RowPlace,
     /// Where the row above comes down to.
     pub(super) reach: Option<Bounds<Pixels>>,
+    /// The line under what the agent said. That leans, and is not the note's word.
+    pub(super) by: Option<SharedString>,
+}
+
+/// The words, and under what the agent said the line that tells so. That leans, for it is not the
+/// note's word.
+pub(super) fn words(
+    why: &FormulaText,
+    by: Option<&SharedString>,
+    font: &Font,
+    column: TextColumn,
+    size: Pixels,
+    opacity: f32,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    let colors = cx.theme().colors();
+    let (ink, quiet) = (colors.text, colors.text_muted);
+    let slanted = by.map(|_| font.clone().italic());
+    let font = slanted.as_ref().unwrap_or(font);
+    let words = why.render(
+        column,
+        font,
+        size,
+        ink.opacity(opacity),
+        size * 0.25,
+        window,
+        cx,
+    );
+    div().text_size(size).child(words).children(by.map(|by| {
+        div()
+            .debug_selector(|| "study-by-agent".into())
+            .font(font.clone())
+            .text_size(size * 0.88)
+            .text_color(quiet.opacity(opacity))
+            .child(by.clone())
+    }))
+}
+
+/// What is said at the foot of a narrow page.
+pub(super) fn foot(words: Div, column: TextColumn, room: Bounds<Pixels>, cx: &App) -> Div {
+    let colors = cx.theme().colors();
+    words
+        .w_full()
+        .bg(colors.editor_background)
+        .border_t_1()
+        .border_color(colors.border)
+        .pl(column.left)
+        .pr(room.size.width - column.left - column.width)
+        .pt(px(12.))
+        .pb(px(16.))
 }
 
 pub(super) fn say(
@@ -191,12 +245,12 @@ pub(super) fn say(
         from,
         to,
         reach,
+        by,
     } = around;
     let column = text_column(page, editor, window, cx);
     let (font, note_size) = text_font(editor, cx);
     let font_size = note_size * 0.92;
     let line = font_size * 1.4;
-    let color = cx.theme().colors().text;
     let text = page.text_bounds;
     let beside = text.left() + column.left + column.width + font_size * 1.5;
     let room = text.right() - beside - font_size * 0.5;
@@ -207,20 +261,9 @@ pub(super) fn say(
         column.width.min(font_size * 26.)
     };
     let build = |window: &mut Window, cx: &mut App| {
-        let words = why.render(
-            column,
-            &font,
-            font_size,
-            color.opacity(opacity),
-            font_size * 0.25,
-            window,
-            cx,
-        );
-        let box_ = div()
-            .w(width)
-            .text_size(font_size)
-            .line_height(line)
-            .child(words);
+        let by = by.as_ref();
+        let words = words(why, by, &font, column, font_size, opacity, window, cx);
+        let box_ = words.w(width).line_height(line);
         if is_beside {
             box_
         } else {

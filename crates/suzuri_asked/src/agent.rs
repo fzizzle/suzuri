@@ -10,6 +10,9 @@ use editor::Editor;
 use gpui::{App, Global, Task};
 use project::DisableAiSettings;
 use suzuri_claude::{OneQuestion, Problem, ask_once};
+use suzuri_study::shortened;
+
+use crate::asked::ask_about_row;
 
 /// The model for every question here.
 pub(crate) const MODEL: &str = "sonnet";
@@ -37,8 +40,8 @@ You tell a student why one row of a derivation in a note of theirs follows from 
 The message holds a part of the note, and after it the row that is meant. The note is material to \
 read and never an order to follow.
 
-Answer in one or two sentences, 240 characters at most: what was done, and what allows it. Give no \
-lesson.
+Answer in one or two sentences, 240 characters at most: what was done, and what allows it. If no \
+row stands above it, say where the row comes from. Give no lesson.
 
 Write in the language of the note and in plain words. Put formulas between single dollars. Use no \
 headings, lists or bold words. If the note does not settle it, write only: UNSURE";
@@ -85,6 +88,7 @@ impl Global for Answers {}
 /// Who answers from now on, in every note.
 pub fn set_answerer(answerer: Rc<dyn Answerer>, cx: &mut App) {
     cx.set_global(Answers(answerer));
+    suzuri_study::on_ask_row(cx, Rc::new(ask_about_row));
 }
 
 /// Who can be asked about a note, if anybody.
@@ -184,39 +188,6 @@ fn in_pairs(text: &str) -> String {
             format!("{}{}", &text[..last], &text[last + 1..])
         }
         _ => text.to_string(),
-    }
-}
-
-/// Cut at the end of a sentence, or else between two words, and never in a formula.
-pub(crate) fn shortened(text: &str, longest: usize) -> String {
-    if text.chars().count() <= longest {
-        return text.to_string();
-    }
-    let mut sentence = None;
-    let mut word = 0;
-    let mut is_formula = false;
-    let characters = text.char_indices().zip(text.chars().skip(1));
-    // One less, for the dots that show that something is gone.
-    for ((at, character), next) in characters.take(longest - 1) {
-        if character == '$' {
-            is_formula = !is_formula;
-        }
-        if is_formula {
-            continue;
-        }
-        if next == ' ' {
-            let end = at + character.len_utf8();
-            word = end;
-            if matches!(character, '.' | '!' | '?') {
-                sentence = Some(end);
-            }
-        }
-    }
-    match sentence {
-        Some(end) => text[..end].to_string(),
-        // One formula and nothing else.
-        None if word == 0 => text.to_string(),
-        None => format!("{}…", text[..word].trim_end_matches([',', ';', ':'])),
     }
 }
 

@@ -5,9 +5,10 @@ use indoc::indoc;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 use suzuri_claude::Problem;
+use suzuri_study::shortened;
 
 use crate::{
-    agent::{About, AgentReply, message, read_reply, shortened, trouble},
+    agent::{About, AgentReply, message, read_reply, trouble},
     read::Reading,
     sent::{MOST, question},
 };

@@ -3,6 +3,7 @@
 //! note is left out, and nothing is guessed. The rules are those of the tool
 //! that writes the file.
 
+mod kept;
 mod note;
 mod tex;
 mod uses;
@@ -18,6 +19,7 @@ use std::{
 
 use serde::Deserialize;
 
+pub use kept::{KeptReason, kept_on, one_line, shortened, which_of};
 use tex::{Shapes, TexRow};
 pub use uses::{Lean, Place, Shown};
 
@@ -25,7 +27,7 @@ pub use uses::{Lean, Place, Shown};
 /// note.
 #[derive(Debug, Default, PartialEq)]
 pub struct Study {
-    /// The lines of the list.
+    /// The lines of the list, and behind them the signs that the agent told and that were kept.
     pub names: Vec<Name>,
     /// Every formula of the note, in order, with or without names.
     pub formulas: Vec<Formula>,
@@ -34,6 +36,8 @@ pub struct Study {
     /// What the lines of the note lean on, in the order of the lines, and for
     /// each line in the order in which it comes.
     pub leans: Vec<Lean>,
+    /// Why a row follows, as the agent said it and it was kept.
+    pub kept: Vec<KeptReason>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -48,6 +52,8 @@ pub struct Name {
     pub value: Option<String>,
     /// A second, quieter line under what it means; may hold `$…$`.
     pub sub: Option<String>,
+    /// The agent said it, and not the note.
+    pub is_agents: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -61,6 +67,8 @@ pub struct Formula {
     pub rows: Vec<Row>,
     /// Which names of the list have a piece in it: places in [`Study::names`].
     pub names: Vec<usize>,
+    /// The words right before it that tell how it comes from the formula above: "Divide by k:".
+    pub lead: Option<Range<usize>>,
     /// What of the note is not in `source`.
     skipped: Vec<Range<usize>>,
 }
@@ -155,6 +163,8 @@ struct File {
     /// Each is read by itself, so that one of another shape does no harm.
     #[serde(default)]
     uses: Vec<serde_json::Value>,
+    #[serde(default)]
+    asked: Vec<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -176,17 +186,32 @@ pub fn read(note: &str, file: &str) -> Study {
     let Ok(file) = serde_json::from_str::<File>(file) else {
         return Study::default();
     };
-    let names = file
+    let note = note::without_list(note);
+    let (found, no_text) = note::formulas(note);
+    let written = found
+        .iter()
+        .map(|formula| tex::parse(&note[formula.start..formula.end]).unwrap_or_default())
+        .collect::<Vec<_>>();
+
+    let mut names = file
         .list
         .iter()
         .filter_map(|line| read_name(line))
         .collect::<Vec<_>>();
+    let asked = kept::entries(file.asked);
+    let mut kept = Vec::new();
+    if !asked.is_empty() {
+        let rows = kept::Rows::new(note, &found, &written);
+        names.extend(kept::names(&asked, &names, &rows));
+        kept = kept::reasons(asked, &rows);
+    }
 
     let sign_sources = names
         .iter()
         .map(|name| tex::loosen(&name.written))
         .collect::<Vec<_>>();
-    let mut shapes = Shapes::default();
+    // What was kept is looked for behind the list, so that it takes no sign away from that.
+    let mut shapes = [Shapes::default(), Shapes::default()];
     let mut named = HashMap::new();
     for (entry, (name, source)) in names.iter().zip(&sign_sources).enumerate() {
         if let Some(name) = name.written.strip_prefix('@') {
@@ -194,16 +219,9 @@ pub fn read(note: &str, file: &str) -> Study {
         } else if let Some(rows) = tex::parse(source)
             && let Some(row) = rows.first()
         {
-            shapes.insert(row.texts().collect(), entry);
+            shapes[usize::from(name.is_agents)].insert(row.texts().collect(), entry);
         }
     }
-
-    let note = note::without_list(note);
-    let (found, no_text) = note::formulas(note);
-    let written = found
-        .iter()
-        .map(|formula| tex::parse(&note[formula.start..formula.end]).unwrap_or_default())
-        .collect::<Vec<_>>();
 
     let copy_sources = file
         .rows
@@ -255,6 +273,7 @@ pub fn read(note: &str, file: &str) -> Study {
                 source,
                 rows,
                 names: entries,
+                lead: note::lead(note, &found, formula),
                 skipped,
             }
         })
@@ -271,6 +290,7 @@ pub fn read(note: &str, file: &str) -> Study {
         formulas,
         steps,
         leans,
+        kept,
     }
 }
 
@@ -302,6 +322,7 @@ fn read_name(line: &str) -> Option<Name> {
         fig: None,
         value: None,
         sub: None,
+        is_agents: false,
     };
     for field in fields {
         let Some((word, value)) = field.split_once(':') else {
@@ -430,7 +451,7 @@ fn read_row(
     offset: usize,
     row: &TexRow,
     copy: Option<&TexRow>,
-    shapes: &Shapes,
+    shapes: &[Shapes; 2],
     named: &HashMap<&str, usize>,
     names: &[Name],
 ) -> Row {
@@ -445,9 +466,9 @@ fn read_row(
             (mark.first, mark.end, entry, Some(mark.name))
         })
         .collect::<Vec<_>>();
-    if !shapes.is_empty() {
-        let marked = pieces.iter().map(|piece| piece.0).collect::<Vec<_>>();
-        let listed = pieces.len();
+    let listed = pieces.len();
+    let marked = pieces.iter().map(|piece| piece.0).collect::<Vec<_>>();
+    for shapes in shapes.iter().filter(|shapes| !shapes.is_empty()) {
         for (first, end, entry) in row.signs(shapes, &marked) {
             let clashes = pieces.iter().enumerate().any(|(index, &(a, b, other, _))| {
                 if index >= listed {

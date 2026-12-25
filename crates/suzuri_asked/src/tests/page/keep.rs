@@ -9,7 +9,7 @@ use super::{
 use crate::{
     agent::{About, AgentQuestion, AgentReply},
     asked::AGENT_AFTER,
-    keep::{Entry, entries, kept_on, with_entry},
+    keep::{Entry, entries, with_entry},
     remembered::{PER_NOTE, recall, remember},
 };
 
@@ -156,7 +156,7 @@ async fn enter_keeps_it_in_the_second_file_only(cx: &mut TestAppContext) {
     desk.keys("enter");
     assert_eq!(desk.is_kept(), (false, true));
     let two = desk.second_file().await.expect("the second file");
-    let signs = entries(&two).into_iter().map(|entry| entry.sign);
+    let signs = entries(&two).into_iter().filter_map(|entry| entry.sign);
     assert_eq!(
         signs.collect::<Vec<_>>(),
         [r"\ddot{\theta}", r"\dot{\theta}"]
@@ -327,8 +327,9 @@ async fn a_kept_answer_goes_with_its_row(cx: &mut TestAppContext) {
 #[test]
 fn a_sign_stands_once_in_the_list() {
     let entry = |sign: &str, says: &str| Entry {
-        sign: sign.into(),
+        sign: Some(sign.into()),
         row: "k u_2 = F".into(),
+        nth: None,
         name: None,
         says: says.into(),
         by: "agent".into(),
@@ -359,6 +360,6 @@ fn a_kept_answer_has_its_day() {
         ("2026-12-25", "From the agent, kept 25 December 2026."),
         ("soon", "From the agent, kept with the note."),
     ] {
-        assert_eq!(kept_on(day, today), line);
+        assert_eq!(suzuri_study::kept_on(day, today), line);
     }
 }

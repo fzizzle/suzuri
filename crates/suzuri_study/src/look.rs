@@ -11,6 +11,8 @@ mod leans;
 mod reason;
 mod row;
 mod struck;
+pub(crate) mod unknown;
+mod words;
 
 use std::{
     any::Any,
@@ -48,6 +50,7 @@ use self::{
     elsewhere::{FromElsewhere, looked_at},
     leans::{Leaning, Stage},
     reason::InPlace,
+    unknown::{Nothing, Silence},
 };
 use crate::{
     Formula, KeepLook, LookAtRow, NextRow, RowAt, Study,
@@ -217,8 +220,8 @@ enum Key {
     Turning,
     /// Down, and not yet for long enough.
     Waiting {
-        /// The row that is meant, when nothing is known of it.
-        unknown: Option<Thing>,
+        /// The row that is meant, when there is nothing to show for it, and why.
+        silent: Option<(Thing, Silence)>,
         _timer: Task<()>,
     },
     /// Down, with the look open.
@@ -274,6 +277,10 @@ struct Look {
     bands: Bands,
     former: Option<Former>,
     why: Option<Rc<FormulaText>>,
+    /// Where its words stand in the note.
+    said: Option<Range<usize>>,
+    /// The line under it, where the agent said it.
+    by: Option<SharedString>,
     /// The words of the names of the row, by their line in the list.
     words: Rc<HashMap<usize, Words>>,
     /// Set while the names of the row are up.
@@ -304,6 +311,8 @@ impl Look {
             bands: Bands::default(),
             former: None,
             why: None,
+            said: None,
+            by: None,
             words: Rc::default(),
             naming: (stage == Stage::Names).then(|| Naming::new(None, None, now)),
             leaning: (stage == Stage::Leans).then(|| Leaning::new(study, stop.line)),
@@ -437,6 +446,8 @@ pub(crate) struct NoteStudy {
     /// The name of the key that is down.
     held_key: String,
     look: Option<Look>,
+    /// Said while Space is held on a row that there is nothing to show for.
+    nothing: Option<Nothing>,
     leaving: Option<Task<()>>,
     /// Where the reader was before each thing they went to, for Escape.
     ways_back: Vec<WayBack>,
@@ -524,12 +535,22 @@ struct Stop {
     line: Line,
     /// The move that ends in it.
     step: Option<usize>,
+    /// There are words for it that no move goes with.
+    words: bool,
     /// It leans on something.
     leans: bool,
     /// It has signs with names.
     names: bool,
     /// It needs something from another place, which is ready.
     elsewhere: bool,
+}
+
+impl Stop {
+    /// Its words are all there is. Most formulas have some, so they only count for a row that is
+    /// meant, or where nothing else is near. Tab passes them by.
+    fn is_words_alone(&self) -> bool {
+        self.words && self.step.is_none() && !self.leans && !self.names && !self.elsewhere
+    }
 }
 
 /// Whether a line of the list has anything to say about its sign.
@@ -563,7 +584,10 @@ pub(crate) fn has_anything(study: &Study) -> bool {
     !study.steps.is_empty()
         || !study.leans.is_empty()
         || study.formulas.iter().enumerate().any(|(formula, read)| {
-            (0..read.rows.len()).any(|row| !entries_of(study, RowAt { formula, row }).is_empty())
+            (0..read.rows.len()).any(|row| {
+                let at = RowAt { formula, row };
+                !entries_of(study, at).is_empty() || words::has_words(study, at)
+            })
         })
 }
 
@@ -729,11 +753,12 @@ impl Page {
                 let stop = Stop {
                     line: Line::Row(at),
                     step,
+                    words: words::has_words(study, at),
                     leans: leans::is_leaning(study, at),
                     names: !entries_of(study, at).is_empty(),
                     elsewhere: false,
                 };
-                (step.is_some() || stop.leans || stop.names).then_some((at, stop))
+                (step.is_some() || stop.words || stop.leans || stop.names).then_some((at, stop))
             })
             .collect::<Vec<_>>();
         stops.sort_by_key(|(at, _)| *at);
@@ -741,7 +766,14 @@ impl Page {
     }
 
     /// The row at `y` or nearest to it that there is something to look at, with how far it is.
-    fn row_near(&self, study: &Study, y: Pixels, reach: Pixels) -> Option<(Stop, (f32, f32))> {
+    /// Either of those that have only words, or of the others.
+    fn row_near(
+        &self,
+        study: &Study,
+        y: Pixels,
+        reach: Pixels,
+        is_words_alone: bool,
+    ) -> Option<(Stop, (f32, f32))> {
         let distance = |bounds: Bounds<Pixels>| distance(bounds, y);
         let nearest_formula = self
             .formulas
@@ -752,6 +784,7 @@ impl Page {
         let mut stops = self
             .rows_to_look_at(study)
             .into_iter()
+            .filter(|(_, stop)| stop.is_words_alone() == is_words_alone)
             .filter_map(|(at, stop)| {
                 let row = self.rows.get(&at)?;
                 Some((stop, row.formula, distance(row.bounds)))
@@ -773,7 +806,7 @@ impl Page {
         reach: Pixels,
         cx: &App,
     ) -> Option<Stop> {
-        let row = self.row_near(study, y, reach);
+        let row = self.row_near(study, y, reach, false);
         let text = leans::text_in_sight(study, editor, self.seen, cx)
             .into_iter()
             .map(|(stop, bounds)| (stop, distance(bounds, y)))
@@ -782,7 +815,7 @@ impl Page {
         match (row, text) {
             (Some(row), Some(text)) if nearer(text.1, row.1).is_lt() => Some(text.0),
             (Some((stop, _)), _) | (None, Some((stop, _))) => Some(stop),
-            (None, None) => None,
+            (None, None) => Some(self.row_near(study, y, reach, true)?.0),
         }
     }
 
@@ -1066,6 +1099,7 @@ impl NoteStudy {
             key: Key::Free,
             held_key: String::new(),
             look: None,
+            nothing: None,
             leaving: None,
             ways_back: Vec::new(),
             arrived: None,
@@ -1204,8 +1238,8 @@ impl NoteStudy {
         let Some(stop) = stop else {
             if row.is_some() {
                 self.drop_look(cx);
-                let unknown = self.if_unknown(row.filter(|_| !is_needing), cx);
-                self.wait_for_hold(unknown, window, cx);
+                let silent = self.why_silent(row.filter(|_| !is_needing), cx);
+                self.wait_for_hold(silent, window, cx);
                 return true;
             }
             self.watch_keys(window, cx);
@@ -1240,13 +1274,13 @@ impl NoteStudy {
     /// Tells a tap from a key that is held.
     fn wait_for_hold(
         &mut self,
-        unknown: Option<Thing>,
+        silent: Option<(Thing, Silence)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.watch_keys(window, cx);
         self.key = Key::Waiting {
-            unknown,
+            silent,
             _timer: cx.spawn(async move |note, cx| {
                 cx.background_executor().timer(HOLD).await;
                 note.update(cx, |note, cx| note.held_long_enough(cx)).ok();
@@ -1289,15 +1323,18 @@ impl NoteStudy {
             return;
         };
         let step = look.step.and_then(|step| study.steps.get(step));
-        // A reason that stands in the row is not said twice.
-        let why = step
-            .filter(|step| !step.in_row && !step.why.is_empty())
-            .map(|step| Rc::new(FormulaText::new(&parts(&step.why))));
+        let reason = words::reason_of(&study, look.stop.line, step, |range| {
+            let snapshot = editor.read(cx).buffer().read(cx).snapshot(cx);
+            let words = snapshot.text_for_range(leans::anchors(&snapshot, range));
+            words.collect::<String>()
+        });
         let words = entries_at(&study, look.stop.line)
             .into_iter()
             .filter_map(|entry| Some((entry, Words::new(study.names.get(entry)?, parts))))
             .collect::<HashMap<_, _>>();
-        look.why = why;
+        let why = reason.as_ref().map(|reason| parts(&reason.words));
+        look.why = why.map(|why| Rc::new(FormulaText::new(&why)));
+        (look.said, look.by) = reason.map_or((None, None), |reason| (reason.said, reason.by));
         look.words = Rc::new(words);
         let line = look.stop.line;
         self.keep_layer(cx);
@@ -1323,7 +1360,8 @@ impl NoteStudy {
         let Some(editor) = self.editor.upgrade() else {
             return;
         };
-        if self.look.is_none() && self.ways_back.is_empty() && self.carrying.is_empty() {
+        let is_idle = self.look.is_none() && self.nothing.is_none();
+        if is_idle && self.ways_back.is_empty() && self.carrying.is_empty() {
             editor.update(cx, |editor, cx| {
                 set_page_layer(editor, LayerOwner::Study, None, cx)
             });
@@ -1459,17 +1497,20 @@ impl NoteStudy {
     }
 
     fn held_long_enough(&mut self, cx: &mut Context<Self>) {
-        let Key::Waiting { unknown, .. } = &mut self.key else {
+        let Key::Waiting { silent, .. } = &mut self.key else {
             return;
         };
-        let unknown = unknown.take();
+        let silent = silent.take();
         self.key = Key::Looking;
-        if let Some(row) = unknown {
+        if let Some((row, silence)) = silent {
             #[cfg(test)]
             {
-                self.unknown_held += 1;
+                self.unknown_held += usize::from(silence == Silence::Unknown);
             }
-            self.held_on_unknown(&row, cx);
+            match silence {
+                Silence::Unknown => self.held_on_unknown(&row, cx),
+                Silence::AboveIsOff => self.held_without_above(&row, cx),
+            }
             return;
         }
         if self.carrying.is_visiting() {
@@ -1506,6 +1547,7 @@ impl NoteStudy {
                 self.has_read_on(cx);
             }
             Key::Looking => {
+                self.say_no_more(cx);
                 self.end_visit(false, cx);
                 if self.look.as_ref().is_some_and(|look| !look.stays) {
                     self.leave(cx);
@@ -1518,7 +1560,7 @@ impl NoteStudy {
     /// Enter has the look stay, or goes to what the line leans on.
     fn keep(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let is_open = matches!(self.key, Key::Looking) && self.leaving.is_none();
-        if self.stay_at_visit(cx) {
+        if self.ask_the_agent(window, cx) || self.stay_at_visit(cx) {
             return true;
         }
         if self.leaving.is_none() {
@@ -1607,7 +1649,7 @@ impl NoteStudy {
             let next = page
                 .stops_in_sight(&study, &editor, cx)
                 .into_iter()
-                .find(|stop| stop.line.start(&study) > here);
+                .find(|stop| stop.line.start(&study) > here && !stop.is_words_alone());
             let Some(stop) = next else {
                 self.first_from_elsewhere(cx);
                 return true;
@@ -1709,6 +1751,10 @@ impl NoteStudy {
             self.end_visit(false, cx);
             return true;
         }
+        if self.say_no_more(cx) {
+            self.key = Key::Spent;
+            return true;
+        }
         if self.look.is_none() || self.leaving.is_some() {
             return false;
         }
@@ -1744,6 +1790,7 @@ impl NoteStudy {
         if matches!(self.key, Key::Waiting { .. } | Key::Looking) {
             self.key = Key::Spent;
         }
+        self.drop_nothing(cx);
         self.drop_from_elsewhere(cx);
         if self.look.take().is_none() {
             return;
@@ -1790,6 +1837,7 @@ impl NoteStudy {
 
     fn lose_keys(&mut self, cx: &mut Context<Self>) {
         self.key = Key::Free;
+        self.say_no_more(cx);
         self.end_visit(false, cx);
         if self.look.is_some() && self.leaving.is_none() {
             self.leave(cx);
@@ -1851,7 +1899,8 @@ impl NoteStudy {
             },
             foot: over.foot.or(under.foot),
         };
-        self.with_elsewhere(elements, page, window, cx)
+        let elements = self.with_elsewhere(elements, page, window, cx);
+        self.with_nothing(elements, page, window, cx)
     }
 
     fn draw_look(
@@ -2012,11 +2061,14 @@ impl NoteStudy {
         .max(0.);
 
         // The words of the reason, where they stand in the note.
-        let in_place = step
-            .filter(|_| look.why.is_some())
-            .and_then(|step| InPlace::new(step.said.as_ref()?, &editor, layout.seen, cx));
+        let in_place = look
+            .said
+            .as_ref()
+            .and_then(|said| InPlace::new(said, &editor, layout.seen, cx));
         let plan = look.plan.as_ref().map(|(_, plan)| plan.as_ref());
         let why_during = match &in_place {
+            // Without a move there is nothing to wait for.
+            _ if step.is_none() => reason::AT_ONCE,
             Some(words) => words.during(plan, is_still, scale),
             None => reason::during(is_still),
         };
@@ -2266,16 +2318,16 @@ impl NoteStudy {
         let said = look
             .why
             .clone()
-            .zip(from)
             .filter(|_| in_place.is_none())
-            .and_then(|(why, from)| {
+            .and_then(|why| {
                 let reach = look.plan.as_ref().map(|(_, plan)| plan.reach());
                 let around = reason::Around {
                     layout: &layout,
                     boxes: &boxes,
-                    from,
+                    from: from.unwrap_or(to),
                     to,
                     reach: reach.map(|reach| logical(reach, scale)),
+                    by: look.by.clone(),
                 };
                 reason::say(
                     &why,
@@ -2287,9 +2339,27 @@ impl NoteStudy {
                     window,
                     cx,
                 )
-            })
-            // Where it stands under or over the row, the names take its place.
-            .filter(|said| said.is_beside || look.naming.is_none());
+            });
+        // Where it stands under or over the row, the names take its place. After a move it has been
+        // read by then, and without one it goes to the foot of the page.
+        let is_covered = look.naming.is_some() && said.as_ref().is_some_and(|said| !said.is_beside);
+        let foot = look.why.as_ref().filter(|_| is_covered && step.is_none());
+        let foot = foot.map(|why| {
+            let words = reason::words(
+                why,
+                look.by.as_ref(),
+                &font,
+                column,
+                note_size,
+                1.,
+                window,
+                cx,
+            );
+            reason::foot(words, column, text, cx)
+                .opacity(why_opacity * presence)
+                .into_any_element()
+        });
+        let said = said.filter(|_| !is_covered);
         // Its place is told before it comes, so that what stands there has gone by then.
         self.beside.extend(
             said.iter()
@@ -2377,7 +2447,7 @@ impl NoteStudy {
             .children(reason.map(|(element, bounds)| at(bounds).child(element)));
         LayerElements {
             over_page: Some(over_page.into_any_element()),
-            foot: None,
+            foot,
         }
     }
 }

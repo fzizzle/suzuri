@@ -4,7 +4,7 @@ use super::*;
 
 impl Desk<'_> {
     /// Where the reason is said once more.
-    fn reason(&mut self) -> Option<Bounds<Pixels>> {
+    pub(super) fn reason(&mut self) -> Option<Bounds<Pixels>> {
         let note = self.note();
         self.cx.read(|cx| note.read(cx).reason_at)
     }

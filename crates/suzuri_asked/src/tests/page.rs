@@ -30,6 +30,7 @@ mod agent;
 mod chat;
 mod keep;
 mod margin;
+mod row;
 
 const NOTE: &str = indoc! {r"
     # Swing

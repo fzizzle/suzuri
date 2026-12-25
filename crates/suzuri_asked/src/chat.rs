@@ -20,7 +20,7 @@ pub(crate) const NO_FOLDER: &str = "The chat needs an open folder.";
 pub struct ChatAbout {
     /// Where the note is on the disk. Empty for one that is not there yet.
     pub note: PathBuf,
-    /// Without dollars.
+    /// Without dollars. `None` where it was about the row itself.
     pub sign: Option<String>,
     /// The row of a formula, or the line of text.
     pub row: String,
@@ -37,6 +37,8 @@ impl ChatAbout {
         }
         if let Some(sign) = &self.sign {
             message += &format!("The sign: ${sign}$\n");
+        } else {
+            message += "The question: why does this row follow from the one above?\n";
         }
         if let Some(answer) = &self.answer {
             message += &format!("What an agent said about it: {answer}\n");

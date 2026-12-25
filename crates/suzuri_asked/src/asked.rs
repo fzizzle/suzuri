@@ -28,6 +28,7 @@ use markdown_live_preview::{
 use math_render::MathStyle;
 use multi_buffer::{Anchor, ToOffset as _};
 use suzuri_claude::{INSTALL_PAGE, Problem, find, sign_in_task};
+use suzuri_study::{KeptReason, one_line};
 use util::ResultExt as _;
 
 use crate::{
@@ -40,8 +41,7 @@ use crate::{
     page::{Line, anchor, formula_in_text, line_at, line_of, lines_in_sight, thing_in},
     read::{Answer, Reading, Reply, Sign},
     remembered::{recall, remember},
-    sent::{self, one_line},
-    signs,
+    sent, signs,
     write::Change,
 };
 
@@ -251,6 +251,17 @@ impl From<Entry> for AgentAnswer {
     }
 }
 
+impl From<&KeptReason> for AgentAnswer {
+    fn from(kept: &KeptReason) -> Self {
+        Self {
+            name: None,
+            text: kept.says.clone(),
+            kept_on: Some(kept.on.clone()),
+            is_just_kept: false,
+        }
+    }
+}
+
 /// The key that shows the place.
 enum Hold {
     Free,
@@ -282,6 +293,18 @@ struct Press {
     asked: Option<Sign>,
 }
 
+/// Enter while study says that nothing is noted about a row.
+pub(crate) fn ask_about_row(
+    editor: &Entity<Editor>,
+    row: Thing,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if let Some(note) = note_of(&editor.downgrade(), cx) {
+        note.update(cx, |note, cx| note.ask_about_row(row, window, cx));
+    }
+}
+
 /// What a question shows, typeset.
 #[derive(Default)]
 pub(crate) struct Texts {
@@ -298,6 +321,8 @@ pub(crate) struct Question {
     /// How far from there it stands since something else was in its place.
     pub aside: Cell<Pixels>,
     pub typed: String,
+    /// Why the row follows from the one above, and not what a sign is.
+    pub is_about_row: bool,
     /// The signs of the line, each once.
     signs: Vec<Sign>,
     /// Which of them Tab chose.
@@ -549,6 +574,46 @@ impl NoteAsked {
         self.open(pointed.unwrap_or(bounds.center()).y, window, cx);
     }
 
+    /// Asks the agent why a row follows from the one above. What it said and was kept comes first.
+    fn ask_about_row(&mut self, row: Thing, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_kept_from_view(cx) || self.question.is_some() {
+            return;
+        }
+        let Some(editor) = self.editor.upgrade() else {
+            return;
+        };
+        let Some(bounds) = bounds_of(&editor, &row, cx) else {
+            return;
+        };
+        self.read_note(window, cx, move |note, reading, window, cx| {
+            if let Some(editor) = note.editor.upgrade() {
+                let line = line_of(&reading, &editor, &row, cx);
+                note.line_found(reading, Some(line), window, cx);
+                note.answer_row(window, cx);
+            }
+        });
+        self.open(bounds.center().y, window, cx);
+        if let Some(question) = &mut self.question {
+            question.is_about_row = true;
+        }
+    }
+
+    fn answer_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The reader can have asked for a sign meanwhile.
+        let question = self.question.as_ref();
+        let Some(question) =
+            question.filter(|question| question.is_about_row && question.stage == Stage::Asking)
+        else {
+            return;
+        };
+        let reading = question.reading.as_ref();
+        let kept = reading.and_then(|reading| reading.reason_at(question.at()?));
+        match kept.map(AgentAnswer::from) {
+            Some(answer) => self.show_agent(answer, cx),
+            None => self.ask_agent(Duration::ZERO, window, cx),
+        }
+    }
+
     /// Shows an empty question at a height of the window, and gives it the keys.
     fn open(&mut self, y: Pixels, window: &mut Window, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
@@ -561,6 +626,7 @@ impl NoteAsked {
             y,
             aside: Cell::new(px(0.)),
             typed: String::new(),
+            is_about_row: false,
             signs: Vec::new(),
             turned: None,
             asked: None,
@@ -764,6 +830,7 @@ impl NoteAsked {
             return;
         };
         match &question.stage {
+            Stage::Asking if question.is_about_row => self.answer_row(window, cx),
             Stage::Asking => {
                 let shown = question.shown();
                 if shown.is_none() && question.typed.trim().is_empty() {
@@ -1090,6 +1157,7 @@ impl NoteAsked {
             return;
         }
         if question.stage == Stage::Asking {
+            question.is_about_row = false;
             question.typed.push_str(&text);
             question.turned = None;
             question.notice = None;
@@ -1684,6 +1752,7 @@ impl Question {
     /// Another sign at the same line.
     fn start_again(&mut self, typed: String) {
         self.typed = typed;
+        self.is_about_row = false;
         self.turned = None;
         self.asked = None;
         self.stage = Stage::Asking;
@@ -1709,7 +1778,7 @@ impl Question {
     }
 
     /// Where it was asked. In a long paragraph that is where the sign stands.
-    fn at(&self) -> Option<usize> {
+    pub(crate) fn at(&self) -> Option<usize> {
         let own = self.asked.as_ref().map(|asked| asked.range.start);
         let Some(line) = &self.line else {
             return own;
@@ -1722,25 +1791,31 @@ impl Question {
         let reading = self.reading.as_ref()?;
         Some(sent::question(
             reading,
-            Some(self.tex()),
+            (!self.is_about_row).then(|| self.tex()),
             self.at()?,
             covered,
         ))
     }
 
-    /// The sign with the row that its answer is kept for: the one it was asked at, or else its own.
-    pub(crate) fn sign_and_row(&self) -> Option<(String, String)> {
+    /// The sign, and the row that its answer is kept for: the one it was asked at, or else its own.
+    /// An answer about the row has no sign, and tells which one it is of several that read the same.
+    pub(crate) fn kept_for(&self) -> Option<(Option<String>, String, Option<[usize; 2]>)> {
         let reading = self.reading.as_ref()?;
         let row = reading.row_at(self.at()?).or_else(|| {
             let asked = self.asked.as_ref()?;
             reading.row_at(asked.range.start)
         })?;
-        Some((self.tex(), one_line(&reading.text[row.range.clone()])))
+        let text = one_line(&reading.text[row.range.clone()]);
+        Some(if self.is_about_row {
+            (None, text, reading.which_of(row))
+        } else {
+            (Some(self.tex()), text, None)
+        })
     }
 
     /// The sign that Enter would ask for.
     fn shown(&self) -> Option<Sign> {
-        let reading = self.reading.as_ref()?;
+        let reading = self.reading.as_ref().filter(|_| !self.is_about_row)?;
         if let Some(turned) = self.turned {
             return self.signs.get(turned).cloned();
         }

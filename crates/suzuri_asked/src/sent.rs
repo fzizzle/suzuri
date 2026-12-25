@@ -6,6 +6,8 @@
 
 use std::{collections::VecDeque, ops::Range};
 
+use suzuri_study::one_line;
+
 use crate::{
     agent::{About, AgentQuestion},
     read::{Reading, line_around},
@@ -59,10 +61,6 @@ fn row(reading: &Reading, changes: &[Change], at: usize) -> String {
         start.max(line.start)..end.min(line.end)
     };
     one_line(&written(text, changes, around))
-}
-
-pub(crate) fn one_line(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn context(reading: &Reading, changes: &[Change], at: usize) -> String {

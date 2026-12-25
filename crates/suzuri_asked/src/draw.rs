@@ -32,6 +32,8 @@ const BESIDE: Pixels = px(34.);
 const LEAST_WIDTH: Pixels = px(156.);
 const MOST_WIDTH: Pixels = px(250.);
 const RIGHT: Pixels = px(18.);
+const ABOUT_ROW: &str = "Why does this row follow from the one above?";
+const ABOUT_FIRST_ROW: &str = "Where does this row come from?";
 /// How much of the page goes while the place is shown.
 const DIM: f32 = 0.58;
 
@@ -394,6 +396,19 @@ impl NoteAsked {
             .when(is_asked, |this| {
                 this.child(pen.words(&self.question_mark, true, 1., pen.quiet, window, cx))
             });
+        let asks = if question.is_about_row {
+            let above = question.reading.as_ref().zip(question.at());
+            let has_above = above.is_none_or(|(reading, at)| reading.has_row_above(at));
+            let words = if has_above {
+                ABOUT_ROW
+            } else {
+                ABOUT_FIRST_ROW
+            };
+            pen.said(words, true, 1., pen.quiet)
+                .debug_selector(|| "asked-question".into())
+        } else {
+            asks
+        };
         let comes = question.answer_show.at(now);
         let answer = question.texts.answer.as_ref().map(|answer| {
             let words = match question.stage {

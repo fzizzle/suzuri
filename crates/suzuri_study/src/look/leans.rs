@@ -34,7 +34,11 @@ const ORDER: [Stage; 4] = [Stage::Step, Stage::Leans, Stage::Names, Stage::Elsew
 impl Stage {
     fn is_at(self, stop: &Stop) -> bool {
         match self {
-            Stage::Step => stop.step.is_some(),
+            // Words without a move come with the names, or by themselves where nothing else is.
+            Stage::Step => {
+                let has_more = stop.leans || stop.names || stop.elsewhere;
+                stop.step.is_some() || stop.words && !has_more
+            }
             Stage::Leans => stop.leans,
             Stage::Names => stop.names,
             Stage::Elsewhere => stop.elsewhere,
@@ -177,6 +181,7 @@ pub(super) fn text_in_sight(
         let stop = Stop {
             line: Line::Text(index),
             step: None,
+            words: false,
             leans: true,
             names: false,
             elsewhere: false,

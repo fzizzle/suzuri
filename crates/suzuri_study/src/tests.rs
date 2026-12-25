@@ -6,6 +6,7 @@ mod names;
 mod reason;
 mod row;
 mod struck;
+mod unknown;
 mod ways;
 
 use std::{path::Path, sync::Arc, time::Duration};
@@ -1077,6 +1078,7 @@ fn a_name_has_its_meaning_its_second_line_and_its_value() {
         sub: Some("local".into()),
         value: Some("$2$ m/s".into()),
         fig: None,
+        is_agents: false,
     };
     let words = |name: &crate::Name| Words::new(name, |_| Vec::new()).texts().count();
     assert_eq!(words(&name), 3);
@@ -1231,6 +1233,7 @@ fn a_part_that_two_names_claim_is_quiet() {
         sub: None,
         value: None,
         fig: id.map(Into::into),
+        is_agents: false,
     };
     let study = crate::Study {
         names: vec![

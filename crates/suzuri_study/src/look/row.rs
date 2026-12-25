@@ -12,6 +12,25 @@ use super::{
 };
 use crate::Place;
 
+impl Page {
+    /// Whether a row is not on the page as it is scrolled, or not all of it. One of a formula that
+    /// is there and whose rows cannot be told apart is not said to be gone.
+    fn is_off(&self, row: RowAt, study: &Study, editor: &Entity<Editor>, cx: &App) -> bool {
+        if self.rows.contains_key(&row) {
+            return !self.is_in_sight(row);
+        }
+        let Some(written) = study.formulas.get(row.formula) else {
+            return false;
+        };
+        let snapshot = editor.read(cx).buffer().read(cx).snapshot(cx);
+        !self.formulas.iter().any(|drawn| {
+            let place =
+                drawn.range.start.to_offset(&snapshot).0..drawn.range.end.to_offset(&snapshot).0;
+            overlap(&place, &written.range) && drawn.picture.intersects(&self.seen)
+        })
+    }
+}
+
 /// A line as bytes of the note. `None` for one that this note's own file says nothing of.
 fn range_of(line: Line, study: &Study) -> Option<Range<usize>> {
     let place = match line {
@@ -45,6 +64,7 @@ fn is_noted(study: &Study, row: &Thing, bytes: &Range<usize>) -> bool {
             let at = RowAt { formula, row };
             overlap(&written.range, bytes)
                 && (study.steps.iter().any(|step| step.to == at)
+                    || words::has_words(study, at)
                     || leans::is_leaning(study, at)
                     || !entries_of(study, at).is_empty())
         })
@@ -113,19 +133,23 @@ impl NoteStudy {
         pointed.or_else(|| find(bounds.center().y, bounds.size.height / 2.))
     }
 
-    /// The row, if nobody knows anything of it.
-    pub(super) fn if_unknown(&self, row: Option<RowMeant>, cx: &App) -> Option<Thing> {
+    /// The row, if there is nothing to show for it, and why.
+    pub(super) fn why_silent(&self, row: Option<RowMeant>, cx: &App) -> Option<(Thing, Silence)> {
         let row = row?.row;
-        let bytes = bytes_of(&row, &self.editor.upgrade()?, cx);
-        let is_noted = self
-            .study
-            .as_ref()
-            .is_some_and(|study| is_noted(study, &row, &bytes));
-        (!is_noted).then_some(row)
+        let editor = self.editor.upgrade()?;
+        let bytes = bytes_of(&row, &editor, cx);
+        let study = self.study.as_ref();
+        let Some(study) = study.filter(|study| is_noted(study, &row, &bytes)) else {
+            return Some((row, Silence::Unknown));
+        };
+        let page = Page::new(study, &editor, cx);
+        let is_above_off = study.steps.iter().any(|step| {
+            let line = range_of(Line::Row(step.to), study);
+            line.is_some_and(|line| overlap(&line, &bytes))
+                && page.is_off(step.from, study, &editor, cx)
+        });
+        is_above_off.then_some((row, Silence::AboveIsOff))
     }
-
-    /// Space has been held on a row of which nothing is known. Called once for each time.
-    pub(super) fn held_on_unknown(&mut self, _row: &Thing, _cx: &mut Context<Self>) {}
 
     /// The look goes. When Tab has taken it to another line, the choice goes there too. That waits
     /// until now because it may move the page, which would end the look.
@@ -162,6 +186,8 @@ impl NoteStudy {
             self.leaving.is_none() && self.look.as_ref().is_some_and(|look| look.opened.is_some());
         if is_looking || self.carrying.is_away() {
             RowLine::Hidden
+        } else if self.nothing.as_ref().is_some_and(Nothing::is_open) {
+            RowLine::Held
         } else {
             RowLine::Free
         }
