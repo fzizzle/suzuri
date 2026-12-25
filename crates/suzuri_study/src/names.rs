@@ -1010,6 +1010,30 @@ impl Bench<'_> {
         let mut covers = vec![middle];
         covers.extend(left.map(|left| from_to(area.left(), left, between(&before))));
         covers.extend(right.map(|right| from_to(right, area.right(), between(&after))));
+        // The dots, bars and strokes of the next row can reach over the edge between the two. The
+        // signs of the row itself are drawn over the covers.
+        let of_others = (0..self.side.cut.pieces.signs.len())
+            .filter(|sign| !self.side.signs.contains(sign))
+            .map(|sign| self.side.sign_box(sign));
+        covers.extend(of_others.filter_map(|sign| {
+            let is_there = (sign.center().y < row.center().y) == is_above;
+            let sticks_out = if is_above {
+                sign.bottom() > start
+            } else {
+                sign.top() < start
+            };
+            let (top, bottom) = if is_above {
+                (start, sign.bottom().ceil())
+            } else {
+                (sign.top().floor(), start)
+            };
+            (is_there && sticks_out).then(|| {
+                Bounds::from_corners(
+                    point(sign.left().floor(), top),
+                    point(sign.right().ceil(), bottom),
+                )
+            })
+        }));
         covers
     }
 
@@ -1305,14 +1329,12 @@ impl Laid {
         std::iter::once(ground).chain(signs).collect()
     }
 
-    /// The paper over what stands aside and the hairlines, `t` milliseconds after
-    /// the names were asked for.
-    pub(crate) fn strokes(
+    /// The paper over what stands aside, `t` milliseconds after the names were asked for. It goes
+    /// under [`Self::row`].
+    pub(crate) fn covers(
         &self,
         t: f32,
         is_still: bool,
-        light: Light,
-        inks: Inks,
         boxes: &[TintedBox],
         page: Hsla,
         clear: Option<Hole>,
@@ -1366,13 +1388,19 @@ impl Laid {
                 growth,
             ));
         }
-        let meant = |lit: Option<usize>| lit.and_then(|lit| self.parts.things.get(lit));
+        strokes
+    }
+
+    /// The hairlines.
+    pub(crate) fn wires(&self, t: f32, is_still: bool, light: Light, inks: Inks) -> Vec<Stroke> {
+        let mut strokes = Vec::new();
         let colours = self.colours(inks.paper);
+        let meant = light.lit.and_then(|lit| self.parts.things.get(lit));
         for (index, label) in self.labels.iter().enumerate() {
             let shown = self.share_of(index, light, 0.);
             // To the place that is meant, where the sign stands more than once.
             let places = &self.parts.labels[index].places;
-            let wire = match meant(light.lit).filter(|thing| thing.labels.contains(&index)) {
+            let wire = match meant.filter(|thing| thing.labels.contains(&index)) {
                 Some(thing) => label.wires.iter().find(|(place, _)| {
                     places[*place].iter().all(|sign| thing.signs.contains(sign))
                 }),

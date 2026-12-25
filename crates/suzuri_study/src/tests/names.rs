@@ -466,3 +466,86 @@ async fn a_callout_goes_with_its_colour(cx: &mut TestAppContext) {
     desk.look_away();
     assert_eq!(desk.boxes(), boxes);
 }
+
+/// Rows close to each other, with marks over their signs and strokes under them.
+const DOTTED: &str = r"$$
+\begin{aligned}
+u &= \frac{a}{b} \\
+\ddot{u} &= \frac{\dot{\bar{p}}'}{\underline{h}_j} + \hat{y}'' + \dot{\Theta} \\
+\dot{w} &= \frac{\bar{c}}{\dot{d}} + \vec{y}
+\end{aligned}
+$$
+
+And here it ends.
+";
+
+const DOTTED_NAMES: &str = r#"{"study": 1, "list": [
+    "u  how far it sinks",
+    "a  the first part",
+    "b  the second part",
+    "\\ddot{u}  how fast that changes",
+    "\\dot{\\bar{p}}'  the push on it",
+    "\\dot{\\Theta}  how fast it turns",
+    "\\dot{w}  the last of it",
+    "\\bar{c}  the third part",
+    "\\dot{d}  what it is shared by"
+], "rows": []}"#;
+
+#[gpui::test]
+async fn nothing_stays_of_the_rows_that_step_aside(cx: &mut TestAppContext) {
+    let filler = "A line before it.\n\n".repeat(6);
+    let mut desk = Desk::open(cx, &format!("{filler}{DOTTED}"), Some(DOTTED_NAMES)).await;
+    let editor = desk.editor.clone();
+    for text_size in [16., 19., 23.] {
+        desk.set_text_size(text_size);
+        let (drawn, scale) = desk.cx.update(|window, cx| {
+            let drawn = formulas_on_page(&editor, cx).remove(0);
+            (drawn, window.scale_factor())
+        });
+        let cut = look::cut(&drawn.source, true, Vec::new()).expect("the formula is cut");
+        let cut = Arc::new(cut);
+        let rows = desk.rows();
+        let signs_of = |row: usize| {
+            let side = Side::new(cut.clone(), drawn.picture, rows[row], row, scale);
+            let signs = side.signs.iter();
+            signs.map(|&sign| ink_of(&side, sign)).collect::<Vec<_>>()
+        };
+        for row in 0..3 {
+            desk.point_at(row);
+            desk.look();
+            assert!(
+                desk.names().is_some(),
+                "{text_size} {row} {:?} {} {:?} {:?}",
+                desk.step(),
+                desk.unknown_held(),
+                desk.rows(),
+                rows
+            );
+            let names = desk.named_at();
+            let is_named = |is_above: bool| {
+                let is_there =
+                    |name: &Bounds<Pixels>| (name.center().y < rows[row].center().y) == is_above;
+                names.iter().any(is_there)
+            };
+            for other in (0..3).filter(|&other| other != row && is_named(other < row)) {
+                for ink in signs_of(other) {
+                    for (across, down) in [(0., 0.), (1., 0.), (0.5, 0.5), (0., 1.), (1., 1.)] {
+                        let at =
+                            ink.origin + point(ink.size.width * across, ink.size.height * down);
+                        let at = at.map(|value| px(value / scale));
+                        assert!(
+                            desk.cover_at(at).is_some(),
+                            "{text_size}: {ink:?} of row {other} is seen beside row {row} at {:?}, {names:?} {:?}",
+                            rows[row],
+                            desk.drawn()
+                                .iter()
+                                .filter(|s| matches!(s, Stroke::Fill { .. }))
+                                .collect::<Vec<_>>()
+                        );
+                    }
+                }
+            }
+            desk.look_away();
+        }
+    }
+}
