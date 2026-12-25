@@ -481,6 +481,7 @@ fn name_pieces(
                     bold: style.bold,
                     italic: style.italic,
                     code: style.code,
+                    marked: false,
                     struck: false,
                 };
                 let font = level_text::font_with(&set_by.font, marks, look, cx);

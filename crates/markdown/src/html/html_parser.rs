@@ -1,4 +1,4 @@
-use std::{cell::RefCell, collections::HashMap, mem, ops::Range};
+use std::{cell::RefCell, collections::HashMap, ops::Range};
 
 use gpui::{DefiniteLength, FontWeight, SharedString, TextAlign, px, relative};
 use html5ever::{Attribute, LocalName, local_name};
@@ -6,7 +6,7 @@ use markup5ever_rcdom::{Node, NodeData};
 use pulldown_cmark::{Alignment, HeadingLevel};
 use stacksafe::stacksafe;
 
-use crate::html::html_minifier::{Minifier, MinifierOptions};
+use crate::html::html_minifier::{Minifier, MinifierOptions, is_block_element_name};
 
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(test, derive(PartialEq))]
@@ -23,7 +23,6 @@ pub(crate) enum ParsedHtmlElement {
     Table(ParsedHtmlTable),
     BlockQuote(ParsedHtmlBlockQuote),
     Paragraph(ParsedHtmlParagraph),
-    Image(HtmlImage),
 }
 
 #[derive(Debug, Clone)]
@@ -43,8 +42,8 @@ impl ParsedHtmlElement {
             Self::Paragraph(paragraph) => match paragraph.contents.first()? {
                 HtmlParagraphChunk::Text(text) => text.source_range.clone(),
                 HtmlParagraphChunk::Image(image) => image.source_range.clone(),
+                HtmlParagraphChunk::Break(range) => range.clone(),
             },
-            Self::Image(image) => image.source_range.clone(),
         })
     }
 }
@@ -56,6 +55,8 @@ pub(crate) type HtmlParagraph = Vec<HtmlParagraphChunk>;
 pub(crate) enum HtmlParagraphChunk {
     Text(ParsedHtmlText),
     Image(HtmlImage),
+    /// The next chunk begins a line.
+    Break(Range<usize>),
 }
 
 #[derive(Debug, Clone)]
@@ -140,6 +141,27 @@ pub(crate) struct HtmlHighlightStyle {
     pub weight: FontWeight,
     pub link: bool,
     pub oblique: bool,
+    /// Marked, as with a highlighter.
+    pub mark: bool,
+}
+
+impl HtmlHighlightStyle {
+    /// This style with what the other one adds to it.
+    fn with(&self, other: &Self) -> Self {
+        Self {
+            italic: self.italic || other.italic,
+            underline: self.underline || other.underline,
+            strikethrough: self.strikethrough || other.strikethrough,
+            weight: if other.weight == FontWeight::default() {
+                self.weight
+            } else {
+                other.weight
+            },
+            link: self.link || other.link,
+            oblique: self.oblique || other.oblique,
+            mark: self.mark || other.mark,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -179,11 +201,16 @@ impl HtmlImage {
 #[derive(Debug)]
 struct ParseHtmlNodeContext {
     list_item_depth: u16,
+    /// How the text stands in the element around it.
+    text_align: Option<TextAlign>,
 }
 
 impl Default for ParseHtmlNodeContext {
     fn default() -> Self {
-        Self { list_item_depth: 1 }
+        Self {
+            list_item_depth: 1,
+            text_align: None,
+        }
     }
 }
 
@@ -238,47 +265,18 @@ fn parse_html_node(
         NodeData::Document => {
             consume_children(source_range, node, elements, context);
         }
-        NodeData::Text { contents } => {
-            elements.push(ParsedHtmlElement::Paragraph(ParsedHtmlParagraph {
-                text_align: None,
-                contents: vec![HtmlParagraphChunk::Text(ParsedHtmlText {
-                    source_range,
-                    highlights: Vec::default(),
-                    links: Vec::default(),
-                    contents: contents.borrow().to_string().into(),
-                })],
-            }));
-        }
-        NodeData::Comment { .. } => {}
         NodeData::Element { name, attrs, .. } => {
+            if is_never_shown(name.local.as_ref()) {
+                return;
+            }
             let styles_map = extract_styles_from_attributes(attrs);
-            let text_align = text_align_from_attributes(attrs, &styles_map);
-            let mut styles = if let Some(styles) = html_style_from_html_styles(styles_map) {
-                vec![styles]
-            } else {
-                Vec::default()
-            };
+            let text_align = text_align_from_attributes(attrs, &styles_map).or(context.text_align);
+            let styles = html_style_from_html_styles(styles_map).unwrap_or_default();
 
-            if name.local == local_name!("img") {
-                if let Some(image) = extract_image(source_range, attrs) {
-                    elements.push(ParsedHtmlElement::Image(image));
-                }
-            } else if name.local == local_name!("p") {
+            if name.local == local_name!("p") {
                 let mut paragraph = HtmlParagraph::new();
-                parse_paragraph(
-                    source_range,
-                    node,
-                    &mut paragraph,
-                    &mut styles,
-                    &mut Vec::new(),
-                );
-
-                if !paragraph.is_empty() {
-                    elements.push(ParsedHtmlElement::Paragraph(ParsedHtmlParagraph {
-                        text_align,
-                        contents: paragraph,
-                    }));
-                }
+                consume_paragraph(source_range, node, &mut paragraph, &styles, None);
+                push_paragraph(paragraph, text_align, elements);
             } else if matches!(
                 name.local,
                 local_name!("h1")
@@ -289,15 +287,9 @@ fn parse_html_node(
                     | local_name!("h6")
             ) {
                 let mut paragraph = HtmlParagraph::new();
-                consume_paragraph(
-                    source_range.clone(),
-                    node,
-                    &mut paragraph,
-                    &mut styles,
-                    &mut Vec::new(),
-                );
+                consume_paragraph(source_range.clone(), node, &mut paragraph, &styles, None);
 
-                if !paragraph.is_empty() {
+                if let Some(paragraph) = finished(paragraph) {
                     elements.push(ParsedHtmlElement::Heading(ParsedHtmlHeading {
                         source_range,
                         level: match name.local {
@@ -331,10 +323,74 @@ fn parse_html_node(
                     elements.push(ParsedHtmlElement::Table(table));
                 }
             } else {
-                consume_children(source_range, node, elements, context);
+                let text_align = if name.local == local_name!("center") {
+                    Some(TextAlign::Center)
+                } else {
+                    text_align
+                };
+                consume_children(
+                    source_range,
+                    node,
+                    elements,
+                    &ParseHtmlNodeContext {
+                        text_align,
+                        ..*context
+                    },
+                );
             }
         }
         _ => {}
+    }
+}
+
+/// Whether an element is not for the eye: what it holds is for a program.
+fn is_never_shown(name: &str) -> bool {
+    matches!(name, "script" | "style" | "template" | "title")
+}
+
+fn is_block(name: &str) -> bool {
+    name != "br"
+        && (is_block_element_name(name)
+            || matches!(name, "caption" | "center" | "summary" | "svg" | "template"))
+}
+
+/// Whether a node belongs to a line of text, with all that is in it.
+#[stacksafe]
+fn is_inline(node: &Node) -> bool {
+    match &node.data {
+        NodeData::Text { .. } | NodeData::Comment { .. } => true,
+        NodeData::Element { name, .. } => {
+            !is_block(name.local.as_ref())
+                && node.children.borrow().iter().all(|child| is_inline(child))
+        }
+        _ => false,
+    }
+}
+
+/// The paragraph without the breaks at its end, which begin no line, or `None` if it shows
+/// nothing.
+fn finished(mut paragraph: HtmlParagraph) -> Option<HtmlParagraph> {
+    while matches!(paragraph.last(), Some(HtmlParagraphChunk::Break(_))) {
+        paragraph.pop();
+    }
+    let shows_something = paragraph.iter().any(|chunk| match chunk {
+        HtmlParagraphChunk::Text(text) => !text.contents.trim().is_empty(),
+        HtmlParagraphChunk::Image(_) => true,
+        HtmlParagraphChunk::Break(_) => false,
+    });
+    shows_something.then_some(paragraph)
+}
+
+fn push_paragraph(
+    paragraph: HtmlParagraph,
+    text_align: Option<TextAlign>,
+    elements: &mut Vec<ParsedHtmlElement>,
+) {
+    if let Some(contents) = finished(paragraph) {
+        elements.push(ParsedHtmlElement::Paragraph(ParsedHtmlParagraph {
+            text_align,
+            contents,
+        }));
     }
 }
 
@@ -343,101 +399,94 @@ fn parse_paragraph(
     source_range: Range<usize>,
     node: &Node,
     paragraph: &mut HtmlParagraph,
-    highlights: &mut Vec<HtmlHighlightStyle>,
-    links: &mut Vec<SharedString>,
+    style: &HtmlHighlightStyle,
+    link: Option<&SharedString>,
 ) {
-    fn items_with_range<T>(
-        range: Range<usize>,
-        items: impl IntoIterator<Item = T>,
-    ) -> Vec<(Range<usize>, T)> {
-        items
-            .into_iter()
-            .map(|item| (range.clone(), item))
-            .collect()
-    }
-
     match &node.data {
         NodeData::Text { contents } => {
-            if let Some(text) =
-                paragraph
-                    .iter_mut()
-                    .last()
-                    .and_then(|paragraph_chunk| match paragraph_chunk {
-                        HtmlParagraphChunk::Text(text) => Some(text),
-                        _ => None,
-                    })
-            {
-                let mut new_text = text.contents.to_string();
-                new_text.push_str(&contents.borrow());
-
-                text.highlights.extend(items_with_range(
-                    text.contents.len()..new_text.len(),
-                    mem::take(highlights),
-                ));
-                text.links.extend(items_with_range(
-                    text.contents.len()..new_text.len(),
-                    mem::take(links),
-                ));
-                text.contents = SharedString::from(new_text);
+            let contents = contents.borrow();
+            let contents = if matches!(paragraph.last(), Some(HtmlParagraphChunk::Break(_))) {
+                contents.trim_ascii_start()
             } else {
-                let contents = contents.borrow().to_string();
+                &contents
+            };
+            if contents.is_empty() {
+                return;
+            }
+            if !matches!(paragraph.last(), Some(HtmlParagraphChunk::Text(_))) {
                 paragraph.push(HtmlParagraphChunk::Text(ParsedHtmlText {
                     source_range,
-                    highlights: items_with_range(0..contents.len(), mem::take(highlights)),
-                    links: items_with_range(0..contents.len(), mem::take(links)),
-                    contents: contents.into(),
+                    contents: SharedString::default(),
+                    highlights: Vec::new(),
+                    links: Vec::new(),
                 }));
             }
+            let Some(HtmlParagraphChunk::Text(text)) = paragraph.last_mut() else {
+                return;
+            };
+            let mut new_text = text.contents.to_string();
+            new_text.push_str(contents);
+            let range = text.contents.len()..new_text.len();
+            if *style != HtmlHighlightStyle::default() {
+                text.highlights.push((range.clone(), style.clone()));
+            }
+            if let Some(link) = link {
+                text.links.push((range, link.clone()));
+            }
+            text.contents = SharedString::from(new_text);
         }
         NodeData::Element { name, attrs, .. } => {
-            if name.local == local_name!("img") {
-                if let Some(image) = extract_image(source_range, attrs) {
-                    paragraph.push(HtmlParagraphChunk::Image(image));
+            let name = name.local.as_ref();
+            if is_never_shown(name) {
+                return;
+            }
+            let mut added = html_style_from_html_styles(extract_styles_from_attributes(attrs))
+                .unwrap_or_default();
+            let mut added_link = None;
+            match name {
+                "img" => {
+                    if let Some(image) = extract_image(source_range, attrs) {
+                        paragraph.push(HtmlParagraphChunk::Image(image));
+                    }
+                    return;
                 }
-            } else if name.local == local_name!("b") || name.local == local_name!("strong") {
-                highlights.push(HtmlHighlightStyle {
-                    weight: FontWeight::BOLD,
-                    ..Default::default()
-                });
-                consume_paragraph(source_range, node, paragraph, highlights, links);
-            } else if name.local == local_name!("i") {
-                highlights.push(HtmlHighlightStyle {
-                    italic: true,
-                    ..Default::default()
-                });
-                consume_paragraph(source_range, node, paragraph, highlights, links);
-            } else if name.local == local_name!("em") {
-                highlights.push(HtmlHighlightStyle {
-                    oblique: true,
-                    ..Default::default()
-                });
-                consume_paragraph(source_range, node, paragraph, highlights, links);
-            } else if name.local == local_name!("del") {
-                highlights.push(HtmlHighlightStyle {
-                    strikethrough: true,
-                    ..Default::default()
-                });
-                consume_paragraph(source_range, node, paragraph, highlights, links);
-            } else if name.local == local_name!("ins") {
-                highlights.push(HtmlHighlightStyle {
-                    underline: true,
-                    ..Default::default()
-                });
-                consume_paragraph(source_range, node, paragraph, highlights, links);
-            } else if name.local == local_name!("a") {
-                if let Some(url) = attr_value(attrs, local_name!("href")) {
-                    highlights.push(HtmlHighlightStyle {
-                        link: true,
-                        ..Default::default()
-                    });
-                    links.push(url.into());
+                "br" => {
+                    paragraph.push(HtmlParagraphChunk::Break(source_range));
+                    return;
                 }
-                consume_paragraph(source_range, node, paragraph, highlights, links);
-            } else {
-                consume_paragraph(source_range, node, paragraph, highlights, links);
+                "b" | "strong" => added.weight = FontWeight::BOLD,
+                "i" => added.italic = true,
+                "em" => added.oblique = true,
+                "del" | "s" | "strike" => added.strikethrough = true,
+                "ins" | "u" => added.underline = true,
+                "mark" => added.mark = true,
+                "a" => {
+                    if let Some(url) = attr_value(attrs, local_name!("href")) {
+                        added.link = true;
+                        added_link = Some(SharedString::from(url));
+                    }
+                }
+                _ => {}
+            }
+            let style = style.with(&added);
+            let link = added_link.as_ref().or(link);
+            // A paragraph in a cell of a table, say, has its own lines there.
+            let is_block = is_block(name);
+            if is_block {
+                begin_line(&source_range, paragraph);
+            }
+            consume_paragraph(source_range.clone(), node, paragraph, &style, link);
+            if is_block {
+                begin_line(&source_range, paragraph);
             }
         }
         _ => {}
+    }
+}
+
+fn begin_line(source_range: &Range<usize>, paragraph: &mut HtmlParagraph) {
+    if !matches!(paragraph.last(), None | Some(HtmlParagraphChunk::Break(_))) {
+        paragraph.push(HtmlParagraphChunk::Break(source_range.clone()));
     }
 }
 
@@ -445,11 +494,11 @@ fn consume_paragraph(
     source_range: Range<usize>,
     node: &Node,
     paragraph: &mut HtmlParagraph,
-    highlights: &mut Vec<HtmlHighlightStyle>,
-    links: &mut Vec<SharedString>,
+    style: &HtmlHighlightStyle,
+    link: Option<&SharedString>,
 ) {
     for child in node.children.borrow().iter() {
-        parse_paragraph(source_range.clone(), child, paragraph, highlights, links);
+        parse_paragraph(source_range.clone(), child, paragraph, style, link);
     }
 }
 
@@ -487,9 +536,10 @@ fn parse_table_column(source_range: Range<usize>, node: &Node) -> Option<ParsedH
                 source_range,
                 node,
                 &mut children,
-                &mut Vec::new(),
-                &mut Vec::new(),
+                &HtmlHighlightStyle::default(),
+                None,
             );
+            let children = finished(children).unwrap_or_default();
 
             let is_header = name.local == local_name!("th");
 
@@ -532,8 +582,26 @@ fn consume_children(
     elements: &mut Vec<ParsedHtmlElement>,
     context: &ParseHtmlNodeContext,
 ) {
-    for child in node.children.borrow().iter() {
-        parse_html_node(source_range.clone(), child, elements, context);
+    let children = node.children.borrow();
+    let mut children = children.iter().peekable();
+    while let Some(child) = children.peek() {
+        if !is_inline(child) {
+            parse_html_node(source_range.clone(), child, elements, context);
+            children.next();
+            continue;
+        }
+        // What stands in the same line of text is one paragraph.
+        let mut paragraph = HtmlParagraph::new();
+        while let Some(child) = children.next_if(|child| is_inline(child)) {
+            parse_paragraph(
+                source_range.clone(),
+                child,
+                &mut paragraph,
+                &HtmlHighlightStyle::default(),
+                None,
+            );
+        }
+        push_paragraph(paragraph, context.text_align, elements);
     }
 }
 
@@ -685,6 +753,7 @@ fn extract_html_list(
                 &mut content,
                 &ParseHtmlNodeContext {
                     list_item_depth: depth + 1,
+                    text_align: None,
                 },
             );
 
@@ -761,14 +830,14 @@ fn extract_html_table(node: &Node, source_range: Range<usize>) -> Option<ParsedH
         if let NodeData::Element { name, .. } = &child.data {
             if name.local == local_name!("caption") {
                 let mut paragraph = HtmlParagraph::new();
-                parse_paragraph(
+                consume_paragraph(
                     source_range.clone(),
                     child,
                     &mut paragraph,
-                    &mut Vec::new(),
-                    &mut Vec::new(),
+                    &HtmlHighlightStyle::default(),
+                    None,
                 );
-                caption = Some(paragraph);
+                caption = finished(paragraph);
             }
 
             if name.local == local_name!("thead") {
@@ -1006,5 +1075,122 @@ mod tests {
             panic!("expected paragraph");
         };
         assert_eq!(paragraph.text_align, Some(TextAlign::Center));
+    }
+
+    /// The paragraphs of a piece of HTML, with `|` for a new line and `*` for a picture.
+    fn paragraphs(html: &str) -> Vec<String> {
+        let parsed = parse_html_block(html, 0..html.len()).expect("parsed");
+        parsed
+            .children
+            .iter()
+            .map(|child| match child {
+                ParsedHtmlElement::Paragraph(paragraph) => shown(&paragraph.contents),
+                other => format!("{other:?}"),
+            })
+            .collect()
+    }
+
+    fn shown(paragraph: &HtmlParagraph) -> String {
+        paragraph
+            .iter()
+            .map(|chunk| match chunk {
+                HtmlParagraphChunk::Text(text) => text.contents.as_ref(),
+                HtmlParagraphChunk::Image(_) => "*",
+                HtmlParagraphChunk::Break(_) => "|",
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_words_of_a_division_stay_in_one_line() {
+        assert_eq!(
+            paragraphs("<div>A div with <b>bold</b>, <i>italic</i> and <mark>a mark</mark>.</div>"),
+            ["A div with bold, italic and a mark."]
+        );
+        assert_eq!(
+            paragraphs("<div>one <b>two</b><p>three</p>four <!-- five --><i>six</i></div>"),
+            ["one two", "three", "four six"]
+        );
+        // What is written for a program is not shown.
+        assert_eq!(
+            paragraphs("<div>one<style>b { color: red }</style><script>run()</script></div>"),
+            ["one"]
+        );
+    }
+
+    #[test]
+    fn a_caption_is_a_paragraph_below_its_figure() {
+        assert_eq!(
+            paragraphs(
+                "<figure>\n  <img src=\"a.svg\" width=\"360\">\n  <figcaption>Figure 1: <b>counts</b></figcaption>\n</figure>"
+            ),
+            ["*", "Figure 1: counts"]
+        );
+    }
+
+    #[test]
+    fn a_break_begins_a_line() {
+        assert_eq!(
+            paragraphs("<p>a break<br>on the <b>next<br/></b> line<br></p>"),
+            ["a break|on the next|line"]
+        );
+        let html = "<table><tr><td>one<br>two</td><td><p>three</p><p>four</p></td></tr></table>";
+        let parsed = parse_html_block(html, 0..html.len()).expect("parsed");
+        let ParsedHtmlElement::Table(table) = &parsed.children[0] else {
+            panic!("expected table");
+        };
+        let cells = table.body[0]
+            .columns
+            .iter()
+            .map(|cell| shown(&cell.children))
+            .collect::<Vec<_>>();
+        assert_eq!(cells, ["one|two", "three|four"]);
+    }
+
+    #[test]
+    fn a_style_reaches_to_the_end_of_its_element_and_no_further() {
+        let html = "<p><b>a <i>b</i> c</b> d <mark></mark>e</p>";
+        let parsed = parse_html_block(html, 0..html.len()).expect("parsed");
+        let ParsedHtmlElement::Paragraph(paragraph) = &parsed.children[0] else {
+            panic!("expected paragraph");
+        };
+        let HtmlParagraphChunk::Text(text) = &paragraph.contents[0] else {
+            panic!("expected text");
+        };
+        assert_eq!(text.contents.as_ref(), "a b c d e");
+        let styled = |range: Range<usize>, italic| {
+            let style = HtmlHighlightStyle {
+                weight: FontWeight::BOLD,
+                italic,
+                ..Default::default()
+            };
+            (range, style)
+        };
+        assert_eq!(
+            text.highlights,
+            vec![styled(0..2, false), styled(2..3, true), styled(3..5, false)]
+        );
+    }
+
+    #[test]
+    fn a_division_tells_its_paragraphs_how_to_stand() {
+        let html = "<div align=\"center\">one<p>two</p><p align=\"right\">three</p></div>";
+        let parsed = parse_html_block(html, 0..html.len()).expect("parsed");
+        let stands = parsed
+            .children
+            .iter()
+            .map(|child| match child {
+                ParsedHtmlElement::Paragraph(paragraph) => paragraph.text_align,
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            stands,
+            [
+                Some(TextAlign::Center),
+                Some(TextAlign::Center),
+                Some(TextAlign::Right)
+            ]
+        );
     }
 }

@@ -677,7 +677,7 @@ pub(crate) fn replace_pictures(
         return;
     };
     addon.image_files.start_in(directory);
-    for block in &mut markers.blocks {
+    for block in markers.blocks.iter_mut().chain(&mut markers.pictures) {
         let BlockRenderKind::Image {
             wish, destination, ..
         } = &block.kind

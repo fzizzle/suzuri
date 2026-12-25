@@ -2,7 +2,7 @@ use super::{
     Highlights, TextHighlights,
     dimensions::RowDelta,
     fold_map::{Chunk, FoldRows},
-    invisibles::{is_invisible, is_standalone_grapheme, replacement},
+    invisibles::{is_invisible, is_standalone_grapheme, is_wide_space, replacement},
     tab_map::{self, TabEdit, TabPoint, TabSnapshot},
 };
 
@@ -14,7 +14,7 @@ use gpui::{
     IndentAdjustment, LineWrapper, Pixels, Task, TextSystem,
 };
 use language::{LanguageAwareStyling, Point, language_settings::SoftWrapIndent};
-use multi_buffer::RowInfo;
+use multi_buffer::{MultiBufferOffset, RowInfo};
 use std::{
     cmp,
     collections::VecDeque,
@@ -74,6 +74,8 @@ pub struct WrapSnapshot {
     pub(super) tab_snapshot: TabSnapshot,
     transforms: SumTree<Transform>,
     interpolated: bool,
+    // SUZURI: See `Editor::set_plain_spaces`.
+    pub(super) plain_spaces: bool,
 }
 
 impl std::ops::Deref for WrapSnapshot {
@@ -121,6 +123,8 @@ struct LineFragmentBuilder {
     // SUZURI: See `push_fragments_in_face`.
     font: Font,
     face_widths: Vec<(Face, FontId, HashMap<char, Pixels>)>,
+    // SUZURI: See `Editor::set_plain_spaces`.
+    plain_spaces: bool,
 }
 
 impl LineFragmentBuilder {
@@ -134,6 +138,7 @@ impl LineFragmentBuilder {
             // SUZURI: See `push_fragments_in_face`.
             font: font.clone(),
             face_widths: Vec::new(),
+            plain_spaces: false,
         }
     }
 
@@ -169,6 +174,7 @@ impl LineFragmentBuilder {
             font_size,
             font,
             face_widths,
+            plain_spaces,
             ..
         } = self;
         let index = face_widths
@@ -192,7 +198,8 @@ impl LineFragmentBuilder {
         for grapheme in text.graphemes(true) {
             let mut width = Pixels::ZERO;
             for ch in grapheme.chars().filter(|ch| *ch != '\n') {
-                let ch = if is_invisible(ch) && grapheme.len() == ch.len_utf8() {
+                let is_plain = *plain_spaces && is_wide_space(ch);
+                let ch = if !is_plain && is_invisible(ch) && grapheme.len() == ch.len_utf8() {
                     replacement(ch).unwrap_or(ch)
                 } else {
                     ch
@@ -224,7 +231,7 @@ impl LineFragmentBuilder {
     fn push_fragments<'a>(&mut self, fragments: &mut Vec<gpui::LineFragment<'a>>, text: &'a str) {
         let mut prefix_start = 0;
         for (offset, ch) in text.char_indices() {
-            if !is_invisible(ch) {
+            if !is_invisible(ch) || (self.plain_spaces && is_wide_space(ch)) {
                 continue;
             }
             let ch_end = offset + ch.len_utf8();
@@ -427,6 +434,24 @@ impl WrapMap {
         }
         self.line_font_scales = Arc::new(scales);
         self.rewrap(cx);
+        true
+    }
+
+    // SUZURI: See `Editor::set_plain_spaces`.
+    pub fn set_plain_spaces(&mut self, plain_spaces: bool, cx: &mut Context<Self>) -> bool {
+        if self.snapshot.plain_spaces == plain_spaces {
+            return false;
+        }
+        self.snapshot.plain_spaces = plain_spaces;
+        // A text without them is wrapped as it was, unless a wrapping is on its way that does
+        // not know of this yet.
+        let buffer = self.snapshot.buffer_snapshot();
+        let has_wide_spaces = buffer
+            .text_for_range(MultiBufferOffset(0)..buffer.len())
+            .any(|chunk| !chunk.is_ascii() && chunk.contains(is_wide_space));
+        if has_wide_spaces || self.background_task.is_some() {
+            self.rewrap(cx);
+        }
         true
     }
 
@@ -760,6 +785,7 @@ impl WrapSnapshot {
             transforms,
             tab_snapshot,
             interpolated: true,
+            plain_spaces: false,
         }
     }
 
@@ -822,12 +848,14 @@ impl WrapSnapshot {
             }
         }
 
+        let plain_spaces = self.plain_spaces;
         let old_snapshot = mem::replace(
             self,
             WrapSnapshot {
                 tab_snapshot: new_tab_snapshot,
                 transforms: new_transforms,
                 interpolated: true,
+                plain_spaces,
             },
         );
         self.check_invariants();
@@ -847,6 +875,9 @@ impl WrapSnapshot {
         line_wrapper: &mut LineWrapper,
         fragment_builder: &mut LineFragmentBuilder,
     ) -> WrapPatch {
+        // SUZURI: See the field.
+        fragment_builder.plain_spaces = self.plain_spaces;
+
         #[derive(Debug)]
         struct RowEdit {
             old_rows: Range<u32>,
@@ -1066,12 +1097,14 @@ impl WrapSnapshot {
             }
         }
 
+        let plain_spaces = self.plain_spaces;
         let old_snapshot = mem::replace(
             self,
             WrapSnapshot {
                 tab_snapshot: new_tab_snapshot,
                 transforms: new_transforms,
                 interpolated: false,
+                plain_spaces,
             },
         );
         self.check_invariants();
@@ -1879,7 +1912,6 @@ mod tests {
     };
     use futures::stream::StreamExt;
     use gpui::{LineFragment, px, test::observe};
-    use multi_buffer::MultiBufferOffset;
     use rand::prelude::*;
     use settings::SettingsStore;
     use std::{cmp, env, num::NonZeroU32};
@@ -2109,6 +2141,28 @@ mod tests {
             "combining-class invisibles like ZWJ have no replacement and must stay \
              inside their text fragment"
         );
+    }
+
+    // SUZURI: See `Editor::set_plain_spaces`.
+    #[gpui::test]
+    async fn test_plain_spaces_stay_text(cx: &mut gpui::TestAppContext) {
+        init_test(cx);
+
+        let text_system = cx.read(|cx| cx.text_system().clone());
+        let font = test_font();
+        let mut fragment_builder = LineFragmentBuilder::new(text_system, &font, px(14.0));
+        let text = "10\u{a0}kN and 5\u{202f}mm\u{200b}";
+        let mut count = |plain_spaces| {
+            let mut fragments = Vec::new();
+            fragment_builder.plain_spaces = plain_spaces;
+            fragment_builder.push_fragments(&mut fragments, text);
+            fragments
+                .iter()
+                .filter(|fragment| matches!(fragment, LineFragment::Element { .. }))
+                .count()
+        };
+        assert_eq!(count(false), 3);
+        assert_eq!(count(true), 1, "only what has no width is replaced");
     }
 
     #[gpui::test]

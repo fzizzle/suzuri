@@ -372,6 +372,8 @@ impl Extraction<'_> {
         };
         self.inline.retain(|marker| !is_commented(&marker.range));
         self.blocks.retain(|block| !is_commented(&block.range));
+        self.pictures
+            .retain(|picture| !is_commented(&picture.range));
         if self.references_heading.as_ref().is_some_and(is_commented) {
             self.references_heading = None;
         }
@@ -395,7 +397,7 @@ impl Extraction<'_> {
         }
     }
 
-    fn offsets(&self, range: &Range<Anchor>) -> Range<usize> {
+    pub(super) fn offsets(&self, range: &Range<Anchor>) -> Range<usize> {
         range.start.to_offset(self.snapshot).0..range.end.to_offset(self.snapshot).0
     }
 }

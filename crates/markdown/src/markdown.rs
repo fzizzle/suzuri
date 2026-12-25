@@ -144,6 +144,8 @@ pub struct MarkdownStyle {
     pub rounded_images: bool,
     /// SUZURI: Whether a diagram narrower than the text stands in the middle.
     pub centered_diagrams: bool,
+    /// SUZURI: Behind what is marked as with a highlighter.
+    pub mark_background_color: Hsla,
     /// Theme used for palette lookups during rendering. Falls back to the
     /// active theme when `None`.
     pub theme: Option<Arc<Theme>>,
@@ -182,7 +184,8 @@ impl Default for MarkdownStyle {
             table_columns_min_size: false,
             soft_break_as_hard_break: false,
             rounded_images: true,
-            centered_diagrams: false, // SUZURI
+            centered_diagrams: false,                  // SUZURI
+            mark_background_color: Default::default(), // SUZURI
             theme: None,
         }
     }
@@ -272,6 +275,7 @@ impl MarkdownStyle {
                 caution: status.error,
             },
             theme: Some(theme.clone()),
+            mark_background_color: status.warning.opacity(0.28), // SUZURI
             code_block_overflow_x_scroll: true,
             code_block: StyleRefinement {
                 padding: EdgesRefinement {
@@ -2857,6 +2861,7 @@ impl Element for MarkdownElement {
                 markdown.mermaid_state.clone(),
             )
         };
+        let parses_html = self.markdown.read(cx).options.parse_html; // SUZURI
         let mut builder = MarkdownElementBuilder::new(
             &self.style.container_style,
             self.style.base_text_style.clone(),
@@ -3599,6 +3604,26 @@ impl Element for MarkdownElement {
                         );
                         continue;
                     }
+                    // SUZURI: begin. What is marked. A tag without its other one is left out.
+                    if parses_html && let Some(opens) = parser::mark_tag(html) {
+                        if !opens {
+                            if builder.open_marks > 0 {
+                                builder.open_marks -= 1;
+                                builder.pop_text_style();
+                            }
+                        } else if closes_mark(
+                            &parsed_markdown.events[index + 1..],
+                            &parsed_markdown.source,
+                        ) {
+                            builder.open_marks += 1;
+                            builder.push_text_style(TextStyleRefinement {
+                                background_color: Some(self.style.mark_background_color),
+                                ..Default::default()
+                            });
+                        }
+                        continue;
+                    }
+                    // SUZURI: end
                     if html.starts_with("<code>") {
                         builder.push_text_style(self.style.inline_code.clone());
                         continue;
@@ -4035,6 +4060,29 @@ struct MetadataCellStyle {
     is_key: bool,
 }
 
+/// SUZURI: Whether a `<mark>` ends in the paragraph, the cell or the emphasis it begins in, from
+/// the events after it.
+fn closes_mark(events: &[(Range<usize>, MarkdownEvent)], source: &str) -> bool {
+    let mut depth = 0usize;
+    for (range, event) in events {
+        match event {
+            MarkdownEvent::Start(_) => depth += 1,
+            MarkdownEvent::End(_) => match depth.checked_sub(1) {
+                Some(outer) => depth = outer,
+                None => return false,
+            },
+            MarkdownEvent::InlineHtml if depth == 0 => {
+                match source.get(range.clone()).and_then(parser::mark_tag) {
+                    Some(opens) => return !opens,
+                    None => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 struct MarkdownElementBuilder {
     div_stack: Vec<DivStackEntry>,
     rendered_lines: Vec<Rc<RenderedLine>>,
@@ -4051,6 +4099,7 @@ struct MarkdownElementBuilder {
     text_style_stack: Vec<TextStyleRefinement>,
     code_block_stack: Vec<Option<Arc<Language>>>,
     link_depth: usize,
+    open_marks: usize, // SUZURI: Of `<mark>`.
     list_stack: Vec<ListStackEntry>,
     table: TableState,
     syntax_theme: Arc<SyntaxTheme>,
@@ -4172,6 +4221,7 @@ impl MarkdownElementBuilder {
             text_style_stack: Vec::new(),
             code_block_stack: Vec::new(),
             link_depth: 0,
+            open_marks: 0,
             list_stack: Vec::new(),
             table: TableState::default(),
             syntax_theme,
@@ -7170,6 +7220,25 @@ mod tests {
             .debug_bounds("inner")
             .expect("markdown container should be rendered");
         (image, container)
+    }
+
+    // SUZURI
+    #[test]
+    fn test_a_mark_ends_in_the_text_it_begins_in() {
+        let begins = |source: &str| {
+            let parsed = parser::parse_markdown_with_options(source, true, false, false);
+            let events = &parsed.events;
+            let tags = events.iter().enumerate().filter(|(_, (range, event))| {
+                matches!(event, MarkdownEvent::InlineHtml)
+                    && parser::mark_tag(&source[range.clone()]) == Some(true)
+            });
+            tags.map(|(index, _)| closes_mark(&events[index + 1..], source))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(begins("a <mark>b *c* d</mark> e"), [true]);
+        assert_eq!(begins("a <mark>b\n\nc</mark>"), [false]);
+        assert_eq!(begins("*a <mark>b* c</mark>"), [false]);
+        assert_eq!(begins("<mark>a <mark>b</mark>"), [false, true]);
     }
 
     #[gpui::test]

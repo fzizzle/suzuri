@@ -327,13 +327,33 @@ pub(crate) fn environments(message: &str) -> Option<[(&'static str, MacroDefinit
     ])
 }
 
-/// The environment that is drawn in place of `name`, and the columns it is told of.
-fn stand_in(name: &str) -> Option<(&'static str, &'static str)> {
-    Some(match name.strip_suffix('*').unwrap_or(name) {
-        "multline" => ("gathered", ""),
-        "eqnarray" => ("array", "rcl"),
-        "flalign" => ("aligned", ""),
+/// The environment that is drawn in place of another.
+struct StandIn {
+    name: &'static str,
+    /// The columns it is told of.
+    columns: &'static str,
+    /// The brackets that stand around it.
+    brackets: Option<[&'static str; 2]>,
+}
+
+fn stand_in(name: &str) -> Option<StandIn> {
+    let (name, columns, brackets) = match name.strip_suffix('*').unwrap_or(name) {
+        "multline" => ("gathered", "", None),
+        "eqnarray" => ("array", "rcl", None),
+        "flalign" => ("aligned", "", None),
+        // The small matrices of `mathtools`, for a line of text.
+        "smallmatrix" => ("smallmatrix", "", None),
+        "psmallmatrix" => ("smallmatrix", "", Some(["(", ")"])),
+        "bsmallmatrix" => ("smallmatrix", "", Some(["[", "]"])),
+        "Bsmallmatrix" => ("smallmatrix", "", Some([r"\{", r"\}"])),
+        "vsmallmatrix" => ("smallmatrix", "", Some([r"\lvert", r"\rvert"])),
+        "Vsmallmatrix" => ("smallmatrix", "", Some([r"\lVert", r"\rVert"])),
         _ => return None,
+    };
+    Some(StandIn {
+        name,
+        columns,
+        brackets,
     })
 }
 
@@ -345,6 +365,16 @@ fn environment<const BEGIN: bool>() -> MacroDefinition {
             .rev()
             .map(|token| token.text.as_str())
             .collect::<String>();
+        let stand_in = stand_in(&written_name);
+        // Where the starred matrices say how their columns stand, which this one has no way for.
+        if BEGIN
+            && stand_in.as_ref().is_some_and(|it| it.name == "smallmatrix")
+            && written_name.ends_with('*')
+            && expander.future().text == "["
+        {
+            expander.pop_token();
+            expander.consume_arg(Some(&["]"]))?;
+        }
         let mut token = expander.future().clone();
         token.loc.start = 0;
         token.loc.end = 0;
@@ -364,14 +394,21 @@ fn environment<const BEGIN: bool>() -> MacroDefinition {
                 written.push(word(letter.encode_utf8(&mut [0; 4])));
             }
         };
-        match stand_in(&written_name) {
-            Some((instead, columns)) => {
-                letters(&mut written, instead);
+        match stand_in {
+            Some(stand_in) => {
+                letters(&mut written, stand_in.name);
                 written.push(word("}"));
-                if BEGIN && !columns.is_empty() {
+                if BEGIN && !stand_in.columns.is_empty() {
                     written.push(word("{"));
-                    letters(&mut written, columns);
+                    letters(&mut written, stand_in.columns);
                     written.push(word("}"));
+                }
+                if let Some([left, right]) = stand_in.brackets {
+                    if BEGIN {
+                        written.splice(0..0, [word(r"\left"), word(left)]);
+                    } else {
+                        written.extend([word(r"\right"), word(right)]);
+                    }
                 }
             }
             None => {

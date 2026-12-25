@@ -93,7 +93,7 @@ pub use fold_map::{
 };
 pub use inlay_map::{InlayOffset, InlayPoint};
 use invisibles::is_standalone_grapheme;
-pub use invisibles::{is_invisible, replacement};
+pub use invisibles::{is_invisible, is_wide_space, replacement};
 pub use row_layout::{RowSpace, RowsId}; // SUZURI
 pub use wrap_map::{WrapPoint, WrapRow, WrapSnapshot};
 
@@ -1482,6 +1482,12 @@ impl DisplayMap {
             .update(cx, |map, cx| map.set_wrap_width(width, cx))
     }
 
+    // SUZURI: See `Editor::set_plain_spaces`.
+    pub fn set_plain_spaces(&self, plain_spaces: bool, cx: &mut Context<Self>) -> bool {
+        self.wrap_map
+            .update(cx, |map, cx| map.set_plain_spaces(plain_spaces, cx))
+    }
+
     pub fn set_soft_wrap_indent(&self, indent: SoftWrapIndent, cx: &mut Context<Self>) -> bool {
         self.wrap_map
             .update(cx, |map, cx| map.set_soft_wrap_indent(indent, cx))
@@ -1678,6 +1684,7 @@ impl<'a> HighlightedChunk<'a> {
     fn highlight_invisibles(
         self,
         editor_style: &'a EditorStyle,
+        plain_spaces: bool, // SUZURI: See `Editor::set_plain_spaces`.
     ) -> impl Iterator<Item = Self> + 'a {
         let mut text = self.text;
         let style = self.style;
@@ -1692,7 +1699,7 @@ impl<'a> HighlightedChunk<'a> {
             // Renderer text is a display-mapping placeholder, not source text to expose.
             if !matches!(renderer, Some(ChunkReplacement::Renderer(_))) {
                 for (offset, ch) in text.char_indices() {
-                    if !is_invisible(ch) {
+                    if !is_invisible(ch) || (plain_spaces && is_wide_space(ch)) {
                         continue;
                     }
                     let ch_end = offset + ch.len_utf8();
@@ -2370,6 +2377,7 @@ impl DisplaySnapshot {
         language_aware: LanguageAwareStyling,
         editor_style: &'a EditorStyle,
     ) -> impl Iterator<Item = HighlightedChunk<'a>> {
+        let plain_spaces = self.wrap_snapshot().plain_spaces; // SUZURI
         self.chunks(
             display_rows,
             language_aware,
@@ -2455,7 +2463,7 @@ impl DisplaySnapshot {
                     is_inlay: chunk.is_inlay,
                     replacement: chunk.renderer.map(ChunkReplacement::Renderer),
                 }
-                .highlight_invisibles(editor_style)
+                .highlight_invisibles(editor_style, plain_spaces)
             }
         })
     }
@@ -5946,7 +5954,7 @@ pub mod tests {
                 is_inlay: false,
                 replacement: Some(ChunkReplacement::Renderer(renderer.clone())),
             }
-            .highlight_invisibles(&editor_style)
+            .highlight_invisibles(&editor_style, false)
             .collect::<Vec<_>>();
             assert_eq!(chunks.len(), 1);
             assert_eq!(chunks[0].text, text);
@@ -5965,7 +5973,7 @@ pub mod tests {
             is_inlay: false,
             replacement: None,
         }
-        .highlight_invisibles(&editor_style)
+        .highlight_invisibles(&editor_style, false)
         .collect::<Vec<_>>();
         assert_eq!(chunks.len(), 1);
         assert!(chunks[0].style.is_some());
@@ -5990,7 +5998,7 @@ pub mod tests {
         };
 
         let chunks: Vec<_> = chunk
-            .highlight_invisibles(&editor_style)
+            .highlight_invisibles(&editor_style, false)
             .map(|chunk| chunk.text.to_string())
             .collect();
 
