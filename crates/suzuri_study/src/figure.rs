@@ -143,7 +143,7 @@ fn places<'a, 'input: 'a>(
         probe.replace_range(range, &with);
     }
 
-    let Ok(tree) = usvg::Tree::from_str(&probe, &usvg::Options::default()) else {
+    let Ok(tree) = usvg::Tree::from_str(&probe, &gpui::usvg_options_without_files()) else {
         return HashMap::new();
     };
     let whole = tree.size();
