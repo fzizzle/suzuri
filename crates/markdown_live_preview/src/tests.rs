@@ -20,6 +20,7 @@ mod callout_title;
 mod column;
 mod comments;
 mod edge;
+mod equation_numbers;
 mod frames_page;
 mod heights;
 mod lamp_cost;
@@ -5154,6 +5155,7 @@ async fn test_repeated_callouts_with_long_display_math_settle_in_one_frame(
                 svg: Arc::from(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec()),
                 number_mismatch: None,
                 rows: Arc::from([]),
+                numbers: None,
             },
         );
     });
@@ -5250,6 +5252,7 @@ async fn test_callout_grows_for_a_tall_inline_formula(cx: &mut TestAppContext) {
             svg: Arc::from(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec()),
             number_mismatch: None,
             rows: Arc::from([]),
+            numbers: None,
         },
         &mut cx,
     );
@@ -10802,6 +10805,7 @@ fn test_math_eviction_preserves_shared_results_until_the_last_reader_leaves() {
             baseline_fraction: 0.,
             number_mismatch: None,
             rows: Arc::from([]),
+            numbers: None,
         },
     );
     cache.unsubscribe(&key, &first);

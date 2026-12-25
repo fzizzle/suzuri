@@ -157,12 +157,15 @@ pub fn display_formula(latex: &SharedString, column: TextColumn, color: Hsla) ->
                 svg,
                 width_em,
                 height_em,
+                numbers,
                 ..
             }) => {
+                let width_em = &numbers.map_or(*width_em, |numbers| numbers.right_em);
                 let drawing = FormulaDrawing {
                     svg: svg.clone(),
                     width_em: *width_em,
                     height_em: *height_em,
+                    numbers: None,
                 };
                 drawing
                     .element(font_size, column.look, Pixels::MAX, color, cx)
@@ -199,8 +202,12 @@ pub fn formula_sizes(texts: &[&FormulaText], display: &[SharedString], cx: &App)
             baseline_fraction,
             width_em,
             height_em,
+            numbers,
             ..
-        }) => Some([*baseline_fraction, *width_em, *height_em]),
+        }) => {
+            let width_em = numbers.map_or(*width_em, |numbers| numbers.right_em);
+            Some([*baseline_fraction, width_em, *height_em])
+        }
         _ => None,
     };
     let in_text = texts.iter().flat_map(|text| text.math_keys().map(size));

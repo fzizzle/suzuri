@@ -17,8 +17,10 @@ use ratex_parser::ParseNode as Node;
 use ratex_types::{DisplayItem, PathCommand, display_item::DisplayList};
 
 use crate::{
-    EDGE_EM, GLYPH_WEIGHT_EM, MathStyle, MathTheme, RowPlace, font_spacing, lay_out, literal_text,
-    parse_to_draw, rows_in_picture,
+    EDGE_EM, GLYPH_WEIGHT_EM, MathStyle, MathTheme, RowPlace, equation_numbers, font_spacing,
+    lay_out, literal_text, parse_to_draw,
+    row_places::origin,
+    rows_in_picture,
     sign_places::{children, color_number},
     svg_of,
 };
@@ -148,7 +150,7 @@ pub fn cut(
         .map(|part| parts[part].clone())
         .collect::<Vec<_>>();
     let nodes = parse_to_draw(source).ok()?;
-    let (root, plain) = lay_out(&nodes, style, theme);
+    let (root, mut plain) = lay_out(&nodes, style, theme);
 
     // An argument of `^` or of a fraction needs braces around its mark, but
     // braces elsewhere would change the spacing, so they are tried second.
@@ -159,10 +161,18 @@ pub fn cut(
             keep_mark_colors(node, None, None, marks.len());
         }
         font_spacing::space_operators_in_fonts(&mut nodes);
+        equation_numbers::set_apart(&mut nodes);
         let (_, coloured) = lay_out(&nodes, style, theme);
         let drift = DRIFT_EM * (parts.len() + 1) as f64;
         is_same_drawing(&plain, &coloured, drift).then_some(coloured)
     })?;
+    // The numbers are not pieces of the formula. The engine draws them last.
+    if let MathStyle::Display = style
+        && let Some((width, _)) = equation_numbers::split(&nodes, &root)
+    {
+        plain.items.retain(|item| origin(item).0 <= width);
+        plain.width = width;
+    }
 
     let units_per_em = theme.font_size;
     let edge = EDGE_EM as f32;

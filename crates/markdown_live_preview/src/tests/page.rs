@@ -239,6 +239,25 @@ async fn test_a_formula_is_measured_by_its_ink(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_a_number_is_not_in_the_place_of_its_formula(cx: &mut TestAppContext) {
+    let mut cx = open("ˇBefore", cx).await;
+    let mut places_with = |first: &str, last: &str| {
+        let formula = r"\begin{aligned} a &= b FIRST \\ &= \frac{c}{d} LAST \end{aligned}"
+            .replace("FIRST", first)
+            .replace("LAST", last)
+            .replace(r"\\ ", "\\\\\n");
+        set_note(&format!("ˇBefore\n\n$$\n{formula}\n$$\n\nAfter"), &mut cx);
+        ["$$\n", "a &= b", r"\frac"].map(|text| place_of(text, &mut cx))
+    };
+    let expected = places_with("", "");
+    assert!(expected[0].size.width > px(20.));
+    let numbered = places_with(r"\tag{1}", r"\tag{12}");
+    for (numbered, expected) in numbered.into_iter().zip(expected) {
+        assert_near_bounds(numbered, expected);
+    }
+}
+
+#[gpui::test]
 async fn test_a_row_of_a_derivation_is_found(cx: &mut TestAppContext) {
     let mut cx = open(DERIVATION, cx).await;
     let whole = thing(

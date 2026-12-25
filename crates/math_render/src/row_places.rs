@@ -153,7 +153,7 @@ fn find_arrays<'a>(layout_box: &'a LayoutBox, left: f64, arrays: &mut Vec<Array<
     }
 }
 
-fn origin(item: &DisplayItem) -> (f64, f64) {
+pub(crate) fn origin(item: &DisplayItem) -> (f64, f64) {
     match item {
         DisplayItem::GlyphPath { x, y, .. }
         | DisplayItem::Line { x, y, .. }

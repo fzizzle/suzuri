@@ -19,7 +19,7 @@ use ratex_types::{Color, DisplayItem, PathCommand, display_item::DisplayList};
 use crate::{
     MathStyle, RowPlace,
     cover_rows::{Token, Tokens},
-    font_spacing, literal_text,
+    equation_numbers, font_spacing, literal_text,
     row_places::row_places,
 };
 
@@ -193,6 +193,7 @@ fn parse_apart(source: &str) -> Option<Vec<Node>> {
     let mut nodes = literal_text::parse_in_place(&text).ok()?;
     // As in the drawing, or everything after an operator would be found too far to the left.
     font_spacing::space_operators_in_fonts(&mut nodes);
+    equation_numbers::set_apart(&mut nodes);
     Some(nodes)
 }
 

@@ -9,6 +9,7 @@ use std::{
 use collections::HashMap;
 use editor::{Editor, display_map::BlockId};
 use gpui::{Empty, Hsla, Size, Svg, svg};
+use math_render::NumbersPlace;
 use multi_buffer::{Anchor, MultiBufferRow, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
 use text::Point;
 use ui::prelude::*;
@@ -185,6 +186,8 @@ pub(crate) struct FormulaDrawing {
     pub(crate) svg: Arc<[u8]>,
     pub(crate) width_em: f32,
     pub(crate) height_em: f32,
+    /// Where they are in the picture, which goes on behind the formula.
+    pub(crate) numbers: Option<NumbersPlace>,
 }
 
 impl FormulaDrawing {
@@ -352,6 +355,7 @@ pub(crate) fn unfinished_formula(
     last_drawing: Option<&FormulaDrawing>,
     entry: Option<&MathEntry>,
     font_size: Pixels,
+    column: Pixels,
     available: Pixels,
     cx: &App,
 ) -> AnyElement {
@@ -363,6 +367,11 @@ pub(crate) fn unfinished_formula(
         Some(MathEntry::Failed { message }) => message.lines().next().map(str::to_string),
         _ => None,
     };
+    let room = last_drawing.available(column, available);
+    let size = last_drawing.size(font_size, Look::Writing, room, cx);
+    let selector = || "mdlp-math-last".into();
+    let color = colors.editor_foreground;
+    let (drawing, numbers) = last_drawing.in_column(size, column, color, selector);
     v_flex()
         .items_center()
         .max_w_full()
@@ -370,13 +379,10 @@ pub(crate) fn unfinished_formula(
             div()
                 .debug_selector(|| "mdlp-math-unfinished".into())
                 .opacity(0.5)
-                .child(last_drawing.element(
-                    font_size,
-                    Look::Writing,
-                    available,
-                    colors.editor_foreground,
-                    cx,
-                )),
+                .child(match numbers {
+                    Some(numbers) => numbers.around(drawing),
+                    None => drawing,
+                }),
         )
         .when_some(error, |this, error| {
             this.child(

@@ -180,6 +180,18 @@ fn test_there_are_lines_enough_for_each_working() {
 
 // --- The PDF ---
 
+#[test]
+fn test_the_numbers_of_rows_have_room_on_the_sheet() {
+    let width_of = |formula: &str| {
+        let (markdown, _) = page::typeset(&format!("Text\n\n$${formula}$$\n"));
+        let width = markdown.split(", ").nth(1).expect("the width is said");
+        width.parse::<f32>().expect("a number")
+    };
+    let plain = width_of(r"\begin{aligned} a &= b \\ &= c \end{aligned}");
+    let numbered = width_of(r"\begin{aligned} a &= b \tag{1} \\ &= c \tag{2} \end{aligned}");
+    assert!(numbered > plain + 2., "{numbered} for {plain}");
+}
+
 #[gpui::test]
 async fn test_nothing_of_a_covered_step_is_in_the_pdf(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
