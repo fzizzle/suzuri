@@ -36,6 +36,7 @@ mod font_spacing;
 mod literal_text;
 mod number_check;
 mod pieces;
+mod relations;
 mod row_places;
 mod sign_places;
 mod units;
@@ -43,6 +44,7 @@ mod units;
 pub use cover_rows::{cover_rows, row_count, row_starts};
 pub use number_check::{NumberMismatch, check_numbers, count_checked_pairs};
 pub use pieces::{Area, Pieces, Sign, cut};
+pub use relations::{BOX_EM, FirstRow, Relation, cut_at_relations, is_chain, without_box};
 pub use row_places::RowPlace;
 pub use sign_places::source_position;
 
@@ -124,6 +126,7 @@ pub struct RenderedMath {
     /// bottom. Empty when the formula has no rows, or they cannot be told
     /// apart in the drawing.
     pub rows: Vec<RowPlace>,
+    pub first_row: FirstRow,
 }
 
 impl RenderedMath {
@@ -167,6 +170,7 @@ fn render_weighted(
         height_em: display_list.height as f32 + edge,
         depth_em: display_list.depth as f32 + edge,
         rows: rows_in_picture(source, &root, &display_list),
+        first_row: relations::first_row(source, &root, &display_list),
     })
 }
 

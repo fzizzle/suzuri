@@ -81,6 +81,16 @@ fn places(source: &str, root: &LayoutBox, display_list: &DisplayList) -> Option<
     Some(places)
 }
 
+/// From the top of the drawing down to the baseline of the first row, if the formula is one array.
+pub(crate) fn first_row_baseline(root: &LayoutBox, display_list: &DisplayList) -> Option<f64> {
+    let mut arrays = Vec::new();
+    find_arrays(root, 0., &mut arrays);
+    let [array] = arrays.as_slice() else {
+        return None;
+    };
+    Some(display_list.height - array.offset + array.row_heights.first()?)
+}
+
 /// The arrays that stand on the formula's own baseline at its own size.
 fn find_arrays<'a>(layout_box: &'a LayoutBox, left: f64, arrays: &mut Vec<Array<'a>>) {
     match &layout_box.content {
