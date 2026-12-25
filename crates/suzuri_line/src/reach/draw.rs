@@ -1,25 +1,33 @@
 //! A thing beside the line it was asked for. The question stands in the margin, and the note stays
 //! as it is. A page of the formula book or of the sheet takes the larger part of the window: the
 //! note is laid out once more in the narrow rest, with the line at its height, and in a narrow
-//! window only the line stays, over the page. The text of the note is not moved.
+//! window only the line stays, over the page. The text of the note is not moved: what moves is a
+//! second drawing of the line.
 
-use editor::{Editor, TextOverlayContext};
+mod book;
+mod column;
+mod question;
+mod sheet;
+
+use std::time::Duration;
+
+use editor::TextOverlayContext;
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, Div, Entity, FontStyle, Hsla, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, Pixels, SharedString, Size, Styled as _, Window, div,
-    img, linear_color_stop, linear_gradient, px, size, svg,
+    IntoElement as _, ParentElement as _, Pixels, Point, SharedString, Size, Styled as _, Window,
+    div, point, px, size,
 };
-use markdown_live_preview::{
-    FormulaText, LayerElements, PageLayer, PieceInk, TextColumn, bounds_of, text_column,
-    thing_containing,
-};
+use markdown_live_preview::{FormulaText, PieceInk, TextColumn, text_column};
 use theme::ActiveTheme as _;
 use ui::prelude::FluentBuilder as _;
 
+use self::column::{DrawnFormula, RowPlace};
 use super::{
-    pages::{BookPage, Line, NotePage, Piece, PieceKind},
-    typeset::{Row, Typeset},
-    within::{Question, Sheet, Thing, WithinReach},
+    hold::OnPage,
+    moving::{Shares, both, part, soft},
+    pages::{Line, NotePage},
+    typeset::Typeset,
+    within::{Thing, WithinReach},
 };
 
 /// How much of the page is left of what is only around the line.
@@ -38,32 +46,16 @@ const UNDER_MARGIN: Pixels = px(32.);
 const OVER_LINE: Pixels = px(32.);
 const UNDER_LINE: Pixels = px(22.);
 
-/// Beside the text, as what a line leans on.
-const LEAST_ROOM: Pixels = px(170.);
-const WIDEST_QUESTION: Pixels = px(236.);
-const TO_QUESTION: Pixels = px(34.);
-const EDGE: Pixels = px(18.);
-const QUESTION_SIZE: f32 = 0.8;
-const QUESTION_LINE: f32 = 1.42;
-
 /// A small mark at the left of the line says where one is.
 const MARK: Size<Pixels> = size(px(2.), px(26.));
 const TO_MARK: Pixels = px(20.);
-
-/// The second row of a broken formula begins further in. In em of the formula.
-const INDENT: f32 = 1.1;
-const BETWEEN_ROWS: f32 = 0.42;
-
-/// What a part of a formula is called, beside the text, and its bracket.
-const NAME_SIZE: f32 = 0.76;
-const NAME_LINE: f32 = 1.25;
-const BRACKET: Pixels = px(5.);
-const TO_BRACKET: Pixels = px(5.);
-const TO_NAME: Pixels = px(4.);
-const BETWEEN_NAMES: Pixels = px(14.);
-
+/// To the edge of the window.
+const EDGE: Pixels = px(18.);
 /// At the upper and lower edge of a page its lines go out.
 const FADE: Pixels = px(26.);
+/// A page that comes in stays that far away from the line.
+const TO_PAGE: Pixels = px(24.);
+const TO_PAGE_UNDER: Pixels = px(14.);
 
 /// How wide what is drawn becomes in a window of this size.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -153,96 +145,11 @@ impl Colors {
     }
 }
 
-/// Draws what is shown over the note it belongs to.
-pub struct ReachLayer(pub Entity<WithinReach>);
-
-impl PageLayer for ReachLayer {
-    fn draw(
-        &self,
-        page: &TextOverlayContext,
-        editor: &Entity<Editor>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> LayerElements {
-        LayerElements {
-            over_page: self.over_page(page, editor, window, cx),
-            foot: None,
-        }
-    }
-
-    fn dismiss(&self, _: &mut Window, cx: &mut App) -> bool {
-        self.0.update(cx, |reach, cx| {
-            let was_shown = reach.shown().is_some();
-            reach.show(None, cx);
-            was_shown
-        })
-    }
-}
-
-impl ReachLayer {
-    fn over_page(
-        &self,
-        page: &TextOverlayContext,
-        editor: &Entity<Editor>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Option<AnyElement> {
-        let reach = self.0.read(cx);
-        let shown = reach.shown()?;
-        let (note, question) = (reach.note.clone()?, reach.question.clone());
-        let (book, sheet) = (reach.book.clone(), reach.sheet(cx));
-        let place = thing_containing(editor, reach.line.clone()?, cx);
-        // From the top left of the page, as everything here.
-        let line = place
-            .and_then(|place| bounds_of(editor, &place, cx))
-            .map(|line| Bounds::new(line.origin - page.text_bounds.origin, line.size));
-        let scene = Scene {
-            measures: Measures::new(page.text_bounds.size),
-            column: text_column(page, editor, window, cx),
-            colors: Colors::new(cx),
-            line,
-        };
-        let drawn = match shown {
-            Thing::Question => {
-                let question = question?;
-                scene.question(&question, line?, window, cx)
-            }
-            Thing::Book => {
-                let book = book?;
-                let own = match (&book.line, &note.line) {
-                    (Some(line), Line::Formula(_)) => Some(line),
-                    _ => None,
-                };
-                scene.beside(&note, own, window, cx, |scene, top, window, cx| {
-                    scene.book(&book, top, window, cx)
-                })
-            }
-            Thing::Sheet => {
-                let sheet = sheet?;
-                scene.beside(&note, None, window, cx, |scene, top, window, cx| {
-                    scene.sheet(&sheet, top, window, cx)
-                })
-            }
-        };
-        Some(
-            div()
-                .debug_selector(move || format!("within-reach-{shown:?}").to_lowercase())
-                .relative()
-                .size_full()
-                .overflow_hidden()
-                .occlude()
-                .child(drawn)
-                .into_any_element(),
-        )
-    }
-}
-
 struct Scene {
     measures: Measures,
     column: TextColumn,
     colors: Colors,
-    /// Where the line of the note is, if it is in sight.
-    line: Option<Bounds<Pixels>>,
+    shares: Shares,
 }
 
 /// Something that was laid out, with its height.
@@ -251,13 +158,175 @@ struct Laid {
     height: Pixels,
 }
 
-/// Where the line is beside a page.
+/// The part of the window that a page beside the note has.
 #[derive(Clone, Copy)]
-struct Beside {
-    /// The top of the line.
+struct Area {
+    size: Size<Pixels>,
+    /// Where what is on the page begins.
+    left: Pixels,
+    /// The first row of the line beside it.
+    line: Pixels,
+    line_height: Pixels,
+}
+
+/// A row of the line on its way.
+struct Moving {
+    place: RowPlace,
+    origin: Point<Pixels>,
+    em: Pixels,
+    /// The em that its pictures are made for.
+    made_for: Pixels,
+}
+
+/// Draws what is shown of `reach`, coming or going, over the page of its note.
+pub fn draw(
+    entity: &Entity<WithinReach>,
+    page: &TextOverlayContext,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    let now = cx.background_executor().now();
+    let reach = entity.read(cx);
+    let (shown, shares) = (reach.shown, reach.moves.at(now));
+    if shown.is_none() && shares == Shares::default() {
+        return None;
+    }
+    let is_moving = now < reach.moves.end()
+        || [Thing::Book, Thing::Sheet]
+            .iter()
+            .any(|thing| reach.scrolled(*thing).is_moving(now));
+    let editor = reach.editor.upgrade()?;
+    let (note, question) = (reach.note.clone()?, reach.question.clone());
+    // What comes over it lets it go at once.
+    let (book, sheet) = (
+        reach.book.clone().filter(|_| shares.book > 0.),
+        reach.sheet(cx).filter(|_| shares.sheet > 0.),
+    );
+    let is_covered = shares.sheet >= 1. && sheet.is_some();
+    let question_name = reach.question_name.clone();
+    let scrolls = [Thing::Book, Thing::Sheet].map(|thing| reach.scrolled(thing));
+    // From the top left of the page, as everything here.
+    let line = reach
+        .on_page(cx)?
+        .moved(point(px(0.), px(0.)) - page.text_bounds.origin);
+    let scene = Scene {
+        measures: Measures::new(page.text_bounds.size),
+        column: text_column(page, &editor, window, cx),
+        colors: Colors::new(cx),
+        shares,
+    };
+    // In the parts of the book, if it has them.
+    let own = reach.book.as_ref().and_then(|book| book.line.as_ref());
+    let own = match &note.line {
+        Line::Formula(typeset) => Some(own.unwrap_or(typeset).clone()),
+        Line::Piece(_) => None,
+    };
+    let book_scrolled = scrolls[0];
+
+    let mut all = div().relative().size_full().overflow_hidden();
+    let pose = scene.pose(&note, own.as_ref(), &line, window, cx);
+    if shares.aside > 0. {
+        all = all.children(scene.cover(&line));
+        if !scene.measures.is_narrow {
+            all = all.child(scene.shelf(&note, &pose, window, cx));
+        }
+    }
+    let mut thing_at = None;
+    if let Some(question) = question.filter(|_| shares.question > 0. && !is_covered) {
+        let (drawn, place) = scene.question(&question, line.bounds, window, cx);
+        thing_at = Some(place).filter(|_| shown == Some(Thing::Question));
+        all = all.child(drawn);
+    }
+    if shares.aside > 0. {
+        all = all.child(scene.line(&note, &pose, window, cx));
+    }
+    all = all.child(scene.mark(&pose));
+
+    let mut scrolled = scrolls;
+    for (index, share) in [shares.book, shares.sheet].into_iter().enumerate() {
+        let bounds = scene.page_bounds(share, &pose);
+        let area = scene.area(&pose);
+        let (name, drawn) = if index == 0 {
+            let Some(book) = book.as_ref().filter(|_| !is_covered) else {
+                continue;
+            };
+            let drawn = scene.book(book, area, book_scrolled, now, window, cx);
+            ("within-reach-book", drawn)
+        } else {
+            let Some(sheet) = &sheet else { continue };
+            let name = question_name.as_deref();
+            let drawn = scene.sheet(sheet, name, area, scrolls[1], now, window, cx);
+            ("within-reach-sheet", drawn)
+        };
+        scrolled[index] = drawn.1;
+        if shown == Some([Thing::Book, Thing::Sheet][index]) {
+            thing_at = Some(bounds);
+        }
+        all = all.child(
+            div()
+                .debug_selector(move || name.into())
+                .absolute()
+                .left(bounds.left())
+                .top(bounds.top())
+                .w(bounds.size.width)
+                .h(bounds.size.height)
+                .overflow_hidden()
+                .border_color(scene.colors.border)
+                .map(|this| match scene.measures.is_narrow {
+                    true => this.border_t_1(),
+                    false => this.border_l_1(),
+                })
+                .child(drawn.0),
+        );
+    }
+    let is_page = matches!(shown, Some(Thing::Book | Thing::Sheet));
+    let all = all.when(is_page, |this| {
+        let entity = entity.clone();
+        let line_height = scene.column.line_height(cx);
+        // The wheel moves the page that is shown, wherever the pointer is.
+        this.occlude().on_scroll(move |event, _, cx| {
+            let distance = -event.delta.pixel_delta(line_height).y;
+            entity.update(cx, |reach, cx| {
+                reach.scroll_by(distance, Duration::ZERO, cx)
+            });
+            cx.stop_propagation();
+        })
+    });
+
+    let reach = entity.read(cx);
+    for (thing, scrolled) in [Thing::Book, Thing::Sheet].into_iter().zip(scrolled) {
+        reach.set_scrolled(thing, scrolled);
+    }
+    let origin = page.text_bounds.origin;
+    let thing_at = thing_at.map(|place| Bounds::new(place.origin + origin, place.size));
+    reach.thing_at.set(thing_at.unwrap_or_default());
+    if is_moving {
+        window.request_animation_frame();
+    }
+    Some(all.into_any_element())
+}
+
+/// Where the line is now, and where it is once a page is beside it.
+struct Pose {
+    rows: Vec<Moving>,
+    /// Of what moves, or of the text in its new setting.
+    left: Pixels,
+    right: Pixels,
     top: Pixels,
-    /// How high its first row is.
+    bottom: Pixels,
+    /// The middle of its first row, and how high that is.
+    middle: Pixels,
+    first_row: Pixels,
+    side: Side,
+}
+
+/// The line beside a page.
+#[derive(Clone, Copy)]
+struct Side {
+    top: Pixels,
     height: Pixels,
+    first_row: Pixels,
+    width: Pixels,
 }
 
 impl Scene {
@@ -275,113 +344,298 @@ impl Scene {
         }
     }
 
-    // --- The question ---
+    // --- The line, which goes to its narrow place ---
 
-    fn question(
+    fn pose(
         &self,
-        question: &Question,
-        line: Bounds<Pixels>,
+        note: &NotePage,
+        own: Option<&Typeset>,
+        line: &OnPage,
         window: &mut Window,
         cx: &mut App,
-    ) -> AnyElement {
-        let page = self.measures.page;
-        let paper = self.colors.paper.opacity(1. - DIMMED);
-        let veil = |top: Pixels, bottom: Pixels| {
-            let height = (bottom - top).max(px(0.));
+    ) -> Pose {
+        let measures = self.measures;
+        let aside = self.shares.aside;
+        let inset = self.inset(note.callout.as_ref().filter(|_| !measures.is_narrow), cx);
+        let width = measures.note_width - inset * 2.;
+        let side_left = measures.note_left() + inset;
+        let top_of = |own_middle: Pixels, height: Pixels, first_row: Pixels| {
+            if measures.is_narrow {
+                return OVER_LINE;
+            }
+            // At the edge of the window it comes in, so that all of it is seen.
+            let lowest = (measures.page.height - height - FADE).max(FADE);
+            (own_middle - first_row / 2.).clamp(FADE, lowest).round()
+        };
+        let (over, along) = if measures.is_narrow {
+            (both(aside), both(aside))
+        } else {
+            (both(part(aside, 0.08, 0.58)), both(part(aside, 0.42, 1.)))
+        };
+        let between = |from: Pixels, to: Pixels, share: f32| from + (to - from) * share;
+
+        let Some(typeset) = own.filter(|_| line.is_formula) else {
+            let height = height_of(self.text_line(note, width, window, cx), width, window, cx);
+            let first_row = self.column.line_height(cx).min(height);
+            let own_middle = line.bounds.top() + first_row.min(line.bounds.size.height) / 2.;
+            let side = Side {
+                top: top_of(own_middle, height, first_row),
+                height,
+                first_row,
+                width,
+            };
+            let share = if measures.is_narrow {
+                along
+            } else {
+                both(part(aside, 0.33, 0.9))
+            };
+            let left = between(line.bounds.left(), side_left, share);
+            let top = between(own_middle - first_row / 2., side.top, share);
+            return Pose {
+                rows: Vec::new(),
+                left,
+                right: left + width,
+                top,
+                bottom: top + height,
+                middle: top + first_row / 2.,
+                first_row,
+                side,
+            };
+        };
+        let formula = self.formula(typeset, width, cx);
+        let picture = line.bounds;
+        let own_em = picture.size.width / typeset.page_width.max(0.1);
+        let own_top = |place: &RowPlace| picture.top() + own_em * place.row.top;
+        let own_middle = formula
+            .places
+            .first()
+            .map_or(line.bounds.center().y, |place| {
+                own_top(place) + own_em * place.row.height / 2.
+            });
+        let DrawnFormula {
+            places,
+            em,
+            first_row,
+            height,
+            ..
+        } = formula;
+        let side = Side {
+            top: top_of(own_middle, height, first_row),
+            height,
+            first_row,
+            width,
+        };
+        let made_for = if along > 0. { em } else { own_em };
+        let em = between(own_em, em, along);
+        let rows = places.into_iter().enumerate().map(|(index, place)| {
+            let left = picture.left() + own_em * place.row.left;
+            // What comes after the "=" goes down first, and only then both go to the left.
+            let down = if index == 0 { along } else { over };
+            let origin = point(
+                between(left, side_left + place.left, along),
+                between(own_top(&place), side.top + place.top, down),
+            );
+            Moving {
+                place,
+                origin,
+                em,
+                made_for,
+            }
+        });
+        let rows = rows.collect::<Vec<_>>();
+        let first = rows.first();
+        let ends = |row: &Moving| {
+            row.origin + point(row.em * row.place.row.width, row.em * row.place.row.height)
+        };
+        let first_height = first.map_or(first_row, |row| row.em * row.place.row.height);
+        let top = first.map_or(side.top, |row| row.origin.y);
+        Pose {
+            left: first.map_or(side_left, |row| row.origin.x),
+            right: rows.iter().map(|row| ends(row).x).fold(px(0.), Pixels::max),
+            bottom: rows.iter().map(|row| ends(row).y).fold(top, Pixels::max),
+            top,
+            middle: top + first_height / 2.,
+            first_row: first_height,
+            side,
+            rows,
+        }
+    }
+
+    fn text_line(&self, note: &NotePage, width: Pixels, window: &Window, cx: &App) -> AnyElement {
+        let column = self.in_width(width);
+        let ink = self.ink(self.colors.text);
+        let piece = note.line.piece();
+        let drawn = piece.map(|piece| piece.render(column, ink, window, cx));
+        div().w(width).children(drawn).into_any_element()
+    }
+
+    /// The note goes out where it is. The line itself is drawn once more over that.
+    fn cover(&self, line: &OnPage) -> Vec<Div> {
+        let paper = self.colors.paper;
+        let gone = part(self.shares.aside, 0., 0.3);
+        let height = self.measures.page.height;
+        let band = |top: Pixels, bottom: Pixels, color: Hsla| {
             div()
                 .absolute()
                 .left_0()
-                .top(top)
                 .w_full()
-                .h(height)
-                .bg(paper)
+                .top(top)
+                .h((bottom - top).max(px(0.)))
+                .bg(color)
         };
-        let text_right = self.column.left + self.column.width;
-        let left = text_right.max(line.right()) + TO_QUESTION;
-        let room = page.width - left - EDGE;
-        let all = div()
-            .size_full()
-            .child(veil(px(0.), line.top() - px(6.)))
-            .child(veil(line.bottom() + px(6.), page.height))
-            .child(self.mark(line.left(), line.top(), line.size.height));
-        if room < LEAST_ROOM {
-            // At the foot, or at the top if the line is there itself.
-            let card = |window: &mut Window, cx: &mut App| {
-                let width = self.column.width.min(page.width - self.column.left - EDGE);
-                self.question_text(question, width, window, cx)
-            };
-            let height = height_of(card(window, cx), self.column.width, window, cx);
-            let height = height + EDGE + UNDER_LINE;
-            let is_at_foot = line.bottom() + EDGE < page.height - height;
-            return all
-                .child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .w_full()
-                        .h(height)
-                        .bg(self.colors.paper)
-                        .border_color(self.colors.border)
-                        .map(|this| match is_at_foot {
-                            true => this.bottom_0().border_t_1(),
-                            false => this.top_0().border_b_1(),
-                        })
-                        .pt(EDGE)
-                        .pl(self.column.left)
-                        .child(card(window, cx)),
-                )
+        if line.is_formula {
+            let around = line.bounds.dilate(px(1.));
+            let patch = div()
+                .absolute()
+                .left(around.left())
+                .top(around.top())
+                .w(around.size.width)
+                .h(around.size.height)
+                .bg(line.paper);
+            return vec![patch, band(px(0.), height, paper.opacity(gone))];
+        }
+        // A text is set anew. It goes out only then.
+        let (top, bottom) = (line.bounds.top(), line.bounds.bottom());
+        let of_line = part(self.shares.aside, 0.33, 0.39);
+        vec![
+            band(px(0.), top, paper.opacity(gone)),
+            band(top, bottom, paper.opacity(of_line)),
+            band(bottom, height, paper.opacity(gone)),
+        ]
+    }
+
+    fn line(&self, note: &NotePage, pose: &Pose, window: &Window, cx: &App) -> AnyElement {
+        if pose.rows.is_empty() {
+            return div()
+                .absolute()
+                .left(pose.left)
+                .top(pose.top)
+                .opacity(part(self.shares.aside, 0.4, 0.48))
+                .child(self.text_line(note, pose.side.width, window, cx))
                 .into_any_element();
         }
-        let width = room.min(WIDEST_QUESTION);
-        let height = height_of(
-            self.question_text(question, width, window, cx),
-            width,
-            window,
-            cx,
-        );
-        let top = line
-            .top()
-            .min(page.height - height - EDGE)
-            .max(EDGE * 2.)
-            .round();
-        // It comes from further up in the note.
-        let rope = div()
+        // Its parts have their colours as long as their twins in the book are there.
+        let hue = self.shares.book;
+        div()
             .absolute()
-            .left(left)
-            .top_0()
-            .w(px(1.))
-            .h(top - px(8.))
-            .bg(self.colors.muted.opacity(0.6));
-        all.child(rope)
-            .child(
-                div()
-                    .absolute()
-                    .left(left)
-                    .top(top)
-                    .child(self.question_text(question, width, window, cx)),
-            )
+            .inset_0()
+            .children(pose.rows.iter().map(|row| {
+                self.row(&row.place.row, row.em, row.made_for, hue)
+                    .left(row.origin.x)
+                    .top(row.origin.y)
+            }))
             .into_any_element()
     }
 
-    fn question_text(
-        &self,
-        question: &Question,
-        width: Pixels,
-        window: &Window,
-        cx: &App,
-    ) -> AnyElement {
-        let text_size = self.column.text_size(cx) * QUESTION_SIZE;
-        let color = self.colors.text;
+    fn mark(&self, pose: &Pose) -> Div {
+        let height = MARK.height.min(pose.first_row);
+        let Shares {
+            question, aside, ..
+        } = self.shares;
         div()
-            .w(width)
-            .child(self.small(&question.text, text_size, QUESTION_LINE, color, window, cx))
+            .debug_selector(|| "within-reach-mark".into())
+            .absolute()
+            .left((pose.left - TO_MARK).max(px(4.)))
+            .top(pose.middle - height / 2.)
+            .w(MARK.width)
+            .h(height)
+            .rounded(px(1.))
+            .bg(self.colors.accent)
+            .opacity((question * 3.).max(aside * 6.).min(1.))
+    }
+
+    /// The narrow copy of the note, without the line.
+    fn shelf(&self, note: &NotePage, pose: &Pose, window: &Window, cx: &App) -> Div {
+        let measures = self.measures;
+        let side = pose.side;
+        let column = self.in_width(measures.note_width);
+        let gap = column.text_size(cx);
+        let of_line = note.callout.as_ref();
+        let above = note.above.iter().collect::<Vec<_>>();
+        let below = note.below.iter().collect::<Vec<_>>();
+        let (band, under) = self.band(of_line, &below, side.height, cx);
+        div()
+            .absolute()
+            .left_0()
+            .top_0()
+            .w(measures.split)
+            .h_full()
+            .overflow_hidden()
+            .opacity(part(self.shares.aside, 0.42, 0.87))
             .child(
                 div()
-                    .mt(px(8.))
-                    .child(self.whence("the question, above".into(), cx)),
+                    .absolute()
+                    .left(measures.note_left())
+                    .bottom(measures.page.height - side.top)
+                    .child(self.stack(&above, (None, of_line), gap, column, window, cx)),
             )
-            .into_any_element()
+            .children(band.map(|band| {
+                band.absolute()
+                    .left(measures.note_left())
+                    .top(side.top)
+                    .w(measures.note_width)
+            }))
+            .child(
+                div()
+                    .absolute()
+                    .left(measures.note_left())
+                    .top(side.top + under)
+                    .child(self.stack(&below, (of_line, None), px(0.), column, window, cx)),
+            )
+            .children(self.fades(self.colors.paper, [true; 2]))
     }
+
+    // --- The page beside it, or under it ---
+
+    fn area(&self, pose: &Pose) -> Area {
+        let measures = self.measures;
+        let first_row = pose.side.first_row;
+        if measures.is_narrow {
+            let split = self.under_line(pose);
+            Area {
+                size: size(
+                    measures.page.width,
+                    (measures.page.height - split).max(px(0.)),
+                ),
+                left: measures.page_left(),
+                line: UNDER_LINE,
+                line_height: first_row,
+            }
+        } else {
+            Area {
+                size: size(measures.page.width - measures.split, measures.page.height),
+                left: measures.page_left() - measures.split,
+                line: pose.side.top,
+                line_height: first_row,
+            }
+        }
+    }
+
+    fn under_line(&self, pose: &Pose) -> Pixels {
+        (pose.side.top + pose.side.height + UNDER_LINE).round()
+    }
+
+    /// Where a page is on its way. The line goes ahead of it.
+    fn page_bounds(&self, share: f32, pose: &Pose) -> Bounds<Pixels> {
+        let area = self.area(pose);
+        let page = self.measures.page;
+        let is_there = self.shares.aside >= 1.;
+        let away = 1. - soft(share);
+        let origin = if self.measures.is_narrow {
+            let split = self.under_line(pose);
+            let top = split + (page.height - split + px(2.)) * away;
+            let least = pose.bottom + TO_PAGE_UNDER;
+            point(px(0.), if is_there { top } else { top.max(least) })
+        } else {
+            let split = self.measures.split;
+            let left = split + (page.width - split + px(2.)) * away;
+            let least = pose.right + TO_PAGE;
+            point(if is_there { left } else { left.max(least) }, px(0.))
+        };
+        Bounds::new(origin, area.size)
+    }
+
+    // --- Words ---
 
     /// Words with formulas in the font of the note, but smaller.
     fn small(
@@ -416,572 +670,6 @@ impl Scene {
             .whitespace_nowrap()
             .child(text)
     }
-
-    fn mark(&self, left: Pixels, top: Pixels, height: Pixels) -> Div {
-        let mark_height = MARK.height.min(height);
-        div()
-            .debug_selector(|| "within-reach-mark".into())
-            .absolute()
-            .left((left - TO_MARK).max(px(4.)))
-            .top(top + (height - mark_height) / 2.)
-            .w(MARK.width)
-            .h(mark_height)
-            .rounded(px(1.))
-            .bg(self.colors.accent)
-    }
-
-    // --- A page beside the note, or under its line ---
-
-    fn beside(
-        &self,
-        note: &NotePage,
-        own: Option<&Typeset>,
-        window: &mut Window,
-        cx: &mut App,
-        page: impl FnOnce(&Self, Beside, &mut Window, &mut App) -> AnyElement,
-    ) -> AnyElement {
-        let measures = self.measures;
-        let column = self.in_width(measures.note_width);
-        // In the parts of the book, if it has them.
-        let typeset = own.or(match &note.line {
-            Line::Formula(typeset) => Some(typeset),
-            Line::Piece(_) => None,
-        });
-        let lit = |window: &Window, cx: &App| match (typeset, note.line.piece()) {
-            (Some(typeset), _) => {
-                let formula = self.formula(typeset, measures.note_width, cx);
-                (formula.element, formula.first_row, formula.left)
-            }
-            (None, piece) => {
-                let ink = self.ink(self.colors.text);
-                let drawn = piece.map(|piece| piece.render(column, ink, window, cx));
-                let drawn = div().children(drawn).into_any_element();
-                (drawn, column.line_height(cx), px(0.))
-            }
-        };
-        let (line, first_row, _) = lit(window, cx);
-        let height = height_of(line, measures.note_width, window, cx);
-        let (line, _, inset) = lit(window, cx);
-        let left = measures.note_left();
-
-        let top = if measures.is_narrow {
-            OVER_LINE
-        } else {
-            // At the edge of the window it comes in, so that all of it is seen.
-            let own_top = self
-                .line
-                .map_or(measures.page.height * 0.4, |line| line.top());
-            let lowest = (measures.page.height - height - FADE).max(FADE);
-            own_top.clamp(FADE, lowest).round()
-        };
-        let at = Beside {
-            top,
-            height: first_row,
-        };
-        let line = div()
-            .absolute()
-            .left(left)
-            .top(top)
-            .w(measures.note_width)
-            .child(line);
-        let mark = self.mark(left + inset, top, first_row);
-
-        if measures.is_narrow {
-            let split = (top + height + UNDER_LINE).round();
-            let at = Beside {
-                top: UNDER_LINE,
-                height: first_row,
-            };
-            return div()
-                .size_full()
-                .bg(self.colors.paper)
-                .child(line)
-                .child(mark)
-                .child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top(split)
-                        .w_full()
-                        .h((measures.page.height - split).max(px(0.)))
-                        .overflow_hidden()
-                        .border_t_1()
-                        .border_color(self.colors.border)
-                        .child(page(self, at, window, cx)),
-                )
-                .into_any_element();
-        }
-
-        let above = self.stack(&note.above, column, window, cx);
-        let below = self.stack(&note.below, column, window, cx);
-        let first_gap = note.above.last().map(|_| column.text_size(cx));
-        let shelf = div()
-            .absolute()
-            .left_0()
-            .top_0()
-            .w(measures.split)
-            .h_full()
-            .overflow_hidden()
-            .child(
-                div()
-                    .absolute()
-                    .left(left)
-                    .bottom(measures.page.height - top + first_gap.unwrap_or_default())
-                    .w(measures.note_width)
-                    .child(above),
-            )
-            .child(line)
-            .child(
-                div()
-                    .absolute()
-                    .left(left)
-                    .top(top + height)
-                    .w(measures.note_width)
-                    .child(below),
-            )
-            .children(self.fades(self.colors.paper))
-            .child(mark);
-        div()
-            .size_full()
-            .bg(self.colors.paper)
-            .child(shelf)
-            .child(
-                div()
-                    .absolute()
-                    .left(measures.split)
-                    .top_0()
-                    .right_0()
-                    .h_full()
-                    .overflow_hidden()
-                    .border_l_1()
-                    .border_color(self.colors.border)
-                    .child(page(self, at, window, cx)),
-            )
-            .into_any_element()
-    }
-
-    /// Lines of a page that are cut by its edge look like a mistake.
-    fn fades(&self, paper: Hsla) -> [Div; 2] {
-        let clear = paper.opacity(0.);
-        let fade = |angle: f32| {
-            let from = linear_color_stop(paper, 0.);
-            let to = linear_color_stop(clear, 1.);
-            div()
-                .absolute()
-                .left_0()
-                .w_full()
-                .h(FADE)
-                .bg(linear_gradient(angle, from, to))
-        };
-        [fade(180.).top_0(), fade(0.).bottom_0()]
-    }
-
-    /// Blocks of a page under each other, with the space of the note between them.
-    fn stack<'a>(
-        &self,
-        pieces: impl IntoIterator<Item = &'a Piece>,
-        column: TextColumn,
-        window: &Window,
-        cx: &App,
-    ) -> Div {
-        let text_size = column.text_size(cx);
-        div()
-            .w(column.width)
-            .flex()
-            .flex_col()
-            .children(pieces.into_iter().map(|piece| {
-                let above = match piece.kind {
-                    PieceKind::Heading(1 | 2, _) => 1.7,
-                    PieceKind::Heading(..) => 1.4,
-                    PieceKind::Item => 0.25,
-                    PieceKind::Formula | PieceKind::Text => 1.,
-                };
-                let above = text_size * above;
-                let ink = self.ink(self.colors.text);
-                let drawn = piece.piece.render(column, ink, window, cx);
-                let drawn = match &piece.kind {
-                    PieceKind::Heading(level, Some(number)) => {
-                        let (size, line_height) = column.heading_size(*level, cx);
-                        div()
-                            .flex()
-                            .items_start()
-                            .gap(size * 0.45)
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .font(column.font(cx))
-                                    .text_size(size)
-                                    .line_height(line_height)
-                                    .text_color(self.colors.muted)
-                                    .child(number.clone()),
-                            )
-                            .child(div().min_w_0().child(drawn))
-                            .into_any_element()
-                    }
-                    _ => drawn,
-                };
-                div()
-                    .flex_none()
-                    .pt(above)
-                    .when(!piece.is_lit, |this| this.opacity(DIMMED))
-                    .child(drawn)
-            }))
-    }
-
-    // --- A formula that may be broken ---
-
-    fn formula(&self, typeset: &Typeset, width: Pixels, cx: &App) -> DrawnFormula {
-        let em = self.column.formula_em(cx);
-        let is_whole = typeset.broken.is_none() || em * typeset.whole.width <= width;
-        let rows = match &typeset.broken {
-            Some([first, second]) if !is_whole => vec![(first, 0.), (second, INDENT)],
-            _ => vec![(&typeset.whole, 0.)],
-        };
-        let widest = rows
-            .iter()
-            .map(|(row, indent)| row.width + indent)
-            .fold(0.1, f32::max);
-        let em = em.min(width / widest);
-        // As in the note, a short formula stands in the middle.
-        let left = if is_whole {
-            ((width - em * widest) / 2.).max(px(0.)).round()
-        } else {
-            px(0.)
-        };
-        let mut top = px(0.);
-        let mut places = Vec::new();
-        for (row, indent) in rows {
-            places.push(RowPlace {
-                left: left + em * indent,
-                top,
-                row: row.clone(),
-            });
-            top += em * (row.height + BETWEEN_ROWS);
-        }
-        let height = top - em * BETWEEN_ROWS;
-        let first_row = places.first().map_or(height, |place| em * place.row.height);
-        let element = div()
-            .relative()
-            .w(width)
-            .h(height)
-            .children(places.iter().map(|place| self.row(place, em)))
-            .into_any_element();
-        DrawnFormula {
-            element,
-            places,
-            em,
-            left,
-            first_row,
-            height,
-        }
-    }
-
-    fn row(&self, place: &RowPlace, em: Pixels) -> Div {
-        let (width, height) = (em * place.row.width, em * place.row.height);
-        div()
-            .absolute()
-            .left(place.left)
-            .top(place.top)
-            .w(width)
-            .h(height)
-            .children(place.row.drawings.iter().map(|(drawing, part)| {
-                svg()
-                    .data(drawing)
-                    .absolute()
-                    .left_0()
-                    .top_0()
-                    .w(width)
-                    .h(height)
-                    .text_color(self.colors.part(*part))
-            }))
-    }
-
-    // --- The formula book ---
-
-    fn book(&self, book: &BookPage, line: Beside, window: &mut Window, cx: &mut App) -> AnyElement {
-        let measures = self.measures;
-        let column = self.in_width(measures.page_width);
-        let (place, over) = match &book.place {
-            Line::Formula(typeset) => self.named_formula(book, typeset, window, cx),
-            Line::Piece(piece) => {
-                let ink = self.ink(self.colors.text);
-                let drawn = |window: &Window, cx: &App| piece.render(column, ink, window, cx);
-                let height = height_of(drawn(window, cx), column.width, window, cx);
-                let laid = Laid {
-                    element: drawn(window, cx),
-                    height,
-                };
-                (laid, px(0.))
-            }
-        };
-        // With little room the page begins with the name of the place.
-        let above = |window: &Window, cx: &App| {
-            let pieces = book.above.iter();
-            let pieces = pieces.filter(|piece| piece.is_lit || !measures.is_narrow);
-            self.stack(pieces, column, window, cx)
-        };
-        let gap = column.text_size(cx) * if over > px(0.) { 0.5 } else { 0.8 };
-        let above_height = height_of(
-            above(window, cx).into_any_element(),
-            column.width,
-            window,
-            cx,
-        ) + gap;
-        let top = if measures.is_narrow {
-            let room = measures.page.height * 0.6;
-            let first_gap = column.text_size(cx) * 1.4;
-            if above_height + place.height < room {
-                above_height - first_gap + line.top
-            } else {
-                line.top + EDGE
-            }
-        } else {
-            // The same formula at the same height, but never at the very edge, where neither its
-            // name nor what comes after it could be read.
-            let page = measures.page.height;
-            let highest = (above_height + EDGE).min(page * 0.4) + over;
-            let lowest = (page * 0.55).max(highest);
-            line.top.clamp(highest, lowest) - over
-        };
-        let top = top.round();
-        let left = measures.page_left() - measures.split;
-        let below = self.stack(&book.below, column, window, cx);
-        let whence = div()
-            .absolute()
-            .right(measures.page.width - measures.page_left() - measures.page_width)
-            .top(top)
-            .child(self.whence(book.whence.clone(), cx));
-        div()
-            .size_full()
-            .relative()
-            .bg(self.colors.paper)
-            .child(
-                div()
-                    .absolute()
-                    .left(left)
-                    .top(top - above_height)
-                    .w(column.width)
-                    .child(above(window, cx)),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left(left)
-                    .top(top)
-                    .w(column.width)
-                    .child(place.element),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left(left)
-                    .top(top + place.height)
-                    .w(column.width)
-                    .child(below),
-            )
-            .children(self.fades(self.colors.paper))
-            .child(whence)
-            .into_any_element()
-    }
-
-    /// The formula of the book with a bracket for each of its parts, and what that is called. And
-    /// how far under the top of it the formula itself begins.
-    fn named_formula(
-        &self,
-        book: &BookPage,
-        typeset: &Typeset,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (Laid, Pixels) {
-        let width = self.measures.page_width;
-        let formula = self.formula(typeset, width, cx);
-        // In the book it stands at the left, where the names have room.
-        let shift = formula.left;
-        let text_size = self.column.text_size(cx) * NAME_SIZE;
-        let name_height = (text_size * NAME_LINE).round();
-        let mut named = Vec::new();
-        for (index, place) in formula.places.iter().enumerate() {
-            for span in &place.row.spans {
-                let left = place.left - shift + formula.em * span.left;
-                named.push(NamedSpan {
-                    part: span.part,
-                    row: index,
-                    is_over: span.is_before,
-                    left,
-                    right: left + formula.em * (span.right - span.left),
-                });
-            }
-        }
-        // Names that do not fit beside each other go under each other.
-        let mut ends: [Vec<Pixels>; 2] = Default::default();
-        let mut names = Vec::new();
-        for span in named {
-            let Some(text) = book.parts.get(span.part) else {
-                continue;
-            };
-            let color = self.colors.part(Some(span.part));
-            let drawn = |window: &Window, cx: &App| {
-                self.small(text, text_size, NAME_LINE, color, window, cx)
-                    .whitespace_nowrap()
-            };
-            let name_width = width_of(drawn(window, cx).into_any_element(), window, cx);
-            let left = span.left.min(width - name_width).max(px(0.));
-            let ends = &mut ends[usize::from(span.is_over)];
-            let level = ends
-                .iter()
-                .position(|end| *end + BETWEEN_NAMES <= left)
-                .unwrap_or(ends.len());
-            if level == ends.len() {
-                ends.push(px(0.));
-            }
-            ends[level] = left + name_width;
-            names.push((span, left, level, drawn(window, cx)));
-        }
-        let around = |levels: usize| {
-            if levels == 0 {
-                px(0.)
-            } else {
-                TO_BRACKET + BRACKET + TO_NAME + name_height * levels as f32
-            }
-        };
-        let (under, over) = (around(ends[0].len()), around(ends[1].len()));
-        let height = over + formula.height + under;
-        let mut all = div().relative().w(width).h(height).child(
-            div()
-                .absolute()
-                .left(-shift)
-                .top(over)
-                .child(formula.element),
-        );
-        for (span, left, level, name) in names {
-            let level = name_height * level as f32;
-            let color = self.colors.part(Some(span.part));
-            let row_end = formula
-                .places
-                .get(span.row)
-                .map_or(formula.height, |place| {
-                    place.top + formula.em * place.row.height
-                });
-            let bracket = div()
-                .absolute()
-                .left(span.left)
-                .w(span.right - span.left)
-                .h(BRACKET)
-                .border_color(color.opacity(0.7))
-                .border_l_1()
-                .border_r_1();
-            let name = div().absolute().left(left).child(name);
-            all = if span.is_over {
-                let bracket_top = over - TO_BRACKET - BRACKET;
-                all.child(bracket.top(bracket_top).border_t_1())
-                    .child(name.top(bracket_top - TO_NAME - name_height - level))
-            } else {
-                let bracket_top = over + row_end + TO_BRACKET;
-                all.child(bracket.top(bracket_top).border_b_1())
-                    .child(name.top(bracket_top + BRACKET + TO_NAME + level))
-            };
-        }
-        let laid = Laid {
-            element: all.into_any_element(),
-            height,
-        };
-        (laid, over)
-    }
-
-    // --- The exercise sheet ---
-
-    fn sheet(&self, sheet: &Sheet, line: Beside, window: &mut Window, cx: &mut App) -> AnyElement {
-        let measures = self.measures;
-        let place = &sheet.place;
-        let scale = measures.page_width / (place.right - place.left).max(1.);
-        let exercise = scale * (place.end - place.top);
-        let height = scale * (place.bottom - place.top);
-        let whence = SharedString::from(format!("Exercise sheet, page {}", place.page + 1));
-        let whence_width = width_of(
-            self.whence(whence.clone(), cx).into_any_element(),
-            window,
-            cx,
-        );
-        let whence_height = self.column.text_size(cx) * 0.7 * 1.4;
-        // It stands beside the heading, or over it if that is too long.
-        let heading_end = scale * (place.heading_right - place.left);
-        let is_beside = heading_end + EDGE + whence_width < measures.page_width;
-        let over = if is_beside {
-            px(0.)
-        } else {
-            whence_height + px(6.)
-        };
-        let top = if measures.is_narrow {
-            line.top + over
-        } else {
-            // The middle of the exercise is at the line, as long as its heading can be read.
-            let middle = (line.top + line.height / 2.)
-                .clamp(measures.page.height * 0.44, measures.page.height * 0.5);
-            (middle - exercise / 2.).max(EDGE + over)
-        };
-        let top = top.round();
-        let whence_top = if is_beside {
-            top + scale * (place.heading - place.top) - whence_height / 2.
-        } else {
-            top - over
-        };
-        let left = measures.page_left() - measures.split;
-        div()
-            .size_full()
-            .relative()
-            .bg(self.colors.raised)
-            .child(
-                img(sheet.picture.image.clone())
-                    .absolute()
-                    .left(left)
-                    .top(top)
-                    .w(measures.page_width)
-                    .h(height),
-            )
-            // The next exercise is there, but it is not the one.
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top(top + exercise)
-                    .w_full()
-                    .h((height - exercise).max(px(0.)))
-                    .bg(self.colors.raised.opacity(1. - DIMMED)),
-            )
-            .children(self.fades(self.colors.raised).into_iter().skip(1))
-            .child(
-                div()
-                    .absolute()
-                    .left(left + measures.page_width - whence_width)
-                    .top(whence_top)
-                    .child(self.whence(whence, cx)),
-            )
-            .into_any_element()
-    }
-}
-
-struct DrawnFormula {
-    element: AnyElement,
-    places: Vec<RowPlace>,
-    em: Pixels,
-    /// Where it begins.
-    left: Pixels,
-    first_row: Pixels,
-    height: Pixels,
-}
-
-struct RowPlace {
-    left: Pixels,
-    top: Pixels,
-    row: Row,
-}
-
-struct NamedSpan {
-    part: usize,
-    row: usize,
-    is_over: bool,
-    left: Pixels,
-    right: Pixels,
 }
 
 fn height_of(mut element: AnyElement, width: Pixels, window: &mut Window, cx: &mut App) -> Pixels {

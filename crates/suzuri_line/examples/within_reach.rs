@@ -1,6 +1,7 @@
-//! Draws what is within reach of a line beside it, in a workspace without a window: its question,
-//! its formula in the formula book and its exercise on the sheet, by day, by night and in a narrow
-//! window. Give it a folder for the pictures. Everything in them is invented.
+//! Holds Space at lines of a note, in a workspace without a window, and draws what comes beside
+//! them: the question, the formula in the formula book and the exercise on its sheet, by day, by
+//! night and in a narrow window, and one hold frame by frame. Give it a folder for the pictures, and
+//! the name of one part to draw only that. Everything in them is invented.
 
 use std::{
     path::{Path, PathBuf},
@@ -13,15 +14,15 @@ use assets::Assets;
 use editor::Editor;
 use fs::Fs as _;
 use gpui::{
-    AppContext as _, BorrowAppContext as _, Entity, HeadlessAppContext, Pixels, Size, WindowHandle,
-    px, size,
+    AppContext as _, BorrowAppContext as _, Entity, HeadlessAppContext, InputEvent as _,
+    KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseMoveEvent, Pixels, Size, WindowHandle,
+    point, px, size,
 };
 use language::Language;
-use markdown_live_preview::{LayerOwner, reading::ToggleReadingMode, set_page_layer};
-use multi_buffer::MultiBufferOffset;
+use markdown_live_preview::{formulas_on_page, reading::ToggleReadingMode, text_on_page};
+use multi_buffer::{MultiBufferOffset, ToOffset as _};
 use project::{LocalProjectFlags, Project};
 use settings::SettingsStore;
-use suzuri_line::{ReachLayer, WithinReach};
 use theme::ActiveTheme as _;
 use util::path;
 use workspace::{AppState, MultiWorkspace, Workspace};
@@ -35,6 +36,19 @@ const LINES: [(&str, &str); 3] = [
     ("words", "So the temperature falls"),
     ("flux", "$$q = \\frac{T_1 - T_2}"),
 ];
+const LONG_LINES: [(&str, &str); 3] = [
+    ("stones", "$$m c"),
+    ("in-callout", "So nothing was forgotten."),
+    ("formula-in-callout", "$$[m c"),
+];
+/// When each of these keys goes down in the film, and up again if it is Space.
+const FILM: [(u64, &str); 4] = [(0, "space"), (1000, "tab"), (2000, "tab"), (3000, "space")];
+const FRAME: u64 = 16;
+
+/// The names that the note has for signs of a line come before what is from elsewhere.
+fn names_before(line: &str) -> usize {
+    if line == LINES[0].1 { 4 } else { 0 }
+}
 
 fn main() -> Result<()> {
     zlog::init();
@@ -47,15 +61,34 @@ fn main() -> Result<()> {
     let data = tempfile::tempdir_in(&output)?;
     paths::set_custom_data_dir(&data.path().to_string_lossy());
     let wide = size(px(1280.), px(800.));
-    for (name, theme, dimensions) in [
-        ("night", "Suzuri Dark", wide),
-        ("day", "Suzuri Light", wide),
-        ("narrow", "Suzuri Dark", size(px(560.), px(800.))),
+    let narrow = size(px(560.), px(800.));
+    for (name, theme, dimensions, is_long) in [
+        ("night", "Suzuri Dark", wide, false),
+        ("day", "Suzuri Light", wide, false),
+        ("narrow", "Suzuri Dark", narrow, false),
+        ("long", "Suzuri Dark", wide, true),
+        ("long-day", "Suzuri Light", wide, true),
+        ("long-narrow", "Suzuri Dark", narrow, true),
     ] {
         if only.as_ref().is_some_and(|only| only != name) {
             continue;
         }
-        Stage::new(name, theme, dimensions, &output)?.play()?;
+        let mut stage = Stage::new(name, theme, dimensions, is_long, &output)?;
+        let lines = if is_long { LONG_LINES } else { LINES };
+        for (line, begins) in lines {
+            stage.play(line, begins)?;
+        }
+    }
+    for (name, theme, dimensions, is_long, begins) in [
+        ("film", "Suzuri Dark", wide, false, LINES[0].1),
+        ("film-words", "Suzuri Light", wide, false, LINES[1].1),
+        ("film-narrow", "Suzuri Dark", narrow, false, LINES[0].1),
+        ("film-callout", "Suzuri Dark", wide, true, LONG_LINES[2].1),
+    ] {
+        if only.as_ref().is_some_and(|only| only != name) {
+            continue;
+        }
+        Stage::new(name, theme, dimensions, is_long, &output)?.film(begins)?;
     }
     Ok(())
 }
@@ -67,6 +100,8 @@ struct Stage {
     workspace: Entity<Workspace>,
     output: PathBuf,
     shots: usize,
+    text: &'static str,
+    pointings: usize,
 }
 
 impl Stage {
@@ -74,8 +109,14 @@ impl Stage {
         name: &'static str,
         theme: &str,
         dimensions: Size<Pixels>,
+        is_long: bool,
         output: &Path,
     ) -> Result<Self> {
+        let (text, study) = if is_long {
+            (invented::LONG_NOTE, "{}")
+        } else {
+            (invented::NOTE, invented::NOTE_STUDY)
+        };
         let mut cx = HeadlessAppContext::with_platform(
             gpui_platform::bench_text_system(),
             Arc::new(Assets),
@@ -114,6 +155,7 @@ impl Stage {
             Project::init(&state.client, cx);
             markdown_live_preview::init(cx);
             suzuri_line::init(cx);
+            suzuri_study::init(cx);
             let keys = settings::KeymapFile::load_asset_allow_partial_failure(
                 settings::DEFAULT_KEYMAP_PATH,
                 cx,
@@ -151,14 +193,15 @@ impl Stage {
             let folder = Path::new(path!("/course/Heat"));
             fs.create_dir(folder).await?;
             for (name, content) in [
-                ("Exercise 3.md", invented::NOTE.as_bytes().to_vec()),
-                ("Exercise 3.study", invented::NOTE_STUDY.as_bytes().to_vec()),
+                ("Note.md", text.as_bytes().to_vec()),
+                ("Note.study", study.as_bytes().to_vec()),
                 ("Formula Book.md", invented::BOOK.as_bytes().to_vec()),
                 (
                     "Formula Book.study",
                     invented::BOOK_STUDY.as_bytes().to_vec(),
                 ),
                 ("Kilns.pdf", invented::sheet()),
+                ("Sauna.pdf", invented::long_sheet()),
             ] {
                 fs.insert_file(folder.join(name), content).await;
             }
@@ -180,59 +223,166 @@ impl Stage {
             workspace,
             output: output.to_path_buf(),
             shots: 0,
+            text,
+            pointings: 0,
         };
         stage.wait(3000)?;
+        stage.open_note()?;
         Ok(stage)
     }
 
-    fn play(mut self) -> Result<()> {
-        let note = self.open_note()?;
-        self.cx.update_window(self.window.into(), |_, window, cx| {
-            window.dispatch_action(Box::new(ToggleReadingMode), cx)
-        })?;
-        self.wait(600)?;
-        let reach = self
-            .cx
-            .update(|cx| WithinReach::new(&note, cx))
-            .context("the note is in no folder")?;
+    /// Rests with the pointer on a line until its things are ready.
+    fn rest_at(&mut self, begins: &str) -> Result<()> {
+        let offset = self.text.find(begins).context("the note has this line")?;
+        let note = self.note()?;
+        let at = |snapshot: &multi_buffer::MultiBufferSnapshot, offset| {
+            snapshot.anchor_after(MultiBufferOffset(offset))
+        };
         self.cx.update(|cx| {
             note.update(cx, |note, cx| {
-                let layer = std::rc::Rc::new(ReachLayer(reach.clone()));
-                set_page_layer(note, LayerOwner::Study, Some(layer), cx);
+                let snapshot = note.buffer().read(cx).snapshot(cx);
+                note.scroll_text_to_window_y(at(&snapshot, offset), px(330.), cx);
             })
         });
-        for (line, begins) in LINES {
-            let offset = invented::NOTE
-                .find(begins)
-                .context("the note has this line")?;
-            self.cx.update_window(self.window.into(), |_, window, cx| {
-                note.update(cx, |note, cx| {
-                    let snapshot = note.buffer().read(cx).snapshot(cx);
-                    let place = snapshot.anchor_after(MultiBufferOffset(offset));
-                    note.scroll_text_to_window_y(place, px(330.), cx);
-                });
-                reach.update(cx, |reach, cx| reach.prepare(offset, window, cx));
-            })?;
-            self.wait(600)?;
-            let ready = self.cx.update(|cx| reach.read(cx).ready(cx));
-            println!("{} {line}: {ready:?}", self.name);
-            for thing in ready {
-                self.cx
-                    .update(|cx| reach.update(cx, |reach, cx| reach.show(Some(thing), cx)));
-                self.wait(100)?;
-                self.shot(&format!("{line}-{thing:?}").to_lowercase())?;
+        self.wait(300)?;
+        let bounds = self.cx.update(|cx| {
+            let snapshot = note.read(cx).buffer().read(cx).snapshot(cx);
+            let formulas = formulas_on_page(&note, cx);
+            let formula = formulas.iter().find(|formula| {
+                let range = &formula.range;
+                (range.start.to_offset(&snapshot).0..range.end.to_offset(&snapshot).0)
+                    .contains(&offset)
+            });
+            formula.map(|formula| formula.picture).or_else(|| {
+                let range = at(&snapshot, offset)..at(&snapshot, offset + begins.len());
+                Some(text_on_page(&note, &range, cx).first()?.words.bounds)
+            })
+        });
+        self.pointings += 1;
+        let middle = bounds.context("the line is in sight")?.center();
+        let position = middle + point(px(self.pointings as f32), px(0.));
+        let event = MouseMoveEvent {
+            position,
+            pressed_button: None,
+            modifiers: Modifiers::none(),
+        };
+        self.send(event.to_platform_input())?;
+        self.wait(1000)
+    }
+
+    fn play(&mut self, line: &str, begins: &str) -> Result<()> {
+        self.rest_at(begins)?;
+        let before = self.picture()?;
+        self.key("space", true)?;
+        self.wait(1000)?;
+        for _ in 0..names_before(begins) {
+            self.key("tab", true)?;
+            self.key("tab", false)?;
+            self.wait(700)?;
+        }
+        for name in ["first", "second", "third"] {
+            self.shot(&format!("{line}-{name}"))?;
+            if line == "stones" && name == "second" {
+                for direction in ["down", "down", "down"] {
+                    self.key(direction, true)?;
+                    self.key(direction, false)?;
+                }
+                self.wait(400)?;
+                self.shot(&format!("{line}-{name}-down"))?;
             }
-            self.cx
-                .update(|cx| reach.update(cx, |reach, cx| reach.show(None, cx)));
+            self.key("tab", true)?;
+            self.key("tab", false)?;
+            self.wait(700)?;
+        }
+        self.key("space", false)?;
+        self.wait(1000)?;
+        let after = self.picture()?;
+        let differ = before
+            .pixels()
+            .zip(after.pixels())
+            .filter(|(before, after)| before != after)
+            .count();
+        println!("{} {line}: {differ} pixels differ after it", self.name);
+        Ok(())
+    }
+
+    /// Every frame of one hold in which something moves.
+    fn film(&mut self, begins: &str) -> Result<()> {
+        self.rest_at(begins)?;
+        let folder = self.output.join(self.name);
+        std::fs::create_dir_all(&folder)?;
+        // Behind names it begins with the last one of those.
+        let mut keys = FILM;
+        let mut is_down = false;
+        if let Some(names) = names_before(begins).checked_sub(1) {
+            keys[0].1 = "tab";
+            is_down = true;
+            self.key("space", true)?;
+            self.wait(1000)?;
+            for _ in 0..names {
+                self.key("tab", true)?;
+                self.key("tab", false)?;
+                self.wait(700)?;
+            }
+        }
+        let mut keys = keys.into_iter().peekable();
+        let mut pressed = 0;
+        for frame in 0..=(4000 / FRAME) {
+            let now = frame * FRAME;
+            if let Some((_, key)) = keys.next_if(|(when, _)| *when <= now) {
+                pressed = now;
+                if key == "space" {
+                    is_down = !is_down;
+                    self.key(key, is_down)?;
+                } else {
+                    self.key(key, true)?;
+                    self.key(key, false)?;
+                }
+            }
+            let picture = self.picture()?;
+            if now - pressed < 600 {
+                picture.save(folder.join(format!("{now:05}.png")))?;
+            }
+            self.cx.advance_clock(Duration::from_millis(FRAME));
         }
         Ok(())
     }
 
-    fn open_note(&mut self) -> Result<Entity<Editor>> {
+    fn key(&mut self, key: &'static str, is_down: bool) -> Result<()> {
+        let keystroke = Keystroke::parse(key)?;
+        self.send(if is_down {
+            KeyDownEvent {
+                keystroke,
+                is_held: false,
+                prefer_character_input: false,
+            }
+            .to_platform_input()
+        } else {
+            KeyUpEvent { keystroke }.to_platform_input()
+        })
+    }
+
+    fn send(&mut self, event: gpui::PlatformInput) -> Result<()> {
+        self.cx.update_window(self.window.into(), |_, window, cx| {
+            window.dispatch_event(event, cx);
+        })?;
+        self.cx.run_until_parked();
+        Ok(())
+    }
+
+    fn note(&mut self) -> Result<Entity<Editor>> {
+        let workspace = self.workspace.clone();
+        let note = self
+            .cx
+            .update(|cx| workspace.read(cx).active_item_as::<Editor>(cx));
+        note.context("a note is open")
+    }
+
+    fn open_note(&mut self) -> Result<()> {
         let workspace = self.workspace.clone();
         let opened = self.cx.update_window(self.window.into(), |_, window, cx| {
             workspace.update(cx, |workspace, cx| {
-                let path = PathBuf::from(path!("/course/Heat/Exercise 3.md"));
+                let path = PathBuf::from(path!("/course/Heat/Note.md"));
                 workspace.open_abs_path(path, Default::default(), window, cx)
             })
         })?;
@@ -242,12 +392,13 @@ impl Stage {
             note.item_focus_handle(cx).focus(window, cx);
         })?;
         self.wait(400)?;
-        note.downcast::<Editor>()
-            .context("the note is not in an editor")
+        self.cx.update_window(self.window.into(), |_, window, cx| {
+            window.dispatch_action(Box::new(ToggleReadingMode), cx)
+        })?;
+        self.wait(1500)
     }
 
     fn wait(&mut self, milliseconds: u64) -> Result<()> {
-        const FRAME: u64 = 16;
         for _ in 0..=milliseconds / FRAME {
             self.cx.run_until_parked();
             self.cx.update_window(self.window.into(), |_, window, cx| {
@@ -259,16 +410,20 @@ impl Stage {
         Ok(())
     }
 
-    fn shot(&mut self, step: &str) -> Result<()> {
-        self.shots += 1;
+    fn picture(&mut self) -> Result<image::RgbaImage> {
+        self.cx.run_until_parked();
         self.cx.update_window(self.window.into(), |_, window, cx| {
+            window.simulate_next_frame(cx);
             window.refresh();
             window.draw(cx).clear(cx);
         })?;
+        self.cx.capture_screenshot(self.window.into())
+    }
+
+    fn shot(&mut self, step: &str) -> Result<()> {
+        self.shots += 1;
         let name = format!("{}-{:02}-{step}.png", self.name, self.shots);
-        self.cx
-            .capture_screenshot(self.window.into())?
-            .save(self.output.join(name))?;
+        self.picture()?.save(self.output.join(name))?;
         Ok(())
     }
 }

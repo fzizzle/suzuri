@@ -1,7 +1,7 @@
 //! What is drawn of a note and of its formula book beside a line, cut into pieces that are ready to
 //! be laid out in another measure.
 
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
 use gpui::SharedString;
 use markdown_live_preview::{FormulaText, FoundPiece, Lights, TextPart};
@@ -24,6 +24,16 @@ pub struct Piece {
     pub kind: PieceKind,
     /// Whether it belongs to the place that is shown, and is not only around it.
     pub is_lit: bool,
+    pub callout: Option<Callout>,
+}
+
+/// The callout that a piece stands in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Callout {
+    /// Another number for each of a page.
+    title: usize,
+    /// Such as `abstract`.
+    pub kind: SharedString,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -33,6 +43,8 @@ pub enum PieceKind {
     /// An item or a row, which stands close to the one above.
     Item,
     Formula,
+    /// Of a callout.
+    Title,
     Text,
 }
 
@@ -46,14 +58,21 @@ pub enum Line {
 pub struct NotePage {
     pub above: Vec<Piece>,
     pub line: Line,
+    /// The callout that the line stands in.
+    pub callout: Option<Callout>,
     pub below: Vec<Piece>,
 }
 
 pub struct BookPage {
+    /// The file of the book, and the place in it.
+    pub path: Arc<Path>,
+    pub start: usize,
+    pub source: String,
     /// "Formula Book, 3b".
     pub whence: SharedString,
     pub above: Vec<Piece>,
     pub place: Line,
+    pub callout: Option<Callout>,
     /// What the parts of the formula are called.
     pub parts: Vec<FormulaText>,
     /// The same, to have the formulas in them typeset.
@@ -87,6 +106,7 @@ impl NotePage {
         Some(Self {
             above: above(note, blocks, 0, line, |_| false),
             line: Line::new(note, block, marked.as_ref(), &[]),
+            callout: callout(blocks, block),
             below: below(note, blocks, line, |_| false),
         })
     }
@@ -134,11 +154,15 @@ impl BookPage {
         let section = blocks.under(*heading);
         let is_below_lit = |index: usize| formula.is_none() && section.contains(&index);
         Some(Self {
+            path: note.path.clone(),
+            start: block.range.start,
+            source: note.text.get(block.range.clone())?.to_string(),
             whence: whence.into(),
             above: above(&note.text, blocks, chapter, at, |index| {
                 over.contains(&index)
             }),
             place: Line::new(&note.text, block, marked.as_ref(), &parts),
+            callout: callout(blocks, block),
             line: own.and_then(|own| own.typeset(&parts)),
             parts: parts.iter().map(|part| text(&part.means)).collect(),
             names: parts.iter().map(|part| words(&part.means)).collect(),
@@ -209,6 +233,7 @@ fn piece(note: &str, blocks: &Blocks, index: usize, is_lit: bool) -> Option<Piec
             PieceKind::Heading(level.min(6) as u8, number)
         }
         Kind::Formula => PieceKind::Formula,
+        Kind::Title => PieceKind::Title,
         _ if is_item(block)
             && index
                 .checked_sub(1)
@@ -223,6 +248,16 @@ fn piece(note: &str, blocks: &Blocks, index: usize, is_lit: bool) -> Option<Piec
         piece: found_piece(note, block)?,
         kind,
         is_lit,
+        callout: callout(blocks, block),
+    })
+}
+
+fn callout(blocks: &Blocks, block: &Block) -> Option<Callout> {
+    let title = block.callout?;
+    let (kind, _) = blocks.all.get(title)?.title()?;
+    Some(Callout {
+        title,
+        kind: kind.to_string().into(),
     })
 }
 
@@ -235,13 +270,14 @@ fn found_piece(note: &str, block: &Block) -> Option<FoundPiece> {
             words(&format!("{} {title}", "#".repeat(level)))
         }
         Kind::Title => {
-            let (kind, title) = block.text.split_once(']')?;
-            let title = title.trim_start_matches(['+', '-']).trim();
-            let title = match title {
-                "" => kind.trim_start_matches("[!"),
-                title => title,
-            };
-            words(&format!("**{title}**"))
+            let (kind, title) = block.title()?;
+            if title.is_empty() {
+                let mut letters = kind.chars();
+                let first = letters.next()?.to_uppercase();
+                words(&format!("**{first}{}**", letters.as_str()))
+            } else {
+                words(&format!("**{title}**"))
+            }
         }
         Kind::Other if block.text.starts_with('|') => {
             let is_rule = block.text.chars().all(|sign| "|-: ".contains(sign));

@@ -28,6 +28,9 @@ pub struct Block {
     pub text: String,
     /// How deep in quotes it stands.
     depth: usize,
+    /// The title of the callout that it stands in, or that it is. Of a callout in another one the
+    /// outer one.
+    pub callout: Option<usize>,
     /// In [`Blocks::exercises`].
     pub exercise: Option<usize>,
     /// The letter of the heading that it stands under, as `b` in "b. The velocity", and which block
@@ -107,6 +110,7 @@ pub struct Blocks {
 impl Blocks {
     pub fn read(note: &str) -> Self {
         let mut all = cut(note);
+        find_callouts(note, &mut all);
         let names = |with_questions: bool| {
             all.iter()
                 .enumerate()
@@ -277,6 +281,29 @@ fn without_item_mark(text: &str) -> Option<&str> {
     rest.starts_with([' ', '\t']).then(|| rest.trim_start())
 }
 
+fn find_callouts(note: &str, blocks: &mut [Block]) {
+    let mut around: Option<(usize, usize)> = None;
+    for index in 0..blocks.len() {
+        let before = index
+            .checked_sub(1)
+            .map_or(0, |before| blocks[before].range.end);
+        let block = &blocks[index];
+        // A line that is no quote ends the callout.
+        let between = note.get(before..block.range.start).unwrap_or_default();
+        let lines = between.split('\n').collect::<Vec<_>>();
+        let goes_on = lines
+            .get(1..lines.len().saturating_sub(1))
+            .unwrap_or_default()
+            .iter()
+            .all(|line| line.trim_start().starts_with('>'));
+        around = around.filter(|(_, depth)| goes_on && block.depth >= *depth);
+        if around.is_none() && block.kind == Kind::Title {
+            around = Some((index, block.depth));
+        }
+        blocks[index].callout = around.map(|(title, _)| title);
+    }
+}
+
 fn stands_alone(text: &str) -> bool {
     let is_rule = text.len() > 2 && text.chars().all(|sign| matches!(sign, '-' | '*' | '_'));
     let is_picture = text.starts_with("![") && text.ends_with([')', ']']);
@@ -323,6 +350,7 @@ fn cut(note: &str) -> Vec<Block> {
                     kind,
                     text,
                     depth: first.depth,
+                    callout: None,
                     exercise: None,
                     part: None,
                 });
@@ -399,6 +427,15 @@ impl Block {
         self.depth == other.depth
     }
 
+    /// `abstract` and `What is assumed` of the title `[!abstract]- What is assumed`.
+    pub fn title(&self) -> Option<(&str, &str)> {
+        if self.kind != Kind::Title {
+            return None;
+        }
+        let (kind, title) = self.text.strip_prefix("[!")?.split_once(']')?;
+        Some((kind.trim(), title.trim_start_matches(['+', '-']).trim()))
+    }
+
     /// Whether it is an item of a list, or a row of a table. `source` is where it is written.
     pub fn is_item(&self, source: &str) -> bool {
         let text = unquoted(source).1.trim_start();
@@ -407,5 +444,35 @@ impl Block {
             Kind::Other => text.starts_with('|'),
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_blocks_know_the_callout_they_are_in() {
+        let note = "One.\n\n> [!note]- A title\n> Two.\n>\n> $$x$$\n> > [!tip] Inner\n> > Three.\n> Four.\n\n> [!tip]\n> Five.\n\n> A quote.\n";
+        let blocks = Blocks::read(note);
+        let callouts = blocks.all.iter().map(|block| block.callout);
+        assert_eq!(
+            callouts.collect::<Vec<_>>(),
+            [
+                None,
+                Some(1),
+                Some(1),
+                Some(1),
+                Some(1),
+                Some(1),
+                Some(1),
+                Some(7),
+                Some(7),
+                None
+            ]
+        );
+        assert_eq!(blocks.all[1].title(), Some(("note", "A title")));
+        assert_eq!(blocks.all[7].title(), Some(("tip", "")));
+        assert_eq!(blocks.all[2].title(), None);
     }
 }

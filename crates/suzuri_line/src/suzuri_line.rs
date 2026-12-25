@@ -20,8 +20,6 @@ mod words;
 use gpui::{App, actions};
 use workspace::Workspace;
 
-pub use reach::{MOST_PICTURES, ReachLayer, THINGS, Thing, WithinReach};
-
 actions!(
     the_line,
     [
@@ -31,6 +29,7 @@ actions!(
 );
 
 pub fn init(cx: &mut App) {
+    reach::init(cx);
     cx.observe_new(|workspace: &mut Workspace, _, cx| {
         reader::follow(workspace, cx);
         workspace

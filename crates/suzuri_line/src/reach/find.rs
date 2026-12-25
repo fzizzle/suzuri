@@ -176,6 +176,30 @@ impl Reach {
         }
     }
 
+    pub fn needs_something(&self, block: usize) -> bool {
+        self.wishes(block) != Wishes::default()
+    }
+
+    /// The sheet of the first exercise that has one, to be had ready before any line is asked for.
+    pub fn first_sheet(&self) -> Option<SheetWish> {
+        (0..self.blocks.all.len()).find_map(|block| self.wishes(block).sheet)
+    }
+
+    /// The letter of the part that a line belongs to, or the number of the question that it stands
+    /// under.
+    pub fn question_name(&self, block: usize) -> Option<String> {
+        let all = &self.blocks.all;
+        let around = self.blocks.exercise_around(block)?;
+        let mut headings = self.blocks.headings_over(block);
+        let numbered = headings.find_map(|heading| {
+            let (name, _) = ExerciseName::at_start(&all[heading].text)?;
+            let is_part = heading != around.start && around.contains(&heading);
+            (name.is_question && is_part).then_some(name.number)
+        });
+        let letter = all.get(block)?.part.map(|(letter, _)| letter.to_string());
+        letter.or(numbered)
+    }
+
     /// Where the words of a question stand above a line, if that is one place, in all of the note or
     /// in its exercise.
     fn question_above(&self, question: &str, block: usize) -> Option<Question> {

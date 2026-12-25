@@ -16,6 +16,8 @@ pub struct Part {
 
 #[derive(Clone)]
 pub struct Typeset {
+    /// How wide that picture is.
+    pub page_width: f32,
     pub whole: Row,
     /// Without an "=" of its own a formula stays in one piece.
     pub broken: Option<[Row; 2]>,
@@ -24,6 +26,9 @@ pub struct Typeset {
 /// All lengths are in em.
 #[derive(Clone)]
 pub struct Row {
+    /// Where it is in the picture that the page has of the whole formula.
+    pub left: f32,
+    pub top: f32,
     pub width: f32,
     pub height: f32,
     /// The signs of each part, and those of none, as SVG of the size of the row.
@@ -137,6 +142,7 @@ fn typeset(
             .partition::<Vec<_>, _>(|sign| is_before(*sign));
         let row = |signs: &[usize]| row(&cut, signs, marks, &is_before);
         Some(Typeset {
+            page_width: cut.width_em,
             whole: row(&all)?,
             broken: equals.and_then(|_| Some([row(&before)?, row(&after)?])),
         })
@@ -190,6 +196,8 @@ fn row(
     }
     spans.sort_by(|one, other| one.left.total_cmp(&other.left));
     Some(Row {
+        left: frame.left_em,
+        top: frame.top_em,
         width: frame.right_em - frame.left_em,
         height: frame.bottom_em - frame.top_em,
         drawings,
