@@ -109,11 +109,16 @@ impl Carrying {
         self.visit.is_some()
     }
 
-    /// The place of a visit is a look over the page; the card only takes what is on it.
-    pub(super) fn takes_click(&self, position: Point<Pixels>) -> bool {
+    /// Whether the page is, or was until just now, where the thing was found.
+    pub(super) fn is_away(&self) -> bool {
         self.visit
             .as_ref()
             .is_some_and(|visit| visit.opened.is_some())
+    }
+
+    /// The place of a visit is a look over the page; the card only takes what is on it.
+    pub(super) fn takes_click(&self, position: Point<Pixels>) -> bool {
+        self.is_away()
             || self
                 .thing
                 .as_ref()
@@ -386,16 +391,24 @@ impl NoteStudy {
 
     /// Whether Space held now means the place where the thing that is carried was found, and not a
     /// look at `stop`: the pointer is on it, there is nothing else to look at, or it already
-    /// stands by the line that leans on it.
-    pub(super) fn means_carried(&self, stop: Option<&Stop>, window: &Window, cx: &App) -> bool {
+    /// stands by the line that leans on it. When a row is meant, that it has nothing to look at is
+    /// no reason, and when it is chosen the pointer is none.
+    pub(super) fn means_carried(
+        &self,
+        stop: Option<&Stop>,
+        row: Option<&RowMeant>,
+        window: &Window,
+        cx: &App,
+    ) -> bool {
         let (Some(thing), Some(study)) = (&self.carrying.thing, &self.study) else {
             return false;
         };
         let Some(at) = thing.drawn_at.filter(|_| thing.leaves.is_none()) else {
             return false;
         };
-        let is_pointed =
-            cx.global::<Keys>().has_pointer_moved && at.contains(&window.mouse_position());
+        let is_pointed = row.is_none_or(|row| row.by == MeantBy::Pointer)
+            && cx.global::<Keys>().has_pointer_moved
+            && at.contains(&window.mouse_position());
         let stands_by = |stop: &Stop| {
             thing.landed.is_some()
                 && Stage::first(stop) == Stage::Leans
@@ -403,7 +416,7 @@ impl NoteStudy {
                 // A row with several struck terms opens with all of their reasons.
                 && struck::together(study, stop.line).is_empty()
         };
-        is_pointed || stop.is_none_or(stands_by)
+        is_pointed || stop.map_or(row.is_none(), stands_by)
     }
 
     pub(super) fn prepare_visit(&mut self) {

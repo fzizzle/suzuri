@@ -2,6 +2,7 @@ mod carried;
 mod elsewhere;
 mod leans;
 mod reason;
+mod row;
 mod struck;
 
 use std::{path::Path, sync::Arc, time::Duration};
@@ -432,13 +433,15 @@ async fn the_last_picture_of_a_move_is_the_row_and_nothing_is_left_behind(cx: &m
 #[gpui::test]
 async fn the_look_is_of_the_row_at_the_pointer_or_in_the_middle(cx: &mut TestAppContext) {
     let mut desk = Desk::open(cx, NOTE, Some(STUDY)).await;
-    for (row, step) in [(2, 1), (1, 0), (0, 0)] {
+    // Nothing is known of the first row, and the key does not go on to the next one.
+    for (row, step) in [(2, Some(1)), (1, Some(0)), (0, None)] {
         desk.point_at(row);
         desk.look();
-        assert_eq!(desk.step(), Some(step), "the pointer is on row {row}");
+        assert_eq!(desk.step(), step, "the pointer is on row {row}");
         desk.up("space");
         desk.wait(200);
     }
+    assert_eq!(desk.unknown_held(), 1);
     // The pointer has not moved since, so the middle of the page counts. Both rows are above it.
     desk.look();
     assert_eq!(desk.step(), Some(1));

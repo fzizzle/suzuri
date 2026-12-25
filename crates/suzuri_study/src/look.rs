@@ -1,7 +1,7 @@
 //! The one look of a note and its one clock, the keys that open and close it, and which row it
 //! looks at.
 //!
-//! Space held for a moment opens the look on the row at the pointer: the row above comes down
+//! Space held for a moment opens the look on the row that is meant: the row above comes down
 //! and turns into it. A tap turns the page as it did, and where there is nothing to look at the
 //! page turns at once. Nothing of the note moves: all is drawn over it, in a layer of its own.
 
@@ -9,6 +9,7 @@ mod carried;
 pub(crate) mod elsewhere;
 mod leans;
 mod reason;
+mod row;
 mod struck;
 
 use std::{
@@ -31,9 +32,9 @@ use gpui::{
     div, point, px, size,
 };
 use markdown_live_preview::{
-    FormulaOnPage, FormulaSizes, FormulaText, LayerElements, LayerOwner, PageLayer, TextColumn,
-    TextPart, TintedBox, figures_on_page, formula_sizes, formulas_on_page, is_note_partly_off_page,
-    page_in_sight,
+    FormulaOnPage, FormulaSizes, FormulaText, LayerElements, LayerOwner, MeantBy, PageLayer,
+    RowLine, RowMeant, TextColumn, TextPart, Thing, TintedBox, figures_on_page, formula_sizes,
+    formulas_on_page, is_note_partly_off_page, page_in_sight,
     reading::{WayBack, is_reading, measures::Measures},
     set_layer_formulas, set_page_layer, text_column, text_font, tinted_boxes,
 };
@@ -214,6 +215,8 @@ enum Key {
     Turning,
     /// Down, and not yet for long enough.
     Waiting {
+        /// The row that is meant, when nothing is known of it.
+        unknown: Option<Thing>,
         _timer: Task<()>,
     },
     /// Down, with the look open.
@@ -261,6 +264,8 @@ struct Look {
     presence: Presence,
     /// The look stays when the key is let go.
     stays: bool,
+    /// Tab has taken it to another line than the one it opened at.
+    has_gone_on: bool,
     /// Where the formulas were when it opened; when they are elsewhere the page has moved.
     origins: Option<[Point<Pixels>; 2]>,
     plan: Option<(PlanFor, Rc<Plan>)>,
@@ -291,6 +296,7 @@ impl Look {
                 is_rising: true,
             },
             stays: false,
+            has_gone_on: false,
             origins: None,
             plan: None,
             bands: Bands::default(),
@@ -459,6 +465,9 @@ pub(crate) struct NoteStudy {
     pub(crate) said_at: Option<Bounds<Pixels>>,
     #[cfg(test)]
     pub(crate) dropped: Vec<SharedString>,
+    /// How often Space was held on a row of which nothing is known.
+    #[cfg(test)]
+    pub(crate) unknown_held: usize,
     /// Where what a line leans on was last put, and the words of the note that were lit.
     #[cfg(test)]
     pub(crate) card_at: Option<Bounds<Pixels>>,
@@ -977,6 +986,12 @@ impl PageLayer for StudyLayer {
             .unwrap_or(false)
     }
 
+    fn row_line(&self, cx: &App) -> RowLine {
+        self.0
+            .read_with(cx, |note, _| note.row_line())
+            .unwrap_or_default()
+    }
+
     fn drawn_beside(&self, cx: &App) -> Vec<Bounds<Pixels>> {
         self.0
             .read_with(cx, |note, _| note.beside.clone())
@@ -1067,6 +1082,8 @@ impl NoteStudy {
             #[cfg(test)]
             dropped: Vec::new(),
             #[cfg(test)]
+            unknown_held: 0,
+            #[cfg(test)]
             card_at: None,
             #[cfg(test)]
             lit_words: Vec::new(),
@@ -1143,7 +1160,8 @@ impl NoteStudy {
             Key::Waiting { .. } | Key::Looking | Key::Spent => return true,
             Key::Free => {}
         }
-        if self.study.is_none() || self.is_kept_from_view(cx) {
+        let row = self.row_meant(window, cx);
+        if (self.study.is_none() && row.is_none()) || self.is_kept_from_view(cx) {
             return false;
         }
         self.window = Some(window.window_handle());
@@ -1154,26 +1172,35 @@ impl NoteStudy {
             self.key = Key::Spent;
             return true;
         }
-        // While it fades and the pointer rests, the key means the look that is there.
+        // While it fades and the pointer rests, the key means the look that is there, but for a row
+        // that is chosen.
+        let is_chosen = row.as_ref().is_some_and(|row| row.by == MeantBy::Choice);
         let fading = self
             .look
             .as_ref()
             .filter(|look| look.opened.is_some() && !cx.global::<Keys>().has_pointer_moved)
+            .filter(|_| !is_chosen)
             .map(|look| look.stop);
-        let (own, stop) = match fading {
-            Some(stop) => (Some(stop), Some(stop)),
+        let (own, stop, is_needing) = match fading {
+            Some(stop) => (Some(stop), Some(stop), true),
             None => {
-                let meant = self.choose_with_elsewhere(window, cx);
-                (meant.own, meant.stop)
+                let meant = self.choose_with_elsewhere(row.as_ref(), window, cx);
+                (meant.own, meant.stop, meant.line.is_some())
             }
         };
-        if self.means_carried(own.as_ref(), window, cx) {
+        if self.means_carried(own.as_ref(), row.as_ref(), window, cx) {
             self.drop_look(cx);
             self.prepare_visit();
-            self.wait_for_hold(window, cx);
+            self.wait_for_hold(None, window, cx);
             return true;
         }
         let Some(stop) = stop else {
+            if row.is_some() {
+                self.drop_look(cx);
+                let unknown = self.if_unknown(row.filter(|_| !is_needing), cx);
+                self.wait_for_hold(unknown, window, cx);
+                return true;
+            }
             self.watch_keys(window, cx);
             self.key = Key::Turning;
             self.stay_here(cx);
@@ -1198,15 +1225,21 @@ impl NoteStudy {
                 self.hang(cx);
             }
         }
-        self.wait_for_hold(window, cx);
+        self.wait_for_hold(None, window, cx);
         self.redraw(cx);
         true
     }
 
     /// Tells a tap from a key that is held.
-    fn wait_for_hold(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn wait_for_hold(
+        &mut self,
+        unknown: Option<Thing>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.watch_keys(window, cx);
         self.key = Key::Waiting {
+            unknown,
             _timer: cx.spawn(async move |note, cx| {
                 cx.background_executor().timer(HOLD).await;
                 note.update(cx, |note, cx| note.held_long_enough(cx)).ok();
@@ -1417,10 +1450,19 @@ impl NoteStudy {
     }
 
     fn held_long_enough(&mut self, cx: &mut Context<Self>) {
-        if !matches!(self.key, Key::Waiting { .. }) {
+        let Key::Waiting { unknown, .. } = &mut self.key else {
+            return;
+        };
+        let unknown = unknown.take();
+        self.key = Key::Looking;
+        if let Some(row) = unknown {
+            #[cfg(test)]
+            {
+                self.unknown_held += 1;
+            }
+            self.held_on_unknown(&row, cx);
             return;
         }
-        self.key = Key::Looking;
         if self.carrying.is_visiting() {
             self.begin_visit(cx);
             self.redraw(cx);
@@ -1574,6 +1616,7 @@ impl NoteStudy {
                 .filter(|_| stage == Stage::Elsewhere)
                 .and_then(|leaning| leaning.close(now)),
         });
+        look.has_gone_on |= look.stop.line != stop.line;
         look.stop = stop;
         let was_elsewhere = look.stage == Stage::Elsewhere;
         look.stage = stage;
@@ -1669,6 +1712,7 @@ impl NoteStudy {
 
     /// The look fades away.
     fn leave(&mut self, cx: &mut Context<Self>) {
+        self.take_choice_along(cx);
         let now = cx.background_executor().now();
         let lasts = self.leave_elsewhere(cx).max(FADING);
         match &mut self.look {
