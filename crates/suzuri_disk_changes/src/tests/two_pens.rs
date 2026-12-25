@@ -255,7 +255,7 @@ impl World {
             } else {
                 Sync::SecondFile
             },
-            writes_in_place: seed % 3 != 0,
+            writes_in_place: !seed.is_multiple_of(3),
             pens: Default::default(),
             words: Vec::new(),
             now: 10,
@@ -1325,7 +1325,7 @@ fn words_that_rest_on_a_formula_are_not_seen() {
 
 /// The words of the model are all different, so its runs cannot show this.
 #[test]
-fn a_small_word_that_stands_elsewhere_is_missed() {
+fn a_small_word_that_stands_elsewhere_counts() {
     let old = "It does not hold.\n\nThis is not the end.\n";
     let new = old.replace("does not hold", "does hold");
     assert!(gives_way(old, &new));
