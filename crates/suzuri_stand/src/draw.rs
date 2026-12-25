@@ -18,6 +18,7 @@ use gpui::{
 };
 use markdown_live_preview::{
     FormulaText, TextColumn, bounds_of, cached_display_formula, display_formula, paint_figure,
+    picture_source,
     reading::{is_reading, measures::Measures},
     text_column,
 };
@@ -169,6 +170,8 @@ pub(crate) struct Pen<'a> {
     /// The width of a space in shares of the size of the text.
     space: f32,
     pictures: &'a HashMap<String, PathBuf>,
+    /// The editor of the note, whose pictures the stand shares.
+    note: &'a Entity<Editor>,
     pub unit: Pixels,
     /// The size of the text of the page. Nothing to be read on the stand is smaller.
     pub smallest: Pixels,
@@ -184,6 +187,7 @@ impl<'a> Pen<'a> {
     pub fn new(
         column: TextColumn,
         pictures: &'a HashMap<String, PathBuf>,
+        note: &'a Entity<Editor>,
         unit: Pixels,
         window: &Window,
         cx: &App,
@@ -197,6 +201,7 @@ impl<'a> Pen<'a> {
             font,
             space,
             pictures,
+            note,
             unit,
             smallest: Measures::new(cx).text_size(),
             ink: colors.text,
@@ -276,7 +281,8 @@ impl<'a> Pen<'a> {
                     Some(path) => {
                         let widest = self.unit * 360.;
                         let width = width.map_or(widest, |width| width.min(widest));
-                        div().child(whole_picture(path, size(width, self.unit * 200.)))
+                        let room = size(width, self.unit * 200.);
+                        div().child(self.whole_picture(path, room, cx))
                     }
                     None => div()
                         .font(self.italic())
@@ -483,6 +489,19 @@ impl<'a> Pen<'a> {
             .into_any_element()
     }
 
+    /// As large as `room` allows. An image that knows only its own ratio would grow out of
+    /// it at the foot.
+    fn whole_picture(&self, path: &Path, room: Size<Pixels>, cx: &App) -> Img {
+        img(picture_source(self.note, path, cx))
+            .debug_selector(|| "stand-picture".into())
+            .w(room.width)
+            .h(room.height)
+            .aspect_ratio(room.width / room.height)
+            .object_fit(ObjectFit::Contain)
+            // As on the page, in the light of the lamp.
+            .paint_as(Rc::new(paint_figure))
+    }
+
     /// As many of the words as one line holds.
     pub fn one_line(
         &self,
@@ -512,19 +531,6 @@ impl<'a> Pen<'a> {
         }
         text.cut_after(few)
     }
-}
-
-/// As large as `room` allows. An image that knows only its own ratio would grow out of
-/// it at the foot.
-fn whole_picture(path: &Path, room: Size<Pixels>) -> Img {
-    img(path.to_path_buf())
-        .debug_selector(|| "stand-picture".into())
-        .w(room.width)
-        .h(room.height)
-        .aspect_ratio(room.width / room.height)
-        .object_fit(ObjectFit::Contain)
-        // As on the page, in the light of the lamp.
-        .paint_as(Rc::new(paint_figure))
 }
 
 /// Keeps where `element` is drawn.
@@ -576,10 +582,10 @@ impl Stand {
         let room = page.text_bounds.size;
         let origin = page.text_bounds.origin;
         let column = text_column(page, editor, window, cx);
-        self.refit(room, column, window, cx);
+        self.refit(room, column, editor, window, cx);
         self.settle(now, cx);
         let fit = self.fit.as_ref()?;
-        let mut pen = Pen::new(column, &self.pictures, fit.unit, window, cx);
+        let mut pen = Pen::new(column, &self.pictures, editor, fit.unit, window, cx);
         pen.on_ledge = Some(self.on_ledge.clone());
         pen.at_side = Some(self.at_side.clone());
 
@@ -989,7 +995,7 @@ impl Stand {
             Look::Page(_) => return None,
             Look::Picture(path) => {
                 let room = size(width.min(fit.unit * 374.), height.min(fit.unit * 330.));
-                whole_picture(path, room).into_any_element()
+                pen.whole_picture(path, room, cx).into_any_element()
             }
             Look::Question => {
                 let question = |scale: f32, window: &mut Window, cx: &mut App| {

@@ -5,6 +5,7 @@
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
 use gpui::{Bounds, Point, point, size};
+use suzuri_ink::PageColors;
 use usvg::roxmltree::{Document, Node, ParsingOptions};
 
 /// Which end of the words stands at the place the figure marks for them.
@@ -31,8 +32,11 @@ pub(crate) struct Figure {
     pub(crate) parts: HashMap<String, Part>,
 }
 
-/// The parts with these ids of the figure that `text` is.
-pub(crate) fn read(text: &str, ids: &[String]) -> Figure {
+/// The parts with these ids of the figure that `text` is. `page` is the page it stands on: a
+/// colour that the figure only names is worked out for it, or the part would be empty.
+pub(crate) fn read(text: &str, ids: &[String], page: &PageColors) -> Figure {
+    let resolved = suzuri_ink::resolve(text, page);
+    let text = resolved.as_deref().unwrap_or(text);
     let options = ParsingOptions {
         allow_dtd: true,
         ..ParsingOptions::default()
@@ -191,7 +195,7 @@ mod tests {
 
     fn read_ids(ids: &[&str]) -> Figure {
         let ids = ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
-        read(ROD, &ids)
+        read(ROD, &ids, &PageColors::white_paper())
     }
 
     fn near(share: Bounds<f32>, expected: [f32; 4]) {
@@ -252,9 +256,33 @@ mod tests {
     }
 
     #[test]
+    fn a_part_with_named_colours_is_drawn() {
+        const NAMED: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100" width="400" height="200">
+  <style>svg{--ink:#1b1b2b;fill:none;stroke:var(--ink)} .heavy{stroke-width:8}</style>
+  <path id="rod" class="heavy" d="M20 50H120"/>
+</svg>"##;
+        let figure = read(NAMED, &["rod".into()], &PageColors::white_paper());
+        let rod = &figure.parts["rod"];
+        near(rod.touch[0], [0.1, 0.46, 0.5, 0.08]);
+        let alone = usvg::Tree::from_data(&rod.picture, &usvg::Options::default());
+        let mut pixels = resvg::tiny_skia::Pixmap::new(400, 200).expect("a picture");
+        resvg::render(
+            &alone.expect("a figure"),
+            Default::default(),
+            &mut pixels.as_mut(),
+        );
+        assert_eq!(pixels.pixel(140, 100).expect("inside").alpha(), 255);
+    }
+
+    #[test]
     fn what_is_not_there_once_is_quiet() {
         assert!(read_ids(&["nowhere", "twice"]).parts.is_empty());
-        assert!(read("not a figure", &["rod".into()]).parts.is_empty());
+        let page = PageColors::white_paper();
+        assert!(
+            read("not a figure", &["rod".into()], &page)
+                .parts
+                .is_empty()
+        );
         assert!(read_ids(&["rod"]).parts["rod"].said.is_none());
     }
 }
