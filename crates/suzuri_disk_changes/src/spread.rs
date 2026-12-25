@@ -6,7 +6,7 @@ use std::{
     cell::{Cell, RefCell},
     ops::Range,
     rc::Rc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use editor::{
@@ -195,6 +195,8 @@ struct Both {
     range: Range<Anchor>,
     here: Version,
     theirs: Rc<Version>,
+    /// When the other one was written.
+    written: Option<SystemTime>,
     phase: Phase,
     /// How far the page is open, from 0 to 1.
     open: Way,
@@ -434,10 +436,16 @@ impl Spread {
         };
         let look = versions.look().filter(|(_, look)| look.editor == page);
         let look = look.and_then(|(open, look)| {
-            Some((open.id, open.range.clone(), versions.here(open, cx)?, look))
+            Some((
+                open.id,
+                open.range.clone(),
+                versions.here(open, cx)?,
+                open.question.written,
+                look,
+            ))
         });
         let mut slot = self.both.borrow_mut();
-        if let Some((id, range, here, look)) = look {
+        if let Some((id, range, here, written, look)) = look {
             let lit = f32::from(look.which == Which::Elsewhere);
             let is_new = slot
                 .as_ref()
@@ -469,6 +477,7 @@ impl Spread {
                 range,
                 here: Version::new(&here, is_set),
                 theirs: theirs.clone(),
+                written,
                 phase: Phase::Open,
                 open,
                 lit: Way::at_rest(lit, now),
@@ -674,7 +683,6 @@ impl Spread {
     ) -> Option<DrawnSpread> {
         let now = cx.background_executor().now();
         let versions = self.versions.read(cx);
-        let written = versions.look().and_then(|(open, _)| open.question.written);
         let text = versions.text(cx)?;
         let mut slot = self.both.borrow_mut();
         let both = slot.as_mut()?;
@@ -744,9 +752,8 @@ impl Spread {
 
         let opened = both.opening.map_or(px(0.), |(_, rows)| line_height * rows);
         let wanted = both.room(height, line_height, now);
-        if both.moves(now) || both.y.is_some() || (wanted - opened).abs() > px(0.25) || {
-            both.is_over(now)
-        } {
+        let is_going = both.moves(now) || both.y.is_some() || both.is_over(now);
+        if is_going || (wanted - opened).abs() > px(0.25) {
             self.tick_soon(window);
         }
 
@@ -761,6 +768,9 @@ impl Spread {
         };
         let quiet = |lit: f32| least + (1. - least) * lit;
         let bleed = px(6.).min(page.margin);
+
+        // What goes is gone when the other one is half way.
+        let fades = (1. - kept * 2.).max(0.);
 
         let mut area = div().size_full().relative();
         let other_top;
@@ -808,7 +818,7 @@ impl Spread {
                         .absolute()
                         .left(bleed + was.left() - origin.x - column.left)
                         .top(top + was.top() - first)
-                        .opacity(least * (1. - kept * 2.).max(0.))
+                        .opacity(least * fades)
                         .child(both.here.element(lane_was, of_text, window, cx)),
                 )
                 .child(
@@ -854,12 +864,14 @@ impl Spread {
         } else {
             both.open.at(now)
         };
-        let here_bounds = bounds_on_page(range.clone(), editor, cx)
-            .filter(|_| !is_kept)
-            .unwrap_or(Bounds::from_corners(
-                point(origin.x + column.left, top),
-                point(origin.x + column.left + column.width, top + height),
-            ));
+        let was = match both.phase {
+            Phase::Kept { was, .. } => Some(was + point(px(0.), top)),
+            _ => bounds_on_page(range.clone(), editor, cx),
+        };
+        let here_bounds = was.unwrap_or(Bounds::from_corners(
+            point(origin.x + column.left, top),
+            point(origin.x + column.left + column.width, top + height),
+        ));
         let other_bounds = Bounds::new(
             point(origin.x + column.left, other_top),
             size(column.width, both.height),
@@ -882,6 +894,7 @@ impl Spread {
         };
         let apart = super::double_strokes::APART;
         if is_kept {
+            stroke(x, here_ends, ink.opacity(QUIET * fades));
             stroke(x, other_ends, ink.opacity(there));
         } else {
             let whole = if both.is_asked { 1. } else { there };
@@ -896,11 +909,12 @@ impl Spread {
 
         let names = [
             ("here".to_string(), &here_bounds, &both.here, 1. - lit),
-            (whose(written), &other_bounds, &*both.theirs, lit),
+            (whose(both.written), &other_bounds, &*both.theirs, lit),
         ];
         let space = page.margin - TO_WORDS - TO_EDGE;
         let mut labels = Vec::new();
         for (words, bounds, version, lit) in names {
+            let there = if is_kept { fades } else { there };
             let color = mixed(muted, ink, lit * 0.7).opacity(there);
             let Some((lines, words_height)) = shape_words(&words, space, editor, color, window, cx)
             else {
@@ -924,9 +938,6 @@ impl Spread {
                 right: origin.x + page.margin - TO_WORDS,
                 top: ideal.max(least).min((bounds.bottom() - all).max(ideal)),
             });
-        }
-        if is_kept || !matches!(both.phase, Phase::Open) && both.open.at(now) < 0.05 {
-            labels.clear();
         }
         let has_names = labels.len() == 2;
 
@@ -1149,11 +1160,11 @@ impl Both {
     }
 }
 
-pub(super) fn whose(written: Option<std::time::SystemTime>) -> String {
+pub(super) fn whose(written: Option<SystemTime>) -> String {
     let Some(written) = written else {
         return "from elsewhere".into();
     };
-    let now = chrono::DateTime::<chrono::Local>::from(std::time::SystemTime::now());
+    let now = chrono::DateTime::<chrono::Local>::from(SystemTime::now());
     format!("from elsewhere, {}", super::ago::ago(written.into(), now))
 }
 

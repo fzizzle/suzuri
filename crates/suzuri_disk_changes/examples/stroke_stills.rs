@@ -137,6 +137,7 @@ fn main() -> Result<()> {
                         ("written", false, 1320.),
                         ("read", true, 1320.),
                         ("narrow", false, 560.),
+                        ("narrow-read", true, 560.),
                     ] {
                         let name = format!("{kind}-{mode}-{look}");
                         if is_wanted(&name) {

@@ -168,6 +168,27 @@ async fn the_one_that_is_kept_comes_to_its_place(cx: &mut TestAppContext) {
     }
 }
 
+/// The words in the margin are the same to the end.
+#[gpui::test]
+async fn whose_it_is_does_not_change_while_it_goes(cx: &mut TestAppContext) {
+    let mut desk = Desk::with_two(HERE, THERE, cx).await;
+    let actions: [Box<dyn gpui::Action>; 2] = [Box::new(Cancel), Box::new(Keep)];
+    for action in actions {
+        desk.act(Show);
+        desk.act(Switch);
+        let names = desk.both().unwrap().names;
+        assert_eq!(names, ["here", "from elsewhere, twenty minutes ago"]);
+        desk.cx
+            .update(|window, cx| window.dispatch_action(action, cx));
+        for _ in 0..4 {
+            desk.step();
+            assert_eq!(desk.both().unwrap().names, names);
+        }
+        desk.frames(600);
+        assert!(desk.is_closed());
+    }
+}
+
 /// The cursor is in the formula, whose source would stand there otherwise.
 #[gpui::test]
 async fn a_formula_is_typeset_where_the_cursor_is(cx: &mut TestAppContext) {
