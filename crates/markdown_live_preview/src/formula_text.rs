@@ -288,3 +288,32 @@ pub fn set_layer_formulas(
     math_keys.extend(addon.layer_formulas.iter().map(|(_, key)| key.clone()));
     update_math_requests(editor, math_keys, cx);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seen(markdown: &str) -> String {
+        let words = FormulaText::from_markdown(markdown).words;
+        let word = |word: &Word| {
+            word.iter()
+                .map(|piece| match piece {
+                    Piece::Text { text, .. } => text.as_ref(),
+                    Piece::Math(_) => "$",
+                })
+                .collect::<String>()
+        };
+        words.iter().map(word).collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn test_a_footnote_mark_is_not_among_the_words() {
+        assert_eq!(seen("The part:[^sz-ask-1][^sz-ask-2]"), "The part:");
+        assert_eq!(
+            seen("Loads[^1] on $x$[^a note] stay."),
+            "Loads on $[^a note] stay."
+        );
+        // What only looks like one.
+        assert_eq!(seen("Write `[^1]` or \\[^2] so."), "Write [^1] or [^2] so.");
+    }
+}
