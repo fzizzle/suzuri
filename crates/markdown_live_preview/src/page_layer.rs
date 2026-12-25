@@ -20,13 +20,15 @@ pub enum LayerOwner {
     Study,
     /// A practice exam.
     Exam,
+    /// The covers over what a sheet leaves empty.
+    Paper,
     /// The voice mode, on top.
     Voice,
 }
 
 /// The layers of a note, each in the place of its owner.
 #[derive(Clone, Default)]
-pub(crate) struct PageLayers([Option<Rc<dyn PageLayer>>; 3]);
+pub(crate) struct PageLayers([Option<Rc<dyn PageLayer>>; 4]);
 
 impl PageLayers {
     pub(crate) fn is_none(&self) -> bool {
