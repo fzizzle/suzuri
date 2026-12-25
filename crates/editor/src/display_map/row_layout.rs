@@ -52,6 +52,23 @@ pub(super) struct RowMaps {
     pub(super) rows: Arc<VisualRowMap>,
 }
 
+/// Tells one way a text was laid out from another. As long as it is the same, every row is as high
+/// as it was and where it was.
+#[derive(Clone)]
+pub struct RowsId(Arc<VisualRowMap>);
+
+impl PartialEq for RowsId {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl DisplaySnapshot {
+    pub fn rows_id(&self) -> RowsId {
+        RowsId(self.row_maps.rows.clone())
+    }
+}
+
 impl RowLayout {
     pub(super) fn resolve(
         &mut self,
