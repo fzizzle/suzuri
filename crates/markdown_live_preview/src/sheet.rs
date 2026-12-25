@@ -594,6 +594,14 @@ fn see_text(editor: &mut Editor, cx: &mut Context<Editor>) {
     }
 }
 
+/// Whether the note has been edited since the sheet was laid on it, and that is still to be heard of.
+fn is_behind(editor: &Editor, cx: &App) -> bool {
+    editor
+        .addon::<LivePreviewAddon>()
+        .and_then(|addon| addon.sheet_text.as_ref())
+        .is_some_and(|seen| seen.edit_count() != editor.buffer().read(cx).snapshot(cx).edit_count())
+}
+
 /// Lays the sheet, or the one that is aside, on the same line of a text from elsewhere.
 fn carry_sheet(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     // An editor that was closed can live on. It is shown no more, and what it would remember or
@@ -627,6 +635,7 @@ fn carry_sheet(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor
     let from = sheet.from.to_offset(&old).0;
     // The same text again, unless it was written anew and the sheet went with what was there.
     if old_text == new_text && sheet.from.to_offset(&new).0 == from {
+        see_text(editor, cx);
         return;
     }
     let (from, shown_rows) = boundary_in(&old_text, from, sheet.shown_rows, &new_text);
@@ -948,6 +957,11 @@ fn follow_selections(editor: &mut Editor, window: &mut Window, cx: &mut Context<
         addon
             .uncovered_piece
             .take_if(|piece| piece.cursor != cursor);
+    }
+    // A note that is written again puts its cursor back before the sheet has been carried over, and
+    // until then its boundary is in a text that is gone. No reader has jumped.
+    if is_behind(editor, cx) && is_text_from_elsewhere(editor, cx) {
+        return;
     }
     let Some(sheet) = sheet(editor) else {
         return;

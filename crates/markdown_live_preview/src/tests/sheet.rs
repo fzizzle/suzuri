@@ -310,6 +310,25 @@ async fn test_undo_and_an_edit_lift_the_sheet_and_a_reload_does_not(cx: &mut Tes
     assert_eq!(cx.display_text(), "zero one\n\ntwo");
 }
 
+/// The cursor is heard of before the edit is.
+#[gpui::test]
+async fn test_undo_on_covered_text_lifts_the_sheet(cx: &mut TestAppContext) {
+    let mut cx = open("one\n\ntwoˇ\n\nthree", cx).await;
+    cx.update_editor(|editor, window, cx| editor.handle_input("!", window, cx));
+    cx.executor().run_until_parked();
+    cx.update_editor(|editor, window, cx| {
+        editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+            selections.select_ranges([Point::zero()..Point::zero()])
+        });
+    });
+    press(&mut cx, ToggleSheet);
+    assert!(sheet(&mut cx).is_some());
+    assert_eq!(cx.display_text(), "one");
+    press(&mut cx, Undo);
+    assert_eq!(sheet(&mut cx), None);
+    assert_eq!(cx.display_text(), "one\n\ntwo\n\nthree");
+}
+
 /// To the editor all the covered text is on the last line showing.
 #[gpui::test]
 async fn test_editing_commands_do_not_reach_under_the_sheet(cx: &mut TestAppContext) {
