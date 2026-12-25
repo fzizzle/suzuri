@@ -266,7 +266,7 @@ fn says(reading: &Reading, tex: &str, after: &str) -> Option<String> {
             assert_eq!(answer.tex, sign.tex);
             Some(answer.words)
         }
-        Reply::Elsewhere(_) | Reply::General(_) | Reply::Silent => None,
+        Reply::Kept(_) | Reply::Elsewhere(_) | Reply::General(_) | Reply::Silent => None,
     }
 }
 

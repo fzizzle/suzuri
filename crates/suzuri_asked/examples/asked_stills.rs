@@ -502,13 +502,14 @@ fn main() -> Result<()> {
             until: Some(tomorrow),
         };
         let replies = [
-            ("answer", Ok(says)),
-            ("unsure", Ok(AgentReply::Unsure)),
             ("not-installed", Err(Problem::NotInstalled)),
             ("not-signed-in", Err(Problem::SignedOut)),
             ("offline", Err(Problem::Offline)),
             ("limit", Err(limit)),
             ("no-answer", Err(Problem::Busy)),
+            ("answer", Ok(says)),
+            // About the first sign: the answer about the second one is remembered.
+            ("unsure", Ok(AgentReply::Unsure)),
         ];
         let wide = if is_agent { "" } else { "narrow-" };
         for theme in ["dark", "light"] {
@@ -521,7 +522,9 @@ fn main() -> Result<()> {
                 studio.point_at(formula.center() + point(px(3.), px(0.)));
                 studio.point_at(formula.center());
                 studio.key("?");
-                studio.key("tab");
+                if *name != "unsure" {
+                    studio.key("tab");
+                }
                 studio.key("enter");
                 if index == 0 {
                     studio.go_on(900);
@@ -529,6 +532,19 @@ fn main() -> Result<()> {
                 }
                 studio.go_on(2600);
                 studio.keep(&format!("{wide}a{}-{name}-{theme}.png", index + 1))?;
+                if *name == "answer" {
+                    studio.key("enter");
+                    studio.go_on(600);
+                    studio.keep(&format!("{wide}k1-just-kept-{theme}.png"))?;
+                    studio.key("escape");
+                    studio.key("?");
+                    studio.key("tab");
+                    studio.key("enter");
+                    studio.go_on(600);
+                    studio.keep(&format!("{wide}k2-kept-before-{theme}.png"))?;
+                    studio.key("escape");
+                    studio.act(editor::actions::Undo);
+                }
                 studio.key("escape");
                 studio.go_on(600);
             }

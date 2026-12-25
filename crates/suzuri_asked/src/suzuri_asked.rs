@@ -7,8 +7,10 @@
 //! one, with the little of the note that [`sent`] picks. What it says stands in the
 //! same place, and always with a line that says so.
 //!
-//! Enter keeps an answer as a footnote. That is the only thing here that writes
-//! into the note, and it is one step that can be taken back: see [`write`].
+//! Enter keeps an answer of the note as a footnote. That is the only thing here that
+//! writes into the note, and it is one step that can be taken back: see [`write`].
+//! One of the agent goes into the second file instead: see [`keep`]. What the agent
+//! said once is [`remembered`] on this computer.
 //!
 //! What is drawn lies over the page as a [`PageLayer`], and the keys of an open
 //! question are in the default keymaps under a context of their own.
@@ -19,10 +21,12 @@ mod agent;
 mod asked;
 mod draw;
 mod footnote;
+mod keep;
 mod light;
 mod motion;
 mod page;
 mod read;
+mod remembered;
 mod sent;
 mod signs;
 #[cfg(test)]

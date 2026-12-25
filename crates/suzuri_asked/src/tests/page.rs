@@ -27,6 +27,7 @@ use crate::{
 };
 
 mod agent;
+mod keep;
 mod margin;
 
 const NOTE: &str = indoc! {r"

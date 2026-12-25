@@ -45,7 +45,7 @@ impl StandIn {
     }
 
     /// The question that waits, taken out with what sends its reply.
-    fn waiting(&self) -> (AgentQuestion, oneshot::Sender<Reply>) {
+    pub fn waiting(&self) -> (AgentQuestion, oneshot::Sender<Reply>) {
         self.calls.borrow_mut().pop().expect("a question")
     }
 
@@ -62,7 +62,7 @@ pub(super) fn says(name: &str, text: &str) -> Reply {
 }
 
 impl Desk<'_> {
-    fn stage(&mut self) -> Option<Stage> {
+    pub(super) fn stage(&mut self) -> Option<Stage> {
         let asked = self.asked();
         self.cx.read(|cx| {
             let question = asked.read(cx).question.as_ref()?;
@@ -87,10 +87,12 @@ impl Desk<'_> {
     }
 }
 
-fn agent(name: &str, text: &str) -> Option<Stage> {
+pub(super) fn agent(name: &str, text: &str) -> Option<Stage> {
     Some(Stage::Agent(AgentAnswer {
         name: Some(name.into()),
         text: text.into(),
+        kept_on: None,
+        is_just_kept: false,
     }))
 }
 
@@ -221,8 +223,26 @@ async fn nothing_covered_is_sent_or_shown(cx: &mut TestAppContext) {
     assert!(!desk.is_asking());
     desk.keys("?");
     assert!(!desk.is_asking());
-    desk.cx.dispatch_action(suzuri_paper::CoverThisStep);
+}
+
+#[gpui::test]
+async fn what_is_remembered_stays_hidden_too(cx: &mut TestAppContext) {
+    let note = NOTE
+        .replace("## Question", "## Question 1\n\nState how it moves.")
+        .replace("## Step 1", "### Step 1: Moments");
+    let mut desk = Desk::open(cx, &note).await;
+    let claude = StandIn::new(&mut desk);
+    desk.ask_the_unsaid();
+    desk.wait(AGENT_AFTER);
+    claude.reply(says("swing", "How fast it swings."));
     desk.draw();
+    assert!(desk.is_shown("asked-answer"));
+    desk.keys("escape");
+    desk.keys("? tab");
+    desk.cx.dispatch_action(suzuri_paper::CoverThisStep);
+    desk.keys("enter");
+    assert!(!desk.is_shown("asked-answer") && !desk.is_asking());
+    assert_eq!(claude.count(), 1);
 }
 
 #[gpui::test]
@@ -263,7 +283,8 @@ async fn trouble_stands_in_the_answers_place(cx: &mut TestAppContext) {
     desk.keys("enter");
     assert_eq!(claude.count(), 2);
 
-    desk.keys("? tab enter");
+    // That it cannot tell is remembered, so this is about another sign.
+    desk.keys("? tab tab tab enter");
     desk.wait(AGENT_AFTER);
     claude.reply(Err(Problem::NotInstalled));
     desk.draw();

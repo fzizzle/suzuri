@@ -3,11 +3,18 @@
 //! out. What could be about another sign, or could be meant in another way,
 //! counts as not said.
 
-use std::{collections::HashMap, ops::Range};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 
 use suzuri_study::Study;
 
-use crate::signs::{self, SignKind, Written};
+use crate::{
+    keep::{self, Entry},
+    sent::one_line,
+    signs::{self, SignKind, Written},
+};
 
 /// Stands for a formula in the flat text of a paragraph.
 const FORMULA: char = '\u{fffc}';
@@ -16,8 +23,12 @@ const FORMULA: char = '\u{fffc}';
 #[derive(Debug, Default)]
 pub(crate) struct Reading {
     pub text: String,
+    /// The second file as it is on the disk.
+    pub file: Option<String>,
     pub study: Study,
     pub rows: Vec<Row>,
+    /// What the agent said and was kept, by the keys of the signs, while its row is in the note.
+    kept: HashMap<String, Entry>,
     /// The signs of the list, by their keys. `None` for one that the list has
     /// with two meanings.
     named: HashMap<String, Option<usize>>,
@@ -84,6 +95,8 @@ struct Part {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Reply {
     Says(Answer),
+    /// The agent said it, and it was kept.
+    Kept(Entry),
     /// Only a part of the note says it that is not about this line.
     Elsewhere(Range<usize>),
     /// The note says nothing, and this is so in any note.
@@ -139,10 +152,20 @@ impl Reading {
             .cloned()
             .collect::<Vec<_>>();
         let rows = rows(&text, &study, &known);
+        let written = rows.iter().map(|row| one_line(&text[row.range.clone()]));
+        let written = written.collect::<HashSet<_>>();
+        let kept = file.map(keep::entries).unwrap_or_default();
+        let kept = kept
+            .into_iter()
+            .filter(|entry| written.contains(&one_line(&entry.row)))
+            .map(|entry| (signs::key(&entry.sign), entry))
+            .collect();
         Self {
             text,
+            file: file.map(str::to_string),
             study,
             rows,
+            kept,
             named,
             paragraphs,
             said,
@@ -181,12 +204,22 @@ impl Reading {
 
     /// What can be said of a sign that is asked about at a place in the note.
     pub fn answer(&self, sign: &Sign, at: usize) -> Reply {
-        match self.says(sign, at) {
+        let reply = self.says(sign, at);
+        if !matches!(reply, Reply::Says(_))
+            && let Some(entry) = self.kept(&sign.key)
+        {
+            return Reply::Kept(entry.clone());
+        }
+        match reply {
             Reply::Silent if sign.kind == SignKind::Derivative => {
                 signs::in_general(&sign.tex).map_or(Reply::Silent, Reply::General)
             }
             reply => reply,
         }
+    }
+
+    pub fn kept(&self, key: &str) -> Option<&Entry> {
+        self.kept.get(key)
     }
 
     /// The derivative that a letter is in, the smallest one.
