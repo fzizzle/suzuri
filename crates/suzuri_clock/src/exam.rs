@@ -5,6 +5,7 @@
 
 use std::{
     any::TypeId,
+    cell::Cell,
     collections::BTreeSet,
     ops::Range,
     rc::Rc,
@@ -14,12 +15,12 @@ use std::{
 
 use editor::{
     Addon, Bias, DisplayPoint, Editor, SelectionEffects, TextOverlayContext,
-    display_map::DisplayRow,
+    display_map::{DisplayRow, DisplaySnapshot},
 };
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Context, DispatchPhase, Entity, Focusable as _,
     KeyContext, KeyUpEvent, Pixels, SharedString, Subscription, Task, WeakEntity, Window, actions,
-    ease_out_quint, point, px,
+    canvas, ease_out_quint, point, px,
 };
 use markdown_live_preview::{
     LayerElements, LayerOwner, LineMark, PageLayer, TextColumn, covered_from, hide_on_page,
@@ -57,6 +58,8 @@ actions!(
 
 pub(crate) const PAPER: &str = "suzuri-exam-paper";
 pub(crate) const LINE: &str = "suzuri-exam-line";
+/// The sign that what is asked goes on below the page.
+pub(crate) const MORE: &str = "suzuri-exam-more";
 pub(crate) const FOOT: &str = "suzuri-exam-foot";
 /// The keys of an exam are bound in this context.
 const KEY_CONTEXT: &str = "markdown_exam";
@@ -70,6 +73,8 @@ const LONGEST_STEP: Duration = Duration::from_secs(30);
 /// Over the last minute the flame sinks into the end of its thread.
 const FLAME_SINKS: f32 = 60.;
 const LINE_STAYS: Duration = Duration::from_secs(5);
+/// The foot takes no more of the page than this to begin with a row.
+const MOST_ROOM_ABOVE_FOOT: f32 = 0.4;
 const AROUND_PAPER: Pixels = px(10.);
 const FRAMES_TO_SETTLE: usize = 4;
 /// What the thread and a line of words take there, one above the other.
@@ -333,6 +338,9 @@ pub(crate) struct Exams {
     said: Option<Said>,
     /// Each editor looks up once what is kept about its note.
     looked_up: bool,
+    /// How high the foot was drawn last, without the room above it, and the sign of more in it.
+    foot_height: Rc<Cell<Pixels>>,
+    sign_height: Rc<Cell<Pixels>>,
 }
 
 enum Said {
@@ -1082,7 +1090,7 @@ impl PageLayer for ExamLayer {
         let Some(exams) = editor.read(cx).addon::<Exams>() else {
             return LayerElements::default();
         };
-        let line = |text: &str| line_at_foot(text, column, cx);
+        let line = |text: &str| line_at_foot(text, LINE, column, cx);
         let Some(exam) = &exams.exam else {
             let said = exams.said.as_ref().map(|said| match said {
                 Said::NoQuestions { .. } => "There are no questions in this note to ask.",
@@ -1115,15 +1123,14 @@ impl PageLayer for ExamLayer {
         } else {
             (None, words)
         };
+        let words_below_is_drawn = words_below.is_some();
 
         let mut over_page = div().size_full().relative().font(column.font(cx));
         if let Some(paper) = paper {
             over_page = over_page.child(draw_paper(paper, exam, column, page, is_beside, cx));
         }
-        let mut foot = v_flex()
-            .debug_selector(|| FOOT.into())
+        let mut content = v_flex()
             .w_full()
-            .font(column.font(cx))
             .children(words_below.map(|words| paint::words_at_foot(words, column.left, cx)))
             .children(text.map(line));
         if is_beside {
@@ -1131,11 +1138,66 @@ impl PageLayer for ExamLayer {
                 over_page.child(thread.upright(page.text_bounds, column.left, words_beside, cx));
         } else {
             let margin = column.left.max(px(20.));
-            foot = foot.child(thread.lying(page.text_bounds.size.width, margin, cx));
+            content = content.child(thread.lying(page.text_bounds.size.width, margin, cx));
         }
+        let height = exams.foot_height.clone();
+        let sign_height = exams.sign_height.clone();
+        let sign_before = sign_height.replace(px(0.));
+        // What the foot covers begins with a row of the text, so that no row is cut.
+        let has_foot = !is_beside || words_below_is_drawn || text.is_some();
+        let top = page.text_bounds.bottom() - height.get();
+        // The sign itself must not be why there is a sign.
+        let end_of_page = top + sign_before;
+        let (is_more, room) = editor.update(cx, |editor, cx| {
+            let map = editor.display_snapshot(cx);
+            let is_more = asked_end(editor, &map, window, cx).is_some_and(|end| end > end_of_page);
+            let room = has_foot
+                .then(|| paint::room_above(editor, top, &map, window, cx))
+                .flatten()
+                .filter(|room| *room < page.text_bounds.size.height * MOST_ROOM_ABOVE_FOOT);
+            (is_more, room)
+        });
+        let measure = canvas(
+            move |bounds, window, _| {
+                if height.replace(bounds.size.height) != bounds.size.height {
+                    window.on_next_frame(|window, _| window.refresh());
+                }
+            },
+            |_, _, _, _| {},
+        );
+        let sign = is_more.then(|| {
+            let measure = canvas(
+                move |bounds, _, _| sign_height.set(bounds.size.height),
+                |_, _, _, _| {},
+            );
+            div()
+                .relative()
+                .w_full()
+                .child(line_at_foot(
+                    "**Page Down** shows the rest.",
+                    MORE,
+                    column,
+                    cx,
+                ))
+                .child(measure.absolute().inset_0())
+        });
+        let has_foot = has_foot || sign.is_some();
+        let foot = v_flex()
+            .debug_selector(|| FOOT.into())
+            .w_full()
+            .font(column.font(cx))
+            .children(room.map(|room| div().w_full().h(room).bg(background(cx))))
+            .child(
+                v_flex()
+                    .relative()
+                    .w_full()
+                    .children(sign)
+                    .child(content)
+                    .child(measure.absolute().inset_0()),
+            );
         LayerElements {
             over_page: Some(over_page.into_any_element()),
-            foot: Some(foot.into_any_element()),
+            foot: has_foot.then(|| foot.into_any_element()),
         }
     }
 
@@ -1147,9 +1209,31 @@ impl PageLayer for ExamLayer {
     }
 }
 
-fn line_at_foot(text: &str, column: TextColumn, cx: &App) -> AnyElement {
+/// Where the question on the page ends, with its answer where that shows, from the top of the
+/// window.
+fn asked_end(
+    editor: &mut Editor,
+    map: &DisplaySnapshot,
+    window: &Window,
+    cx: &mut Context<Editor>,
+) -> Option<Pixels> {
+    let exam = exam(editor).filter(|exam| exam.is_on_page && !exam.is_lost)?;
+    let question = exam.question()?;
+    let answer = question.answer.last().filter(|_| exam.has_answer_on_page());
+    let end = question
+        .shown
+        .last()
+        .into_iter()
+        .chain(answer)
+        .map(|part| part.end)
+        .max()?;
+    let end = map.buffer_snapshot().anchor_before(MultiBufferOffset(end));
+    window_y_below(editor, end, map, window, cx)
+}
+
+fn line_at_foot(text: &str, selector: &'static str, column: TextColumn, cx: &App) -> AnyElement {
     div()
-        .debug_selector(|| LINE.into())
+        .debug_selector(move || selector.into())
         .w_full()
         .pl(column.left)
         .pr(column.left.min(px(24.)))

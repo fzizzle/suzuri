@@ -19,7 +19,7 @@ use workspace::{MultiWorkspace, Workspace};
 
 use crate::{
     AnExam, SetClock,
-    exam::{FOOT, HOLD, LINE, PAPER, is_under_way},
+    exam::{FOOT, HOLD, LINE, MORE, PAPER, is_under_way},
     paint::{THREAD, WORDS, even_lines},
     prompt::PROMPT,
     questions::{ExamQuestion, find},
@@ -859,6 +859,67 @@ async fn test_a_wrapped_question_hangs_under_its_words(cx: &mut TestAppContext) 
     tap("down", cx);
     draw(cx);
     under_words(rows(cx));
+}
+
+/// Fails where the strip at the foot cuts a row of the text.
+fn foot_cuts_no_row(note: &Entity<Editor>, cx: &mut VisualTestContext) {
+    let foot = cx.debug_bounds(FOOT).expect("there is a foot").top();
+    note.update_in(cx, |note, window, cx| {
+        let map = note.display_snapshot(cx);
+        for row in 0..=map.max_point().row().0 {
+            let start = editor::DisplayPoint::new(editor::display_map::DisplayRow(row), 0);
+            let place = map.display_point_to_anchor(start, language::Bias::Left);
+            if let Some(y) = note.window_y_of_text(place, &map, window, cx) {
+                assert!(
+                    foot <= y.start + px(1.) || foot >= y.end - px(1.),
+                    "row {row} at {y:?} is cut at {foot:?}"
+                );
+            }
+        }
+    });
+}
+
+#[gpui::test]
+async fn test_the_foot_cuts_no_row_and_tells_of_more(cx: &mut TestAppContext) {
+    let given = "The bench is long, and so is what is given for it.\n\n".repeat(12);
+    let text = format!(
+        "# A bench\n\n## Question 1\n\n{given}How high is it?\n\n**Answer.** It is namely low.\n\n## Question 2\n\nIs it level?\n\n**Answer.** It is namely not.\n"
+    );
+    let (desk, cx) = Desk::new(&[("note.md", &text)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    // Heights that end at different places in a row.
+    for height in [400., 409., 418., 427.] {
+        cx.simulate_resize(size(px(500.), px(height)));
+        begin(cx);
+        for _ in 0..3 {
+            draw(cx);
+        }
+        assert!(is_drawn(MORE, cx), "the question goes on below");
+        foot_cuts_no_row(&note, cx);
+        tap("escape", cx);
+        for _ in 0..3 {
+            draw(cx);
+        }
+        assert!(is_drawn(LINE, cx) && is_drawn(MORE, cx), "{height}");
+        foot_cuts_no_row(&note, cx);
+        tap("escape", cx);
+        assert!(!takes_exam(&note, cx));
+    }
+
+    begin(cx);
+
+    for _ in 0..12 {
+        cx.dispatch_action(editor::actions::MovePageDown::default());
+        draw(cx);
+        wait(Duration::from_secs(1), cx);
+    }
+    assert!(!is_drawn(MORE, cx), "the end is in sight");
+
+    tap("down", cx);
+    for _ in 0..3 {
+        draw(cx);
+    }
+    assert!(!is_drawn(MORE, cx), "a short question");
 }
 
 #[gpui::test]
