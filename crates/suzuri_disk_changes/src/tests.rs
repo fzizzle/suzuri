@@ -15,6 +15,7 @@ use workspace::{
     item::{Item as _, SerializableItem as _},
 };
 
+mod arrivals;
 mod two_pens;
 mod ways_to_lose;
 

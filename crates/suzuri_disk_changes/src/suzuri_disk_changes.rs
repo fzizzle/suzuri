@@ -9,12 +9,16 @@
 //! Changes in different blocks of a note need no answer: both are put on the page. What was
 //! written here is never taken out that way, as the other program may not have seen it.
 
+mod ago;
 mod all_kept;
+mod arrivals;
 mod kept;
+mod strokes;
 
 pub use kept::{OpenLast, ShowAll};
 
 use anyhow::{Context as _, Result};
+use arrivals::{Arrivals, Coming};
 use chrono::{DateTime, Local};
 use collections::{HashMap, HashSet};
 use editor::{Editor, MultiBufferOffset, SelectionEffects, scroll::Autoscroll};
@@ -162,6 +166,8 @@ struct Note {
     /// and what the page was after each.
     joined_in: Vec<(TransactionId, clock::Global)>,
     path: Option<PathBuf>,
+    /// What came from somewhere else and was not read yet, to be shown.
+    arrivals: Option<Entity<Arrivals>>,
     /// The student deleted it in this window.
     is_deleted_here: bool,
     /// Why what is on the page could not be kept, so that the answer was not carried out.
@@ -296,6 +302,7 @@ impl Keeper {
         {
             kept::look_at_opened(path.clone(), buffer.read(cx), cx);
         }
+        let is_opened = !self.notes.contains_key(&key);
         let note = self.notes.entry(key).or_insert_with(|| Note {
             item: item.downgrade_item(),
             trouble: None,
@@ -311,6 +318,10 @@ impl Keeper {
             }),
             joined_in: Vec::new(),
             path: path.clone(),
+            arrivals: buffer
+                .as_ref()
+                .filter(|buffer| can_be_joined(buffer.read(cx)))
+                .map(|buffer| cx.new(|_| Arrivals::new(buffer, path.clone()))),
             is_deleted_here: false,
             refused: None,
             notice: None,
@@ -322,8 +333,19 @@ impl Keeper {
         });
         note.item = item.downgrade_item();
         note.base_is_known |= is_in_step;
+        if let Some(arrivals) = &note.arrivals {
+            if is_opened {
+                arrivals.update(cx, |arrivals, cx| arrivals.load(cx));
+            } else if !arrivals.read(cx).marks().is_empty() {
+                // The note can have been opened once more, beside this one.
+                Arrivals::show(arrivals, cx);
+            }
+        }
         if note.path != path {
             let old = std::mem::replace(&mut note.path, path.clone());
+            if let Some(arrivals) = &note.arrivals {
+                arrivals.update(cx, |arrivals, _| arrivals.note_moved(path.clone()));
+            }
             if let Some((old, new)) = old.zip(path) {
                 KeptVersions::note_moved(old, new, cx);
             }
@@ -428,6 +450,7 @@ impl Keeper {
 
     /// The page follows a file that is changed somewhere else.
     fn look_at_reload(&mut self, key: EntityId, buffer: &Entity<Buffer>, cx: &mut Context<Self>) {
+        self.show_reload(key, buffer, cx);
         let buffer = buffer.read(cx);
         let Some(note) = self.notes.get_mut(&key) else {
             return;
@@ -469,6 +492,41 @@ impl Keeper {
                 .ok();
         })
         .detach();
+    }
+
+    /// Before anything is drawn.
+    fn show_reload(&self, key: EntityId, buffer: &Entity<Buffer>, cx: &mut Context<Self>) {
+        let Some(note) = self.notes.get(&key) else {
+            return;
+        };
+        let buffer = buffer.read(cx);
+        if !is_in_step(buffer) || !buffer.has_edits_since(&note.saved_version) {
+            return;
+        }
+        let Some(arrivals) = note.arrivals.clone() else {
+            return;
+        };
+        let page = buffer.text_snapshot();
+        let written = buffer.saved_mtime().map(|time| time.timestamp_for_user());
+        let before = page.rope_for_version(&note.saved_version).to_string();
+        let is_from_here = note
+            .path
+            .as_ref()
+            .is_some_and(|note| KeptVersions::has_followed_from_here(note, cx));
+        Arrivals::hold_lines(&arrivals, cx);
+        if !is_from_here {
+            let coming = Coming {
+                paragraphs: join::new_blocks(&before, &page.text()),
+                written,
+                project: self.project(cx),
+            };
+            arrivals.update(cx, |arrivals, cx| arrivals.take_in(coming, cx));
+        }
+    }
+
+    fn project(&self, cx: &App) -> Option<Entity<Project>> {
+        let workspace = self.workspace.upgrade()?;
+        Some(workspace.read(cx).project().clone())
     }
 
     fn look(
@@ -673,8 +731,22 @@ impl Keeper {
 
     /// Says no if the page was written on since. One Undo takes it back.
     fn put_on_page(&mut self, key: EntityId, versions: &Versions, cx: &mut Context<Self>) -> bool {
+        let project = self.project(cx);
+        let note = self.notes.get(&key);
+        let arrivals = note.and_then(|note| note.arrivals.clone());
+        if let Some(arrivals) = arrivals.as_ref().filter(|_| !versions.edits.is_empty()) {
+            Arrivals::hold_lines(arrivals, cx);
+        }
         if !versions.put_on_page(cx) {
             return false;
+        }
+        if let Some(arrivals) = arrivals.filter(|_| !versions.is_from_here) {
+            let coming = Coming {
+                paragraphs: versions.new_in_other.clone(),
+                written: versions.at.map(|time| time.timestamp_for_user()),
+                project,
+            };
+            arrivals.update(cx, |arrivals, cx| arrivals.take_in(coming, cx));
         }
         if let Some(note) = self.notes.get_mut(&key) {
             Arc::make_mut(&mut note.read).extend(versions.new_in_other.iter().cloned());
@@ -1003,6 +1075,8 @@ struct Versions {
     edits: Vec<(Range<usize>, Arc<str>)>,
     /// The blocks that the page did not have.
     new_in_other: Vec<String>,
+    /// The other one was written in another window of this program.
+    is_from_here: bool,
 }
 
 impl Versions {
@@ -1028,7 +1102,8 @@ impl Versions {
         });
         let at = other.file.disk_state().mtime();
         let version = page.version().clone();
-        let (ours, theirs, joined, edits, new_in_other) = cx
+        let known = cx.update(|_, cx| kept::note_path(item, cx).zip(KeptVersions::store(cx)))?;
+        let (ours, theirs, joined, edits, new_in_other, is_from_here) = cx
             .background_spawn(async move {
                 let ours = page.text();
                 let theirs = other.text.to_string();
@@ -1037,7 +1112,21 @@ impl Versions {
                 let joined = join::join(base, &ours, &theirs);
                 let edits = text_diff(&ours, &joined.text);
                 let new_in_other = join::new_blocks(&ours, &theirs);
-                (ours.into(), theirs.into(), joined, edits, new_in_other)
+                let is_from_here = match known {
+                    Some((note, (store, fs))) => {
+                        let look = store.is_from_here(fs.as_ref(), &note, &saved, &theirs);
+                        look.await
+                    }
+                    None => false,
+                };
+                (
+                    ours.into(),
+                    theirs.into(),
+                    joined,
+                    edits,
+                    new_in_other,
+                    is_from_here,
+                )
             })
             .await;
         Ok(Self {
@@ -1051,6 +1140,7 @@ impl Versions {
             joined,
             edits,
             new_in_other,
+            is_from_here,
         })
     }
 
