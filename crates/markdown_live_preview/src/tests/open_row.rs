@@ -1,0 +1,734 @@
+//! A formula that is edited where it is drawn, one row at a time.
+
+use super::*;
+use crate::open_row::{OpenNow, open_now};
+use editor::actions::{
+    Backspace, Cancel, Copy, Delete, MoveLeft, MoveRight, MoveToBeginningOfLine, MoveToEndOfLine,
+    Newline, Paste, Redo, SelectLeft, Undo,
+};
+use gpui::{Action, Bounds, MouseButton};
+use rand::{Rng as _, rngs::StdRng};
+use std::time::Duration;
+use zed_actions::editor::{MoveDown, MoveUp};
+
+const DERIVATION: &str = r"
+\begin{aligned}
+W &= \int_0^H k y^2\,dy \\
+  &= \frac{k H^3}{3} - 2 c H \\
+  &= 4 k + 7 c - 5
+\end{aligned}
+";
+
+/// Every kind that opens, with signs of every kind.
+const FORMULAS: &[&str] = &[
+    DERIVATION,
+    r"v = \frac{d}{t} + v_0",
+    r"Q = m c (T_2 - T_1)",
+    r"\eta = 1 - \frac{T_c}{T_h}",
+    r"\sum_{n=1}^{N} n^2 = \frac{N(N+1)}{2}",
+    "\n\\begin{gathered}\na^2 + b^2 = c^2 \\\\\nc = \\sqrt{a^2 + b^2}\n\\end{gathered}\n",
+    "\n\\begin{align*}\nx + y &= 9 \\\\\nx - y &= 1\n\\end{align*}\n",
+    r"\left( u + \frac{w}{2} \right) h' = \dot{q}",
+    r"\omega = \sqrt{\frac{g}{l}} \cos\theta",
+    "\n\\begin{aligned}\nF &= G \\frac{m M}{r^2} \\\\\n&\\approx 9 m\n\\end{aligned}\n",
+];
+
+fn note(formula: &str) -> String {
+    format!("top ˇ\n\n$${formula}$$\n\nbelow\n")
+}
+
+fn turn(is_on: bool, cx: &mut EditorTestContext) {
+    cx.update(|_, cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings
+                    .markdown_live_preview
+                    .get_or_insert_default()
+                    .open_row = Some(is_on);
+            });
+        });
+    });
+    draw(cx);
+}
+
+async fn open(note: &str, cx: &mut TestAppContext) -> EditorTestContext {
+    let mut cx = markdown_test_context(cx).await;
+    turn(true, &mut cx);
+    cx.set_state(note);
+    settle(&mut cx);
+    cx
+}
+
+fn draw(cx: &mut EditorTestContext) {
+    for _ in 0..2 {
+        cx.executor().run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+    cx.executor().run_until_parked();
+}
+
+/// Until nothing moves any more and what is closed is forgotten.
+fn settle(cx: &mut EditorTestContext) {
+    draw(cx);
+    cx.executor().advance_clock(Duration::from_millis(700));
+    draw(cx);
+    cx.executor().advance_clock(Duration::from_millis(700));
+    draw(cx);
+}
+
+fn now(cx: &mut EditorTestContext) -> Option<OpenNow> {
+    cx.update_editor(|editor, _, _| open_now(editor))
+}
+
+fn act(action: impl Action, cx: &mut EditorTestContext) {
+    cx.dispatch_action(action);
+    draw(cx);
+}
+
+fn write(text: &str, cx: &mut EditorTestContext) {
+    for character in text.chars() {
+        cx.simulate_input(&character.to_string());
+    }
+    draw(cx);
+}
+
+fn text(cx: &mut EditorTestContext) -> String {
+    cx.update_editor(|editor, _, cx| editor.text(cx))
+}
+
+fn head(cx: &mut EditorTestContext) -> usize {
+    cx.update_editor(|editor, _, cx| {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        editor
+            .selections
+            .newest_anchor()
+            .head()
+            .to_offset(&snapshot)
+            .0
+    })
+}
+
+fn go_to(offset: usize, cx: &mut EditorTestContext) {
+    cx.update_editor(|editor, window, cx| {
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([MultiBufferOffset(offset)..MultiBufferOffset(offset)]);
+        });
+    });
+    draw(cx);
+}
+
+/// Puts the cursor behind the `index`th `sign` of the note.
+fn go_behind(sign: &str, index: usize, cx: &mut EditorTestContext) {
+    let text = text(cx);
+    let (place, _) = text.match_indices(sign).nth(index).expect("it is there");
+    go_to(place + sign.len(), cx);
+}
+
+fn click(at: gpui::Point<Pixels>, cx: &mut EditorTestContext) {
+    cx.cx
+        .simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    cx.cx
+        .simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    draw(cx);
+}
+
+fn formula_bounds(source: &str, cx: &mut EditorTestContext) -> Bounds<Pixels> {
+    cx.cx
+        .debug_bounds(Box::leak(format!("mdlp-formula-{source}").into_boxed_str()))
+        .expect("the formula is drawn as a whole")
+}
+
+/// How many rows of the page are above the last line of text.
+fn rows_above_the_text_below(cx: &mut EditorTestContext) -> u32 {
+    cx.update_editor(|editor, _, cx| {
+        let snapshot = editor.display_snapshot(cx);
+        let below = snapshot.buffer_snapshot().max_point().row - 1;
+        editor::display_map::ToDisplayPoint::to_display_point(&Point::new(below, 0), &snapshot)
+            .row()
+            .0
+    })
+}
+
+/// Points of the picture and the places in the source they lead to, as the drawing of the whole
+/// has them: one for each place in each row.
+fn signs(source: &str, cx: &mut EditorTestContext) -> Vec<(f32, f32, usize)> {
+    let key = MathKey {
+        source: source.to_string().into(),
+        style: MathStyle::Display,
+    };
+    let (width, height) = cx.update(|_, cx| match cx.global::<MathCache>().entries.get(&key) {
+        Some(MathEntry::Ready {
+            width_em,
+            height_em,
+            ..
+        }) => (*width_em, *height_em),
+        _ => panic!("the formula is typeset"),
+    });
+    let mut found = BTreeMap::<usize, Vec<(f32, f32)>>::new();
+    for row in 0..40 {
+        for column in 0..160 {
+            let (x, y) = ((column as f32 + 0.5) / 160., (row as f32 + 0.5) / 40.);
+            let place =
+                math_render::source_position(source, MathStyle::Display, x * width, y * height);
+            if let Some(place) = place {
+                found.entry(place).or_default().push((x, y));
+            }
+        }
+    }
+    found
+        .into_iter()
+        .map(|(place, points)| {
+            let (x, y) = points[points.len() / 2];
+            (x, y, place)
+        })
+        .collect()
+}
+
+#[gpui::test]
+async fn test_a_click_the_cursor_and_the_source_agree(cx: &mut TestAppContext) {
+    click_every_sign(&FORMULAS[..1], cx).await;
+}
+
+#[gpui::test]
+async fn test_a_click_on_signs_of_other_kinds(cx: &mut TestAppContext) {
+    click_every_sign(&FORMULAS[1..5], cx).await;
+}
+
+#[gpui::test]
+async fn test_a_click_on_signs_in_a_single_row(cx: &mut TestAppContext) {
+    click_every_sign(&FORMULAS[7..9], cx).await;
+}
+
+#[gpui::test]
+async fn test_a_click_on_signs_of_other_environments(cx: &mut TestAppContext) {
+    click_every_sign(&FORMULAS[5..7], cx).await;
+}
+
+#[gpui::test]
+async fn test_a_click_on_signs_of_a_short_derivation(cx: &mut TestAppContext) {
+    click_every_sign(&FORMULAS[9..], cx).await;
+}
+
+async fn click_every_sign(formulas: &[&str], cx: &mut TestAppContext) {
+    let mut cx = open(&note(DERIVATION), cx).await;
+    for formula in formulas {
+        cx.set_state(&note(formula));
+        settle(&mut cx);
+        let start = text(&mut cx).find("$$").expect("it is there") + 2;
+        let mut count = 0;
+        for (x, y, place) in signs(formula, &mut cx) {
+            let bounds = formula_bounds(formula, &mut cx);
+            let at = gpui::point(
+                bounds.left() + bounds.size.width * x,
+                bounds.top() + bounds.size.height * y,
+            );
+            click(at, &mut cx);
+            assert!(now(&mut cx).is_some(), "{place} of {formula} opens a row");
+            let cursor = head(&mut cx) - start;
+            let between = formula[cursor.min(place)..cursor.max(place)].trim();
+            // Only of a sign between two others both halves lead behind it.
+            assert!(
+                matches!(
+                    between,
+                    "" | "=" | "+" | "-" | "&" | "&=" | r"&\approx" | r"\approx"
+                ),
+                "{between:?} is between the cursor and {place} of {formula}"
+            );
+            settle(&mut cx);
+            let caret = cx
+                .cx
+                .debug_bounds("open-row-caret")
+                .expect("the cursor is in the drawing");
+            let source_caret = cx
+                .cx
+                .debug_bounds("open-row-source-caret")
+                .expect("the cursor is in the source");
+            assert!(
+                (caret.left() - source_caret.left()).abs() <= px(1.),
+                "one cursor goes through both at {place} of {formula}"
+            );
+            // The empty edge of a picture is far from the nearest sign.
+            if (0.06..0.94).contains(&x) {
+                assert!(
+                    (caret.center().x - at.x).abs() < px(24.),
+                    "the cursor is where {place} of {formula} was pressed: {caret:?} {at:?}"
+                );
+            }
+            count += 1;
+            go_to(0, &mut cx);
+            settle(&mut cx);
+        }
+        assert!(count > 4, "{formula} has signs");
+    }
+}
+
+#[gpui::test]
+async fn test_only_the_row_grows(cx: &mut TestAppContext) {
+    let mut cx = open(&note(DERIVATION), cx).await;
+    let closed = rows_above_the_text_below(&mut cx);
+
+    go_behind("4 k", 0, &mut cx);
+    settle(&mut cx);
+    let open = rows_above_the_text_below(&mut cx);
+    assert!((closed..=closed + 1).contains(&open), "{closed} {open}");
+
+    let axis = now(&mut cx).expect("it is open").axes[0];
+    for _ in 0..2 {
+        act(MoveUp, &mut cx);
+        settle(&mut cx);
+        assert_eq!(rows_above_the_text_below(&mut cx), open);
+    }
+    assert_eq!(now(&mut cx).expect("it is open").row, 0);
+    write("+ a b", &mut cx);
+    assert_eq!(rows_above_the_text_below(&mut cx), open);
+    for other in now(&mut cx).expect("it is open").axes {
+        assert!((other - axis).abs() < 0.001, "{other} {axis}");
+    }
+
+    act(Cancel, &mut cx);
+    settle(&mut cx);
+    assert!(now(&mut cx).is_none());
+    assert_eq!(rows_above_the_text_below(&mut cx), closed);
+}
+
+#[gpui::test]
+async fn test_the_drawing_follows_every_key(cx: &mut TestAppContext) {
+    let mut cx = open(&note(DERIVATION), cx).await;
+    go_behind("7 c", 0, &mut cx);
+    let formulas =
+        |cx: &mut EditorTestContext| cx.update(|_, cx| cx.global::<MathCache>().entries.len());
+    let typeset = formulas(&mut cx);
+    write(" z", &mut cx);
+    let open = now(&mut cx).expect("it is open");
+    assert_eq!(open.text, "&= 4 k + 7 c z - 5");
+    assert!(open.is_drawn);
+
+    // What does not read has no drawing. The last one stays, and the cursor in the source.
+    write("^2^3", &mut cx);
+    let open = now(&mut cx).expect("it stays open");
+    assert!(!open.is_drawn);
+    assert!(cx.cx.debug_bounds("open-row-caret").is_none());
+    assert!(cx.cx.debug_bounds("open-row-source-caret").is_some());
+    for _ in 0..4 {
+        act(Backspace, &mut cx);
+    }
+
+    // Half a command is left out as long as it is written.
+    write(r"\fra", &mut cx);
+    assert!(now(&mut cx).expect("it stays open").is_drawn);
+    assert!(cx.cx.debug_bounds("open-row-caret").is_some());
+
+    write("c{", &mut cx);
+    let open = now(&mut cx).expect("it stays open");
+    assert_eq!(open.text, r"&= 4 k + 7 c z\frac{}{} - 5");
+    write("1", &mut cx);
+    act(MoveRight, &mut cx);
+    write("8", &mut cx);
+    let open = now(&mut cx).expect("it stays open");
+    assert_eq!(open.text, r"&= 4 k + 7 c z\frac{1}{8} - 5");
+    assert!(open.is_drawn);
+    assert!(cx.cx.debug_bounds("open-row-caret").is_some());
+
+    // Neither whole formulas nor pictures of old states pile up.
+    assert_eq!(formulas(&mut cx), typeset);
+    for _ in 0..40 {
+        write("n", &mut cx);
+    }
+    assert_eq!(formulas(&mut cx), typeset);
+    assert!(now(&mut cx).expect("it is open").pictures <= 2);
+}
+
+#[gpui::test]
+async fn test_keys_go_through_the_rows(cx: &mut TestAppContext) {
+    let mut cx = open(&note(DERIVATION), cx).await;
+    // From the text above and back to it.
+    let line_above = text(&mut cx).find("$$").expect("it is there") - 1;
+    go_to(line_above, &mut cx);
+    act(MoveDown, &mut cx);
+    assert_eq!(now(&mut cx).map(|open| open.row), Some(0));
+    act(MoveDown, &mut cx);
+    assert_eq!(now(&mut cx).map(|open| open.row), Some(1));
+    act(MoveDown, &mut cx);
+    act(MoveDown, &mut cx);
+    assert!(now(&mut cx).is_none());
+    let below = text(&mut cx).rfind("$$").expect("it is there") + 3;
+    assert!(head(&mut cx) >= below);
+    act(MoveUp, &mut cx);
+    assert_eq!(now(&mut cx).map(|open| open.row), Some(2));
+    for _ in 0..3 {
+        act(MoveUp, &mut cx);
+    }
+    assert!(now(&mut cx).is_none());
+    assert_eq!(head(&mut cx), line_above);
+
+    // The same term, one row up.
+    go_behind("7 c -", 0, &mut cx);
+    act(MoveLeft, &mut cx);
+    let open = now(&mut cx).expect("it is open");
+    assert_eq!(&open.text[..open.head], "&= 4 k + 7 c");
+    act(MoveToBeginningOfLine::default(), &mut cx);
+    assert_eq!(now(&mut cx).map(|open| open.head), Some(0));
+    act(MoveLeft, &mut cx);
+    let open = now(&mut cx).expect("it is open");
+    assert_eq!((open.row, open.head), (1, open.text.len()));
+}
+
+#[gpui::test]
+async fn test_signs_are_put_right(cx: &mut TestAppContext) {
+    let mut cx = open(&note(DERIVATION), cx).await;
+    go_behind("7 c -", 0, &mut cx);
+    write("+", &mut cx);
+    assert_eq!(now(&mut cx).expect("open").text, "&= 4 k + 7 c + 5");
+    act(Undo, &mut cx);
+    assert_eq!(now(&mut cx).expect("open").text, "&= 4 k + 7 c - 5");
+
+    go_behind("&= 4", 0, &mut cx);
+    act(MoveLeft, &mut cx);
+    write("=", &mut cx);
+    assert_eq!(now(&mut cx).expect("open").text, "&= 4 k + 7 c - 5");
+}
+
+#[gpui::test]
+async fn test_enter_carries_the_row_on(cx: &mut TestAppContext) {
+    let mut cx = open(&note(DERIVATION), cx).await;
+    let original = text(&mut cx);
+    go_behind("7 c", 0, &mut cx);
+    write("d", &mut cx);
+    act(Cancel, &mut cx);
+    settle(&mut cx);
+    let before = text(&mut cx);
+    let closed = rows_above_the_text_below(&mut cx);
+
+    // Nobody wrote it, so it was never there.
+    go_behind("7 c", 0, &mut cx);
+    act(Newline, &mut cx);
+    let open = now(&mut cx).expect("the new row is open");
+    assert_eq!((open.row, open.text.as_str()), (3, "&= 4 k + 7 cd - 5"));
+    assert_ne!(text(&mut cx), before);
+    act(Newline, &mut cx);
+    assert_eq!(now(&mut cx).map(|open| open.row), Some(3));
+    act(Cancel, &mut cx);
+    settle(&mut cx);
+    assert_eq!(text(&mut cx), before);
+    assert_eq!(rows_above_the_text_below(&mut cx), closed);
+    // What is undone is what was written before.
+    act(Undo, &mut cx);
+    assert_eq!(text(&mut cx), original);
+    assert!(now(&mut cx).is_some(), "what is undone is seen");
+    act(Redo, &mut cx);
+    assert_eq!(text(&mut cx), before);
+
+    // The same when the cursor goes to another row.
+    go_behind("4 k", 0, &mut cx);
+    act(Newline, &mut cx);
+    act(MoveUp, &mut cx);
+    assert_eq!(text(&mut cx), before);
+    assert_eq!(now(&mut cx).map(|open| open.row), Some(2));
+
+    // Written over it is a row like any other, and undone in steps of its own.
+    act(Newline, &mut cx);
+    write("(9)", &mut cx);
+    let written = before.replace("- 5\n", "- 5 \\\\\n  &= (9)\n");
+    assert_eq!(text(&mut cx), written);
+    act(Cancel, &mut cx);
+    settle(&mut cx);
+    assert_eq!(text(&mut cx), written);
+    let mut steps = 0;
+    while text(&mut cx) != before {
+        act(Undo, &mut cx);
+        steps += 1;
+        assert!(steps <= 4, "the row and what was written in it are undone");
+    }
+}
+
+#[gpui::test]
+async fn test_enter_makes_a_derivation_of_one_formula(cx: &mut TestAppContext) {
+    let mut cx = open(&note("Q = m c"), cx).await;
+    let before = text(&mut cx);
+    go_behind("Q = m c", 0, &mut cx);
+    act(Newline, &mut cx);
+    assert_eq!(now(&mut cx).map(|open| open.row), Some(1));
+    act(Cancel, &mut cx);
+    assert_eq!(text(&mut cx), before);
+
+    go_behind("Q = m c", 0, &mut cx);
+    act(Newline, &mut cx);
+    write("6", &mut cx);
+    assert_eq!(
+        text(&mut cx),
+        "top \n\n$$\\begin{aligned}\nQ &= m c \\\\\n&= 6\n\\end{aligned}$$\n\nbelow\n"
+    );
+    assert_eq!(now(&mut cx).map(|open| open.row), Some(1));
+}
+
+#[gpui::test]
+async fn test_what_cannot_be_mapped_opens_as_before(cx: &mut TestAppContext) {
+    let mut cx = open(&note(DERIVATION), cx).await;
+    for formula in [
+        r"A = \begin{pmatrix} 1 & 2 \\ 3 & 4 \end{pmatrix}",
+        "\n\\begin{cases}\n1 & x > 0 \\\\\n0 & x < 0\n\\end{cases}\n",
+        "\n\\begin{aligned}\na &= 1 & b &= 2 \\\\\nc &= 3 & d &= 4\n\\end{aligned}\n",
+        "x = 1 % one\n",
+        r"\newcommand{\half}[1]{\frac{#1}{2}} \half{x}",
+    ] {
+        cx.set_state(&note(formula));
+        settle(&mut cx);
+        let start = text(&mut cx).find("$$").expect("it is there") + 3;
+        go_to(start, &mut cx);
+        assert!(now(&mut cx).is_none(), "{formula}");
+        let shows_source = cx.update_editor(|editor, _, _| {
+            editor
+                .addon::<LivePreviewAddon>()
+                .is_some_and(|addon| addon.applied_blocks.iter().all(|block| block.below))
+        });
+        assert!(shows_source, "{formula}");
+    }
+
+    // With the setting off all do, and so they do with several cursors.
+    cx.set_state(&note(DERIVATION));
+    settle(&mut cx);
+    go_behind("4 k", 0, &mut cx);
+    assert!(now(&mut cx).is_some());
+    let head = head(&mut cx);
+    cx.update_editor(|editor, window, cx| {
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges(
+                [head - 1, head].map(|at| MultiBufferOffset(at)..MultiBufferOffset(at)),
+            );
+        });
+    });
+    draw(&mut cx);
+    assert!(now(&mut cx).is_none());
+    go_to(0, &mut cx);
+    settle(&mut cx);
+    turn(false, &mut cx);
+    go_to(head, &mut cx);
+    assert!(now(&mut cx).is_none());
+}
+
+#[gpui::test]
+async fn test_an_edit_from_elsewhere_leaves_the_row_open(cx: &mut TestAppContext) {
+    let mut cx = open(&note(DERIVATION), cx).await;
+    go_behind("7 c", 0, &mut cx);
+    let head_before = head(&mut cx);
+    cx.update_buffer(|buffer, cx| buffer.edit([(0..0, "One more. ")], None, cx));
+    draw(&mut cx);
+    assert_eq!(head(&mut cx), head_before + 10);
+    let open = now(&mut cx).expect("it stays open");
+    assert_eq!(&open.text[..open.head], "&= 4 k + 7 c");
+    write("8", &mut cx);
+    assert_eq!(now(&mut cx).expect("open").text, "&= 4 k + 7 c8 - 5");
+}
+
+#[gpui::test]
+async fn test_the_page_follows_the_cursor_through_a_long_derivation(cx: &mut TestAppContext) {
+    let rows = (0..40)
+        .map(|row| format!("y &= {row} + a"))
+        .collect::<Vec<_>>()
+        .join(" \\\\\n");
+    let formula = format!("\n\\begin{{aligned}}\n{rows}\n\\end{{aligned}}\n");
+    let mut cx = open(&note(&formula), cx).await;
+    cx.simulate_window_resize(cx.window, gpui::size(px(700.), px(300.)));
+    settle(&mut cx);
+    go_behind("= 0", 0, &mut cx);
+    for row in 1..40 {
+        act(MoveDown, &mut cx);
+        draw(&mut cx);
+        assert_eq!(now(&mut cx).map(|open| open.row), Some(row));
+        let caret = cx.cx.debug_bounds("open-row-caret").expect("it is drawn");
+        assert!(
+            caret.top() >= px(0.) && caret.bottom() <= px(300.),
+            "the cursor in row {row} is on the screen: {caret:?}"
+        );
+    }
+    act(Cancel, &mut cx);
+    settle(&mut cx);
+    assert!(now(&mut cx).is_none());
+}
+
+#[gpui::test]
+async fn test_copy_and_paste_in_the_row(cx: &mut TestAppContext) {
+    let mut cx = open(&note(DERIVATION), cx).await;
+    go_behind("7 c", 0, &mut cx);
+    for _ in 0..2 {
+        act(SelectLeft, &mut cx);
+    }
+    act(Copy, &mut cx);
+    act(MoveToEndOfLine::default(), &mut cx);
+    act(Paste, &mut cx);
+    let open = now(&mut cx).expect("it stays open");
+    assert_eq!(open.text, "&= 4 k + 7 c - 5 7 c");
+    assert_eq!(open.head, open.text.len());
+}
+
+#[gpui::test]
+async fn test_a_formula_in_a_list(cx: &mut TestAppContext) {
+    let formula = DERIVATION.replace('\n', "\n  ");
+    let mut cx = open(&format!("ˇ- one\n\n  $${formula}$$\n\nbelow\n"), cx).await;
+    go_behind("7 c", 0, &mut cx);
+    assert_eq!(now(&mut cx).map(|open| open.row), Some(2));
+    act(Newline, &mut cx);
+    write("2", &mut cx);
+    assert!(text(&mut cx).contains("- 5 \\\\\n    &= 2\n  \\end{aligned}"));
+}
+
+#[gpui::test]
+async fn test_a_formula_in_a_callout(cx: &mut TestAppContext) {
+    let formula = DERIVATION.replace('\n', "\n> ");
+    let note = format!("ˇtop\n\n> [!note] Work\n> So\n>\n> $${formula}$$\n>\n> then\n\nbelow\n");
+    let mut cx = open(&note, cx).await;
+    let before = text(&mut cx);
+    let closed = rows_above_the_text_below(&mut cx);
+
+    // A press on the 7 of the last row.
+    let place = DERIVATION.find("7 c").expect("it is there") + 1;
+    let (x, y, _) = signs(DERIVATION, &mut cx)
+        .into_iter()
+        .find(|(.., at)| *at == place)
+        .expect("it is drawn");
+    let bounds = formula_bounds(DERIVATION, &mut cx);
+    let at = gpui::point(
+        bounds.left() + bounds.size.width * x,
+        bounds.top() + bounds.size.height * y,
+    );
+    click(at, &mut cx);
+    let open = now(&mut cx).expect("it opens in the callout");
+    assert_eq!((open.row, &open.text[..open.head]), (2, "&= 4 k + 7"));
+    assert_eq!(
+        head(&mut cx),
+        text(&mut cx).find("+ 7 c").expect("it is there") + 3
+    );
+    settle(&mut cx);
+    assert!(cx.cx.debug_bounds("open-row-caret").is_some());
+    assert!(rows_above_the_text_below(&mut cx) <= closed + 2);
+
+    write("2", &mut cx);
+    assert_eq!(text(&mut cx), before.replace("+ 7 c", "+ 72 c"));
+    assert!(now(&mut cx).expect("it stays open").is_drawn);
+    act(Newline, &mut cx);
+    write("8", &mut cx);
+    let written = before.replace("+ 7 c - 5\n", "+ 72 c - 5 \\\\\n>   &= 8\n");
+    assert_eq!(text(&mut cx), written);
+
+    act(Cancel, &mut cx);
+    settle(&mut cx);
+    assert!(now(&mut cx).is_none());
+    assert_eq!(text(&mut cx), written);
+    formula_bounds(
+        &format!(
+            "{}",
+            DERIVATION.replace("+ 7 c - 5\n", "+ 72 c - 5 \\\\\n  &= 8\n")
+        ),
+        &mut cx,
+    );
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Key {
+    Write(char),
+    Backspace,
+    Delete,
+    /// The cursor went there, by whatever key.
+    GoTo(usize),
+}
+
+/// Keys at random change the text as they do in an editor that shows the source.
+#[gpui::test(iterations = 3)]
+async fn test_the_text_is_that_of_an_ordinary_editor(cx: &mut TestAppContext, mut random: StdRng) {
+    let mut cx = open(&note(DERIVATION), cx).await;
+    go_behind("4 k", 0, &mut cx);
+    let (first_text, first_head) = (text(&mut cx), head(&mut cx));
+    let mut keys = vec![Key::GoTo(first_head)];
+    let mut texts = vec![first_text.clone()];
+    for _ in 0..300 {
+        let Some(open) = now(&mut cx) else {
+            // It went out into the text.
+            go_behind("&=", 0, &mut cx);
+            keys.push(Key::GoTo(head(&mut cx)));
+            texts.push(text(&mut cx));
+            continue;
+        };
+        let (before, after) = open.text.split_at(open.head);
+        let key = match random.random_range(0..20) {
+            0..=8 => {
+                let letters = ['a', 'k', '2', '7', '^', '_', '\\', ' ', '+'];
+                let letter = letters[random.random_range(0..letters.len())];
+                // On a sign another takes its place, which is not what an editor does.
+                if letter == '+' && before.ends_with(['+', '-']) {
+                    continue;
+                }
+                cx.simulate_input(&letter.to_string());
+                Key::Write(letter)
+            }
+            9..=11 => {
+                let is_ordinary = !before.trim_matches(['&', '=', ' ']).is_empty()
+                    && !(before.ends_with('{') && after.starts_with('}'));
+                if !is_ordinary {
+                    continue;
+                }
+                cx.dispatch_action(Backspace);
+                Key::Backspace
+            }
+            12 => {
+                if after.trim().is_empty() {
+                    continue;
+                }
+                cx.dispatch_action(Delete);
+                Key::Delete
+            }
+            motion => {
+                match motion {
+                    13..=15 => cx.dispatch_action(MoveLeft),
+                    16..=17 => cx.dispatch_action(MoveRight),
+                    18 => cx.dispatch_action(MoveUp),
+                    _ => cx.dispatch_action(MoveDown),
+                }
+                Key::GoTo(head(&mut cx))
+            }
+        };
+        cx.executor().run_until_parked();
+        if random.random_range(0..6) == 0 {
+            draw(&mut cx);
+        }
+        keys.push(key);
+        texts.push(text(&mut cx));
+    }
+
+    turn(false, &mut cx);
+    cx.set_state(&note(DERIVATION));
+    draw(&mut cx);
+    for (index, (key, expected)) in keys.iter().zip(&texts).enumerate() {
+        match key {
+            Key::Write(letter) => cx.simulate_input(&letter.to_string()),
+            Key::Backspace => cx.dispatch_action(Backspace),
+            Key::Delete => cx.dispatch_action(Delete),
+            Key::GoTo(offset) => cx.update_editor(|editor, window, cx| {
+                editor.change_selections(Default::default(), window, cx, |selections| {
+                    selections
+                        .select_ranges([MultiBufferOffset(*offset)..MultiBufferOffset(*offset)]);
+                });
+            }),
+        }
+        cx.executor().run_until_parked();
+        assert_eq!(&text(&mut cx), expected, "after key {index}: {key:?}");
+    }
+}
+
+#[gpui::test]
+async fn test_undo_goes_back_in_the_open_row(cx: &mut TestAppContext) {
+    let mut cx = open(&note(DERIVATION), cx).await;
+    let before = text(&mut cx);
+    go_behind("7 c", 0, &mut cx);
+    write("xyz", &mut cx);
+    act(SelectLeft, &mut cx);
+    write("w", &mut cx);
+    assert_eq!(now(&mut cx).expect("open").text, "&= 4 k + 7 cxyw - 5");
+    for _ in 0..4 {
+        act(Undo, &mut cx);
+        assert!(now(&mut cx).is_some(), "the row stays open");
+    }
+    assert_eq!(text(&mut cx), before);
+}

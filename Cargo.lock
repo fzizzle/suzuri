@@ -11109,6 +11109,7 @@ name = "markdown_live_preview"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "assets",
  "chrono",
  "citations",
  "client",
@@ -11120,6 +11121,8 @@ dependencies = [
  "futures 0.3.34",
  "fuzzy",
  "gpui",
+ "gpui_platform",
+ "grammars",
  "http_client",
  "icu_segmenter",
  "image",
@@ -11140,6 +11143,7 @@ dependencies = [
  "pretty_assertions",
  "project",
  "pulldown-cmark 0.13.6",
+ "rand 0.9.4",
  "release_channel",
  "remote",
  "remote_server",
@@ -11159,6 +11163,7 @@ dependencies = [
  "urlencoding",
  "usvg",
  "util",
+ "vim_mode_setting",
  "workspace",
  "zed_actions",
  "zlog",

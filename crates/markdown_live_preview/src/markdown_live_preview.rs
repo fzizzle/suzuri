@@ -235,6 +235,8 @@ pub struct MarkdownLivePreviewSettings {
     pub block_quote_paragraph_spacing: Option<f32>,
     pub pinned_question: bool,
     pub number_check: bool,
+    /// Whether a formula is edited where it is drawn, one row at a time.
+    pub open_row: bool,
     /// Whether a note stands in the column of reading mode while it is written.
     pub column: bool,
     pub reading: reading::ReadingSettings,
@@ -269,6 +271,7 @@ impl Settings for MarkdownLivePreviewSettings {
                 .filter(|value| value.is_finite() && *value >= 0.0),
             pinned_question: content.pinned_question.unwrap_or(false),
             number_check: content.number_check.unwrap_or(false),
+            open_row: content.open_row.unwrap_or(true),
             column: content.column.unwrap_or(true),
             reading: reading::ReadingSettings::new(content.reading),
             diagram_speed: content.diagram_speed.unwrap_or(1.),
@@ -389,6 +392,7 @@ fn attach_live_preview(
     let mut subscriptions = Vec::new();
     if callout.is_none() {
         subscriptions.extend(reading::register_keys(editor, window, cx));
+        subscriptions.extend(open_row::register(editor, cx));
     }
     subscriptions.push(
         cx.subscribe_self(|editor, event: &EditorEvent, cx| match event {
@@ -412,10 +416,13 @@ fn attach_live_preview(
                     addon.focus_awaits_mouse_up = false;
                     addon.focused = true;
                 }
+                open_row::refresh(editor, cx);
                 if still_page::selections_need_a_pass(editor, cx) {
                     apply_decorations(editor, cx);
                 }
             }
+            // The row is drawn as it is written at once, and not only when the note was read again.
+            EditorEvent::BufferEdited => open_row::refresh(editor, cx),
             // Transclusions resolve against the note's folder, which nothing
             // but a pass looks up again.
             EditorEvent::FileHandleChanged => {
@@ -951,6 +958,7 @@ fn attach_live_preview(
         ask_again: Default::default(),
         reading: reading::NoteReading::new(callout.is_none().then_some(window)),
         places: Default::default(),
+        open_row: open_row::OpenRow::new(window),
         page_layer: Default::default(),
         covered_foot: Default::default(),
         layer_formulas: HashSet::default(),
@@ -1059,6 +1067,7 @@ struct LivePreviewAddon {
     ask_again: ask_again::AskAgain,
     reading: reading::NoteReading,
     /// Where the widgets are drawn. The body of a callout shares the note's.
+    open_row: open_row::OpenRow,
     places: Arc<parking_lot::Mutex<page::Places>>,
     /// What other crates draw over the note. See [`set_page_layer`].
     page_layer: page_layer::PageLayers,
@@ -1515,6 +1524,9 @@ impl Addon for LivePreviewAddon {
         if self.selected_cells.is_some() || self.selected_table_unit.is_some() {
             return Some(type_over_selected_cells);
         }
+        if self.open_row.is_open() {
+            return Some(open_row::type_in_row);
+        }
         self.applied_blocks
             .iter()
             .any(|block| beside::has_ends_of_its_own(&block.kind))
@@ -1534,6 +1546,10 @@ impl Addon for LivePreviewAddon {
 
     fn extend_key_context(&self, context: &mut gpui::KeyContext, _: &App) {
         reading::extend_key_context(self, context);
+    }
+
+    fn cursor_in_block(&self) -> Option<gpui::Bounds<Pixels>> {
+        self.open_row.cursor()
     }
 
     fn is_page(&self) -> bool {
@@ -2745,10 +2761,13 @@ struct DesiredBlock<'a> {
     /// A formula the sheet hides the last rows of, as it is drawn this pass.
     /// Part of `source` too, for the reuse check.
     covered_math: Option<SharedString>,
+    /// A formula with an open row. Its widget stays while it is edited, and only draws otherwise.
+    is_open: bool,
 }
 
 fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     before_edit::put_widgets_back(editor, cx);
+    open_row::refresh(editor, cx);
     let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
         return;
     };
@@ -3116,7 +3135,8 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         if marker.held && !reveal.reveals_block(index) {
             continue;
         }
-        if reveal.reveals_block(index) {
+        let is_open = reveal.open_block() == Some(index);
+        if reveal.reveals_block(index) && !is_open {
             // Those that stay drawn reveal source only through their explicit controls.
             let explicitly_revealed = source_revealed.as_ref().is_some_and(|revealed| {
                 let revealed_start = revealed.start.to_point(&snapshot).row;
@@ -3260,6 +3280,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 embed,
                 image_file,
                 covered_math,
+                is_open,
             },
         );
     }
@@ -3284,24 +3305,35 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         let start = applied.range.start.to_offset(&snapshot).0;
         let end = applied.range.end.to_offset(&snapshot).0;
         let key = (start, end);
+        let is_open = desired_blocks.get(&key).is_some_and(|desired| {
+            desired.is_open
+                && !applied.below
+                && matches!(
+                    applied.kind,
+                    BlockRenderKind::Math { .. }
+                        | BlockRenderKind::Callout { .. }
+                        | BlockRenderKind::Quote
+                )
+        });
         let keep = mounted_block_ids.contains(&applied.block_id)
             && desired_blocks.get(&key).is_some_and(|desired| {
-                desired.source == applied.source
-                    && desired.image_file == applied.image_file
-                    && match (desired.embed.as_ref(), applied.embed.as_deref()) {
-                        // The body of the card follows the note by itself.
-                        (
-                            Some(EmbedState::OwnSection { .. }),
-                            Some(EmbedState::OwnSection { .. }),
-                        ) => true,
-                        (desired, applied) => desired == applied,
-                    }
-                    && desired.below == applied.below
-                    && desired.collapsed == applied.collapsed
-                    && desired.marker.kind == applied.kind
-                    && desired.marker.height_estimate == applied.height_estimate
-                    && desired.marker.indent_columns == applied.indent_columns
-                    && desired.marker.held == applied.held
+                is_open
+                    || desired.source == applied.source
+                        && desired.image_file == applied.image_file
+                        && match (desired.embed.as_ref(), applied.embed.as_deref()) {
+                            // The body of the card follows the note by itself.
+                            (
+                                Some(EmbedState::OwnSection { .. }),
+                                Some(EmbedState::OwnSection { .. }),
+                            ) => true,
+                            (desired, applied) => desired == applied,
+                        }
+                        && desired.below == applied.below
+                        && desired.collapsed == applied.collapsed
+                        && desired.marker.kind == applied.kind
+                        && desired.marker.height_estimate == applied.height_estimate
+                        && desired.marker.indent_columns == applied.indent_columns
+                        && desired.marker.held == applied.held
             });
         if keep {
             if let Some(desired) = desired_blocks.remove(&key) {
@@ -3351,6 +3383,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         embed,
         image_file,
         covered_math,
+        is_open: _,
     } in desired_blocks.into_values()
     {
         let height = match &marker.kind {
@@ -10910,6 +10943,9 @@ fn render_math_block(
     Arc::new(move |block_cx| {
         let editor = editor.clone();
         let start = range.start;
+        if !below && let Some(drawing) = open_row::draw(&editor, &range, indent_columns, block_cx) {
+            return drawing;
+        }
         let room = TextRoom::of(&editor, indent_columns, block_cx);
         let text_width = room.width.max(block_cx.em_width);
         let horizontal_padding = block_cx.em_width;
@@ -11000,7 +11036,7 @@ fn render_math_block(
             .flex()
             .justify_center()
             .items_center()
-            .when_some(drawn, |this, formula| {
+            .when_some(drawn.clone(), |this, formula| {
                 let editor = editor.clone();
                 let range = range.clone();
                 this.on_mouse_down(MouseButton::Left, move |event, window, cx| {
@@ -11011,10 +11047,22 @@ fn render_math_block(
                 // In the middle of its rows. Below its own source it would move as it is written.
                 this.h_full()
                     .cursor(reading::widget_cursor(&editor, cx))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        reveal_source_on_mouse_down(editor, start),
-                    )
+                    .on_mouse_down(MouseButton::Left, {
+                        let range = range.clone();
+                        let source = source.clone();
+                        let reveal_source = reveal_source_on_mouse_down(editor.clone(), start);
+                        move |event, window, cx| {
+                            let picture = drawn.as_ref().and_then(DrawnFormula::bounds);
+                            let has_opened = picture.is_some_and(|picture| {
+                                open_row::press_whole(
+                                    &editor, &range, &source, picture, event, window, cx,
+                                )
+                            });
+                            if !has_opened {
+                                reveal_source(event, window, cx);
+                            }
+                        }
+                    })
             })
             .child(content)
             .into_any_element()
@@ -14719,6 +14767,7 @@ mod math_rows;
 mod note_files;
 mod note_menu;
 mod number_check;
+mod open_row;
 mod page;
 mod page_layer;
 mod pdf_page;

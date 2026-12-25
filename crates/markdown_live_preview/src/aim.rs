@@ -51,6 +51,10 @@ impl DrawnFormula {
         move |children, _, _| bounds.set(children.first().copied())
     }
 
+    pub(crate) fn bounds(&self) -> Option<Bounds<Pixels>> {
+        self.bounds.get()
+    }
+
     pub(crate) fn source(&self) -> SharedString {
         self.key.source.clone()
     }
@@ -132,7 +136,7 @@ pub(crate) fn without_quote_marks(formula: &str, depth: usize) -> Cow<'_, str> {
 
 /// Where the sign at `offset` of a formula with this source is in the text it is written in. The
 /// source of one in a quote leaves out the marks at the start of its lines.
-fn place_in_text(text: &str, source: &str, offset: usize) -> Option<usize> {
+pub(crate) fn place_in_text(text: &str, source: &str, offset: usize) -> Option<usize> {
     let mut depth = 0;
     loop {
         let unquoted = without_quote_marks(text, depth);

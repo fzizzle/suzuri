@@ -1695,6 +1695,14 @@ pub struct MarkdownLivePreviewSettingsContent {
     ///
     /// Default: false
     pub number_check: Option<bool>,
+    // SUZURI: the open row.
+    /// Whether a display formula stays drawn while it is edited: the row with
+    /// the cursor opens where it stands, with its source below it. Without
+    /// effect on what cannot be opened row by row, such as a matrix, and in Vim
+    /// and Helix mode; there a formula shows its source.
+    ///
+    /// Default: true
+    pub open_row: Option<bool>,
     // SUZURI: diagrams with a slider.
     /// How fast diagrams with a slider play: 0.25, 0.5, 1, 1.5 or 2 times the
     /// ordinary speed. Any other number is taken as the nearest of these.
