@@ -8,7 +8,7 @@ use std::{ops::Range, path::Path, sync::Arc};
 
 use collections::HashMap;
 use editor::{
-    DisplayPoint, DrawnText, Editor,
+    DisplayPoint, DrawnText, DrawnWords, Editor,
     display_map::{BlockContext, BlockId, CustomBlockId, DisplayRow, ToDisplayPoint as _},
 };
 use gpui::{
@@ -237,6 +237,27 @@ pub fn figures_on_page(editor: &Entity<Editor>, cx: &App) -> Vec<FigureOnPage> {
         return Vec::new();
     };
     page.figures(seen)
+}
+
+/// Words of a note on one row of the page, where they were drawn last, for a layer that paints
+/// them once more in another colour.
+#[derive(Clone, Debug)]
+pub struct TextOnPage {
+    pub words: DrawnWords,
+    /// What is behind them: the page, or the fill of the callout they are in.
+    pub paper: Hsla,
+}
+
+/// What is written in `range`, row by row, in a callout or a quote too. What a widget stands in
+/// for is left out, and so are the rows out of sight.
+pub fn text_on_page(editor: &Entity<Editor>, range: &Range<Anchor>, cx: &App) -> Vec<TextOnPage> {
+    Page::new(editor, cx).map_or_else(Vec::new, |page| page.text(&editor.downgrade(), range))
+}
+
+/// The part of the window in which the note is seen: without what a question at its top and a bar
+/// at its foot cover.
+pub fn page_in_sight(editor: &Entity<Editor>, cx: &App) -> Option<Bounds<Pixels>> {
+    Page::new(editor, cx)?.seen()
 }
 
 /// The tinted boxes that were drawn last, an outer one before those in it.
@@ -631,7 +652,7 @@ impl<'a> Page<'a> {
         }
     }
 
-    fn text(&self, range: Range<usize>) -> String {
+    fn source(&self, range: Range<usize>) -> String {
         self.snapshot
             .text_for_range(MultiBufferOffset(range.start)..MultiBufferOffset(range.end))
             .collect()
@@ -755,7 +776,7 @@ impl<'a> Page<'a> {
         {
             return Vec::new();
         }
-        let source = self.text(block.clone());
+        let source = self.source(block.clone());
         let (first_row, body) = match &marker.kind {
             BlockRenderKind::Callout {
                 syntax: CalloutSyntax::QuartoDiv { title_from_heading },
@@ -794,7 +815,7 @@ impl<'a> Page<'a> {
     /// A range without the space around it. An empty one goes to the text after
     /// it on its line, because the indentation of a row belongs to that row.
     fn without_space(&self, range: Range<usize>) -> Range<usize> {
-        let text = self.text(range.clone());
+        let text = self.source(range.clone());
         let written = text.trim();
         if !written.is_empty() {
             let start = range.end - text.trim_start().len();
@@ -832,7 +853,7 @@ impl<'a> Page<'a> {
             return None;
         };
         let block = self.offsets(&applied.range);
-        let source_start = block.start + self.text(block).find(source.as_str())?;
+        let source_start = block.start + self.source(block).find(source.as_str())?;
         let starts = math_render::row_starts(source);
         if starts.len() < 2 || starts.len() != rows.len() {
             return None;
@@ -871,6 +892,42 @@ impl<'a> Page<'a> {
             shown,
             width_em: *width_em,
         })
+    }
+
+    /// See [`text_on_page`]. `editor` draws this page.
+    fn text(&self, editor: &WeakEntity<Editor>, range: &Range<Anchor>) -> Vec<TextOnPage> {
+        if self.is_covered(&range.start) {
+            return Vec::new();
+        }
+        let offsets = self.offsets(range);
+        let body = self.drawn_bodies().find(|body| {
+            let block = self.offsets(&body.parent.range);
+            block.start <= offsets.start && offsets.end <= block.end
+        });
+        if let Some(body) = body {
+            let inside = body.range(&offsets).zip(body.page.drawn_by.clone());
+            return inside.map_or_else(Vec::new, |(range, drawn_by)| {
+                let range = body.page.thing(range, ThingKind::Text).range;
+                body.page.text(&drawn_by, &range)
+            });
+        }
+        let Some(drawn) = &self.drawn else {
+            return Vec::new();
+        };
+        let snapshot = drawn.snapshot();
+        let buffer = snapshot.buffer_snapshot();
+        // Text typed since is not drawn yet.
+        if !range.start.is_valid(buffer) || !range.end.is_valid(buffer) {
+            return Vec::new();
+        }
+        let start = range.start.to_offset(buffer).to_display_point(snapshot);
+        let end = range.end.to_offset(buffer).to_display_point(snapshot);
+        let paper = background(editor, self.cx);
+        drawn
+            .words(start..end)
+            .into_iter()
+            .map(|words| TextOnPage { words, paper })
+            .collect()
     }
 
     /// See [`formulas_on_page`]. `editor` draws this page.
@@ -1019,7 +1076,7 @@ impl<'a> Page<'a> {
                 _ => start + 1 + index as u32,
             }),
             BlockRenderKind::Frontmatter => index.and_then(|index| {
-                let source = self.text(self.offsets(&applied.range));
+                let source = self.source(self.offsets(&applied.range));
                 let property = parse_frontmatter_properties(&source)
                     .into_iter()
                     .nth(index)?;
