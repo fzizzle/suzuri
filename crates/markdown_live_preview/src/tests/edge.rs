@@ -1,0 +1,447 @@
+//! Turning a page by whole screens, and the edge of the page.
+
+use super::heights::course;
+use super::note_files::Vault;
+use super::reading_behaviour::{active, frame, frames, press, read, switch, y_of};
+use super::*;
+use crate::reading::{TestScreen, test_screens};
+use editor::display_map::DisplayRow;
+use gpui::{Modifiers, ScrollDelta, ScrollEvent, TouchPhase, point, px, size};
+
+const EDGE: &str = "mdlp-page-edge";
+
+async fn open<'a>(cx: &'a mut TestAppContext, note: &str) -> Vault<'a> {
+    let mut vault = read(cx, &[("Note.md", note)], "Note.md").await;
+    switch(&mut vault);
+    vault
+}
+
+/// Until the edge is gone again.
+fn rest(vault: &mut Vault) {
+    for _ in 0..5 {
+        frames(vault);
+    }
+}
+
+fn scrolled(vault: &mut Vault) -> f64 {
+    active(vault).update(vault.cx, |editor, cx| {
+        let row = editor.scroll_position(cx).y;
+        editor.display_snapshot(cx).visual_y_for_row(row)
+    })
+}
+
+fn screens(vault: &mut Vault) -> Vec<TestScreen> {
+    active(vault).update_in(vault.cx, |editor, window, cx| {
+        test_screens(editor, window, cx)
+    })
+}
+
+fn visible(vault: &mut Vault) -> f64 {
+    active(vault).read_with(vault.cx, |editor, _| {
+        editor.visible_line_count().expect("the note is drawn")
+    })
+}
+
+/// Each screen is whole in the window, and the next one goes on where it ends.
+#[track_caller]
+fn assert_whole(screens: &[TestScreen], visible: f64) {
+    for (index, screen) in screens.iter().enumerate() {
+        assert!(
+            screen.scroll <= screen.top + 0.05 && screen.bottom <= screen.scroll + visible + 0.05,
+            "screen {index} is cut: {screen:?} in {visible}"
+        );
+    }
+    for pair in screens.windows(2) {
+        assert!(pair[1].top > pair[0].top, "{pair:?}");
+        assert_eq!(pair[0].next, Some(pair[1].top), "{pair:?}");
+    }
+}
+
+/// From its top to its bottom, for each widget on the page.
+fn widgets(vault: &mut Vault) -> Vec<(f64, f64)> {
+    active(vault).update(vault.cx, |editor, cx| {
+        let map = editor.display_snapshot(cx);
+        map.blocks_in_range(DisplayRow(0)..DisplayRow(map.max_point().row().0 + 1))
+            .filter(|(_, block)| block.height() > 0)
+            .map(|(row, block)| {
+                let end = f64::from(row.0 + block.height());
+                (
+                    map.visual_y_for_row(f64::from(row.0)),
+                    map.visual_y_for_row(end),
+                )
+            })
+            .collect()
+    })
+}
+
+#[gpui::test]
+async fn test_the_same_screens_forward_and_back(cx: &mut TestAppContext) {
+    let mut vault = open(cx, &course(3, true)).await;
+    let known = screens(&mut vault);
+    let visible = visible(&mut vault);
+    assert_whole(&known, visible);
+    assert!(known.len() > 10, "{}", known.len());
+
+    let mut there = vec![scrolled(&mut vault)];
+    for _ in 1..known.len() {
+        press(&mut vault, "space");
+        there.push(scrolled(&mut vault));
+    }
+    for (screen, scrolled) in known.iter().zip(&there) {
+        assert!(
+            (screen.scroll - scrolled).abs() < 0.05,
+            "{screen:?} at {scrolled}"
+        );
+    }
+    press(&mut vault, "space");
+    assert_eq!(
+        Some(&scrolled(&mut vault)),
+        there.last(),
+        "that was the last"
+    );
+    for before in there.iter().rev().skip(1) {
+        press(&mut vault, "shift-space");
+        assert!((scrolled(&mut vault) - before).abs() < 0.05);
+    }
+
+    // From between two of them it is the next one, and not one that has been seen.
+    active(&mut vault).update_in(vault.cx, |editor, window, cx| {
+        let map = editor.display_snapshot(cx);
+        let row = map.row_for_visual_y((there[2] + there[3]) / 2.);
+        editor.set_scroll_position(point(0., row), window, cx);
+    });
+    frames(&mut vault);
+    press(&mut vault, "pagedown");
+    assert!((scrolled(&mut vault) - there[3]).abs() < 0.05);
+}
+
+#[gpui::test]
+async fn test_a_screen_ends_where_the_text_does(cx: &mut TestAppContext) {
+    let mut note = String::from("# Springs\n\n");
+    for chapter in 0..6 {
+        note += &format!("## Spring {chapter}\n\n");
+        for step in 0..5 {
+            note += &format!(
+                "A spring is pulled by the weight that hangs from it, and it gets longer until its \
+                 own force is as large as that of the weight. {}\n\nFor spring {chapter}{step} that \
+                 gives\n\n$$\nF = \\frac{{c_{{{chapter}{step}}}}}{{s}}\n$$\n\nwhere the letter below \
+                 is its length.\n\n",
+                "It is at rest then. ".repeat(step)
+            );
+        }
+    }
+    let mut vault = open(cx, &note).await;
+    let known = screens(&mut vault);
+    let visible = visible(&mut vault);
+    assert_whole(&known, visible);
+    for (top, bottom) in widgets(&mut vault) {
+        for screen in &known {
+            assert!(
+                screen.top <= top + 0.05 || screen.top >= bottom - 0.05,
+                "a formula from {top} to {bottom} is cut at {}",
+                screen.top
+            );
+        }
+    }
+    let y = |vault: &mut Vault, text: &str| {
+        active(vault).update(vault.cx, |editor, cx| {
+            let map = editor.display_snapshot(cx);
+            let offset = editor.text(cx).find(text).expect("in the note");
+            let position = map
+                .buffer_snapshot()
+                .anchor_after(MultiBufferOffset(offset));
+            map.visual_y_for_row(f64::from(position.to_display_point(&map).row().0))
+        })
+    };
+    let screen_of = |y: f64| known.iter().rposition(|screen| screen.top <= y + 0.5);
+    let mut first_on_screen = 0;
+    for chapter in 0..6 {
+        let heading = y(&mut vault, &format!("## Spring {chapter}"));
+        let screen = screen_of(heading).expect("on a screen");
+        first_on_screen += usize::from((known[screen].top - heading).abs() < 2.);
+        for step in 0..5 {
+            let sentence = y(&mut vault, &format!("For spring {chapter}{step} that"));
+            let formula = y(
+                &mut vault,
+                &format!("F = \\frac{{c_{{{chapter}{step}}}}}{{s}}"),
+            );
+            assert_eq!(screen_of(sentence), screen_of(formula), "{chapter}{step}");
+        }
+    }
+    assert!(
+        first_on_screen >= 3,
+        "{first_on_screen} chapters begin a screen"
+    );
+}
+
+#[gpui::test]
+async fn test_a_widget_higher_than_the_window_goes_on_by_parts(cx: &mut TestAppContext) {
+    let rows = (0..70)
+        .map(|row| format!("a_{{{row}}} &= {row} \\\\\n"))
+        .collect::<String>();
+    let note = format!(
+        "# Long\n\nWords before it.\n\n$$\n\\begin{{aligned}}\n{rows}b &= 1\n\\end{{aligned}}\n$$\n\n\
+         Words after it.\n\n{}",
+        "More words.\n\n".repeat(30)
+    );
+    let mut vault = open(cx, &note).await;
+    let known = screens(&mut vault);
+    let visible = visible(&mut vault);
+    let (top, bottom) = widgets(&mut vault)
+        .into_iter()
+        .max_by(|left, right| (left.1 - left.0).total_cmp(&(right.1 - right.0)))
+        .expect("the formula is drawn");
+    assert!(
+        bottom - top > visible * 2.,
+        "{top} to {bottom} in {visible}"
+    );
+    let mut seen = top;
+    for screen in &known {
+        assert!(
+            screen.bottom <= screen.scroll + visible + 0.05,
+            "{screen:?}"
+        );
+        if screen.top < bottom && screen.bottom > top {
+            // A row that is cut at the foot of one part is whole on the next.
+            assert!(screen.top <= seen, "{seen} was not reached: {screen:?}");
+            seen = seen.max(screen.bottom);
+        }
+    }
+    assert!(seen >= bottom - 0.3, "{seen} of {bottom}");
+    for screen in &known[1..] {
+        press(&mut vault, "space");
+        assert!((scrolled(&mut vault) - screen.scroll).abs() < 0.05);
+    }
+}
+
+#[gpui::test]
+async fn test_screens_after_an_edit_and_in_another_width(cx: &mut TestAppContext) {
+    let mut vault = open(cx, &course(3, false)).await;
+    for _ in 0..4 {
+        press(&mut vault, "space");
+    }
+    active(&mut vault).update(vault.cx, |editor, cx| {
+        let more = "This was added to the beginning of the note. ".repeat(20);
+        let at = editor.text(cx).find("## Chapter 0").expect("a chapter");
+        let at = MultiBufferOffset(at);
+        editor.edit([(at..at, format!("{more}\n\n"))], cx);
+    });
+    frames(&mut vault);
+    let known = screens(&mut vault);
+    let height = visible(&mut vault);
+    assert_whole(&known, height);
+    press(&mut vault, "space");
+    let y = scrolled(&mut vault);
+    let index = known
+        .iter()
+        .position(|screen| (screen.scroll - y).abs() < 0.05)
+        .expect("a whole screen");
+
+    // The line at its top is on the screen that the page stands on afterwards.
+    let line = known[index].line;
+    vault.cx.simulate_resize(size(px(460.), px(500.)));
+    rest(&mut vault);
+    let known = screens(&mut vault);
+    let height = visible(&mut vault);
+    assert_whole(&known, height);
+    let y = scrolled(&mut vault);
+    let index = known
+        .iter()
+        .position(|screen| (screen.scroll - y).abs() < 0.05)
+        .expect("a whole screen in the other width");
+    let next = known.get(index + 1).map(|screen| screen.line);
+    assert!(known[index].line <= line && next.is_none_or(|next| line < next));
+}
+
+/// The row of such a chapter begins with what is hidden.
+#[gpui::test]
+async fn test_a_chapter_below_a_hidden_line_begins_a_screen(cx: &mut TestAppContext) {
+    let words = "words of the chapter\n\n".repeat(10);
+    let chapter = |index: usize| format!("%% hidden %%\n## Chapter {index}\n\n{words}");
+    let note = (0..5).map(chapter).collect::<String>();
+    let mut vault = open(cx, &note).await;
+    let known = screens(&mut vault);
+    let visible = visible(&mut vault);
+    assert_whole(&known, visible);
+    let chapters = note
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| line.starts_with('#'))
+        .map(|(row, _)| row as u32);
+    for row in chapters {
+        assert!(
+            known.iter().any(|screen| screen.line == Point::new(row, 0)),
+            "{row} in {known:?}"
+        );
+    }
+}
+
+fn scroll(vault: &mut Vault, delta: ScrollDelta, touch_phase: TouchPhase) {
+    vault.cx.simulate_event(ScrollEvent {
+        position: point(px(300.), px(300.)),
+        delta,
+        touch_phase,
+        ..Default::default()
+    });
+    frame(vault);
+}
+
+fn fingers(vault: &mut Vault, by: f32, steps: usize) {
+    for _ in 0..steps {
+        let delta = point(px(0.), px(by));
+        scroll(vault, ScrollDelta::Pixels(delta), TouchPhase::Moved);
+    }
+    scroll(
+        vault,
+        ScrollDelta::Pixels(point(px(0.), px(0.))),
+        TouchPhase::Ended,
+    );
+}
+
+#[gpui::test]
+async fn test_the_edge_is_there_while_the_page_moves(cx: &mut TestAppContext) {
+    let mut vault = open(cx, &course(3, false)).await;
+    rest(&mut vault);
+    assert_eq!(vault.cx.debug_bounds(EDGE), None);
+    let is_quiet = |vault: &mut Vault| {
+        vault
+            .cx
+            .update(|window, cx| window.simulate_next_frame(cx) == 0)
+    };
+    assert!(is_quiet(&mut vault));
+
+    for _ in 0..3 {
+        let delta = point(0., -3.);
+        scroll(&mut vault, ScrollDelta::Lines(delta), TouchPhase::Moved);
+    }
+    assert!(vault.cx.debug_bounds(EDGE).is_some());
+    let moved = scrolled(&mut vault);
+    assert!(moved > 5.);
+    rest(&mut vault);
+    assert_eq!(scrolled(&mut vault), moved, "a wheel is let go nowhere");
+    assert_eq!(vault.cx.debug_bounds(EDGE), None);
+    assert!(is_quiet(&mut vault), "nothing goes on");
+
+    // A page that is turned by a key needs no edge.
+    vault.cx.simulate_keystrokes("space");
+    for _ in 0..10 {
+        frame(&mut vault);
+        assert_eq!(vault.cx.debug_bounds(EDGE), None);
+    }
+}
+
+#[gpui::test]
+async fn test_a_note_that_is_seen_as_a_whole_has_no_edge(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "# Short\n\n## One\n\nwords\n\n## Two\n\nwords\n").await;
+    scroll(
+        &mut vault,
+        ScrollDelta::Lines(point(0., -1.)),
+        TouchPhase::Moved,
+    );
+    assert_eq!(vault.cx.debug_bounds(EDGE), None);
+}
+
+#[gpui::test]
+async fn test_a_page_that_is_let_go_settles(cx: &mut TestAppContext) {
+    let mut vault = open(cx, &course(3, false)).await;
+    let known = screens(&mut vault);
+    let line_height = 600. / visible(&mut vault);
+    let target = known[3].scroll;
+
+    // Down to a little before a whole screen.
+    let from = target - 200. / line_height;
+    active(&mut vault).update_in(vault.cx, |editor, window, cx| {
+        let row = editor.display_snapshot(cx).row_for_visual_y(from);
+        editor.set_scroll_position(point(0., row), window, cx);
+    });
+    frames(&mut vault);
+    fingers(&mut vault, -18., 9);
+    rest(&mut vault);
+    assert!((scrolled(&mut vault) - target).abs() < 0.05);
+    assert_eq!(vault.cx.debug_bounds(EDGE), None);
+
+    // A few lines further, it is not pulled back.
+    fingers(&mut vault, -10., 5);
+    rest(&mut vault);
+    let further = scrolled(&mut vault);
+    assert!(further > target + 1.5, "{further} after {target}");
+}
+
+#[gpui::test]
+async fn test_the_page_is_thumbed_through_at_its_edge(cx: &mut TestAppContext) {
+    let mut vault = open(cx, &course(6, false)).await;
+    press(&mut vault, "space");
+    let home = scrolled(&mut vault);
+    let at = |y: f32| point(px(775.), px(y));
+    // An edge that is not there yet is only brought by a click.
+    vault.cx.simulate_click(at(300.), Modifiers::none());
+    frames(&mut vault);
+    assert!(vault.cx.debug_bounds(EDGE).is_some());
+    assert_eq!(scrolled(&mut vault), home);
+
+    let button = gpui::MouseButton::Left;
+    vault
+        .cx
+        .simulate_mouse_down(at(300.), button, Modifiers::none());
+    frames(&mut vault);
+    let middle = scrolled(&mut vault);
+    vault
+        .cx
+        .simulate_mouse_move(at(500.), button, Modifiers::none());
+    frames(&mut vault);
+    let further = scrolled(&mut vault);
+    assert!(
+        home < middle && middle < further,
+        "{home}, {middle}, {further}"
+    );
+    press(&mut vault, "escape");
+    assert!((scrolled(&mut vault) - home).abs() < 0.05, "back again");
+    vault
+        .cx
+        .simulate_mouse_up(at(500.), button, Modifiers::none());
+    rest(&mut vault);
+    assert!((scrolled(&mut vault) - home).abs() < 0.05, "and it stays");
+    assert_eq!(vault.cx.debug_bounds(EDGE), None);
+
+    // Let go at its end, it stands on the last screen.
+    for y in [100., 200.] {
+        vault.cx.simulate_mouse_move(at(y), None, Modifiers::none());
+        frames(&mut vault);
+    }
+    vault
+        .cx
+        .simulate_mouse_down(at(200.), button, Modifiers::none());
+    vault
+        .cx
+        .simulate_mouse_move(at(599.), button, Modifiers::none());
+    vault
+        .cx
+        .simulate_mouse_up(at(599.), button, Modifiers::none());
+    rest(&mut vault);
+    let last = screens(&mut vault).last().expect("a screen").scroll;
+    assert!((scrolled(&mut vault) - last).abs() < 0.05);
+}
+
+/// A search puts the cursor into a line that is on the window, but belongs to the next screen.
+#[gpui::test]
+async fn test_a_line_that_is_jumped_to_is_not_covered(cx: &mut TestAppContext) {
+    let mut vault = open(cx, &course(3, false)).await;
+    press(&mut vault, "space");
+    let y = y_of(&mut vault, "##### Step 1");
+    assert!(y > 0.);
+    let is_covered = |vault: &mut Vault| {
+        active(vault).read_with(vault.cx, |editor, _| crate::reading::covers_lines(editor))
+    };
+    assert!(is_covered(&mut vault));
+    let known = screens(&mut vault);
+    let next = known[2].line;
+    active(&mut vault).update_in(vault.cx, |editor, window, cx| {
+        let map = editor.display_snapshot(cx);
+        let next = map.buffer_snapshot().anchor_after(next);
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_anchor_ranges([next..next]);
+        });
+    });
+    frames(&mut vault);
+    assert!(!is_covered(&mut vault));
+}

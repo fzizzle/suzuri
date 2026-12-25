@@ -688,6 +688,7 @@ fn attach_live_preview(
     if callout.is_none() {
         subscriptions.extend(before_edit::register(editor, cx));
         subscriptions.push(page_layer::register(editor, cx));
+        subscriptions.push(reading::register_edge(editor, cx));
         subscriptions.extend(ask_again::register(editor, cx));
         subscriptions.extend(sheet::register(editor, window, cx));
         subscriptions.extend(frames_page::register(editor, cx));

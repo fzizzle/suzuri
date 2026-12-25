@@ -291,6 +291,13 @@ fn render(
     Some(DrawnStrip::Top(element))
 }
 
+/// Whether a note keeps its questions at the top.
+pub(crate) fn is_pinned(editor: &Editor, cx: &App) -> bool {
+    editor
+        .addon::<LivePreviewAddon>()
+        .is_some_and(|addon| addon.question_strip.is_pinned(cx))
+}
+
 /// How much of the top of the page was under a pinned question when it was drawn last.
 pub(crate) fn covered(editor: &Editor) -> Pixels {
     editor
