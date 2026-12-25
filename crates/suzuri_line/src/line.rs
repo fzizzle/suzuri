@@ -456,7 +456,8 @@ impl TheLine {
         }
     }
 
-    fn set_rows(&mut self, rows: Vec<Row>, cx: &mut Context<Self>) {
+    fn set_rows(&mut self, mut rows: Vec<Row>, cx: &mut Context<Self>) {
+        by_name_alone(&mut rows, &self.kept_off);
         let chosen = self.rows.get(self.chosen).map(|row| &row.key);
         // A row that was chosen by hand stays so when the same is found again.
         let chosen = chosen
@@ -1357,6 +1358,27 @@ fn notes_kept_off(cx: &App) -> HashSet<Arc<Path>> {
         .filter(|note| is_partly_off_page(note.read(cx)))
         .filter_map(|note| path_of(note, cx))
         .collect()
+}
+
+/// A note that is kept off may be opened by its name, and no more: not at a line of it, and not
+/// its study file, which quotes it.
+fn by_name_alone(rows: &mut Vec<Row>, kept_off: &HashSet<Arc<Path>>) {
+    rows.retain(|row| {
+        let Target::File { path, .. } = &row.target else {
+            return true;
+        };
+        let mut kept = kept_off.iter();
+        !kept.any(|note| note.with_extension("study") == **path)
+    });
+    for row in rows {
+        if let Target::File { path, place } = &mut row.target
+            && kept_off.contains(path)
+            && place.take().is_some()
+            && let Some(file) = &mut row.file
+        {
+            file.beside = None;
+        }
+    }
 }
 
 fn ink(is_chosen: bool, cx: &App) -> PieceInk {

@@ -587,6 +587,62 @@ async fn test_a_note_kept_off_a_page_answers_nothing(cx: &mut TestAppContext) {
     assert_ne!(shown, pipes);
 }
 
+/// Its name is no part of what it says, so a note that is kept off is found by it, and opened.
+#[gpui::test]
+async fn test_a_note_kept_off_is_opened_by_its_name_alone(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let study = Path::new(path!("/course/Fluids/Pipes.study"));
+    desk.file_system.insert_file(study, "{}".into()).await;
+    wait(3000, cx);
+    let pipes = open_at(&desk, path!("/course/Fluids/Pipes.md"), cx).await;
+    desk.open_note(cx).await;
+    let pipes_name = "Pipes".to_string();
+    let ask = |typed: &str, cx: &mut VisualTestContext| {
+        open_line(cx);
+        cx.simulate_input(typed);
+        wait(1500, cx);
+        desk.found(cx)
+    };
+    let close = |cx: &mut VisualTestContext| {
+        press("escape", cx);
+        wait(700, cx);
+    };
+    // What stands beside the name of the first row.
+    let beside = |cx: &mut VisualTestContext| {
+        let line = desk.line(cx).expect("the line is open");
+        line.read_with(cx, |line, _| {
+            let file = line.rows.first().and_then(|row| row.file.as_ref());
+            file.expect("a file by its name").beside.clone()
+        })
+    };
+
+    assert_eq!(ask("pipes.study", cx), [pipes_name.clone()]);
+    close(cx);
+    keep_off(&pipes, true, cx);
+    assert!(
+        !ask("pipes.study", cx).contains(&pipes_name),
+        "its study file quotes it"
+    );
+    close(cx);
+
+    assert_eq!(ask("pipes", cx), [pipes_name.clone()], "the name is found");
+    assert_eq!(beside(cx), None);
+    close(cx);
+
+    assert_eq!(ask("pipes:5", cx), [pipes_name.clone()]);
+    assert_eq!(beside(cx), None, "no line of it is offered");
+    let was = before(&pipes, cx);
+    press("enter", cx);
+    wait(1000, cx);
+    assert!(desk.line(cx).is_none(), "it is opened");
+    assert_eq!(before(&pipes, cx).cursor, was.cursor);
+
+    desk.open_note(cx).await;
+    keep_off(&pipes, false, cx);
+    ask("pipes:5", cx);
+    assert_eq!(beside(cx), Some("line 5".into()));
+}
+
 /// The preview of a find has no edge of a column to put a number at, so it draws it beside the
 /// formula, and the formula is not made smaller to have them in the room of one without.
 #[gpui::test]
