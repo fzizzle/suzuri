@@ -751,6 +751,7 @@ impl NoteStudy {
             let left = left_of(former.at) * presence;
             cards.push((card.element(laid, left, &looks, window, cx), laid.bounds));
         }
+        self.beside.extend(cards.iter().map(|(_, bounds)| *bounds));
         let mut card_at = None;
         if there.is_none()
             && !is_struck
@@ -791,6 +792,7 @@ impl NoteStudy {
                     scale,
                 ));
                 card_at = Some(laid.bounds);
+                self.beside.push(laid.bounds);
             }
         }
 
