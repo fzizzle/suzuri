@@ -916,7 +916,12 @@ fn hidden_ranges(markers: &MarkerSet, snapshot: &MultiBufferSnapshot) -> Vec<Ran
     markers
         .inline
         .iter()
-        .filter(|marker| matches!(marker.kind, InlineKind::Hide { .. }))
+        .filter(|marker| {
+            matches!(
+                marker.kind,
+                InlineKind::Hide { .. } | InlineKind::LineBreak { .. }
+            )
+        })
         .map(|marker| {
             marker.range.start.to_offset(snapshot).0..marker.range.end.to_offset(snapshot).0
         })
