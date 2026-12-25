@@ -24,7 +24,7 @@ use gpui::{
     RenderImage, Size, Task, WeakEntity, Window,
 };
 use multi_buffer::Anchor;
-use pdf_viewer::{NoSuchPage, PageImage, PdfPageTarget};
+use pdf_viewer::{NoSuchPage, PageImage, PdfPageTarget, lamp_pictures};
 use project::{FS_WATCH_LATENCY, Fs, PathChange, UpdatedEntriesSet, Worktree};
 use ui::prelude::*;
 use workspace::{ItemHandle, Workspace};
@@ -656,25 +656,23 @@ fn render_page(
 
     let open_editor = editor.clone();
     let page = block.page.clone();
+    let paper = lamp_pictures::paper(block_cx.app);
+    let rim = lamp_pictures::rim(block_cx.app, colors.border_variant);
+    let shown = image.map(|image| lamp_pictures::show(&image, block_cx.app));
     div()
         .id(block_cx.block_id)
         .debug_selector(|| format!("mdlp-pdf-page-{}", page.index + 1))
         .relative()
         .w(size.width)
         .h(size.height)
-        .bg(gpui::white())
+        .bg(paper)
         .cursor_pointer()
-        .when_some(image, |this, image| {
-            this.child(gpui::img(image).w(size.width).h(size.height))
+        .when_some(shown, |this, shown| {
+            let page = gpui::img(shown.image).w(size.width).h(size.height);
+            this.child(page.opacity(shown.opacity))
         })
         // Over the page, so that the page keeps the size it was drawn for.
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .border_1()
-                .border_color(colors.border_variant),
-        )
+        .child(div().absolute().inset_0().border_1().border_color(rim))
         // A click opens the page, so it must not move the cursor here as well.
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .on_click(move |_, window, cx| {
