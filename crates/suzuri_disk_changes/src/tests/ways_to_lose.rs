@@ -2,7 +2,8 @@
 //! real page. `two_pens.rs` says what lost means.
 //!
 //! A test whose name begins with `today_` shows something that is lost now. It says what happens
-//! and not what should: when the program is mended, it fails, and has to be turned round.
+//! and not what should: when the program is mended, it fails, and has to be turned round. At this
+//! moment there is none.
 
 use super::*;
 use std::sync::atomic::AtomicUsize;
@@ -584,7 +585,9 @@ async fn a_version_that_arrives_while_saving_is_not_lost(cx: &mut TestAppContext
     let mut kept = 0;
     let mut mine = "Second.".to_string();
     for round in 0..ROUNDS {
-        let theirs = format!("Theirs {round}.");
+        // Numbers would be asked about.
+        let letter = char::from(b'a' + round as u8);
+        let theirs = format!("Theirs {letter}.");
         let text = NOTE.replace("Second.", &mine).replace("Fourth.", &theirs);
         let arrives = cx.background_executor.spawn({
             let fs = fs.clone();
@@ -597,7 +600,7 @@ async fn a_version_that_arrives_while_saving_is_not_lost(cx: &mut TestAppContext
                 fs.write(Path::new(PATH), text.as_bytes()).await.unwrap();
             }
         });
-        let word = format!("Mine {round}.");
+        let word = format!("Mine {letter}.");
         write(&editor, &mine, &word, cx);
         mine = word;
         wait(AUTOSAVE_DELAY, cx);
@@ -888,10 +891,10 @@ async fn accents_written_in_two_ways_are_kept_twice(cx: &mut TestAppContext) {
     assert!(page.contains("The \u{e9}tat of it.") && page.contains("The e\u{301}tat."));
 }
 
-/// A formula above was changed here, and a new one below rests on it there. The page has a
-/// derivation that nobody wrote, and the message is glad of it.
+/// A formula above was changed here, and a new one below rests on it there. Joined they
+/// are a derivation that nobody wrote, so it is asked about.
 #[gpui::test]
-async fn today_a_new_formula_is_joined_to_a_changed_one(cx: &mut TestAppContext) {
+async fn a_new_formula_is_not_joined_to_a_changed_one(cx: &mut TestAppContext) {
     let note = "# Friction\n\n$$\n\\mu = 0.2\n$$\n\nThe block slides.\n\nThe end.\n\nMore.\n";
     let (fs, workspace, editor, mut cx) = open_note(note, cx).await;
     let cx = &mut cx;
@@ -899,9 +902,9 @@ async fn today_a_new_formula_is_joined_to_a_changed_one(cx: &mut TestAppContext)
     let theirs = note.replace("The end.", "$$\nF = \\mu N = 0.2 N\n$$\n\nThe end.");
     write_elsewhere(&fs, &theirs, cx).await;
     wait(SETTLED, cx);
-    assert!(!is_told(&workspace, &editor, cx), "it is not asked about");
-    let page = page(&editor, cx);
-    assert!(page.contains("\\mu = 0.3") && page.contains("F = \\mu N = 0.2 N"));
+    assert!(is_told(&workspace, &editor, cx));
+    assert_eq!(page(&editor, cx), note.replace("0.2", "0.3"));
+    assert_eq!(file(&fs).await, theirs);
 }
 
 /// Counts what is tried, so that a window that never opened cannot pass for one that lost nothing.
@@ -921,6 +924,16 @@ enum Step {
         from: usize,
     },
     KeepBoth(usize),
+    Undo(usize),
+    /// It copies half of the file and stops.
+    SendHalf {
+        from: usize,
+    },
+    /// It brings back a version that was there before.
+    BringOld {
+        to: usize,
+        which: usize,
+    },
 }
 
 fn steps(seed: u64) -> Vec<Step> {
@@ -928,7 +941,7 @@ fn steps(seed: u64) -> Vec<Step> {
     (0..18)
         .map(|_| {
             let pen = random.below(2);
-            match random.below(10) {
+            match random.below(14) {
                 0..=3 => Step::Write {
                     pen,
                     at: random.below(6),
@@ -936,29 +949,33 @@ fn steps(seed: u64) -> Vec<Step> {
                 },
                 4..=6 => Step::Wait([90, 300, 1000, 3000][random.below(4)]),
                 7..=8 => Step::Send { from: pen },
-                _ => Step::KeepBoth(pen),
+                9 => Step::KeepBoth(pen),
+                10..=11 => Step::Undo(pen),
+                12 => Step::SendHalf { from: pen },
+                _ => Step::BringOld {
+                    to: pen,
+                    which: random.below(100),
+                },
             }
         })
         .collect()
 }
 
+/// Each has a folder of its own, and all is kept in one place.
 struct Computer {
-    fs: Arc<FakeFs>,
+    note: PathBuf,
     workspace: Entity<Workspace>,
     editor: Entity<Editor>,
     cx: VisualTestContext,
 }
 
 impl Computer {
-    async fn new(cx: &mut TestAppContext) -> Self {
-        let fs = FakeFs::new(cx.executor());
-        fs.set_next_mtime(SystemTime::UNIX_EPOCH + Duration::from_secs(1000));
-        fs.insert_tree(path!("/notes"), json!({ "note.md": NOTE }))
-            .await;
-        let (workspace, editor, cx) =
-            open_window(fs.clone(), path!("/notes").as_ref(), "note.md", cx).await;
+    async fn new(folder: &str, fs: &Arc<FakeFs>, cx: &mut TestAppContext) -> Self {
+        let folder = Path::new(folder);
+        fs.insert_tree(folder, json!({ "note.md": NOTE })).await;
+        let (workspace, editor, cx) = open_window(fs.clone(), folder, "note.md", cx).await;
         Self {
-            fs,
+            note: folder.join("note.md"),
             workspace,
             editor,
             cx,
@@ -995,31 +1012,77 @@ impl Computer {
     }
 }
 
-async fn send(
-    computers: &[Computer; 2],
-    from: usize,
-    agreed: &mut String,
-    second_files: &mut Vec<String>,
-) {
-    let text = file(&computers[from].fs).await;
-    let other = file(&computers[1 - from].fs).await;
-    if text == *agreed {
-        return;
+struct Synced {
+    fs: Arc<FakeFs>,
+    computers: [Computer; 2],
+    /// The text that the sync program knows of on both sides.
+    agreed: String,
+    history: Vec<String>,
+    second_files: usize,
+}
+
+impl Synced {
+    async fn text_of(&self, computer: usize) -> String {
+        self.fs.load(&self.computers[computer].note).await.unwrap()
     }
-    if text != other {
-        if other != *agreed {
-            second_files.push(other);
+
+    /// What is written over is put into a second file if nobody else has it.
+    async fn put(&mut self, to: usize, text: &str) {
+        let other = self.text_of(to).await;
+        if text == other {
+            return;
         }
-        write_elsewhere(&computers[1 - from].fs, &text, &computers[from].cx).await;
+        let note = self.computers[to].note.clone();
+        if other != self.agreed {
+            let number = self.second_files;
+            self.second_files += 1;
+            let name = format!("note.sync-conflict-20261225-{number:06}-ABCDEFG.md");
+            let second = note.with_file_name(name);
+            self.fs.write(&second, other.as_bytes()).await.unwrap();
+        }
+        self.fs.write(&note, text.as_bytes()).await.unwrap();
+        self.computers[to].cx.run_until_parked();
     }
-    *agreed = text;
+
+    async fn send(&mut self, from: usize) {
+        let text = self.text_of(from).await;
+        if text != self.agreed {
+            self.put(1 - from, &text).await;
+            self.history.push(text.clone());
+            self.agreed = text;
+        }
+    }
+
+    /// Everything that can still be found: the pages, the notes, the second files and what is kept.
+    fn within_reach(&self) -> Vec<String> {
+        let files = self.fs.files().into_iter().filter(|path| {
+            let is_hidden = path.to_string_lossy().contains("/.");
+            !is_hidden && suzuri_kept::is_note(path)
+        });
+        let files = files.map(|path| self.fs.read_file_sync(path).unwrap());
+        let files = files.map(|text| String::from_utf8(text).unwrap());
+        let pages = self.computers.iter();
+        files
+            .chain(pages.map(|computer| page(&computer.editor, &computer.cx)))
+            .collect()
+    }
 }
 
 /// What a word was lost in, if any was.
 async fn two_computers(steps: &[Step], cx: &mut TestAppContext) -> Option<String> {
-    let mut computers = [Computer::new(cx).await, Computer::new(cx).await];
-    let mut agreed = NOTE.to_string();
-    let mut second_files = Vec::new();
+    let fs = FakeFs::new(cx.executor());
+    fs.set_next_mtime(SystemTime::UNIX_EPOCH + Duration::from_secs(1000));
+    cx.update(|cx| KeptVersions::init(path!("/kept").into(), fs.clone(), cx));
+    let mut synced = Synced {
+        computers: [
+            Computer::new(path!("/one"), &fs, cx).await,
+            Computer::new(path!("/two"), &fs, cx).await,
+        ],
+        fs,
+        agreed: NOTE.to_string(),
+        history: vec![NOTE.to_string()],
+        second_files: 0,
+    };
     let mut words = Vec::new();
     let rest = [
         Step::Wait(3000),
@@ -1035,38 +1098,51 @@ async fn two_computers(steps: &[Step], cx: &mut TestAppContext) -> Option<String
         match *step {
             Step::Write { pen, at, is_new } => {
                 let word = format!("w{}x", words.len());
-                computers[pen].write(&word, at, is_new);
-                words.push(word);
+                synced.computers[pen].write(&word, at, is_new);
+                words.push((word, pen));
             }
-            Step::Wait(time) => wait(Duration::from_millis(time), &computers[0].cx),
-            Step::Send { from } => {
-                send(&computers, from, &mut agreed, &mut second_files).await;
+            Step::Wait(time) => wait(Duration::from_millis(time), &synced.computers[0].cx),
+            Step::Send { from } => synced.send(from).await,
+            Step::KeepBoth(pen) => synced.computers[pen].keep_both(),
+            Step::Undo(pen) => {
+                let computer = &mut synced.computers[pen];
+                let before = page(&computer.editor, &computer.cx);
+                undo(&computer.editor, &mut computer.cx);
+                let after = page(&computer.editor, &computer.cx);
+                // Whoever takes back a word of their own knows that.
+                words.retain(|(word, by)| {
+                    *by != pen || !before.contains(word) || after.contains(word)
+                });
             }
-            Step::KeepBoth(pen) => computers[pen].keep_both(),
+            Step::SendHalf { from } => {
+                let text = synced.text_of(from).await;
+                let half = &text[..text.floor_char_boundary(text.len() / 2)];
+                synced.put(1 - from, half).await;
+            }
+            Step::BringOld { to, which } => {
+                let old = synced.history[which % synced.history.len()].clone();
+                synced.put(to, &old).await;
+            }
         }
-        let mut texts = second_files.clone();
-        for computer in &computers {
-            texts.push(page(&computer.editor, &computer.cx));
-            texts.push(file(&computer.fs).await);
-        }
-        let is_lost = |word: &&String| !texts.iter().any(|text| text.contains(word.as_str()));
-        if let Some(word) = words.iter().find(is_lost) {
+        let texts = synced.within_reach();
+        let is_lost = |word: &str| !texts.iter().any(|text| text.contains(word));
+        if let Some((word, _)) = words.iter().find(|(word, _)| is_lost(word)) {
             failure = Some(format!("{word} is lost at {step:?}"));
             break;
         }
         TRIED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
-    for computer in &mut computers {
+    for computer in &mut synced.computers {
         computer.cx.update(|window, _| window.remove_window());
     }
     failure
 }
 
-/// Two real pages on two disks, and a sync program that writes whole files, keeps what it writes
-/// over in a second file and brings no older versions. That much today's program can do, as long
-/// as nobody presses Undo. `REAL_PENS_RUNS` and `REAL_PENS_SEED` make a longer run.
+/// Two real pages on two disks, and a sync program that writes whole files or halves of them, brings
+/// back old versions, and keeps what it writes over in a second file if nobody else has it. Undo is
+/// pressed at any moment. `REAL_PENS_RUNS` and `REAL_PENS_SEED` make a longer run.
 #[gpui::test]
-async fn two_real_pages_lose_nothing_to_a_careful_sync_program(cx: &mut TestAppContext) {
+async fn two_real_pages_lose_nothing(cx: &mut TestAppContext) {
     let first = two_pens::number_from("REAL_PENS_SEED", 1);
     let runs = two_pens::number_from("REAL_PENS_RUNS", 4);
     init_test(cx);

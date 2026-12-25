@@ -11,8 +11,11 @@ use std::ops::Range;
 pub struct Joined {
     pub text: String,
     /// The two versions were changed in different places, with a block between them that
-    /// neither touched. Only then can they be joined without anybody looking at it.
+    /// neither touched, and the formulas are those of one of the two. Only then can they be joined
+    /// without anybody looking at it.
     pub is_clean: bool,
+    /// It would be clean if formulas did not count.
+    pub mixes_formulas: bool,
     /// Where the other version of a block starts that was changed in both and is in the
     /// text twice, ours above it. The first one, if there are several.
     pub other_version_at: Option<usize>,
@@ -501,12 +504,32 @@ impl<'a> Page<'a> {
             let page = Blocks::of(&text);
             page.is_whole && is_same(&page.blocks, &self.blocks)
         };
+        let mixes_formulas = is_clean && {
+            let page = sums(&self.blocks);
+            page != sums(&ours.blocks) && page != sums(&theirs.blocks)
+        };
         Joined {
             text,
-            is_clean,
+            is_clean: is_clean && !mixes_formulas,
+            mixes_formulas,
             other_version_at,
         }
     }
+}
+
+/// The formulas, tables and code of a text and everything else that says a number, in their order.
+///
+/// A formula can rest on another one that stands far from it, so words are joined without asking,
+/// but these have to be all those of one version. It is asked of the joined text, as two changes that
+/// are harmless one by one can still put a formula on the page twice.
+fn sums<'a>(blocks: &[Block<'a>]) -> Vec<&'a str> {
+    let says_a_number = |text: &str| {
+        text.contains(['$', '`', '|'])
+            || text.contains("\\(")
+            || text.contains(|character: char| character.is_ascii_digit())
+    };
+    let texts = blocks.iter().map(|block| block.text);
+    texts.filter(|text| says_a_number(text)).collect()
 }
 
 fn is_same(one: &[Block], other: &[Block]) -> bool {

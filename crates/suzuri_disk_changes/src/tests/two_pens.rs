@@ -1,8 +1,8 @@
 //! Can anything that was written be lost when a note is written in on two computers?
 //!
-//! Joining by itself what the other computer wrote is not built yet. This is a model of it: two
-//! pens, a disk each, and a sync program between them, which do their steps in any order and may
-//! stop at every one of them. The joining itself is the real one of `join.rs`.
+//! This is a model of it: two pens, a disk each, and a sync program between them, which do their steps
+//! in any order and may stop at every one of them. What is joined, what is asked about and what has to
+//! be kept is decided by the code of the program itself, in `suzuri_kept::join`.
 //!
 //! Nothing is lost means:
 //!
@@ -51,18 +51,6 @@ const ALL: Care = Care {
     looks_at_what_comes_out: true,
     keeps_what_is_undone: true,
     tells_of_second_files: true,
-};
-
-/// What the program does today, as far as the model has it.
-const TODAY: Care = Care {
-    keeps_what_goes: false,
-    asks_about_formulas: false,
-    remembers: false,
-    compares_text: false,
-    replaces_in_one_go: false,
-    looks_at_what_comes_out: false,
-    keeps_what_is_undone: false,
-    tells_of_second_files: false,
 };
 
 const NOTE: &str = "# Beam\n\nThe load rests on it.\n\n$$\nR = q L\n$$\n\nThe wall holds it.\n\n\
@@ -204,26 +192,6 @@ fn blocks(text: &str) -> Vec<String> {
     join::new_blocks("", text)
 }
 
-/// The formulas of a text and everything else that says a number, in their order.
-fn sums(text: &str) -> Vec<String> {
-    blocks(text)
-        .into_iter()
-        .filter(|block| {
-            block.contains(['$', '`', '|'])
-                || block.contains("\\(")
-                || block.contains(|character: char| character.is_ascii_digit())
-        })
-        .collect()
-}
-
-/// The rule that is trusted: words join by themselves. The formulas of the joined text have to be
-/// those of one of the two versions, all of them and in their order. It is asked of the result,
-/// as two changes that are harmless one by one can still put a formula on the page twice.
-fn may_join(joined: &str, ours: &str, theirs: &str) -> bool {
-    let [joined, ours, theirs] = [joined, ours, theirs].map(sums);
-    joined == ours || joined == theirs
-}
-
 /// What stands between the marks of formulas. The check of the rule, so it shares nothing with it.
 fn formulas(text: &str) -> Vec<String> {
     let text = text.replace("$$", "$");
@@ -231,11 +199,8 @@ fn formulas(text: &str) -> Vec<String> {
     parts.map(str::to_string).collect()
 }
 
-/// Whether `new` lacks a paragraph of `old` as it was. Single words are not enough to go by: a "not"
-/// that goes from one sentence can stand in another.
 fn gives_way(old: &str, new: &str) -> bool {
-    let new = blocks(new);
-    blocks(old).iter().any(|block| !new.contains(block))
+    !join::gives_way(old, new).is_empty()
 }
 
 fn half(text: &str) -> String {
@@ -485,8 +450,8 @@ impl World {
         } else {
             let base = page.saved.clone();
             let joined = self.joined(side, &ours, &theirs);
-            let is_trusted = !care.asks_about_formulas || may_join(&joined.text, &ours, &theirs);
-            if !joined.is_clean || !is_trusted {
+            let is_trusted = !care.asks_about_formulas && joined.mixes_formulas;
+            if !joined.is_clean && !is_trusted {
                 self.asked += 1;
                 self.ask(side, theirs);
                 return;
@@ -1130,17 +1095,6 @@ fn nothing_is_lost_to_a_wrong_clock() {
     }
 }
 
-/// How often a run of the model ends badly with what is seen to today. The windows show which of
-/// it really happens, in `ways_to_lose`.
-#[test]
-fn today_the_model_loses() {
-    let failing = (1..300)
-        .filter(|seed| run(TODAY, *seed, &steps(*seed)).1.is_some())
-        .count();
-    println!("two pens: with what is seen to today, {failing} of 299 runs end badly");
-    assert!(failing > 0);
-}
-
 const DERIVATION: &str = r"# Block on a slope
 
 The block has the mass $m$ and rests on a slope.
@@ -1273,7 +1227,6 @@ fn formulas_of_two_pens_are_asked_about() {
         text: DERIVATION,
         read: &read,
     };
-    let mut wrong_today = Vec::new();
     let mut asked_for_nothing = Vec::new();
     for (what, here, there, has_to_ask) in PAIRS {
         let [ours, theirs] = [here, there].map(|[old, new]| {
@@ -1289,27 +1242,21 @@ fn formulas_of_two_pens_are_asked_about() {
                     "{what}: {block}"
                 );
             }
-            let asks = !joined.is_clean || !may_join(&joined.text, ours, theirs);
-            assert!(asks || !has_to_ask, "{what}: not asked about");
-            if joined.is_clean && has_to_ask && !wrong_today.contains(&what) {
-                wrong_today.push(what);
-            }
-            if asks && !has_to_ask && !asked_for_nothing.contains(&what) {
+            assert!(!joined.is_clean || !has_to_ask, "{what}: not asked about");
+            if !joined.is_clean && !has_to_ask && !asked_for_nothing.contains(&what) {
                 asked_for_nothing.push(what);
             }
         }
     }
     println!(
-        "two pens, {} pairs: joined today without asking though they rest on each other: \
-         {wrong_today:#?}\nasked about by the trusted rule though they do not: \
+        "two pens, {} pairs: asked about though they do not rest on each other: \
          {asked_for_nothing:#?}",
         PAIRS.len()
     );
-    assert!(!wrong_today.is_empty(), "the rule of today is mended");
 }
 
-/// The words of one pen can rest on a formula that the other changed, and no rule sees that. The
-/// trusted rule joins them, so both places have to be shown.
+/// The words of one pen can rest on a formula that the other changed, and no rule sees that.
+/// They are joined, so both places have to be shown.
 #[test]
 fn words_that_rest_on_a_formula_are_not_seen() {
     let ours = DERIVATION.replace("= 0.2", "= 0.01");
@@ -1320,7 +1267,7 @@ fn words_that_rest_on_a_formula_are_not_seen() {
         read: &read,
     };
     let joined = join::join(Some(base), &ours, &theirs);
-    assert!(joined.is_clean && may_join(&joined.text, &ours, &theirs));
+    assert!(joined.is_clean);
 }
 
 /// The words of the model are all different, so its runs cannot show this.
@@ -1388,11 +1335,11 @@ fn letters_joined_before_are_a_formula_nobody_wrote() {
         read: &read,
     };
     let joined = join::join(Some(base), &ours, &file);
-    assert!(joined.is_clean && may_join(&joined.text, &ours, &file));
+    assert!(joined.is_clean);
 }
 
-/// The same step written on both computers, but at two places of what both had: the real joining
-/// puts it on the page twice and calls that clean. The trusted rule asks.
+/// The same step written on both computers, but at two places of what both had: the blocks alone
+/// can be joined, but then it is on the page twice.
 #[test]
 fn the_same_formula_from_both_is_not_put_in_twice() {
     let base = "One.\n\nTwo.\n\nThree.\n";
@@ -1404,7 +1351,6 @@ fn the_same_formula_from_both_is_not_put_in_twice() {
         read: &read,
     };
     let joined = join::join(Some(base), &ours, &theirs);
-    assert!(joined.is_clean);
     assert_eq!(joined.text.matches("R = q L").count(), 2);
-    assert!(!may_join(&joined.text, &ours, &theirs));
+    assert!(!joined.is_clean && joined.mixes_formulas);
 }
