@@ -117,7 +117,8 @@ impl Default for MathTheme {
 pub struct RenderedMath {
     /// A standalone SVG document with glyphs as `<path>` outlines.
     pub svg: String,
-    /// The same apart by its colours, if some of it does not have the colour of the text.
+    /// The same apart by its colours, if some of it does not have the colour of the text or is
+    /// a frame.
     pub colored: Option<Ink>,
     /// Width of the picture, in em, which includes a small margin on both
     /// sides (see [`EDGE_EM`]). Callers size the element with this rather
@@ -247,8 +248,9 @@ fn lay_out(nodes: &[ParseNode], style: MathStyle, theme: &MathTheme) -> (LayoutB
 
 /// The SVG document of what was laid out.
 fn svg_of(display_list: &DisplayList, theme: &MathTheme, weight_em: f64) -> String {
+    let with_frames = colors::with_drawn_frames(display_list, theme);
     let svg = ratex_render_to_svg(
-        display_list,
+        with_frames.as_ref().unwrap_or(display_list),
         &SvgOptions {
             font_size: theme.font_size as f64,
             // Ink reaches a little past the typesetter's box (curves, the

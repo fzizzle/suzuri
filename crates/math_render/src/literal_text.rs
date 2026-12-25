@@ -5,6 +5,8 @@
 //! unknown command stops the whole formula. MathJax, and so Obsidian, draws the
 //! text as written and keeps an unknown command alone in code letters.
 
+use std::borrow::Cow;
+
 use ratex_parser::{Mode, ParseNode, ParseResult, Parser, macro_expander::MacroDefinition};
 
 use crate::{colors, more_commands, struck};
@@ -44,7 +46,7 @@ fn read_or_recover(
 ) -> ParseResult<Read> {
     let first_error = match first {
         Ok(mut nodes) => {
-            colors::end_with_group(&mut nodes, lexed);
+            colors::settle(&mut nodes, lexed);
             struck::name_arrows(&mut nodes);
             return Ok(Read {
                 nodes,
@@ -59,7 +61,7 @@ fn read_or_recover(
     for has_comments in [true, false] {
         match parse_refused_try(source, has_comments) {
             Ok(mut read) => {
-                colors::end_with_group(&mut read.nodes, source);
+                colors::settle(&mut read.nodes, source);
                 struck::name_arrows(&mut read.nodes);
                 return Ok(read);
             }
@@ -77,12 +79,17 @@ fn read_or_recover(
 }
 
 fn parse_refused_try(source: &str, has_comments: bool) -> ParseResult<Read> {
+    let mut source = Cow::Borrowed(source);
     let mut defined: Vec<(String, MacroDefinition)> = Vec::new();
     let mut unknown = Vec::new();
     loop {
-        match parse_literal_text(source, has_comments, &defined) {
+        match parse_literal_text(&source, has_comments, &defined) {
             Ok(nodes) => return Ok(Read { nodes, unknown }),
             Err(error) => {
+                if let Some(readable) = colors::without_refused(&source, &error) {
+                    source = Cow::Owned(readable);
+                    continue;
+                }
                 if let Some(environments) = more_commands::environments(&error.message)
                     && !defined.iter().any(|(known, _)| known == r"\begin")
                 {

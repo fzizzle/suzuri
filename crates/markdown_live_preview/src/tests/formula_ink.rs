@@ -42,6 +42,30 @@ pub(super) fn painted(cx: &mut EditorTestContext) -> Vec<Hsla> {
 }
 
 #[gpui::test]
+async fn test_the_frame_of_a_part_is_quiet_on_every_page(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state("ˇTop\n\n$$\n\\boxed{a = b}, \\quad c = d\n$$\n\nEnd\n");
+    cx.executor().run_until_parked();
+    for is_read in [false, true] {
+        if is_read {
+            cx.dispatch_action(crate::reading::ToggleReadingMode);
+            cx.executor().run_until_parked();
+        }
+        for (ground, ink) in [(0x121314, 0xe4e3ec), (0xffffff, 0x1b1b2b)] {
+            turn_page(ground, ink, &mut cx);
+            let page = cx.update(|_, cx| page_colors(cx));
+            let quiet = page.ink.opacity(crate::formula_ink::FRAME_SHARE);
+            let colors = painted(&mut cx);
+            assert!(is_painted(page.ink, &colors), "{ground:x}, {is_read}");
+            assert!(is_painted(quiet, &colors), "{ground:x}, {is_read}");
+            // It is still to be seen.
+            let seen = page.ground.blend(quiet);
+            assert!(suzuri_ink::contrast(seen, page.ground) >= 3., "{ground:x}");
+        }
+    }
+}
+
+#[gpui::test]
 async fn test_a_formula_has_its_colors_on_every_page(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;
     cx.cx

@@ -1,9 +1,9 @@
 //! A drawing that is written in the note itself, `<svg>…</svg>`. It is drawn as a picture file is,
 //! by the same renderer: no script runs, and nothing is fetched.
 
-use std::{borrow::Cow, ops::Range, sync::Arc};
+use std::{borrow::Cow, ops::Range};
 
-use gpui::{Entity, ImageSource};
+use gpui::{App, Entity, ImageSource, Window};
 use multi_buffer::{MultiBufferOffset, ToOffset as _, ToPoint as _};
 use pdf_viewer::lamp_pictures;
 use suzuri_ink::{DrawingCache, WrittenDrawing};
@@ -40,12 +40,12 @@ pub(crate) fn drawing_source(
 ) -> ImageSource {
     let drawing = drawing.clone();
     let drawing_cache = drawing_cache.clone();
-    ImageSource::Custom(Arc::new(move |window, cx| {
+    ImageSource::from(move |window: &mut Window, cx: &mut App| {
         let page = lamp_pictures::page_colors(cx);
         drawing_cache.update(cx, |drawing_cache, cx| {
             drawing_cache.load_written(&drawing, page, window, cx)
         })
-    }))
+    })
 }
 
 /// How long the drawing at the start of `text` is, with the drawings in it.

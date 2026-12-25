@@ -166,6 +166,25 @@ fn test_answers_further_down_are_empty_as_the_second_file_says() {
 }
 
 #[test]
+fn test_a_box_around_a_part_of_a_row_hides_nothing_else() {
+    let note = |row: &str| {
+        format!(
+            "# A spring\n\n**Step 1, pull.** So it is:\n\n$${row}$$\n\n\
+             **Step 2, on.** With $\\frac{{F}}{{17k}}$ and $\\frac{{k}}{{23c}}$ go on:\n\nDone.\n"
+        )
+    };
+    for row in [
+        r"\boxed{u = \frac{F}{17k}}, \qquad \alpha = \frac{k}{23c}",
+        r"\alpha = \frac{k}{23c}, \qquad \boxed{u = \frac{F}{17k}}.",
+        r"\boxed{u = \frac{F}{17k}} \qquad \boxed{\alpha = \frac{k}{23c}}",
+    ] {
+        let sheet = sheet_of(&note(row), "A spring", &[true, false], "{}").markdown;
+        assert!(!sheet.contains("17k") && !sheet.contains("23c"), "{sheet}");
+        assert!(sheet.contains("go on"), "{sheet}");
+    }
+}
+
+#[test]
 fn test_there_are_lines_enough_for_each_working() {
     let sheet = sheet_of(SHELF, "Bending", &[true; 6], "{}");
     let lines = lines_for_pen(&sheet);

@@ -11279,6 +11279,7 @@ dependencies = [
  "ratex-svg",
  "ratex-types",
  "resvg",
+ "svgtypes",
  "usvg",
 ]
 

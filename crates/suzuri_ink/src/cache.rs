@@ -590,20 +590,18 @@ mod tests {
     }
 
     impl Render for ProbeView {
-        #[allow(
-            clippy::arc_with_non_send_sync,
-            reason = "`ImageSource` asks for an `Arc`"
-        )]
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             let cache = self.cache.clone();
             let file = Arc::clone(&self.file);
             let page = self.page;
             let last_result = Rc::clone(&self.last_result);
-            img(ImageSource::Custom(Arc::new(move |window, cx| {
-                let res = cache.update(cx, |cache, cx| cache.load(&file, page, window, cx));
-                *last_result.borrow_mut() = res.clone();
-                res
-            })))
+            img(ImageSource::from(
+                move |window: &mut Window, cx: &mut App| {
+                    let res = cache.update(cx, |cache, cx| cache.load(&file, page, window, cx));
+                    *last_result.borrow_mut() = res.clone();
+                    res
+                },
+            ))
         }
     }
 
@@ -948,21 +946,19 @@ mod tests {
     }
 
     impl Render for WrittenView {
-        #[allow(
-            clippy::arc_with_non_send_sync,
-            reason = "`ImageSource` asks for an `Arc`"
-        )]
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             let (cache, drawing) = (self.cache.clone(), self.drawing.clone());
             let result = Rc::clone(&self.result);
-            img(ImageSource::Custom(Arc::new(move |window, cx| {
-                let page = dark_page(0x121314);
-                let loaded = cache.update(cx, |cache, cx| {
-                    cache.load_written(&drawing, page, window, cx)
-                });
-                *result.borrow_mut() = loaded.clone();
-                loaded
-            })))
+            img(ImageSource::from(
+                move |window: &mut Window, cx: &mut App| {
+                    let page = dark_page(0x121314);
+                    let loaded = cache.update(cx, |cache, cx| {
+                        cache.load_written(&drawing, page, window, cx)
+                    });
+                    *result.borrow_mut() = loaded.clone();
+                    loaded
+                },
+            ))
         }
     }
 
