@@ -1052,6 +1052,7 @@ impl DisplayMap {
                     type_tag: base_placeholder.type_tag,
                     collapsed_text: Some(collapsed_text),
                     hangs_line: false,
+                    breaks_line: false,
                 }
             } else {
                 base_placeholder.clone()
@@ -5934,6 +5935,7 @@ pub mod tests {
             constrain_width: false,
             measured_width: Some(px(0.)),
             hangs_line: false,
+            breaks_line: false,
         };
         for text in ["\u{200b}", "before\u{200b}after"] {
             let chunks = HighlightedChunk {

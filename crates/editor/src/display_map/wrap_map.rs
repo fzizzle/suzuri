@@ -6,7 +6,7 @@ use super::{
     tab_map::{self, TabEdit, TabPoint, TabSnapshot},
 };
 
-use crate::hanging_lines;
+use crate::{broken_lines, hanging_lines};
 use collections::HashMap;
 use futures_lite::future::yield_now;
 use gpui::{
@@ -899,6 +899,9 @@ impl WrapSnapshot {
 
                 let mut line = String::new();
                 let mut line_fragments = Vec::new();
+                // SUZURI: Where in the line a row has to end, as an offset into its text and
+                // the number of fragments that stand before it. See `broken_lines`.
+                let mut breaks = Vec::new();
                 let mut remaining = None;
                 let mut chunks = new_tab_snapshot.chunks(
                     TabPoint::new(edit.new_rows.start, 0)..new_tab_snapshot.max_point(),
@@ -942,7 +945,15 @@ impl WrapSnapshot {
                             // as wide as the spaces.
                             let is_indentation =
                                 chunk.text.len() > 1 && chunk.text.bytes().all(|byte| byte == b' ');
-                            if let Some(renderer) =
+                            // SUZURI: A placeholder that ends its row is left out of what
+                            // is measured, so that it can never go to a row of its own.
+                            if chunk
+                                .renderer
+                                .as_ref()
+                                .is_some_and(|renderer| renderer.breaks_line)
+                            {
+                                breaks.push((line.len() + chunk.text.len(), line_fragments.len()));
+                            } else if let Some(renderer) =
                                 chunk.renderer.as_ref().filter(|_| !is_indentation)
                             {
                                 // SUZURI: a rendered chunk is drawn as one element, so it
@@ -986,15 +997,22 @@ impl WrapSnapshot {
                     let row = edit.new_rows.start + i as u32;
                     let scale = line_font_scales.get(&row).copied().unwrap_or(1.0);
                     let effective_wrap_width = wrap_width / scale.max(0.01);
-                    for boundary in line_wrapper.wrap_line(
-                        &line_fragments,
+                    // SUZURI: A line with breaks is wrapped part by part.
+                    for (ix, next_indent) in broken_lines::wrap_line(
+                        line_wrapper,
+                        &line,
+                        &mut line_fragments,
+                        &breaks,
                         effective_wrap_width,
                         indent_adjustment,
+                        || fragment_builder.text_width(" "),
                     ) {
-                        let wrapped = &line[prev_boundary_ix..boundary.ix];
-                        push_isomorphic(&mut edit_transforms, TextSummary::from(wrapped));
-                        edit_transforms.push(Transform::wrap(boundary.next_indent));
-                        prev_boundary_ix = boundary.ix;
+                        let wrapped = &line[prev_boundary_ix..ix];
+                        if !wrapped.is_empty() {
+                            push_isomorphic(&mut edit_transforms, TextSummary::from(wrapped));
+                        }
+                        edit_transforms.push(Transform::wrap(next_indent));
+                        prev_boundary_ix = ix;
                     }
 
                     if prev_boundary_ix < line.len() {
@@ -1006,6 +1024,7 @@ impl WrapSnapshot {
 
                     line.clear();
                     line_fragments.clear();
+                    breaks.clear();
                     if i % WRAP_YIELD_ROW_INTERVAL == WRAP_YIELD_ROW_INTERVAL - 1 {
                         yield_now().await;
                     }
@@ -1850,7 +1869,7 @@ fn consolidate_wrap_edits(edits: Vec<WrapEdit>) -> Vec<WrapEdit> {
 mod tests {
     use super::*;
     use crate::{
-        MultiBuffer,
+        FoldPlaceholder, MultiBuffer,
         display_map::{
             fold_map::{FoldMap, FoldSnapshot},
             inlay_map::InlayMap,
@@ -1860,6 +1879,7 @@ mod tests {
     };
     use futures::stream::StreamExt;
     use gpui::{LineFragment, px, test::observe};
+    use multi_buffer::MultiBufferOffset;
     use rand::prelude::*;
     use settings::SettingsStore;
     use std::{cmp, env, num::NonZeroU32};
@@ -2245,7 +2265,13 @@ mod tests {
                     });
                 }
                 20..=39 => {
-                    for (fold_snapshot, fold_edits) in fold_map.randomly_mutate(&mut rng) {
+                    // SUZURI: Some of the folds end their row.
+                    for (fold_snapshot, fold_edits) in
+                        fold_map.randomly_mutate_placing(&mut rng, |rng| FoldPlaceholder {
+                            breaks_line: rng.random_bool(0.5),
+                            ..FoldPlaceholder::test()
+                        })
+                    {
                         let (tabs_snapshot, tab_edits) =
                             tab_map.sync(fold_snapshot, fold_edits, tab_size);
                         let (mut snapshot, wrap_edits) =
@@ -2399,6 +2425,208 @@ mod tests {
         wrap_map.read_with(cx, |map, _| assert!(map.pending_edits.is_empty()));
     }
 
+    // SUZURI: begin. Placeholders that end their row, see `broken_lines`.
+
+    /// Stands for `<br>`: an empty concealment, which the fold map draws with a zero-width sign.
+    fn break_mark() -> FoldPlaceholder {
+        FoldPlaceholder {
+            collapsed_text: Some("\u{200b}".into()),
+            breaks_line: true,
+            merge_adjacent: false,
+            ..FoldPlaceholder::test()
+        }
+    }
+
+    struct Broken {
+        buffer: Entity<MultiBuffer>,
+        inlay_map: InlayMap,
+        fold_map: FoldMap,
+        tab_map: TabMap,
+        wrap_map: Entity<WrapMap>,
+        buffer_edits: text::Subscription<MultiBufferOffset>,
+    }
+
+    impl Broken {
+        /// `text`, with a break mark over each `<br>` in it.
+        fn new(text: &str, columns: f32, cx: &mut gpui::TestAppContext) -> Self {
+            init_test(cx);
+            let marks = text
+                .match_indices("<br>")
+                .map(|(start, mark)| (start..start + mark.len(), break_mark()))
+                .collect();
+            Self::folded(text, marks, columns, cx)
+        }
+
+        fn folded(
+            text: &str,
+            folds: Vec<(Range<usize>, FoldPlaceholder)>,
+            columns: f32,
+            cx: &mut gpui::TestAppContext,
+        ) -> Self {
+            let buffer = cx.update(|cx| MultiBuffer::build_simple(text, cx));
+            let buffer_edits = buffer.update(cx, |buffer, _| buffer.subscribe());
+            let snapshot = buffer.read_with(cx, |buffer, cx| buffer.snapshot(cx));
+            let (inlay_map, inlay_snapshot) = InlayMap::new(snapshot);
+            let (mut fold_map, _) = FoldMap::new(inlay_snapshot.clone());
+            let (mut writer, _, _) = fold_map.write(inlay_snapshot, Vec::new());
+            let (fold_snapshot, _) = writer.fold(
+                folds
+                    .into_iter()
+                    .map(|(range, placeholder)| {
+                        (
+                            MultiBufferOffset(range.start)..MultiBufferOffset(range.end),
+                            placeholder,
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            );
+            let (tab_map, tab_snapshot) = TabMap::new(fold_snapshot, 4.try_into().unwrap());
+            let font = test_font();
+            let font_size = px(14.0);
+            let width = cx.read(|cx| {
+                LineFragmentBuilder::new(cx.text_system().clone(), &font, font_size).text_width("a")
+            }) * columns
+                // Widths that are summed up are a hair off.
+                + px(0.01);
+            let (wrap_map, _) =
+                cx.update(|cx| WrapMap::new(tab_snapshot, font, font_size, Some(width), cx));
+            cx.run_until_parked();
+            Self {
+                buffer,
+                inlay_map,
+                fold_map,
+                tab_map,
+                wrap_map,
+                buffer_edits,
+            }
+        }
+
+        /// Brings the maps up to the buffer.
+        fn sync(&mut self, cx: &mut gpui::TestAppContext) {
+            let snapshot = self.buffer.read_with(cx, |buffer, cx| buffer.snapshot(cx));
+            let (inlay_snapshot, inlay_edits) = self
+                .inlay_map
+                .sync(snapshot, self.buffer_edits.consume().into_inner());
+            let (fold_snapshot, fold_edits) = self.fold_map.read(inlay_snapshot, inlay_edits);
+            self.wrap(fold_snapshot, fold_edits, cx);
+        }
+
+        fn wrap(
+            &mut self,
+            fold_snapshot: FoldSnapshot,
+            fold_edits: Vec<crate::display_map::fold_map::FoldEdit>,
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let (tab_snapshot, tab_edits) =
+                self.tab_map
+                    .sync(fold_snapshot, fold_edits, 4.try_into().unwrap());
+            self.wrap_map
+                .update(cx, |map, cx| map.sync(tab_snapshot, tab_edits, cx));
+            cx.run_until_parked();
+        }
+
+        fn snapshot(&self, cx: &mut gpui::TestAppContext) -> WrapSnapshot {
+            self.wrap_map.update(cx, |map, cx| {
+                let tab_snapshot = map.snapshot.tab_snapshot.clone();
+                map.sync(tab_snapshot, Vec::new(), cx).0
+            })
+        }
+
+        /// The rows as they are drawn, without the zero-width signs.
+        fn rows(&self, cx: &mut gpui::TestAppContext) -> Vec<String> {
+            self.snapshot(cx)
+                .text()
+                .replace('\u{200b}', "")
+                .split('\n')
+                .map(str::to_string)
+                .collect()
+        }
+    }
+
+    #[gpui::test]
+    fn test_a_placeholder_can_end_its_row(cx: &mut gpui::TestAppContext) {
+        let lines = Broken::new("ab<br>cd", 40., cx);
+        assert_eq!(lines.rows(cx), ["ab", "cd"]);
+        let snapshot = lines.snapshot(cx);
+        assert_eq!(
+            snapshot.make_wrap_point(Point::new(0, 2), Bias::Left),
+            WrapPoint::new(WrapRow(0), 2)
+        );
+        assert_eq!(
+            snapshot.make_wrap_point(Point::new(0, 6), Bias::Left),
+            WrapPoint::new(WrapRow(1), 0)
+        );
+
+        // With nothing after it, the row that follows is empty, in the middle and at the end.
+        let lines = Broken::new("ab<br>\ncd<br>", 40., cx);
+        assert_eq!(lines.rows(cx), ["ab", "", "cd", ""]);
+    }
+
+    #[gpui::test]
+    fn test_a_broken_line_keeps_its_indent(cx: &mut gpui::TestAppContext) {
+        let lines = Broken::new("    aaaa<br>bbbb cccc", 10., cx);
+        assert_eq!(lines.rows(cx), ["    aaaa", "    bbbb ", "    cccc"]);
+
+        init_test(cx);
+        let hang = FoldPlaceholder {
+            collapsed_text: Some(" ".into()),
+            hangs_line: true,
+            merge_adjacent: false,
+            ..FoldPlaceholder::test()
+        };
+        let lines = Broken::folded(
+            "- words<br>more",
+            vec![(1..2, hang), (7..11, break_mark())],
+            40.,
+            cx,
+        );
+        assert_eq!(lines.rows(cx), ["- words", "  more"]);
+    }
+
+    #[gpui::test]
+    fn test_two_breaks_leave_an_empty_row(cx: &mut gpui::TestAppContext) {
+        let lines = Broken::new("ab<br><br>cd", 40., cx);
+        assert_eq!(lines.rows(cx), ["ab", "", "cd"]);
+    }
+
+    #[gpui::test]
+    fn test_a_break_at_the_full_width_makes_no_empty_row(cx: &mut gpui::TestAppContext) {
+        let lines = Broken::new("abcdefgh<br>ij", 8., cx);
+        assert_eq!(lines.rows(cx), ["abcdefgh", "ij"]);
+
+        // Nor does the mark go to a row of its own behind an element that is too wide.
+        let wide = FoldPlaceholder {
+            collapsed_text: Some("wwwwwwwwwwww".into()),
+            merge_adjacent: false,
+            ..FoldPlaceholder::test()
+        };
+        let lines = Broken::folded("x<br>ij", vec![(0..1, wide), (1..5, break_mark())], 8., cx);
+        assert_eq!(lines.rows(cx), ["wwwwwwwwwwww", "ij"]);
+    }
+
+    #[gpui::test]
+    fn test_typing_before_a_break_keeps_it(cx: &mut gpui::TestAppContext) {
+        let mut lines = Broken::new("ab<br>cd", 40., cx);
+        lines.buffer.update(cx, |buffer, cx| {
+            buffer.edit(
+                [(MultiBufferOffset(1)..MultiBufferOffset(1), "xy")],
+                None,
+                cx,
+            )
+        });
+        lines.sync(cx);
+        assert_eq!(lines.rows(cx), ["axyb", "cd"]);
+
+        let buffer = lines.buffer.read_with(cx, |buffer, cx| buffer.snapshot(cx));
+        let (inlay_snapshot, _) = lines.inlay_map.sync(buffer, Vec::new());
+        let (mut writer, _, _) = lines.fold_map.write(inlay_snapshot, Vec::new());
+        let (snapshot, edits) =
+            writer.unfold_intersecting([MultiBufferOffset(4)..MultiBufferOffset(8)], true);
+        lines.wrap(snapshot, edits, cx);
+        assert_eq!(lines.rows(cx), ["axyb<br>cd"]);
+    }
+    // SUZURI: end
+
     fn init_test(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             let settings = SettingsStore::test(cx);
@@ -2417,7 +2645,9 @@ mod tests {
         if let Some(wrap_width) = wrap_width {
             // SUZURI: begin. The wrap map lays out a rendered chunk (a fold placeholder)
             // as one unbreakable element, so the reference must too.
-            let mut row_fragments = vec![Vec::new()];
+            // Each line is a list of parts, which a placeholder with `breaks_line` ends.
+            let mut row_parts = vec![vec![(0, Vec::new())]];
+            let mut line_len = 0;
             for chunk in tab_snapshot.chunks(
                 TabPoint::zero()..tab_snapshot.max_point(),
                 LanguageAwareStyling {
@@ -2426,40 +2656,73 @@ mod tests {
                 },
                 Highlights::default(),
             ) {
-                if chunk.renderer.is_some() {
+                if let Some(renderer) = chunk.renderer.as_ref() {
                     let width = fragment_builder.text_width(chunk.text);
-                    if let Some(fragments) = row_fragments.last_mut() {
-                        fragments.push(LineFragment::element(width, chunk.text.len()));
+                    line_len += chunk.text.len();
+                    if let Some(parts) = row_parts.last_mut() {
+                        if renderer.breaks_line {
+                            parts.push((line_len, Vec::new()));
+                        } else if let Some((_, fragments)) = parts.last_mut() {
+                            fragments.push(LineFragment::element(width, chunk.text.len()));
+                        }
                     }
                     continue;
                 }
                 for (ix, text) in chunk.text.split('\n').enumerate() {
                     if ix > 0 {
-                        row_fragments.push(Vec::new());
+                        row_parts.push(vec![(0, Vec::new())]);
+                        line_len = 0;
                     }
-                    if let Some(fragments) = row_fragments.last_mut() {
+                    line_len += text.len();
+                    if let Some((_, fragments)) =
+                        row_parts.last_mut().and_then(|parts| parts.last_mut())
+                    {
                         fragments.push(LineFragment::text(text));
                     }
                 }
             }
             // SUZURI: end
             let mut wrapped_text = String::new();
-            for ((row, line), fragments) in tab_snapshot
-                .text()
-                .split('\n')
-                .enumerate()
-                .zip(&row_fragments)
-            {
+            for ((row, line), parts) in tab_snapshot.text().split('\n').enumerate().zip(row_parts) {
                 if row > 0 {
                     wrapped_text.push('\n');
                 }
 
                 let mut prev_ix = 0;
-                for boundary in line_wrapper.wrap_line(fragments, wrap_width, indent_adjustment) {
-                    wrapped_text.push_str(&line[prev_ix..boundary.ix]);
-                    wrapped_text.push('\n');
-                    wrapped_text.push_str(&" ".repeat(boundary.next_indent as usize));
-                    prev_ix = boundary.ix;
+                let indent = match indent_adjustment {
+                    IndentAdjustment::NoIndent => 0,
+                    _ => crate::broken_lines::indent(
+                        line,
+                        indent_adjustment,
+                        wrap_width,
+                        fragment_builder.text_width(" "),
+                    ),
+                };
+                let spaces = " ".repeat(indent as usize);
+                for (part, (start, fragments)) in parts.into_iter().enumerate() {
+                    let mut push_row = |ix: usize, indent: u32| {
+                        wrapped_text.push_str(&line[prev_ix..ix]);
+                        wrapped_text.push('\n');
+                        wrapped_text.push_str(&" ".repeat(indent as usize));
+                        prev_ix = ix;
+                    };
+                    let (fragments, adjustment, lead) = if part == 0 {
+                        (fragments, indent_adjustment, 0)
+                    } else {
+                        push_row(start, indent);
+                        let mut indented = vec![LineFragment::text(&spaces)];
+                        indented.extend(fragments);
+                        let adjustment = match indent_adjustment {
+                            IndentAdjustment::NoIndent => IndentAdjustment::NoIndent,
+                            _ => IndentAdjustment::SameIndent,
+                        };
+                        (indented, adjustment, spaces.len())
+                    };
+                    for boundary in line_wrapper.wrap_line(&fragments, wrap_width, adjustment) {
+                        if boundary.ix > lead {
+                            push_row(start + boundary.ix - lead, boundary.next_indent);
+                        }
+                    }
                 }
                 wrapped_text.push_str(&line[prev_ix..]);
             }

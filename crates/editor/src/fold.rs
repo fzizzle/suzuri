@@ -1044,6 +1044,7 @@ impl Editor {
                 type_tag: Some(type_id),
                 collapsed_text: None,
                 hangs_line: false,
+                breaks_line: false,
             };
             let creases = new_newlines
                 .into_iter()

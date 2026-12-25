@@ -52,6 +52,7 @@ pub mod split_editor_view;
 mod aim; // SUZURI
 mod blocks_ahead; // SUZURI
 mod bookmarks;
+mod broken_lines; // SUZURI
 #[cfg(test)]
 mod code_completion_tests;
 #[cfg(test)]

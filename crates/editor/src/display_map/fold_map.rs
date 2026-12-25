@@ -39,6 +39,8 @@ pub struct FoldPlaceholder {
     /// SUZURI: If true, the rows the line is wrapped to begin under the end of this fold. See
     /// `hanging_lines`.
     pub hangs_line: bool,
+    /// SUZURI: If true, what follows this fold in its line begins a new row. See `broken_lines`.
+    pub breaks_line: bool,
 }
 
 impl Default for FoldPlaceholder {
@@ -50,6 +52,7 @@ impl Default for FoldPlaceholder {
             type_tag: None,
             collapsed_text: None,
             hangs_line: false,
+            breaks_line: false,
         }
     }
 }
@@ -84,6 +87,7 @@ impl FoldPlaceholder {
             type_tag: None,
             collapsed_text: None,
             hangs_line: false,
+            breaks_line: false,
         }
     }
 }
@@ -105,6 +109,7 @@ impl PartialEq for FoldPlaceholder {
             && self.constrain_width == other.constrain_width
             && self.collapsed_text == other.collapsed_text
             && self.hangs_line == other.hangs_line
+            && self.breaks_line == other.breaks_line
     }
 }
 
@@ -802,6 +807,7 @@ impl FoldMap {
                                         constrain_width: fold.placeholder.constrain_width,
                                         measured_width: self.snapshot.fold_width(&fold_id),
                                         hangs_line: fold.placeholder.hangs_line,
+                                        breaks_line: fold.placeholder.breaks_line,
                                     },
                                 }),
                             },
@@ -1853,6 +1859,8 @@ pub struct ChunkRenderer {
     pub measured_width: Option<Pixels>,
     /// SUZURI: See [`FoldPlaceholder::hangs_line`].
     pub hangs_line: bool,
+    /// SUZURI: See [`FoldPlaceholder::breaks_line`].
+    pub breaks_line: bool,
 }
 
 pub struct ChunkRendererContext<'a, 'b> {
@@ -3030,6 +3038,15 @@ mod tests {
             &mut self,
             rng: &mut impl Rng,
         ) -> Vec<(FoldSnapshot, Vec<FoldEdit>)> {
+            self.randomly_mutate_placing(rng, |_| FoldPlaceholder::test())
+        }
+
+        /// SUZURI: Like `randomly_mutate`, with each new fold drawn as `placeholder` says.
+        pub(crate) fn randomly_mutate_placing<R: Rng>(
+            &mut self,
+            rng: &mut R,
+            placeholder: impl Fn(&mut R) -> FoldPlaceholder,
+        ) -> Vec<(FoldSnapshot, Vec<FoldEdit>)> {
             let mut snapshot_edits = Vec::new();
             match rng.random_range(0..=100) {
                 0..=39 if !self.snapshot.folds.is_empty() => {
@@ -3063,7 +3080,7 @@ mod tests {
                         );
                         let start =
                             buffer.clip_offset(rng.random_range(MultiBufferOffset(0)..=end), Left);
-                        to_fold.push((start..end, FoldPlaceholder::test()));
+                        to_fold.push((start..end, placeholder(rng)));
                     }
                     log::info!("folding {:?}", to_fold);
                     let (mut writer, snapshot, edits) = self.write(inlay_snapshot, vec![]);
