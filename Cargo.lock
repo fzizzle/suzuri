@@ -18912,30 +18912,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "suzuri_kept"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "collections",
- "encoding_rs",
- "file_content",
- "fs",
- "futures 0.3.34",
- "gpui",
- "imara-diff",
- "libc",
- "log",
- "parking_lot",
- "rustix",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "text",
- "util",
-]
-
-[[package]]
 name = "suzuri_evening"
 version = "0.1.0"
 dependencies = [
@@ -18965,6 +18941,30 @@ dependencies = [
  "workspace",
  "zed_actions",
  "zlog",
+]
+
+[[package]]
+name = "suzuri_kept"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "collections",
+ "encoding_rs",
+ "file_content",
+ "fs",
+ "futures 0.3.34",
+ "gpui",
+ "imara-diff",
+ "libc",
+ "log",
+ "parking_lot",
+ "rustix",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "text",
+ "util",
 ]
 
 [[package]]
