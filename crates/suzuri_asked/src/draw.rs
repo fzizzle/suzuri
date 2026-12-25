@@ -146,9 +146,22 @@ impl NoteAsked {
         {
             question.y = bounds.center().y;
         }
+        // Study has the page, and only the keys are still here.
+        let is_away = self
+            .question
+            .as_ref()
+            .is_some_and(|question| question.makes_room(now) && question.show.at(now) <= 0.);
+        if is_away {
+            things.push(self.with_keys(div(), true, cx).into_any_element());
+            moves |= self
+                .question
+                .as_ref()
+                .is_some_and(|question| question.show.moves(now));
+        }
         let question = self
             .question
             .as_ref()
+            .filter(|_| !is_away)
             .or(self.going.as_ref().map(|(question, _)| question));
         // Study has things in the same margin, and nothing is written over them. It has drawn
         // this frame already.
@@ -274,7 +287,11 @@ impl NoteAsked {
                 let home = (question.y - room.top() - first_line / 2.).clamp(least, lowest);
                 // Once it stands aside it stays there, also when its own place is free again.
                 let before = (home + question.aside.get()).clamp(least, lowest);
-                let clear = clear_place(before, home, height, least..lowest, &taken);
+                let clear = if question.makes_room(now) {
+                    Some(before)
+                } else {
+                    clear_place(before, home, height, least..lowest, &taken)
+                };
                 let top = clear.unwrap_or(before);
                 question.aside.set(top - home);
                 let slide = px(-8.) * (1. - shows);

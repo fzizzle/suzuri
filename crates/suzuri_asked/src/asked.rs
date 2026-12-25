@@ -21,14 +21,14 @@ use gpui::{
 use language::TransactionId;
 use markdown_live_preview::{
     FormulaText, LayerElements, LayerOwner, PageLayer, RowLine, TextPart, Thing, bounds_of,
-    choose_row, chosen_row, covered_from, formulas_on_page, is_note_partly_off_page,
-    layer_takes_click, light_formulas, ranges_kept_from_view, reading::is_reading, row_meant,
-    set_layer_formulas, set_page_layer, was_pressed_when_chosen,
+    choose_row, chosen_row, covered_from, dismiss_page_layer, formulas_on_page,
+    is_note_partly_off_page, layer_takes_click, light_formulas, ranges_kept_from_view,
+    reading::is_reading, row_meant, set_layer_formulas, set_page_layer, was_pressed_when_chosen,
 };
 use math_render::MathStyle;
 use multi_buffer::{Anchor, ToOffset as _};
 use suzuri_claude::{INSTALL_PAGE, Problem, find, sign_in_task};
-use suzuri_study::{KeptReason, one_line};
+use suzuri_study::{KeptReason, hold_row, let_go_of_row, one_line};
 use util::ResultExt as _;
 
 use crate::{
@@ -265,8 +265,14 @@ impl From<&KeptReason> for AgentAnswer {
 /// The key that shows the place.
 enum Hold {
     Free,
-    Waiting { _timer: Task<()> },
+    Waiting {
+        _timer: Task<()>,
+    },
     Looking,
+    /// Study shows the row, and the question has stepped aside.
+    Row,
+    /// Down, and nothing more until it is let go.
+    Spent,
 }
 
 /// The page is at the place that says it.
@@ -336,6 +342,8 @@ pub(crate) struct Question {
     pub said_at: Option<(Thing, bool)>,
     pub texts: Texts,
     hold: Hold,
+    /// When it comes back after study has shown the row, once that is gone.
+    back_at: Option<Instant>,
     pub visit: Option<Visit>,
     /// How much of the page is dimmed around the place.
     pub dim: Tween,
@@ -507,6 +515,9 @@ impl NoteAsked {
         if self.is_kept_from_view(cx) {
             return;
         }
+        if self.question.as_ref().is_some_and(Question::is_aside) {
+            return;
+        }
         if let Some(question) = &mut self.question
             && question.visit.is_none()
             && !question.is_stale
@@ -636,6 +647,7 @@ impl NoteAsked {
             said_at: None,
             texts: Texts::default(),
             hold: Hold::Free,
+            back_at: None,
             visit: None,
             dim: Tween::still(0., now),
             show,
@@ -791,6 +803,11 @@ impl NoteAsked {
         let Some(question) = &mut self.question else {
             return;
         };
+        if question.is_aside() {
+            // The next name of the row.
+            cx.propagate();
+            return;
+        }
         if question.visit.is_some() {
             return;
         }
@@ -821,7 +838,15 @@ impl NoteAsked {
         let Some(question) = &mut self.question else {
             return;
         };
-        if question.visit.is_some() || matches!(question.hold, Hold::Waiting { .. }) {
+        if question.is_aside() {
+            // The names stay, or the agent is asked about the row. The page stays where it is.
+            question.lifted = None;
+            self.go_home(window, cx);
+            cx.propagate();
+            return;
+        }
+        let is_going = question.said_at.is_some() && matches!(question.hold, Hold::Waiting { .. });
+        if question.visit.is_some() || is_going {
             self.stay(cx);
             return;
         }
@@ -1132,7 +1157,7 @@ impl NoteAsked {
         let Some(question) = &mut self.question else {
             return;
         };
-        if question.visit.is_some() {
+        if question.visit.is_some() || question.is_aside() {
             return;
         }
         if question.stage == Stage::Asking {
@@ -1153,7 +1178,7 @@ impl NoteAsked {
         let Some(question) = &mut self.question else {
             return;
         };
-        if text.trim().is_empty() || question.visit.is_some() {
+        if text.trim().is_empty() || question.visit.is_some() || question.is_aside() {
             return;
         }
         if question.stage == Stage::Asking {
@@ -1174,18 +1199,54 @@ impl NoteAsked {
         let Some(question) = &mut self.question else {
             return;
         };
-        if question.said_at.is_none()
-            || question.visit.is_some()
-            || !matches!(question.hold, Hold::Free)
-        {
+        if question.visit.is_some() || !matches!(question.hold, Hold::Free) {
+            return;
+        }
+        if question.is_typed() {
+            if !question.typed.ends_with(' ') {
+                question.typed.push(' ');
+                self.changed(cx);
+            }
             return;
         }
         question.hold = Hold::Waiting {
             _timer: cx.spawn_in(window, async move |note, cx| {
                 cx.background_executor().timer(HOLD).await;
-                in_window(&note, cx, |note, window, cx| note.go_there(window, cx));
+                in_window(&note, cx, |note, window, cx| {
+                    note.held_long_enough(window, cx);
+                });
             }),
         };
+    }
+
+    fn held_long_enough(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(editor), Some(question)) = (&self.editor.upgrade(), &mut self.question) else {
+            return;
+        };
+        if question.said_at.is_some() {
+            self.go_there(window, cx);
+        } else if question.is_typed() {
+            question.hold = Hold::Free;
+        } else if hold_row(editor, window, cx) {
+            let now = cx.background_executor().now();
+            question.hold = Hold::Row;
+            question.show.go(0., now, lasting(GO, cx), now);
+            self.changed(cx);
+        } else {
+            question.hold = Hold::Spent;
+        }
+    }
+
+    /// The row is not looked at any more, and the question comes back to its place.
+    fn come_back_from_row(&mut self, hold: Hold, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        if let Some(question) = &mut self.question {
+            question.hold = hold;
+            let back = now + GO;
+            question.back_at = Some(back);
+            question.show.go(1., back, lasting(COME, cx), now);
+        }
+        self.changed(cx);
     }
 
     fn go_there(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1265,6 +1326,13 @@ impl NoteAsked {
         let Some(question) = &mut self.question else {
             return;
         };
+        if question.is_aside() {
+            if let Some(editor) = self.editor.upgrade() {
+                let_go_of_row(&editor, window, cx);
+            }
+            self.come_back_from_row(Hold::Free, cx);
+            return;
+        }
         question.hold = Hold::Free;
         if question.visit.as_ref().is_some_and(|visit| !visit.stays) {
             self.come_back(window, cx);
@@ -1273,10 +1341,17 @@ impl NoteAsked {
 
     // --- The end ---
 
-    /// Escape: back from the place, or else the question goes.
+    /// Escape: back from the row or the place, or else the question goes.
     pub(crate) fn put_away(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.question.is_none() {
+        let Some(question) = &self.question else {
             return false;
+        };
+        if question.is_aside() {
+            if let Some(editor) = self.editor.upgrade() {
+                dismiss_page_layer(&editor, LayerOwner::Study, window, cx);
+            }
+            self.come_back_from_row(Hold::Spent, cx);
+            return true;
         }
         if !self.come_back(window, cx) {
             self.go_home(window, cx);
@@ -1399,7 +1474,8 @@ impl NoteAsked {
                 .as_ref()
                 .map(|sign| formula_text(&format!("${}$", one_line(&sign.tex))));
             // What is only offered is not lit.
-            let lit = question.is_meant().then_some(shown).flatten();
+            let is_lit = question.is_meant() && !question.is_aside();
+            let lit = is_lit.then_some(shown).flatten();
             question.lit = lit.as_ref().map(|sign| sign.key.clone());
             lit
         });
@@ -1824,6 +1900,21 @@ impl Question {
         }
         let here = self.signs.iter().collect::<Vec<_>>();
         reading.find_typed(&self.typed, &here)
+    }
+
+    /// Whether study shows the row instead.
+    pub fn is_aside(&self) -> bool {
+        matches!(self.hold, Hold::Row)
+    }
+
+    /// Whether study has the page, or what it showed is still going.
+    pub fn makes_room(&self, now: Instant) -> bool {
+        self.is_aside() || self.back_at.is_some_and(|back| now < back)
+    }
+
+    /// Whether the reader is writing what to ask about.
+    fn is_typed(&self) -> bool {
+        self.stage == Stage::Asking && !self.typed.is_empty()
     }
 
     /// Whether the reader chose the sign, or it is only offered.

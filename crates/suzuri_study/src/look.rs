@@ -167,6 +167,29 @@ fn act(
     note.is_some_and(|note| note.update(cx, action))
 }
 
+/// Shows at once what Space held shows, for a layer that has the keys itself and has told a tap
+/// from it. Returns whether it shows anything.
+pub fn hold_row(editor: &Entity<Editor>, window: &mut Window, cx: &mut App) -> bool {
+    act(&editor.downgrade(), cx, |note, cx| {
+        note.space_down(window, cx);
+        note.held_long_enough(cx);
+        let is_looking = matches!(note.key, Key::Looking);
+        if !is_looking {
+            note.key = Key::Free;
+        }
+        is_looking
+    })
+}
+
+/// The key of [`hold_row`] is let go.
+pub fn let_go_of_row(editor: &Entity<Editor>, window: &mut Window, cx: &mut App) {
+    act(&editor.downgrade(), cx, |note, cx| {
+        let key = note.held_key.clone();
+        note.key_up(&key, window, cx);
+        true
+    });
+}
+
 pub(crate) struct StudyAddon {
     pub(crate) note: Entity<NoteStudy>,
     is_reading: bool,

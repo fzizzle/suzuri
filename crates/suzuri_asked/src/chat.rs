@@ -75,7 +75,9 @@ impl NoteAsked {
     /// Whether the key opens the chat now. Before there is an answer it types an a.
     pub(crate) fn is_chat_near(&self, cx: &App) -> bool {
         self.question.as_ref().is_some_and(|question| {
-            question.visit.is_none() && !matches!(question.stage, Stage::Asking | Stage::Waiting)
+            question.visit.is_none()
+                && !question.is_aside()
+                && !matches!(question.stage, Stage::Asking | Stage::Waiting)
         }) && self.has_chat(cx)
     }
 

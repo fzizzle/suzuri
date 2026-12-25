@@ -1,12 +1,13 @@
 //! Asks about signs of an invented note without a window on the desktop, and
 //! keeps the pictures: by night, by day and in a narrow window.
 //!
-//!     asked_stills <folder> [narrow|margin|derivative|agent|agent-narrow|row|row-narrow]
+//!     asked_stills <folder> [narrow|margin|derivative|agent|agent-narrow|row|row-narrow|aside|aside-narrow]
 //!
 //! `margin` draws what a look of study has beside the page, with a kept answer and a question.
 //! `derivative` asks about a letter of one and then about the whole.
 //! `agent` asks what the note does not say. A stand-in answers, and nobody is called.
 //! `row` holds Space on rows that little is noted about, and asks why one follows.
+//! `aside` holds Space while a question is open, and goes on writing after its answer is kept.
 
 use std::{
     cell::RefCell,
@@ -172,6 +173,18 @@ const CRATE_STEP: &str = r#"{"study": 1, "rows": [
     {"row": "@1{S} &= m @2{(g + a)}"},
     {"row": "@1{S} &= m g \\left( 1 + \\frac{a}{g} \\right) \\end{aligned}", "why": "So the pull is the weight and a little more.", "under": 1}
 ]}"#;
+
+const STRUCK: &str = indoc! {r"
+    # Heat in a wall
+
+    The wall is steady and nothing flows through it:
+
+    $$
+    \cancelto{(1)}{c \frac{\partial T}{\partial t}} + \cancelto{(2)}{c\, u \frac{\partial T}{\partial x}} = k \frac{\partial^2 T}{\partial x^2} + \cancel{p}
+    $$
+
+    So the profile is a straight line.
+"};
 
 /// Says what the picture needs, after a while.
 struct StandIn(Rc<RefCell<Result<AgentReply, Problem>>>);
@@ -390,16 +403,58 @@ impl Studio {
     }
 }
 
+/// In both themes.
+fn both(studio: &mut Studio, name: &str) -> Result<()> {
+    for (theme, title) in [("light", "Suzuri Light"), ("dark", "Suzuri Dark")] {
+        studio.wear(title);
+        studio.go_on(200);
+        studio.keep(&format!("{name}-{theme}.png"))?;
+    }
+    Ok(())
+}
+
+/// A question that makes room for the row while Space is held, and the same page written again.
+fn aside(studio: &mut Studio, notes: &Path, wide: &str) -> Result<()> {
+    studio.read(&notes.join("Named.md"))?;
+    studio.go_on(600);
+    let formula = studio.formula(1);
+    studio.click(formula.center());
+    studio.go_on(300);
+    studio.key("?");
+    studio.key("a");
+    studio.key("enter");
+    studio.go_on(1500);
+    both(studio, &format!("{wide}s1-asked"))?;
+    studio.key("space");
+    studio.go_on(3000);
+    both(studio, &format!("{wide}s2-space-held"))?;
+    studio.let_go("space");
+    studio.go_on(1500);
+    both(studio, &format!("{wide}s3-let-go"))?;
+    studio.key("enter");
+    studio.go_on(900);
+    studio.key("escape");
+    studio.go_on(600);
+    studio.act(ToggleReadingMode);
+    studio.go_on(600);
+    both(studio, &format!("{wide}s4-written-again"))?;
+
+    studio.act(ToggleReadingMode);
+    studio.read(&notes.join("Struck.md"))?;
+    studio.go_on(600);
+    let formula = studio.formula(0);
+    studio.click(formula.center());
+    studio.go_on(300);
+    studio.key("space");
+    studio.go_on(1500);
+    both(studio, &format!("{wide}s5-struck-row"))?;
+    studio.let_go("space");
+    Ok(())
+}
+
 /// What Space says of the rows of a note, and what the agent says of one.
 fn rows(studio: &mut Studio, notes: &Path, wide: &str) -> Result<()> {
-    let both = |studio: &mut Studio, name: &str| -> Result<()> {
-        for (theme, title) in [("light", "Suzuri Light"), ("dark", "Suzuri Dark")] {
-            studio.wear(title);
-            studio.go_on(200);
-            studio.keep(&format!("{wide}{name}-{theme}.png"))?;
-        }
-        Ok(())
-    };
+    let both = |studio: &mut Studio, name: &str| both(studio, &format!("{wide}{name}"));
     // Chooses a row of the second formula, unless it is chosen already, and holds Space on it.
     let hold_on = |studio: &mut Studio, row: usize| {
         let formula = studio.formula(1);
@@ -519,6 +574,7 @@ fn main() -> Result<()> {
         "Named.study": crate_study(),
         "Moved.md": crate_note(),
         "Moved.study": CRATE_STEP,
+        "Struck.md": STRUCK,
     });
     let task = cx.background_executor().spawn({
         let (fs, notes) = (fs.clone(), notes.clone());
@@ -560,11 +616,13 @@ fn main() -> Result<()> {
     let is_agent_narrow = part.as_deref() == Some("agent-narrow");
     let is_row = part.as_deref() == Some("row");
     let is_row_narrow = part.as_deref() == Some("row-narrow");
+    let is_aside = part.as_deref() == Some("aside");
+    let is_aside_narrow = part.as_deref() == Some("aside-narrow");
     let size = if is_narrow {
         size(px(640.), px(720.))
-    } else if is_agent_narrow || is_row_narrow {
+    } else if is_agent_narrow || is_row_narrow || is_aside_narrow {
         size(px(700.), px(720.))
-    } else if is_agent || is_row {
+    } else if is_agent || is_row || is_aside {
         size(px(1280.), px(720.))
     } else if is_margin {
         size(px(1320.), px(614.))
@@ -585,6 +643,9 @@ fn main() -> Result<()> {
     let hold = HOLD.as_millis() as u64;
     if is_row || is_row_narrow {
         return rows(&mut studio, &notes, if is_row { "" } else { "narrow-" });
+    }
+    if is_aside || is_aside_narrow {
+        return aside(&mut studio, &notes, if is_aside { "" } else { "narrow-" });
     }
     if is_margin {
         studio.read(&notes.join("Tank.md"))?;

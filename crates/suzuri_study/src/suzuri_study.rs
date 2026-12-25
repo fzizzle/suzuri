@@ -22,7 +22,7 @@ use gpui::{App, actions};
 
 pub use look::{
     elsewhere::{Elsewhere, look_elsewhere},
-    places_in,
+    hold_row, let_go_of_row, places_in,
     unknown::on_ask_row,
 };
 pub use read::{
