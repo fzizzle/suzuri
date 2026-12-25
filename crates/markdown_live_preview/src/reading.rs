@@ -31,6 +31,7 @@ use gpui::{
     App, Context, CursorStyle, DispatchPhase, Focusable as _, Global, KeyContext, MouseDownEvent,
     SharedString, Subscription, WeakEntity, Window, WindowId, actions,
 };
+use multi_buffer::Anchor;
 
 use crate::{LivePreviewAddon, MarkdownLivePreviewSettings, column, recompute, set_callout_parent};
 use settings::Settings as _;
@@ -162,6 +163,8 @@ pub(crate) struct NoteReading {
     /// Whether the note was opened empty in a window that reads. There is nothing to read in it, so
     /// it is there to be written. `None` until there is a note.
     opened_to_write: Option<bool>,
+    /// Where the cursor was when the note began to be read.
+    written_at: Option<Anchor>,
     glide: Option<behaviour::Glide>,
     /// Counts what moved the page, so that none of it goes on once something else does.
     movements: usize,
@@ -353,9 +356,14 @@ fn follow(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     let place = place::Place::take(editor, window, cx);
     if is_reading(editor) {
         place::settle_cursor(editor, place::Wanted::Paragraph, window, cx);
+        place::leave_widget(editor, window, cx);
         behaviour::forget_selected_in_bodies(editor, cx);
     } else {
         behaviour::finish_editing(editor, cx);
+        let head = editor.selections.newest_anchor().head();
+        if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+            addon.reading.written_at = Some(head);
+        }
     }
     if is_in_use && !focus_handle.is_focused(window) {
         // What had the keys may not be there any more, as an editor in the cell of a table.

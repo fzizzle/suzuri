@@ -13,6 +13,7 @@ path = "src/suzuri_study.rs"
 doctest = false
 
 [dependencies]
+chrono = { workspace = true, features = ["clock"] }
 command_palette_hooks.workspace = true
 editor.workspace = true
 futures.workspace = true

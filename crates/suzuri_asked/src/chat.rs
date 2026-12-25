@@ -20,7 +20,7 @@ pub(crate) const NO_FOLDER: &str = "The chat needs an open folder.";
 pub struct ChatAbout {
     /// Where the note is on the disk. Empty for one that is not there yet.
     pub note: PathBuf,
-    /// Without dollars.
+    /// Without dollars. `None` where it was about the row itself.
     pub sign: Option<String>,
     /// The row of a formula, or the line of text.
     pub row: String,
@@ -37,6 +37,8 @@ impl ChatAbout {
         }
         if let Some(sign) = &self.sign {
             message += &format!("The sign: ${sign}$\n");
+        } else {
+            message += "The question: why does this row follow from the one above?\n";
         }
         if let Some(answer) = &self.answer {
             message += &format!("What an agent said about it: {answer}\n");
@@ -73,7 +75,9 @@ impl NoteAsked {
     /// Whether the key opens the chat now. Before there is an answer it types an a.
     pub(crate) fn is_chat_near(&self, cx: &App) -> bool {
         self.question.as_ref().is_some_and(|question| {
-            question.visit.is_none() && !matches!(question.stage, Stage::Asking | Stage::Waiting)
+            question.visit.is_none()
+                && !question.is_aside()
+                && !matches!(question.stage, Stage::Asking | Stage::Waiting)
         }) && self.has_chat(cx)
     }
 

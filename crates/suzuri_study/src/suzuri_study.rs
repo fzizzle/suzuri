@@ -22,9 +22,13 @@ use gpui::{App, actions};
 
 pub use look::{
     elsewhere::{Elsewhere, look_elsewhere},
-    places_in,
+    hold_row, let_go_of_row, places_in,
+    unknown::on_ask_row,
 };
-pub use read::{Formula, Lean, Mark, Name, Place, Row, RowAt, Shown, Step, Study, read};
+pub use read::{
+    Formula, KeptReason, Lean, Mark, Name, Place, Row, RowAt, Shown, Step, Study, kept_on,
+    one_line, read, shortened, which_of,
+};
 
 actions!(
     study,

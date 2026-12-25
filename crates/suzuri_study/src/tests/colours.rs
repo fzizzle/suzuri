@@ -1,7 +1,7 @@
 use pretty_assertions::{assert_eq, assert_ne};
 
 use super::*;
-use crate::names::colours::{DARK, LIGHT, contrast, on, places};
+use crate::names::colours::{DARK, LIGHT, contrast, on, places, places_behind};
 use gpui::rgb;
 
 /// `v` stands in both formulas, in the second one after signs that the first does not have.
@@ -42,7 +42,7 @@ impl Desk<'_> {
     }
 
     /// The colours of what the names mean, in the order of the row.
-    fn named_in(&mut self) -> Vec<Hsla> {
+    pub(super) fn named_in(&mut self) -> Vec<Hsla> {
         let note = self.note();
         self.cx.read(|cx| note.read(cx).named_in.clone())
     }
@@ -106,6 +106,26 @@ fn two_signs_of_a_row_never_share_a_colour() {
         let places = places(&entries);
         assert_eq!(places.len(), 10);
         assert!(places.windows(2).all(|two| two[0] != two[1]), "{places:?}");
+    }
+}
+
+#[test]
+fn what_the_agent_named_takes_what_is_left() {
+    let from_ten = |entry: usize| entry >= 10;
+    assert_eq!(places_behind(&[1, 9, 2], from_ten), places(&[1, 9, 2]));
+    // 17 would have the colour that 9 moved to.
+    assert_eq!(places_behind(&[10, 1, 9, 17], from_ten), [3, 1, 2, 4]);
+    for entries in [
+        (0..14).collect::<Vec<_>>(),
+        vec![13, 0, 12, 8, 11, 1, 10, 9, 2, 3, 4, 5, 6, 7],
+    ] {
+        let all = places_behind(&entries, from_ten);
+        let own = entries.iter().copied().filter(|entry| *entry < 10);
+        let own = own.collect::<Vec<_>>();
+        let kept = entries.iter().zip(&all).filter(|(entry, _)| **entry < 10);
+        let kept = kept.map(|(_, place)| *place).collect::<Vec<_>>();
+        assert_eq!(kept, places(&own), "the others are as without them");
+        assert_eq!(all.len(), 14);
     }
 }
 

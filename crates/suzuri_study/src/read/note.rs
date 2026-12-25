@@ -145,6 +145,86 @@ pub(super) fn formulas(note: &str) -> (Vec<Found>, Vec<Range<usize>>) {
     (found, no_text)
 }
 
+/// How long the words that lead to a formula may be, in characters.
+const LONGEST_LEAD: usize = 120;
+
+/// The sentence that ends with a colon right before a formula in `$$`: "Divide by `$k$`:" tells why
+/// what follows comes from the formula before. So there must be one, in the same part of the note.
+pub(super) fn lead(note: &str, found: &[Found], formula: usize) -> Option<Range<usize>> {
+    let formula = found.get(formula).filter(|formula| formula.display)?;
+    // The floor is the end of the formula before, unless a heading comes between.
+    let before = |other: &Found| other.display && other.end == formula.floor;
+    if !found.iter().any(before) {
+        return None;
+    }
+    let from = formula.floor + 2;
+    let text = note.get(from..formula.start.checked_sub(2)?)?;
+    let is_mark = |character: char| matches!(character, '*' | '_' | '>');
+    let text =
+        text.trim_end_matches(|character: char| character.is_whitespace() || is_mark(character));
+    if !text.ends_with(':') {
+        return None;
+    }
+    // Its paragraph, or its point of a list.
+    let (mut start, mut at) = (0, 0);
+    for line in text.split_inclusive('\n') {
+        let written = after_quote(line);
+        if written.trim().is_empty() {
+            start = at + line.len();
+        } else if ["- ", "* ", "+ "]
+            .iter()
+            .any(|mark| written.starts_with(mark))
+        {
+            start = at;
+        }
+        at += line.len();
+    }
+    // Its last sentence. After the point of a short form no capital follows.
+    let paragraph = &text[start..];
+    let mut is_formula = false;
+    let mut sentence = 0;
+    for (at, character) in paragraph.char_indices() {
+        if character == '$' {
+            is_formula = !is_formula;
+        }
+        if is_formula || !matches!(character, '.' | '!' | '?') {
+            continue;
+        }
+        let rest = &paragraph[at + 1..];
+        let after = rest.trim_start_matches([')', '*', '_', '"', '”', '»']);
+        let next = after
+            .trim_start_matches(|character: char| character.is_whitespace() || is_mark(character));
+        let begins = next.starts_with(|next: char| next.is_uppercase() || next == '$');
+        if after.starts_with(char::is_whitespace) && begins {
+            sentence = paragraph.len() - next.len();
+        }
+    }
+    let words = &paragraph[sentence..];
+    let is_air = |character: char| {
+        character.is_whitespace() || is_mark(character) || matches!(character, '-' | '+')
+    };
+    let mut words = words.trim_start_matches(is_air);
+    // The number of a point in a list.
+    let after = words.trim_start_matches(|character: char| character.is_ascii_digit());
+    if after.len() < words.len()
+        && let Some(after) = after.strip_prefix(['.', ')'])
+        && after.starts_with(' ')
+    {
+        words = after.trim_start_matches(is_air);
+    }
+    let start = text.len() - words.len();
+    // What the page shows in another way than it is written.
+    let is_plain = !["[[", "](", "`", "%%", "<!--"]
+        .iter()
+        .any(|mark| words.contains(mark));
+    let length = words
+        .split_whitespace()
+        .map(|word| word.chars().count() + 1)
+        .sum::<usize>();
+    let says = words.chars().any(char::is_alphabetic);
+    (is_plain && says && length <= LONGEST_LEAD + 1).then(|| from + start..from + text.len())
+}
+
 /// The properties at the top of a note, between two lines of `---`.
 fn properties_length(note: &str) -> Option<usize> {
     let rest = note.strip_prefix('\u{feff}').unwrap_or(note);

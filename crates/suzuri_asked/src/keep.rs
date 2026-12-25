@@ -11,12 +11,13 @@ use std::{
 };
 
 use anyhow::Result;
-use chrono::{Datelike as _, Local, NaiveDate};
+use chrono::Local;
 use fs::{Fs, RenameOptions};
 use gpui::{AppContext as _, AsyncWindowContext, Context, WeakEntity, Window};
 use language::TransactionId;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json, ser::Formatter};
+use suzuri_study::{kept_on, one_line};
 use util::ResultExt as _;
 
 use crate::{
@@ -38,12 +39,16 @@ const BY_AGENT: &str = "From the agent, not from the note. Enter keeps it.";
 const BY_AGENT_OR_CHAT: &str = "From the agent, not the note. Enter keeps it, A opens the chat.";
 const JUST_KEPT: &str = "Kept with the note, from the agent.";
 
-/// An answer in the list. One without a sign is about its row, and not read here.
+/// An answer in the list. One without a sign tells why its row follows from the one above.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub(crate) struct Entry {
-    pub sign: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign: Option<String>,
     /// The row of the note, on one line. The answer counts while the note has it.
     pub row: String,
+    /// Of an answer about the row: which it is of those that read the same, and how many there are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nth: Option<[usize; 2]>,
     /// A few words, for the names of the signs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -56,7 +61,7 @@ pub(crate) struct Entry {
     pub on: String,
 }
 
-/// The entries about signs that can be read. A bad one harms no other.
+/// The entries that can be read. A bad one harms no other.
 pub(crate) fn entries(file: &str) -> Vec<Entry> {
     let Some(Value::Array(list)) = read(file).and_then(|mut file| file.remove(LIST)) else {
         return Vec::new();
@@ -73,7 +78,7 @@ fn read(file: &str) -> Option<Map<String, Value>> {
     serde_json::from_str(file).ok()
 }
 
-/// The second file with an entry more, in place of one about the same sign. `None` for a file that
+/// The second file with an entry more, in place of one about the same. `None` for a file that
 /// is not one.
 pub(crate) fn with_entry(file: Option<&str>, entry: &Entry) -> Option<String> {
     let mut parts = match file {
@@ -82,10 +87,18 @@ pub(crate) fn with_entry(file: Option<&str>, entry: &Entry) -> Option<String> {
     };
     let list = parts.entry(LIST).or_insert_with(|| json!([]));
     let list = list.as_array_mut()?;
-    let key = signs::key(&entry.sign);
+    let key = entry.sign.as_deref().map(signs::key);
+    let row = one_line(&entry.row);
     list.retain(|other| {
-        let sign = other.get("sign").and_then(Value::as_str);
-        sign.is_none_or(|sign| signs::key(sign) != key)
+        // What cannot be read stays as it is.
+        let Ok(other) = serde_json::from_value::<Entry>(other.clone()) else {
+            return true;
+        };
+        match (&key, &other.sign) {
+            (Some(key), Some(sign)) => signs::key(sign) != *key,
+            (None, None) => one_line(&other.row) != row || other.nth != entry.nth,
+            _ => true,
+        }
     });
     list.push(serde_json::to_value(entry).ok()?);
     written(&parts)
@@ -151,19 +164,6 @@ impl Formatter for Spaced {
     }
 }
 
-/// Under an answer that was kept before.
-pub(crate) fn kept_on(day: &str, today: NaiveDate) -> String {
-    let Ok(day) = NaiveDate::parse_from_str(day, "%Y-%m-%d") else {
-        return "From the agent, kept with the note.".into();
-    };
-    let format = if day.year() == today.year() {
-        "%-d %B"
-    } else {
-        "%-d %B %Y"
-    };
-    format!("From the agent, kept {}.", day.format(format))
-}
-
 /// A second file as it was and as it was made.
 pub(crate) struct FileStep {
     path: PathBuf,
@@ -205,12 +205,13 @@ impl NoteAsked {
         let (Some(path), Some(reading)) = (path, question.reading.clone()) else {
             return self.say(CANNOT, cx);
         };
-        let Some((sign, row)) = question.sign_and_row() else {
+        let Some((sign, row, nth)) = question.kept_for() else {
             return self.say(NO_ROW, cx);
         };
         let entry = Entry {
             sign,
             row,
+            nth,
             name: answer.name.clone(),
             says: answer.text.clone(),
             by: "agent".into(),
@@ -340,9 +341,14 @@ fn is_written(
         if !is_same_note {
             return;
         }
-        let sign = question.sign_and_row().map(|(sign, _)| signs::key(&sign));
+        let is_kept = match question.kept_for() {
+            Some((Some(sign), ..)) => reading.kept(&signs::key(&sign)).is_some(),
+            Some((None, ..)) => question
+                .at()
+                .is_some_and(|at| reading.reason_at(at).is_some()),
+            None => false,
+        };
         if let Stage::Agent(answer) = &mut question.stage {
-            let is_kept = sign.is_some_and(|sign| reading.kept(&sign).is_some());
             answer.is_just_kept = is_kept;
             answer.kept_on = None;
             let line = answer.line(has_chat);

@@ -55,6 +55,35 @@ pub(crate) fn places(entries: &[usize]) -> Vec<usize> {
     places.into_iter().flatten().collect()
 }
 
+/// The same with signs in the row that the agent named: those take what the others leave, whose
+/// colours are as if they were alone.
+pub(crate) fn places_behind(entries: &[usize], is_agents: impl Fn(usize) -> bool) -> Vec<usize> {
+    let is_own = |entry: &&usize| !is_agents(**entry);
+    let own = places(&entries.iter().filter(is_own).copied().collect::<Vec<_>>());
+    let mut own = own.into_iter();
+    let mut places = entries
+        .iter()
+        .map(|entry| if is_agents(*entry) { None } else { own.next() })
+        .collect::<Vec<_>>();
+    for label in 0..entries.len() {
+        if places[label].is_some() {
+            continue;
+        }
+        let count = DARK.len();
+        let next = || (0..count).map(|step| (entries[label] + step) % count);
+        let is_beside = |place: usize| {
+            let left = label.checked_sub(1).and_then(|left| places[left]);
+            let right = places.get(label + 1).copied().flatten();
+            left == Some(place) || right == Some(place)
+        };
+        let place = next()
+            .find(|&place| !places.contains(&Some(place)))
+            .or_else(|| next().find(|&place| !is_beside(place)));
+        places[label] = Some(place.unwrap_or(0));
+    }
+    places.into_iter().flatten().collect()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Colour {
     /// Of the sign, its hairline and its meaning.

@@ -8,11 +8,10 @@ use std::{
     ops::Range,
 };
 
-use suzuri_study::Study;
+use suzuri_study::{KeptReason, RowAt, Study, one_line, which_of};
 
 use crate::{
     keep::{self, Entry},
-    sent::one_line,
     signs::{self, SignKind, Written},
 };
 
@@ -48,6 +47,15 @@ pub(crate) struct Row {
     pub index: usize,
     pub range: Range<usize>,
     pub signs: Vec<Sign>,
+}
+
+impl Row {
+    fn place(&self) -> RowAt {
+        RowAt {
+            formula: self.formula,
+            row: self.index,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -124,7 +132,8 @@ impl Reading {
         };
         let mut named: HashMap<String, Option<usize>> = HashMap::new();
         for (entry, name) in study.names.iter().enumerate() {
-            if name.written.starts_with('@') || name.means.is_empty() {
+            // What the agent said and was kept is among them, and is not the note's.
+            if name.written.starts_with('@') || name.means.is_empty() || name.is_agents {
                 continue;
             }
             named
@@ -158,7 +167,7 @@ impl Reading {
         let kept = kept
             .into_iter()
             .filter(|entry| written.contains(&one_line(&entry.row)))
-            .map(|entry| (signs::key(&entry.sign), entry))
+            .filter_map(|entry| Some((signs::key(entry.sign.as_ref()?), entry)))
             .collect();
         Self {
             text,
@@ -220,6 +229,26 @@ impl Reading {
 
     pub fn kept(&self, key: &str) -> Option<&Entry> {
         self.kept.get(key)
+    }
+
+    /// Why the row at a place follows, if the agent said it and it was kept.
+    pub fn reason_at(&self, at: usize) -> Option<&KeptReason> {
+        let row = self.row_at(at)?.place();
+        self.study.kept.iter().find(|kept| kept.row == row)
+    }
+
+    /// Which row this is of those that read the same.
+    pub fn which_of(&self, row: &Row) -> Option<[usize; 2]> {
+        which_of(&self.study, &self.text, row.place())
+    }
+
+    /// Whether another formula of its own line stands above the row.
+    pub fn has_row_above(&self, at: usize) -> bool {
+        let Some(row) = self.row_at(at) else {
+            return true;
+        };
+        let above = self.study.formulas.iter().take(row.formula);
+        row.index > 0 || above.into_iter().any(|formula| formula.display)
     }
 
     /// The derivative that a letter is in, the smallest one.
@@ -341,7 +370,9 @@ impl Reading {
     pub fn names_list(&self) -> String {
         let names = self.study.names.iter();
         names
-            .filter(|name| !name.written.starts_with('@') && !name.means.is_empty())
+            .filter(|name| {
+                !name.written.starts_with('@') && !name.means.is_empty() && !name.is_agents
+            })
             .map(|name| format!("${}$: {}", name.written, name.means))
             .collect::<Vec<_>>()
             .join("\n")

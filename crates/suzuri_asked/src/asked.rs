@@ -21,13 +21,14 @@ use gpui::{
 use language::TransactionId;
 use markdown_live_preview::{
     FormulaText, LayerElements, LayerOwner, PageLayer, RowLine, TextPart, Thing, bounds_of,
-    choose_row, chosen_row, covered_from, formulas_on_page, is_note_partly_off_page,
-    layer_takes_click, light_formulas, ranges_kept_from_view, reading::is_reading, row_meant,
-    set_layer_formulas, set_page_layer, was_pressed_when_chosen,
+    choose_row, chosen_row, covered_from, dismiss_page_layer, formulas_on_page,
+    is_note_partly_off_page, layer_takes_click, light_formulas, ranges_kept_from_view,
+    reading::is_reading, row_meant, set_layer_formulas, set_page_layer, was_pressed_when_chosen,
 };
 use math_render::MathStyle;
 use multi_buffer::{Anchor, ToOffset as _};
 use suzuri_claude::{INSTALL_PAGE, Problem, find, sign_in_task};
+use suzuri_study::{KeptReason, hold_row, let_go_of_row, one_line};
 use util::ResultExt as _;
 
 use crate::{
@@ -40,8 +41,7 @@ use crate::{
     page::{Line, anchor, formula_in_text, line_at, line_of, lines_in_sight, thing_in},
     read::{Answer, Reading, Reply, Sign},
     remembered::{recall, remember},
-    sent::{self, one_line},
-    signs,
+    sent, signs,
     write::Change,
 };
 
@@ -251,11 +251,28 @@ impl From<Entry> for AgentAnswer {
     }
 }
 
+impl From<&KeptReason> for AgentAnswer {
+    fn from(kept: &KeptReason) -> Self {
+        Self {
+            name: None,
+            text: kept.says.clone(),
+            kept_on: Some(kept.on.clone()),
+            is_just_kept: false,
+        }
+    }
+}
+
 /// The key that shows the place.
 enum Hold {
     Free,
-    Waiting { _timer: Task<()> },
+    Waiting {
+        _timer: Task<()>,
+    },
     Looking,
+    /// Study shows the row, and the question has stepped aside.
+    Row,
+    /// Down, and nothing more until it is let go.
+    Spent,
 }
 
 /// The page is at the place that says it.
@@ -282,6 +299,18 @@ struct Press {
     asked: Option<Sign>,
 }
 
+/// Enter while study says that nothing is noted about a row.
+pub(crate) fn ask_about_row(
+    editor: &Entity<Editor>,
+    row: Thing,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if let Some(note) = note_of(&editor.downgrade(), cx) {
+        note.update(cx, |note, cx| note.ask_about_row(row, window, cx));
+    }
+}
+
 /// What a question shows, typeset.
 #[derive(Default)]
 pub(crate) struct Texts {
@@ -298,6 +327,8 @@ pub(crate) struct Question {
     /// How far from there it stands since something else was in its place.
     pub aside: Cell<Pixels>,
     pub typed: String,
+    /// Why the row follows from the one above, and not what a sign is.
+    pub is_about_row: bool,
     /// The signs of the line, each once.
     signs: Vec<Sign>,
     /// Which of them Tab chose.
@@ -311,6 +342,8 @@ pub(crate) struct Question {
     pub said_at: Option<(Thing, bool)>,
     pub texts: Texts,
     hold: Hold,
+    /// When it comes back after study has shown the row, once that is gone.
+    back_at: Option<Instant>,
     pub visit: Option<Visit>,
     /// How much of the page is dimmed around the place.
     pub dim: Tween,
@@ -482,6 +515,9 @@ impl NoteAsked {
         if self.is_kept_from_view(cx) {
             return;
         }
+        if self.question.as_ref().is_some_and(Question::is_aside) {
+            return;
+        }
         if let Some(question) = &mut self.question
             && question.visit.is_none()
             && !question.is_stale
@@ -549,6 +585,46 @@ impl NoteAsked {
         self.open(pointed.unwrap_or(bounds.center()).y, window, cx);
     }
 
+    /// Asks the agent why a row follows from the one above. What it said and was kept comes first.
+    fn ask_about_row(&mut self, row: Thing, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_kept_from_view(cx) || self.question.is_some() {
+            return;
+        }
+        let Some(editor) = self.editor.upgrade() else {
+            return;
+        };
+        let Some(bounds) = bounds_of(&editor, &row, cx) else {
+            return;
+        };
+        self.read_note(window, cx, move |note, reading, window, cx| {
+            if let Some(editor) = note.editor.upgrade() {
+                let line = line_of(&reading, &editor, &row, cx);
+                note.line_found(reading, Some(line), window, cx);
+                note.answer_row(window, cx);
+            }
+        });
+        self.open(bounds.center().y, window, cx);
+        if let Some(question) = &mut self.question {
+            question.is_about_row = true;
+        }
+    }
+
+    fn answer_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The reader can have asked for a sign meanwhile.
+        let question = self.question.as_ref();
+        let Some(question) =
+            question.filter(|question| question.is_about_row && question.stage == Stage::Asking)
+        else {
+            return;
+        };
+        let reading = question.reading.as_ref();
+        let kept = reading.and_then(|reading| reading.reason_at(question.at()?));
+        match kept.map(AgentAnswer::from) {
+            Some(answer) => self.show_agent(answer, cx),
+            None => self.ask_agent(Duration::ZERO, window, cx),
+        }
+    }
+
     /// Shows an empty question at a height of the window, and gives it the keys.
     fn open(&mut self, y: Pixels, window: &mut Window, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
@@ -561,6 +637,7 @@ impl NoteAsked {
             y,
             aside: Cell::new(px(0.)),
             typed: String::new(),
+            is_about_row: false,
             signs: Vec::new(),
             turned: None,
             asked: None,
@@ -570,6 +647,7 @@ impl NoteAsked {
             said_at: None,
             texts: Texts::default(),
             hold: Hold::Free,
+            back_at: None,
             visit: None,
             dim: Tween::still(0., now),
             show,
@@ -725,6 +803,11 @@ impl NoteAsked {
         let Some(question) = &mut self.question else {
             return;
         };
+        if question.is_aside() {
+            // The next name of the row.
+            cx.propagate();
+            return;
+        }
         if question.visit.is_some() {
             return;
         }
@@ -755,7 +838,15 @@ impl NoteAsked {
         let Some(question) = &mut self.question else {
             return;
         };
-        if question.visit.is_some() || matches!(question.hold, Hold::Waiting { .. }) {
+        if question.is_aside() {
+            // The names stay, or the agent is asked about the row. The page stays where it is.
+            question.lifted = None;
+            self.go_home(window, cx);
+            cx.propagate();
+            return;
+        }
+        let is_going = question.said_at.is_some() && matches!(question.hold, Hold::Waiting { .. });
+        if question.visit.is_some() || is_going {
             self.stay(cx);
             return;
         }
@@ -764,6 +855,7 @@ impl NoteAsked {
             return;
         };
         match &question.stage {
+            Stage::Asking if question.is_about_row => self.answer_row(window, cx),
             Stage::Asking => {
                 let shown = question.shown();
                 if shown.is_none() && question.typed.trim().is_empty() {
@@ -1065,7 +1157,7 @@ impl NoteAsked {
         let Some(question) = &mut self.question else {
             return;
         };
-        if question.visit.is_some() {
+        if question.visit.is_some() || question.is_aside() {
             return;
         }
         if question.stage == Stage::Asking {
@@ -1086,10 +1178,11 @@ impl NoteAsked {
         let Some(question) = &mut self.question else {
             return;
         };
-        if text.trim().is_empty() || question.visit.is_some() {
+        if text.trim().is_empty() || question.visit.is_some() || question.is_aside() {
             return;
         }
         if question.stage == Stage::Asking {
+            question.is_about_row = false;
             question.typed.push_str(&text);
             question.turned = None;
             question.notice = None;
@@ -1106,18 +1199,54 @@ impl NoteAsked {
         let Some(question) = &mut self.question else {
             return;
         };
-        if question.said_at.is_none()
-            || question.visit.is_some()
-            || !matches!(question.hold, Hold::Free)
-        {
+        if question.visit.is_some() || !matches!(question.hold, Hold::Free) {
+            return;
+        }
+        if question.is_typed() {
+            if !question.typed.ends_with(' ') {
+                question.typed.push(' ');
+                self.changed(cx);
+            }
             return;
         }
         question.hold = Hold::Waiting {
             _timer: cx.spawn_in(window, async move |note, cx| {
                 cx.background_executor().timer(HOLD).await;
-                in_window(&note, cx, |note, window, cx| note.go_there(window, cx));
+                in_window(&note, cx, |note, window, cx| {
+                    note.held_long_enough(window, cx);
+                });
             }),
         };
+    }
+
+    fn held_long_enough(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(editor), Some(question)) = (&self.editor.upgrade(), &mut self.question) else {
+            return;
+        };
+        if question.said_at.is_some() {
+            self.go_there(window, cx);
+        } else if question.is_typed() {
+            question.hold = Hold::Free;
+        } else if hold_row(editor, window, cx) {
+            let now = cx.background_executor().now();
+            question.hold = Hold::Row;
+            question.show.go(0., now, lasting(GO, cx), now);
+            self.changed(cx);
+        } else {
+            question.hold = Hold::Spent;
+        }
+    }
+
+    /// The row is not looked at any more, and the question comes back to its place.
+    fn come_back_from_row(&mut self, hold: Hold, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        if let Some(question) = &mut self.question {
+            question.hold = hold;
+            let back = now + GO;
+            question.back_at = Some(back);
+            question.show.go(1., back, lasting(COME, cx), now);
+        }
+        self.changed(cx);
     }
 
     fn go_there(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1197,6 +1326,13 @@ impl NoteAsked {
         let Some(question) = &mut self.question else {
             return;
         };
+        if question.is_aside() {
+            if let Some(editor) = self.editor.upgrade() {
+                let_go_of_row(&editor, window, cx);
+            }
+            self.come_back_from_row(Hold::Free, cx);
+            return;
+        }
         question.hold = Hold::Free;
         if question.visit.as_ref().is_some_and(|visit| !visit.stays) {
             self.come_back(window, cx);
@@ -1205,10 +1341,17 @@ impl NoteAsked {
 
     // --- The end ---
 
-    /// Escape: back from the place, or else the question goes.
+    /// Escape: back from the row or the place, or else the question goes.
     pub(crate) fn put_away(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.question.is_none() {
+        let Some(question) = &self.question else {
             return false;
+        };
+        if question.is_aside() {
+            if let Some(editor) = self.editor.upgrade() {
+                dismiss_page_layer(&editor, LayerOwner::Study, window, cx);
+            }
+            self.come_back_from_row(Hold::Spent, cx);
+            return true;
         }
         if !self.come_back(window, cx) {
             self.go_home(window, cx);
@@ -1331,7 +1474,8 @@ impl NoteAsked {
                 .as_ref()
                 .map(|sign| formula_text(&format!("${}$", one_line(&sign.tex))));
             // What is only offered is not lit.
-            let lit = question.is_meant().then_some(shown).flatten();
+            let is_lit = question.is_meant() && !question.is_aside();
+            let lit = is_lit.then_some(shown).flatten();
             question.lit = lit.as_ref().map(|sign| sign.key.clone());
             lit
         });
@@ -1684,6 +1828,7 @@ impl Question {
     /// Another sign at the same line.
     fn start_again(&mut self, typed: String) {
         self.typed = typed;
+        self.is_about_row = false;
         self.turned = None;
         self.asked = None;
         self.stage = Stage::Asking;
@@ -1709,7 +1854,7 @@ impl Question {
     }
 
     /// Where it was asked. In a long paragraph that is where the sign stands.
-    fn at(&self) -> Option<usize> {
+    pub(crate) fn at(&self) -> Option<usize> {
         let own = self.asked.as_ref().map(|asked| asked.range.start);
         let Some(line) = &self.line else {
             return own;
@@ -1722,25 +1867,31 @@ impl Question {
         let reading = self.reading.as_ref()?;
         Some(sent::question(
             reading,
-            Some(self.tex()),
+            (!self.is_about_row).then(|| self.tex()),
             self.at()?,
             covered,
         ))
     }
 
-    /// The sign with the row that its answer is kept for: the one it was asked at, or else its own.
-    pub(crate) fn sign_and_row(&self) -> Option<(String, String)> {
+    /// The sign, and the row that its answer is kept for: the one it was asked at, or else its own.
+    /// An answer about the row has no sign, and tells which one it is of several that read the same.
+    pub(crate) fn kept_for(&self) -> Option<(Option<String>, String, Option<[usize; 2]>)> {
         let reading = self.reading.as_ref()?;
         let row = reading.row_at(self.at()?).or_else(|| {
             let asked = self.asked.as_ref()?;
             reading.row_at(asked.range.start)
         })?;
-        Some((self.tex(), one_line(&reading.text[row.range.clone()])))
+        let text = one_line(&reading.text[row.range.clone()]);
+        Some(if self.is_about_row {
+            (None, text, reading.which_of(row))
+        } else {
+            (Some(self.tex()), text, None)
+        })
     }
 
     /// The sign that Enter would ask for.
     fn shown(&self) -> Option<Sign> {
-        let reading = self.reading.as_ref()?;
+        let reading = self.reading.as_ref().filter(|_| !self.is_about_row)?;
         if let Some(turned) = self.turned {
             return self.signs.get(turned).cloned();
         }
@@ -1749,6 +1900,21 @@ impl Question {
         }
         let here = self.signs.iter().collect::<Vec<_>>();
         reading.find_typed(&self.typed, &here)
+    }
+
+    /// Whether study shows the row instead.
+    pub fn is_aside(&self) -> bool {
+        matches!(self.hold, Hold::Row)
+    }
+
+    /// Whether study has the page, or what it showed is still going.
+    pub fn makes_room(&self, now: Instant) -> bool {
+        self.is_aside() || self.back_at.is_some_and(|back| now < back)
+    }
+
+    /// Whether the reader is writing what to ask about.
+    fn is_typed(&self) -> bool {
+        self.stage == Stage::Asking && !self.typed.is_empty()
     }
 
     /// Whether the reader chose the sign, or it is only offered.

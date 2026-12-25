@@ -80,6 +80,7 @@ fn the_list_has_signs_and_names_with_their_words() {
         fig: fig.map(Into::into),
         value: value.map(Into::into),
         sub: None,
+        is_agents: false,
     };
     assert_eq!(
         study.names,
@@ -553,4 +554,170 @@ fn many_rows_that_read_the_same_are_read_quickly() {
     assert_eq!(study.steps.len(), 2999);
     println!("read 3000 rows that are the same in {took:?}");
     assert!(took.as_millis() < 1000, "{took:?}");
+}
+
+/// The words that lead to the last formula of a note.
+fn lead(note: &str) -> Option<&str> {
+    let study = read(note, "{}");
+    let lead = study.formulas.last()?.lead.clone()?;
+    Some(&note[lead])
+}
+
+#[test]
+fn the_words_before_a_formula_are_its_reason() {
+    let first = "## Step 1\n\n$$\nk u = F\n$$\n";
+    for (between, words) in [
+        ("\nDivide by k:\n\n", "Divide by k:"),
+        // Only the last sentence, wherever its lines break.
+        (
+            "\nStep 1, solve row 1 for $u$. Divide by\n$k$:\n",
+            "Divide by\n$k$:",
+        ),
+        ("\nIt holds. **Divide by k:**\n", "Divide by k:"),
+        ("\n**Step 2.** Divide by k:\n", "Divide by k:"),
+        // A short form ends no sentence.
+        (
+            "\nWith eq. (3), i.e. the first:\n",
+            "With eq. (3), i.e. the first:",
+        ),
+        ("\nTake 0.5 of it:\n", "Take 0.5 of it:"),
+        ("\n- First this\n- Then divide:\n", "Then divide:"),
+        ("\n2. Divide by k:\n", "Divide by k:"),
+        ("\n2) divide by k:\n", "divide by k:"),
+        (
+            "\nOne more thing.\n\nDivide, $k > 0$:\n",
+            "Divide, $k > 0$:",
+        ),
+    ] {
+        let note = format!("{first}{between}$$\nu = F / k\n$$\n");
+        assert_eq!(lead(&note), Some(words), "{between}");
+    }
+    let quoted =
+        "> [!note] Box\n> $$\n> k u = F\n> $$\n> Divide by k:\n>\n> $$\n> u = F / k\n> $$\n";
+    assert_eq!(lead(quoted), Some("Divide by k:"));
+}
+
+#[test]
+fn a_long_sentence_or_a_heading_between_is_not() {
+    let first = "## Step 1\n\n$$\nk u = F\n$$\n";
+    let long = |count: usize| "a ".repeat(count);
+    let with = |between: &str| format!("{first}{between}$$\nu = F / k\n$$\n");
+    assert!(lead(&with(&format!("\n{}b:\n", long(59)))).is_some());
+    for between in [
+        format!("\n{}b:\n", long(60)),
+        "\n## Step 2\n\nDivide by k:\n\n".into(),
+        "\nDivide by k.\n\n".into(),
+        "\nDivide by k:\n\nThen this.\n\n".into(),
+        "\n:\n".into(),
+        "\nAs in [[Notes/Springs]]:\n".into(),
+        "\n".into(),
+        String::new(),
+    ] {
+        assert_eq!(lead(&with(&between)), None, "{between}");
+    }
+    assert_eq!(
+        lead("Divide by k:\n\n$$\nu = F / k\n$$\n"),
+        None,
+        "the first"
+    );
+    let inline = format!("{first}\nDivide by k: $u = F / k$\n");
+    assert_eq!(lead(&inline), None);
+}
+
+const KEPT_NOTE: &str = "$$\n\\begin{aligned}\nk u_2 &= F \\\\\nu_2 &= F / k\n\\end{aligned}\n$$\n\n$$\nk = 3\n$$\n\n$$\nk = 3\n$$\n";
+
+fn with_asked(asked: serde_json::Value) -> Study {
+    let list = ["F  the load", r"u_2 / k  not this"];
+    let file = serde_json::json!({"study": 1, "list": list, "asked": asked});
+    read(KEPT_NOTE, &file.to_string())
+}
+
+#[test]
+fn what_was_kept_is_read_for_as_long_as_its_row_stands() {
+    let reason = |row: &str, says: &str| serde_json::json!({"row": row, "says": says, "by": "agent", "on": "2026-12-25"});
+    let study = with_asked(serde_json::json!([
+        reason(r"u_2 &= F / k", "Old."),
+        7,
+        {"says": "Without a row."},
+        reason(r"u_2   &= F / k", "Both sides are divided."),
+        reason(r"u_2 &= F / q", "The row is gone."),
+        reason("k = 3", "Which one?"),
+        {"row": "k = 3", "says": "The second.", "nth": [2, 2]},
+        {"row": "k = 3", "says": "There were three.", "nth": [1, 3]},
+        reason(r"k u_2 &= F", "  "),
+    ]));
+    let kept = |formula, row, says: &str, on: &str| KeptReason {
+        row: RowAt { formula, row },
+        says: says.into(),
+        on: on.into(),
+    };
+    assert_eq!(
+        study.kept,
+        [
+            kept(0, 1, "Both sides are divided.", "2026-12-25"),
+            kept(2, 0, "The second.", ""),
+        ]
+    );
+    let which = |formula, row| which_of(&study, KEPT_NOTE, RowAt { formula, row });
+    assert_eq!(
+        [which(0, 1), which(1, 0), which(2, 0)],
+        [None, Some([1, 2]), Some([2, 2])]
+    );
+}
+
+#[test]
+fn a_kept_sign_stands_behind_the_list() {
+    let sign = |sign: &str, name: Option<&str>, says: &str, row: &str| serde_json::json!({"sign": sign, "name": name, "says": says, "row": row});
+    let row = r"u_2 &= F / k";
+    let long = "How stiff the spring is, which the maker of it has measured at the works";
+    let study = with_asked(serde_json::json!([
+        sign("u_{2}", Some("old"), "Old.", row),
+        sign("u_2", Some("displacement of node 2"), "It moves.", row),
+        sign("k", None, long, row),
+        sign("F", Some("the list has it"), "No.", row),
+        sign("3", Some("its row is gone"), "No.", "k = 4"),
+        sign("@x", Some("a name of the tool"), "No.", row),
+    ]));
+    let names = study.names.iter();
+    let names = names.map(|name| (name.written.as_str(), name.means.as_str(), name.is_agents));
+    assert_eq!(
+        names.collect::<Vec<_>>(),
+        [
+            ("F", "the load", false),
+            (r"u_2 / k", "not this", false),
+            ("u_2", "displacement of node 2", true),
+            (
+                "k",
+                "How stiff the spring is, which the maker of it has measured…",
+                true
+            ),
+        ]
+    );
+    assert_eq!(
+        marks(KEPT_NOTE, &study.formulas[0].rows[1]),
+        ["u_2=u_2", "F=F", "k=k"]
+    );
+    assert_eq!(study.kept, []);
+}
+
+/// What the list says of a row is the same with and without the agent's signs in it.
+#[test]
+fn a_kept_sign_takes_none_from_the_list() {
+    let note = "$$\n\\frac{dM}{dx} = V\n$$\n";
+    let list = ["M  the moment"];
+    let row = r"\frac{dM}{dx} = V";
+    let asked = serde_json::json!([{"sign": r"\frac{dM}{dx}", "row": row, "says": "Its slope."}]);
+    let file = serde_json::json!({"study": 1, "list": list, "asked": asked});
+    let without = serde_json::json!({"study": 1, "list": list});
+    let read = |file: &serde_json::Value| read(note, &file.to_string());
+    let own = |study: Study| {
+        let marks = study.formulas.into_iter().flat_map(|formula| formula.rows);
+        let marks = marks.flat_map(|row| row.marks).collect::<Vec<_>>();
+        marks
+            .into_iter()
+            .filter(|mark| mark.entry == Some(0))
+            .map(|mark| mark.range)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(own(read(&file)), own(read(&without)));
 }

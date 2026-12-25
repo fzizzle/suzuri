@@ -1,0 +1,235 @@
+//! What a look says where it has nothing to show: that nothing is noted about the row, with the
+//! agent to ask if there is one, or that the row above is off the page. It stands beside the row,
+//! or at the foot of a narrow window, for as long as Space is down.
+
+use gpui::{InteractiveElement as _, prelude::FluentBuilder as _};
+use markdown_live_preview::{ThingKind, bounds_of};
+use project::DisableAiSettings;
+
+use super::*;
+
+const NOTHING: &str = "Nothing is noted about this row.";
+const ENTER_ASKS: &str = "Enter: ask the agent.";
+const ABOVE_IS_OFF: &str = "The row above is off the page.";
+
+/// As a question about a sign stands, which comes in the same place.
+const BESIDE: Pixels = px(34.);
+const RIGHT: Pixels = px(18.);
+const LEAST_WIDTH: Pixels = px(156.);
+const MOST_WIDTH: Pixels = px(250.);
+
+type AskRow = Rc<dyn Fn(&Entity<Editor>, Thing, &mut Window, &mut App)>;
+
+struct AsksRow(AskRow);
+
+impl Global for AsksRow {}
+
+/// Who is asked why a row follows from the one above, from now on and in every note. Without
+/// anybody a look only says that nothing is noted.
+pub fn on_ask_row(cx: &mut App, ask: AskRow) {
+    cx.set_global(AsksRow(ask));
+}
+
+fn asks_row(editor: &Editor, cx: &App) -> Option<AskRow> {
+    let ask = cx.try_global::<AsksRow>()?.0.clone();
+    let buffer = editor.buffer().read(cx).as_singleton();
+    let is_off = DisableAiSettings::is_ai_disabled_for_buffer(buffer.as_ref(), cx);
+    (!is_off).then_some(ask)
+}
+
+/// Why there is nothing to show for a row that is meant.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Silence {
+    Unknown,
+    /// Something is noted, but not without the row above.
+    AboveIsOff,
+}
+
+/// The line that says so.
+pub(super) struct Nothing {
+    row: Thing,
+    words: &'static str,
+    /// Enter asks the agent.
+    can_ask: bool,
+    presence: Presence,
+    /// Until it has faded.
+    going: Option<Task<()>>,
+}
+
+impl Nothing {
+    pub(super) fn is_open(&self) -> bool {
+        self.going.is_none()
+    }
+}
+
+impl NoteStudy {
+    /// Space has been held on a row of which nothing is known. Called once for each time.
+    pub(super) fn held_on_unknown(&mut self, row: &Thing, cx: &mut Context<Self>) {
+        let editor = self.editor.upgrade();
+        let can_ask = matches!(row.kind, ThingKind::Formula | ThingKind::FormulaRow { .. })
+            && editor.is_some_and(|editor| asks_row(editor.read(cx), cx).is_some());
+        self.say_nothing(row, NOTHING, can_ask, cx);
+    }
+
+    /// Space has been held on a row whose step cannot be shown now.
+    pub(super) fn held_without_above(&mut self, row: &Thing, cx: &mut Context<Self>) {
+        self.say_nothing(row, ABOVE_IS_OFF, false, cx);
+    }
+
+    fn say_nothing(
+        &mut self,
+        row: &Thing,
+        words: &'static str,
+        can_ask: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.nothing = Some(Nothing {
+            row: row.clone(),
+            words,
+            can_ask,
+            presence: Presence {
+                from: 0.,
+                since: cx.background_executor().now(),
+                is_rising: true,
+            },
+            going: None,
+        });
+        self.keep_layer(cx);
+        self.redraw(cx);
+    }
+
+    /// Enter while the line stands. Returns false where that means nothing here.
+    pub(super) fn ask_the_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let is_offered = matches!(self.key, Key::Looking)
+            && self
+                .nothing
+                .as_ref()
+                .is_some_and(|nothing| nothing.can_ask && nothing.is_open());
+        if !is_offered || self.is_kept_from_view(cx) {
+            return false;
+        }
+        let Some(editor) = self.editor.upgrade() else {
+            return false;
+        };
+        let Some(ask) = asks_row(editor.read(cx), cx) else {
+            return false;
+        };
+        let Some(nothing) = self.nothing.take() else {
+            return false;
+        };
+        self.key = Key::Spent;
+        // The question comes in the same place.
+        self.beside.clear();
+        self.keep_layer(cx);
+        self.redraw(cx);
+        window.defer(cx, move |window, cx| ask(&editor, nothing.row, window, cx));
+        true
+    }
+
+    /// The line fades away. Returns false when there is none.
+    pub(super) fn say_no_more(&mut self, cx: &mut Context<Self>) -> bool {
+        let now = cx.background_executor().now();
+        let Some(nothing) = self.nothing.as_mut().filter(|nothing| nothing.is_open()) else {
+            return false;
+        };
+        nothing.presence.turn(false, now);
+        nothing.going = Some(cx.spawn(async move |note, cx| {
+            cx.background_executor().timer(FADING).await;
+            note.update(cx, |note, cx| note.drop_nothing(cx)).ok();
+        }));
+        self.redraw(cx);
+        true
+    }
+
+    /// Takes the line off the page at once.
+    pub(super) fn drop_nothing(&mut self, cx: &mut Context<Self>) {
+        if self.nothing.take().is_some() {
+            self.keep_layer(cx);
+            self.redraw(cx);
+        }
+    }
+
+    pub(super) fn with_nothing(
+        &mut self,
+        mut under: LayerElements,
+        page: &TextOverlayContext,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> LayerElements {
+        let (Some(nothing), Some(editor)) = (&self.nothing, self.editor.upgrade()) else {
+            return under;
+        };
+        let Some(row) = bounds_of(&editor, &nothing.row, cx) else {
+            return under;
+        };
+        let presence = nothing.presence.at(cx.background_executor().now());
+        if presence < 1. {
+            window.request_animation_frame();
+        }
+        let room = page.text_bounds;
+        let column = text_column(page, &editor, window, cx);
+        let (font, note_size) = text_font(&editor, cx);
+        let size = note_size * 0.9 * 0.92;
+        let colors = cx.theme().colors();
+        let ink = colors.text_muted;
+        let (words, can_ask) = (nothing.words, nothing.can_ask);
+        let say = || {
+            div()
+                .font(font.clone())
+                .italic()
+                .text_size(size)
+                .line_height(size * 1.36)
+                .text_color(ink)
+                .debug_selector(|| "study-nothing".into())
+                .child(words)
+                .when(can_ask, |line| {
+                    line.child(
+                        div()
+                            .debug_selector(|| "study-ask".into())
+                            .child(ENTER_ASKS),
+                    )
+                })
+        };
+        let beside = column.left + column.width + BESIDE;
+        let width = (room.size.width - beside - RIGHT).min(MOST_WIDTH);
+        if width < LEAST_WIDTH {
+            let words = say().flex().flex_row().flex_wrap().gap_x(size * 0.4);
+            let foot = reason::foot(words, column, room, cx).opacity(presence);
+            under.foot = Some(foot.into_any_element());
+            return under;
+        }
+        let available = gpui::size(AvailableSpace::Definite(width), AvailableSpace::MinContent);
+        let extent = say()
+            .w(width)
+            .into_any_element()
+            .layout_as_root(available, window, cx);
+        let least = room.top() + px(12.);
+        let lowest = (room.bottom() - extent.height - px(16.)).max(least);
+        let top = (row.center().y - size * 0.68).clamp(least, lowest);
+        let bounds = Bounds::new(
+            point(room.left() + beside, top),
+            gpui::size(width, extent.height),
+        );
+        self.beside.push(bounds);
+        let line = say()
+            .absolute()
+            .left(beside)
+            .top(top - room.top())
+            .w(width)
+            .opacity(presence);
+        under.over_page = Some(
+            div()
+                .relative()
+                .w(room.size.width)
+                .h(room.size.height)
+                .children(
+                    under
+                        .over_page
+                        .map(|under| div().absolute().inset_0().child(under)),
+                )
+                .child(line)
+                .into_any_element(),
+        );
+        under
+    }
+}

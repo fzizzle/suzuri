@@ -591,6 +591,41 @@ pub(super) fn settle_cursor(
     }
 }
 
+/// Before the note is written again: a click on the page may have left the cursor in a formula or
+/// a callout, where it would open the source. It goes to the line beside that. One that was there
+/// before the note was read stays.
+pub(super) fn leave_widget(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    let head = editor.selections.newest_anchor().head();
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let Some(addon) = editor.addon::<LivePreviewAddon>() else {
+        return;
+    };
+    if addon.reading.written_at == Some(head) {
+        return;
+    }
+    let Some(widget) = widget_at(addon, head.to_point(&snapshot), &snapshot) else {
+        return;
+    };
+    let after = widget.range.end.to_point(&snapshot).row + 1;
+    let before = widget.range.start.to_point(&snapshot).row.checked_sub(1);
+    let beside = [Some(after), before]
+        .into_iter()
+        .flatten()
+        .map(|row| Point::new(row, 0))
+        .filter(|point| {
+            *point <= snapshot.max_point() && widget_at(addon, *point, &snapshot).is_none()
+        })
+        .map(|point| snapshot.anchor_after(point))
+        .collect::<Vec<_>>();
+    let place = beside
+        .into_iter()
+        .find(|place| is_on_screen(editor, *place, window, cx))
+        .or_else(|| Some(first_text(editor, Wanted::Paragraph, window, cx)?.text));
+    if let Some(place) = place {
+        super::behaviour::put_cursor(editor, place, window, cx);
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Wanted {
     Anything,
