@@ -111,6 +111,12 @@ impl TextColumn {
     pub fn formula_em(&self, cx: &App) -> Pixels {
         self.look.text_size(cx) * self.look.formula_scale(cx)
     }
+
+    /// The size of the letters of a heading, and the height of its lines.
+    pub fn heading_size(&self, level: u8, cx: &App) -> (Pixels, Pixels) {
+        let heading = self.look.heading(level, cx);
+        (heading.font_size, heading.content_line_height)
+    }
 }
 
 /// The font of a note's text as it is now, and its size.
