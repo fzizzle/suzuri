@@ -908,6 +908,7 @@ fn part_of(
         }
         BlockRenderKind::Quote
         | BlockRenderKind::Image { .. }
+        | BlockRenderKind::Svg
         | BlockRenderKind::PdfPage { .. }
         | BlockRenderKind::SliderPage(_) => Part::Block,
     }

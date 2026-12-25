@@ -395,6 +395,7 @@ fn can_be_measured(block: &AppliedBlock) -> bool {
         BlockRenderKind::Heading { .. }
         | BlockRenderKind::Math { .. }
         | BlockRenderKind::Image { .. }
+        | BlockRenderKind::Svg
         | BlockRenderKind::PdfPage { .. }
         | BlockRenderKind::SliderPage(_) => false,
     }

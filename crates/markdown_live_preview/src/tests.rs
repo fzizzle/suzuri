@@ -56,6 +56,7 @@ mod slider_page;
 mod spaces;
 mod speed_page;
 mod still_page;
+mod svg_block;
 mod table_keys;
 
 fn init_test(cx: &mut TestAppContext) {

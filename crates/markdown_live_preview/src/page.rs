@@ -2095,6 +2095,7 @@ fn kind_of(kind: &BlockRenderKind) -> ThingKind {
         BlockRenderKind::Heading { .. } => ThingKind::Heading,
         BlockRenderKind::Math { .. } => ThingKind::Formula,
         BlockRenderKind::Image { .. }
+        | BlockRenderKind::Svg
         | BlockRenderKind::PdfPage { .. }
         | BlockRenderKind::SliderPage(_) => ThingKind::Picture,
         BlockRenderKind::Table(_) => ThingKind::Table,

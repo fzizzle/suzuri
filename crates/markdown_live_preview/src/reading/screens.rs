@@ -487,6 +487,7 @@ fn rows(
                 kind: match &widget.kind {
                     BlockRenderKind::Math { .. } => Kind::Formula,
                     BlockRenderKind::Image { .. }
+                    | BlockRenderKind::Svg
                     | BlockRenderKind::PdfPage { .. }
                     | BlockRenderKind::SliderPage(_) => Kind::Figure,
                     _ => Kind::Widget,

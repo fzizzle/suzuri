@@ -200,6 +200,7 @@ fn place_beside(
     let drawing = match &applied.kind {
         BlockRenderKind::Table(_)
         | BlockRenderKind::Image { .. }
+        | BlockRenderKind::Svg
         | BlockRenderKind::Frontmatter
         | BlockRenderKind::Math { .. } => {
             ink.map_or_else(|| text.clone(), |ink| ink.left()..ink.right())

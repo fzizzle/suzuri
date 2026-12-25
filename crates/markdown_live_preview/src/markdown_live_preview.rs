@@ -1904,6 +1904,8 @@ enum BlockRenderKind {
         destination: Option<String>,
         alt: String,
     },
+    /// A drawing that is written in the note, `<svg>…</svg>`.
+    Svg,
     /// A page of a PDF, counted from 0 (`![[sheet.pdf#page=3|400]]`).
     PdfPage {
         target: String,
@@ -1955,7 +1957,7 @@ impl BlockRenderKind {
     fn stays_drawn_when_selected(&self) -> bool {
         matches!(
             self,
-            Self::Table(_) | Self::Image { .. } | Self::Frontmatter
+            Self::Table(_) | Self::Image { .. } | Self::Svg | Self::Frontmatter
         )
     }
 }
@@ -3955,6 +3957,20 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     drawing_cache.clone(),
                 )
             }
+            BlockRenderKind::Svg => render_image_block(
+                cx.new(|cx| Markdown::new(SharedString::default(), None, None, cx)),
+                weak_editor.clone(),
+                marker.range.clone(),
+                None,
+                marker.indent_columns,
+                None,
+                Some("Drawing".to_string()),
+                "A drawing that cannot be read".into(),
+                Some(svg_block::written_drawing(&source)),
+                false,
+                image_cache.clone(),
+                drawing_cache.clone(),
+            ),
             BlockRenderKind::Image {
                 wish,
                 destination,
@@ -3982,6 +3998,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     wish.width,
                     image_destination(destination.as_deref(), &source).map(Cow::into_owned),
                     SharedString::from(alt.clone()),
+                    None,
                     // Its line is moved with it.
                     place.is_none(),
                     image_cache.clone(),
@@ -9312,6 +9329,8 @@ fn render_image_block(
     display_width: Option<f32>,
     destination: Option<String>,
     alt: SharedString,
+    // What the picture is, where that is not in a file.
+    written: Option<suzuri_ink::WrittenDrawing>,
     can_be_moved: bool,
     image_cache: Entity<RetainAllImageCache>,
     drawing_cache: Entity<suzuri_ink::DrawingCache>,
@@ -9384,10 +9403,11 @@ fn render_image_block(
         // A direct image element lets the selection border hug the image
         // exactly; a reference-style image whose label nothing defines falls
         // back to the markdown renderer.
-        let resolved = match &image_path {
-            Some(path) => Some(cached_image_source(path, &image_cache, &drawing_cache)),
-            None if file.is_some() => None,
-            None => destination.as_deref().and_then(|destination| {
+        let resolved = match (&written, &image_path) {
+            (Some(drawing), _) => Some(svg_block::drawing_source(drawing, &drawing_cache)),
+            (None, Some(path)) => Some(cached_image_source(path, &image_cache, &drawing_cache)),
+            (None, None) if file.is_some() => None,
+            (None, None) => destination.as_deref().and_then(|destination| {
                 resolve_image_source(destination, None, &image_cache, &drawing_cache)
             }),
         };
@@ -9541,7 +9561,7 @@ fn render_image_block(
                             }),
                     ),
                 )
-                .when(editable, |this| {
+                .when(editable && written.is_none(), |this| {
                     this.child(
                         // Resize handle, bottom right.
                         div()
@@ -12770,6 +12790,7 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
         .and_then(|addon| addon.callout.as_ref())
         .is_some_and(|callout| callout.starts_in_comment);
     extraction.scan_comments(starts_in_comment);
+    extraction.scan_drawings();
     extraction.scan_wikilinks();
     extraction.scan_citations();
     extraction.scan_footnotes();
@@ -15450,6 +15471,7 @@ mod sections;
 mod sheet;
 mod spaces;
 mod still_page;
+mod svg_block;
 mod title_press;
 
 #[cfg(test)]
