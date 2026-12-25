@@ -931,7 +931,21 @@ impl TheLine {
         };
         let workspace = self.workspace.clone();
         self.going = Some(cx.spawn_in(window, async move |this, cx| {
-            let opened = opened.await.notify_workspace_async_err(workspace, cx);
+            let opened = opened.await;
+            let opened = if matches!(target, Target::NewNote(_)) {
+                let Some(opened) = opened.log_err() else {
+                    // The line stays, and says so itself.
+                    this.update(cx, |this, cx| {
+                        this.help_notice = Some(crate::alone::NOT_MADE);
+                        cx.notify();
+                    })
+                    .log_err();
+                    return;
+                };
+                Some(opened)
+            } else {
+                opened.notify_workspace_async_err(workspace, cx)
+            };
             this.update_in(cx, |this, window, cx| {
                 let Some(item) = opened else {
                     this.leave(window, cx);
@@ -2217,6 +2231,10 @@ fn new_note(
     };
     let folder = folder.read(cx);
     if folder.is_single_file() {
+        // The files of another computer are not written from here.
+        if !folder.is_local() {
+            return Task::ready(Err(anyhow::anyhow!(crate::alone::NOT_MADE)));
+        }
         let is_in_split = matches!(opens, Opens::Beside);
         let note = folder.abs_path();
         return crate::alone::new_note(note, name, is_in_split, workspace, window, cx);
