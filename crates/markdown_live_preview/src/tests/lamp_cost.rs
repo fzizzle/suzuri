@@ -149,3 +149,38 @@ async fn test_step_of_the_lamp_does_nothing_for_the_whole_note(cx: &mut TestAppC
     let (step, plain) = (steps[steps.len() / 2], plain[plain.len() / 2]);
     eprintln!("300 formulas: a step takes {step:?}, a picture without one {plain:?}");
 }
+
+#[gpui::test]
+async fn test_the_lamp_lights_every_picture_of_a_note(cx: &mut TestAppContext) {
+    use pdf_viewer::lamp_pictures::{self, Lines, PictureLight};
+
+    const NOTE: &str = "Words\n\n![[a.svg]]\n\n> [!note] One\n> ![[a.svg]]\n\n\
+        <table><tr><td><img src=\"a.svg\"></td></tr></table>\n\nEnd\n";
+    const DRAWING: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="#fff"/></svg>"##;
+    let files = [("Note.md", NOTE), ("a.svg", DRAWING)];
+    let vault = Vault::open(cx, &files, "Note.md", "Note.md").await;
+    let card = Hsla::from(rgb(0x12ab34));
+    vault.cx.update(|_, cx| {
+        let light = PictureLight {
+            lines: Lines::Light,
+            paper: gpui::white(),
+            rim: None,
+            card,
+            drawing_opacity: 0.9,
+            photo_opacity: 0.6,
+            both: false,
+        };
+        lamp_pictures::set_light(Some(light), cx);
+        cx.refresh_windows();
+    });
+    for _ in 0..2 {
+        vault.cx.run_until_parked();
+        vault.cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+    // A card with round corners is painted in several pieces.
+    let mut cards = vault.cx.update(|window, _| window.painted_quads());
+    cards.retain(|quad| quad.background == card.into());
+    let mut places = cards.iter().map(|quad| quad.bounds).collect::<Vec<_>>();
+    places.dedup();
+    assert_eq!(places.len(), 3, "{places:?}");
+}

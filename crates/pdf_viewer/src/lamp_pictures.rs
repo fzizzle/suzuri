@@ -9,7 +9,10 @@ use std::{
     sync::{Arc, Weak},
 };
 
-use gpui::{App, AppContext as _, Global, Hsla, ImageId, RenderImage, Rgba, Task, white};
+use gpui::{
+    App, AppContext as _, Bounds, Corners, Global, Hsla, ImageId, Pixels, RenderImage, Rgba, Task,
+    Window, fill, white,
+};
 use theme::{Oklch, hsla_to_oklch, oklch_to_hsla};
 
 /// Below 1, pale fills and thin guides stand out more from a dark ground.
@@ -151,6 +154,21 @@ pub fn show(original: &Arc<RenderImage>, cx: &mut App) -> Shown {
         _ if side == Side::Dark && light.paper.a >= WHITE_ENOUGH => as_it_is(1.),
         _ => as_it_is(0.),
     }
+}
+
+/// Paints the card behind a figure in a note, and gives what to paint on it and how strongly.
+pub fn paint_figure(
+    original: Arc<RenderImage>,
+    bounds: Bounds<Pixels>,
+    corners: Corners<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) -> (Arc<RenderImage>, f32) {
+    if let Some(light) = light(cx) {
+        window.paint_quad(fill(bounds, light.card).corner_radii(corners));
+    }
+    let Shown { image, opacity } = show(&original, cx);
+    (image, opacity)
 }
 
 /// The pictures made so far, by the original they are of.
