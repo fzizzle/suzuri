@@ -464,21 +464,32 @@ pub(crate) fn restore(editor: &mut Editor, window: &mut Window, cx: &mut Context
                 },
             ));
         }
-        start
-            .or_else(|| before.and_then(|spot| spot.known_line_above(&text)))
-            .unwrap_or_default()
+        start.or_else(|| before.and_then(|spot| spot.known_line_above(&text)))
     } else {
-        known
-            .or_else(|| saved.from.known_line_above(&text))
-            .unwrap_or_default()
+        known.or_else(|| saved.from.known_line_above(&text))
     };
-    let from = from.to_offset(&text).0;
+    let from = from.map(|point| point.to_offset(&text).0);
+    let from = match from {
+        Some(0) if partial.is_some() => {
+            // A formula may be the very first piece. Leave its opening character visible
+            // while the saved rows are being typeset, with the derivation itself covered.
+            text.chars_at(MultiBufferOffset(0))
+                .next()
+                .map(char::len_utf8)
+        }
+        None | Some(0) => first_piece_end(&text.text()),
+        boundary => boundary,
+    };
+    let Some(from) = from.filter(|from| {
+        partial.is_some()
+            || text
+                .chars_at(MultiBufferOffset(*from))
+                .any(|ch| !ch.is_whitespace())
+    }) else {
+        return;
+    };
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-        addon.sheet = Some(Sheet {
-            from: text.anchor_after(MultiBufferOffset(from)),
-            shown_rows: None,
-            conservative: true,
-        });
+        addon.sheet = Some(conservative_sheet(from, &text));
         addon.restoring_sheet = partial;
     }
     finish_restore(editor, cx);
@@ -492,7 +503,39 @@ pub(crate) fn restore(editor: &mut Editor, window: &mut Window, cx: &mut Context
     }
 }
 
-/// Keeps the whole formula covered until live preview can safely render only the saved rows.
+fn conservative_sheet(from: usize, text: &MultiBufferSnapshot) -> Sheet {
+    Sheet {
+        from: text.anchor_after(MultiBufferOffset(from)),
+        shown_rows: None,
+        conservative: true,
+    }
+}
+
+fn first_piece_end(text: &str) -> Option<usize> {
+    use pulldown_cmark::{Event, Options, Parser, Tag};
+
+    // The fallback is needed before the note's syntax tree or preview is ready.
+    let body = crate::without_properties(text);
+    let options = Options::ENABLE_TABLES | Options::ENABLE_MATH;
+    let mut pieces = Parser::new_ext(body, options)
+        .into_offset_iter()
+        .filter_map(|(event, range)| match event {
+            Event::Start(Tag::List(_)) => None,
+            Event::Start(Tag::HtmlBlock)
+                if body[range.clone()].trim_start().starts_with("<!--") =>
+            {
+                None
+            }
+            Event::Start(_) | Event::Rule => Some(range),
+            _ => None,
+        });
+    let first = pieces.next()?;
+    pieces.find(|piece| piece.start >= first.end)?;
+    let first = text.len() - body.len() + first.end;
+    Some(text[..first].trim_end().len())
+}
+
+/// Keeps the derivation covered until live preview can safely render the saved rows.
 pub(crate) fn finish_restore(editor: &mut Editor, cx: &mut Context<Editor>) {
     let Some(markers) = markers(editor) else {
         return;
@@ -505,14 +548,19 @@ pub(crate) fn finish_restore(editor: &mut Editor, cx: &mut Context<Editor>) {
     };
     let text = editor.buffer().read(cx).snapshot(cx);
     let from = partial.first_covered(&text);
+    let start = start.to_offset(&text);
     let proven = markers.blocks.iter().any(|marker| {
-        marker.range.start.to_offset(&text) == start.to_offset(&text)
+        marker.range.start.to_offset(&text) == start
             && marker.range.end.to_offset(&text).0 == from
             && !marker.held
             && partial.covered_math(marker, &text, cx).is_some()
     });
-    if proven && let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-        addon.sheet = Some(partial);
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        if proven {
+            addon.sheet = Some(partial);
+        } else if start.0 == 0 {
+            addon.sheet = first_piece_end(&text.text()).map(|from| conservative_sheet(from, &text));
+        }
     }
 }
 

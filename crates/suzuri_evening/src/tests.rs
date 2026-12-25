@@ -532,3 +532,95 @@ async fn morning_cost_of_opening_a_long_note(cx: &mut TestAppContext) {
         notes[0][1], notes[1][1]
     );
 }
+
+#[gpui::test]
+async fn morning_keeps_the_first_piece_visible_after_a_rewrite(cx: &mut TestAppContext) {
+    const WITH_TITLE: &str = "---\ntopic: minerals\n---\n# Stone samples\nThe later observation.\n";
+    const WITH_PARAGRAPH: &str =
+        "Stone samples were laid out.\nEach had its label.\n\nThe later observation.\n";
+    const ONLY_TITLE: &str = "# Field sketches\n";
+    const ORIGINAL_WITH_FORMULA: &str = r"# Intervals
+
+Measure the first interval.
+
+$$
+\begin{aligned}
+a &= b \\
+  &= \frac{c}{d} \\
+  &= e
+\end{aligned}
+$$
+
+The closing observation.
+";
+    let (desk, cx) = Desk::with_note(ORIGINAL_WITH_FORMULA, cx).await;
+    let path = path!("/notes/Intervals.md");
+    let covered = |note: &Entity<Editor>, cx: &mut VisualTestContext| {
+        note.update_in(cx, |note, _, cx| {
+            markdown_live_preview::covered_from(note, cx)
+        })
+    };
+    let rendered = |note: &Entity<Editor>, cx: &mut VisualTestContext| {
+        note.read_with(cx, |note, _| note.drawn_text().unwrap().snapshot().text())
+    };
+    cx.update(|_, cx| {
+        cx.bind_keys([gpui::KeyBinding::new(
+            "escape",
+            editor::actions::Cancel,
+            None,
+        )])
+    });
+
+    for (row, first_hidden, replacement, covered_on_reopen) in
+        [(2, 4, WITH_TITLE, 4), (6, 7, WITH_PARAGRAPH, 3)]
+    {
+        let note = desk.open(path, cx).await;
+        note.update_in(cx, |note, window, cx| {
+            note.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+                let position = Point::new(row, 2);
+                selections.select_ranges([position..position]);
+            });
+        });
+        draw(cx);
+        cx.dispatch_action(ToggleSheet);
+        draw(cx);
+        assert_eq!(covered(&note, cx).unwrap().row, first_hidden);
+        desk.close(cx).await;
+        desk.fs
+            .insert_file(path, replacement.as_bytes().to_vec())
+            .await;
+        cx.run_until_parked();
+
+        let rewritten = desk.open(path, cx).await;
+        assert_eq!(
+            covered(&rewritten, cx),
+            Some(Point::new(covered_on_reopen, 0))
+        );
+        let first_frame = rendered(&rewritten, cx);
+        assert!(first_frame.contains("Stone samples"));
+        assert!(!first_frame.contains("The later observation."));
+
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        assert_eq!(covered(&rewritten, cx), None);
+        assert!(rendered(&rewritten, cx).contains("The later observation."));
+
+        cx.dispatch_action(ToggleSheet);
+        draw(cx);
+        assert!(covered(&rewritten, cx).is_some());
+        desk.close(cx).await;
+        desk.fs
+            .insert_file(path, ONLY_TITLE.as_bytes().to_vec())
+            .await;
+        cx.run_until_parked();
+        let short = desk.open(path, cx).await;
+        assert_eq!(covered(&short, cx), None);
+        assert!(rendered(&short, cx).contains("Field sketches"));
+
+        desk.close(cx).await;
+        desk.fs
+            .insert_file(path, ORIGINAL_WITH_FORMULA.as_bytes().to_vec())
+            .await;
+        cx.run_until_parked();
+    }
+}
