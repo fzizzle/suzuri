@@ -6419,6 +6419,7 @@ mod tests {
                 "skill_creator",
                 "snippets",
                 "stash_picker",
+                "study", // SUZURI
                 "svg",
                 "syntax_tree_view",
                 "tab_switcher",

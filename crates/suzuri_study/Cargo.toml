@@ -13,8 +13,45 @@ path = "src/suzuri_study.rs"
 doctest = false
 
 [dependencies]
+command_palette_hooks.workspace = true
+editor.workspace = true
+futures.workspace = true
+gpui.workspace = true
+markdown_live_preview.workspace = true
+math_render.workspace = true
+multi_buffer.workspace = true
+project.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+theme.workspace = true
+usvg.workspace = true
+util.workspace = true
 
 [dev-dependencies]
+anyhow.workspace = true
+assets.workspace = true
+client = { workspace = true, features = ["test-support"] }
+clock = { workspace = true, features = ["test-support"] }
+editor = { workspace = true, features = ["test-support"] }
+fs = { workspace = true, features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
+gpui_platform = { workspace = true, features = ["test-support"] }
+grammars.workspace = true
+http_client = { workspace = true, features = ["test-support"] }
+image.workspace = true
+resvg.workspace = true
+language = { workspace = true, features = ["test-support"] }
+managed_resources.workspace = true
 pretty_assertions.workspace = true
+project = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
+settings = { workspace = true, features = ["test-support"] }
+theme = { workspace = true, features = ["test-support"] }
+theme_settings.workspace = true
+tree-sitter-md.workspace = true
+util = { workspace = true, features = ["test-support"] }
+workspace = { workspace = true, features = ["test-support"] }
+zlog.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+gpui_wgpu.workspace = true

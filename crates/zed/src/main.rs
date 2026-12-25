@@ -800,6 +800,7 @@ fn main() {
         suzuri_voice_ui::init(cx); // SUZURI
         suzuri_clock::init(cx); // SUZURI
         suzuri_paper::init(cx); // SUZURI
+        suzuri_study::init(cx); // SUZURI
         tabular_data_preview::init(cx);
         svg_preview::init(cx);
         onboarding::init(cx);

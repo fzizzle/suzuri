@@ -3,7 +3,40 @@
 //!
 //! [`read`] turns the note and that file into plain data to draw from. It does
 //! no work on any page and keeps nothing, so it can run on another thread.
+//!
+//! With such a file, Space held over a formula shows how the row above turns
+//! into the row: see [`init`].
 
+mod figure;
+mod file;
+mod look;
+mod moves;
+mod names;
+mod paint;
 mod read;
+#[cfg(test)]
+mod tests;
+
+use command_palette_hooks::CommandPaletteFilter;
+use gpui::{App, actions};
 
 pub use read::{Formula, Mark, Name, Row, RowAt, Step, Study, read};
+
+actions!(
+    study,
+    [
+        /// Held, shows how the row of a formula comes from the one above it.
+        LookAtRow,
+        /// Goes on to the next such row while the look is open.
+        NextRow,
+        /// Has the open look stay when the key is let go.
+        KeepLook,
+    ]
+);
+
+/// Call it after live preview and the command list are set up.
+pub fn init(cx: &mut App) {
+    // They only mean something while a key is held over a note.
+    CommandPaletteFilter::update_global(cx, |filter, _| filter.hide_namespace("study"));
+    look::init(cx);
+}
