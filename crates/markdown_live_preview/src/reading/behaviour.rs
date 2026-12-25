@@ -17,7 +17,7 @@ use zed_actions::{
     editor::{MoveDown, MoveUp},
 };
 
-use super::{edge, is_reading, journey, place};
+use super::{chosen_row, edge, is_reading, journey, place};
 use crate::{
     LivePreviewAddon, commit_active_cell, commit_active_property, frames_page, note_editor,
     page_layer, range_in_note, selection_offset_ranges, sheet,
@@ -46,12 +46,15 @@ pub(crate) fn register(
     let this = cx.entity();
     let mut subscriptions = vec![
         on_page::<MoveUp>(editor, cx, |editor, window, cx| {
-            glide(editor, -LINES_PER_KEY, window, cx)
+            if !chosen_row::step(editor, false, window, cx) {
+                glide(editor, -LINES_PER_KEY, window, cx);
+            }
         }),
         on_page::<MoveDown>(editor, cx, |editor, window, cx| {
-            if !(sheet::is_laid(editor)
-                && end_of_page(editor, window, cx) <= scrolled(editor, cx)
-                && sheet::uncover_next(editor, window, cx))
+            if !chosen_row::step(editor, true, window, cx)
+                && !(sheet::is_laid(editor)
+                    && end_of_page(editor, window, cx) <= scrolled(editor, cx)
+                    && sheet::uncover_next(editor, window, cx))
             {
                 glide(editor, LINES_PER_KEY, window, cx);
             }
@@ -248,13 +251,18 @@ pub(super) fn glide_only(
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
+    end_glide(editor);
+    glide(editor, lines, window, cx);
+}
+
+/// Has the page rest where it is now.
+pub(super) fn end_glide(editor: &mut Editor) {
     if let Some(glide) = editor
         .addon_mut::<LivePreviewAddon>()
         .and_then(|addon| addon.reading.glide.as_mut())
     {
         glide.remaining = 0.;
     }
-    glide(editor, lines, window, cx);
 }
 
 fn glide_on(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
@@ -282,14 +290,20 @@ fn glide_on(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) 
         edge::show(editor, window, cx);
     }
     if is_there || is_stuck {
-        stop(editor);
+        halt(editor);
         edge::hide_after(editor, edge::STAYS, window, cx);
     } else {
         cx.on_next_frame(window, glide_on);
     }
 }
 
+/// Before something else than the arrows moves the page.
 pub(super) fn stop(editor: &mut Editor) {
+    chosen_row::moved_otherwise(editor);
+    halt(editor);
+}
+
+fn halt(editor: &mut Editor) {
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
         addon.reading.movements += 1;
         addon.reading.glide = None;
@@ -468,7 +482,7 @@ pub(crate) fn body_selected(body: &Entity<Editor>, window: &mut Window, cx: &mut
 }
 
 /// By its offset, since anchors in the source of a widget would select all of it.
-pub(super) fn put_cursor(
+pub(crate) fn put_cursor(
     editor: &mut Editor,
     position: Anchor,
     window: &mut Window,

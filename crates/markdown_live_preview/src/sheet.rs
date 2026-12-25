@@ -231,8 +231,13 @@ pub(crate) fn register(
             if phase != DispatchPhase::Bubble {
                 return;
             }
+            // Which row is meant cannot be asked while the editor is in an update.
+            let below = weak_editor
+                .upgrade()
+                .and_then(|editor| reading::row_meant(&editor, window, cx))
+                .map(|meant| meant.row.range.start);
             weak_editor
-                .update(cx, |editor, cx| toggle(editor, window, cx))
+                .update(cx, |editor, cx| toggle(editor, below, window, cx))
                 .log_err();
         });
     }));
@@ -266,14 +271,23 @@ pub(crate) fn register(
     subscriptions
 }
 
-/// Covers what is below the cursor, or uncovers the note.
-pub(crate) fn toggle(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+/// Covers what is below the row at `below`, or else below the cursor. With a sheet it uncovers the
+/// note.
+pub(crate) fn toggle(
+    editor: &mut Editor,
+    below: Option<Anchor>,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
     if !lift_sheet(editor, window, cx) {
         // What a layer keeps from view is covered already, and the keys are the layer's.
         if page_layer::is_partly_off_page(editor) {
             return;
         }
-        reading::settle_cursor(editor, window, cx);
+        match below {
+            Some(below) => reading::put_cursor(editor, below, window, cx),
+            None => reading::settle_cursor(editor, window, cx),
+        }
         let cursor = editor.selections.newest_anchor().head();
         lay_sheet(editor, cursor, window, cx);
     }
@@ -324,6 +338,8 @@ fn lay(
         remember(editor, Some(&sheet), window, cx);
         set_sheet(editor, Some(sheet), None, cx);
         keep_selections_before(editor, from, window, cx);
+        // The edge of the sheet marks the place now.
+        reading::let_go_of_row(editor, cx);
     }
 }
 
@@ -542,6 +558,7 @@ fn set_sheet(
     let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
         return;
     };
+    let is_laid = sheet.is_some();
     addon.sheet = sheet;
     addon.restoring_sheet = None;
     // Whoever lays or lifts one has the last word over what waits to come back.
@@ -553,6 +570,9 @@ fn set_sheet(
     apply_decorations(editor, cx);
     ask_again::sheet_changed(editor, cx);
     see_text(editor, cx);
+    if is_laid {
+        reading::follow_sheet(editor, cx);
+    }
 }
 
 /// The buffers, and their versions, that text from elsewhere was last joined into.

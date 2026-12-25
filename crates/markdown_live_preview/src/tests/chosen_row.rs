@@ -590,3 +590,361 @@ async fn test_a_row_that_is_chosen_comes_into_sight(cx: &mut TestAppContext) {
         assert_eq!(meant.by, MeantBy::Pointer);
     });
 }
+
+fn point_to(vault: &mut Vault, position: gpui::Point<Pixels>) {
+    vault
+        .cx
+        .simulate_mouse_move(position, None, Modifiers::none());
+    frames(vault);
+}
+
+/// The row that a key would mean, and why.
+fn meant(vault: &mut Vault) -> Option<(String, MeantBy)> {
+    let note = active(vault);
+    vault.cx.update(|window, cx| {
+        let meant = row_meant(&note, window, cx)?;
+        let snapshot = note.read(cx).buffer().read(cx).snapshot(cx);
+        let text = snapshot.text_for_range(meant.row.range).collect();
+        Some((text, meant.by))
+    })
+}
+
+#[track_caller]
+fn assert_pointed_at(vault: &mut Vault, text: &str) {
+    let (row, by) = meant(vault).expect("the pointer is on a row");
+    assert!(row.contains(text), "{row} instead of {text}");
+    assert_eq!(by, MeantBy::Pointer);
+}
+
+#[gpui::test]
+async fn test_the_pointer_shows_the_row_a_key_would_mean(cx: &mut TestAppContext) {
+    let mut vault = open(cx).await;
+    let one_right = point(px(1.), px(0.));
+    assert_eq!(meant(&mut vault), None);
+    for text in [ROWS[1], ROWS[2], "So $x", "r = s"] {
+        let row = row(&mut vault, text);
+        point_to(&mut vault, middle(row));
+        assert_pointed_at(&mut vault, text);
+        let lines = lines(&mut vault);
+        let [(line, strength)] = lines.as_slice() else {
+            panic!("{lines:?} beside {text}");
+        };
+        assert_eq!((line.top(), line.bottom()), (row.top(), row.bottom()));
+        assert_eq!(*strength, 0.35);
+        assert_chosen(&mut vault, None);
+    }
+
+    // Any key takes it away, also one that does nothing.
+    let at = middle(row(&mut vault, ROWS[1]));
+    point_to(&mut vault, at);
+    press(&mut vault, "left");
+    assert_eq!((lines(&mut vault), meant(&mut vault)), (Vec::new(), None));
+    point_to(&mut vault, at + one_right);
+    assert_eq!(lines(&mut vault).len(), 1);
+    assert_pointed_at(&mut vault, ROWS[1]);
+
+    // The page moves away under it.
+    vault.cx.simulate_event(ScrollEvent {
+        position: at + one_right,
+        delta: ScrollDelta::Lines(point(0., -1.)),
+        ..Default::default()
+    });
+    frames(&mut vault);
+    assert!(scrolled(&mut vault) > 0.);
+    assert_eq!(lines(&mut vault), []);
+    wheel(&mut vault, 100.);
+
+    // At rest only the line goes.
+    let at = middle(row(&mut vault, ROWS[1]));
+    point_to(&mut vault, at);
+    vault.cx.executor().advance_clock(Duration::from_secs(2));
+    point_to(&mut vault, at + one_right);
+    vault.cx.executor().advance_clock(Duration::from_secs(2));
+    frames(&mut vault);
+    assert_eq!(lines(&mut vault).len(), 1, "it has moved");
+    vault.cx.executor().advance_clock(Duration::from_secs(2));
+    frames(&mut vault);
+    assert_eq!(lines(&mut vault), []);
+    assert_pointed_at(&mut vault, ROWS[1]);
+
+    let plain = middle(row(&mut vault, "Plain words."));
+    point_to(&mut vault, plain);
+    assert_eq!((lines(&mut vault), meant(&mut vault)), (Vec::new(), None));
+
+    // Next to the line of a chosen row there is no other.
+    click(&mut vault, ROWS[1]);
+    let other = middle(row(&mut vault, "So $x"));
+    point_to(&mut vault, other);
+    assert_eq!(lines(&mut vault).len(), 1);
+    let (text, by) = meant(&mut vault).expect("a row is chosen");
+    assert!(text.contains(ROWS[1]));
+    assert_eq!(by, MeantBy::Choice);
+}
+
+#[gpui::test]
+async fn test_a_moving_pointer_looks_once_a_frame(cx: &mut TestAppContext) {
+    let mut vault = open(cx).await;
+    let looks = |vault: &mut Vault| {
+        active(vault).read_with(vault.cx, |note, _| {
+            let addon = note.addon::<LivePreviewAddon>().expect("it is a note");
+            addon.reading.chosen_row.looks
+        })
+    };
+    let rows = ROWS.map(|text| middle(row(&mut vault, text)));
+    let before = looks(&mut vault);
+    for step in 0..20 {
+        let position = rows[step % rows.len()];
+        vault
+            .cx
+            .simulate_mouse_move(position, None, Modifiers::none());
+    }
+    assert_eq!(looks(&mut vault), before, "nothing is looked for in a move");
+    frame(&mut vault);
+    assert_eq!(looks(&mut vault), before + 1);
+    assert_pointed_at(&mut vault, ROWS[3]);
+    // On the same row it is known already.
+    for step in 0..5 {
+        point_to(&mut vault, rows[3] + point(px(step as f32), px(0.)));
+    }
+    assert_eq!(looks(&mut vault), before + 1);
+}
+
+fn lines_scrolled(vault: &mut Vault) -> f64 {
+    active(vault).update(vault.cx, |note, cx| {
+        let row = note.scroll_position(cx).y;
+        note.display_snapshot(cx).visual_y_for_row(row)
+    })
+}
+
+#[gpui::test]
+async fn test_the_arrows_move_only_a_chosen_row(cx: &mut TestAppContext) {
+    let mut vault = open(cx).await;
+    for points in [false, true] {
+        if points {
+            let at = middle(row(&mut vault, ROWS[1]));
+            point_to(&mut vault, at);
+            assert_eq!(lines(&mut vault).len(), 1);
+        }
+        press(&mut vault, "down");
+        let lines = lines_scrolled(&mut vault);
+        assert!((lines - 3.).abs() < 0.05, "{lines}, pointing: {points}");
+        assert_chosen(&mut vault, None);
+        press(&mut vault, "up");
+        assert_eq!(scrolled(&mut vault), 0.);
+    }
+
+    click(&mut vault, ROWS[1]);
+    let down = [ROWS[2], ROWS[3], "So $x", "p = q", "r = s"];
+    let up = [
+        "p = q", "So $x", ROWS[3], ROWS[2], ROWS[1], ROWS[0], ROWS[0],
+    ];
+    let down = down.map(|text| ("down", text));
+    for (key, text) in down.into_iter().chain(up.map(|text| ("up", text))) {
+        press(&mut vault, key);
+        assert_chosen(&mut vault, Some(text));
+        assert_eq!(scrolled(&mut vault), 0.);
+        assert_eq!(lines(&mut vault).len(), 1);
+    }
+
+    // Not while something else has the line, and it is not lost meanwhile.
+    let other = hang_other(&mut vault, RowLine::Held);
+    for (key, presses) in [("down", 6), ("up", 8)] {
+        for _ in 0..presses {
+            press(&mut vault, key);
+        }
+        let is_away = key == "down";
+        assert_chosen(&mut vault, (!is_away).then_some(ROWS[0]));
+        assert_eq!(scrolled(&mut vault) > 0., is_away);
+    }
+    other.line.set(RowLine::Free);
+    press(&mut vault, "down");
+    assert_chosen(&mut vault, Some(ROWS[1]));
+}
+
+#[gpui::test]
+async fn test_the_arrows_cross_a_long_text_to_the_next_row(cx: &mut TestAppContext) {
+    let mut vault = open(cx).await;
+    click(&mut vault, "r = s");
+    for (key, from, to) in [("down", "r = s", "u = v"), ("up", "u = v", "r = s")] {
+        let mut was_out_of_sight = false;
+        for _ in 0..100 {
+            press(&mut vault, key);
+            match chosen(&mut vault) {
+                Some(row) if row.contains(to) => break,
+                Some(row) => assert!(row.contains(from), "{row}"),
+                None => was_out_of_sight = true,
+            }
+        }
+        assert_chosen(&mut vault, Some(to));
+        assert!(was_out_of_sight);
+    }
+
+    // A row that is chosen on the way ends the way.
+    vault.cx.simulate_keystrokes("down down down down down");
+    let before = lines_scrolled(&mut vault);
+    click(&mut vault, "r = s");
+    let further = lines_scrolled(&mut vault) - before;
+    assert!(further.abs() < 3., "{further} lines after the click");
+    assert_chosen(&mut vault, Some("r = s"));
+
+    // What is left behind and then passed over in another way is let go.
+    for _ in 0..10 {
+        press(&mut vault, "down");
+    }
+    assert_chosen(&mut vault, None);
+    press(&mut vault, "pageup");
+    press(&mut vault, "home");
+    assert!(seen(&mut vault, "r = s").is_some());
+    assert_chosen(&mut vault, None);
+}
+
+#[gpui::test]
+async fn test_a_row_at_the_edge_comes_wholly_into_sight(cx: &mut TestAppContext) {
+    let note = (0..24)
+        .map(|index| format!("$$\na_{{{index}}} = \\frac{{b}}{{c}}\n$$\n\nplain\n\n"))
+        .collect::<String>();
+    let mut vault = read(cx, &[("Note.md", &note)], "Note.md").await;
+    switch(&mut vault);
+    click(&mut vault, "a_{0}");
+    let assert_whole = |vault: &mut Vault, index: usize| {
+        let text = format!("a_{{{index}}} =");
+        assert_chosen(vault, Some(&text));
+        let row = row(vault, &text);
+        let note = active(vault);
+        let page = vault
+            .cx
+            .update(|_, cx| crate::page_in_sight(&note, cx))
+            .expect("it is drawn");
+        assert!(
+            page.top() <= row.top() && row.bottom() <= page.bottom(),
+            "{text}: {row:?} in {page:?}"
+        );
+        assert!(row.size.height > px(20.), "{text} is not cut: {row:?}");
+    };
+    let mut scrolls = 0;
+    // The next formula can be out of sight still, and then the page moves first.
+    let go = |vault: &mut Vault, key: &str, index: usize, scrolls: &mut usize| {
+        let text = format!("a_{{{index}}} =");
+        for _ in 0..3 {
+            let before = scrolled(vault);
+            press(vault, key);
+            if !chosen(vault).is_some_and(|chosen| chosen.contains(&text)) {
+                continue;
+            }
+            // A line more than it needs, but for the ends of the note.
+            if scrolled(vault) != before && (1..23).contains(&index) {
+                let note = active(vault);
+                let page = vault.cx.update(|_, cx| crate::page_in_sight(&note, cx));
+                let page = page.expect("it is drawn");
+                let row = row(vault, &text);
+                let room = (row.top() - page.top()).min(page.bottom() - row.bottom());
+                assert!(room > px(18.) && room < px(32.), "{room} at {text}");
+                *scrolls += 1;
+            }
+            break;
+        }
+        assert_whole(vault, index);
+    };
+    for index in 1..24 {
+        go(&mut vault, "down", index, &mut scrolls);
+    }
+    for index in (0..23).rev() {
+        go(&mut vault, "up", index, &mut scrolls);
+    }
+    assert!(scrolls > 4, "{scrolls}");
+}
+
+/// The first line under the sheet.
+fn first_covered(vault: &mut Vault) -> Option<String> {
+    active(vault).update(vault.cx, |note, cx| {
+        let row = crate::covered_from(note, cx)?.row as usize;
+        note.text(cx).lines().nth(row).map(str::to_string)
+    })
+}
+
+#[track_caller]
+fn assert_covered_from(vault: &mut Vault, text: &str) {
+    let covered = first_covered(vault);
+    assert!(
+        covered.as_ref().is_some_and(|line| line.contains(text)),
+        "{covered:?} instead of {text}"
+    );
+}
+
+#[gpui::test]
+async fn test_f7_covers_below_the_chosen_row(cx: &mut TestAppContext) {
+    let mut vault = open(cx).await;
+    click(&mut vault, ROWS[1]);
+    press(&mut vault, "f7");
+    assert_covered_from(&mut vault, ROWS[2]);
+    assert!(seen(&mut vault, ROWS[0]).is_some() && seen(&mut vault, ROWS[1]).is_some());
+    assert_chosen(&mut vault, None);
+    assert_eq!(lines(&mut vault), []);
+    press(&mut vault, "down");
+    assert_covered_from(&mut vault, ROWS[3]);
+    // One that is chosen above the sheet stays while more is uncovered.
+    click(&mut vault, ROWS[2]);
+    press(&mut vault, "down");
+    assert_chosen(&mut vault, Some(ROWS[2]));
+    press(&mut vault, "f7");
+    assert!(!has_sheet(&mut vault));
+    assert_chosen(&mut vault, Some(ROWS[2]));
+
+    // With nothing chosen it is the row under the pointer.
+    press(&mut vault, "escape");
+    let at = middle(row(&mut vault, ROWS[0]));
+    point_to(&mut vault, at);
+    press(&mut vault, "f7");
+    assert_covered_from(&mut vault, ROWS[1]);
+    press(&mut vault, "f7");
+
+    // A box is covered as a whole or not at all.
+    click(&mut vault, "r = s");
+    press(&mut vault, "f7");
+    assert_covered_from(&mut vault, "para000");
+    press(&mut vault, "f7");
+}
+
+#[gpui::test]
+async fn test_a_row_with_nothing_below_stays_chosen(cx: &mut TestAppContext) {
+    let mut vault = read(cx, &[("Note.md", "Words.\n\n$$\np = q\n$$\n")], "Note.md").await;
+    switch(&mut vault);
+    click(&mut vault, "p = q");
+    press(&mut vault, "f7");
+    assert!(!has_sheet(&mut vault));
+    assert_chosen(&mut vault, Some("p = q"));
+}
+
+#[gpui::test]
+async fn test_f7_without_a_row_is_as_before(cx: &mut TestAppContext) {
+    let mut vault = open(cx).await;
+    let heading = note()
+        .lines()
+        .position(|line| line == "Plain words.")
+        .expect("in the note");
+    super::reading_behaviour::put_cursor(&mut vault, heading as u32);
+    let plain = middle(row(&mut vault, "Plain words."));
+    for points in [false, true] {
+        if points {
+            point_to(&mut vault, plain);
+        }
+        press(&mut vault, "f7");
+        assert_covered_from(&mut vault, "## Heading");
+        press(&mut vault, "f7");
+        assert!(!has_sheet(&mut vault));
+    }
+
+    // With the cursor off the page it is the first text in sight.
+    for _ in 0..12 {
+        wheel(&mut vault, -3.);
+    }
+    let first = super::reading_behaviour::first_visible(&mut vault);
+    let next = note()
+        .lines()
+        .skip_while(|line| !line.starts_with(&first))
+        .find(|line| !line.is_empty() && !line.starts_with(&first))
+        .map(str::to_string)
+        .expect("there is more");
+    press(&mut vault, "f7");
+    assert_covered_from(&mut vault, &next);
+}

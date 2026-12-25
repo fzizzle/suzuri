@@ -14,7 +14,7 @@ use editor::{Editor, EditorEvent, TextOverlayContext};
 use gpui::{
     App, Bounds, Context, DispatchPhase, Entity, Global, IntoElement as _, MouseButton,
     MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Styled as _,
-    Subscription, WeakEntity, Window, WindowId, canvas, fill, point, px, size,
+    Subscription, Task, WeakEntity, Window, WindowId, canvas, fill, point, px, size,
 };
 use multi_buffer::{Anchor, MultiBufferSnapshot};
 use theme::ActiveTheme as _;
@@ -25,7 +25,7 @@ use crate::{
     page::{Page, RowLinePlace, Thing},
     page_layer::{
         self, LayerElements, LayerOwner, PageLayer, RowLine, has_page_layer, is_partly_off_page,
-        set_page_layer,
+        note_editors, set_page_layer,
     },
 };
 
@@ -36,6 +36,8 @@ const GAP: Pixels = px(8.);
 const LEAST_GAP: Pixels = px(3.);
 /// How far the pointer may slip in a click.
 const SLIP: Pixels = px(4.);
+/// A pointer that rests shows its row for this long.
+const RESTS: Duration = Duration::from_secs(3);
 /// A row that was chosen out of sight has so many frames to come into sight.
 const FRAMES_TO_COME: usize = 12;
 
@@ -87,7 +89,12 @@ pub(crate) struct ChosenRow {
     /// Where the pointer is while it is on the page, with nothing in front of it. The page itself
     /// cannot be asked: it says no for as long as a key was the last thing that happened.
     pointer: Option<Point<Pixels>>,
+    pointed: Option<Pointed>,
+    /// Whether the next frame looks at what is under the pointer.
+    is_look_due: bool,
     lines: Vec<Line>,
+    #[cfg(test)]
+    pub(crate) looks: usize,
     /// The lines of the last frame, and how much of the colour they had.
     #[cfg(test)]
     pub(crate) painted: Vec<(Bounds<Pixels>, f32)>,
@@ -100,6 +107,8 @@ struct Chosen {
     sight: Sight,
     /// Where the page stood when the row was last in sight.
     scrolled: f64,
+    /// The arrows moved the page last, on their way to the next row.
+    is_by_arrows: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -118,6 +127,24 @@ struct Press {
     row: Option<Thing>,
     /// Not the second one of a double click.
     is_first: bool,
+}
+
+/// How the page goes to a row that is cut by its edge.
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    AtOnce,
+    Glides,
+    /// With a line to spare, for what comes after the row.
+    GlidesPast,
+}
+
+/// The row under the pointer that is shown.
+struct Pointed {
+    row: Thing,
+    /// Where nothing else can be under the pointer, if there is such a place.
+    area: Option<Bounds<Pixels>>,
+    moved_at: Instant,
+    _rest: Task<()>,
 }
 
 /// A line that comes, stands or goes.
@@ -219,6 +246,18 @@ pub(crate) fn init(cx: &mut App) {
             if let Some(last) = cx.default_global::<LastKeys>().0.get_mut(&window) {
                 last.is_pressed = false;
             }
+            for editor in note_editors(cx) {
+                let shows = editor
+                    .read(cx)
+                    .addon::<LivePreviewAddon>()
+                    .is_some_and(|addon| {
+                        addon.reading.window == Some(window)
+                            && addon.reading.chosen_row.pointed.is_some()
+                    });
+                if shows {
+                    editor.update(cx, forget_pointed);
+                }
+            }
         });
     })
     .detach();
@@ -298,7 +337,7 @@ pub fn choose_row(
         let Some(row) = page.and_then(|page| page.row_holding(&range.start)) else {
             return false;
         };
-        choose(editor, row, false, window, cx);
+        choose(editor, row, Way::AtOnce, window, cx);
         true
     })
 }
@@ -330,6 +369,7 @@ pub(crate) fn register(editor: &mut Editor, cx: &mut Context<Editor>) -> [Subscr
     [
         cx.subscribe(&this, |editor, _, event: &EditorEvent, cx| match event {
             EditorEvent::BufferEdited => text_changed(editor, cx),
+            EditorEvent::ScrollPositionChanged { .. } => forget_pointed(editor, cx),
             _ => {}
         }),
         editor.register_action_renderer(move |editor, window, _| {
@@ -369,10 +409,11 @@ fn listen(editor: &WeakEntity<Editor>, window: &mut Window) {
     let left = editor.clone();
     window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
         if phase == DispatchPhase::Capture {
-            left.update(cx, |editor, _| {
+            left.update(cx, |editor, cx| {
                 if let Some(state) = state(editor) {
                     state.pointer = None;
                 }
+                forget_pointed(editor, cx);
             })
             .ok();
         }
@@ -434,7 +475,7 @@ fn release(
         let_go_of_row(editor, cx);
     } else if press.is_first {
         match press.row {
-            Some(row) => choose(editor, row, true, window, cx),
+            Some(row) => choose(editor, row, Way::Glides, window, cx),
             None => {
                 let_go_of_row(editor, cx);
             }
@@ -452,7 +493,7 @@ fn row_at(editor: &Editor, position: Point<Pixels>, cx: &Context<Editor>) -> Opt
 fn choose(
     editor: &mut Editor,
     row: Thing,
-    glides: bool,
+    way: Way,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
@@ -474,11 +515,13 @@ fn choose(
     let Some(state) = state(editor) else {
         return;
     };
+    state.pointed = None;
     state.chosen = Some(Chosen {
         row: row.clone(),
         text,
         sight,
         scrolled,
+        is_by_arrows: false,
     });
     hang(editor, cx);
     cx.notify();
@@ -490,10 +533,15 @@ fn choose(
     super::uncover(editor, range, cx);
     let distance = place::past_edge_of_row(editor, &row, window, cx).unwrap_or_default();
     if distance == px(0.) {
+        // It would go on and take the row along.
+        behaviour::end_glide(editor);
         return;
     }
-    let lines = f64::from(distance / place::line_height(editor, window, cx));
-    if glides {
+    let mut lines = f64::from(distance / place::line_height(editor, window, cx));
+    if way == Way::GlidesPast {
+        lines += lines.signum();
+    }
+    if way != Way::AtOnce {
         behaviour::glide_only(editor, lines, window, cx);
     } else {
         behaviour::stop(editor);
@@ -502,16 +550,134 @@ fn choose(
     }
 }
 
+/// Chooses the next row on the page, or the one before. False if none is chosen or there is no other
+/// on the page: then the arrow does what it always does.
+pub(super) fn step(
+    editor: &mut Editor,
+    forward: bool,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> bool {
+    if !is_reading(editor) || is_partly_off_page(editor) {
+        return false;
+    }
+    let is_free = page_layer::row_line(editor, cx) == RowLine::Free;
+    let Some(chosen) = state(editor).and_then(|state| state.chosen.as_ref()) else {
+        return false;
+    };
+    let chosen = chosen.row.range.start;
+    let next = Page::of(cx.entity_id(), editor, cx)
+        .filter(|_| is_free)
+        .and_then(|page| page.next_row_on_screen(&chosen, forward));
+    if let Some(next) = next {
+        choose(editor, next, Way::GlidesPast, window, cx);
+        return true;
+    }
+    if let Some(chosen) = state(editor).and_then(|state| state.chosen.as_mut()) {
+        chosen.is_by_arrows = true;
+    }
+    false
+}
+
+/// Something else than the arrows moves the page. A row that they have left behind is let go.
+pub(super) fn moved_otherwise(editor: &mut Editor) {
+    if let Some(chosen) = state(editor).and_then(|state| state.chosen.as_mut()) {
+        chosen.is_by_arrows = false;
+    }
+}
+
 fn point_at(editor: &Entity<Editor>, event: &MouseMoveEvent, window: &mut Window, cx: &mut App) {
+    let at = event.position;
     let is_on_page = is_on_page(editor.read(cx), window);
-    editor.update(cx, |editor, _| {
-        if let Some(state) = state(editor) {
-            state.pointer = is_on_page.then_some(event.position);
+    let is_free = is_on_page && event.pressed_button.is_none() && has_mouse(editor, at, cx);
+    editor.update(cx, |editor, cx| {
+        let is_chosen = chosen_row(editor).is_some();
+        let now = cx.background_executor().now();
+        let Some(state) = state(editor) else {
+            return;
+        };
+        state.pointer = is_on_page.then_some(at);
+        if !is_free || is_chosen {
+            forget_pointed(editor, cx);
+            return;
+        }
+        if let Some(pointed) = &mut state.pointed
+            && pointed.area.is_some_and(|area| area.contains(&at))
+        {
+            pointed.moved_at = now;
+            return;
+        }
+        // Finding what is there reads the whole note.
+        if !std::mem::replace(&mut state.is_look_due, true) {
+            cx.on_next_frame(window, look);
         }
     });
 }
 
+/// Finds the row under the pointer, and shows it.
+fn look(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    let is_free = chosen_row(editor).is_none() && page_layer::row_line(editor, cx) == RowLine::Free;
+    let Some(state) = state(editor) else {
+        return;
+    };
+    state.is_look_due = false;
+    let pointer = state.pointer.filter(|pointer| {
+        is_free && *pointer == window.mouse_position() && has_pointer_moved(*pointer, window, cx)
+    });
+    #[cfg(test)]
+    {
+        state.looks += 1;
+    }
+    let row = pointer
+        .filter(|_| is_reading(editor))
+        .and_then(|pointer| row_at(editor, pointer, cx));
+    let Some(row) = row else {
+        forget_pointed(editor, cx);
+        return;
+    };
+    let area = Page::of(cx.entity_id(), editor, cx).and_then(|page| page.area_of_row(&row));
+    let pointed = Pointed {
+        row,
+        area,
+        moved_at: cx.background_executor().now(),
+        _rest: rest(cx),
+    };
+    if let Some(state) = self::state(editor) {
+        state.pointed = Some(pointed);
+    }
+    hang(editor, cx);
+    cx.notify();
+}
+
+/// Lets the row under the pointer be once that has rested for a while.
+fn rest(cx: &mut Context<Editor>) -> Task<()> {
+    cx.spawn(async move |editor, cx| {
+        let mut left = RESTS;
+        while !left.is_zero() {
+            cx.background_executor().timer(left).await;
+            let now = cx.background_executor().now();
+            let rested = editor.read_with(cx, |editor, _| {
+                let addon = editor.addon::<LivePreviewAddon>()?;
+                let pointed = addon.reading.chosen_row.pointed.as_ref()?;
+                Some(now.saturating_duration_since(pointed.moved_at))
+            });
+            let Some(rested) = rested.ok().flatten() else {
+                return;
+            };
+            left = RESTS.saturating_sub(rested);
+        }
+        editor.update(cx, forget_pointed).ok();
+    })
+}
+
+fn forget_pointed(editor: &mut Editor, cx: &mut Context<Editor>) {
+    if state(editor).is_some_and(|state| state.pointed.take().is_some()) {
+        cx.notify();
+    }
+}
+
 fn text_changed(editor: &mut Editor, cx: &mut Context<Editor>) {
+    forget_pointed(editor, cx);
     let Some(chosen) = state(editor).and_then(|state| state.chosen.as_ref()) else {
         return;
     };
@@ -523,10 +689,29 @@ fn text_changed(editor: &mut Editor, cx: &mut Context<Editor>) {
     }
 }
 
+/// A sheet was laid: it may lie on the row.
+pub(crate) fn follow_sheet(editor: &mut Editor, cx: &mut Context<Editor>) {
+    let Some(row) = state(editor)
+        .and_then(|state| state.chosen.as_ref())
+        .map(|chosen| chosen.row.range.start)
+    else {
+        return;
+    };
+    let is_covered =
+        Page::of(cx.entity_id(), editor, cx).is_none_or(|page| page.row_holding(&row).is_none());
+    if is_covered {
+        let_go_of_row(editor, cx);
+    }
+}
+
 /// The note begins or ends to be read.
 pub(super) fn changed(editor: &mut Editor, cx: &mut Context<Editor>) {
     if let Some(state) = state(editor) {
-        *state = ChosenRow::default();
+        *state = ChosenRow {
+            // The frame is still asked for.
+            is_look_due: state.is_look_due,
+            ..ChosenRow::default()
+        };
     }
     if has_page_layer(editor, LayerOwner::Row) {
         set_page_layer(editor, LayerOwner::Row, None, cx);
@@ -544,8 +729,9 @@ fn hang(editor: &mut Editor, cx: &mut Context<Editor>) {
 }
 
 fn take_down(editor: &mut Editor, cx: &mut Context<Editor>) {
-    let is_over =
-        state(editor).is_none_or(|state| state.chosen.is_none() && state.lines.is_empty());
+    let is_over = state(editor).is_none_or(|state| {
+        state.chosen.is_none() && state.pointed.is_none() && state.lines.is_empty()
+    });
     if is_over && has_page_layer(editor, LayerOwner::Row) {
         set_page_layer(editor, LayerOwner::Row, None, cx);
     }
@@ -611,7 +797,14 @@ fn lines(
     if is_hidden {
         state.lines.clear();
     } else {
-        state.aim(chosen.as_ref(), is_at_once, now, &snapshot);
+        let wanted = chosen.or_else(|| {
+            let pointed = state.pointed.as_ref()?;
+            Some(RowMeant {
+                row: pointed.row.clone(),
+                by: MeantBy::Pointer,
+            })
+        });
+        state.aim(wanted.as_ref(), is_at_once, now, &snapshot);
     }
     if state.lines.iter().any(|line| line.is_moving(now)) {
         window.request_animation_frame();
@@ -642,7 +835,8 @@ fn lines(
     lines
 }
 
-/// Looks whether the chosen row is in sight in this frame. One that has gone is let go.
+/// Looks whether the chosen row is in sight in this frame. One that has gone is let go, but for one
+/// that the arrows have left behind on their way to the next.
 fn see(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     let is_off_page = is_partly_off_page(editor);
     let scrolled = editor.scroll_position(cx).y;
@@ -684,7 +878,7 @@ fn see(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     {
         chosen.sight = Sight::Coming { at, frames_left };
         window.request_animation_frame();
-    } else if chosen.scrolled == scrolled {
+    } else if chosen.is_by_arrows || chosen.scrolled == scrolled {
         // Or it is only being typeset anew.
         chosen.sight = Sight::Out;
     } else {

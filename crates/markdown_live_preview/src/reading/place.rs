@@ -429,6 +429,7 @@ pub(super) fn bring_into_view(
     cx: &mut Context<Editor>,
 ) {
     super::uncover(editor, position..position, cx);
+    super::chosen_row::moved_otherwise(editor);
     over_frames(editor, window, cx, move |editor, window, cx| {
         let Some(bounds) = editor.last_bounds().copied() else {
             return;
@@ -452,6 +453,7 @@ impl WayBack {
     }
 
     pub fn follow(self, editor: &mut Editor, window: &Window, cx: &mut Context<Editor>) {
+        super::chosen_row::moved_otherwise(editor);
         keep(self.0, editor, window, cx);
     }
 }

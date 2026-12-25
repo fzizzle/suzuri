@@ -1601,6 +1601,84 @@ impl<'a> Page<'a> {
         Some((body, inside))
     }
 
+    /// The next row after `position` in the note that can be chosen and is on screen, or the one
+    /// before.
+    pub(crate) fn next_row_on_screen(&self, position: &Anchor, forward: bool) -> Option<Thing> {
+        let start_of = |thing: &Thing| thing.range.start.to_offset(&self.snapshot);
+        let from = position.to_offset(&self.snapshot);
+        let rows = self
+            .things_on_screen()
+            .into_iter()
+            .flat_map(|thing| match thing.kind {
+                ThingKind::Formula => self.shown_rows_of(thing),
+                ThingKind::Text => {
+                    let inside = self.formulas_in(&thing);
+                    let inside = inside
+                        .into_iter()
+                        .flat_map(|thing| self.shown_rows_of(thing));
+                    let own = self.can_be_chosen(&thing).then_some(thing);
+                    own.into_iter().chain(inside).collect()
+                }
+                _ => Vec::new(),
+            })
+            .filter(|row| self.row_line_place(row).is_some());
+        if forward {
+            rows.filter(|row| start_of(row) > from).min_by_key(start_of)
+        } else {
+            rows.filter(|row| start_of(row) < from).max_by_key(start_of)
+        }
+    }
+
+    fn shown_rows_of(&self, formula: Thing) -> Vec<Thing> {
+        let rows = self.rows_of(&formula);
+        if rows.is_empty() {
+            return vec![formula];
+        }
+        rows.into_iter()
+            .filter(|row| row.is_shown)
+            .map(|row| row.row)
+            .collect()
+    }
+
+    /// The formulas on lines of their own that are a part of a text, as under an item of a list.
+    fn formulas_in(&self, text: &Thing) -> Vec<Thing> {
+        if let Some((body, text)) = self.in_body(text) {
+            let inside = body.page.formulas_in(&text).into_iter();
+            return inside
+                .filter_map(|formula| body.thing_outside(formula))
+                .collect();
+        }
+        let text = self.offsets(&text.range);
+        self.markers()
+            .iter()
+            .filter(|marker| matches!(marker.kind, BlockRenderKind::Math { .. }))
+            .map(|marker| self.offsets(&marker.range))
+            .filter(|formula| text.start <= formula.start && formula.end <= text.end)
+            .map(|formula| self.thing(formula, ThingKind::Formula))
+            .filter(|formula| !self.is_covered(&formula.range.start))
+            .collect()
+    }
+
+    /// Where the pointer can be on nothing but this row, if there is such a place.
+    pub(crate) fn area_of_row(&self, row: &Thing) -> Option<Bounds<Pixels>> {
+        let is_shared = row.kind == ThingKind::Text
+            && (self.is_beside_formula(row) || !self.formulas_in(row).is_empty());
+        if is_shared {
+            return None;
+        }
+        Some(self.row_line_place(row)?.row)
+    }
+
+    fn is_beside_formula(&self, text: &Thing) -> bool {
+        match self.in_body(text) {
+            Some((body, text)) => body.page.is_beside_formula(&text),
+            None => {
+                let book = &self.addon.reading.book;
+                book.is_beside_formula(&text.range.start, &self.snapshot)
+            }
+        }
+    }
+
     /// `None` while nothing of the row is in sight.
     pub(crate) fn row_line_place(&self, row: &Thing) -> Option<RowLinePlace> {
         let seen = self.seen()?;
