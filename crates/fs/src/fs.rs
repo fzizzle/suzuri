@@ -160,6 +160,11 @@ pub trait Fs: Send + Sync {
     async fn save(&self, path: &Path, text: &Rope, line_ending: LineEnding) -> Result<()>;
     async fn write(&self, path: &Path, content: &[u8]) -> Result<()>;
     // SUZURI: begin. See `change_places.rs`.
+    /// Makes a folder, and those above it, that nobody else can look into. One that is there stays
+    /// as it is.
+    async fn create_private_dir(&self, path: &Path) -> Result<()> {
+        self.create_dir(path).await
+    }
     /// Makes a file that is not there yet and flushes it to the disk. With the rights and extended
     /// attributes of `like`, or not at all: None if it cannot have them, or if no file can be made
     /// there. An error if `like` itself must not be written.
@@ -1195,6 +1200,15 @@ impl Fs for RealFs {
     }
 
     // SUZURI: begin
+    #[cfg(unix)]
+    async fn create_private_dir(&self, path: &Path) -> Result<()> {
+        use smol::fs::unix::DirBuilderExt as _;
+
+        let mut folder = smol::fs::DirBuilder::new();
+        folder.recursive(true).mode(0o700);
+        Ok(folder.create(path).await?)
+    }
+
     async fn write_beside(
         &self,
         path: &Path,
@@ -3665,6 +3679,10 @@ impl Fs for FakeFs {
         let path = normalize_path(path.as_path());
         if let Some(path) = path.parent() {
             self.create_dir(path).await?;
+        }
+        // SUZURI
+        if self.state.lock().is_full {
+            return Err(io::Error::from(io::ErrorKind::StorageFull).into());
         }
         self.write_file_internal(path, data.into_bytes(), true)?;
         Ok(())
