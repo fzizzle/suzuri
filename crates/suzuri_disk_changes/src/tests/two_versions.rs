@@ -407,6 +407,10 @@ async fn in_reading_view_the_way_back_is_told(cx: &mut TestAppContext) {
     assert_eq!(desk.text(), with(THERE));
     let said = "What came from elsewhere stays. Out of reading mode, Undo brings the other back.";
     assert_eq!(desk.asks().said.as_deref(), Some(said));
+    // Out of it by now.
+    desk.read();
+    let said = "What came from elsewhere stays. Undo brings the other back.";
+    assert_eq!(desk.asks().said.as_deref(), Some(said));
     desk.settle();
     assert_eq!(file(&desk.fs).await, with(THERE));
     assert_eq!(desk.noted().await, []);

@@ -1,6 +1,5 @@
 //! A paragraph that was changed here and somewhere else stays as it was written here. A second
-//! stroke beside it says so, and opens both versions at the foot of the page, where one of them is
-//! kept. What is asked is written down by [`suzuri_kept::Questions`]; here it is shown and answered.
+//! stroke beside it says so, and opens both versions in the page, where one of them is kept. What is asked is written down by [`suzuri_kept::Questions`]; here it is shown and answered.
 
 use clock::Global;
 use futures::{FutureExt as _, future::Shared};
@@ -38,8 +37,10 @@ pub(super) struct TwoVersions {
     open: Vec<Open>,
     look: Option<Look>,
     answered: Vec<Answered>,
+    /// The pages that have room between the lines for both versions, or are closing it.
+    pages: Vec<EntityId>,
     next_id: usize,
-    said: Option<(SharedString, Task<()>)>,
+    said: Option<(Said, Task<()>)>,
     /// What is written down goes one after the other, and to its end also when the note is closed.
     writing: Shared<Task<()>>,
 }
@@ -58,12 +59,21 @@ pub(super) struct Look {
     pub id: usize,
     pub which: Which,
     pub editor: EntityId,
+    /// The one that gives way is being kept, and nothing else can be chosen.
+    is_chosen: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Which {
     Here,
     Elsewhere,
+}
+
+#[derive(Clone)]
+enum Said {
+    Stays(Which),
+    /// The version from here could not be kept, for this reason.
+    NotKept(SharedString),
 }
 
 /// Undo and Redo go over the answers as over anything that was typed.
@@ -88,6 +98,7 @@ impl TwoVersions {
             open: Vec::new(),
             look: None,
             answered: Vec::new(),
+            pages: Vec::new(),
             next_id: 0,
             said: None,
             writing: Task::ready(()).shared(),
@@ -108,8 +119,43 @@ impl TwoVersions {
         Some((open, look))
     }
 
-    pub(super) fn said(&self) -> Option<SharedString> {
-        self.said.as_ref().map(|(said, _)| said.clone())
+    /// Which one was kept, unless that was undone.
+    pub(super) fn answer_to(&self, id: usize) -> Option<Which> {
+        let mut answered = self.answered.iter().rev();
+        let answered = answered.find(|answered| answered.open.id == id)?;
+        (!answered.is_undone).then_some(answered.which)
+    }
+
+    pub(super) fn page_opens(&mut self, editor: EntityId) {
+        if !self.pages.contains(&editor) {
+            self.pages.push(editor);
+        }
+    }
+
+    pub(super) fn page_closed(&mut self, editor: EntityId, cx: &mut Context<Self>) {
+        self.pages.retain(|page| *page != editor);
+        self.show_later(cx);
+    }
+
+    /// In the words for a page that is only read, or for one that is written.
+    pub(super) fn said(&self, is_page: bool) -> Option<SharedString> {
+        let which = match &self.said.as_ref()?.0 {
+            Said::NotKept(reason) => {
+                let stays = "What you wrote here stays.";
+                return Some(format!("{stays} It could not be kept: {reason}.").into());
+            }
+            Said::Stays(which) => which,
+        };
+        let stays = match which {
+            Which::Here => "What you wrote here stays.",
+            Which::Elsewhere => "What came from elsewhere stays.",
+        };
+        // Nothing on a page in reading mode can be undone before it is left.
+        let undo = match is_page {
+            true => "Out of reading mode, Undo",
+            false => "Undo",
+        };
+        Some(format!("{stays} {undo} brings the other back.").into())
     }
 
     pub(super) fn text(&self, cx: &App) -> Option<BufferSnapshot> {
@@ -205,6 +251,7 @@ impl TwoVersions {
             id,
             which: Which::Here,
             editor,
+            is_chosen: false,
         });
         self.show_later(cx);
     }
@@ -215,7 +262,7 @@ impl TwoVersions {
     }
 
     pub(super) fn switch(&mut self, cx: &mut Context<Self>) {
-        if let Some(look) = &mut self.look {
+        if let Some(look) = self.look.as_mut().filter(|look| !look.is_chosen) {
             look.which = match look.which {
                 Which::Here => Which::Elsewhere,
                 Which::Elsewhere => Which::Here,
@@ -225,14 +272,14 @@ impl TwoVersions {
     }
 
     /// Keeps the version that is lit.
-    pub(super) fn keep(&mut self, is_page: bool, cx: &mut Context<Self>) {
-        let Some((open, look)) = self.look().map(|(open, look)| (open.clone(), look)) else {
+    pub(super) fn keep(&mut self, cx: &mut Context<Self>) {
+        let look = self.look().filter(|(_, look)| !look.is_chosen);
+        let Some((open, look)) = look.map(|(open, look)| (open.clone(), look)) else {
             return;
         };
-        self.look = None;
-        self.show_later(cx);
         if look.which == Which::Here {
-            self.answer(open, Which::Here, is_page, cx);
+            self.look = None;
+            self.answer(open, Which::Here, cx);
             return;
         }
         let kept = self
@@ -240,8 +287,14 @@ impl TwoVersions {
             .zip(self.here(&open, cx))
             .zip(self.note.clone().zip(KeptVersions::store(cx)));
         let Some(((text, here), (note, (store, fs)))) = kept else {
+            self.close_look(cx);
             return;
         };
+        // Both stay on the page until then.
+        self.look = Some(Look {
+            is_chosen: true,
+            ..look
+        });
         self.write(cx, async move |this, cx| {
             let gives_way = [here.clone()];
             let keep = cx.background_spawn(async move {
@@ -251,19 +304,22 @@ impl TwoVersions {
                     .await
             });
             let kept = keep.await;
-            this.update(cx, |this, cx| match kept {
-                // It is asked again if somebody has written on in the meantime.
-                Ok(_) => {
-                    if this.here(&open, cx) == Some(here) {
-                        this.answer(open, Which::Elsewhere, is_page, cx);
-                    }
+            this.update(cx, |this, cx| {
+                if this.look.is_some_and(|look| look.is_chosen) {
+                    this.close_look(cx);
                 }
-                Err(error) => {
-                    log::error!("the version from here could not be kept: {error:#}");
-                    let reason = reason(&error.root_cause().to_string());
-                    let said =
-                        format!("What you wrote here stays. It could not be kept: {reason}.");
-                    this.say(said.into(), cx);
+                match kept {
+                    // It is asked again if somebody has written on in the meantime.
+                    Ok(_) => {
+                        if this.here(&open, cx) == Some(here) {
+                            this.answer(open, Which::Elsewhere, cx);
+                        }
+                    }
+                    Err(error) => {
+                        log::error!("the version from here could not be kept: {error:#}");
+                        let reason = reason(&error.root_cause().to_string());
+                        this.say(Said::NotKept(reason), cx);
+                    }
                 }
             })
             // The note was closed, with the version from here in it.
@@ -272,7 +328,7 @@ impl TwoVersions {
     }
 
     /// One step of Undo, also when the text stays as it is.
-    fn answer(&mut self, open: Open, which: Which, is_page: bool, cx: &mut Context<Self>) {
+    fn answer(&mut self, open: Open, which: Which, cx: &mut Context<Self>) {
         let (Some(buffer), Some(text)) = (self.buffer.upgrade(), self.text(cx)) else {
             return;
         };
@@ -313,19 +369,10 @@ impl TwoVersions {
         if which == Which::Here {
             self.write_answer(id, cx);
         }
-        let stays = match which {
-            Which::Here => "What you wrote here stays.",
-            Which::Elsewhere => "What came from elsewhere stays.",
-        };
-        // Nothing on a page in reading mode can be undone before it is left.
-        let undo = match is_page {
-            true => "Out of reading mode, Undo",
-            false => "Undo",
-        };
-        self.say(format!("{stays} {undo} brings the other back.").into(), cx);
+        self.say(Said::Stays(which), cx);
     }
 
-    fn say(&mut self, said: SharedString, cx: &mut Context<Self>) {
+    fn say(&mut self, said: Said, cx: &mut Context<Self>) {
         let end = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAID_FOR).await;
             this.update(cx, |this, cx| {
@@ -453,6 +500,7 @@ impl TwoVersions {
     }
 
     fn show_later(&self, cx: &mut Context<Self>) {
+        cx.notify();
         let this = cx.entity();
         cx.defer(move |cx| Self::show(&this, cx));
     }
@@ -464,7 +512,9 @@ impl TwoVersions {
             let is_empty = this.open.is_empty() && this.said.is_none();
             (this.buffer.clone(), is_empty)
         };
+        let pages = this.read(cx).pages.clone();
         for editor in editors_of(&buffer, cx) {
+            let is_empty = is_empty && !pages.contains(&editor.entity_id());
             editor.update(cx, |editor, cx| {
                 let has_layer = has_page_layer(editor, LayerOwner::TwoVersions);
                 if is_empty && has_layer {

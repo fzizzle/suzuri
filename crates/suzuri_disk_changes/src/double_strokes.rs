@@ -1,41 +1,38 @@
-//! Draws two strokes beside a paragraph of which there are two versions, and both of them at the
-//! foot of the page once they are asked for. The keys for that are there only as long.
+//! Draws two strokes beside a paragraph of which there are two versions, and both of them in the
+//! page once they are asked for. The keys for that are there only as long.
 
 use std::{
     any::{Any, TypeId},
     cell::{Cell, RefCell},
     rc::Rc,
-    time::SystemTime,
 };
 
-use chrono::{DateTime, Local};
 use editor::{Addon, Editor, SelectionEffects, TextOverlayContext, scroll::Autoscroll};
 use gpui::{
-    AnyElement, App, Context, DispatchPhase, Entity, EntityId, Focusable as _, KeyContext,
+    App, Context, DispatchPhase, Div, Entity, EntityId, Focusable as _, FontStyle, KeyContext,
     MouseButton, Pixels, SharedString, Subscription, Window, px,
 };
 use markdown_live_preview::{
-    LayerElements, PageLayer, covered_from, is_partly_off_page, reading::is_reading,
+    LayerElements, PageLayer, TextColumn, covered_from, is_partly_off_page, reading::is_reading,
+    text_column,
 };
 use multi_buffer::MultiBufferOffset;
 use text::{ToOffset as _, ToPoint as _};
 use ui::prelude::*;
 
 use super::{
-    ago::ago,
-    strokes::{Line, WIDTH, bounds_on_page, distance, inset, stroke_x},
-    two_versions::{Keep, Look, Open, Show, Switch, TwoVersions, Which},
+    spread::{Spread, whose},
+    strokes::{Line, WIDTH, WORDS_SCALE, bounds_on_page, distance, inset, stroke_x},
+    two_versions::{Keep, Look, Show, Switch, TwoVersions, Which},
 };
 
 const KEY_CONTEXT: &str = "SuzuriTwoVersions";
 /// Between the two strokes.
-const APART: Pixels = px(4.);
+pub(super) const APART: Pixels = px(4.);
 /// Around the strokes, for the pointer.
 const AROUND: Pixels = px(5.);
 /// Of the height of the page. So near to its middle a paragraph is what the reader is at.
 const IN_THE_MIDDLE: f32 = 0.25;
-/// Of the height of the page that both versions may take.
-const FOOT: f32 = 0.6;
 
 /// What was drawn last.
 #[cfg(test)]
@@ -57,7 +54,8 @@ pub(super) struct DoubleStrokes {
     versions: Entity<TwoVersions>,
     editor: EntityId,
     sight: Rc<Sight>,
-    _subscriptions: [Subscription; 2],
+    spread: Rc<Spread>,
+    _subscriptions: [Subscription; 3],
 }
 
 /// Which of the questions the reader sees, by their number.
@@ -120,9 +118,15 @@ impl DoubleStrokes {
             let sight = sight.clone();
             move |event, _, _| sight.is_space.set(event.keystroke.key == "space")
         });
+        let spread = Rc::new(Spread::new(versions.clone(), cx));
+        spread.follow(editor, cx);
+        let follows = cx.observe(&versions, {
+            let spread = spread.clone();
+            move |editor, _, cx| spread.follow(editor, cx)
+        });
         let weak_editor = cx.weak_entity();
         let actions = editor.register_action_renderer({
-            let (versions, sight) = (versions.clone(), sight.clone());
+            let (versions, sight, spread) = (versions.clone(), sight.clone(), spread.clone());
             move |editor, window, cx| {
                 if is_partly_off_page(editor) || uncovered(&versions, editor, cx).is_empty() {
                     return;
@@ -143,9 +147,7 @@ impl DoubleStrokes {
                         move |_: &mut Window, cx: &mut App| of.update(cx, TwoVersions::switch);
                     on(TypeId::of::<Switch>(), window, Box::new(switch));
                     let of = versions.clone();
-                    let keep = move |_: &mut Window, cx: &mut App| {
-                        of.update(cx, |versions, cx| versions.keep(is_page, cx))
-                    };
+                    let keep = move |_: &mut Window, cx: &mut App| of.update(cx, TwoVersions::keep);
                     on(TypeId::of::<Keep>(), window, Box::new(keep));
                 }
                 let (of, seen, weak_editor) =
@@ -156,17 +158,27 @@ impl DoubleStrokes {
                     }
                 };
                 on(TypeId::of::<Show>(), window, Box::new(show));
-                if !is_page {
-                    return;
-                }
                 let (versions, sight) = (versions.clone(), sight.clone());
-                let turn_page = TypeId::of::<editor::actions::MovePageDown>();
-                window.on_action(turn_page, move |_, phase, _, cx| {
+                let turns = spread.clone();
+                let page_down = TypeId::of::<editor::actions::MovePageDown>();
+                window.on_action(page_down, move |_, phase, _, cx| {
                     // Before the page is turned.
-                    if phase == DispatchPhase::Capture
-                        && sight.is_space.get()
-                        && sight.space(&versions, id, cx)
-                    {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    let is_space = is_page && sight.is_space.get();
+                    if is_space && sight.space(&versions, id, cx) {
+                        cx.stop_propagation();
+                    } else if turns.is_open() {
+                        turns.turn_page(true, cx);
+                        cx.stop_propagation();
+                    }
+                });
+                let turns = spread.clone();
+                let page_up = TypeId::of::<editor::actions::MovePageUp>();
+                window.on_action(page_up, move |_, phase, _, cx| {
+                    if phase == DispatchPhase::Capture && turns.is_open() {
+                        turns.turn_page(false, cx);
                         cx.stop_propagation();
                     }
                 });
@@ -176,7 +188,8 @@ impl DoubleStrokes {
             versions,
             editor: id,
             sight,
-            _subscriptions: [last_key, actions],
+            spread,
+            _subscriptions: [last_key, actions, follows],
         }
     }
 
@@ -286,67 +299,25 @@ fn show_nearest(
     versions.update(cx, |versions, cx| versions.open_look(id, editor, cx));
 }
 
-fn both_versions(
-    open: &Open,
-    here: String,
-    which: Which,
-    page: &TextOverlayContext,
-    cx: &App,
-) -> AnyElement {
+/// One quiet line, as wide as the note's own text.
+fn at_the_foot(said: SharedString, column: TextColumn, cx: &App) -> Div {
     let colors = cx.theme().colors();
-    let elsewhere = match open.question.written {
-        Some(written) => {
-            let now = DateTime::<Local>::from(SystemTime::now());
-            format!("from elsewhere, {}", ago(written.into(), now))
-        }
-        None => "from elsewhere".to_string(),
-    };
-    let version = |of: Which, name: String, text: String| {
-        let is_lit = of == which;
-        v_flex()
-            .child(Label::new(name).size(LabelSize::Small).color(Color::Muted))
-            .child(
-                div()
-                    .text_color(match is_lit {
-                        true => colors.editor_foreground,
-                        false => colors.text_disabled,
-                    })
-                    .child(SharedString::from(text)),
-            )
-    };
-    let theirs = open.question.theirs.clone();
-    v_flex()
-        .id("suzuri-two-versions")
-        .debug_selector(|| "suzuri-two-versions".into())
-        .occlude()
+    let mut font = column.font(cx);
+    font.style = FontStyle::Italic;
+    h_flex()
         .w_full()
-        .max_h(page.text_bounds.size.height * FOOT)
-        .overflow_y_scroll()
-        .px_4()
-        .py_2()
-        .gap_2()
-        .border_t_1()
-        .border_color(colors.border_variant)
         .bg(colors.editor_background)
-        .child(version(Which::Here, "here".into(), here))
-        .child(version(Which::Elsewhere, elsewhere, theirs))
+        .pl(column.left)
+        .pt_2()
+        .pb_4()
         .child(
-            Label::new("Tab: the other one. Enter: keep it. Esc: not now.")
-                .size(LabelSize::Small)
-                .color(Color::Muted),
+            div()
+                .w(column.width)
+                .font(font)
+                .text_size((column.text_size(cx) * WORDS_SCALE).max(px(12.)))
+                .text_color(colors.text_muted)
+                .child(said),
         )
-        .into_any_element()
-}
-
-fn one_line(said: SharedString, cx: &App) -> AnyElement {
-    div()
-        .debug_selector(|| "suzuri-which-stays".into())
-        .w_full()
-        .px_4()
-        .py_1()
-        .bg(cx.theme().colors().editor_background)
-        .child(Label::new(said).size(LabelSize::Small).color(Color::Muted))
-        .into_any_element()
 }
 
 impl PageLayer for DoubleStrokes {
@@ -354,7 +325,7 @@ impl PageLayer for DoubleStrokes {
         &self,
         page: &TextOverlayContext,
         editor: &Entity<Editor>,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut App,
     ) -> LayerElements {
         // The other version of a part that is kept from the reader would say what it is.
@@ -365,21 +336,27 @@ impl PageLayer for DoubleStrokes {
         if look.is_some() && (is_kept_from_view || is_look_covered) {
             let versions = self.versions.clone();
             cx.defer(move |cx| versions.update(cx, TwoVersions::close_look));
+            self.spread.put_away_later(cx);
         }
         if is_kept_from_view {
             self.sight.visible.take();
             self.sight.at.set(None);
+            self.spread.put_away_later(cx);
             #[cfg(test)]
             ASKED.take();
             return LayerElements::default();
         }
+        let spread = match is_look_covered {
+            true => None,
+            false => self.spread.draw(page, editor, window, cx),
+        };
         let strokes = self.strokes(page, editor, &uncovered, cx);
         let versions = self.versions.read(cx);
         let look = versions
             .look()
             .filter(|(_, look)| look.editor == self.editor && !is_look_covered)
             .and_then(|(open, look)| Some((open, versions.here(open, cx)?, look.which)));
-        let said = versions.said();
+        let said = versions.said(is_reading(editor.read(cx)));
         #[cfg(test)]
         ASKED.set(DrawnVersions {
             strokes: strokes.len(),
@@ -388,15 +365,38 @@ impl PageLayer for DoubleStrokes {
                 .map(|(open, here, which)| (here.clone(), open.question.theirs.clone(), *which)),
             said: said.as_ref().map(|said| said.to_string()),
         });
+        let column = text_column(page, editor, window, cx);
         let foot = match look {
-            Some((open, here, which)) => Some(both_versions(open, here, which, page, cx)),
-            None => said.map(|said| one_line(said, cx)),
+            Some((open, _, which)) => {
+                let keys = "Tab: the other one. Enter: keep it. Esc: not now.";
+                // Where the margin has no room for it, the foot says whose version is lit.
+                let has_names = spread.as_ref().is_some_and(|spread| spread.has_names);
+                let line = match which {
+                    _ if has_names => keys.to_string(),
+                    Which::Here => format!("Here. {keys}"),
+                    Which::Elsewhere => {
+                        let whose = whose(open.question.written);
+                        format!("{}. {keys}", ui::utils::capitalize(&whose))
+                    }
+                };
+                let foot = at_the_foot(line.into(), column, cx);
+                Some(foot.debug_selector(|| "suzuri-two-versions".into()))
+            }
+            None => said.map(|said| {
+                at_the_foot(said, column, cx).debug_selector(|| "suzuri-which-stays".into())
+            }),
         };
+        let foot = foot.map(|foot| foot.into_any_element());
 
         let ink = cx.theme().colors().editor_foreground;
         let left = stroke_x(page) - page.text_bounds.left() - APART;
         let mut over_page = div().size_full().relative();
+        // They come apart there, one to each version.
+        let apart = spread.as_ref().and_then(|spread| spread.id);
         for (id, top, height) in strokes {
+            if apart == Some(id) {
+                continue;
+            }
             let stroke = |x| div().absolute().left(x).w(WIDTH).h_full().bg(ink);
             let (versions, editor) = (self.versions.clone(), editor.clone());
             over_page = over_page.child(
@@ -418,6 +418,7 @@ impl PageLayer for DoubleStrokes {
                     }),
             );
         }
+        let over_page = over_page.children(spread.map(|spread| spread.element));
         LayerElements {
             over_page: Some(over_page.into_any_element()),
             foot,

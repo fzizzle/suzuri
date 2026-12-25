@@ -18896,6 +18896,7 @@ dependencies = [
  "language",
  "log",
  "markdown_live_preview",
+ "math_render",
  "menu",
  "multi_buffer",
  "paths",
