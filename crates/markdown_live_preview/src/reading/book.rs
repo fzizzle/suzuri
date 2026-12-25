@@ -61,7 +61,7 @@ use super::{
 use crate::{
     BlockMarker, BlockRenderKind, InlineKind, InlineMathLayout, LivePreviewAddon, MarkerSet,
     MathCache, MathEntry, MathKey, apply_decorations, equation_numbers, fit_display_math,
-    render_math_entry,
+    page_layer::OffPage, render_math_entry,
 };
 
 /// The quiet ink of the reasons. See [`super::page::DONE`].
@@ -728,7 +728,8 @@ impl Book {
             drawings,
             ..Self::default()
         };
-        let candidates = candidates(markers, snapshot, cx);
+        let off_page = OffPage::new(editor, snapshot);
+        let candidates = candidates(markers, &off_page, snapshot, cx);
         let mut rest = candidates.as_slice();
         while !rest.is_empty() {
             let len = 1 + rest[1..]
@@ -1129,10 +1130,11 @@ fn drawing_of(entry: &MathEntry) -> Option<Drawing> {
 /// The formulas that are steps, or could be if there were more of them.
 fn candidates<'a>(
     markers: &'a MarkerSet,
+    off_page: &'a OffPage,
     snapshot: &MultiBufferSnapshot,
     cx: &App,
 ) -> Vec<Candidate<'a>> {
-    let paragraphs = Paragraphs::new(markers, snapshot);
+    let paragraphs = Paragraphs::new(markers, off_page, snapshot);
     let mut candidates: Vec<Candidate> = Vec::new();
     // The last row of the formula above, if it is a candidate.
     let mut above = None;
@@ -1147,6 +1149,12 @@ fn candidates<'a>(
             continue;
         };
         if marker.held || marker.indent_columns > 0 || paragraphs.is_in_list(start.row) {
+            continue;
+        }
+        // An exam keeps it from the reader, and nothing is to be drawn for it.
+        let range =
+            marker.range.start.to_offset(snapshot).0..marker.range.end.to_offset(snapshot).0;
+        if off_page.overlaps(&range) {
             continue;
         }
         let is_result = math_render::without_box(source).is_some();
@@ -1191,6 +1199,7 @@ struct Paragraphs<'a> {
     /// Rows.
     lists: Vec<Range<u32>>,
     hidden: Vec<Range<usize>>,
+    off_page: &'a OffPage,
 }
 
 /// Those that overlap `range`, of ranges in order.
@@ -1205,7 +1214,7 @@ fn within<'b, T>(
 }
 
 impl<'a> Paragraphs<'a> {
-    fn new(markers: &'a MarkerSet, snapshot: &MultiBufferSnapshot) -> Self {
+    fn new(markers: &'a MarkerSet, off_page: &'a OffPage, snapshot: &MultiBufferSnapshot) -> Self {
         let offsets = |range: &Range<Anchor>| {
             range.start.to_offset(snapshot).0..range.end.to_offset(snapshot).0
         };
@@ -1229,6 +1238,7 @@ impl<'a> Paragraphs<'a> {
                 })
                 .collect(),
             hidden: markers.hidden_offsets(snapshot),
+            off_page,
         }
     }
 
@@ -1276,6 +1286,7 @@ impl<'a> Paragraphs<'a> {
             || text.starts_with("[^")
             || text.contains("![")
             || !within(&self.hidden, |range| range, &range).is_empty()
+            || self.off_page.overlaps(&range)
         {
             return None;
         }

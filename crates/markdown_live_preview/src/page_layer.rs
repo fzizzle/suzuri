@@ -268,7 +268,7 @@ impl OffPage {
         self.overlaps(&(offset.saturating_sub(usize::from(is_end))..offset + 1))
     }
 
-    fn overlaps(&self, range: &Range<usize>) -> bool {
+    pub(crate) fn overlaps(&self, range: &Range<usize>) -> bool {
         let next = self
             .hidden
             .partition_point(|hidden| hidden.end <= range.start);

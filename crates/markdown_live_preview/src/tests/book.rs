@@ -899,3 +899,61 @@ async fn test_no_frame_jumps_when_formulas_are_typeset(cx: &mut TestAppContext) 
         }
     }
 }
+
+fn keep_off_page(vault: &mut Vault, hidden: &[&str]) {
+    let hidden = hidden.iter().map(|text| anchors(vault, text)).collect();
+    let editor = active(vault);
+    vault.cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            crate::hide_on_page(editor, hidden, window, cx)
+        });
+    });
+    frames(vault);
+}
+
+/// An exam keeps a part of the note off the page. No picture is drawn for a formula in it, cut or
+/// not, and what stands beside it has no formula drawn up beside itself either.
+#[gpui::test]
+async fn test_what_is_kept_off_the_page_is_no_step(cx: &mut TestAppContext) {
+    let mut vault = open(cx, EXERCISE, 1400.).await;
+    vault.cx.simulate_resize(size(px(1400.), px(1600.)));
+    frames(&mut vault);
+    let editor = active(&mut vault);
+    let drawn = |vault: &mut Vault| {
+        let formulas = vault.cx.update(|_, cx| formulas_on_page(&editor, cx));
+        let formulas = formulas.into_iter();
+        formulas
+            .map(|formula| (formula.written.to_string(), formula.picture))
+            .collect::<Vec<_>>()
+    };
+    let before = drawn(&mut vault);
+    let steps = set_steps(&mut vault);
+    let wide = EXERCISE.lines().find(|line| line.starts_with(r"\sigma ="));
+    let wide = wide.expect("the formula that is cut");
+    let fourth = before
+        .iter()
+        .position(|(written, _)| written.trim() == wide);
+    let fourth = fourth.expect("it is drawn");
+
+    // Only the formula, only its reason, and both of them.
+    let formula = format!("$$\n{wide}\n$$");
+    let reason = "**Step 4.** Insert all three into the bending formula.";
+    for hidden in [vec![formula.as_str()], vec![reason], vec![reason, &formula]] {
+        keep_off_page(&mut vault, &hidden);
+        let is_hidden = hidden.contains(&formula.as_str());
+        let now = drawn(&mut vault);
+        let is_there = now.iter().any(|(written, _)| written.trim() == wide);
+        assert_eq!(is_there, !is_hidden, "{hidden:?}");
+        assert!(set_steps(&mut vault).len() < steps.len());
+        // Nothing lies on anything else.
+        for (index, (_, one)) in now.iter().enumerate() {
+            for (_, other) in &now[index + 1..] {
+                assert!(!one.intersects(other), "{one:?} {other:?}");
+            }
+        }
+    }
+    keep_off_page(&mut vault, &[]);
+    assert_eq!(drawn(&mut vault), before, "all of it is back");
+    assert_eq!(set_steps(&mut vault).len(), steps.len());
+    assert!(fourth > 0);
+}
