@@ -18928,6 +18928,7 @@ dependencies = [
  "serde_json",
  "settings",
  "suzuri_kept",
+ "suzuri_line",
  "tempfile",
  "text",
  "theme",

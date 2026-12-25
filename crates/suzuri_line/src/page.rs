@@ -1,6 +1,6 @@
 //! The note under the line: the room that opens in it, and how it was before.
 
-use std::ops::Range;
+use std::{cell::Cell, ops::Range};
 
 use editor::{DisplayPoint, Editor, SelectionEffects, display_map::ToDisplayPoint as _};
 use gpui::{App, Bounds, Entity, Focusable as _, Pixels, Window, px};
@@ -13,15 +13,19 @@ use text::Bias;
 
 /// How far under the top of the page the text ends that the line stands under.
 const ABOVE: Pixels = px(64.);
+/// In rows. The line never opens the page by less, as no room at all would mean to whoever lent it
+/// that it is gone for good.
+const LEAST_ROOM: f32 = 0.001;
 
 pub struct OpenPage {
     pub note: Entity<Editor>,
     /// In the last row of the text that the line stands under.
     pub anchor: Anchor,
     scrolled: gpui::Point<f64>,
-    /// Room that was open in the page already, as under a paragraph in two versions, and the text
-    /// as it was then.
-    opening: Option<(Anchor, f32)>,
+    /// Room that was open in the page already, as under a paragraph in two versions. Noted when
+    /// the line first opens its own, as the other may still be on its way until then. None before.
+    lent: Cell<Option<Option<(Anchor, f32)>>>,
+    /// The text as it was when the line was opened.
     edits: usize,
     /// Where the row was, from the top of the window.
     pub y_before: Pixels,
@@ -53,7 +57,7 @@ impl OpenPage {
         Some(Self {
             anchor,
             scrolled: note.update(cx, |note, cx| note.scroll_position(cx)),
-            opening: note.update(cx, |note, cx| note.opening(cx)),
+            lent: Cell::new(None),
             edits: edits_of(note, cx),
             y_before: line.top(),
             y_open,
@@ -79,8 +83,11 @@ impl OpenPage {
     pub fn open(&self, height: Pixels, y: Pixels, window: &Window, cx: &mut App) {
         let anchor = self.anchor;
         self.note.update(cx, |note, cx| {
+            if self.lent.get().is_none() {
+                self.lent.set(Some(note.opening(cx)));
+            }
             let row = note.style(cx).text.line_height_in_pixels(window.rem_size());
-            note.set_opening(Some((anchor, height / row)), cx);
+            note.set_opening(Some((anchor, (height / row).max(LEAST_ROOM))), cx);
             note.scroll_text_to_window_y(anchor, y, cx);
         });
     }
@@ -92,11 +99,12 @@ impl OpenPage {
     /// As it was when the line was opened.
     pub fn put_back(&self, window: &mut Window, cx: &mut App) {
         // Whoever had the room has no use for it once the text is another one.
-        let opening = self
-            .opening
-            .filter(|_| edits_of(&self.note, cx) == self.edits);
+        let is_same_text = edits_of(&self.note, cx) == self.edits;
         self.note.update(cx, |note, cx| {
-            note.set_opening(opening, cx);
+            // A line that never opened the page has nothing to give back.
+            if let Some(lent) = self.lent.get() {
+                note.set_opening(lent.filter(|_| is_same_text), cx);
+            }
             if self.is_laid_out_anew {
                 note.scroll_text_to_window_y(self.anchor, self.y_before, cx);
             } else {

@@ -169,7 +169,7 @@ impl DoubleStrokes {
                     let is_space = is_page && sight.is_space.get();
                     if is_space && sight.space(&versions, id, cx) {
                         cx.stop_propagation();
-                    } else if turns.is_open() {
+                    } else if turns.is_open(cx) {
                         turns.turn_page(true, cx);
                         cx.stop_propagation();
                     }
@@ -177,7 +177,7 @@ impl DoubleStrokes {
                 let turns = spread.clone();
                 let page_up = TypeId::of::<editor::actions::MovePageUp>();
                 window.on_action(page_up, move |_, phase, _, cx| {
-                    if phase == DispatchPhase::Capture && turns.is_open() {
+                    if phase == DispatchPhase::Capture && turns.is_open(cx) {
                         turns.turn_page(false, cx);
                         cx.stop_propagation();
                     }
@@ -366,7 +366,10 @@ impl PageLayer for DoubleStrokes {
             said: said.as_ref().map(|said| said.to_string()),
         });
         let column = text_column(page, editor, window, cx);
+        let is_lent = self.spread.is_lent(editor.read(cx), cx);
         let foot = match look {
+            // The keys that it names are somebody else's for now.
+            Some(_) if is_lent => None,
             Some((open, _, which)) => {
                 let keys = "Tab: the other one. Enter: keep it. Esc: not now.";
                 // Where the margin has no room for it, the foot says whose version is lit.
