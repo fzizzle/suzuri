@@ -186,3 +186,38 @@ async fn a_reason_beside_a_formula_leaves_that_alone(cx: &mut TestAppContext) {
     }
     assert_eq!(desk.reason(), None);
 }
+
+/// Neither a reason that lights up in the text nor the signs of a cut formula are seen of a note
+/// that is partly kept from the reader.
+async fn no_reason_lights_up_of_what_is_kept(cx: &mut TestAppContext, by: Keeping) {
+    let mut desk = Desk::open(cx, &long(TANK), Some(TANK_STUDY)).await;
+    desk.cx.simulate_resize(size(px(1000.), px(700.)));
+    desk.wait(300);
+    desk.point_at_formula(1);
+    desk.look();
+    desk.wait(1500);
+    assert!(!desk.lit().is_empty(), "it is lit");
+    assert!(!desk.drawn().is_empty());
+
+    desk.keep_from_view(by);
+    assert_eq!(desk.lit(), []);
+    assert_eq!(desk.reason(), None);
+    assert!(desk.is_clear());
+    desk.up("space");
+    desk.wait(600);
+    desk.point_at_formula(1);
+    desk.look();
+    desk.wait(1500);
+    assert_eq!(desk.lit(), [], "and none does");
+    assert!(desk.is_clear());
+}
+
+#[gpui::test]
+async fn no_reason_lights_up_during_an_exam(cx: &mut TestAppContext) {
+    no_reason_lights_up_of_what_is_kept(cx, Keeping::Exam).await;
+}
+
+#[gpui::test]
+async fn no_reason_lights_up_while_covers_lie(cx: &mut TestAppContext) {
+    no_reason_lights_up_of_what_is_kept(cx, Keeping::Covers).await;
+}
