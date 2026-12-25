@@ -5,11 +5,14 @@
 //! a matter of the way and not of time: nothing shows through before the page really moves, and the
 //! next place is covered before the page stands.
 
-use std::time::{Duration, Instant};
+use std::{
+    ops::Range,
+    time::{Duration, Instant},
+};
 
 use editor::{
-    DisplayPoint, Editor,
-    display_map::{DisplayRow, DisplaySnapshot},
+    DisplayPoint, Editor, RowExt as _,
+    display_map::{DisplayRow, DisplaySnapshot, ToDisplayPoint as _},
 };
 use gpui::{Bounds, Context, Pixels, Window, point, px, size};
 use multi_buffer::Anchor;
@@ -236,25 +239,36 @@ impl Travel {
     }
 }
 
-/// A cursor that is put into a line, by a search or a link, brings that to light.
-pub(super) fn uncover_cursor(editor: &mut Editor, cx: &mut Context<Editor>) {
-    let is_covered = |cover: &Cover, y: f64, map: &DisplaySnapshot| {
-        let is_past = |spot: &Option<Spot>, past: fn(&f64, &f64) -> bool| {
-            spot.as_ref().is_some_and(|spot| past(&y, &spot.y(map)))
-        };
-        is_past(&cover.begins, f64::lt) || is_past(&cover.ends, f64::gt)
-    };
-    let has_cover = editor
-        .addon::<LivePreviewAddon>()
-        .is_some_and(|addon| addon.reading.edge.travel.left.is_some());
+/// While a note is read, lines at the edge of a whole screen can be covered although the window has
+/// room for them. Call this for text that is to be seen now: it uncovers them if any of `range` is
+/// drawn there. It does not scroll.
+pub fn uncover(editor: &mut Editor, range: Range<Anchor>, cx: &mut Context<Editor>) {
+    let has_cover = editor.addon::<LivePreviewAddon>().is_some_and(|addon| {
+        let travel = &addon.reading.edge.travel;
+        travel.left.is_some() || travel.ahead.is_some()
+    });
     if !has_cover {
         return;
     }
     let map = editor.display_snapshot(cx);
-    let y = y_of(editor.selections.newest_anchor().head(), &map);
+    let last = range.end.to_display_point(&map).row();
+    // A widget is drawn over several rows.
+    let after = map
+        .blocks_in_range(last..last.next_row())
+        .map(|(row, block)| row.0 + block.height())
+        .fold(last.0 + 1, u32::max);
+    let top = y_of(range.start, &map);
+    let bottom = map.visual_y_for_row(f64::from(after)) - f64::from(map.row_space(last).below);
+    let covers = |cover: &mut Cover| {
+        let begins = cover.begins.as_ref().map(|begins| begins.y(&map));
+        let ends = cover.ends.as_ref().map(|ends| ends.y(&map));
+        begins.is_some_and(|begins| top < begins - NEAR)
+            || ends.is_some_and(|ends| bottom > ends + NEAR)
+    };
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-        let left = &mut addon.reading.edge.travel.left;
-        if left.take_if(|cover| is_covered(cover, y, &map)).is_some() {
+        let travel = &mut addon.reading.edge.travel;
+        let left = travel.left.take_if(covers).is_some();
+        if travel.ahead.take_if(covers).is_some() || left {
             cx.notify();
         }
     }

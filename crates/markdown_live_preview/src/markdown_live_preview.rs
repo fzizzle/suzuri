@@ -74,6 +74,7 @@ pub use page_layer::{
     is_partly_off_page, set_page_layer, text_column, text_font,
 };
 pub use question_strip::{Question, questions as note_questions};
+pub use reading::uncover;
 use reading::{
     measures::{CODE_SCALE, Measures, TABLE_HEADER_WEIGHT},
     page::{Look, Typesetting},

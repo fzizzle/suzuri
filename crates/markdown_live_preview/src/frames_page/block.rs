@@ -946,6 +946,7 @@ fn step_onto(
 ) {
     let diagrams = note.update(cx, |note, cx| {
         bring_into_sight(note, page.rows, window, cx);
+        crate::reading::uncover(note, page.range.clone(), cx);
         let addon = note.addon::<LivePreviewAddon>()?;
         Some(addon.diagrams.clone())
     });

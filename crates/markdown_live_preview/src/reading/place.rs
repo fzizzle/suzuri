@@ -298,6 +298,7 @@ pub(super) fn bring_into_view(
     window: &Window,
     cx: &mut Context<Editor>,
 ) {
+    super::uncover(editor, position..position, cx);
     over_frames(editor, window, cx, move |editor, window, cx| {
         let Some(bounds) = editor.last_bounds().copied() else {
             return;

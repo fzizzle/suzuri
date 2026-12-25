@@ -78,7 +78,8 @@ pub(crate) fn register(
                     deselect_bodies(editor, None, window, cx);
                 }
                 if matches!(event, EditorEvent::SelectionsChanged { .. }) {
-                    journey::uncover_cursor(editor, cx);
+                    let cursor = editor.selections.newest_anchor().head();
+                    journey::uncover(editor, cursor..cursor, cx);
                 }
             },
         ),
