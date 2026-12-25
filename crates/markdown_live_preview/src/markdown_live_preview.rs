@@ -1066,8 +1066,8 @@ struct LivePreviewAddon {
     question_strip: question_strip::QuestionStrip,
     ask_again: ask_again::AskAgain,
     reading: reading::NoteReading,
-    /// Where the widgets are drawn. The body of a callout shares the note's.
     open_row: open_row::OpenRow,
+    /// Where the widgets are drawn. The body of a callout shares the note's.
     places: Arc<parking_lot::Mutex<page::Places>>,
     /// What other crates draw over the note. See [`set_page_layer`].
     page_layer: page_layer::PageLayers,
