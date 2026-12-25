@@ -4,7 +4,7 @@
 //! A note sets several such highlights after every edit. They are taken over together, and only the
 //! rows where they changed are wrapped again.
 
-use std::{cmp::Ordering, ops::Range};
+use std::{cmp::Ordering, ops::Range, sync::Arc};
 
 use gpui::{Context, HighlightStyle};
 use multi_buffer::{
@@ -14,7 +14,7 @@ use text::Bias;
 
 use super::{DisplayMap, HighlightKey};
 
-type Highlight = (HighlightStyle, Vec<Range<Anchor>>);
+type Highlight = (HighlightStyle, Arc<Vec<Range<Anchor>>>);
 
 impl DisplayMap {
     /// Call after the highlights under `keys` were set or cleared. Those that name a font family
@@ -28,11 +28,7 @@ impl DisplayMap {
                 highlight.0.font_weight.is_some() || highlight.0.font_style.is_some()
             });
             let known = highlights.get(key);
-            let changes = changes(
-                known.map(AsRef::as_ref),
-                highlight.map(AsRef::as_ref),
-                &buffer,
-            );
+            let changes = changes(known, highlight, &buffer);
             if changes.is_empty() {
                 continue;
             }

@@ -2079,16 +2079,18 @@ mod tests {
             log::info!("highlighting text ranges {text_highlight_ranges:?}");
             text_highlights.insert(
                 HighlightKey::ColorizeBracket(0),
-                Arc::new((
+                (
                     HighlightStyle::default(),
-                    text_highlight_ranges
-                        .into_iter()
-                        .map(|range| {
-                            buffer_snapshot.anchor_before(range.start)
-                                ..buffer_snapshot.anchor_after(range.end)
-                        })
-                        .collect(),
-                )),
+                    Arc::new(
+                        text_highlight_ranges
+                            .into_iter()
+                            .map(|range| {
+                                buffer_snapshot.anchor_before(range.start)
+                                    ..buffer_snapshot.anchor_after(range.end)
+                            })
+                            .collect(),
+                    ),
+                ),
             );
             let text_highlights = Arc::new(text_highlights);
 
