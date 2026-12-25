@@ -900,6 +900,14 @@ impl Editor {
         menu(self, point, window, cx)
     }
 
+    /// Where an addon draws the cursor in a block that stands in for the text it is in. To the
+    /// editor all of such a block is one place, at its top.
+    pub(crate) fn cursor_in_block(&self) -> Option<Bounds<Pixels>> {
+        self.addons
+            .values()
+            .find_map(|addon| addon.cursor_in_block())
+    }
+
     /// Off while Vim takes the keys as commands.
     pub fn input_enabled(&self) -> bool {
         self.input_enabled
@@ -946,6 +954,12 @@ pub trait Addon: 'static {
     // SUZURI: For text typed while something is selected that is not at the cursor. The function
     // says whether it took the text. See `Editor::addon_takes_text`.
     fn typed_text(&self) -> Option<TypedText> {
+        None
+    }
+
+    // SUZURI: The cursor that the addon draws in a block, measured from the top left of the block.
+    // See `Editor::cursor_in_block`.
+    fn cursor_in_block(&self) -> Option<Bounds<Pixels>> {
         None
     }
 
