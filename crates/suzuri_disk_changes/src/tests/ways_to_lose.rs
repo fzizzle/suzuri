@@ -539,6 +539,37 @@ async fn today_unsaved_text_goes_with_a_file_that_cannot_be_read(cx: &mut TestAp
     }
 }
 
+/// The cursor stands on an empty line, and the other pen's new paragraph lands exactly there.
+#[gpui::test]
+async fn a_paragraph_that_lands_at_the_cursor_stays_whole(cx: &mut TestAppContext) {
+    let note = format!("{NOTE}\n");
+    let (fs, _workspace, editor, mut cx) = open_note(&note, cx).await;
+    let cx = &mut cx;
+    for unsaved in [false, true] {
+        write_elsewhere(&fs, &note, cx).await;
+        wait(SETTLED, cx);
+        if unsaved {
+            write(&editor, "First.", "Mine.", cx);
+        }
+        editor.update_in(cx, |editor, window, cx| {
+            let end = MultiBufferOffset(editor.text(cx).len());
+            editor.change_selections(Default::default(), window, cx, |selections| {
+                selections.select_ranges([end..end])
+            });
+        });
+        write_elsewhere(&fs, &format!("{note}Theirs, in one line.\n"), cx).await;
+        wait(SETTLED, cx);
+        editor.update_in(cx, |editor, window, cx| {
+            editor.insert("And mine", window, cx)
+        });
+        wait(SETTLED, cx);
+        let page = page(&editor, cx);
+        let mut lines = page.lines();
+        assert!(lines.any(|line| line == "Theirs, in one line."), "{page}");
+        assert!(lines.any(|line| line == "And mine"), "{page}");
+    }
+}
+
 /// The note is open in two windows, and something is unsaved in both.
 #[gpui::test]
 async fn two_windows_with_unsaved_text_lose_nothing(cx: &mut TestAppContext) {
