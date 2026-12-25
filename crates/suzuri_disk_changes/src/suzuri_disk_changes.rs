@@ -9,7 +9,7 @@
 //! Changes in different blocks of a note need no answer: both are put on the page. What was
 //! written here is never taken out that way, as the other program may not have seen it.
 
-mod join;
+mod kept;
 
 use anyhow::{Context as _, Result};
 use chrono::{DateTime, Local};
@@ -19,10 +19,13 @@ use gpui::{
     App, AppContext as _, AsyncWindowContext, Context, Entity, EntityId, InteractiveElement as _,
     SharedString, Subscription, Task, WeakEntity, Window,
 };
-use join::{Base, Joined};
 use language::{Buffer, BufferEvent, DiskState, File as _, TransactionId, text_diff};
 use project::{File, MTime, Project};
 use std::{ops::Range, rc::Rc, sync::Arc, time::Duration};
+use suzuri_kept::{
+    KeptVersions,
+    join::{self, Base, Joined},
+};
 use ui::prelude::*;
 use util::{ResultExt as _, rel_path::RelPath};
 use workspace::{
@@ -43,6 +46,12 @@ const PATIENCE: Duration = Duration::from_secs(5);
 const AUTOSAVE_GRACE: Duration = Duration::from_secs(2);
 
 pub fn init(cx: &mut App) {
+    KeptVersions::init(paths::data_dir().join("kept versions"), cx);
+    kept::clean_up(cx);
+    watch_notes(cx);
+}
+
+fn watch_notes(cx: &mut App) {
     cx.observe_new(
         |workspace: &mut Workspace, window: Option<&mut Window>, cx: &mut Context<Workspace>| {
             let Some(window) = window else {
@@ -52,6 +61,7 @@ pub fn init(cx: &mut App) {
             let panes = workspace.panes().to_vec();
             let keeper = cx.new(|cx| Keeper::new(&this, &panes, window, cx));
             workspace.set_notice_strip(keeper.clone().into(), cx);
+            kept::register_actions(workspace, &keeper);
             workspace.register_action_renderer(move |div, workspace, _, cx| {
                 let Some(item) = workspace.active_item(cx).filter(|item| {
                     note_buffer(item.as_ref(), cx)
@@ -122,6 +132,7 @@ struct Keeper {
     workspace: WeakEntity<Workspace>,
     /// By buffer, as a note can be open in two panes.
     notes: HashMap<EntityId, Note>,
+    kept: kept::Lines,
 }
 
 struct Note {
@@ -180,6 +191,7 @@ impl Keeper {
         Self {
             workspace: workspace.downgrade(),
             notes: HashMap::default(),
+            kept: kept::Lines::new(window, cx),
         }
     }
 
@@ -1178,8 +1190,12 @@ impl Notice {
 /// One line below the panes. It is about the note in front, and cannot be closed, as that is not
 /// being saved until there is an answer.
 impl Render for Keeper {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div().children(self.strip(cx))
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let strip = self.strip(cx).map(IntoElement::into_any_element);
+        let has_trouble = strip.is_some();
+        div().children(strip).when(!has_trouble, |this| {
+            this.children(self.kept_strip(window, cx))
+        })
     }
 }
 

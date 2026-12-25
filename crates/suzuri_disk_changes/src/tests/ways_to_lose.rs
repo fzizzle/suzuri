@@ -6,6 +6,7 @@
 
 use super::*;
 use std::sync::atomic::AtomicUsize;
+use suzuri_kept::Kept;
 
 const PATH: &str = path!("/notes/note.md");
 
@@ -14,7 +15,30 @@ fn is_told_in_any_way(
     editor: &Entity<Editor>,
     cx: &VisualTestContext,
 ) -> bool {
-    is_told(workspace, editor, cx) || is_said_to_be_mended(workspace, editor, cx)
+    is_told(workspace, editor, cx)
+        || is_said_to_be_mended(workspace, editor, cx)
+        || !kept_lines(cx).is_empty()
+}
+
+/// What the windows say is kept.
+fn kept_lines(cx: &VisualTestContext) -> Vec<Kept> {
+    cx.read(|cx| {
+        let keepers = cx.global::<Keepers>().0.iter();
+        let keepers = keepers.filter_map(|keeper| keeper.upgrade());
+        keepers
+            .flat_map(|keeper| keeper.read(cx).kept_lines())
+            .collect()
+    })
+}
+
+/// Whether the student was told of a kept version that has `words`.
+async fn is_kept(fs: &dyn project::Fs, words: &str, cx: &VisualTestContext) -> bool {
+    for kept in kept_lines(cx) {
+        if fs.load(&kept.path).await.unwrap().contains(words) {
+            return true;
+        }
+    }
+    false
 }
 
 /// By now what was said about a note is gone from the screen.
@@ -311,7 +335,7 @@ async fn today_the_version_not_chosen_ends_with_the_program(cx: &mut TestAppCont
 
 /// Some sync programs and disks know whole seconds only, and some copy the time of a file.
 #[gpui::test]
-async fn today_another_version_with_the_same_time_is_overwritten(cx: &mut TestAppContext) {
+async fn another_version_with_the_same_time_is_kept(cx: &mut TestAppContext) {
     let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
     let cx = &mut cx;
     write(&editor, "First.", "Mine.", cx);
@@ -326,7 +350,8 @@ async fn today_another_version_with_the_same_time_is_overwritten(cx: &mut TestAp
     wait(SETTLED, cx);
     assert!(!page(&editor, cx).contains("Theirs"));
     assert_eq!(file(&fs).await, page(&editor, cx));
-    assert!(!is_told_in_any_way(&workspace, &editor, cx));
+    assert!(!is_told(&workspace, &editor, cx));
+    assert!(is_kept(fs.as_ref(), "Theirs, and longer.", cx).await);
 }
 
 /// Half of the words of a paragraph count as the paragraph in other words, and nothing is said.
@@ -362,16 +387,15 @@ async fn today_a_second_file_of_the_note_is_not_told(cx: &mut TestAppContext) {
     assert!(!workspace.read_with(&mut cx, has_any));
 }
 
-/// The other version arrives at the very moment at which the page is saved. The file is looked at
-/// before that, but not while it is written, nor before its new time is taken down.
+/// The other version arrives at the very moment at which the page is saved. It is put on the page, or
+/// kept.
 #[gpui::test]
-async fn today_a_version_that_arrives_while_saving_can_be_overwritten(cx: &mut TestAppContext) {
-    const ROUNDS: usize = 12;
+async fn a_version_that_arrives_while_saving_is_not_lost(cx: &mut TestAppContext) {
+    const ROUNDS: usize = 24;
 
     let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
     let cx = &mut cx;
-    let mut written_over = 0;
-    let mut taken_for_ours = 0;
+    let mut kept = 0;
     let mut mine = "Second.".to_string();
     for round in 0..ROUNDS {
         let theirs = format!("Theirs {round}.");
@@ -381,7 +405,7 @@ async fn today_a_version_that_arrives_while_saving_can_be_overwritten(cx: &mut T
             let executor = cx.background_executor.clone();
             async move {
                 executor.timer(AUTOSAVE_DELAY).await;
-                for _ in 0..round % 12 {
+                for _ in 0..round {
                     executor.simulate_random_delay().await;
                 }
                 fs.write(Path::new(PATH), text.as_bytes()).await.unwrap();
@@ -394,19 +418,9 @@ async fn today_a_version_that_arrives_while_saving_can_be_overwritten(cx: &mut T
         arrives.await;
         wait(SETTLED, cx);
         assert!(!is_told(&workspace, &editor, cx));
-        if !page(&editor, cx).contains(&theirs) {
-            if file(&fs).await.contains(&theirs) {
-                // The page takes the file for its own, and writes over it with the next letter.
-                write(&editor, "First.", "First.", cx);
-                wait(SETTLED, cx);
-                taken_for_ours += 1;
-            } else {
-                written_over += 1;
-            }
-            assert!(!page(&editor, cx).contains(&theirs));
-            assert!(!file(&fs).await.contains(&theirs));
-            assert!(!is_told_in_any_way(&workspace, &editor, cx));
-        }
+        let is_kept = is_kept(fs.as_ref(), &theirs, cx).await;
+        assert!(is_kept || page(&editor, cx).contains(&theirs), "{round}");
+        kept += is_kept as usize;
         // The next round begins with the note as it was, but for the word.
         write_elsewhere(&fs, &NOTE.replace("Second.", &mine), cx).await;
         wait(SETTLED, cx);
@@ -414,33 +428,52 @@ async fn today_a_version_that_arrives_while_saving_can_be_overwritten(cx: &mut T
             answer(&editor, Keeper::take_the_other, cx);
         }
     }
-    println!(
-        "two pens: of {ROUNDS} versions that arrived at the moment of saving, {written_over} were \
-         written over, {taken_for_ours} taken for the page's own and written over later"
-    );
-    assert!(written_over > 0);
+    println!("two pens: of {ROUNDS} versions that arrived while saving, {kept} were kept");
+    assert!(kept > 0);
 }
 
-/// The file is emptied and then filled. What ends the program in between, a full disk too, leaves
-/// a note that is empty or stops in the middle, and a sync program sends that on.
+/// The file gets its new text in one go. Whoever has it open at that moment, as a sync program does,
+/// goes on reading the old one to its end.
 #[cfg(unix)]
 #[gpui::test]
-async fn today_a_file_is_emptied_before_it_is_written(cx: &mut TestAppContext) {
-    use std::fs;
+async fn a_file_is_never_half_written(cx: &mut TestAppContext) {
+    use std::{fs, io::Read as _};
 
     init_test(cx);
     cx.executor().allow_parking();
     let folder = TempTree::new(json!({ "note.md": NOTE }));
     let note = folder.path().join("note.md");
-    // A second name of the same file. Of one that is replaced in one go, it keeps the old text.
-    let same_file = folder.path().join("same.md");
-    fs::hard_link(&note, &same_file).unwrap();
+    let mut open = fs::File::open(&note).unwrap();
+    keep_in(&folder, cx);
     let real_fs = RealFs::new(None, cx.executor());
-    real_fs
-        .save(&note, &"New.\n".into(), Default::default())
-        .await
-        .unwrap();
-    assert_eq!(fs::read_to_string(&same_file).unwrap(), "New.\n");
+    let (workspace, editor, mut cx) = open_window(real_fs, folder.path(), "note.md", cx).await;
+    let cx = &mut cx;
+    write(&editor, "First.", "Mine.", cx);
+    for _ in 0..200 {
+        wait(Duration::from_millis(100), cx);
+        if fs::read_to_string(&note).unwrap().contains("Mine.") {
+            break;
+        }
+        pass_time(cx).await;
+    }
+    assert_eq!(fs::read_to_string(&note).unwrap(), page(&editor, cx));
+    let mut text = String::new();
+    open.read_to_string(&mut text).unwrap();
+    assert_eq!(text, NOTE);
+    assert!(!is_told_in_any_way(&workspace, &editor, cx));
+}
+
+/// Real files do not wait for the clock of the test.
+async fn pass_time(cx: &VisualTestContext) {
+    cx.background_executor
+        .spawn(async { std::thread::sleep(Duration::from_millis(5)) })
+        .await;
+}
+
+/// What is kept of real files is to be on a real disk too.
+fn keep_in(folder: &TempTree, cx: &mut TestAppContext) {
+    let folder = folder.path().join(".kept");
+    cx.update(|cx| KeptVersions::init(folder, cx));
 }
 
 /// Needs a small disk of its own, and fills it:
@@ -451,7 +484,7 @@ async fn today_a_file_is_emptied_before_it_is_written(cx: &mut TestAppContext) {
 #[cfg(unix)]
 #[gpui::test]
 #[ignore = "fills the disk that the temporary files are on"]
-async fn today_a_full_disk_cuts_the_note_off_and_blames_somebody_else(cx: &mut TestAppContext) {
+async fn a_full_disk_leaves_the_old_note_and_is_told(cx: &mut TestAppContext) {
     use std::{fs, io::Write as _};
 
     init_test(cx);
@@ -459,6 +492,7 @@ async fn today_a_full_disk_cuts_the_note_off_and_blames_somebody_else(cx: &mut T
     let note = format!("{NOTE}\n{}", "A sentence of the note.\n\n".repeat(2000));
     let folder = TempTree::new(json!({ "note.md": note }));
     let path = folder.path().join("note.md");
+    keep_in(&folder, cx);
     let real_fs = RealFs::new(None, cx.executor());
     let (_workspace, editor, mut cx) = open_window(real_fs, folder.path(), "note.md", cx).await;
     let cx = &mut cx;
@@ -467,9 +501,7 @@ async fn today_a_full_disk_cuts_the_note_off_and_blames_somebody_else(cx: &mut T
     write(&editor, "Second.", &"Mine. ".repeat(3000), cx);
     for _ in 0..200 {
         wait(Duration::from_millis(100), cx);
-        cx.background_executor
-            .spawn(async { std::thread::sleep(Duration::from_millis(5)) })
-            .await;
+        pass_time(cx).await;
     }
     let left = fs::read_to_string(&path).unwrap();
     let keeper = cx.read(|cx| cx.global::<Keepers>().0.last().unwrap().upgrade().unwrap());
@@ -477,14 +509,14 @@ async fn today_a_full_disk_cuts_the_note_off_and_blames_somebody_else(cx: &mut T
         let note = &keeper.notes[&note_key(&editor, cx)];
         note.notice.as_ref().map(|notice| notice.message("note"))
     });
-    let page = page(&editor, cx);
-    println!(
-        "two pens: full disk, the file has {} of the {} letters of the page; the notice says {said:?}",
-        left.len(),
-        page.len(),
+    assert_eq!(left, note, "the old text, to its end");
+    assert!(page(&editor, cx).contains("Mine."));
+    assert_eq!(
+        said.as_deref(),
+        Some("Could not be saved: No space left on device.")
     );
-    assert!(page.starts_with(&left) && left.len() < page.len());
-    assert!(matches!(said, Some(said) if said.contains("changed somewhere else")));
+    let names = fs::read_dir(folder.path()).unwrap();
+    assert!(names.count() <= 3, "nothing is left beside the note");
 }
 
 /// A file that cannot be read when the program starts, as after a power cut that left nothing but

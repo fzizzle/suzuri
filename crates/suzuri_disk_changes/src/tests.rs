@@ -42,7 +42,8 @@ fn init_test(cx: &mut TestAppContext) {
             Keepers::update_global(cx, |keepers, _| keepers.0.push(keeper));
         })
         .detach();
-        init(cx);
+        KeptVersions::init(path!("/kept").into(), cx);
+        watch_notes(cx);
         SettingsStore::update_global(cx, |store, cx| {
             store.update_user_settings(cx, |settings| {
                 settings.workspace.autosave = Some(AutosaveSetting::AfterDelay {

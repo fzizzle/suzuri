@@ -639,6 +639,13 @@
       "shift-f7": "markdown::AskMeLater",
     },
   },
+  // SUZURI: the version of this note that was kept last, beside the note.
+  {
+    "context": "Workspace",
+    "bindings": {
+      "ctrl-alt-v": "kept_versions::OpenLast",
+    },
+  },
   // SUZURI: reading mode. The extension also counts while a diagram in the note has the keys.
   {
     "context": "Editor && (markdown_live_preview || extension == md)",

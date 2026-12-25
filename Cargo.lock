@@ -15115,6 +15115,7 @@ dependencies = [
  "snippet",
  "snippet_provider",
  "sum_tree",
+ "suzuri_kept",
  "task",
  "tempfile",
  "terminal",
@@ -18794,18 +18795,45 @@ dependencies = [
  "collections",
  "db",
  "editor",
+ "fs",
  "gpui",
  "imara-diff",
  "language",
  "log",
+ "paths",
  "project",
  "serde_json",
  "settings",
+ "suzuri_kept",
  "theme",
  "theme_settings",
  "ui",
  "util",
  "workspace",
+]
+
+[[package]]
+name = "suzuri_kept"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "collections",
+ "encoding_rs",
+ "file_content",
+ "fs",
+ "futures 0.3.34",
+ "gpui",
+ "imara-diff",
+ "libc",
+ "log",
+ "parking_lot",
+ "rustix",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "text",
+ "util",
 ]
 
 [[package]]

@@ -24,6 +24,7 @@ use rpc::{
     proto::{self, PeerId},
 };
 
+use crate::suzuri_note; // SUZURI
 use settings::Settings;
 use std::{io, sync::Arc, time::Instant};
 use text::{BufferId, ReplicaId};
@@ -410,13 +411,28 @@ impl LocalBufferStore {
                 .as_ref()
                 .is_some_and(|file| file.disk_state() == DiskState::New);
 
-        let save = worktree.update(cx, |worktree, cx| {
-            worktree.write_file(path, text, line_ending, encoding, has_bom, cx)
-        });
+        // SUZURI: begin
+        let is_saved_as = old_file.is_some();
+        let note = suzuri_note::save(&buffer_handle, is_saved_as, &worktree, path.clone(), cx);
+        let save = match note {
+            Some(save) => save,
+            None => {
+                let save = worktree.update(cx, |worktree, cx| {
+                    worktree.write_file(path, text, line_ending, encoding, has_bom, cx)
+                });
+                cx.background_spawn(async move {
+                    let file = save.await?;
+                    let mtime = file.disk_state().mtime();
+                    Ok((file, mtime))
+                })
+            }
+        };
 
-        cx.spawn(async move |this, cx| {
-            let new_file = save.await?;
-            let mtime = new_file.disk_state().mtime();
+        let saved = cx.spawn(async move |this, cx| {
+            let (new_file, mtime) = save.await?;
+            // Another program can have written the file since.
+            let newer_file = (new_file.disk_state().mtime() != mtime).then(|| new_file.clone());
+            // SUZURI: end
             this.update(cx, |this, cx| {
                 if let Some((downstream_client, project_id)) = this.downstream_client.clone() {
                     if has_changed_file {
@@ -451,8 +467,23 @@ impl LocalBufferStore {
             buffer_handle.update(cx, |buffer, cx| {
                 buffer.did_save(version.clone(), mtime, cx);
             });
+            // SUZURI: begin
+            if let Some(newer_file) = newer_file {
+                buffer_handle.update(cx, |buffer, cx| {
+                    let is_known = buffer
+                        .file()
+                        .is_some_and(|file| file.disk_state() == newer_file.disk_state());
+                    if !is_known {
+                        buffer.file_updated(newer_file, cx);
+                    } else if !buffer.is_dirty() {
+                        cx.emit(BufferEvent::ReloadNeeded);
+                    }
+                });
+            }
             Ok(())
-        })
+        });
+        suzuri_note::to_the_end(saved, cx)
+        // SUZURI: end
     }
 
     fn subscribe_to_worktree(

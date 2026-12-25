@@ -8,27 +8,27 @@ use collections::HashSet;
 use imara_diff::{Algorithm, Diff, InternedInput};
 use std::ops::Range;
 
-pub(crate) struct Joined {
-    pub(crate) text: String,
+pub struct Joined {
+    pub text: String,
     /// The two versions were changed in different places, with a block between them that
     /// neither touched. Only then can they be joined without anybody looking at it.
-    pub(crate) is_clean: bool,
+    pub is_clean: bool,
     /// Where the other version of a block starts that was changed in both and is in the
     /// text twice, ours above it. The first one, if there are several.
-    pub(crate) other_version_at: Option<usize>,
+    pub other_version_at: Option<usize>,
 }
 
 /// The text both versions started from.
 #[derive(Clone, Copy)]
-pub(crate) struct Base<'a> {
-    pub(crate) text: &'a str,
+pub struct Base<'a> {
+    pub text: &'a str,
     /// The blocks that came from the file. All others were written here.
-    pub(crate) read: &'a HashSet<String>,
+    pub read: &'a HashSet<String>,
 }
 
 /// Without a `base`, nobody can tell which of the versions was changed: everything that
 /// differs is kept twice.
-pub(crate) fn join(base: Option<Base>, ours: &str, theirs: &str) -> Joined {
+pub fn join(base: Option<Base>, ours: &str, theirs: &str) -> Joined {
     let ours = Blocks::of(ours);
     let theirs = Blocks::of(theirs);
     let mut page = Page {
@@ -47,12 +47,12 @@ pub(crate) fn join(base: Option<Base>, ours: &str, theirs: &str) -> Joined {
     page.finish(&ours, &theirs)
 }
 
-pub(crate) fn blocks(text: &str) -> HashSet<String> {
+pub fn blocks(text: &str) -> HashSet<String> {
     new_blocks("", text).into_iter().collect()
 }
 
 /// The blocks of `after` that are not in `before`.
-pub(crate) fn new_blocks(before: &str, after: &str) -> Vec<String> {
+pub fn new_blocks(before: &str, after: &str) -> Vec<String> {
     let before = Blocks::of(before);
     let after = Blocks::of(after);
     let known = texts(&before.blocks);
@@ -64,13 +64,39 @@ pub(crate) fn new_blocks(before: &str, after: &str) -> Vec<String> {
         .collect()
 }
 
+/// The blocks of `old` that are not in `new`, as they were or as the beginning, the end or the
+/// middle of one that `old` did not have. Single words are not enough to go by: a "not" that goes
+/// from one sentence can stand in another.
+pub fn gives_way(old: &str, new: &str) -> Vec<String> {
+    if old == new {
+        return Vec::new();
+    }
+    let old = Blocks::of(old).blocks;
+    let new = Blocks::of(new).blocks;
+    let known = texts(&old);
+    let left = texts(&new);
+    let written = new
+        .iter()
+        .filter(|block| !known.contains(block.text))
+        .collect::<Vec<_>>();
+    old.iter()
+        .filter(|block| {
+            !left.contains(block.text)
+                && !written
+                    .iter()
+                    .any(|written| written.text.contains(block.text))
+        })
+        .map(|block| block.text.to_string())
+        .collect()
+}
+
 fn texts<'a>(blocks: &[Block<'a>]) -> HashSet<&'a str> {
     blocks.iter().map(|block| block.text).collect()
 }
 
 /// Whether something that was written here is gone in `after`, and not only put in other words.
 /// `read` is what came from the file.
-pub(crate) fn takes_out(before: &str, after: &str, read: &HashSet<String>) -> bool {
+pub fn takes_out(before: &str, after: &str, read: &HashSet<String>) -> bool {
     let before = Blocks::of(before).blocks;
     let after = Blocks::of(after).blocks;
     let left = texts(&after);
@@ -807,5 +833,18 @@ mod tests {
             }
         }
         assert!(joined_cleanly > 300, "only {joined_cleanly} joined");
+    }
+    #[test]
+    fn what_is_written_on_does_not_give_way() {
+        let none: [&str; 0] = [];
+        assert_eq!(gives_way(NOTE, NOTE), none);
+        assert_eq!(gives_way(NOTE, &format!("New.\n\n{NOTE}")), none);
+        let written_on = NOTE.replace("Second.", "On. Second. And on.");
+        assert_eq!(gives_way(NOTE, &written_on), none);
+        assert_eq!(gives_way(&written_on, NOTE), ["On. Second. And on."]);
+        assert_eq!(gives_way(NOTE, &NOTE.replace("Third.\n\n", "")), ["Third."]);
+        // It is no word of the paragraph that was there before.
+        let both = "It does not.\n\nnot\n";
+        assert_eq!(gives_way(both, "It does not.\n"), ["not"]);
     }
 }

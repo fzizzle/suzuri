@@ -6381,6 +6381,7 @@ mod tests {
                 "inline_assistant",
                 "journal",
                 "json_canvas",
+                "kept_versions", // SUZURI
                 "keymap_editor",
                 "keystroke_input",
                 "language_selector",

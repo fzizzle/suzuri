@@ -15,10 +15,10 @@
 //! `TWO_PENS_RUNS=200000 TWO_PENS_SEED=1` makes a long run of it. A run that fails prints its seed
 //! and the fewest steps that fail in the same way.
 
-use crate::join::{self, Base, Joined};
 use collections::HashSet;
 use imara_diff::{Algorithm, Diff, InternedInput};
 use std::ops::Range;
+use suzuri_kept::join::{self, Base, Joined};
 
 /// What the program sees to. Each is there because a run fails without it, which
 /// `each_care_is_needed` shows.
