@@ -15,7 +15,8 @@ mod asked;
 
 use super::*;
 use crate::callout_title::Marks;
-use asked::{PartPath, Statement, fold, is_asking, is_only_tasks, is_part_name, part_name};
+use asked::{PartPath, Statement, fold, is_asking, is_only_tasks, is_part_name};
+pub use asked::{asks, part_name};
 use page_layer::{TextColumn, text_column};
 
 actions!(
@@ -39,7 +40,7 @@ const MAX_WORDS: usize = 240;
 const ROW_TOLERANCE: f64 = 0.05;
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Question {
+pub struct Question {
     /// Where the question stands in the note.
     pub source: Range<usize>,
     /// What it asks, as Markdown, without what is given for it.
@@ -759,7 +760,7 @@ fn outline(text: &str) -> Outline<'_> {
 
 /// Takes up to `depth` quote marks off the start of a line, and tells how many
 /// there were.
-pub(crate) fn unquoted(line: &str, depth: usize) -> (usize, &str) {
+pub fn unquoted(line: &str, depth: usize) -> (usize, &str) {
     let mut rest = line;
     for taken in 0..depth {
         let marked = rest.trim_start_matches(' ');
@@ -776,7 +777,7 @@ pub(crate) fn unquoted(line: &str, depth: usize) -> (usize, &str) {
 }
 
 /// The run of backticks or tildes that opens or closes a code block.
-fn fence_marker(line: &str) -> Option<&str> {
+pub fn fence_marker(line: &str) -> Option<&str> {
     let line = line.trim_start();
     ['`', '~'].into_iter().find_map(|mark| {
         let (marker, info) = line.split_at(line.len() - line.trim_start_matches(mark).len());
@@ -785,7 +786,7 @@ fn fence_marker(line: &str) -> Option<&str> {
 }
 
 /// Unlike [`heading_title`], tells a heading from a `#tag`.
-pub(crate) fn heading(line: &str) -> Option<(usize, &str)> {
+pub fn heading(line: &str) -> Option<(usize, &str)> {
     let (level, title) = heading_title(line)?;
     let is_heading = line
         .get(level..)
@@ -802,7 +803,7 @@ fn question_callout_title(line: &str) -> Option<&str> {
 }
 
 /// Whether a heading stands above the text of a question.
-fn is_question_heading(title: &str) -> bool {
+pub fn is_question_heading(title: &str) -> bool {
     let title = fold(title);
     is_problem_heading(&title)
         || ["question", "exercise", "exercice"]
@@ -871,7 +872,7 @@ fn names_question(folded_title: &str, word: &str) -> bool {
 }
 
 /// `Solution`, `4. Solution` or `Model answer`.
-fn names_solution(title: &str) -> bool {
+pub fn names_solution(title: &str) -> bool {
     fold(title)
         .split(|character: char| !character.is_alphanumeric())
         .any(|word| {
@@ -1116,7 +1117,7 @@ fn candidates(text: &str, headings: &[Heading], callouts: Vec<QuestionCallout>) 
 
 /// The note's questions, in order. One is here once for each of its parts that
 /// a heading below it names, and these follow each other.
-pub(crate) fn questions(text: &str) -> Vec<Question> {
+pub fn questions(text: &str) -> Vec<Question> {
     let Outline { headings, callouts } = outline(text);
     let candidates = candidates(text, &headings, callouts);
     let mut questions = Vec::new();

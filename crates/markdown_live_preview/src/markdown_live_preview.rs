@@ -53,7 +53,7 @@ use ui::{Checkbox, ContextMenu, ContextMenuEntry, ToggleState, prelude::*};
 use util::ResultExt as _;
 
 use aim::{DrawnFormula, OnFormulaPress, PressedSign};
-pub use ask_again::AskMeLater;
+pub use ask_again::{AskMeLater, LineMark};
 use before_edit::SourceForCommand;
 use beside::Beside;
 use callout_title::CalloutTitle;
@@ -74,7 +74,7 @@ use reading::{
     measures::{CODE_SCALE, Measures, TABLE_HEADER_WEIGHT},
     page::{Look, Typesetting},
 };
-pub use sheet::covered_from;
+pub use sheet::{cover_below, covered_from};
 
 actions!(
     markdown,
@@ -14723,6 +14723,13 @@ mod page;
 mod page_layer;
 mod pdf_page;
 mod question_strip;
+/// How the question strip reads a note, for others that look for its questions.
+pub mod question_text {
+    pub use crate::question_strip::{
+        Question, asks, fence_marker, heading, is_question_heading, names_solution, part_name,
+        questions, unquoted,
+    };
+}
 pub mod reading;
 mod sections;
 mod sheet;

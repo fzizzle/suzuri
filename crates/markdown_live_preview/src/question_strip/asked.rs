@@ -6,7 +6,7 @@ use unicode_normalization::UnicodeNormalization as _;
 use super::*;
 
 /// The names of a part, from the outermost in: `2(a)` is `["2", "a"]`.
-pub(super) type PartPath = Vec<String>;
+pub type PartPath = Vec<String>;
 
 /// Words a request can open with, without their accents.
 #[rustfmt::skip]
@@ -829,7 +829,7 @@ fn labels_in(masked: &str) -> Vec<Label> {
 /// The part of a question that a heading names: `a. The force`, `(b)`, `3(a)`,
 /// `A2b.`, `Step 2 (part b)` or `Exercise 1 (b)`. Elsewhere a letter can be a
 /// symbol or a unit.
-pub(super) fn part_name(heading: &str) -> Option<PartPath> {
+pub fn part_name(heading: &str) -> Option<PartPath> {
     let heading = without_emphasis(heading);
     let heading = heading.trim_start_matches(['#', ' ']);
     let names = |label: Label| {
@@ -1276,6 +1276,11 @@ fn is_noun(word: &str, after: &str) -> bool {
             // "State $x = (q, v)", but also "Plot $f$".
             || (matches!(word, "design" | "model" | "size" | "state")
                 && after.starts_with(MASKED as char)))
+}
+
+/// Whether something is asked in this text, which can be several paragraphs.
+pub fn asks(markdown: &str) -> bool {
+    Statement::new(markdown).asked().is_some()
 }
 
 /// Whether a piece of text asks something itself.
