@@ -202,7 +202,7 @@ fn place(parsed: Option<Range<usize>>) -> Option<Range<usize>> {
 }
 
 /// What is in a node, in the order in which it is written.
-fn children(node: &mut Node) -> Vec<&mut Node> {
+pub(crate) fn children(node: &mut Node) -> Vec<&mut Node> {
     match node {
         Node::OrdGroup { body, .. }
         | Node::Op {
@@ -627,14 +627,19 @@ fn color(node: &mut Node, index: usize) {
     };
 }
 
-fn sign_index(item: &DisplayItem) -> Option<usize> {
+/// The colour of what is drawn, as the number `#rrggbb` stands for.
+pub(crate) fn color_number(item: &DisplayItem) -> usize {
     let (DisplayItem::GlyphPath { color, .. }
     | DisplayItem::Line { color, .. }
     | DisplayItem::Rect { color, .. }
     | DisplayItem::Path { color, .. }) = item;
     let Color { r, g, b, .. } = color;
     let channel = |value: &f32| (value * 255.).round() as usize;
-    ((channel(r) << 16) | (channel(g) << 8) | channel(b)).checked_sub(1)
+    (channel(r) << 16) | (channel(g) << 8) | channel(b)
+}
+
+fn sign_index(item: &DisplayItem) -> Option<usize> {
+    color_number(item).checked_sub(1)
 }
 
 fn places(

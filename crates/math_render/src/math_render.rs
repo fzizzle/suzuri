@@ -35,20 +35,23 @@ mod cover_rows;
 mod font_spacing;
 mod literal_text;
 mod number_check;
+mod pieces;
 mod row_places;
 mod sign_places;
 mod units;
 
 pub use cover_rows::{cover_rows, row_count, row_starts};
 pub use number_check::{NumberMismatch, check_numbers, count_checked_pairs};
+pub use pieces::{Area, Pieces, Sign, cut};
 pub use row_places::RowPlace;
 pub use sign_places::source_position;
 
 use anyhow::{Context as _, Result};
 use gpui::{Hsla, Rgba};
-use ratex_layout::{LayoutOptions, layout, to_display_list};
+use ratex_layout::{LayoutBox, LayoutOptions, layout, to_display_list};
+use ratex_parser::ParseNode;
 use ratex_svg::{SvgOptions, render_to_svg as ratex_render_to_svg};
-use ratex_types::math_style::MathStyle as RatexMathStyle;
+use ratex_types::{display_item::DisplayList, math_style::MathStyle as RatexMathStyle};
 
 /// Whether a formula was written inline in a paragraph or as its own block.
 ///
@@ -155,48 +158,66 @@ fn render_weighted(
     theme: &MathTheme,
     weight_em: f64,
 ) -> Result<RenderedMath> {
+    let nodes = parse_to_draw(source)?;
+    let (root, display_list) = lay_out(&nodes, style, theme);
+    let edge = EDGE_EM as f32;
+    Ok(RenderedMath {
+        svg: svg_of(&display_list, theme, weight_em),
+        width_em: display_list.width as f32 + 2.0 * edge,
+        height_em: display_list.height as f32 + edge,
+        depth_em: display_list.depth as f32 + edge,
+        rows: rows_in_picture(source, &root, &display_list),
+    })
+}
+
+/// A formula as it is parsed to be drawn.
+fn parse_to_draw(source: &str) -> Result<Vec<ParseNode>> {
     let mut nodes = literal_text::parse(source)
         .map_err(|error| anyhow::anyhow!("{}", error.message))
         .context("parsing LaTeX math")?;
     font_spacing::space_operators_in_fonts(&mut nodes);
+    Ok(nodes)
+}
 
+fn lay_out(nodes: &[ParseNode], style: MathStyle, theme: &MathTheme) -> (LayoutBox, DisplayList) {
     let options = LayoutOptions {
         style: style.into(),
         color: hsla_to_ratex_color(theme.text_color),
         ..Default::default()
     };
-
-    let root = layout(&nodes, &options);
+    let root = layout(nodes, &options);
     let display_list = to_display_list(&root);
+    (root, display_list)
+}
 
+/// The SVG document of what was laid out.
+fn svg_of(display_list: &DisplayList, theme: &MathTheme, weight_em: f64) -> String {
     let svg = ratex_render_to_svg(
-        &display_list,
+        display_list,
         &SvgOptions {
             font_size: theme.font_size as f64,
             // Ink reaches a little past the typesetter's box (curves, the
             // thickened outlines) and the picture cuts it off at its edge.
-            // The margin is part of the picture, and every metric below says
-            // so, which keeps the baseline where `depth_em` puts it.
+            // The margin is part of the picture, and every metric says so,
+            // which keeps the baseline where `depth_em` puts it.
             padding: EDGE_EM * theme.font_size as f64,
             embed_glyphs: true,
             ..Default::default()
         },
     );
+    thicken_outlines(&svg, weight_em * theme.font_size as f64)
+}
 
+/// The rows of a formula, measured from the top left of its picture.
+fn rows_in_picture(source: &str, root: &LayoutBox, display_list: &DisplayList) -> Vec<RowPlace> {
     let edge = EDGE_EM as f32;
-    let mut rows = row_places::row_places(source, &root, &display_list);
+    let mut rows = row_places::row_places(source, root, display_list);
     for row in &mut rows {
         row.top_em += edge;
         row.bottom_em += edge;
         row.left_em += edge;
     }
-    Ok(RenderedMath {
-        svg: thicken_outlines(&svg, weight_em * theme.font_size as f64),
-        width_em: display_list.width as f32 + 2.0 * edge,
-        height_em: display_list.height as f32 + edge,
-        depth_em: display_list.depth as f32 + edge,
-        rows,
-    })
+    rows
 }
 
 /// Margin around the typesetter's box on every side, in em, drawn as part of
