@@ -1525,6 +1525,7 @@ pub struct Window {
     /// The pictures of [`Window::paint_svg`] that [`Window::drop_svgs`] is still
     /// to throw away because a frame shows them, each with its place in the atlas.
     dropped_svgs: FxHashMap<RenderSvgParams, AtlasTile>,
+    // SUZURI: What it shows has to stay in the atlas, see `reap_dropped_svgs`.
     pub(crate) last_held_page: crate::scene::LastHeldPage,
     last_atlas_scale_factor: f32,
     text_system: Rc<WindowTextSystem>,
