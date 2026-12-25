@@ -1,13 +1,18 @@
 //! The line that asks how long an exam is.
 
-use editor::{Editor, EditorEvent, actions::SelectAll};
+use editor::{
+    Bias, DisplayPoint, Editor, EditorEvent,
+    actions::SelectAll,
+    display_map::{DisplayRow, ToDisplayPoint as _},
+};
 use gpui::{
-    App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, FontStyle, Render,
-    Subscription, TextStyleRefinement, Window,
+    App, Bounds, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, FontStyle,
+    Hsla, Pixels, Render, Rgba, Subscription, TextStyleRefinement, Window, canvas, px,
 };
 use markdown_live_preview::text_font;
+use multi_buffer::Anchor;
 use ui::prelude::*;
-use workspace::ModalView;
+use workspace::{DismissDecision, ModalView};
 
 use crate::{
     paint::{background, line_of_keys},
@@ -15,11 +20,23 @@ use crate::{
 };
 
 pub(crate) const PROMPT: &str = "suzuri-exam-prompt";
+const GAP_AROUND_CARD: Pixels = gpui::px(12.);
+
+/// Room made in a note, and what was there before.
+#[derive(Clone, Copy)]
+struct Room {
+    ours: (Anchor, f32),
+    before: Option<(Anchor, f32)>,
+}
 
 pub(crate) struct Prompt {
     note: Entity<Editor>,
     input: Entity<Editor>,
     begin: Box<dyn Fn(u32, &mut Window, &mut App)>,
+    /// The room made in the note for the card.
+    room: Option<Room>,
+    /// How far below its usual place the card is, to lie under a line that it would cut.
+    lowered: Pixels,
     _subscription: Subscription,
 }
 
@@ -46,7 +63,79 @@ impl Prompt {
             note,
             input,
             begin: Box::new(begin),
+            room: None,
+            lowered: px(0.),
             _subscription: subscription,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn input(&self) -> Entity<Editor> {
+        self.input.clone()
+    }
+
+    /// Opens the note below the last row above the card, so that the card lies on no row of it.
+    /// Where the first row reaches into the card, the card goes under that row. `card` was drawn
+    /// `lowered` from its usual place.
+    fn make_room(
+        &mut self,
+        card: Bounds<Pixels>,
+        lowered: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ours = self.room.map(|room| room.ours);
+        let usual_top = card.top() - lowered;
+        let room = self.note.update(cx, |note, cx| {
+            let map = note.display_snapshot(cx);
+            let line_height = note.style(cx).text.line_height_in_pixels(window.rem_size());
+            let shown = DisplayRow(note.scroll_position(cx).y as u32);
+            let mut above = None;
+            for row in shown.0..=map.max_point().row().0 {
+                let row = DisplayRow(row);
+                let end = DisplayPoint::new(row, map.line_len(row));
+                let place = map.display_point_to_anchor(end, Bias::Left);
+                let Some(y) = note.window_y_of_text(place, &map, window, cx) else {
+                    continue;
+                };
+                let is_over_card = y.end > usual_top;
+                if is_over_card && above.is_some() {
+                    break;
+                }
+                let below = line_height * map.row_space(row).below;
+                // The room that is ours is not counted again.
+                let opened = ours
+                    .filter(|(at, _)| at.to_display_point(&map).row() == row)
+                    .map_or(px(0.), |(_, rows)| line_height * rows);
+                above = Some((place, y.end + below - opened));
+                if is_over_card {
+                    break;
+                }
+            }
+            let (place, end) = above?;
+            let top = usual_top.max(end + GAP_AROUND_CARD);
+            let rows = (top + card.size.height + GAP_AROUND_CARD - end) / line_height;
+            let before = note.opening(cx).filter(|opening| Some(*opening) != ours);
+            note.set_opening(Some((place, rows)), cx);
+            Some(((place, rows), before, top - usual_top))
+        });
+        if let Some((ours, before, lowered)) = room {
+            if self.lowered != lowered {
+                self.lowered = lowered;
+                cx.notify();
+            }
+            let before = self.room.map_or(before, |room| room.before);
+            self.room = Some(Room { ours, before });
+        }
+    }
+
+    fn give_back_room(&mut self, cx: &mut Context<Self>) {
+        if let Some(room) = self.room.take() {
+            self.note.update(cx, |note, cx| {
+                if note.opening(cx) == Some(room.ours) {
+                    note.set_opening(room.before, cx);
+                }
+            });
         }
     }
 
@@ -57,6 +146,7 @@ impl Prompt {
     fn confirm(&mut self, _: &menu::Confirm, window: &mut Window, cx: &mut Context<Self>) {
         if let Length::Minutes(minutes) = self.length(cx) {
             cx.emit(DismissEvent);
+            self.give_back_room(cx);
             (self.begin)(minutes, window, cx);
         }
     }
@@ -68,7 +158,12 @@ impl Prompt {
 
 impl EventEmitter<DismissEvent> for Prompt {}
 
-impl ModalView for Prompt {}
+impl ModalView for Prompt {
+    fn on_before_dismiss(&mut self, _: &mut Window, cx: &mut Context<Self>) -> DismissDecision {
+        self.give_back_room(cx);
+        DismissDecision::Dismiss(true)
+    }
+}
 
 impl Focusable for Prompt {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
@@ -79,7 +174,9 @@ impl Focusable for Prompt {
 impl Render for Prompt {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (font, font_size) = text_font(&self.note, cx);
-        self.input.update(cx, |input, _| {
+        let selection = readable_selection(cx);
+        self.input.update(cx, |input, cx| {
+            input.set_selection_color(selection, cx);
             input.set_text_style_refinement(TextStyleRefinement {
                 font_family: Some(font.family.clone()),
                 font_features: Some(font.features.clone()),
@@ -101,8 +198,23 @@ impl Render for Prompt {
             }
             Length::Unclear => "How long is it? One hour, or 90 minutes.".to_string(),
         };
+        let prompt = cx.weak_entity();
+        let lowered = self.lowered;
+        let measure = canvas(
+            move |card, window, _| {
+                window.on_next_frame(move |window, cx| {
+                    prompt
+                        .update(cx, |prompt, cx| prompt.make_room(card, lowered, window, cx))
+                        .ok();
+                });
+            },
+            |_, _, _, _| {},
+        );
         v_flex()
             .debug_selector(|| PROMPT.into())
+            .relative()
+            .mt(lowered)
+            .child(measure.absolute().inset_0())
             .occlude()
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::cancel))
@@ -119,4 +231,28 @@ impl Render for Prompt {
             .child(self.input.clone())
             .child(line_of_keys(&answer, cx))
     }
+}
+
+/// Another colour for what is selected, where the words could not be read on that of the theme.
+fn readable_selection(cx: &App) -> Option<Hsla> {
+    let colors = cx.theme().colors();
+    let selection = cx.theme().players().local().selection;
+    let ground = background(cx);
+    (contrast(colors.text, ground.blend(selection)) < 4.5).then(|| colors.text_accent.opacity(0.2))
+}
+
+fn contrast(words: Hsla, ground: Hsla) -> f32 {
+    let light = |color: Hsla| {
+        let color = Rgba::from(color);
+        let part = |part: f32| {
+            if part <= 0.04045 {
+                part / 12.92
+            } else {
+                ((part + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * part(color.r) + 0.7152 * part(color.g) + 0.0722 * part(color.b) + 0.05
+    };
+    let (one, other) = (light(words), light(ground));
+    one.max(other) / one.min(other)
 }

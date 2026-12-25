@@ -19,7 +19,7 @@ use workspace::{MultiWorkspace, Workspace};
 
 use crate::{
     AnExam, SetClock,
-    exam::{FOOT, HOLD, LINE, PAPER, is_under_way},
+    exam::{FOOT, HOLD, LINE, MORE, PAPER, is_under_way},
     paint::{THREAD, WORDS, even_lines},
     prompt::PROMPT,
     questions::{ExamQuestion, find},
@@ -823,6 +823,193 @@ async fn test_a_long_question_can_be_read_to_its_end(cx: &mut TestAppContext) {
     let foot = cx.debug_bounds(FOOT).expect("the thread lies there");
     let answer = place_of("It is namely", cx);
     assert!(answer.end <= foot.top(), "{answer:?} {foot:?}");
+}
+
+#[gpui::test]
+async fn test_a_wrapped_question_hangs_under_its_words(cx: &mut TestAppContext) {
+    let words = "Compute how far it comes, and say what that has to do with the angle at \
+                 which it left the ground and with the speed it had there.";
+    let text = LIST.replace("Compute how far it comes.", words);
+    let (desk, cx) = Desk::new(&[("note.md", &text)], cx).await;
+    cx.simulate_resize(size(px(500.), px(600.)));
+    let note = desk.read("note.md", cx).await;
+    // The rows the question is drawn in: the first, and the one it goes on in.
+    let rows = |cx: &mut VisualTestContext| {
+        let shown = note.update(cx, |note, cx| note.display_text(cx));
+        let mut rows = shown.lines().skip_while(|row| !row.contains("Compute"));
+        let first = rows.next().expect("the question is drawn").to_owned();
+        let next = rows.next().expect("it is wrapped").to_owned();
+        (first, next)
+    };
+    let under_words = |(first, next): (String, String)| {
+        let mark = first.find("Compute").expect("its words");
+        let mark = first[..mark]
+            .chars()
+            .filter(|&character| character == ' ')
+            .count();
+        assert!(mark > 0, "{first:?}");
+        assert_eq!(
+            next.len() - next.trim_start().len(),
+            mark,
+            "{first:?} {next:?}"
+        );
+    };
+    under_words(rows(cx));
+    begin(cx);
+    tap("down", cx);
+    draw(cx);
+    under_words(rows(cx));
+}
+
+/// Fails where the strip at the foot cuts a row of the text.
+fn foot_cuts_no_row(note: &Entity<Editor>, cx: &mut VisualTestContext) {
+    let foot = cx.debug_bounds(FOOT).expect("there is a foot").top();
+    note.update_in(cx, |note, window, cx| {
+        let map = note.display_snapshot(cx);
+        for row in 0..=map.max_point().row().0 {
+            let start = editor::DisplayPoint::new(editor::display_map::DisplayRow(row), 0);
+            let place = map.display_point_to_anchor(start, language::Bias::Left);
+            if let Some(y) = note.window_y_of_text(place, &map, window, cx) {
+                assert!(
+                    foot <= y.start + px(1.) || foot >= y.end - px(1.),
+                    "row {row} at {y:?} is cut at {foot:?}"
+                );
+            }
+        }
+    });
+}
+
+#[gpui::test]
+async fn test_the_foot_cuts_no_row_and_tells_of_more(cx: &mut TestAppContext) {
+    let given = "The bench is long, and so is what is given for it.\n\n".repeat(12);
+    let text = format!(
+        "# A bench\n\n## Question 1\n\n{given}How high is it?\n\n**Answer.** It is namely low.\n\n## Question 2\n\nIs it level?\n\n**Answer.** It is namely not.\n"
+    );
+    let (desk, cx) = Desk::new(&[("note.md", &text)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    // Heights that end at different places in a row.
+    for height in [400., 409., 418., 427.] {
+        cx.simulate_resize(size(px(500.), px(height)));
+        begin(cx);
+        for _ in 0..3 {
+            draw(cx);
+        }
+        assert!(is_drawn(MORE, cx), "the question goes on below");
+        foot_cuts_no_row(&note, cx);
+        tap("escape", cx);
+        for _ in 0..3 {
+            draw(cx);
+        }
+        assert!(is_drawn(LINE, cx) && is_drawn(MORE, cx), "{height}");
+        foot_cuts_no_row(&note, cx);
+        tap("escape", cx);
+        assert!(!takes_exam(&note, cx));
+    }
+
+    begin(cx);
+
+    for _ in 0..12 {
+        cx.dispatch_action(editor::actions::MovePageDown::default());
+        draw(cx);
+        wait(Duration::from_secs(1), cx);
+    }
+    assert!(!is_drawn(MORE, cx), "the end is in sight");
+
+    tap("down", cx);
+    for _ in 0..3 {
+        draw(cx);
+    }
+    assert!(!is_drawn(MORE, cx), "a short question");
+}
+
+/// How well words of one colour are read on another, from 1 to 21.
+fn contrast(words: gpui::Hsla, ground: gpui::Hsla) -> f32 {
+    let light = |color: gpui::Hsla| {
+        let color = gpui::Rgba::from(color);
+        let part = |part: f32| {
+            if part <= 0.04045 {
+                part / 12.92
+            } else {
+                ((part + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * part(color.r) + 0.7152 * part(color.g) + 0.0722 * part(color.b) + 0.05
+    };
+    let (one, other) = (light(words), light(ground));
+    one.max(other) / one.min(other)
+}
+
+#[gpui::test]
+async fn test_the_question_of_length_has_room_and_is_read(cx: &mut TestAppContext) {
+    let text = format!("# A rod\n\nLecture notes.\n\n{HEADINGS}");
+    let (desk, cx) = Desk::new(&[("note.md", &text)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    // A light theme whose selection is dark.
+    cx.update(|_, cx| {
+        let mut theme = (**theme::GlobalTheme::theme(cx)).clone();
+        theme.styles.colors.text = gpui::rgb(0x141423).into();
+        theme.styles.colors.text_accent = gpui::rgb(0x7058d2).into();
+        theme.styles.colors.editor_background = gpui::rgb(0xeeeff8).into();
+        theme.styles.colors.background = gpui::rgb(0xeeeff8).into();
+        for player in &mut theme.styles.player.0 {
+            player.selection = gpui::rgb(0x464294).into();
+        }
+        theme::GlobalTheme::update_theme(cx, Arc::new(theme));
+    });
+    draw(cx);
+    let rows = |cx: &mut VisualTestContext| {
+        note.update_in(cx, |note, window, cx| {
+            let map = note.display_snapshot(cx);
+            (0..=map.max_point().row().0)
+                .map(editor::display_map::DisplayRow)
+                .filter(|&row| map.line_len(row) > 3)
+                .filter_map(|row| {
+                    let start = editor::DisplayPoint::new(row, 0);
+                    let place = map.display_point_to_anchor(start, language::Bias::Right);
+                    note.window_y_of_text(place, &map, window, cx)
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    let before = rows(cx);
+
+    cx.dispatch_action(AnExam);
+    for _ in 0..4 {
+        draw(cx);
+    }
+    let card = cx.debug_bounds(PROMPT).expect("it asks");
+    for row in rows(cx) {
+        assert!(
+            row.end <= card.top() + px(1.) || row.start >= card.bottom(),
+            "{row:?} lies under {card:?}"
+        );
+    }
+    let (words, ground, selection) = cx.update(|_, cx| {
+        let colors = theme::GlobalTheme::theme(cx).colors();
+        let input = desk
+            .workspace
+            .read(cx)
+            .active_modal::<crate::prompt::Prompt>(cx)
+            .expect("the card")
+            .read(cx)
+            .input();
+        let selection = input.read(cx).selection_color();
+        let selection =
+            selection.unwrap_or(theme::GlobalTheme::theme(cx).players().local().selection);
+        (colors.text, colors.background, selection)
+    });
+    let read = contrast(words, ground.blend(selection));
+    assert!(read >= 4.5, "{read}");
+
+    tap("escape", cx);
+    for _ in 0..3 {
+        draw(cx);
+    }
+    assert_eq!(rows(cx), before, "the page is given back");
+
+    // And an exam that begins has nothing of the gap.
+    begin(cx);
+    note.read_with(cx, |note, cx| assert_eq!(note.opening(cx), None));
 }
 
 #[gpui::test]

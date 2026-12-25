@@ -950,6 +950,7 @@ impl WrapSnapshot {
                 for (i, _) in (edit.new_rows.start..edit.new_rows.end).enumerate() {
                     // SUZURI: See `hanging_lines`.
                     let mut indent_adjustment = indent_adjustment;
+                    let mut is_hung = false;
                     while let Some(chunk) = remaining.take().or_else(|| chunks.next()) {
                         // SUZURI: See `push_fragments_in_face`.
                         let face = fragment_builder.other_face(chunk.highlight_style);
@@ -1000,6 +1001,7 @@ impl WrapSnapshot {
                                 line_fragments
                                     .push(gpui::LineFragment::element(width, chunk.text.len()));
                                 if renderer.hangs_line {
+                                    is_hung = true;
                                     indent_adjustment = hanging_lines::indentation(
                                         &line_fragments,
                                         fragment_builder.text_width(" "),
@@ -1021,6 +1023,10 @@ impl WrapSnapshot {
 
                     if line.is_empty() {
                         break;
+                    }
+
+                    if !is_hung {
+                        indent_adjustment = hanging_lines::behind_unseen(&line, indent_adjustment);
                     }
 
                     let mut prev_boundary_ix = 0;

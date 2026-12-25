@@ -1262,6 +1262,7 @@ pub struct Editor {
     hide_local_cursors: bool, // SUZURI: see `set_show_local_cursors`
     line_indents: line_indents::LineIndents, // SUZURI
     is_over_page_link: bool,  // SUZURI: see `page`
+    selection_color: Option<Hsla>, // SUZURI: see `page`
     page_column: Option<PageColumn>, // SUZURI
     aimed_press: Option<aim::AimedPress>, // SUZURI
     first_press: Option<aim::FirstPress>, // SUZURI
@@ -2659,6 +2660,7 @@ impl Editor {
             hide_local_cursors: false,        // SUZURI
             line_indents: Default::default(), // SUZURI
             is_over_page_link: false,         // SUZURI
+            selection_color: None,            // SUZURI
             page_column: None,                // SUZURI
             aimed_press: None,                // SUZURI
             first_press: None,                // SUZURI
@@ -5270,11 +5272,16 @@ impl Editor {
 
     fn current_user_player_color(&self, cx: &mut App) -> PlayerColor {
         // SUZURI: What is selected on a page looks as it does while writing.
-        if self.read_only(cx) && !self.is_page() {
+        let mut player = if self.read_only(cx) && !self.is_page() {
             cx.theme().players().read_only()
         } else {
             self.style.as_ref().unwrap().local_player
+        };
+        // SUZURI: See `set_selection_color`.
+        if let Some(selection) = self.selection_color {
+            player.selection = selection;
         }
+        player
     }
 
     pub fn render_context_menu(
