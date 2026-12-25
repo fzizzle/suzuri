@@ -18,7 +18,7 @@ use gpui::{
     MouseDownEvent, MouseMoveEvent, Pixels, Point, ShapedLine, SharedString, TextAlign, TextRun,
     WeakEntity, Window, canvas, point, px, size, svg,
 };
-use math_render::{DrawnRow, EDGE_EM, RowKind, RowPlace};
+use math_render::{DrawnRow, EDGE_EM, NumbersPlace, RowKind, RowPlace};
 use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _};
 use settings::Settings as _;
 use theme_settings::ThemeSettings;
@@ -27,7 +27,10 @@ use util::ResultExt as _;
 
 use super::{OpenFormula, PlaceInNote, Row, nearest_row, only_row};
 use crate::{
-    LivePreviewAddon, MathCache, MathEntry, column::TextRoom, fit_display_math, page,
+    LivePreviewAddon, MathCache, MathEntry,
+    column::TextRoom,
+    equation_numbers::{formula_left, least_width_em, room_for_formula},
+    fit_display_math, page,
     reading::page::Look,
 };
 
@@ -276,23 +279,30 @@ struct WholePlace {
 
 impl WholePlace {
     /// The same as what `render_math_block` comes to.
-    fn new(
-        width_em: f32,
-        height_em: f32,
-        em: Pixels,
-        available: Pixels,
-        line_height: Pixels,
-    ) -> Self {
+    fn new(width_em: f32, height_em: f32, numbers: Option<NumbersPlace>, page: &Page) -> Self {
+        let Page {
+            em,
+            available,
+            line_height,
+            ..
+        } = *page;
         let full = size(em * width_em, em * height_em);
-        let fitted = fit_display_math(full, available);
+        let room = room_for_formula(width_em, numbers, page.column(), available);
+        let fitted = fit_display_math(full, room);
         let height = whole_lines(fitted.height + line_height * 0.5, line_height);
         let em = if full.width > Pixels::ZERO {
             em * (fitted.width / full.width)
         } else {
             em
         };
+        let left = match numbers {
+            Some(numbers) => {
+                formula_left(page.column(), fitted.width, width_em, numbers) - page.padding
+            }
+            None => (available - fitted.width) / 2.,
+        };
         Self {
-            left: (available - fitted.width) / 2.,
+            left,
             top: (height - fitted.height) / 2.,
             em,
             height,
@@ -482,6 +492,13 @@ struct Page<'a> {
     snapshot: &'a MultiBufferSnapshot,
 }
 
+impl Page<'_> {
+    /// The width of the text, at whose right edge the number of a formula stands.
+    fn column(&self) -> Pixels {
+        self.available + self.padding * 2.
+    }
+}
+
 impl OpenFormula {
     /// The pieces, and how high all of it is. `None` once the picture of the whole can take over.
     fn draw(
@@ -501,9 +518,8 @@ impl OpenFormula {
         let base = WholePlace::new(
             self.base.width_em,
             self.base.height_em,
-            page.em,
-            page.available,
-            page.line_height,
+            self.base.numbers,
+            page,
         );
         // Where the formula is does not change, as long as every row has room there.
         let drawn = || {
@@ -515,9 +531,22 @@ impl OpenFormula {
         let last = drawn()
             .map(|(x, width)| x + width)
             .fold(self.base.width_em, f32::max);
-        let em = base.em.min(page.available / (last - first).max(0.1));
+        let mut em = base.em.min(page.available / (last - first).max(0.1));
+        // What a number and the space before it need behind the widest row.
+        let beside = self
+            .base
+            .numbers
+            .map(|numbers| least_width_em(self.base.width_em, numbers) - self.base.width_em);
+        if let Some(beside) = beside {
+            em = em.min(page.column() / (last - first + beside).max(0.1));
+        }
         let left = (page.available - em * self.base.width_em) / 2.;
-        let left = left.min(page.available - em * last).max(em * -first) + page.padding;
+        let mut left = left.min(page.available - em * last).max(em * -first) + page.padding;
+        if let Some(beside) = beside {
+            left = left
+                .min(page.column() - em * (last + beside))
+                .max(em * -first);
+        }
         let top = base.top;
 
         let source_size = page.text_size * SOURCE_SIZE;
@@ -636,6 +665,7 @@ impl OpenFormula {
 
         let mut content = Vec::new();
         let mut strips = Vec::<(Bounds<f32>, Point<Pixels>)>::new();
+        let mut number_strips = Vec::<(Bounds<f32>, Point<Pixels>)>::new();
         let mut placed_rows = Vec::with_capacity(self.rows.len());
         let local = cx.theme().players().local();
         for (index, row) in self.rows.iter().enumerate() {
@@ -647,6 +677,21 @@ impl OpenFormula {
             let left = left + shift.x;
             let baseline = top + em * baseline + shift.y;
             let place = row.place.and_then(|place| self.base.places.get(place));
+
+            // The number of an equation is only in the picture of the whole.
+            if let Some(numbers) = self.base.numbers
+                && let Some((number, place)) = row.place.zip(place)
+            {
+                let [from, to] = self.cuts(number);
+                let width = numbers.right_em - numbers.left_em;
+                number_strips.push((
+                    Bounds::new(point(numbers.left_em, from), size(width, to - from)),
+                    point(
+                        page.column() - em * width,
+                        baseline - em * (place.baseline_em - from),
+                    ),
+                ));
+            }
 
             let Some(drawing) = &row.drawing else {
                 if let Some((number, place)) = row.place.zip(place) {
@@ -726,33 +771,22 @@ impl OpenFormula {
                     );
                 }
             }
-            // The number of an equation is only in the picture of the whole.
-            if let Some((number, place)) = row.place.zip(place)
-                && self.base.width_em - place.right_em > 0.6
-            {
-                let [from, to] = self.cuts(number);
-                let number_left = place.right_em + 0.1;
-                strips.push((
-                    Bounds::new(
-                        point(number_left, from),
-                        size(self.base.width_em - number_left, to - from),
-                    ),
-                    point(
-                        left + em * number_left,
-                        baseline - em * (place.baseline_em - from),
-                    ),
-                ));
-            }
         }
-        content.extend(strips.into_iter().map(|(part, at)| {
-            strip(
-                &self.base.svg,
-                size(self.base.width_em, self.base.height_em),
-                part,
-                at,
-                em,
-                colors.editor_foreground,
-            )
+        let picture_width_em = self
+            .base
+            .numbers
+            .map_or(self.base.width_em, |numbers| numbers.right_em);
+        let full = size(picture_width_em, self.base.height_em);
+        let color = colors.editor_foreground;
+        content.extend(
+            strips.into_iter().map(|(part, at)| {
+                strip(&self.base.svg, full, part, at, em, color).into_any_element()
+            }),
+        );
+        content.extend(number_strips.into_iter().map(|(part, at)| {
+            strip(&self.base.svg, full, part, at, em, color)
+                .debug_selector(|| "open-row-number".into())
+                .into_any_element()
         }));
 
         let (_, _, baseline) = *placed_rows.get(self.open)?;
@@ -938,6 +972,7 @@ impl OpenFormula {
                 height_em,
                 baseline_fraction,
                 rows,
+                numbers,
                 ..
             }) => {
                 let rows = if self.kind == RowKind::Single {
@@ -946,13 +981,7 @@ impl OpenFormula {
                     rows.to_vec()
                 };
                 Whole::Ready {
-                    place: WholePlace::new(
-                        *width_em,
-                        *height_em,
-                        page.em,
-                        page.available,
-                        page.line_height,
-                    ),
+                    place: WholePlace::new(*width_em, *height_em, *numbers, page),
                     rows,
                 }
             }
@@ -1072,7 +1101,7 @@ fn strip(
     at: Point<Pixels>,
     em: Pixels,
     color: Hsla,
-) -> AnyElement {
+) -> Div {
     div()
         .absolute()
         .left(at.x)
@@ -1090,7 +1119,6 @@ fn strip(
                 .w(em * full.width)
                 .h(em * full.height),
         )
-        .into_any_element()
 }
 
 fn formula_at<'a>(

@@ -1016,3 +1016,24 @@ async fn test_a_formula_under_a_sheet_does_not_open(cx: &mut TestAppContext) {
     assert!(covered.is_some(), "the later rows are covered");
     assert!(now(&mut cx).is_none(), "no row of it is open");
 }
+
+/// `align` numbers its rows. The numbers stay at the edge of the column when a row is open.
+#[gpui::test]
+async fn test_the_numbers_of_an_open_row_stay_at_the_edge(cx: &mut TestAppContext) {
+    let formula = "\n\\begin{align}\nx + y &= 9 \\\\\nx - y &= 1\n\\end{align}\n";
+    let mut cx = open(&note(formula), cx).await;
+    let number = cx.cx.debug_bounds("mdlp-math-number").expect("a number");
+
+    go_behind("x", 0, &mut cx);
+    settle(&mut cx);
+    assert!(now(&mut cx).is_some(), "the row is open");
+    let open = cx.cx.debug_bounds("open-row-number").expect("a number");
+    assert!(
+        (open.right() - number.right()).abs() < px(1.),
+        "{open:?} and {number:?}"
+    );
+    assert!(
+        (open.size.width - number.size.width).abs() < px(1.),
+        "{open:?} and {number:?}"
+    );
+}

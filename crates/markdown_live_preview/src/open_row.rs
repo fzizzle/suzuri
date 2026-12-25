@@ -27,8 +27,8 @@ use gpui::{
     WeakEntity, Window,
 };
 use math_render::{
-    DrawnRow, EDGE_EM, MathStyle, MathTheme, OpenRows, RowKind, RowPlace, WrittenRow, draw_row,
-    rows_to_open,
+    DrawnRow, EDGE_EM, MathStyle, MathTheme, NumbersPlace, OpenRows, RowKind, RowPlace, WrittenRow,
+    draw_row, rows_to_open,
 };
 use multi_buffer::{
     Anchor, MultiBuffer, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _, ToPoint as _,
@@ -133,6 +133,8 @@ struct Base {
     svg: Arc<[u8]>,
     width_em: f32,
     height_em: f32,
+    /// Behind the formula in the picture, and not in `width_em`.
+    numbers: Option<NumbersPlace>,
     places: Vec<RowPlace>,
 }
 
@@ -300,6 +302,7 @@ impl OpenFormula {
             height_em,
             baseline_fraction,
             rows: places,
+            numbers,
             ..
         } = cx.try_global::<MathCache>()?.entries.get(&key)?
         else {
@@ -349,6 +352,7 @@ impl OpenFormula {
                 svg: svg.clone(),
                 width_em: *width_em,
                 height_em: *height_em,
+                numbers: *numbers,
                 places,
             },
             rows,
