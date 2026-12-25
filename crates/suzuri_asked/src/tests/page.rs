@@ -32,6 +32,7 @@ mod guard;
 mod keep;
 mod margin;
 mod row;
+mod strip;
 
 const NOTE: &str = indoc! {r"
     # Swing
