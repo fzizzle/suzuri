@@ -6416,6 +6416,7 @@ mod tests {
                 "settings_profile_selector",
                 "skill_creator",
                 "snippets",
+                "stand", // SUZURI
                 "stash_picker",
                 "svg",
                 "syntax_tree_view",

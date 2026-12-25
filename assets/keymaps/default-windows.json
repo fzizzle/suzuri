@@ -642,6 +642,19 @@
       "alt-right": "pane::GoForward",
     },
   },
+  // SUZURI: The stand has these keys only while it is open.
+  {
+    "context": "SuzuriStand",
+    "bindings": {
+      "space": "stand::GoOn",
+      "backspace": "stand::GoBack",
+      "up": "stand::GoBack",
+      "tab": "stand::CoverAgain",
+      "escape": "stand::Close",
+      // Not for what lies under it.
+      "enter": null,
+    },
+  },
   {
     "context": "(Editor && markdown_reading) > Markdown",
     "bindings": {

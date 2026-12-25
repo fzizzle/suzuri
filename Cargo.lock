@@ -24447,6 +24447,7 @@ dependencies = [
  "suzuri_migration",
  "suzuri_recent_files",
  "suzuri_recovery",
+ "suzuri_stand",
  "suzuri_sync",
  "suzuri_update",
  "suzuri_voice_ui",
