@@ -12,11 +12,14 @@ use collections::{HashMap, HashSet};
 use editor::{Editor, TextOverlayContext, display_map::CustomBlockId};
 use gpui::{App, Context, Entity, Pixels, Subscription, Task, WeakEntity, Window, px, size};
 use markdown::Markdown;
+use math_render::NumbersPlace;
 use multi_buffer::{Anchor, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
 
 use crate::{
     AppliedBlock, BlockRenderKind, InlineMathLayout, LivePreviewAddon, LivePreviewFoldTag,
-    MathCache, MathEntry, MathKey, diagram_tab, fit_display_math,
+    MathCache, MathEntry, MathKey, diagram_tab,
+    equation_numbers::room_for_formula,
+    fit_display_math,
     reading::{
         measures::Measures,
         page::{Look, room_above, stands_in},
@@ -108,9 +111,17 @@ impl Setting {
     }
 
     /// As `render_math_block` draws it, in rows.
-    fn formula(&self, width_em: f32, height_em: f32, room_above: f32, stands_in: Pixels) -> f64 {
+    fn formula(
+        &self,
+        width_em: f32,
+        height_em: f32,
+        numbers: Option<NumbersPlace>,
+        room_above: f32,
+        stands_in: Pixels,
+    ) -> f64 {
         let em = self.text_size * self.formula_scale;
-        let available = (self.width - stands_in).max(self.em) - self.em * 2.;
+        let column = (self.width - stands_in).max(self.em);
+        let available = room_for_formula(width_em, numbers, column, column - self.em * 2.);
         let formula = fit_display_math(size(em * width_em, em * height_em), available);
         let (above, below) = self.beside_formula;
         let height = [self.line_height * room_above, above, formula.height, below]
@@ -234,11 +245,13 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
                 Some(MathEntry::Ready {
                     width_em,
                     height_em,
+                    numbers,
                     ..
                 }) => {
                     let stands_in = stands_in(editor, block, setting.em, cx);
                     let room_above = room_above(editor, id);
-                    let height = setting.formula(*width_em, *height_em, room_above, stands_in);
+                    let height =
+                        setting.formula(*width_em, *height_em, *numbers, room_above, stands_in);
                     given.insert(id, height);
                     continue;
                 }

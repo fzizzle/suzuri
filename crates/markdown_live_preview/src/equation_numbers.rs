@@ -50,18 +50,40 @@ impl NumbersAtEdge {
     }
 }
 
+/// The width of a formula, of the space before its number and of the number.
+pub(crate) fn least_width_em(width_em: f32, numbers: NumbersPlace) -> f32 {
+    // Both parts have a margin, which is a part of the space.
+    let gap = (NUMBER_GAP_EM - 2. * EDGE_EM) as f32;
+    width_em + gap + numbers.right_em - numbers.left_em
+}
+
+/// [`FormulaDrawing::available`], for what has only the measures of a formula.
+pub(crate) fn room_for_formula(
+    width_em: f32,
+    numbers: Option<NumbersPlace>,
+    column: Pixels,
+    available: Pixels,
+) -> Pixels {
+    numbers.map_or(available, |numbers| {
+        column * (width_em / least_width_em(width_em, numbers))
+    })
+}
+
+/// Where the left of a formula with a number is in its column, when it is drawn `width` wide.
+pub(crate) fn formula_left(
+    column: Pixels,
+    width: Pixels,
+    width_em: f32,
+    numbers: NumbersPlace,
+) -> Pixels {
+    let em = width / width_em;
+    ((column - width) / 2.).min(column - em * least_width_em(width_em, numbers))
+}
+
 impl FormulaDrawing {
     /// How wide the formula alone can be in a column that has `available` for one without a number.
     pub(crate) fn available(&self, column: Pixels, available: Pixels) -> Pixels {
-        self.numbers.map_or(available, |numbers| {
-            column * (self.width_em / self.least_width_em(numbers))
-        })
-    }
-
-    fn least_width_em(&self, numbers: NumbersPlace) -> f32 {
-        // Both parts have a margin, which is a part of the space.
-        let gap = (NUMBER_GAP_EM - 2. * EDGE_EM) as f32;
-        self.width_em + gap + numbers.right_em - numbers.left_em
+        room_for_formula(self.width_em, self.numbers, column, available)
     }
 
     /// The formula in this size, and its numbers.
@@ -91,7 +113,7 @@ impl FormulaDrawing {
                 .child(picture.left(-em(left_em)))
         };
         let in_the_middle = (column - size.width) / 2.;
-        let formula_left = in_the_middle.min(column - em(self.least_width_em(place)));
+        let formula_left = formula_left(column, size.width, self.width_em, place);
         let left = column - em(place.right_em - place.left_em) - formula_left;
         let numbers = NumbersAtEdge {
             place,

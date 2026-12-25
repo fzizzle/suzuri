@@ -240,3 +240,23 @@ async fn test_a_note_of_plain_text_has_no_heights_to_know(cx: &mut TestAppContex
     assert!(is_untouched);
     assert!(is_quiet(&mut vault));
 }
+
+/// A formula that has no room beside its number is drawn smaller, and counts so before.
+#[gpui::test]
+async fn test_a_numbered_formula_counts_with_the_room_of_its_number(cx: &mut TestAppContext) {
+    let mut note = String::from("# Loads\n\n");
+    for step in 0..40 {
+        note += &format!(
+            "## Step {step}\n\nWords.\n\n$$\n\\sigma_{{{step}}} = \\frac{{F_1 + F_2 + F_3}}{{A}} \
+             + q_1 + q_2 \\tag{{{step}}}\n$$\n\n"
+        );
+    }
+    let mut vault = read(cx, &[("Loads.md", &note)], "Loads.md").await;
+    switch(&mut vault);
+    vault
+        .cx
+        .simulate_resize(gpui::size(gpui::px(300.), gpui::px(600.)));
+    frames(&mut vault);
+    let moved = moved_by_drawing(&mut vault);
+    assert!(moved < 0.01, "{moved} lines");
+}
