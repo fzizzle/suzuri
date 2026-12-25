@@ -186,10 +186,9 @@ The area under the curve is a plain number: do the integral from $0$ to $1$ and 
                 Ok((project, fs))
             })?;
             let files = serde_json::json!({ "moves.md": NOTE, "moves.study": STUDY });
-            let task = cx.foreground_executor().spawn({
-                let fs = fs.clone();
-                async move { fs.insert_tree("/notes", files).await }
-            });
+            let task = cx
+                .foreground_executor()
+                .spawn(async move { fs.insert_tree("/notes", files).await });
             cx.run_until_parked();
             task.now_or_never().context("the files are written")?;
 
