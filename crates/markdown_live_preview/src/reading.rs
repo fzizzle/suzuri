@@ -6,12 +6,18 @@
 
 mod behaviour;
 pub(crate) mod callout;
+mod edge;
+mod journey;
+mod light;
 mod links;
 pub(crate) mod marks;
 pub mod measures;
+mod names;
 pub(crate) mod page;
 mod place;
+mod screens;
 mod search;
+mod settling;
 pub(crate) mod table;
 
 use std::{any::TypeId, cell::Cell, rc::Rc};
@@ -32,8 +38,13 @@ pub(crate) use behaviour::{
     body_selected, has_selected_text, is_selecting, leave_widget, press_widget,
     register as register_keys, selected_for_search,
 };
+pub(crate) use edge::{draw as draw_edge, register as register_edge};
+#[cfg(test)]
+pub(crate) use journey::covers_lines;
 pub(crate) use links::{jump_to, link_at, link_in_text, link_text, passes_over_missing};
 pub(crate) use place::{first_text_on_screen, line_height, screen_y, settle_opened_place};
+#[cfg(test)]
+pub(crate) use screens::{TestScreen, test_screens};
 pub(crate) use search::{marked, marked_title, marks_result, redraw as mark_matches, show_result};
 
 actions!(
@@ -135,6 +146,7 @@ pub(crate) struct NoteReading {
     movements: usize,
     matches: search::Matches,
     page: page::PageState,
+    edge: edge::Edge,
 }
 
 impl NoteReading {
@@ -201,7 +213,7 @@ pub(crate) fn register(
     editor: &mut Editor,
     window: &mut Window,
     cx: &mut Context<Editor>,
-) -> [Subscription; 5] {
+) -> [Subscription; 6] {
     let this = cx.entity();
     let weak_editor = cx.weak_entity();
     let clicked_editor = cx.weak_entity();
@@ -234,6 +246,7 @@ pub(crate) fn register(
         cx.observe_in(&this, window, |editor, _, window, cx| {
             search::follow(editor, window, cx)
         }),
+        edge::listen_to_scrolling(editor, cx),
         // While writing, the size is asked for wherever something is drawn.
         theme_settings::observe_buffer_font_size_adjustment(cx, |editor, cx| {
             column::refresh(editor, cx);
@@ -378,6 +391,7 @@ fn changed(editor: &mut Editor, reading: bool, cx: &mut Context<Editor>) {
         search::forget_result(editor, cx);
     }
     page::changed(editor, reading, cx);
+    edge::changed(editor, cx);
     tell_bodies(editor, reading, cx);
 }
 

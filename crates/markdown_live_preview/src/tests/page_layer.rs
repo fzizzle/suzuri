@@ -623,6 +623,8 @@ async fn test_a_match_is_not_left_under_a_layer(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn test_a_turned_page_passes_nothing_under_a_layer(cx: &mut TestAppContext) {
+    // The page is there at once.
+    cx.update(|cx| cx.set_reduce_motion(true));
     let note = (0..120)
         .map(|index| format!("Line {index}.\n\n"))
         .collect::<String>();
@@ -674,6 +676,7 @@ async fn test_a_turned_page_passes_nothing_under_a_layer(cx: &mut TestAppContext
 
 #[gpui::test]
 async fn test_a_turned_page_leaves_out_a_question_asked_again_once(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
     let note = (0..120)
         .map(|index| format!("Line {index}.\n\n"))
         .collect::<String>();
@@ -690,15 +693,11 @@ async fn test_a_turned_page_leaves_out_a_question_asked_again_once(cx: &mut Test
         })
     };
     let before = top_of_note(&mut cx);
-    let line_height = cx.update_editor(|editor, window, cx| {
-        let style = editor.style(cx);
-        style.text.line_height_in_pixels(window.rem_size())
-    });
 
     press(&mut cx, editor::actions::MovePageDown::default());
     let moved = before - top_of_note(&mut cx);
-    let expected = page.size.height - covered - line_height * 2.;
-    assert!((moved - expected).abs() < px(2.), "{moved}, not {expected}");
+    let seen = page.size.height - covered;
+    assert!(moved < seen && moved > seen - px(120.), "{moved} of {seen}");
     press(&mut cx, editor::actions::MovePageUp::default());
     let back = before - top_of_note(&mut cx);
     assert!(back.abs() < px(2.), "{back} from where it was");

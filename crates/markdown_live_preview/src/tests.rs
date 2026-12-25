@@ -19,6 +19,7 @@ mod beside;
 mod callout_title;
 mod column;
 mod comments;
+mod edge;
 mod frames_page;
 mod heights;
 mod mouse_before_paint;

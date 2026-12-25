@@ -17,18 +17,16 @@ use zed_actions::{
     editor::{MoveDown, MoveUp},
 };
 
-use super::{is_reading, place};
+use super::{edge, is_reading, journey, place};
 use crate::{
     LivePreviewAddon, commit_active_cell, commit_active_property, frames_page, note_editor,
-    page_layer, question_strip, range_in_note, selection_offset_ranges, sheet,
+    page_layer, range_in_note, selection_offset_ranges, sheet,
 };
 
 const LINES_PER_KEY: f64 = 3.;
-/// What stays on the screen of the page before.
-const LINES_KEPT: f64 = 2.;
 /// The page has gone two thirds of the way after this time, and all of it after about four times.
 const GLIDE_TIME: Duration = Duration::from_millis(45);
-const FIRST_FRAME: Duration = Duration::from_millis(16);
+pub(super) const FIRST_FRAME: Duration = Duration::from_millis(16);
 /// In lines. Less than this is not seen.
 const LAST_STEP: f64 = 0.04;
 
@@ -59,10 +57,10 @@ pub(crate) fn register(
             }
         }),
         on_page::<keys::MovePageUp>(editor, cx, |editor, window, cx| {
-            turn_page(editor, -1., window, cx)
+            journey::turn_page(editor, false, window, cx)
         }),
         on_page::<keys::MovePageDown>(editor, cx, |editor, window, cx| {
-            turn_page(editor, 1., window, cx)
+            journey::turn_page(editor, true, window, cx)
         }),
         on_page::<keys::MoveToBeginningOfLine>(editor, cx, go_to_start),
         on_page::<keys::MoveToBeginning>(editor, cx, go_to_start),
@@ -78,6 +76,9 @@ pub(crate) fn register(
                     && editor.has_pending_selection()
                 {
                     deselect_bodies(editor, None, window, cx);
+                }
+                if matches!(event, EditorEvent::SelectionsChanged { .. }) {
+                    journey::uncover_cursor(editor, cx);
                 }
             },
         ),
@@ -225,6 +226,7 @@ fn glide(editor: &mut Editor, lines: f64, window: &mut Window, cx: &mut Context<
         return;
     };
     addon.reading.movements += 1;
+    addon.reading.edge.travel.halt();
     let is_moving = addon.reading.glide.is_some();
     let glide = addon.reading.glide.get_or_insert(Glide {
         remaining: 0.,
@@ -233,6 +235,7 @@ fn glide(editor: &mut Editor, lines: f64, window: &mut Window, cx: &mut Context<
     let turns_back = glide.remaining * lines < 0.;
     glide.remaining = if turns_back { 0. } else { glide.remaining } + lines;
     if !is_moving {
+        edge::end_movement(editor, cx);
         glide_on(editor, window, cx);
     }
 }
@@ -258,45 +261,34 @@ fn glide_on(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) 
     glide.remaining -= lines;
     let is_there = glide.remaining == 0.;
     let is_stuck = !scroll_by_lines(editor, lines, window, cx) && lines != 0.;
+    if !is_stuck {
+        edge::show(editor, window, cx);
+    }
     if is_there || is_stuck {
         stop(editor);
+        edge::hide_after(editor, edge::STAYS, window, cx);
     } else {
         cx.on_next_frame(window, glide_on);
     }
 }
 
-fn stop(editor: &mut Editor) {
+pub(super) fn stop(editor: &mut Editor) {
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
         addon.reading.movements += 1;
         addon.reading.glide = None;
+        addon.reading.edge.travel.halt();
     }
-}
-
-fn turn_page(editor: &mut Editor, direction: f64, window: &mut Window, cx: &mut Context<Editor>) {
-    stop(editor);
-    let from = scrolled(editor, cx);
-    let line_height = place::line_height(editor, window, cx);
-    // What is under the words at the foot is still to be read.
-    let covered = page_layer::covered_foot(editor) / line_height;
-    let page = editor.visible_line_count().unwrap_or_default() - LINES_KEPT - f64::from(covered);
-    // The text under a pinned question on the lower of the two pages has to be on the other one.
-    let top = if direction > 0. {
-        editor.display_snapshot(cx).row_for_visual_y(from + page)
-    } else {
-        editor.scroll_position(cx).y
-    };
-    let covered = question_strip::covered_at(editor, top, line_height, cx);
-    let page = page - f64::from(covered / line_height);
-    scroll_by_lines(editor, page.max(1.) * direction, window, cx);
 }
 
 fn go_to_start(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     stop(editor);
+    edge::end_movement(editor, cx);
     scroll_by_lines(editor, f64::NEG_INFINITY, window, cx);
 }
 
 fn go_to_end(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     stop(editor);
+    edge::end_movement(editor, cx);
     scroll_by_lines(editor, f64::INFINITY, window, cx);
     // The widgets there get their height when they are drawn.
     place::over_frames(editor, window, cx, |editor, window, cx| {
