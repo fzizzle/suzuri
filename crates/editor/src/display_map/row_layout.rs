@@ -31,6 +31,8 @@ pub(crate) type BlockHeights = Arc<HashMap<CustomBlockId, f64>>;
 #[derive(Default)]
 pub(super) struct RowLayout {
     spaces: RowSpaces,
+    /// Room under one line beside that of `spaces`, in rows.
+    opening: Option<(Anchor, f32)>,
     /// The blocks measured so far, while blocks have their own height.
     block_heights: Option<BlockHeights>,
     resolved: Option<Resolved>,
@@ -83,7 +85,7 @@ impl RowLayout {
             return resolved.maps.clone();
         }
         let line_style_map = LineStyleMap::new(snapshot, line_styles);
-        let spaces = rows_with_space(snapshot, &self.spaces);
+        let spaces = rows_with_space(snapshot, &self.spaces, self.opening);
         let rows = VisualRowMap::new(row_extents(
             snapshot,
             &line_style_map,
@@ -108,6 +110,7 @@ impl RowLayout {
 fn rows_with_space(
     snapshot: &BlockSnapshot,
     spaces: &[(Range<Anchor>, RowSpace)],
+    opening: Option<(Anchor, f32)>,
 ) -> Vec<(DisplayRow, RowSpace)> {
     let buffer = snapshot.buffer_snapshot();
     let row_at = |anchor: Anchor, bias| {
@@ -144,6 +147,12 @@ fn rows_with_space(
                     ..*space
                 },
             );
+        }
+    }
+    if let Some((anchor, height)) = opening {
+        let row = row_at(anchor, Bias::Right);
+        if !snapshot.is_block_line(BlockRow(row.0)) {
+            rows.entry(row).or_default().below += height;
         }
     }
     let mut rows = rows.into_iter().collect::<Vec<_>>();
@@ -216,6 +225,17 @@ impl DisplayMap {
         }
         self.row_layout.spaces = Arc::new(spaces);
         self.row_layout.resolved = None;
+    }
+
+    /// Returns whether that changed anything. See [`Editor::set_opening`].
+    pub fn set_opening(&mut self, opening: Option<(Anchor, f32)>) -> bool {
+        let opening = opening.filter(|(_, height)| height.is_finite() && *height > 0.0);
+        if self.row_layout.opening == opening {
+            return false;
+        }
+        self.row_layout.opening = opening;
+        self.row_layout.resolved = None;
+        true
     }
 
     /// Returns whether that changed anything. See [`Editor::set_exact_block_heights`].
@@ -307,6 +327,18 @@ impl Editor {
         self.display_map
             .update(cx, |map, _| map.set_row_spaces(spaces));
         cx.notify();
+    }
+
+    /// Opens the page under the line at an anchor, by a height in rows, for something that is drawn
+    /// there for a while. It comes on top of the room that the line has anyway, and there is one in
+    /// an editor. A row that a block takes the place of has none.
+    pub fn set_opening(&mut self, opening: Option<(Anchor, f32)>, cx: &mut Context<Self>) {
+        if self
+            .display_map
+            .update(cx, |map, _| map.set_opening(opening))
+        {
+            cx.notify();
+        }
     }
 
     /// Draws custom blocks at the height of what is in them, instead of rounding it up to whole
@@ -475,6 +507,35 @@ mod tests {
         let map = drawn(&editor, cx);
         let last = map.snapshot.max_point().row();
         assert_eq!(map.snapshot.visual_y_for_row(last.as_f64()), 7.5);
+    }
+
+    #[gpui::test]
+    fn test_an_opening_comes_on_top_of_the_room_of_its_line(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+        let (editor, cx) = cx.add_window_view(|window, cx| {
+            let buffer = MultiBuffer::build_simple("one\ntwo\nthree", cx);
+            Editor::new(EditorMode::full(), buffer, None, window, cx)
+        });
+        let heights = |cx: &mut VisualTestContext| {
+            let map = drawn(&editor, cx);
+            [0, 1, 2].map(|row| map.snapshot.visual_line_height(DisplayRow(row), px(1.)))
+        };
+        editor.update(cx, |editor, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let two = line(1, &snapshot);
+            let space = RowSpace {
+                above: 0.5,
+                below: 0.25,
+            };
+            editor.set_row_spaces(vec![(two.clone(), space)], cx);
+            editor.set_opening(Some((two.end, 3.5)), cx);
+        });
+        assert_eq!(heights(cx), [px(1.), px(5.25), px(1.)]);
+        // The room of the lines is set anew without closing it, and it closes without them.
+        editor.update(cx, |editor, cx| editor.set_row_spaces(Vec::new(), cx));
+        assert_eq!(heights(cx), [px(1.), px(4.5), px(1.)]);
+        editor.update(cx, |editor, cx| editor.set_opening(None, cx));
+        assert_eq!(heights(cx), [px(1.); 3]);
     }
 
     #[gpui::test]

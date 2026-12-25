@@ -62,6 +62,7 @@ pub use formula_text::{
     CachedFormula, FormulaSizes, FormulaText, TextPart, cached_display_formula, display_formula,
     formula_sizes, set_layer_formulas,
 };
+pub use found_piece::{FoundPiece, Lights, PieceFormulas, PieceInk, drawn_line};
 pub use frames_page::{ExportedPage, brackets_on_paper, words_on_paper};
 use note_files::OpenIn;
 pub use note_files::{LinkedFile, find_linked_file};
@@ -70,8 +71,9 @@ pub use page::{
     formulas_on_page, thing_at, thing_containing, thing_nearest, thing_of_attention, tinted_boxes,
 };
 pub use page_layer::{
-    LayerElements, LayerOwner, PageLayer, TextColumn, dismiss_page_layer, formula_em, hide_on_page,
-    is_partly_off_page, set_page_layer, text_column, text_font,
+    LayerElements, LayerOwner, PageLayer, TextColumn, dismiss_page_layer, drawn_column,
+    empty_column, formula_em, hide_on_page, is_partly_off_page, set_page_layer, text_column,
+    text_font,
 };
 pub use question_strip::{Question, questions as note_questions};
 pub use reading::uncover;
@@ -80,8 +82,8 @@ use reading::{
     page::{Look, Typesetting},
 };
 pub use sheet::{
-    CoveredFormula, covered_formula, covered_from, lay_sheet, lift_sheet, show_and_cover_below,
-    uncover_next,
+    CoveredFormula, cover_below, covered_formula, covered_from, lay_sheet, lift_sheet,
+    show_and_cover_below, uncover_below, uncover_next,
 };
 
 actions!(
@@ -14824,6 +14826,7 @@ mod column;
 mod comments;
 mod diagram_tab;
 mod formula_text;
+mod found_piece;
 mod frames_page;
 mod heights;
 mod level_text;

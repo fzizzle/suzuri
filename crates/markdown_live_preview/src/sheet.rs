@@ -234,6 +234,23 @@ pub(crate) fn toggle(editor: &mut Editor, window: &mut Window, cx: &mut Context<
     }
 }
 
+/// Lays the sheet on everything after the piece that holds `below`, in place of the one that lies
+/// there.
+pub fn cover_below(
+    editor: &mut Editor,
+    below: Anchor,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    lift_sheet(editor, cx);
+    lay_sheet(editor, below, window, cx);
+}
+
+/// Takes the sheet away. Returns whether there was one.
+pub fn uncover_below(editor: &mut Editor, cx: &mut Context<Editor>) -> bool {
+    lift_sheet(editor, cx)
+}
+
 /// Covers everything after the piece that holds `below`. In a formula of
 /// several rows, everything after the row that holds it.
 pub fn lay_sheet(

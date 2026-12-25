@@ -18813,6 +18813,7 @@ dependencies = [
  "project",
  "serde_json",
  "settings",
+ "suzuri_line",
  "suzuri_stand",
  "text",
  "theme",
@@ -18847,6 +18848,44 @@ dependencies = [
  "ui",
  "util",
  "workspace",
+]
+
+[[package]]
+name = "suzuri_line"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "assets",
+ "collections",
+ "command_palette_hooks",
+ "db",
+ "editor",
+ "fs",
+ "futures 0.3.34",
+ "gpui",
+ "gpui_platform",
+ "grammars",
+ "language",
+ "markdown_live_preview",
+ "menu",
+ "multi_buffer",
+ "paths",
+ "project",
+ "serde",
+ "serde_json",
+ "settings",
+ "suzuri_notes",
+ "tempfile",
+ "text",
+ "theme",
+ "theme_settings",
+ "tree-sitter-md",
+ "ui",
+ "util",
+ "workspace",
+ "worktree",
+ "zed_actions",
+ "zlog",
 ]
 
 [[package]]
@@ -24546,6 +24585,7 @@ dependencies = [
  "snippets_ui",
  "suzuri_clock",
  "suzuri_disk_changes",
+ "suzuri_line",
  "suzuri_lines",
  "suzuri_migration",
  "suzuri_recent_files",

@@ -10,7 +10,7 @@ use gpui::{Bounds, canvas, px};
 use super::*;
 use math_rows::InlineMath;
 use question_strip::DrawnStrip;
-use reading::page::Look;
+use reading::{measures::Measures, page::Look};
 
 /// Whose layer it is. Each owner has one place on a note, and the layers lie
 /// over each other in this order, the lowest first.
@@ -263,6 +263,15 @@ impl TextColumn {
     pub fn font(&self, cx: &App) -> Font {
         self.look.font(cx)
     }
+
+    pub fn text_size(&self, cx: &App) -> Pixels {
+        self.look.text_size(cx)
+    }
+
+    /// The height of a line of its text.
+    pub fn line_height(&self, cx: &App) -> Pixels {
+        (self.look.text_size(cx) * self.look.line_height(cx)).round()
+    }
 }
 
 /// The size of a formula's em on a note as it is now, where the formula has room.
@@ -275,6 +284,44 @@ pub fn formula_em(editor: &Entity<Editor>, cx: &App) -> Pixels {
 pub fn text_font(editor: &Entity<Editor>, cx: &App) -> (Font, Pixels) {
     let look = Look::of(editor.read(cx));
     (look.font(cx), look.text_size(cx))
+}
+
+/// The column of a note as it was drawn last, for what is drawn over it from outside. Its `left`
+/// is from the left edge of the window.
+pub fn drawn_column(editor: &Entity<Editor>, window: &Window, cx: &App) -> Option<TextColumn> {
+    let editor = editor.read(cx);
+    let look = Look::of(editor);
+    let drawn = editor.drawn_text()?;
+    let font_size = look.text_size(cx);
+    let font_id = window.text_system().resolve_font(&look.font(cx));
+    let em = window.text_system().em_layout_width(font_id, font_size);
+    let left = drawn.text_left();
+    let to_the_edge = drawn.bounds().right() - left;
+    let width = match editor.page_column(cx) {
+        Some(column) => column.text_width(drawn.bounds().size.width),
+        None => match editor.soft_wrap_mode(cx) {
+            SoftWrap::Bounded(columns) => (to_the_edge - em * 2.).min(em * columns as f32),
+            _ => to_the_edge - em * 2.,
+        },
+    };
+    Some(TextColumn {
+        left,
+        width: width.max(px(0.)),
+        look,
+    })
+}
+
+/// The column that a note would have in the middle of a page with nothing on it.
+pub fn empty_column(page: Bounds<Pixels>, cx: &App) -> TextColumn {
+    let width = Measures::new(cx)
+        .column()
+        .text_width(page.size.width)
+        .max(px(0.));
+    TextColumn {
+        left: page.left() + (page.size.width - width) / 2.,
+        width,
+        look: Look::Reading,
+    }
 }
 
 /// The column of the note's own text, in the text style `window` has now.

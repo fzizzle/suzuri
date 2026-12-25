@@ -1,0 +1,1416 @@
+//! The line itself: the field, what stands under it, and its keys. It is a modal without a box, so
+//! that no key reaches the note, and is drawn into the room that opens in the page.
+
+use std::{
+    ops::Range,
+    sync::Arc,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use collections::HashMap;
+use editor::{Editor, EditorEvent, HighlightKey};
+use fs::Fs;
+use gpui::{
+    AnyElement, App, AppContext as _, AvailableSpace, Bounds, ContentMask, Context, DismissEvent,
+    Entity, EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight, HighlightStyle, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task, TaskExt as _,
+    TextAlign, TextRun, TextStyleRefinement, WeakEntity, Window, canvas, div, fill, point, px,
+    size,
+};
+use markdown_live_preview::{
+    PieceFormulas, PieceInk, TextColumn, empty_column, is_live_preview_enabled, uncover_below,
+};
+use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
+use project::ProjectPath;
+use ui::ActiveTheme as _;
+use util::{ResultExt as _, rel_path::RelPath};
+use workspace::{DismissDecision, ItemHandle, ModalView, OpenOptions, Workspace};
+use zed_actions::editor::{MoveDown, MoveUp};
+
+use crate::{
+    course::{Answer, Asked, Said},
+    glide::Glide,
+    note::{Part, parts},
+    page::{OpenPage, go_to},
+    reader::{CourseReader, path_of, reader_of},
+    row::{
+        Foot, Row, RowKey, Target, found_rows, new_note_row, said, visited_row, with_keys, words,
+    },
+    wishes::{self, Deed, Granted, Outcome, Wish},
+    words::words_of,
+};
+
+pub(crate) const QUESTION: &str = "the-line-question";
+pub(crate) const ROW: &str = "the-line-row";
+pub(crate) const FOOT: &str = "the-line-foot";
+const PLACEHOLDER: &str = "Where to, or what?";
+
+/// The letters of the question beside those of the note, and the height of its line.
+const QUESTION_SIZE: f32 = 1.62;
+const QUESTION_LINE: f32 = 1.24;
+const ABOVE_QUESTION: Pixels = px(34.);
+const ABOVE_ROWS: Pixels = px(34.);
+const BETWEEN_PIECES: Pixels = px(30.);
+const BETWEEN_WAYS: Pixels = px(11.);
+const ABOVE_FOOT: Pixels = px(24.);
+const BELOW: Pixels = px(34.);
+/// Before the next paragraph, which goes on under a wish.
+const BELOW_WISH: Pixels = px(30.);
+/// With less room beside the column, where a piece comes from stands over it.
+const LEAST_MARGIN: Pixels = px(170.);
+const TO_MARGIN: Pixels = px(34.);
+
+/// How much of the page is taken away while something is looked for.
+const DIMMED: f32 = 0.74;
+
+const OPENS: Duration = Duration::from_millis(340);
+const QUESTION_WAITS: Duration = Duration::from_millis(160);
+const QUESTION_COMES: Duration = Duration::from_millis(280);
+const ROWS_MOVE: Duration = Duration::from_millis(260);
+const ARRIVES: Duration = Duration::from_millis(450);
+const LIGHT_STAYS: Duration = Duration::from_millis(1500);
+const LIGHT_GOES: Duration = Duration::from_millis(700);
+/// How long a word may be unfinished before something is said about it.
+const PATIENCE: Duration = Duration::from_millis(500);
+/// What is laid out anew after a wish is not at its place at once.
+const SETTLES: Duration = Duration::from_millis(250);
+
+const EMPTY_ABOVE: Pixels = px(120.);
+const FOOT_SIZE: f32 = 0.84;
+const FOOT_LINE: f32 = 1.5;
+
+const MOST_LETTERS: usize = 400;
+const LAST_PLACES: usize = 4;
+/// Pieces that are typeset beside those that are shown, for the next press of Down.
+const TYPESET_AHEAD: usize = 8;
+
+enum Phase {
+    Open,
+    /// The page closes over the line.
+    Leaving,
+    /// What was found stays where it is, and its page comes in around it.
+    Arriving {
+        note: Entity<Editor>,
+        place: Range<Anchor>,
+        row: Option<Row>,
+        y: Glide,
+        veil: Glide,
+    },
+    Over,
+}
+
+struct ShownWish {
+    wish: &'static Wish,
+    /// What is missing of its word.
+    rest: String,
+    /// Why nothing happens.
+    nothing: Option<&'static str>,
+}
+
+struct RowGlide {
+    /// From the end of the text over the line.
+    y: Glide,
+    shown: Glide,
+}
+
+pub struct TheLine {
+    workspace: WeakEntity<Workspace>,
+    fs: Arc<dyn Fs>,
+    page: Option<OpenPage>,
+    input: Entity<Editor>,
+    reader: Entity<CourseReader>,
+    rows: Vec<Row>,
+    asked: Arc<Asked>,
+    said: Option<Said>,
+    chosen: usize,
+    /// The first row that is shown.
+    first: usize,
+    /// How many are shown.
+    fitting: usize,
+    /// What may be told too early.
+    waiting: Option<Reply>,
+    /// Enter was pressed before there was an answer.
+    is_confirmed: bool,
+    is_asking: bool,
+    asking: Option<Task<()>>,
+    wish: Option<ShownWish>,
+    granted: Option<(Deed, Granted)>,
+    formulas: PieceFormulas,
+    phase: Phase,
+    /// How far the page is open.
+    height: Glide,
+    /// Where the text over the line stands in the window.
+    y: Glide,
+    dimmed: Glide,
+    question: Glide,
+    row_glides: HashMap<RowKey, RowGlide>,
+    settles_until: Instant,
+    /// The height that the page was given last.
+    applied: f32,
+    is_ticking: bool,
+    _subscriptions: [Subscription; 3],
+}
+
+struct Reply {
+    typed: String,
+    answer: Answer,
+    rows: Vec<Row>,
+}
+
+/// What one frame draws, each at its place in the window.
+struct Drawing {
+    veils: Vec<(Bounds<Pixels>, Hsla)>,
+    /// Nothing is drawn outside of it.
+    room: Bounds<Pixels>,
+    elements: Vec<(AnyElement, Point<Pixels>)>,
+}
+
+pub fn open(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let note = workspace
+        .active_item_as::<Editor>(cx)
+        .filter(|note| is_live_preview_enabled(note.read(cx), cx) || path_of(note, cx).is_some());
+    let reader = reader_of(workspace.project(), cx);
+    let fs = workspace.app_state().fs.clone();
+    let weak_workspace = cx.weak_entity();
+    workspace.toggle_modal(window, cx, |window, cx| {
+        TheLine::new(weak_workspace, note, reader, fs, window, cx)
+    });
+}
+
+impl TheLine {
+    fn new(
+        workspace: WeakEntity<Workspace>,
+        note: Option<Entity<Editor>>,
+        reader: Entity<CourseReader>,
+        fs: Arc<dyn Fs>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let input = cx.new(|cx| {
+            let mut input = Editor::single_line(window, cx);
+            input.set_placeholder_text(PLACEHOLDER, window, cx);
+            input
+        });
+        let page = note.and_then(|note| OpenPage::new(&note, window, cx));
+        reader.update(cx, |reader, cx| reader.read_now(cx));
+        let subscriptions = [
+            cx.subscribe_in(
+                &input,
+                window,
+                |this, _, event: &EditorEvent, window, cx| {
+                    if matches!(event, EditorEvent::BufferEdited) {
+                        this.typed(window, cx);
+                    }
+                },
+            ),
+            // Formulas that are ready, and the blinking of the cursor.
+            cx.observe(&input, |_, _, cx| cx.notify()),
+            // The notes may still be read while something is asked.
+            cx.observe_in(&reader, window, |this, _, window, cx| this.ask(window, cx)),
+        ];
+        let now = cx.background_executor().now();
+        let y_before = page.as_ref().map_or(px(0.), |page| page.y_before);
+        let formulas = PieceFormulas::new(input.downgrade());
+        let mut this = Self {
+            workspace,
+            fs,
+            input,
+            reader,
+            rows: Vec::new(),
+            asked: Arc::default(),
+            said: None,
+            chosen: 0,
+            first: 0,
+            fitting: 0,
+            waiting: None,
+            is_confirmed: false,
+            is_asking: false,
+            asking: None,
+            wish: None,
+            granted: None,
+            formulas,
+            phase: Phase::Open,
+            height: Glide::at(0., now),
+            y: Glide::at(y_before.into(), now),
+            dimmed: Glide::at(0., now),
+            question: Glide::at(0., now),
+            row_glides: HashMap::default(),
+            settles_until: now,
+            applied: 0.,
+            is_ticking: false,
+            _subscriptions: subscriptions,
+            page,
+        };
+        let motion = |lasts| this.motion(lasts, cx);
+        let (opens, comes) = (motion(OPENS), motion(QUESTION_COMES));
+        if let Some(page) = &this.page {
+            this.y.go(page.y_open.into(), now, opens);
+        }
+        this.dimmed.go(DIMMED, now, opens);
+        this.question.go_after(QUESTION_WAITS, 1., now, comes);
+        this.show_last_places(cx);
+        this.tick_soon(window, cx);
+        this
+    }
+
+    /// None for those who asked their computer for less of it.
+    fn motion(&self, lasts: Duration, cx: &App) -> Duration {
+        if cx.reduce_motion() {
+            Duration::ZERO
+        } else {
+            lasts
+        }
+    }
+
+    // --- What is asked ---
+
+    fn text(&self, cx: &App) -> String {
+        let text = self.input.read(cx).text(cx);
+        match text.char_indices().nth(MOST_LETTERS) {
+            Some((end, _)) => text[..end].to_string(),
+            None => text,
+        }
+    }
+
+    fn typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.phase, Phase::Open) {
+            return;
+        }
+        self.is_confirmed = false;
+        self.waiting = None;
+        self.read_wish(window, cx);
+        self.ask(window, cx);
+        self.tick_soon(window, cx);
+        cx.notify();
+    }
+
+    fn read_wish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self.text(cx);
+        let course = self.reader.read(cx).course();
+        let note = self.page.as_ref().map(|page| page.note.clone());
+        let read = wishes::read(
+            &typed,
+            note.is_some(),
+            |start| course.has_word_beginning(start),
+            |deed| wishes::is_possible(deed, note.as_ref(), window, cx),
+        );
+        let Some(read) = read else {
+            self.take_back(window, cx);
+            self.wish = None;
+            return;
+        };
+        if let Some(shown) = &mut self.wish
+            && std::ptr::eq(shown.wish, read.wish)
+        {
+            shown.rest = read.rest;
+            return;
+        }
+        self.take_back(window, cx);
+        self.wish = Some(ShownWish {
+            wish: read.wish,
+            rest: read.rest,
+            nothing: None,
+        });
+        if wishes::is_quick(read.wish.deed) {
+            self.grant(window, cx);
+        }
+    }
+
+    fn grant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(shown) = &mut self.wish else {
+            return;
+        };
+        let deed = shown.wish.deed;
+        let note = self.page.as_ref().map(|page| &page.note);
+        let below = self.page.as_ref().map(|page| page.anchor);
+        match wishes::grant(deed, note, below, window, cx) {
+            Outcome::Granted(granted) => self.granted = Some((deed, granted)),
+            Outcome::Nothing(why) => shown.nothing = Some(why),
+        }
+        self.settle(cx);
+    }
+
+    fn take_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((_, granted)) = self.granted.take() {
+            granted.take_back(window, cx);
+            self.settle(cx);
+        }
+    }
+
+    /// Holds the text over the line at its place while the page is laid out anew.
+    fn settle(&mut self, cx: &App) {
+        self.settles_until = cx.background_executor().now() + SETTLES;
+    }
+
+    /// Looks for an answer beside the window. What is shown stays until there is one.
+    fn ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.phase, Phase::Open) {
+            return;
+        }
+        let typed = self.text(cx);
+        if typed.trim().is_empty() {
+            self.asking = None;
+            self.is_asking = false;
+            self.show_last_places(cx);
+            return;
+        }
+        let reader = self.reader.read(cx);
+        let (course, others) = (reader.course(), reader.others());
+        let here = self.page.as_ref().and_then(|page| path_of(&page.note, cx));
+        self.is_asking = true;
+        self.asking = Some(cx.spawn_in(window, async move |this, cx| {
+            let reply = cx
+                .background_spawn(async move {
+                    let answer = course.ask(&typed, here.as_deref(), &others);
+                    let rows = found_rows(&answer);
+                    Reply {
+                        typed,
+                        answer,
+                        rows,
+                    }
+                })
+                .await;
+            let is_open = reply.answer.is_open;
+            let shown = this.update_in(cx, |this, window, cx| {
+                this.is_asking = false;
+                if is_open && !this.is_confirmed {
+                    this.waiting = Some(reply);
+                } else {
+                    this.show(reply, window, cx);
+                }
+            });
+            if shown.is_err() || !is_open {
+                return;
+            }
+            cx.background_executor().timer(PATIENCE).await;
+            this.update_in(cx, |this, window, cx| {
+                if let Some(reply) = this.waiting.take() {
+                    this.show(reply, window, cx);
+                }
+            })
+            .ok();
+        }));
+    }
+
+    fn show(&mut self, reply: Reply, window: &mut Window, cx: &mut Context<Self>) {
+        let Reply {
+            typed,
+            answer,
+            mut rows,
+        } = reply;
+        if answer.found.is_empty() && answer.said.is_none() {
+            return;
+        }
+        if matches!(answer.said, Some(Said::Missing(_) | Said::NotTogether))
+            && let Some(name) = suzuri_notes::name_from_line(&typed)
+        {
+            rows.push(new_note_row(&name));
+        }
+        self.said = answer.said;
+        self.asked = answer.asked;
+        self.set_rows(rows, cx);
+        if std::mem::take(&mut self.is_confirmed) && self.said.is_none() {
+            self.go(0, window, cx);
+        }
+    }
+
+    fn set_rows(&mut self, rows: Vec<Row>, cx: &mut Context<Self>) {
+        let chosen = self.rows.get(self.chosen).map(|row| &row.key);
+        // A row that was chosen by hand stays so when the same is found again.
+        let chosen = chosen
+            .filter(|_| self.chosen > 0)
+            .and_then(|chosen| rows.iter().position(|row| row.key == *chosen));
+        self.rows = rows;
+        self.chosen = chosen.unwrap_or(0);
+        self.first = self.first.min(self.chosen);
+        self.typeset(cx);
+        cx.notify();
+    }
+
+    fn typeset(&mut self, cx: &mut Context<Self>) {
+        let pieces = self
+            .rows
+            .iter()
+            .skip(self.first)
+            .take(TYPESET_AHEAD)
+            .map(|row| &row.piece);
+        self.formulas.show(pieces, cx);
+    }
+
+    /// With nothing asked, the way back is there.
+    fn show_last_places(&mut self, cx: &mut Context<Self>) {
+        let here = self.page.as_ref().and_then(|page| path_of(&page.note, cx));
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let reader = self.reader.read(cx);
+        let course = reader.course();
+        let rows = reader
+            .visited()
+            .iter()
+            .filter(|visited| Some(&visited.path) != here.as_ref())
+            .filter_map(|visited| {
+                let note = course.get(&visited.path)?;
+                Some(visited_row(visited, &note.name, now))
+            })
+            .take(LAST_PLACES)
+            .collect();
+        self.said = None;
+        self.set_rows(rows, cx);
+    }
+
+    // --- Keys ---
+
+    fn select_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.wish.is_some() {
+            // Down goes on to what the notes have.
+            if !self.rows.is_empty() {
+                self.take_back(window, cx);
+                self.wish = None;
+            }
+        } else if self.chosen + 1 < self.rows.len() {
+            self.chosen += 1;
+        }
+        self.tick_soon(window, cx);
+        cx.notify();
+    }
+
+    fn select_previous(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.chosen = self.chosen.saturating_sub(1);
+        self.first = self.first.min(self.chosen);
+        self.typeset(cx);
+        self.tick_soon(window, cx);
+        cx.notify();
+    }
+
+    fn move_down(&mut self, _: &MoveDown, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_next(window, cx);
+    }
+
+    fn move_up(&mut self, _: &MoveUp, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_previous(window, cx);
+    }
+
+    fn menu_next(&mut self, _: &menu::SelectNext, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_next(window, cx);
+    }
+
+    fn menu_previous(
+        &mut self,
+        _: &menu::SelectPrevious,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_previous(window, cx);
+    }
+
+    fn cancel(&mut self, _: &menu::Cancel, window: &mut Window, cx: &mut Context<Self>) {
+        self.take_back(window, cx);
+        self.leave(window, cx);
+    }
+
+    fn confirm(&mut self, _: &menu::Confirm, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.phase, Phase::Open) {
+            return;
+        }
+        if self.wish.is_some() {
+            self.confirm_wish(window, cx);
+            return;
+        }
+        if let Some(reply) = self.waiting.take() {
+            // Enter says that the word is whole. What is not there is told, and not begun.
+            self.show(reply, window, cx);
+            self.tick_soon(window, cx);
+            return;
+        }
+        if self.is_asking {
+            self.is_confirmed = true;
+            return;
+        }
+        self.go(self.chosen, window, cx);
+    }
+
+    fn confirm_wish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(shown) = &self.wish else {
+            return;
+        };
+        let deed = shown.wish.deed;
+        if shown.nothing.is_some() {
+            self.leave(window, cx);
+        } else if let Some((deed, granted)) = self.granted.take() {
+            granted.keep(deed, self.fs.clone(), cx);
+            if let Some(page) = &mut self.page {
+                page.is_laid_out_anew |= matches!(deed, Deed::Letters(_) | Deed::Width(_));
+            }
+            self.leave(window, cx);
+        } else if wishes::is_seen(deed) {
+            // Shown now, and kept by the next Enter.
+            self.grant(window, cx);
+            self.tick_soon(window, cx);
+            cx.notify();
+        } else if deed == Deed::Uncover {
+            if let Some(page) = &self.page {
+                page.note.update(cx, |note, cx| {
+                    uncover_below(note, cx);
+                });
+            }
+            self.leave(window, cx);
+        } else if let Some(action) = wishes::action(deed, cx) {
+            self.end(window, cx);
+            // The keyboard is in the note again by then, and so the note is meant.
+            window.defer(cx, move |window, cx| window.dispatch_action(action, cx));
+        }
+    }
+
+    // --- Going away ---
+
+    /// Closes the page over the line, and leaves everything as it was.
+    fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(page) = self
+            .page
+            .as_ref()
+            .filter(|_| matches!(self.phase, Phase::Open))
+        else {
+            self.end(window, cx);
+            return;
+        };
+        let now = cx.background_executor().now();
+        let lasts = self.motion(OPENS, cx);
+        // Keys that follow at once are for the note.
+        page.focus(window, cx);
+        self.y.go(page.y_before.into(), now, lasts);
+        self.height.go(0., now, lasts);
+        self.dimmed.go(0., now, lasts);
+        self.asking = None;
+        self.phase = Phase::Leaving;
+        if lasts.is_zero() {
+            self.end(window, cx);
+        } else {
+            self.tick_soon(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn end(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.put_back(window, cx);
+        cx.emit(DismissEvent);
+    }
+
+    /// Leaves the note as it was found. Does nothing the second time.
+    fn put_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.take_back(window, cx);
+        self.asking = None;
+        self.formulas.show([], cx);
+        let phase = std::mem::replace(&mut self.phase, Phase::Over);
+        if let Some(page) = &self.page {
+            match phase {
+                Phase::Open | Phase::Leaving => page.put_back(window, cx),
+                Phase::Arriving { .. } | Phase::Over => {}
+            }
+        }
+    }
+
+    fn go(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.rows.get(index) else {
+            return;
+        };
+        let row_y = self
+            .row_glides
+            .get(&row.key)
+            .map_or(0., |glide| glide.y.goal());
+        let place = self.place(window, cx);
+        // Without a margin the piece stands under where it comes from.
+        let over_piece = place
+            .filter(|(page, column)| !row.is_way && !has_margin(*column, *page))
+            .map_or(px(0.), |(_, column)| whence_size(column, cx).1);
+        let top = match &self.page {
+            Some(page) => page.line_bottom(window, cx).unwrap_or_default(),
+            None => place.map_or(px(0.), |(page, _)| page.top() + EMPTY_ABOVE),
+        };
+        let y = top + px(row_y) + over_piece;
+        let target = row.target.clone();
+        let opened = match &target {
+            Target::Place { path, .. } | Target::Note(path) => {
+                let path = path.to_path_buf();
+                self.workspace.update(cx, |workspace, cx| {
+                    workspace.open_abs_path(path, OpenOptions::default(), window, cx)
+                })
+            }
+            Target::NewNote(name) => {
+                let name = name.clone();
+                self.workspace
+                    .update(cx, |workspace, cx| new_note(workspace, &name, window, cx))
+            }
+        };
+        let Some(opened) = opened.log_err() else {
+            return;
+        };
+        self.asking = Some(cx.spawn_in(window, async move |this, cx| {
+            let opened = opened.await.log_err();
+            this.update_in(cx, |this, window, cx| {
+                let note = opened.and_then(|item| item.downcast::<Editor>());
+                match (note, target) {
+                    (Some(note), Target::Place { source, start, .. }) => {
+                        this.arrive(note, index, &source, start, y, window, cx)
+                    }
+                    (Some(_), _) => this.end(window, cx),
+                    // It is told by whoever could not open it.
+                    (None, _) => this.leave(window, cx),
+                }
+            })
+            .log_err();
+        }));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn arrive(
+        &mut self,
+        note: Entity<Editor>,
+        index: usize,
+        source: &str,
+        start: usize,
+        y: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let page = self.place(window, cx).map(|(page, _)| page);
+        if let Some(page) = &self.page {
+            if page.note == note {
+                page.close(cx);
+            } else {
+                page.put_back(window, cx);
+            }
+        }
+        let place = go_to(&note, source, start, window, cx);
+        let focus = note.focus_handle(cx);
+        window.focus(&focus, cx);
+        shine(&note, place.clone(), &self.asked, window, cx);
+
+        let now = cx.background_executor().now();
+        let lasts = self.motion(ARRIVES, cx);
+        let goal = page.map_or(y, |page| y.min(page.top() + page.size.height * 0.22));
+        let mut glide = Glide::at(y.into(), now);
+        glide.go(goal.into(), now, lasts);
+        let mut veil = Glide::at(1., now);
+        veil.go(0., now, lasts);
+        let row = (index < self.rows.len()).then(|| self.rows.swap_remove(index));
+        note.update(cx, |note, cx| {
+            note.scroll_text_to_window_y(place.start, goal, cx);
+        });
+        self.phase = Phase::Arriving {
+            note,
+            place,
+            row,
+            y: glide,
+            veil,
+        };
+        self.settle(cx);
+        self.tick_soon(window, cx);
+        cx.notify();
+    }
+
+    // --- Motion ---
+
+    fn tick_soon(&mut self, window: &Window, cx: &Context<Self>) {
+        if self.is_ticking {
+            return;
+        }
+        self.is_ticking = true;
+        let this = cx.weak_entity();
+        window.on_next_frame(move |window, cx| {
+            // It may be closed by now.
+            this.update(cx, |this, cx| this.tick(window, cx)).ok();
+        });
+    }
+
+    /// Moves the page. Nothing runs once all is at its place.
+    fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.is_ticking = false;
+        let now = cx.background_executor().now();
+        let is_moving = match &self.phase {
+            Phase::Open | Phase::Leaving => {
+                if let Some(page) = &self.page {
+                    let (height, y) = (self.height.value(now), self.y.value(now));
+                    page.open(px(height), px(y), window, cx);
+                    self.applied = height;
+                } else {
+                    self.applied = self.height.goal();
+                }
+                let rows = self.row_glides.values();
+                let glides = rows.flat_map(|row| [row.y, row.shown]);
+                let glides = glides.chain([self.height, self.y, self.dimmed, self.question]);
+                glides.into_iter().any(|glide| !glide.is_over(now))
+            }
+            Phase::Arriving {
+                note,
+                place,
+                y,
+                veil,
+                ..
+            } => {
+                let y_now = px(y.value(now));
+                note.update(cx, |note, cx| {
+                    note.scroll_text_to_window_y(place.start, y_now, cx)
+                });
+                !y.is_over(now) || !veil.is_over(now)
+            }
+            Phase::Over => return,
+        };
+        cx.notify();
+        if is_moving || now < self.settles_until {
+            self.tick_soon(window, cx);
+        } else if !matches!(self.phase, Phase::Open) {
+            self.end(window, cx);
+        }
+    }
+
+    // --- Drawing ---
+
+    fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Drawing> {
+        let now = cx.background_executor().now();
+        let background = Hsla {
+            a: 1.,
+            ..cx.theme().colors().editor_background
+        };
+        if let Phase::Arriving {
+            note,
+            place,
+            row,
+            y,
+            veil,
+        } = &mut self.phase
+        {
+            let page = note.read(cx).drawn_text()?.bounds();
+            let column = markdown_live_preview::drawn_column(note, window, cx)?;
+            let mut veils = vec![(page, background.opacity(veil.value(now)))];
+            let mut elements = Vec::new();
+            if let Some(row) = row.as_ref().filter(|_| !veil.is_over(now)) {
+                let own = markdown_live_preview::drawn_line(note, place.start, window, cx);
+                let end = markdown_live_preview::drawn_line(note, place.end, window, cx);
+                if let Some(own) = own.filter(|own| (own.top() - px(y.value(now))).abs() > px(1.)) {
+                    // A short note does not go as far as that.
+                    y.turn_to(own.top().into());
+                }
+                let mut piece = row.piece.render(column, ink(true, cx), window, cx);
+                let available = size(column.width.into(), AvailableSpace::MinContent);
+                let measured = piece.layout_as_root(available, window, cx);
+                let place = point(column.left, px(y.value(now)));
+                // It stands there once, and not a second time on its page under it, where the line of
+                // the cursor may show its marks.
+                let own = own.zip(end).map(|(own, end)| {
+                    Bounds::from_corners(
+                        point(page.left(), own.top()),
+                        point(page.right(), end.bottom()),
+                    )
+                });
+                let cover = own.into_iter().chain([Bounds::new(place, measured)]);
+                veils.extend(cover.map(|bounds| (bounds, background)));
+                elements.push((piece, place));
+            }
+            return Some(Drawing {
+                veils,
+                room: page,
+                elements,
+            });
+        }
+
+        let (page, column) = self.place(window, cx)?;
+        let top = match &self.page {
+            Some(open) => open.line_bottom(window, cx)?,
+            None => page.top() + EMPTY_ABOVE,
+        };
+        let is_open = matches!(self.phase, Phase::Open);
+        let text_size = column.text_size(cx);
+        let shown = self.question.value(now);
+        let mut elements = Vec::new();
+        let mut height = ABOVE_QUESTION;
+        if is_open {
+            let question = self.question(column, window, cx);
+            let question = div().opacity(shown).child(question);
+            elements.push((
+                question.into_any_element(),
+                point(column.left, top + height),
+            ));
+        }
+        height += (text_size * QUESTION_SIZE * QUESTION_LINE).round();
+
+        let foot_height = ABOVE_FOOT + (text_size * FOOT_SIZE * FOOT_LINE).round();
+        if is_open && self.wish.is_none() && !self.rows.is_empty() {
+            // The page goes on to its place, and the rows are those that fit then.
+            let goal_top = match &self.page {
+                Some(_) => top + px(self.y.goal() - self.y.value(now)),
+                None => top,
+            };
+            height += ABOVE_ROWS;
+            let room = page.bottom() - goal_top - height - foot_height - BELOW;
+            let (rows, rows_height) = self.rows_that_fit(column, page, room, window, cx);
+            self.fitting = rows.len();
+            let lasts = self.motion(ROWS_MOVE, cx);
+            let mut glides = HashMap::default();
+            for (key, row, y) in rows {
+                let y = f32::from(height + y);
+                let mut glide = self.row_glides.remove(&key).unwrap_or_else(|| {
+                    let mut shown = Glide::at(0., now);
+                    shown.go(1., now, lasts);
+                    RowGlide {
+                        y: Glide::at(y, now),
+                        shown,
+                    }
+                });
+                if (glide.y.goal() - y).abs() > 0.5 {
+                    glide.y.go(y, now, lasts);
+                }
+                elements.push((row, point(page.left(), top + px(glide.y.value(now)))));
+                glides.insert(key, glide);
+            }
+            self.row_glides = glides;
+            height += rows_height;
+        } else if is_open {
+            self.row_glides.clear();
+        }
+        if is_open && let Some(foot) = self.foot(cx) {
+            let foot = div()
+                .opacity(shown)
+                .child(self.draw_foot(foot, column, cx))
+                .into_any_element();
+            elements.push((foot, point(column.left, top + height + ABOVE_FOOT)));
+            height += foot_height;
+        }
+        height += if self.wish.is_some() {
+            BELOW_WISH
+        } else {
+            BELOW
+        };
+
+        if is_open {
+            let dimmed = if self.wish.is_some() { 0. } else { DIMMED };
+            if self.dimmed.goal() != dimmed {
+                self.dimmed.go(dimmed, now, self.motion(ROWS_MOVE, cx));
+            }
+            if (self.height.goal() - f32::from(height)).abs() > 0.5 {
+                let is_first = self.height.goal() == 0.;
+                let lasts = if is_first { OPENS } else { ROWS_MOVE };
+                self.height.go(height.into(), now, self.motion(lasts, cx));
+            }
+            let rows = self.row_glides.values();
+            let mut glides = rows
+                .flat_map(|row| [row.y, row.shown])
+                .chain([self.height, self.dimmed]);
+            if glides.any(|glide| !glide.is_over(now)) || self.applied != self.height.goal() {
+                self.tick_soon(window, cx);
+            }
+        }
+
+        let dim = background.opacity(self.dimmed.value(now));
+        let (veils, room) = match &self.page {
+            Some(_) => {
+                let end = (top + px(self.height.value(now))).min(page.bottom());
+                let above = Bounds::from_corners(page.origin, point(page.right(), top));
+                let room = Bounds::from_corners(point(page.left(), top), point(page.right(), end));
+                let below = Bounds::from_corners(point(page.left(), end), page.bottom_right());
+                (vec![(above, dim), (room, background), (below, dim)], room)
+            }
+            None => (vec![(page, background)], page),
+        };
+        Some(Drawing {
+            veils,
+            room,
+            elements,
+        })
+    }
+
+    /// The page, or the place of one, and the column of its text.
+    fn place(&self, window: &Window, cx: &App) -> Option<(Bounds<Pixels>, TextColumn)> {
+        match &self.page {
+            Some(page) => Some((page.bounds(cx)?, page.column(window, cx)?)),
+            None => {
+                let page = self.empty_page(window, cx);
+                Some((page, empty_column(page, cx)))
+            }
+        }
+    }
+
+    /// Where a page would be, if there were one.
+    fn empty_page(&self, window: &Window, cx: &App) -> Bounds<Pixels> {
+        let whole = Bounds::new(Point::default(), window.viewport_size());
+        let pane = self.workspace.upgrade().and_then(|workspace| {
+            let workspace = workspace.read(cx);
+            workspace.bounding_box_for_pane(workspace.active_pane())
+        });
+        pane.unwrap_or(whole)
+    }
+
+    fn question(&self, column: TextColumn, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let font_size = column.text_size(cx) * QUESTION_SIZE;
+        let rest = self
+            .wish
+            .as_ref()
+            .filter(|wish| !wish.rest.is_empty())
+            .map(|wish| {
+                let typed = SharedString::from(self.text(cx));
+                let run = TextRun {
+                    len: typed.len(),
+                    font: column.font(cx),
+                    ..TextRun::default()
+                };
+                let line = window
+                    .text_system()
+                    .shape_line(typed, font_size, &[run], None);
+                div()
+                    .absolute()
+                    .top_0()
+                    // The cursor stands between them.
+                    .left(line.width + px(3.))
+                    .font(column.font(cx))
+                    .text_size(font_size)
+                    .text_color(cx.theme().colors().text_placeholder)
+                    .child(wish.rest.clone())
+            });
+        div()
+            .debug_selector(|| QUESTION.into())
+            .key_context("TheLine")
+            .relative()
+            .occlude()
+            .w(column.width)
+            .h((font_size * QUESTION_LINE).round())
+            .line_height((font_size * QUESTION_LINE).round())
+            .on_action(cx.listener(Self::confirm))
+            .on_action(cx.listener(Self::cancel))
+            .on_action(cx.listener(Self::move_up))
+            .on_action(cx.listener(Self::move_down))
+            .on_action(cx.listener(Self::menu_next))
+            .on_action(cx.listener(Self::menu_previous))
+            .children(rest)
+            .child(self.input.clone())
+            .into_any_element()
+    }
+
+    /// The rows from the first one on that fit whole, each with its place under the first, and
+    /// how high all of them are. The chosen one is always among them.
+    fn rows_that_fit(
+        &mut self,
+        column: TextColumn,
+        page: Bounds<Pixels>,
+        room: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Vec<(RowKey, AnyElement, Pixels)>, Pixels) {
+        let first_before = self.first;
+        let fitted = loop {
+            let mut fitted = Vec::new();
+            let mut end = px(0.);
+            for index in self.first..self.rows.len() {
+                let mut row = self.row(index, column, page, window, cx);
+                let available = size(page.size.width.into(), AvailableSpace::MinContent);
+                let height = row.layout_as_root(available, window, cx).height;
+                let is_way = |index: usize| self.rows.get(index).is_some_and(|row| row.is_way);
+                let start = if fitted.is_empty() {
+                    end
+                } else if is_way(index - 1) && is_way(index) {
+                    end + BETWEEN_WAYS
+                } else {
+                    end + BETWEEN_PIECES
+                };
+                if start + height > room && !fitted.is_empty() {
+                    break;
+                }
+                end = start + height;
+                if let Some(known) = self.rows.get(index) {
+                    fitted.push((known.key.clone(), row, start));
+                }
+            }
+            if self.chosen < self.first + fitted.len() || self.first >= self.chosen {
+                break (fitted, end);
+            }
+            self.first += 1;
+        };
+        if self.first != first_before {
+            self.typeset(cx);
+        }
+        fitted
+    }
+
+    /// As wide as the page, with where it comes from in the margin.
+    fn row(
+        &self,
+        index: usize,
+        column: TextColumn,
+        page: Bounds<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(row) = self.rows.get(index) else {
+            return div().into_any_element();
+        };
+        let is_chosen = index == self.chosen;
+        let (small, small_line) = whence_size(column, cx);
+        let margin = column.left - page.left();
+        // The folder is told where it changes.
+        let course = row.whence.course.clone().filter(|course| {
+            index == self.first
+                || self
+                    .rows
+                    .get(index - 1)
+                    .is_none_or(|above| above.whence.course.as_ref() != Some(course))
+        });
+        let colors = cx.theme().colors();
+        let whence_color = if is_chosen {
+            colors.text_muted
+        } else {
+            colors.text_placeholder
+        };
+        let whence = |lines: Vec<SharedString>| {
+            div()
+                .font(column.font(cx))
+                .italic()
+                .text_size(small)
+                .line_height(small_line)
+                .text_color(whence_color)
+                .children(lines.into_iter().map(|line| div().child(line)))
+        };
+        let piece = row.piece.render(column, ink(is_chosen, cx), window, cx);
+        let lines = course.into_iter().chain(row.whence.place.iter().cloned());
+        let content = if has_margin(column, page) {
+            div()
+                .flex()
+                .items_start()
+                .child(
+                    div()
+                        .flex_none()
+                        .w(margin)
+                        .pr(TO_MARGIN)
+                        // On the line of the first words beside it.
+                        .pt((column.line_height(cx) - small_line) / 2. + small * 0.1)
+                        .flex()
+                        .justify_end()
+                        .text_align(TextAlign::Right)
+                        .child(whence(lines.collect())),
+                )
+                .child(piece)
+        } else {
+            let line = lines.map(|line| line.to_string()).collect::<Vec<_>>();
+            let line = SharedString::from(line.join(" · "));
+            let is_empty = line.is_empty();
+            let whence = whence(vec![line]);
+            if row.is_way {
+                div().pl(margin).child(
+                    div().relative().w(column.width).child(piece).child(
+                        whence
+                            .absolute()
+                            .right_0()
+                            .top((column.line_height(cx) - small_line) / 2. + small * 0.1),
+                    ),
+                )
+            } else {
+                div()
+                    .pl(margin)
+                    .children((!is_empty).then_some(whence))
+                    .child(piece)
+            }
+        };
+        // A row that is new is not there yet, and it is measured only once.
+        let now = cx.background_executor().now();
+        let shown = match self.row_glides.get(&row.key) {
+            Some(glide) => glide.shown.value(now),
+            None if self.motion(ROWS_MOVE, cx).is_zero() => 1.,
+            None => 0.,
+        };
+        content
+            .opacity(shown * self.question.value(now))
+            .id(("the-line-row", index))
+            .debug_selector(move || format!("{ROW}-{index}"))
+            .occlude()
+            .w(page.size.width)
+            .on_click(cx.listener(move |this, _, window, cx| this.go(index, window, cx)))
+            .into_any_element()
+    }
+
+    fn foot(&self, cx: &App) -> Option<Foot> {
+        if let Some(shown) = &self.wish {
+            let mut foot = if let Some(nothing) = shown.nothing {
+                words(nothing)
+            } else if self.granted.is_some() {
+                let done = wishes::done(shown.wish);
+                with_keys(&format!(
+                    "{done} **Enter** keeps it so, **Esc** gives it back."
+                ))
+            } else {
+                with_keys(&format!("**Enter** {}.", shown.wish.sentence))
+            };
+            if !self.rows.is_empty() && self.said.is_none() {
+                foot.extend(with_keys(" **↓** looks in your notes."));
+            }
+            return Some(foot);
+        }
+        if let Some(what) = &self.said {
+            let has_rows = self
+                .rows
+                .first()
+                .is_some_and(|row| row.key != RowKey::NewNote);
+            return Some(said(what, has_rows));
+        }
+        if self.rows.is_empty() && self.reader.read(cx).is_reading() && !self.text(cx).is_empty() {
+            return Some(words("Your notes are still being read."));
+        }
+        (self.first + self.fitting < self.rows.len()).then(|| with_keys("**↓** shows the rest."))
+    }
+
+    fn draw_foot(&self, foot: Foot, column: TextColumn, cx: &App) -> AnyElement {
+        let size = column.text_size(cx) * FOOT_SIZE;
+        let mut text = String::new();
+        let mut highlights = Vec::new();
+        for (part, is_key) in foot {
+            let start = text.len();
+            text.push_str(&part);
+            if is_key {
+                let key = HighlightStyle {
+                    font_weight: Some(FontWeight::BOLD),
+                    font_style: Some(FontStyle::Normal),
+                    ..HighlightStyle::default()
+                };
+                highlights.push((start..text.len(), key));
+            }
+        }
+        div()
+            .debug_selector(|| FOOT.into())
+            .w(column.width)
+            .font(column.font(cx))
+            .italic()
+            .text_size(size)
+            .line_height((size * FOOT_LINE).round())
+            .text_align(TextAlign::Center)
+            .text_color(cx.theme().colors().text_muted)
+            .child(StyledText::new(text).with_highlights(highlights))
+            .into_any_element()
+    }
+}
+
+fn ink(is_chosen: bool, cx: &App) -> PieceInk {
+    let colors = cx.theme().colors();
+    PieceInk {
+        text: if is_chosen {
+            colors.text
+        } else {
+            colors.text_muted
+        },
+        light: colors
+            .text_accent
+            .opacity(if is_chosen { 1. } else { 0.75 }),
+        is_italic: false,
+    }
+}
+
+/// Where a piece comes from is written smaller: the size of its letters and of its line.
+fn whence_size(column: TextColumn, cx: &App) -> (Pixels, Pixels) {
+    let small = (column.text_size(cx) * 0.76).clamp(px(13.), px(22.));
+    (small, (small * 1.3).round())
+}
+
+fn has_margin(column: TextColumn, page: Bounds<Pixels>) -> bool {
+    column.left - page.left() >= LEAST_MARGIN
+}
+
+impl EventEmitter<DismissEvent> for TheLine {}
+
+impl ModalView for TheLine {
+    fn on_before_dismiss(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> DismissDecision {
+        self.put_back(window, cx);
+        DismissDecision::Dismiss(true)
+    }
+}
+
+impl Focusable for TheLine {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.input.focus_handle(cx)
+    }
+}
+
+impl Render for TheLine {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some((_, column)) = self.place(window, cx) {
+            let font = column.font(cx);
+            let size = column.text_size(cx) * QUESTION_SIZE;
+            let is_empty = self.input.read(cx).is_empty(cx);
+            self.input.update(cx, |input, _| {
+                input.set_text_style_refinement(TextStyleRefinement {
+                    font_family: Some(font.family),
+                    font_features: Some(font.features),
+                    font_fallbacks: font.fallbacks,
+                    font_weight: Some(font.weight),
+                    font_style: Some(if is_empty {
+                        FontStyle::Italic
+                    } else {
+                        FontStyle::Normal
+                    }),
+                    font_size: Some(size.into()),
+                    line_height: Some((size * QUESTION_LINE).round().into()),
+                    ..TextStyleRefinement::default()
+                });
+            });
+        }
+        let this = cx.entity();
+        // The note is laid out before what is over it, so only from there on is its place that of
+        // this frame.
+        canvas(
+            move |_, window, cx| {
+                let mut drawing = this.update(cx, |this, cx| this.draw(window, cx))?;
+                let mask = ContentMask {
+                    bounds: drawing.room,
+                };
+                window.with_content_mask(Some(mask), |window| {
+                    for (element, origin) in &mut drawing.elements {
+                        let available =
+                            size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
+                        element.prepaint_as_root(*origin, available, window, cx);
+                    }
+                });
+                Some(drawing)
+            },
+            |_, drawing: Option<Drawing>, window, cx| {
+                let Some(mut drawing) = drawing else {
+                    return;
+                };
+                for (bounds, color) in drawing.veils {
+                    window.paint_quad(fill(bounds, color));
+                }
+                let mask = ContentMask {
+                    bounds: drawing.room,
+                };
+                window.with_content_mask(Some(mask), |window| {
+                    for (element, _) in &mut drawing.elements {
+                        element.paint(window, cx);
+                    }
+                });
+            },
+        )
+    }
+}
+
+/// Lets the words that were asked for shine for a while on the page they were found on.
+fn shine(
+    note: &Entity<Editor>,
+    place: Range<Anchor>,
+    asked: &Asked,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let ranges = {
+        let snapshot = note.read(cx).buffer().read(cx).snapshot(cx);
+        let start = place.start.to_offset(&snapshot);
+        let source = snapshot.text_for_range(place).collect::<String>();
+        let mut ranges = Vec::new();
+        let mut offset = 0;
+        for part in parts(&source) {
+            let Part::Text(text) = part else {
+                continue;
+            };
+            // The parts are slices of the source, in its order.
+            offset += source[offset..].find(text).unwrap_or(0);
+            for (range, word) in words_of(text) {
+                if asked.lights_word(&word) {
+                    let at = |place: usize| MultiBufferOffset(start.0 + offset + place);
+                    ranges.push(
+                        snapshot.anchor_after(at(range.start))
+                            ..snapshot.anchor_before(at(range.end)),
+                    );
+                }
+            }
+            offset += text.len();
+        }
+        ranges
+    };
+    if ranges.is_empty() {
+        return;
+    }
+    let has_motion = !cx.reduce_motion();
+    let light = move |note: &mut Editor, share: f32, cx: &mut Context<Editor>| {
+        let colors = cx.theme().colors();
+        let color = colors.text.blend(colors.text_accent.opacity(share));
+        note.highlight_text(
+            HighlightKey::PickerPreview,
+            ranges.clone(),
+            HighlightStyle::color(color),
+            cx,
+        );
+    };
+    note.update(cx, |note, cx| light(note, 1., cx));
+    let note = note.downgrade();
+    window
+        .spawn(cx, async move |cx| {
+            cx.background_executor().timer(LIGHT_STAYS).await;
+            const STEPS: u32 = 20;
+            for step in 1..STEPS {
+                if !has_motion {
+                    break;
+                }
+                cx.background_executor().timer(LIGHT_GOES / STEPS).await;
+                let share = 1. - step as f32 / STEPS as f32;
+                note.update(cx, |note, cx| light(note, share, cx))?;
+            }
+            note.update(cx, |note, cx| {
+                note.clear_highlights(HighlightKey::PickerPreview, cx);
+            })
+        })
+        .detach_and_log_err(cx);
+}
+
+/// Makes a note of this name beside the one that is open, as the list of files does.
+fn new_note(
+    workspace: &mut Workspace,
+    name: &str,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Task<anyhow::Result<Box<dyn ItemHandle>>> {
+    let project = workspace.project().clone();
+    let open = workspace
+        .active_item(cx)
+        .and_then(|item| item.project_path(cx));
+    let folder = open
+        .as_ref()
+        .and_then(|open| project.read(cx).worktree_for_id(open.worktree_id, cx))
+        .or_else(|| project.read(cx).visible_worktrees(cx).next());
+    let Some(folder) = folder else {
+        return Task::ready(Err(anyhow::anyhow!("no folder is open")));
+    };
+    let folder = folder.read(cx);
+    let typed = match RelPath::from_unix_str(name) {
+        Ok(typed) => typed,
+        Err(error) => return Task::ready(Err(error)),
+    };
+    let open = open.filter(|open| open.worktree_id == folder.id());
+    let path = suzuri_notes::new_note_path(
+        typed,
+        open.as_ref().map(|open| &*open.path),
+        &folder.snapshot(),
+    );
+    let is_there = folder.entry_for_path(&path).is_some();
+    let path = ProjectPath {
+        worktree_id: folder.id(),
+        path,
+    };
+    let made = (!is_there).then(|| {
+        project.update(cx, |project, cx| {
+            project.create_entry(path.clone(), false, cx)
+        })
+    });
+    cx.spawn_in(window, async move |workspace, cx| {
+        if let Some(made) = made {
+            made.await?;
+        }
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.open_path(path, None, true, window, cx)
+            })?
+            .await
+    })
+}
+
+#[cfg(test)]
+#[path = "line_tests.rs"]
+mod tests;

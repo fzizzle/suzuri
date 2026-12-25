@@ -6428,6 +6428,7 @@ mod tests {
                 "terminal",
                 "terminal_panel",
                 "text_finder",
+                "the_line", // SUZURI
                 "theme",
                 "theme_selector",
                 "toast",

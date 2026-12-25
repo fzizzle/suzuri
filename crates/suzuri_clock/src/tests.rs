@@ -342,6 +342,7 @@ impl Desk {
             markdown_live_preview::init(cx);
             command_palette_hooks::init(cx);
             suzuri_stand::init(cx);
+            suzuri_line::init(cx);
             crate::init(cx);
             let keys = settings::KeymapFile::load_asset_allow_partial_failure(
                 settings::DEFAULT_KEYMAP_PATH,
@@ -864,4 +865,41 @@ async fn test_no_sheet_is_laid_by_hand_during_an_exam(cx: &mut TestAppContext) {
         "no sheet, and so no line of one's own"
     );
     assert_eq!(view(&note, cx), asked);
+}
+
+/// The line knows both by the names of their actions.
+#[gpui::test]
+async fn test_the_line_grants_an_exam_and_the_stand(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    // The line moves as it opens and closes, a little at every picture.
+    let settle = |cx: &mut VisualTestContext| {
+        for _ in 0..80 {
+            wait(Duration::from_millis(20), cx);
+        }
+    };
+    let wish = |typed: &str, cx: &mut VisualTestContext| {
+        cx.dispatch_action(suzuri_line::Open);
+        settle(cx);
+        cx.simulate_input(typed);
+        settle(cx);
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+    };
+
+    wish("stand", cx);
+    assert!(cx.debug_bounds("stand").is_some(), "the stand is there");
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(cx.debug_bounds("stand").is_none());
+
+    wish("exam", cx);
+    assert!(cx.debug_bounds(PROMPT).is_some(), "it asks how long");
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert!(takes_exam(&note, cx));
+
+    wish("stand", cx);
+    assert!(cx.debug_bounds("stand").is_none(), "not during an exam");
+    assert!(takes_exam(&note, cx));
 }
