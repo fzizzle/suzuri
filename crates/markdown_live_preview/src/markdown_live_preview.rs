@@ -74,7 +74,7 @@ pub use page::{
     BookStep, FigureOnPage, FormulaOnPage, TextOnPage, Thing, ThingKind, TintedBox, book_step,
     bounds_of, evening_line, evening_line_at, evening_line_bounds, figures_on_page,
     formulas_on_page, page_in_sight, text_on_page, thing_at, thing_containing, thing_nearest,
-    thing_of_attention, tinted_boxes,
+    thing_of_attention, things_on_page, tinted_boxes,
 };
 pub use page_layer::{
     LayerElements, LayerOwner, PageLayer, RowLine, TextColumn, dismiss_page_layer, drawn_beside,

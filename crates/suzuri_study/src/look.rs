@@ -8,6 +8,7 @@
 mod carried;
 pub(crate) mod elsewhere;
 mod leans;
+mod pieces;
 mod reason;
 mod row;
 mod struck;
@@ -2218,6 +2219,7 @@ impl NoteStudy {
                         },
                         |entry| part_ids.contains_key(&entry),
                     );
+                    let rows = pieces::rows_of(target).map(on_screen).collect::<Vec<_>>();
                     Laid::new(
                         Setting {
                             side: &side,
@@ -2231,6 +2233,8 @@ impl NoteStudy {
                             seen: on_screen(target.seen),
                             beside: &beside,
                             figure: figure.as_ref().map(|shown| shown.picture),
+                            around: &pieces::on_page(&editor, target.picture, scale, cx),
+                            rows: &rows,
                             scale,
                         },
                         window,

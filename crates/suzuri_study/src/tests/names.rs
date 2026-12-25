@@ -325,6 +325,23 @@ impl Desk<'_> {
         seen
     }
 
+    /// Where the rows of a formula with several are.
+    fn formula_rows(&mut self, formula: usize) -> Vec<Bounds<Pixels>> {
+        let editor = self.editor.clone();
+        let drawn = self
+            .cx
+            .update(|_, cx| formulas_on_page(&editor, cx).remove(formula));
+        let em = drawn.picture.size.width / drawn.width_em;
+        let rows = drawn.rows.iter().map(|row| {
+            let at = |x: Pixels, em_down: f32| point(x, drawn.picture.top() + em * em_down);
+            Bounds::from_corners(
+                at(drawn.picture.left(), row.top_em),
+                at(drawn.picture.right(), row.bottom_em),
+            )
+        });
+        rows.collect()
+    }
+
     async fn write_names(&mut self, names: &str) {
         self.file_system
             .atomic_write(path!("/notes/rod.study").into(), names.to_string())
@@ -523,10 +540,38 @@ const DOTTED_NAMES: &str = r#"{"study": 1, "list": [
     "\\dot{d}  what it is shared by"
 ], "rows": []}"#;
 
+/// The tips of its triangles come close to the signs over them.
+const PEAKED: &str = r"$$
+\begin{aligned}
+\frac{1}{r} \frac{\partial (r u_r)}{\partial r} &= -\frac{\Delta u}{L} \\
+\frac{\partial (r u_r)}{\partial r} &= -\frac{\Delta u}{L} r \\
+r u_r &= -\frac{\Delta u}{2 L} r^2 + f(z)
+\end{aligned}
+$$
+
+And here it ends.
+";
+
+const PEAKED_NAMES: &str = r#"{"study": 1, "list": [
+    "r  how far from the axis",
+    "u_r  how fast it goes there",
+    "\\Delta u  what it gains on its way",
+    "L  how long the pipe is"
+], "rows": []}"#;
+
 #[gpui::test]
-async fn nothing_stays_of_the_rows_that_step_aside(cx: &mut TestAppContext) {
+async fn no_dot_stays_of_the_rows_that_step_aside(cx: &mut TestAppContext) {
+    nothing_stays_of_the_rows(DOTTED, DOTTED_NAMES, cx).await;
+}
+
+#[gpui::test]
+async fn no_tip_stays_of_the_rows_that_step_aside(cx: &mut TestAppContext) {
+    nothing_stays_of_the_rows(PEAKED, PEAKED_NAMES, cx).await;
+}
+
+async fn nothing_stays_of_the_rows(note: &str, names: &str, cx: &mut TestAppContext) {
     let filler = "A line before it.\n\n".repeat(6);
-    let mut desk = Desk::open(cx, &format!("{filler}{DOTTED}"), Some(DOTTED_NAMES)).await;
+    let mut desk = Desk::open(cx, &format!("{filler}{note}"), Some(names)).await;
     let editor = desk.editor.clone();
     for text_size in [16., 19., 23.] {
         desk.set_text_size(text_size);
@@ -540,7 +585,10 @@ async fn nothing_stays_of_the_rows_that_step_aside(cx: &mut TestAppContext) {
         let signs_of = |row: usize| {
             let side = Side::new(cut.clone(), drawn.picture, rows[row], row, scale);
             let signs = side.signs.iter();
-            signs.map(|&sign| ink_of(&side, sign)).collect::<Vec<_>>()
+            let inks = signs.map(|&sign| ink_of(&side, sign));
+            let height = rows[row].map(|value| value.as_f32() * scale);
+            inks.filter(|ink| (height.top()..height.bottom()).contains(&ink.center().y))
+                .collect::<Vec<_>>()
         };
         for row in 0..3 {
             desk.point_at(row);
@@ -553,17 +601,21 @@ async fn nothing_stays_of_the_rows_that_step_aside(cx: &mut TestAppContext) {
                 names.iter().any(is_there)
             };
             for other in (0..3).filter(|&other| other != row && is_named(other < row)) {
+                let mut covered = Vec::new();
                 for ink in signs_of(other) {
                     for (across, down) in [(0., 0.), (1., 0.), (0.5, 0.5), (0., 1.), (1., 1.)] {
                         let at =
                             ink.origin + point(ink.size.width * across, ink.size.height * down);
                         let at = at.map(|value| px(value / scale));
-                        assert!(
-                            desk.cover_at(at).is_some(),
-                            "{text_size}: {ink:?} of row {other} is seen beside row {row}"
-                        );
+                        covered.push(desk.cover_at(at).is_some());
                     }
                 }
+                // The next one is where the names are. One after that can be out of their reach.
+                let is_next = other.abs_diff(row) == 1;
+                assert!(
+                    covered.iter().all(|one| *one == (covered[0] || is_next)),
+                    "{text_size}: of row {other} something is seen beside row {row}"
+                );
             }
             desk.look_away();
         }
@@ -637,5 +689,126 @@ async fn the_line_beside_a_chosen_row_touches_no_name(cx: &mut TestAppContext) {
             }
             assert!(times_both > 0, "one fades while the other comes");
         }
+    }
+}
+
+/// A page with all kinds of things above and below a row in its middle.
+const LONG_PAGE: &str = r"# A beam
+
+It lies on two walls and carries the same load on each metre.
+
+> [!tip] Far above
+> The walls share the load, and each of them takes one half of it.
+
+A line that stands between the boxes, far from all names.
+
+> [!tip] Right above
+> They push back from below.
+>
+> So look at the load first.
+
+$$
+R = \frac{qL}{2}
+$$
+
+A first paragraph below, which is long enough to be written on two lines of the page, or on three of them where the window is narrow.
+
+$$
+\begin{aligned}
+c &= d \\
+e &= f \\
+g &= h
+\end{aligned}
+$$
+
+> [!warning] Below
+> Only while the load is the same on each metre.
+
+| one | two |
+|-----|-----|
+| three | four |
+
+The last line of the page.
+";
+
+#[gpui::test]
+async fn the_page_stays_where_no_name_comes(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, LONG_PAGE, Some(BEAM_NAMES)).await;
+    for (width, text_size) in [(1252., 16.), (1252., 19.), (640., 19.)] {
+        desk.cx.simulate_resize(size(px(width), px(1500.)));
+        desk.set_text_size(text_size);
+        let boxes = desk.boxes();
+        assert_eq!(boxes.len(), 3);
+        let mut lines = [
+            "It lies on two walls and carries the same load on each metre.",
+            "The walls share the load, and each of them takes one half of it.",
+            "A line that stands between the boxes, far from all names.",
+            "They push back from below.",
+            "So look at the load first.",
+            "A first paragraph below, which is long enough to be written on two lines of the page, or on three of them where the window is narrow.",
+            "Only while the load is the same on each metre.",
+            "The last line of the page.",
+        ]
+        .into_iter()
+        .flat_map(|line| desk.words(line))
+        .collect::<Vec<_>>();
+        lines.extend(desk.formula_rows(1));
+        desk.look_at(0);
+        let row = desk.formula(0);
+        let names = desk.named_at();
+        assert_eq!(above(&names, row), [false, true, true]);
+        let end = |is_above: bool| {
+            let here = names
+                .iter()
+                .filter(|name| (name.center().y < row.center().y) == is_above);
+            if is_above {
+                here.map(|name| name.top()).reduce(Pixels::min)
+            } else {
+                here.map(|name| name.bottom()).reduce(Pixels::max)
+            }
+            .expect("there are names on both sides")
+        };
+        let (top, bottom) = (end(true), end(false));
+        let is_among = |line: &Bounds<Pixels>| line.bottom() > top && line.top() < bottom;
+        let mut dimmed = [0, 0];
+        for line in lines {
+            let seen = desk.seen_of(line);
+            let said = format!("{width} {text_size}: {line:?} {seen:?}, names {top:?}..{bottom:?}");
+            assert_eq!(seen.0, seen.1, "a line is whole or gone: {said}");
+            if is_among(&line) {
+                assert_eq!(seen.0, 0., "{said}");
+            }
+            if seen.0 > 0. {
+                let away = (top - line.bottom()).max(line.top() - bottom);
+                assert!(away > px(6.), "it is clear of the names: {said}");
+                assert!(seen.0 < 0.6, "it is dimmed: {said}");
+                dimmed[usize::from(line.top() > row.top())] += 1;
+            }
+        }
+        // Above there are the first two paragraphs and the box between them, below the last line,
+        // the box and at least one row.
+        assert!(
+            dimmed[0] >= 3 && dimmed[1] >= 3,
+            "{width} {text_size}: {dimmed:?}"
+        );
+        // A box is there with its words or not at all.
+        let page = desk.cx.read(|cx| cx.theme().colors().editor_background);
+        for tinted in boxes {
+            let air = px(14. * desk.unit() / 2.);
+            let is_gone = tinted.bottom() > top - air && tinted.top() < bottom + air;
+            for at in [
+                tinted.origin + point(px(3.), px(8.)),
+                tinted.center(),
+                tinted.bottom_right() - point(px(8.), px(3.)),
+            ] {
+                let cover = desk.cover_at(at);
+                assert_eq!(
+                    cover == Some(page),
+                    is_gone,
+                    "{width}: {tinted:?} {cover:?}"
+                );
+            }
+        }
+        desk.look_away();
     }
 }

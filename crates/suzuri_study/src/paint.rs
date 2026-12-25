@@ -162,6 +162,21 @@ pub(crate) struct Growth {
     pub(crate) margin: f32,
 }
 
+/// Where the ends of the boxes that hold a row come to for something that ends at `foot`. `ends` are
+/// where they are, told from the outer to the inner, and `way` is 1 downwards and -1 upwards.
+pub(crate) fn grown_ends(ends: &[f32], foot: f32, way: f32, margin: f32) -> Vec<f32> {
+    let further = |a: f32, b: f32| if (a - b) * way > 0. { a } else { b };
+    let Some(&inner) = ends.last() else {
+        return Vec::new();
+    };
+    let reached = further(foot.round(), inner);
+    let of_box = |&own: &f32| {
+        let kept = ((own - inner) * way).clamp(0., margin);
+        further(reached + way * kept, own)
+    };
+    ends.iter().map(of_box).collect()
+}
+
 /// The fills that hide `areas`, on one side of a row, under the paper that is there. The boxes that
 /// hold the row of `growth` reach on as far as it says, each with its own corner; those around it
 /// keep around it.
@@ -196,55 +211,56 @@ pub(crate) fn cover(
         .iter()
         .map(|area| if is_above { area.bottom() } else { area.top() })
         .reduce(further);
+    let reach = areas.iter().map(end).reduce(further);
     let mut boxes = on_screen(boxes, scale);
     // Told from the outer to the inner.
     let holding = (0..boxes.len())
         .filter(|&at| boxes[at].0.contains(&row))
         .collect::<Vec<_>>();
     let mut grounds = Vec::new();
-    if let Some(&innermost) = holding.last() {
-        let inner = end(&boxes[innermost].0);
-        let reached = further(foot.round(), inner);
-        for &at in &holding {
-            let (bounds, color, corner) = &mut boxes[at];
-            let own = end(bounds);
-            let kept = ((own - inner) * way).clamp(0., margin);
-            let new = further(reached + way * kept, own);
-            let new = (own + (new - own) * grown).round();
-            // The corner is painted round over the paper around, so the box stops short of it.
-            let short = new - way * (2. * *corner);
-            let short = start.map_or(short, |start| further(short, start));
-            let short = if (short - new) * way > 0. { new } else { short };
-            let radius = *corner;
-            let corners = if is_above {
-                Corners {
-                    top_left: radius,
-                    top_right: radius,
-                    ..Corners::default()
-                }
-            } else {
-                Corners {
-                    bottom_left: radius,
-                    bottom_right: radius,
-                    ..Corners::default()
-                }
-            };
-            grounds.push(Stroke::Fill {
-                bounds: Bounds::from_corners(
-                    point(bounds.left(), short.min(new)),
-                    point(bounds.right(), short.max(new)),
-                ),
-                color: color.opacity(strength),
-                corners,
-            });
-            let (top, bottom) = if is_above {
-                (short, bounds.bottom())
-            } else {
-                (bounds.top(), short)
-            };
-            *bounds =
-                Bounds::from_corners(point(bounds.left(), top), point(bounds.right(), bottom));
+    let ends = holding.iter().map(|&at| end(&boxes[at].0));
+    let ends = grown_ends(&ends.collect::<Vec<_>>(), foot, way, margin);
+    for (&at, new) in holding.iter().zip(ends) {
+        let (bounds, color, corner) = &mut boxes[at];
+        let own = end(bounds);
+        let is_reached = reach.is_none_or(|reach| (reach - (own - way * 2. * *corner)) * way > 0.);
+        if new == own && !is_reached {
+            // Its end stays as the page has it, with what stands there.
+            continue;
         }
+        let new = (own + (new - own) * grown).round();
+        // The corner is painted round over the paper around, so the box stops short of it.
+        let short = new - way * (2. * *corner);
+        let short = start.map_or(short, |start| further(short, start));
+        let short = if (short - new) * way > 0. { new } else { short };
+        let radius = *corner;
+        let corners = if is_above {
+            Corners {
+                top_left: radius,
+                top_right: radius,
+                ..Corners::default()
+            }
+        } else {
+            Corners {
+                bottom_left: radius,
+                bottom_right: radius,
+                ..Corners::default()
+            }
+        };
+        grounds.push(Stroke::Fill {
+            bounds: Bounds::from_corners(
+                point(bounds.left(), short.min(new)),
+                point(bounds.right(), short.max(new)),
+            ),
+            color: color.opacity(strength),
+            corners,
+        });
+        let (top, bottom) = if is_above {
+            (short, bounds.bottom())
+        } else {
+            (bounds.top(), short)
+        };
+        *bounds = Bounds::from_corners(point(bounds.left(), top), point(bounds.right(), bottom));
     }
     let flat = boxes
         .into_iter()
