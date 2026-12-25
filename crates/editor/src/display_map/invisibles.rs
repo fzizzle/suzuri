@@ -60,6 +60,15 @@ pub fn replacement(c: char) -> Option<char> {
     }
 }
 
+// SUZURI: Spaces with a width of their own, as between a number and its unit. In a text
+// somebody reads they are spaces like all others. See `Editor::set_plain_spaces`.
+pub fn is_wide_space(c: char) -> bool {
+    matches!(
+        c,
+        '\u{a0}' | '\u{2000}'..='\u{200a}' | '\u{202f}' | '\u{205f}'
+    )
+}
+
 #[inline(always)]
 fn is_format_or_other_invisible_character(c: char) -> bool {
     match c {

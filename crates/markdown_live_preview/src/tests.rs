@@ -29,6 +29,7 @@ mod frames_page;
 mod heights;
 mod lamp_cost;
 mod line_break;
+mod line_pictures;
 mod mouse_before_paint;
 mod note_files;
 mod note_menu;
@@ -50,6 +51,7 @@ mod row_start;
 mod sections;
 mod sheet;
 mod slider_page;
+mod spaces;
 mod speed_page;
 mod still_page;
 mod table_keys;
@@ -1121,10 +1123,17 @@ async fn test_extended_markdown_coverage(cx: &mut TestAppContext) {
     cx.executor().run_until_parked();
     assert!(cx.display_text().contains("this is [TODO] for later"));
 
-    // Mid-sentence images conceal their syntax, leaving the alt text.
+    // Mid-sentence images conceal their syntax, and are drawn under the line.
     cx.set_state("ˇplain line\nbroken: ![missing image](nonexistent.png) here\n");
     cx.executor().run_until_parked();
+    assert!(cx.display_text().contains("broken: here"));
+    assert_eq!(applied_block_count(&mut cx), 1);
+
+    // Nothing says where this one is, so its text stands in for it.
+    cx.set_state("ˇplain line\nbroken: ![missing image][nowhere] here\n");
+    cx.executor().run_until_parked();
     assert!(cx.display_text().contains("broken: missing image here"));
+    assert_eq!(applied_block_count(&mut cx), 0);
 }
 
 #[gpui::test]
@@ -1224,7 +1233,7 @@ async fn test_images_section_context(cx: &mut TestAppContext) {
 
         [![Clickable image](https://placehold.co/150x60.png)](https://example.com)
 
-        Broken image (alt text should show): ![missing image](nonexistent.png)
+        Broken image, drawn under its line: ![missing image](nonexistent.png)
 
         [img]: https://placehold.co/200x100.png
     "#});
@@ -1244,8 +1253,9 @@ async fn test_images_section_context(cx: &mut TestAppContext) {
             .collect();
         (addon.applied_blocks.len(), rows)
     });
-    // Inline image, reference image, and linked image. The heading is native text.
-    assert_eq!(blocks, 3, "applied block rows: {rows:?}");
+    // Inline image, reference image, linked image, and the one in a line. The heading is native
+    // text.
+    assert_eq!(blocks, 4, "applied block rows: {rows:?}");
     assert!(
         rows.contains(&(12, 12)),
         "linked image row missing: {rows:?}"
@@ -1878,7 +1888,7 @@ async fn test_wikilinks_conceal(cx: &mut TestAppContext) {
     cx.set_state(indoc::indoc! {"
         ˇplain line
         see [[CLAUDE]] and [[notes/plan|the plan]] here
-        embed stays raw: ![[image.png]]
+        embed stays raw: ![[Other note]]
         code stays raw: `[[not a link]]`
     "});
     cx.executor().run_until_parked();
@@ -1888,7 +1898,7 @@ async fn test_wikilinks_conceal(cx: &mut TestAppContext) {
         "{display}"
     );
     assert!(
-        display.contains("embed stays raw: ![[image.png]]"),
+        display.contains("embed stays raw: ![[Other note]]"),
         "{display}"
     );
     assert!(
@@ -2363,17 +2373,22 @@ async fn test_obsidian_image_embed_renders_as_block(cx: &mut TestAppContext) {
         ˇplain line
         ![[photo.png]]
         ![[photo.png|640]]
-        inline stays raw: ![[photo.png]]
+        in a line: ![[photo.png]]
+        a note in a line stays raw: ![[Some Note]]
         ![[Some Note]]
     "});
     cx.executor().run_until_parked();
 
-    // The two standalone image embeds render as image blocks, and the note
-    // embed as a transclusion card; only the inline embed stays raw.
-    assert_eq!(applied_block_count(&mut cx), 3);
+    // The two standalone image embeds render as image blocks, the one in a line
+    // as one under it, and the standalone note as a transclusion card.
+    assert_eq!(applied_block_count(&mut cx), 4);
     let display = cx.display_text();
     assert!(
-        display.contains("inline stays raw: ![[photo.png]]"),
+        display.contains("in a line: \n") || display.contains("in a line: \u{200b}\n"),
+        "{display}"
+    );
+    assert!(
+        display.contains("a note in a line stays raw: ![[Some Note]]"),
         "{display}"
     );
 
@@ -9381,7 +9396,15 @@ fn test_split_cell_math() {
                     space_before,
                     space_after,
                 } => format!("text({text}, {space_before}, {space_after})"),
-                CellSegment::Math(source) => format!("math({source})"),
+                CellSegment::Math {
+                    source,
+                    link,
+                    marked,
+                } => {
+                    let link = link.map_or(String::new(), |link| format!(", to {link}"));
+                    let marked = if marked { ", marked" } else { "" };
+                    format!("math({source}{link}{marked})")
+                }
                 CellSegment::Break => "break".to_string(),
             })
             .collect::<Vec<_>>()
@@ -9425,6 +9448,36 @@ fn test_split_cell_math() {
         describe(r"\(1) see \(z\)"),
         [r"text(\(1) see, false, true)", "math(z)"]
     );
+    // The text on both sides of a formula is in the link, the emphasis or the mark it is in.
+    assert_eq!(
+        describe("see [the $x^2$ law](https://a.b) now"),
+        [
+            "text(see [the](https://a.b), false, true)",
+            "math(x^2, to https://a.b)",
+            "text([law](https://a.b) now, true, false)",
+        ]
+    );
+    assert_eq!(
+        describe("a [$x$](b) and **$y$ is *big***"),
+        [
+            "text(a, false, true)",
+            "math(x, to b)",
+            "text(and, true, true)",
+            "math(y)",
+            "text(**is *big***, true, false)",
+        ]
+    );
+    let marked = cell_text::marks_as_html("==all of $k$==, a == b == c, `==c==` and $a ==b==$");
+    assert_eq!(
+        marked,
+        "<mark>all of $k$</mark>, a == b == c, `==c==` and $a ==b==$"
+    );
+    assert_eq!(
+        describe(&marked)[..2],
+        ["text(<mark>all of</mark>, false, true)", "math(k, marked)"]
+    );
+    let address = "[x](http://a.b?c==d==e) http://a.b?c==d==e";
+    assert_eq!(cell_text::marks_as_html(address), address);
 }
 
 #[gpui::test]
@@ -11132,4 +11185,60 @@ async fn test_setting_a_cursor_again_gives_it_a_new_id_contract(cx: &mut TestApp
     cx.simulate_click(cursor, gpui::Modifiers::none());
     assert_ne!(id(&mut cx), set_again, "a click at the cursor");
     cx.assert_editor_state("ˇone\ntwo");
+}
+
+#[gpui::test]
+async fn test_a_formula_in_the_text_of_a_link_is_drawn(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state(indoc::indoc! {r"
+        ˇplain line
+
+        A [[Other note|rule with $E = mc^2$]] and [the $x$ rule](other.md) here.
+
+        | A | B |
+        | --- | --- |
+        | [[Other note\|the $y$ rule]] | the ==peak== |
+    "});
+    cx.executor().run_until_parked();
+    let drawn = cx.update(|_, cx| {
+        let cache = cx.try_global::<MathCache>().expect("formulas are drawn");
+        let mut sources = cache
+            .entries
+            .keys()
+            .map(|key| key.source.to_string())
+            .collect::<Vec<_>>();
+        sources.sort();
+        sources
+    });
+    assert_eq!(drawn, ["E = mc^2", "x", "y"]);
+    let line = cx.update_editor(|editor, _, cx| {
+        let text = editor.display_text(cx);
+        text.lines()
+            .find(|line| line.contains("here."))
+            .map(str::to_string)
+    });
+    let line = line.expect("the line is drawn");
+    assert!(!line.contains(['[', ']', '|', '(', '$']), "{line}");
+    assert!(cx.cx.debug_bounds("mdlp-cell-0-0-piece-1-link").is_some());
+
+    // On the page the text of the link still leads there.
+    cx.dispatch_action(crate::reading::ToggleReadingMode);
+    cx.executor().run_until_parked();
+    let leads = cx.update_editor(|editor, _, cx| {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let addon = editor.addon::<LivePreviewAddon>().expect("it is a note");
+        let markers = addon.markers.clone().expect("it is drawn");
+        let text = editor.text(cx);
+        ["rule with", "rule]("].map(|place| {
+            let offset = MultiBufferOffset(text.find(place).expect("written") + 1);
+            crate::reading::link_in_text(&markers, offset, &snapshot)
+        })
+    });
+    assert_eq!(
+        leads,
+        [
+            Some(LinkDestination::Wikilink("Other note".into())),
+            Some(LinkDestination::Markdown("other.md".into()))
+        ]
+    );
 }

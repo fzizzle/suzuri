@@ -436,6 +436,26 @@ mod tests {
                 r"\begin{flalign} a &= \begin{pmatrix} 1 \end{pmatrix} \end{flalign}",
                 r"\begin{aligned} a &= \begin{pmatrix} 1 \end{pmatrix} \end{aligned}",
             ),
+            (
+                r"R = \begin{psmallmatrix} c & -s \\ s & c \end{psmallmatrix}^{T}",
+                r"R = \left(\begin{smallmatrix} c & -s \\ s & c \end{smallmatrix}\right)^{T}",
+            ),
+            (
+                r"\begin{bsmallmatrix*}[r] 1 \\ -2 \end{bsmallmatrix*}",
+                r"\left[\begin{smallmatrix} 1 \\ -2 \end{smallmatrix}\right]",
+            ),
+            (
+                r"\begin{Bsmallmatrix} 1 \end{Bsmallmatrix}",
+                r"\left\{\begin{smallmatrix} 1 \end{smallmatrix}\right\}",
+            ),
+            (
+                r"\begin{vsmallmatrix} a \\ b \end{vsmallmatrix}",
+                r"\left\lvert\begin{smallmatrix} a \\ b \end{smallmatrix}\right\rvert",
+            ),
+            (
+                r"\begin{Vsmallmatrix} a \\ b \end{Vsmallmatrix}",
+                r"\left\lVert\begin{smallmatrix} a \\ b \end{smallmatrix}\right\rVert",
+            ),
         ] {
             let formula = rendered(written);
             assert!(
@@ -454,6 +474,19 @@ mod tests {
         assert!(!places.is_empty());
         for place in &places {
             assert!(place.source.end <= r"\dv{f}{x}".len(), "{place:?}");
+        }
+    }
+
+    #[test]
+    fn a_click_in_a_small_matrix_leads_to_its_sign() {
+        let source = r"A=\begin{psmallmatrix} c & s \end{psmallmatrix}";
+        let places = crate::sign_places(source, MathStyle::Inline).expect("drawn");
+        for sign in ["A", "c &", "s \\end"] {
+            let at = source.rfind(sign).expect("written");
+            assert!(
+                places.iter().any(|place| place.source == (at..at + 1)),
+                "{sign}: {places:?}"
+            );
         }
     }
 

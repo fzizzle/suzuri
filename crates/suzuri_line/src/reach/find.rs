@@ -5,6 +5,7 @@
 
 use std::{ops::Range, path::Path, sync::Arc};
 
+use markdown_live_preview::only_picture;
 use serde::Deserialize;
 
 use super::blocks::{Block, Blocks, ExerciseName, Kind, heading_key, letter, one_line, tokens};
@@ -418,13 +419,17 @@ impl BookPlace {
         });
         let (heading, _) = headings.next().filter(|_| headings.next().is_none())?;
         drop(headings);
-        let Some(formula) = formula else {
-            return Some(Self {
-                note,
-                blocks,
-                heading,
-                formula: None,
-            });
+        // A book may keep the formula under a heading as a picture, which is then the place.
+        let picture = || {
+            let under = blocks.under(heading);
+            let first = blocks.all.get(under.start)?.range.start;
+            let end = blocks.all.get(under.end.checked_sub(1)?)?.range.end;
+            let name = only_picture(note.text.get(first..end)?)?;
+            under.into_iter().find(|index| {
+                let block = &blocks.all[*index];
+                let source = note.text.get(block.range.clone()).unwrap_or_default();
+                block.kind == Kind::Other && only_picture(source).as_ref() == Some(&name)
+            })
         };
         let of_place = |is_it: &dyn Fn(&str) -> bool| {
             let mut found = blocks.under(heading).filter(|index| {
@@ -433,14 +438,30 @@ impl BookPlace {
             });
             (found.next(), found.next().is_some())
         };
-        let wanted = tokens(formula);
-        let read = Formula::read(formula, Reading::Exact);
-        let found = match of_place(&|latex| tokens(latex) == wanted) {
-            (None, _) => of_place(&|latex| Formula::read(latex, Reading::Exact).is_same_as(&read)),
-            found => found,
+        let formula = match formula {
+            Some(formula) => {
+                let wanted = tokens(formula);
+                let read = Formula::read(formula, Reading::Exact);
+                let found = match of_place(&|latex| tokens(latex) == wanted) {
+                    (None, _) => {
+                        of_place(&|latex| Formula::read(latex, Reading::Exact).is_same_as(&read))
+                    }
+                    found => found,
+                };
+                match found {
+                    (Some(formula), false) => Some(formula),
+                    _ => Some(picture()?),
+                }
+            }
+            None => picture(),
         };
-        let (Some(formula), false) = found else {
-            return None;
+        let Some(formula) = formula else {
+            return Some(Self {
+                note,
+                blocks,
+                heading,
+                formula: None,
+            });
         };
         let heading = blocks.headings_over(formula).next()?;
         Some(Self {

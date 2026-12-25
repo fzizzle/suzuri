@@ -775,6 +775,22 @@ pub fn find_linked_file(
     find_file_for_click(targets, note_directory, project, editor.downgrade(), cx)
 }
 
+/// As [`find_linked_file`], for a picture that another note shows, looked for from that note.
+pub fn find_picture_of(
+    editor: &Entity<Editor>,
+    note: &Path,
+    picture: &str,
+    cx: &mut App,
+) -> Task<Option<PathBuf>> {
+    let project = editor.read(cx).project().cloned();
+    let Some(project) = project.filter(|project| !is_remote(Some(project), cx)) else {
+        return Task::ready(None);
+    };
+    let folder = note.parent().map(Path::to_path_buf);
+    let targets = vec![decoded(picture)];
+    find_file_for_click(targets, folder, project, editor.downgrade(), cx)
+}
+
 /// Opens a file a link leads to. One inside the project opens as its own;
 /// anything else is opened by absolute path, which the workspace adds as a
 /// single-file worktree.

@@ -661,6 +661,33 @@ async fn test_a_pdf_that_is_found_by_its_name(cx: &mut TestAppContext) {
     });
 }
 
+const GATE_NOTE: &str = "# Sluice\n\n## Exercise 1\n\nThe gate is under water.\n\n\
+                         The push on it:\n\n$$F = \\rho g h A$$\n";
+
+#[gpui::test]
+async fn test_a_book_that_keeps_a_formula_as_a_picture_shows_it(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let drawing = r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="40"><rect width="200" height="40" fill="#000"/></svg>"##;
+    let study = r#"{"study": 1, "beside": [
+        {"at": "F = \\rho g h A", "book": "Formula Book#Push on a wall"}]}"#;
+    let book = "# Formula Book\n\n## Push on a wall\n\n![[push.svg]]\n\n## Lift\n\nNone.\n";
+    let on_disk = tempfile::tempdir().expect("a folder");
+    let folder = on_disk.path().canonicalize().expect("it is there");
+    // Pictures are read from the disk, notes from the project.
+    std::fs::write(folder.join("push.svg"), drawing).expect("it is written");
+    let files = [
+        ("Note.study", study.into()),
+        ("Formula Book.md", book.into()),
+        ("push.svg", drawing.into()),
+    ];
+    let mut desk = Desk::new_in(&folder, GATE_NOTE, &files, 1280., cx).await;
+    desk.rest_at("$$F");
+    desk.hold();
+    desk.turn_to(Thing::Book);
+    let picture = desk.bounds("within-reach-book-picture");
+    assert!(picture.size.height > px(10.), "{picture:?}");
+}
+
 #[gpui::test]
 fn test_the_pictures_keep_within_their_limit(cx: &mut TestAppContext) {
     let cx = cx.add_empty_window();

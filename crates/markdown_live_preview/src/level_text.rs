@@ -100,7 +100,7 @@ pub(crate) fn fonts_of(source: &str, base: &Font, look: Look, cx: &App) -> Vec<F
         .into_iter()
         .filter_map(|piece| match piece.content {
             TitleContent::Text { runs, .. } => Some(runs),
-            TitleContent::Math(_) => None,
+            TitleContent::Math { .. } => None,
         })
         .flatten()
         .map(|(_, marks)| font_with(base, marks, look, cx))

@@ -1,10 +1,12 @@
 //! The place in the formula book, with a name at each part of its formula.
 
-use std::time::Instant;
+use std::{rc::Rc, time::Instant};
 
 use gpui::{
-    AnyElement, App, IntoElement as _, ParentElement as _, Pixels, Styled as _, Window, div, px,
+    AnyElement, App, ImageSource, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    Pixels, Styled as _, StyledImage as _, Window, div, img, px,
 };
+use markdown_live_preview::paint_figure;
 
 use super::{Area, EDGE, Laid, Scene, height_of, width_of};
 use crate::reach::{
@@ -34,6 +36,7 @@ impl Scene {
     pub(super) fn book(
         &self,
         book: &BookPage,
+        picture: Option<ImageSource>,
         area: Area,
         mut scrolled: Scrolled,
         now: Instant,
@@ -45,9 +48,12 @@ impl Scene {
         let of_place = book.callout.as_ref();
         let inset = self.inset(of_place, cx);
         let place_width = column.width - inset * 2.;
-        let (place, over) = match &book.place {
-            Line::Formula(typeset) => self.named_formula(book, typeset, place_width, window, cx),
-            Line::Piece(piece) => {
+        let (place, over) = match (picture, &book.place) {
+            (Some(picture), _) => (self.picture(picture, place_width, window, cx), px(0.)),
+            (None, Line::Formula(typeset)) => {
+                self.named_formula(book, typeset, place_width, window, cx)
+            }
+            (None, Line::Piece(piece)) => {
                 let ink = self.ink(self.colors.text);
                 let column = self.in_width(place_width);
                 let drawn = |window: &Window, cx: &App| piece.render(column, ink, window, cx);
@@ -141,6 +147,31 @@ impl Scene {
             .child(whence)
             .into_any_element();
         (drawn, scrolled)
+    }
+
+    /// The formula that the book keeps as a picture, as large as the page would have it.
+    fn picture(
+        &self,
+        source: ImageSource,
+        width: Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Laid {
+        let drawn = || {
+            let picture = img(source.clone())
+                .id("within-reach-book-picture")
+                .paint_as(Rc::new(paint_figure))
+                .max_w(width);
+            div()
+                .debug_selector(|| "within-reach-book-picture".into())
+                .w(width)
+                .child(picture)
+        };
+        let height = height_of(drawn().into_any_element(), width, window, cx);
+        Laid {
+            element: drawn().into_any_element(),
+            height,
+        }
     }
 
     /// The formula of the book with a bracket for each of its parts, and what that is called. And
