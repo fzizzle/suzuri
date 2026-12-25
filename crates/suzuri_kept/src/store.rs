@@ -195,6 +195,13 @@ impl Store {
         notes.entry(note.to_path_buf()).or_default().clone()
     }
 
+    /// While a note is being saved, its file looks as if somebody else had changed it.
+    pub async fn wait_until_saved(&self, fs: &dyn Fs, note: &Path) {
+        if let Ok(file) = where_it_leads(fs, note).await {
+            self.last_saved(&file).await.lock().await;
+        }
+    }
+
     fn folder_of(&self, note: &Path) -> PathBuf {
         let name = note.file_stem().unwrap_or_default().to_string_lossy();
         let name = name.chars().take(60).collect::<String>();
@@ -366,7 +373,7 @@ impl Store {
 
     /// Whether `new` was written in another window of this program, by somebody who had `old` before
     /// them. What it lacks was taken away on purpose.
-    async fn is_from_here(&self, fs: &dyn Fs, note: &Path, old: &str, new: &str) -> bool {
+    pub async fn is_from_here(&self, fs: &dyn Fs, note: &Path, old: &str, new: &str) -> bool {
         let Ok(file) = where_it_leads(fs, note).await else {
             return false;
         };
@@ -491,7 +498,7 @@ impl Store {
     /// Resolves to whether there were any.
     pub async fn note_moved(&self, fs: &dyn Fs, old: &Path, new: &Path) -> Result<bool> {
         let _change = self.changes.lock().await;
-        for extension in ["asked", "own", "file"] {
+        for extension in ["asked", "own", "file", "unread"] {
             let path = self.seen_path(old, extension);
             if fs.is_file(&path).await {
                 let options = RenameOptions {

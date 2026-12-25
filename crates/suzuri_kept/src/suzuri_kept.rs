@@ -11,14 +11,17 @@ mod save;
 mod store;
 #[cfg(test)]
 mod tests;
+mod unread;
 
 pub use left_behind::clean_up;
 pub use own::{Own, has_to_be_told};
 pub use save::{Expected, Format, IS_GONE, NewText, Saved, save};
 pub use store::{Kept, Store, Why};
+pub use unread::Unread;
 
 use anyhow::{Error, Result};
 use chrono::Local;
+use collections::HashSet;
 use fs::Fs;
 use futures::{FutureExt as _, future::Shared};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
@@ -38,6 +41,8 @@ pub struct KeptVersions {
     store: Arc<Store>,
     /// What nobody was told of when the program ended.
     untold: Shared<Task<Vec<Kept>>>,
+    /// The notes for which what their pages were given last was written in another window.
+    followed_from_here: HashSet<PathBuf>,
 }
 
 struct GlobalKeptVersions(Entity<KeptVersions>);
@@ -62,7 +67,12 @@ impl KeptVersions {
     pub fn init(folder: PathBuf, fs: Arc<dyn Fs>, cx: &mut App) {
         let store = Arc::new(Store::new(folder));
         let untold = Task::ready(Vec::new()).shared();
-        let this = cx.new(|_| Self { fs, store, untold });
+        let this = cx.new(|_| Self {
+            fs,
+            store,
+            untold,
+            followed_from_here: HashSet::default(),
+        });
         cx.set_global(GlobalKeptVersions(this));
     }
 
@@ -128,6 +138,7 @@ impl KeptVersions {
                 let (fs, page) = (fs.as_ref(), page.to_string());
                 let mut new = new;
                 LineEnding::normalize(&mut new);
+                let is_from_here = store.is_from_here(fs, &note, &page, &new).await;
                 let gone = store.keep_before(fs, &note, &page, &new, Why::GaveWay);
                 let mut kept = gone.await?;
                 match store.ask_about(fs, &note, None, &new).await {
@@ -138,16 +149,33 @@ impl KeptVersions {
                 if let Err(error) = store.take_in(fs, &note, &new).await {
                     log::error!("the text of {note:?} will not be known later: {error:#}");
                 }
-                Ok(kept)
+                Ok((kept, is_from_here))
             }
         });
         cx.spawn(async move |cx| {
-            let kept = keep.await;
-            if let Err(error) = &kept {
-                cx.update(|cx| Self::tell_not_taken_in(note, error, cx));
-            }
-            kept
+            let (kept, is_from_here) = match keep.await {
+                Ok(done) => done,
+                Err(error) => {
+                    cx.update(|cx| Self::tell_not_taken_in(note, &error, cx));
+                    return Err(error);
+                }
+            };
+            cx.update(|cx| {
+                let this = Self::global(cx)?;
+                this.update(cx, |this, _| match is_from_here {
+                    true => this.followed_from_here.insert(note),
+                    false => this.followed_from_here.remove(&note),
+                });
+                Some(())
+            });
+            Ok(kept)
         })
+    }
+
+    /// Whether the text that the page of `note` was given last was written in another window of this
+    /// program.
+    pub fn has_followed_from_here(note: &Path, cx: &App) -> bool {
+        Self::global(cx).is_some_and(|this| this.read(cx).followed_from_here.contains(note))
     }
 
     /// Unless the old name still has a file.

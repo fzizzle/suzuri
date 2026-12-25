@@ -133,6 +133,8 @@ impl Editor {
         let visible_lines = ScrollOffset::from(viewport_height / line_height);
         let display_map = self.display_map.update(cx, |map, cx| map.snapshot(cx));
         // SUZURI: See the function.
+        let was_held = self.keep_held_line(&display_map, max_scroll_top, window, cx);
+        // SUZURI: See the function.
         if autoscroll_request.is_none()
             && self.expect_bounds_change.is_none()
             && self.scroll_manager.opened_at.is_some()
@@ -158,7 +160,7 @@ impl Editor {
         let editor_was_scrolled = if original_y != scroll_position.y {
             self.set_scroll_position(scroll_position, window, cx)
         } else {
-            WasScrolled(false)
+            was_held // SUZURI
         };
 
         let Some((autoscroll, local)) = autoscroll_request else {

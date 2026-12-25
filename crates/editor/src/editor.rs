@@ -61,6 +61,7 @@ mod editor_block_comment_tests;
 #[cfg(test)]
 mod editor_tests;
 mod hanging_lines; // SUZURI
+mod held_line; // SUZURI
 mod new_note; // SUZURI
 mod note_place; // SUZURI
 mod page; // SUZURI

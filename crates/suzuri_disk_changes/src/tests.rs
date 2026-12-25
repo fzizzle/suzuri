@@ -15,6 +15,7 @@ use workspace::{
     item::{Item as _, SerializableItem as _},
 };
 
+mod arrivals;
 mod two_pens;
 mod ways_to_lose;
 
@@ -34,6 +35,8 @@ fn init_test(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let settings_store = SettingsStore::test(cx);
         cx.set_global(settings_store);
+        // With a common one, tests with the same folder remove each other's windows from it.
+        cx.set_global(db::AppDatabase::test_new());
         theme_settings::init(theme::LoadThemes::JustBase, cx);
         editor::init(cx);
         cx.set_global(Keepers::default());

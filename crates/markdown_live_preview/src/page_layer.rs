@@ -17,6 +17,8 @@ use reading::{measures::Measures, page::Look};
 /// over each other in this order, the lowest first.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, strum::EnumCount)]
 pub enum LayerOwner {
+    /// The strokes beside what came into the note from somewhere else.
+    Elsewhere,
     /// The sheet of paper with the line that is typed on it.
     Lines,
     /// The look at a formula while a note is studied.
