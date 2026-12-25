@@ -1,0 +1,244 @@
+//! What is sent of a note, and what is made of the reply.
+
+use chrono::{TimeZone as _, Utc};
+use indoc::indoc;
+use pretty_assertions::assert_eq;
+use serde_json::json;
+use suzuri_claude::Problem;
+
+use crate::{
+    agent::{About, AgentReply, message, read_reply, shortened, trouble},
+    read::Reading,
+    sent::{MOST, question},
+};
+
+const BAR: &str = indoc! {r"
+    ---
+    tags: [secret-tag]
+    ---
+
+    # Bar on two springs
+
+    ## Question
+
+    A bar stands on two springs. %% ask about this later %% Both are alike, see [[Folder/Other bar|the other bar]] and [[Course/Springs]].
+
+    ![[photo-of-the-board.png]] ![a sketch](/home/me/sketch.png)
+
+    <!-- not for others -->
+
+    ## Step 1: Rows
+
+    From [the table](file:///home/me/table.pdf):
+
+    ```python
+    path = '/home/me/run.py'
+    ```
+
+    $$
+    \begin{aligned}
+    k u_1 - k u_2 &= 0 \\
+    k u_2 - k u_1 &= F
+    \end{aligned}
+    $$
+
+    The array $a[1](x) = 100 %% 7$ stays.
+
+    ## Step 2: Answer
+
+    It is $u_2 = 4$.
+"};
+
+fn asked(note: &str, at: &str, covered: &[std::ops::Range<usize>]) -> crate::AgentQuestion {
+    let list = json!({"study": 1, "list": ["k  stiffness of one spring", "@x  hidden"]});
+    let reading = Reading::new(note.into(), Some(&list.to_string()));
+    let at = note.find(at).expect("the place is in the note");
+    question(&reading, Some("u_2".into()), at, covered)
+}
+
+#[test]
+fn what_is_sent_is_small_and_clean() {
+    let sent = asked(BAR, "u_2 - k u_1", &[]);
+    assert_eq!(sent.row, r"$$k u_2 - k u_1 &= F$$");
+    let context = &sent.context;
+    for private in [
+        "secret-tag",
+        "later",
+        "Folder",
+        "Course",
+        "photo",
+        "sketch",
+        "/home",
+        "not for others",
+        "python",
+        "@x",
+    ] {
+        assert!(!context.contains(private), "{private} is in {context}");
+    }
+    for wanted in [
+        "Under: Bar on two springs > Step 1: Rows",
+        "$k$: stiffness of one spring",
+        "Both are alike, see the other bar and Springs.",
+        "From the table:",
+        r"k u_2 - k u_1 &= F",
+        "$a[1](x) = 100 %% 7$ stays",
+        "It is $u_2 = 4$.",
+    ] {
+        assert!(context.contains(wanted), "{wanted} is not in {context}");
+    }
+    let message = message(&sent);
+    assert!(message.starts_with("<note>\n") && message.ends_with("The sign: $u_2$"));
+
+    // What nothing closes is hidden to the end.
+    let open = BAR.replace("## Step 2", "%% later\n\n## Step 2");
+    assert!(!asked(&open, "u_2 - k", &[]).context.contains("= 4"));
+}
+
+#[test]
+fn nothing_covered_is_sent() {
+    let from = BAR.find("## Step 2").expect("a part");
+    let sent = asked(BAR, "u_2 - k u_1", &[from..BAR.len()]);
+    assert!(!sent.context.contains("Answer") && !sent.context.contains("= 4"));
+    assert!(sent.context.contains("k u_2 - k u_1"));
+}
+
+#[test]
+fn a_long_note_is_sent_in_its_nearest_parts() {
+    let filler = |name: &str| format!("The {name} of a day says nothing here at all.\n").repeat(40);
+    let part = |index: usize| {
+        let filler = filler(&format!("word{index}"));
+        format!("## Step {index}\n\n{filler}\nHere $z_{{{index}}}$ comes in.\n\n")
+    };
+    let steps = (1..30).map(part).collect::<String>();
+    let note = format!("# Long\n\n## Question\n\nTwo springs hold it.\n\n{steps}");
+    let sent = asked(&note, "z_{20}", &[]);
+    assert_eq!(sent.row, "Here $z_{20}$ comes in.");
+    assert!(sent.context.len() <= MOST, "{}", sent.context.len());
+    for wanted in ["Two springs hold it", "z_{20}", "z_{19}", "z_{21}", "[…]"] {
+        assert!(sent.context.contains(wanted), "{wanted}");
+    }
+    assert!(!sent.context.contains("z_{3}"));
+
+    // One part alone is too long: the lines around the row are taken.
+    let note = format!(
+        "# Long\n\n{}\nHere $z$ comes in.\n\n{}",
+        filler("before").repeat(20),
+        filler("after").repeat(20)
+    );
+    let context = asked(&note, "z$ comes", &[]).context;
+    assert!(context.len() <= MOST && context.contains("before") && context.contains("after"));
+    assert!(context.contains("Here $z$ comes in."));
+
+    // All in one line, with letters of two bytes.
+    let note = format!("{}$z$ fin.", "é".repeat(20_000));
+    let sent = asked(&note, "z$ fin", &[]);
+    assert!(sent.context.len() <= MOST && sent.row.ends_with("$z$ fin."));
+    assert!(sent.row.len() <= 700);
+}
+
+#[test]
+fn a_reply_is_read_with_its_name() {
+    let says = |name: Option<&str>, text: &str| AgentReply::Says {
+        name: name.map(Into::into),
+        text: text.into(),
+    };
+    for (reply, expected) in [
+        (
+            "displacement of node 2\nThe unknown the rows are solved for.",
+            says(
+                Some("displacement of node 2"),
+                "The unknown the rows are solved for.",
+            ),
+        ),
+        (
+            "**Displacement of $u_2$:**\n\nHow far \\(u_2\\) moves, in `mm`.\nIt is *small*.",
+            says(
+                Some("Displacement of $u_2$"),
+                "How far $u_2$ moves, in mm. It is small.",
+            ),
+        ),
+        ("It is the load.", says(None, "It is the load.")),
+        ("It costs $5 a day.", says(None, "It costs 5 a day.")),
+        ("UNSURE", AgentReply::Unsure),
+        ("**UNSURE.**\n", AgentReply::Unsure),
+        ("a name\nUNSURE", AgentReply::Unsure),
+        ("  \n", AgentReply::Unsure),
+    ] {
+        assert_eq!(read_reply(reply, true), expected, "{reply}");
+    }
+    // A row has no name.
+    assert_eq!(
+        read_reply("Divide by $k$.\nThat is not zero.", false),
+        says(None, "Divide by $k$. That is not zero.")
+    );
+    let long = "This first line is no name, for it goes on and on for much more than sixty letters\nand so.";
+    let AgentReply::Says { name, .. } = read_reply(long, true) else {
+        panic!("it says something");
+    };
+    assert_eq!(name, None);
+}
+
+#[test]
+fn a_long_answer_ends_with_a_sentence() {
+    assert_eq!(shortened("One. Two. Three", 11), "One. Two.");
+    // The dot in the formula ends nothing.
+    assert_eq!(
+        shortened("One $a. b$ two three four", 16),
+        "One $a. b$ two…"
+    );
+    assert_eq!(shortened("One $a + b + c + d$ two", 12), "One…");
+    assert_eq!(shortened("Short", 5), "Short");
+    let long = "It moves a little further with every push. ".repeat(20);
+    let AgentReply::Says { text, .. } = read_reply(&long, true) else {
+        panic!("it says something");
+    };
+    assert!(text.chars().count() <= 240 && text.ends_with("push."));
+}
+
+#[test]
+fn each_trouble_has_its_line() {
+    let now = Utc.with_ymd_and_hms(2026, 12, 25, 12, 30, 0).unwrap();
+    let limit = |hours: i64| Problem::Limit {
+        until: Some(now.timestamp() + hours * 3600),
+    };
+    let silent = "The agent did not answer. Enter: try again.";
+    for (problem, line) in [
+        (
+            Problem::NotInstalled,
+            "The Claude program is not installed. Enter: open its page.",
+        ),
+        (
+            Problem::TooOld,
+            "The Claude program is too old for this. Enter: open its page.",
+        ),
+        (
+            Problem::SignedOut,
+            "Claude is not signed in on this computer. Enter: sign in.",
+        ),
+        (Problem::Offline, "No connection. Enter: try again."),
+        (Problem::Busy, silent),
+        (Problem::Unusable, silent),
+        (Problem::Stopped, silent),
+        (Problem::Other("No answer came in time.".into()), silent),
+        (
+            limit(3),
+            "Your Claude limit is reached until 15:30. Enter: try again.",
+        ),
+        (
+            limit(24),
+            "Your Claude limit is reached until 26 December, 12:30. Enter: try again.",
+        ),
+        // One that is over is no news.
+        (limit(-1), "Your Claude limit is reached. Enter: try again."),
+        (
+            Problem::Limit { until: None },
+            "Your Claude limit is reached. Enter: try again.",
+        ),
+    ] {
+        assert_eq!(trouble(&problem, &now), line);
+    }
+    assert!(matches!(
+        asked(BAR, "u_2 - k", &[]).about,
+        About::Sign { .. }
+    ));
+}

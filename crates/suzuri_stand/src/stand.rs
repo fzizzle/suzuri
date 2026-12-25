@@ -709,6 +709,8 @@ impl Stand {
         let walks = self.texts[from + 1]
             .needs
             .iter()
+            // What waits for the result of that step does not go there before it.
+            .filter(|need| !need.with_result)
             .map(|need| &need.key)
             .filter(|key| matches!(key, NeedKey::Found(step, _) if *step == from))
             .filter(|key| self.on_ledge.borrow().contains_key(key) && !is_there(key))

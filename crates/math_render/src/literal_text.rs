@@ -76,6 +76,14 @@ fn parse_refused_try(source: &str, has_comments: bool) -> ParseResult<Read> {
         match parse_literal_text(source, has_comments, &defined) {
             Ok(nodes) => return Ok(Read { nodes, unknown }),
             Err(error) => {
+                if let Some(environments) = more_commands::environments(&error.message)
+                    && !defined.iter().any(|(known, _)| known == r"\begin")
+                {
+                    defined.extend(
+                        environments.map(|(name, definition)| (name.to_string(), definition)),
+                    );
+                    continue;
+                }
                 let Some(name) = undefined_command(&error.message) else {
                     return Err(error);
                 };
@@ -162,7 +170,8 @@ fn literal_in_text<const CHARACTER: char>() -> MacroDefinition {
 #[cfg(test)]
 mod tests {
     use crate::{
-        GLYPH_WEIGHT_EM, MathStyle, MathTheme, RenderedMath, lay_out, pieces, render_to_svg, svg_of,
+        GLYPH_WEIGHT_EM, MathStyle, MathTheme, RenderedMath, lay_out, more_commands, pieces,
+        render_to_svg, svg_of,
     };
 
     fn rendered(source: &str) -> RenderedMath {
@@ -320,4 +329,234 @@ mod tests {
         let expected = ratex_parser::parse(r"x \frac{1}").expect_err("RaTeX refuses it");
         assert_eq!(error.root_cause().to_string(), expected.message);
     }
+
+    #[test]
+    fn each_command_draws_as_its_long_form() {
+        for (written, long) in [
+            // Units.
+            (
+                r"\SI{3}{\metre\per\second}",
+                r"{3}\,\mathrm{\mathrm{m}/\mathrm{s}}",
+            ),
+            (r"\SI[round]{2}{kg}", r"{2}\,\mathrm{kg}"),
+            (r"\si{\newton\metre}", r"\mathrm{\mathrm{N}\mathrm{m}}"),
+            (r"\unit{\kilo\pascal}", r"\mathrm{\mathrm{k}\mathrm{Pa}}"),
+            (
+                r"\qty{5}{\mega\hertz}",
+                r"{5}\,\mathrm{\mathrm{M}\mathrm{Hz}}",
+            ),
+            (r"\qty{x+1}", r"\left\{x+1\right\}"),
+            (r"\qty(x+1)", r"(x+1)"),
+            (r"\num{42} + \ang{30}", r"{42} + {30^{\circ}}"),
+            // Names in units.
+            (
+                r"\meter\second\kilogram\gram",
+                r"\mathrm{m}\mathrm{s}\mathrm{kg}\mathrm{g}",
+            ),
+            (
+                r"\joule\watt\kelvin\volt\ampere",
+                r"\mathrm{J}\mathrm{W}\mathrm{K}\mathrm{V}\mathrm{A}",
+            ),
+            (
+                r"2\celsius\ohm\litre\mole\radian",
+                r"2{}^{\circ}\mathrm{C}\Omega\mathrm{L}\mathrm{mol}\mathrm{rad}",
+            ),
+            (
+                r"\milli\centi\giga\micro",
+                r"\mathrm{m}\mathrm{c}\mathrm{G}\mu",
+            ),
+            (
+                r"\metre\squared + \metre\cubed",
+                r"\mathrm{m}^{2} + \mathrm{m}^{3}",
+            ),
+            // Derivatives.
+            (r"\dv{f}{x}", r"\frac{\mathrm{d}f}{\mathrm{d}x}"),
+            (r"\dv{x} u", r"\frac{\mathrm{d}}{\mathrm{d}x} u"),
+            (r"\dv[2]{f}{x}", r"\frac{\mathrm{d}^{2}f}{\mathrm{d}x^{2}}"),
+            (r"\pdv{u}{t}", r"\frac{\partial u}{\partial t}"),
+            (r"\pdv[2]{u}{y}", r"\frac{\partial^{2}u}{\partial y^{2}}"),
+            (
+                r"\pdv{u}{x}{y}",
+                r"\frac{\partial^{2}u}{\partial x\,\partial y}",
+            ),
+            (
+                r"\int f \dd x + \dd[3]{r}",
+                r"\int f \,\mathrm{d} x + \,\mathrm{d}^{3}{r}",
+            ),
+            // Sizes and vectors.
+            (
+                r"\abs{x} + \norm{v}",
+                r"\left\lvert x\right\rvert + \left\lVert v\right\rVert",
+            ),
+            (r"\eval{x^2}_0^1", r"\left. x^2\right\rvert_0^1"),
+            (
+                r"\vb{F} + \va{a} + \vu{n}",
+                r"\mathbf{F} + \vec{\mathbf{a}} + \hat{\mathbf{n}}",
+            ),
+            (
+                r"\grad p + \curl u + \laplacian u",
+                r"\nabla p + \nabla\times u + \nabla^{2} u",
+            ),
+            (r"a\vdot b\cross c", r"a\cdot b\times c"),
+            // Names of functions.
+            (
+                r"\sgn x + \erf y + \Tr A",
+                r"\operatorname{sgn} x + \operatorname{erf} y + \operatorname{Tr} A",
+            ),
+            // Text and place.
+            (
+                r"\nicefrac{1}{2} + \sfrac{a}{b}",
+                r"{}^{1}\!/_{2} + {}^{a}\!/_{b}",
+            ),
+            (r"a\mspace{3mu}b \hdots", r"a\mskip3mu b \ldots"),
+            (r"\sum\displaylimits_i x", r"\sum_i x"),
+            (r"\eqref{eq:a_1} \ref{b}", r"(\text{eq:a\_1}) \text{b}"),
+            // Fonts.
+            (r"\mathbbm{1} + \mathds{R}", r"\mathbb{1} + \mathbb{R}"),
+            (
+                r"\symbf{x} + \mathbfit{y} + \symup{z} + \mathup{w}",
+                r"\mathbf{x} + \boldsymbol{y} + \mathrm{z} + \mathrm{w}",
+            ),
+            // No meaning on a page.
+            (
+                r"\class{a}{x} + \cssId{b}{y} + \style{c}{z}",
+                r"{x} + {y} + {z}",
+            ),
+            (r"\bbox[5px]{x} \allowdisplaybreaks \break y", r"{x} y"),
+            // Environments.
+            (
+                r"\begin{multline} a \\ b \end{multline}",
+                r"\begin{gathered} a \\ b \end{gathered}",
+            ),
+            (
+                r"\begin{eqnarray*} a &=& b \end{eqnarray*}",
+                r"\begin{array}{rcl} a &=& b \end{array}",
+            ),
+            (
+                r"\begin{flalign} a &= \begin{pmatrix} 1 \end{pmatrix} \end{flalign}",
+                r"\begin{aligned} a &= \begin{pmatrix} 1 \end{pmatrix} \end{aligned}",
+            ),
+        ] {
+            let formula = rendered(written);
+            assert!(
+                formula.unknown.is_empty(),
+                "{written}: {:?}",
+                formula.unknown
+            );
+            assert_eq!(formula.svg, drawn(long), "{written}");
+        }
+    }
+
+    #[test]
+    fn a_click_on_a_derivative_leads_to_its_command() {
+        // What the command writes has no place of its own, and its arguments keep theirs.
+        let places = crate::sign_places(r"\dv{f}{x}", MathStyle::Display).expect("drawn");
+        assert!(!places.is_empty());
+        for place in &places {
+            assert!(place.source.end <= r"\dv{f}{x}".len(), "{place:?}");
+        }
+    }
+
+    #[test]
+    fn no_command_of_the_engine_is_in_the_table() {
+        for name in NAMES {
+            assert!(
+                more_commands::definition(name).is_some(),
+                "{name} is not in the table"
+            );
+            let is_known = ["", "{a}", "{a}{b}", "("].into_iter().any(|arguments| {
+                !matches!(
+                    ratex_parser::parse(&format!("{name}{arguments}")),
+                    Err(error) if error.message == format!("Undefined control sequence: {name}")
+                )
+            });
+            assert!(!is_known, "{name} is the engine's own");
+        }
+    }
+
+    const NAMES: &[&str] = &[
+        r"\require",
+        r"\label",
+        r"\num",
+        r"\si",
+        r"\unit",
+        r"\SI",
+        r"\qty",
+        r"\dv",
+        r"\pdv",
+        r"\dd",
+        r"\bbox",
+        r"\cancelto",
+        r"\mbox",
+        r"\sgn",
+        r"\sign",
+        r"\sech",
+        r"\csch",
+        r"\arcsinh",
+        r"\arccosh",
+        r"\arctanh",
+        r"\arccot",
+        r"\Tr",
+        r"\tr",
+        r"\rank",
+        r"\erf",
+        r"\Res",
+        r"\metre",
+        r"\meter",
+        r"\second",
+        r"\kilogram",
+        r"\gram",
+        r"\newton",
+        r"\pascal",
+        r"\joule",
+        r"\watt",
+        r"\kelvin",
+        r"\celsius",
+        r"\hertz",
+        r"\volt",
+        r"\ampere",
+        r"\ohm",
+        r"\litre",
+        r"\mole",
+        r"\radian",
+        r"\milli",
+        r"\centi",
+        r"\kilo",
+        r"\mega",
+        r"\giga",
+        r"\micro",
+        r"\per",
+        r"\squared",
+        r"\cubed",
+        r"\ang",
+        r"\abs",
+        r"\norm",
+        r"\eval",
+        r"\vb",
+        r"\va",
+        r"\vu",
+        r"\grad",
+        r"\curl",
+        r"\laplacian",
+        r"\vdot",
+        r"\cross",
+        r"\nicefrac",
+        r"\sfrac",
+        r"\mspace",
+        r"\hdots",
+        r"\eqref",
+        r"\ref",
+        r"\mathbbm",
+        r"\mathds",
+        r"\symbf",
+        r"\mathbfit",
+        r"\symup",
+        r"\mathup",
+        r"\class",
+        r"\cssId",
+        r"\style",
+        r"\allowdisplaybreaks",
+        r"\displaylimits",
+        r"\break",
+    ];
 }

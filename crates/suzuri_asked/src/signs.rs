@@ -1,8 +1,9 @@
 //! Takes a row of a formula apart into its signs. A sign is what stands for one
 //! thing, with all that makes it another one: its index, its dash, its argument,
-//! the bracket or the accent around it, the `d` before it.
+//! the bracket or the accent around it, the `d` before it. In a derivative the
+//! letters are signs, and so is the whole of it.
 
-use std::ops::Range;
+use std::{collections::HashMap, ops::Range};
 
 /// A sign where it is written.
 #[derive(Clone, Debug, PartialEq)]
@@ -10,6 +11,29 @@ pub(crate) struct Written {
     /// In the text that was given.
     pub range: Range<usize>,
     pub key: String,
+    pub kind: SignKind,
+    /// By which the signs of a row follow each other: the whole of a derivative comes after the
+    /// letters above its line.
+    pub order: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum SignKind {
+    #[default]
+    Plain,
+    /// The whole of one, such as `\frac{dw}{dx}`. Its letters are signs too.
+    Derivative,
+}
+
+/// The tokens of a derivative.
+struct Derivative {
+    whole: Range<usize>,
+    /// Each `d` with its power, the one on top first.
+    changes: Vec<Range<usize>>,
+    /// What changes. Empty in `\frac{d}{dx}`.
+    top: Range<usize>,
+    /// Along what, and how often if that is more than once.
+    below: Vec<(Range<usize>, Option<Range<usize>>)>,
 }
 
 /// The commands that are a letter.
@@ -304,15 +328,8 @@ impl<'a> Tokens<'a> {
     fn after_changing(&self, index: usize) -> Option<usize> {
         let end = if CHANGING.contains(&self.at(index)) {
             index + 1
-        } else if WORDS.contains(&self.at(index)) {
-            let end = self.after_argument(index + 1);
-            let is_d = (index + 1..end)
-                .map(|at| self.at(at))
-                .filter(|token| !matches!(*token, "{" | "}"))
-                .eq(["d"]);
-            is_d.then_some(end)?
         } else {
-            return None;
+            self.after_upright_d(index)?
         };
         let end = if self.is_power(end) {
             self.after_argument(end + 1)
@@ -320,6 +337,128 @@ impl<'a> Tokens<'a> {
             end
         };
         (is_letter(self.at(end)) || DRESS.contains(&self.at(end))).then_some(end)
+    }
+
+    /// After a `d` that is set upright, if one stands at `index`.
+    fn after_upright_d(&self, index: usize) -> Option<usize> {
+        if !WORDS.contains(&self.at(index)) {
+            return None;
+        }
+        let end = self.after_argument(index + 1);
+        let is_d = (index + 1..end)
+            .map(|at| self.at(at))
+            .filter(|token| !matches!(*token, "{" | "}"))
+            .eq(["d"]);
+        is_d.then_some(end)
+    }
+
+    /// After the `d` of a derivative and its power, if one stands at `index`.
+    fn after_change(&self, index: usize) -> Option<usize> {
+        let end = match self.at(index) {
+            "d" | r"\partial" => index + 1,
+            _ => self.after_upright_d(index)?,
+        };
+        Some(if self.at(end) == "^" {
+            self.after_argument(end + 1)
+        } else {
+            end
+        })
+    }
+
+    fn after_spaces(&self, mut index: usize) -> usize {
+        while SPACES.contains(&self.at(index)) && !matches!(self.at(index), r"\left" | r"\right") {
+            index += 1;
+        }
+        index
+    }
+
+    /// The tokens of an argument without its braces, and what is after them.
+    fn argument(&self, index: usize) -> (Range<usize>, usize) {
+        let end = self.after_argument(index);
+        if self.at(index) == "{" && end > index + 1 {
+            (index + 1..end - 1, end)
+        } else {
+            (index..end, end)
+        }
+    }
+
+    /// The derivative that begins at `index`: `\frac{d^2 w}{dx^2}`, or `dw/dx`.
+    fn derivative_at(&self, index: usize) -> Option<Derivative> {
+        let is_fraction = matches!(self.at(index), r"\frac" | r"\dfrac" | r"\tfrac");
+        let (above, below, end) = if is_fraction {
+            let (above, after) = self.argument(index + 1);
+            let (below, end) = self.argument(after);
+            (above, below, end)
+        } else {
+            let after = self.after_spaces(self.after_change(index)?);
+            let after = if is_letter(self.at(after)) || DRESS.contains(&self.at(after)) {
+                self.after_letter(after, false)
+            } else {
+                after
+            };
+            let after = self.after_spaces(after);
+            if self.at(after) != "/" {
+                return None;
+            }
+            (index..after, after + 1..self.len(), self.len())
+        };
+
+        let start = self.after_spaces(above.start);
+        let top = self.after_change(start).filter(|top| *top <= above.end)?;
+        let mut changes = vec![start..top];
+        let top = self.after_spaces(top).min(above.end)..above.end;
+        // `d_1` and `d + t` have a diameter or the like.
+        let is_letter_d = matches!(
+            self.at(top.start),
+            "_" | "'" | "+" | "-" | "=" | "," | "/" | r"\cdot" | r"\times"
+        );
+        if !top.is_empty() && is_letter_d {
+            return None;
+        }
+
+        let mut along = Vec::new();
+        let mut at = self.after_spaces(below.start);
+        while at < below.end {
+            let next = self.after_change(at).and_then(|after| {
+                let letter = self.after_spaces(after);
+                let token = self.at(letter);
+                let is_sign = is_letter(token) || DRESS.contains(&token);
+                (is_sign && letter < below.end).then_some((at..after, letter))
+            });
+            let Some((change, letter)) = next else {
+                // Without a line below it, a derivative ends where no more `d` comes.
+                if is_fraction {
+                    return None;
+                }
+                break;
+            };
+            changes.push(change);
+            let mut end = if DRESS.contains(&self.at(letter)) {
+                self.after_argument(letter + 1)
+            } else {
+                letter + 1
+            };
+            while matches!(self.at(end), "_" | "'") {
+                end = if self.at(end) == "'" {
+                    end + 1
+                } else {
+                    self.after_argument(end + 1)
+                };
+            }
+            let power = (self.at(end) == "^").then(|| self.argument(end + 1));
+            at = power.as_ref().map_or(end, |(_, after)| *after);
+            along.push((letter..end, power.map(|(power, _)| power)));
+            if is_fraction {
+                at = self.after_spaces(at);
+            }
+        }
+        let end = if is_fraction { end } else { at };
+        (!along.is_empty() && end <= self.len()).then_some(Derivative {
+            whole: index..end,
+            changes,
+            top,
+            below: along,
+        })
     }
 
     /// Whether a stretch can be quoted by itself: it neither begins nor ends in
@@ -388,10 +527,22 @@ pub(crate) fn key(sign: &str) -> String {
 /// found also where they are made of several.
 pub(crate) fn signs(row: &str, named: &[String]) -> Vec<Written> {
     let tokens = Tokens::new(row);
+    let mut derivatives: Vec<Derivative> = Vec::new();
+    // What is told already by the derivative it is in: where it ends, and whether it is a sign.
+    let mut told: HashMap<usize, (usize, bool)> = HashMap::new();
     // Each piece, and whether it can stand for something.
     let mut pieces: Vec<(Range<usize>, bool)> = Vec::new();
     let mut at = 0;
     while at < tokens.len() {
+        if !told.contains_key(&at)
+            && let Some(derivative) = tokens.derivative_at(at)
+        {
+            let changes = derivative.changes.iter();
+            told.extend(changes.map(|change| (change.start, (change.end, false))));
+            let letters = derivative.below.iter();
+            told.extend(letters.map(|(letter, _)| (letter.start, (letter.end, true))));
+            derivatives.push(derivative);
+        }
         let token = tokens.at(at);
         let is_large = |index: usize| {
             matches!(
@@ -427,7 +578,9 @@ pub(crate) fn signs(row: &str, named: &[String]) -> Vec<Written> {
             let end = if is_large(end) { end + 1 } else { end };
             (tokens.at(end) == close).then(|| tokens.after_scripts(end + 1, false))
         });
-        let (end, is_sign) = if tokens.is_exponential(at) {
+        let (end, is_sign) = if let Some(told) = told.get(&at) {
+            *told
+        } else if tokens.is_exponential(at) {
             (at + 2, false)
         } else if token == r"\\" && tokens.at(at + 1) == "[" {
             (tokens.after_group(at + 1, "[", "]"), false)
@@ -460,16 +613,20 @@ pub(crate) fn signs(row: &str, named: &[String]) -> Vec<Written> {
         at = end;
     }
 
-    let mut found = Vec::new();
+    let mut found: Vec<Written> = Vec::new();
+    let place =
+        |range: Range<usize>| tokens.places[range.start].start..tokens.places[range.end - 1].end;
     let mut at = 0;
     while let Some((piece, is_sign)) = pieces.get(at) {
         let start = piece.start;
         // The longest that has a name, which never ends halfway through a sign.
-        const LONGEST: usize = 12;
+        const LONGEST: usize = 16;
         let last = pieces.len().min(at + LONGEST);
         let with_name = (at..last).rev().find_map(|last| {
             let end = pieces[last].0.end;
-            if !tokens.is_whole(start..end) {
+            let is_derivative = derivatives.iter().any(|it| it.whole == (start..end));
+            // That one has a name without taking those of its letters away.
+            if is_derivative || !tokens.is_whole(start..end) {
                 return None;
             }
             let key = tokens.key_of(start..end);
@@ -484,13 +641,90 @@ pub(crate) fn signs(row: &str, named: &[String]) -> Vec<Written> {
             }
         };
         let end = pieces[last].0.end;
+        let range = place(start..end);
         found.push(Written {
-            range: tokens.places[start].start..tokens.places[end - 1].end,
+            order: range.start,
+            range,
             key,
+            kind: SignKind::Plain,
         });
         at = last + 1;
     }
+    for derivative in derivatives {
+        let range = place(derivative.whole.clone());
+        // It is a part of something that has a name.
+        let is_in_other = found.iter().any(|sign| {
+            sign.kind == SignKind::Plain
+                && sign.range.start < range.end
+                && range.start < sign.range.end
+                && !(range.start <= sign.range.start && sign.range.end <= range.end)
+        });
+        let has_letters = found
+            .iter()
+            .any(|sign| range.start <= sign.range.start && sign.range.end <= range.end);
+        if is_in_other || !has_letters {
+            continue;
+        }
+        let first_below = &derivative.changes[1];
+        found.push(Written {
+            order: if derivative.top.is_empty() {
+                range.end
+            } else {
+                place(first_below.clone()).start
+            },
+            key: tokens.key_of(derivative.whole),
+            range,
+            kind: SignKind::Derivative,
+        });
+    }
+    found.sort_by_key(|sign| (sign.order, sign.range.end));
     found
+}
+
+/// What a derivative is whatever it is of. It says no more than its letters do.
+pub(crate) fn in_general(derivative: &str) -> Option<String> {
+    let tokens = Tokens::new(derivative);
+    let found = tokens
+        .derivative_at(0)
+        .filter(|found| found.whole.end == tokens.len())?;
+    let text = |range: &Range<usize>| {
+        let start = tokens.places[range.start].start;
+        &derivative[start..tokens.places[range.end - 1].end]
+    };
+    let what = if found.top.is_empty() {
+        "what comes after it".to_string()
+    } else if tokens.is_whole(found.top.clone()) {
+        format!("${}$", text(&found.top))
+    } else {
+        return None;
+    };
+    let times = |power: &Option<Range<usize>>| match power.as_ref().map(text) {
+        None | Some("1") => None,
+        Some("2") => Some("twice".to_string()),
+        Some("3") => Some("three times".to_string()),
+        Some("4") => Some("four times".to_string()),
+        Some(power) => Some(format!("${power}$ times")),
+    };
+    // One does not go along the time.
+    let along = |letter: &Range<usize>| match text(letter) {
+        "t" => "with $t$".to_string(),
+        letter => format!("along ${letter}$"),
+    };
+    Some(match found.below.as_slice() {
+        [(letter, power)] => {
+            let times = times(power).map(|times| format!(", taken {times}"));
+            let times = times.unwrap_or_default();
+            format!("How fast {what} changes {}{times}.", along(letter))
+        }
+        several => {
+            let several = several.iter().map(|(letter, power)| {
+                let times = times(power).map(|times| format!(" ({times})"));
+                along(letter) + &times.unwrap_or_default()
+            });
+            let several = several.collect::<Vec<_>>().join(", then ");
+            format!("How fast {what} changes {several}.")
+        }
+    })
 }
 
 /// How a sign can be typed, without what only TeX needs: `sigma_max` for

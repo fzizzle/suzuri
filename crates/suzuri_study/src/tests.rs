@@ -1,9 +1,12 @@
 mod carried;
+mod colours;
 mod elsewhere;
 mod leans;
+mod names;
 mod reason;
 mod row;
 mod struck;
+mod ways;
 
 use std::{path::Path, sync::Arc, time::Duration};
 
@@ -840,16 +843,27 @@ impl Desk<'_> {
         self.draw();
     }
 
-    /// How wide each picture is that is drawn in the lit colour.
-    fn lit_widths(&mut self) -> Vec<f32> {
-        let lit = self.lit_color();
-        self.drawn()
-            .into_iter()
-            .filter_map(|stroke| match stroke {
-                Stroke::Sign { sprite, color, .. } if color == lit => Some(sprite.place.size.width),
-                _ => None,
-            })
-            .collect()
+    /// The signs of the thing that is meant, in pixels of the screen: all others are drawn more
+    /// quietly.
+    fn meant(&mut self) -> Vec<Bounds<f32>> {
+        let drawn = self.drawn().into_iter();
+        let signs = drawn.filter_map(|stroke| match stroke {
+            Stroke::Sign { sprite, color, .. } if !sprite.name.starts_with("study-figure:") => {
+                Some((sprite.place, color.a > 0.999))
+            }
+            _ => None,
+        });
+        let (meant, others): (Vec<_>, Vec<_>) = signs.partition(|(_, is_whole)| *is_whole);
+        if others.is_empty() {
+            return Vec::new();
+        }
+        meant.into_iter().map(|(place, _)| place).collect()
+    }
+
+    /// How wide the thing that is meant is, from its first sign to its last.
+    fn meant_width(&mut self) -> Option<f32> {
+        let around = self.meant().into_iter().reduce(|a, b| a.union(&b))?;
+        Some(around.size.width)
     }
 }
 
@@ -902,15 +916,13 @@ async fn tab_goes_through_the_names_and_on_to_the_next_formula(cx: &mut TestAppC
     desk.look();
     // `m`, `a`, `g` and the term; what the term holds is meant with it.
     assert_eq!(desk.names(), Some((0, None, 4)));
-    assert_eq!(desk.lit_widths(), Vec::<f32>::new());
+    assert_eq!(desk.meant_width(), None);
     let mut lit = Vec::new();
     for thing in 0..4 {
         desk.press("tab");
         desk.wait(600);
         assert_eq!(desk.names(), Some((0, Some(thing), 4)));
-        let widths = desk.lit_widths();
-        assert_eq!(widths.len(), 1, "one thing at a time: {widths:?}");
-        lit.push(widths[0]);
+        lit.push(desk.meant_width().expect("one thing is meant"));
     }
     // The picture of `m` reaches to where it stands again, and the term is a fraction and more.
     assert!(
@@ -1470,17 +1482,11 @@ async fn names_are_those_of_the_note_where_the_page_cuts_a_row(cx: &mut TestAppC
                     desk.wait(1000);
                 }
                 assert_eq!(desk.names(), Some((formula, Some(thing), count)));
-                let color = desk.lit_color();
                 let scale = desk.cx.update(|window, _| window.scale_factor());
                 let picture = formulas[formula].picture;
-                let middles = desk.drawn().into_iter().filter_map(|stroke| match stroke {
-                    Stroke::Sign {
-                        sprite, color: is, ..
-                    } if is == color => {
-                        let middle = px(sprite.place.center().y / scale);
-                        Some((middle - picture.top()) / picture.size.height)
-                    }
-                    _ => None,
+                let middles = desk.meant().into_iter().map(|place| {
+                    let middle = px(place.center().y / scale);
+                    (middle - picture.top()) / picture.size.height
                 });
                 lit.push(middles.collect::<Vec<f32>>());
             }

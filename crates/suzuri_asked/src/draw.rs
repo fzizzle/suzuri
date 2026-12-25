@@ -11,19 +11,21 @@ use gpui::{
     relative, size,
 };
 use markdown_live_preview::{
-    FormulaText, LayerElements, LayerOwner, TextColumn, bounds_of, drawn_beside, formulas_on_page,
-    text_column, text_font,
+    FormulaText, LayerElements, LayerOwner, TextColumn, bounds_of, chosen_row, drawn_beside,
+    formulas_on_page, text_column, text_font,
 };
 use theme::ActiveTheme as _;
 
 use crate::{
-    AskHere, Confirm, Erase, LookThere, NextSign, PreviousSign, PutAway,
+    AskHere, Confirm, Erase, LookThere, NextSign, OpenChat, PreviousSign, PutAway,
     asked::{COME, GIVE_WAY, NoteAsked, Question, Stage, THREAD, lasting},
     light::Lit,
     motion::gently,
 };
 
 pub(crate) const KEY_CONTEXT: &str = "SuzuriAsked";
+/// With an answer there, where a chat about it can be opened.
+const ANSWERED_CONTEXT: &str = "SuzuriAsked asked_answered";
 
 /// From the column to what stands beside it.
 const BESIDE: Pixels = px(34.);
@@ -32,6 +34,9 @@ const MOST_WIDTH: Pixels = px(250.);
 const RIGHT: Pixels = px(18.);
 /// How much of the page goes while the place is shown.
 const DIM: f32 = 0.58;
+
+/// The colour of an answer that is not the note's.
+const NOT_THE_NOTE: f32 = 0.85;
 
 /// The words of a question and the colours they have.
 struct Pen {
@@ -228,7 +233,8 @@ impl NoteAsked {
                         .into_any_element(),
                 );
             }
-            if question.visit.is_none() {
+            // A row that can be chosen has the line of that already.
+            if question.visit.is_none() && chosen_row(editor.read(cx)).is_none() {
                 let height = page.line_height;
                 things.push(
                     bar(question.y - room.top() - height / 2., height, pen.quiet)
@@ -389,21 +395,33 @@ impl NoteAsked {
                 this.child(pen.words(&self.question_mark, true, 1., pen.quiet, window, cx))
             });
         let comes = question.answer_show.at(now);
-        let is_answer = matches!(question.stage, Stage::Answered(_));
         let answer = question.texts.answer.as_ref().map(|answer| {
-            let color = if is_answer { pen.ink } else { pen.quiet };
-            let words = if is_answer {
-                pen.words(answer, false, 1., color, window, cx)
-                    .debug_selector(|| "asked-answer".into())
-            } else {
-                pen.words(answer, true, 0.92, color, window, cx)
-                    .debug_selector(|| "asked-silent".into())
+            let words = match question.stage {
+                Stage::Answered(_) => pen
+                    .words(answer, false, 1., pen.ink, window, cx)
+                    .debug_selector(|| "asked-answer".into()),
+                // What the note does not say itself leans, and is a little quieter.
+                Stage::General => pen
+                    .words(answer, true, 1., pen.ink.opacity(NOT_THE_NOTE), window, cx)
+                    .debug_selector(|| "asked-general".into()),
+                Stage::Agent(_) => pen
+                    .words(answer, true, 1., pen.ink.opacity(NOT_THE_NOTE), window, cx)
+                    .debug_selector(|| "asked-answer".into()),
+                _ => pen
+                    .words(answer, true, 0.92, pen.quiet, window, cx)
+                    .debug_selector(|| "asked-silent".into()),
             };
             words.mt(pen.size * 0.35).opacity(comes)
         });
+        let is_agents = matches!(question.stage, Stage::Agent(_));
+        let from = if is_agents {
+            "asked-by-agent"
+        } else {
+            "asked-from"
+        };
         let place = question.texts.place.as_ref().map(|place| {
             pen.words(place, true, 0.82, pen.quiet, window, cx)
-                .debug_selector(|| "asked-from".into())
+                .debug_selector(|| from.into())
                 .mt(pen.size * 0.3)
                 .opacity(comes)
         });
@@ -428,8 +446,13 @@ impl NoteAsked {
             return this;
         }
         let (focus, note) = (self.focus.clone(), cx.entity());
+        let context = if self.is_chat_near(cx) {
+            ANSWERED_CONTEXT
+        } else {
+            KEY_CONTEXT
+        };
         this.debug_selector(|| "asked".into())
-            .key_context(KEY_CONTEXT)
+            .key_context(context)
             .track_focus(&self.focus)
             .on_action(cx.listener(|note, _: &NextSign, _, cx| note.turn(1, cx)))
             .on_action(cx.listener(|note, _: &PreviousSign, _, cx| note.turn(-1, cx)))
@@ -438,6 +461,7 @@ impl NoteAsked {
             .on_action(cx.listener(|note, _: &LookThere, window, cx| {
                 note.look_there(window, cx);
             }))
+            .on_action(cx.listener(|note, _: &OpenChat, window, cx| note.open_chat(window, cx)))
             .on_action(cx.listener(|note, _: &PutAway, window, cx| {
                 note.put_away(window, cx);
             }))

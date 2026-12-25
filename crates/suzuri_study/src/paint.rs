@@ -162,10 +162,11 @@ pub(crate) struct Growth {
     pub(crate) margin: f32,
 }
 
-/// The fills that hide `area` under the paper that is there. The boxes that hold the row of
-/// `growth` reach on as far as it says, each with its own corner; those around it keep around it.
+/// The fills that hide `areas`, on one side of a row, under the paper that is there. The boxes that
+/// hold the row of `growth` reach on as far as it says, each with its own corner; those around it
+/// keep around it.
 pub(crate) fn cover(
-    area: Bounds<f32>,
+    areas: &[Bounds<f32>],
     boxes: &[TintedBox],
     scale: f32,
     page: Hsla,
@@ -190,6 +191,11 @@ pub(crate) fn cover(
         }
     };
     let further = |a: f32, b: f32| if (a - b) * way > 0. { a } else { b };
+    // What stands nearer to the row than all of them has to stay in sight.
+    let start = areas
+        .iter()
+        .map(|area| if is_above { area.bottom() } else { area.top() })
+        .reduce(further);
     let mut boxes = on_screen(boxes, scale);
     // Told from the outer to the inner.
     let holding = (0..boxes.len())
@@ -207,6 +213,8 @@ pub(crate) fn cover(
             let new = (own + (new - own) * grown).round();
             // The corner is painted round over the paper around, so the box stops short of it.
             let short = new - way * (2. * *corner);
+            let short = start.map_or(short, |start| further(short, start));
+            let short = if (short - new) * way > 0. { new } else { short };
             let radius = *corner;
             let corners = if is_above {
                 Corners {
@@ -242,8 +250,12 @@ pub(crate) fn cover(
         .into_iter()
         .map(|(bounds, color, _)| (bounds, color))
         .collect::<Vec<_>>();
-    let none = std::iter::empty();
-    let mut fills = over(area, none, |_| strength, &flat, page, hole.as_slice());
+    let mut fills = Vec::new();
+    for area in areas {
+        let none = std::iter::empty();
+        let more = over(*area, none, |_| strength, &flat, page, hole.as_slice());
+        fills.extend(more);
+    }
     if strength > 0. {
         fills.extend(grounds);
     }

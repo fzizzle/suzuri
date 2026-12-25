@@ -20,21 +20,27 @@ use gpui::{
 };
 use language::TransactionId;
 use markdown_live_preview::{
-    FormulaText, LayerElements, LayerOwner, PageLayer, TextPart, Thing, formulas_on_page,
-    is_note_partly_off_page, layer_takes_click, light_formulas, reading::is_reading,
-    set_layer_formulas, set_page_layer,
+    FormulaText, LayerElements, LayerOwner, PageLayer, RowLine, TextPart, Thing, bounds_of,
+    choose_row, chosen_row, covered_from, formulas_on_page, is_note_partly_off_page,
+    layer_takes_click, light_formulas, ranges_kept_from_view, reading::is_reading, row_meant,
+    set_layer_formulas, set_page_layer, was_pressed_when_chosen,
 };
 use math_render::MathStyle;
 use multi_buffer::{Anchor, ToOffset as _};
+use suzuri_claude::{INSTALL_PAGE, Problem, find, sign_in_task};
 use util::ResultExt as _;
 
 use crate::{
     AskHere,
+    agent::{AgentQuestion, AgentReply, answerer, trouble_now},
     footnote::{self, Spot},
+    keep::{Entry, FileStep},
     light::{Cut, cut, marks, marks_on_page},
     motion::Tween,
-    page::{Line, anchor, formula_in_text, line_at, lines_in_sight, thing_in},
+    page::{Line, anchor, formula_in_text, line_at, line_of, lines_in_sight, thing_in},
     read::{Answer, Reading, Reply, Sign},
+    remembered::{recall, remember},
+    sent::{self, one_line},
     signs,
     write::Change,
 };
@@ -45,11 +51,23 @@ pub(crate) const COME: Duration = Duration::from_millis(260);
 pub(crate) const GO: Duration = Duration::from_millis(160);
 /// A kept answer makes way before what takes its place can be read.
 pub(crate) const GIVE_WAY: Duration = Duration::from_millis(100);
+/// How long a question the note has no answer to stands before the agent is asked, so that a stray
+/// click or a quick Escape costs nothing.
+pub(crate) const AGENT_AFTER: Duration = Duration::from_millis(400);
 /// How far the pointer may slip in a click.
 const SLIP: f32 = 4.;
 
 pub(crate) const NO_PLACE: &str = "This line has no place for a footnote.";
+const GENERAL: &str = "In general, not from this note.";
+const ELSEWHERE: &str = "This part of the note does not say it. Another one does:";
 pub(crate) const SILENT: &str = "The note does not plainly say what this is.";
+/// After a line, where the agent can be asked.
+const ENTER_ASKS: &str = " Enter: ask the agent.";
+const ASKING: &str = "Not in the note. Asking the agent…";
+const UNSURE: &str = "The agent cannot tell either.";
+/// Where a chat can be opened.
+const UNSURE_OR_CHAT: &str = "The agent cannot tell either. A opens the chat.";
+pub(crate) const OLD_NOTE: &str = "The note has changed. Press ? to ask again.";
 
 /// The pointer at the last key, by window.
 #[derive(Default)]
@@ -122,7 +140,9 @@ fn listen(editor: &WeakEntity<Editor>, window: &mut Window) {
     window.on_mouse_event({
         let editor = editor.clone();
         move |event: &MouseUpEvent, phase, window, cx| {
-            if phase == DispatchPhase::Bubble
+            // The editor keeps the end of a double click to itself.
+            let is_heard_first = event.click_count > 1;
+            if (phase == DispatchPhase::Capture) == is_heard_first
                 && let Some(note) = note_of(&editor, cx)
             {
                 note.update(cx, |note, cx| note.release(event, window, cx));
@@ -199,7 +219,36 @@ pub(crate) enum Stage {
     Answered(Answer),
     /// Another part of the note says it, and that may be about something else.
     Elsewhere(Range<usize>),
+    /// What the sign is in any note.
+    General,
     Silent,
+    /// The agent is asked.
+    Waiting,
+    Agent(AgentAnswer),
+    /// The agent cannot tell either.
+    Unsure,
+    Trouble(Problem),
+}
+
+/// What the agent said, which is never the note's word.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AgentAnswer {
+    pub name: Option<String>,
+    pub text: String,
+    /// The day it was kept with the note, if that was before this question.
+    pub kept_on: Option<String>,
+    pub is_just_kept: bool,
+}
+
+impl From<Entry> for AgentAnswer {
+    fn from(entry: Entry) -> Self {
+        Self {
+            name: entry.name,
+            text: entry.says,
+            kept_on: Some(entry.on),
+            is_just_kept: false,
+        }
+    }
 }
 
 /// The key that shows the place.
@@ -222,6 +271,15 @@ pub(crate) struct Visit {
 enum Pressed {
     Turn(isize),
     Confirm,
+}
+
+/// The button that is down on the page.
+struct Press {
+    at: Point<Pixels>,
+    /// On the chosen row while a question holds that.
+    is_on_held_row: bool,
+    /// What the question was about.
+    asked: Option<Sign>,
 }
 
 /// What a question shows, typeset.
@@ -264,7 +322,11 @@ pub(crate) struct Question {
     /// How the page was scrolled before the line made room for the foot.
     lifted: Option<[Point<f64>; 2]>,
     /// The note is not the one that was read.
-    is_stale: bool,
+    pub(crate) is_stale: bool,
+    /// Asks the agent for as long as it is here.
+    agent: Option<Task<()>>,
+    /// Which question to the agent it waits for.
+    number: usize,
 }
 
 /// An answer that stands in the note.
@@ -294,9 +356,16 @@ pub(crate) struct NoteAsked {
     pub(crate) writing: Option<Task<()>>,
     /// The steps that kept an answer here.
     pub(crate) steps: Vec<TransactionId>,
+    /// The steps that kept an answer in the second file, and those taken back.
+    pub(crate) kept_files: Vec<FileStep>,
+    pub(crate) undone_files: Vec<FileStep>,
     /// The line last asked about, and how the page was scrolled.
     last: Option<(Anchor, Point<f64>)>,
-    pressed_at: Option<Point<Pixels>>,
+    press: Option<Press>,
+    /// For the layer, which is asked while the editor is in an update.
+    is_open: Rc<Cell<bool>>,
+    /// How often the agent was asked.
+    number: usize,
     pub cuts: HashMap<SharedString, Option<Arc<Cut>>>,
     cutting: Option<Task<()>>,
     /// The pictures of signs that the window may hold.
@@ -347,6 +416,10 @@ impl NoteAsked {
             if matches!(event, EditorEvent::BufferEdited) {
                 if let Some(question) = &mut note.question {
                     question.is_stale = true;
+                    if question.stage == Stage::Waiting {
+                        question.agent = None;
+                        note.show(Stage::Silent, OLD_NOTE.into(), None, cx);
+                    }
                 }
                 note.cuts.clear();
                 note.find_kept(cx);
@@ -366,8 +439,12 @@ impl NoteAsked {
             asking: None,
             writing: None,
             steps: Vec::new(),
+            kept_files: Vec::new(),
+            undone_files: Vec::new(),
             last: None,
-            pressed_at: None,
+            press: None,
+            is_open: Rc::default(),
+            number: 0,
             cuts: HashMap::new(),
             cutting: None,
             painted: HashSet::new(),
@@ -407,6 +484,7 @@ impl NoteAsked {
         }
         if let Some(question) = &mut self.question
             && question.visit.is_none()
+            && !question.is_stale
         {
             question.start_again(String::new());
             self.changed(cx);
@@ -418,6 +496,20 @@ impl NoteAsked {
         let Some(bounds) = editor.read(cx).drawn_text().map(|drawn| drawn.bounds()) else {
             return;
         };
+        if let Some(meant) = row_meant(&editor, window, cx) {
+            let y = bounds_of(&editor, &meant.row, cx)
+                .unwrap_or(bounds)
+                .center()
+                .y;
+            self.read_note(window, cx, move |note, reading, window, cx| {
+                if let Some(editor) = note.editor.upgrade() {
+                    let line = line_of(&reading, &editor, &meant.row, cx);
+                    note.line_found(reading, Some(line), window, cx);
+                }
+            });
+            self.open(y, window, cx);
+            return;
+        }
         let id = window.window_handle().window_id();
         let pointer = cx.global::<Pointers>().0.get(&id).copied();
         let pointed = pointer
@@ -486,6 +578,8 @@ impl NoteAsked {
             waiting: Vec::new(),
             lifted: None,
             is_stale: false,
+            agent: None,
+            number: 0,
         });
         self.window = Some(window.window_handle());
         let focus = self.focus.clone();
@@ -582,10 +676,14 @@ impl NoteAsked {
         question.signs = signs;
         question.reading = Some(reading);
         if let Some(line) = &line {
+            let before = scrolled_down(&editor, cx);
+            choose_row(&editor, line.anchor..line.anchor, window, cx);
             let scroll = editor.update(cx, |editor, cx| editor.scroll_position(cx));
             self.last = Some((line.anchor, scroll));
             if let Some(bounds) = line.bounds(&editor, cx) {
-                question.y = bounds.center().y;
+                // It was drawn before the page moved for the row.
+                let moved = scrolled_down(&editor, cx) - before;
+                question.y = bounds.center().y - self.line_height * moved as f32;
             }
         }
         question.line = line;
@@ -671,7 +769,7 @@ impl NoteAsked {
                 if shown.is_none() && question.typed.trim().is_empty() {
                     return;
                 }
-                self.answer(&reading, shown, cx);
+                self.answer(&reading, shown, window, cx);
             }
             Stage::Answered(answer) => {
                 if question.is_stale {
@@ -688,7 +786,19 @@ impl NoteAsked {
                     None => self.say(NO_PLACE, cx),
                 }
             }
-            Stage::Elsewhere(_) | Stage::Silent => {}
+            Stage::Elsewhere(_) | Stage::General | Stage::Silent => {
+                self.ask_agent(Duration::ZERO, window, cx);
+            }
+            Stage::Trouble(problem) => match problem {
+                Problem::NotInstalled | Problem::TooOld => cx.open_url(INSTALL_PAGE),
+                Problem::SignedOut => self.sign_in(window, cx),
+                _ => self.ask_agent(Duration::ZERO, window, cx),
+            },
+            Stage::Agent(answer) => {
+                let answer = answer.clone();
+                self.keep_answer(&answer, window, cx);
+            }
+            Stage::Waiting | Stage::Unsure => {}
         }
     }
 
@@ -699,7 +809,13 @@ impl NoteAsked {
         self.changed(cx);
     }
 
-    fn answer(&mut self, reading: &Rc<Reading>, sign: Option<Sign>, cx: &mut Context<Self>) {
+    fn answer(
+        &mut self,
+        reading: &Rc<Reading>,
+        sign: Option<Sign>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let now = cx.background_executor().now();
         let come = lasting(COME, cx);
         let is_still = cx.reduce_motion();
@@ -707,31 +823,52 @@ impl NoteAsked {
             return;
         };
         let at = question.line.as_ref().map_or(0, |line| line.at);
+        let can_ask = answerer(editor.read(cx), cx).is_some();
+        let offer = if can_ask { ENTER_ASKS } else { "" };
         let reply = match &sign {
             Some(sign) => reading.answer(sign, at),
-            None => Reply::Silent,
+            None => {
+                let kept = reading.kept(&signs::key(&question.typed));
+                kept.map_or(Reply::Silent, |entry| Reply::Kept(entry.clone()))
+            }
         };
         question.asked = sign;
+        if let Reply::Kept(entry) = &reply {
+            self.show_agent(entry.clone().into(), cx);
+            return;
+        }
+        if reply == Reply::Silent && can_ask && question.asked.is_some() {
+            self.ask_agent(AGENT_AFTER, window, cx);
+            return;
+        }
+        let mut general = None;
         let (stage, place) = match reply {
             Reply::Says(answer) => {
                 let place = answer.place.clone();
                 (Stage::Answered(answer), place)
             }
             Reply::Elsewhere(place) => (Stage::Elsewhere(place.clone()), Some(place)),
-            Reply::Silent => (Stage::Silent, None),
+            Reply::General(words) => {
+                general = Some(formula_text(&words));
+                (Stage::General, None)
+            }
+            Reply::Kept(_) | Reply::Silent => (Stage::Silent, None),
         };
         let is_answer = matches!(stage, Stage::Answered(_));
         question.texts.answer = match &stage {
             Stage::Answered(answer) => Some(formula_text(&answer.words)),
-            Stage::Elsewhere(_) => Some(formula_text(
-                "This part of the note does not say it. Another one does:",
-            )),
-            Stage::Silent => Some(formula_text(SILENT)),
-            Stage::Asking => None,
+            Stage::Elsewhere(_) => Some(formula_text(ELSEWHERE)),
+            Stage::General => general,
+            _ => Some(formula_text(&format!("{SILENT}{offer}"))),
         };
         question.texts.place = match &place {
+            Some(place) if !is_answer && can_ask => {
+                let name = reading.name_of(place, at);
+                Some(formula_text(&format!("{name}.{offer}")))
+            }
             Some(place) => Some(formula_text(&reading.name_of(place, at))),
             None if is_answer => Some(formula_text("from the names kept with the note")),
+            None if stage == Stage::General => Some(formula_text(&format!("{GENERAL}{offer}"))),
             None => None,
         };
         question.said_at = place
@@ -747,6 +884,181 @@ impl NoteAsked {
         question.answer_show.go(1., begins, come, now);
         question.stage = stage;
         self.changed(cx);
+    }
+
+    // --- The agent ---
+
+    /// Shows something that no place of the note says.
+    fn show(&mut self, stage: Stage, words: String, line: Option<String>, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let come = lasting(COME, cx);
+        let Some(question) = &mut self.question else {
+            return;
+        };
+        question.texts.answer = Some(formula_text(&words));
+        question.texts.place = line.as_deref().map(formula_text);
+        question.said_at = None;
+        question.thread = None;
+        question.notice = None;
+        question.answer_show = Tween::still(0., now);
+        question.answer_show.go(1., now, come, now);
+        question.stage = stage;
+        self.changed(cx);
+    }
+
+    fn show_agent(&mut self, answer: AgentAnswer, cx: &mut Context<Self>) {
+        let (words, line) = (answer.text.clone(), answer.line(self.has_chat(cx)));
+        self.show(Stage::Agent(answer), words, Some(line), cx);
+    }
+
+    /// Asks the agent about the sign, `after` a while. What it said before is there at once.
+    fn ask_agent(&mut self, after: Duration, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(editor), Some(question)) = (self.editor.upgrade(), &mut self.question) else {
+            return;
+        };
+        let Some(answerer) = answerer(editor.read(cx), cx) else {
+            return;
+        };
+        if question.is_stale {
+            self.show(Stage::Silent, OLD_NOTE.into(), None, cx);
+            return;
+        }
+        if self.is_kept_from_view(cx) {
+            return self.go_home(window, cx);
+        }
+        let covered = self.covered(cx);
+        let Some(asked) = self
+            .question
+            .as_ref()
+            .and_then(|question| question.question_for_agent(&covered))
+        else {
+            // What was typed belongs to no line.
+            return self.show(Stage::Silent, SILENT.into(), None, cx);
+        };
+        let path = self.path_of_note(cx);
+        let known = recall(&path, &asked, cx);
+        if let Some(reply) = known {
+            self.show_reply(Ok(reply), cx);
+            return;
+        }
+        let Some(question) = &mut self.question else {
+            return;
+        };
+        self.number += 1;
+        let number = self.number;
+        question.number = number;
+        question.agent = Some(cx.spawn_in(window, async move |note, cx| {
+            if !after.is_zero() {
+                cx.background_executor().timer(after).await;
+            }
+            let asking = in_window(&note, cx, |note, window, cx| {
+                if note.is_kept_from_view(cx) || note.covered(cx) != covered {
+                    note.go_home(window, cx);
+                    return None;
+                }
+                Some(answerer.ask(asked.clone(), cx))
+            });
+            let Some(asking) = asking.flatten() else {
+                return;
+            };
+            let reply = asking.await;
+            in_window(&note, cx, |note, window, cx| {
+                if let Ok(reply) = &reply {
+                    remember(&path, &asked, reply, cx);
+                }
+                note.agent_replied(number, reply, window, cx);
+            });
+        }));
+        self.show(Stage::Waiting, ASKING.into(), None, cx);
+    }
+
+    pub(crate) fn agent_replied(
+        &mut self,
+        number: usize,
+        reply: Result<AgentReply, Problem>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let waits = self
+            .question
+            .as_ref()
+            .is_some_and(|question| question.number == number && question.stage == Stage::Waiting);
+        if !waits {
+            return;
+        }
+        if self.is_kept_from_view(cx) {
+            self.go_home(window, cx);
+            return;
+        }
+        self.show_reply(reply, cx);
+    }
+
+    fn show_reply(&mut self, reply: Result<AgentReply, Problem>, cx: &mut Context<Self>) {
+        match reply {
+            Ok(AgentReply::Says { name, text }) => {
+                let answer = AgentAnswer {
+                    name,
+                    text,
+                    kept_on: None,
+                    is_just_kept: false,
+                };
+                self.show_agent(answer, cx);
+            }
+            Ok(AgentReply::Unsure) => {
+                let has_chat = self.has_chat(cx);
+                let words = if has_chat { UNSURE_OR_CHAT } else { UNSURE };
+                self.show(Stage::Unsure, words.into(), None, cx);
+            }
+            Err(problem) => {
+                let line = trouble_now(&problem);
+                self.show(Stage::Trouble(problem), line, None, cx);
+            }
+        }
+    }
+
+    /// Where the note is on the disk, or nothing.
+    pub(crate) fn path_of_note(&self, cx: &App) -> String {
+        let path = self.editor.upgrade().and_then(|editor| {
+            let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
+            Some(buffer.read(cx).file()?.as_local()?.abs_path(cx))
+        });
+        path.map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
+    /// What of the note is covered in this view of it.
+    pub(crate) fn covered(&self, cx: &mut App) -> Vec<Range<usize>> {
+        let Some(editor) = self.editor.upgrade() else {
+            return Vec::new();
+        };
+        editor.update(cx, |editor, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let mut covered = ranges_kept_from_view(editor)
+                .into_iter()
+                .map(|range| range.start.to_offset(&snapshot).0..range.end.to_offset(&snapshot).0)
+                .collect::<Vec<_>>();
+            if let Some(from) = covered_from(editor, cx) {
+                covered.push(from.to_offset(&snapshot).0..snapshot.len().0);
+            }
+            covered
+        })
+    }
+
+    /// Opens the page of the program in the browser, from a terminal of the app.
+    fn sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let workspace = self
+            .editor
+            .upgrade()
+            .and_then(|editor| editor.read(cx).workspace());
+        let Some(workspace) = workspace else {
+            return;
+        };
+        let program = find().unwrap_or_else(|| "claude".into());
+        workspace.update(cx, |workspace, cx| {
+            workspace
+                .spawn_in_terminal(sign_in_task(&program), window, cx)
+                .detach();
+        });
     }
 
     pub(crate) fn erase(&mut self, cx: &mut Context<Self>) {
@@ -938,6 +1250,7 @@ impl NoteAsked {
         question.show.go(0., now, lasts, now);
         question.dim.go(0., now, lasts, now);
         question.thread = None;
+        question.agent = None;
         if !lasts.is_zero() {
             let gone = cx.spawn(async move |note, cx| {
                 cx.background_executor().timer(lasts).await;
@@ -1022,10 +1335,15 @@ impl NoteAsked {
             question.lit = lit.as_ref().map(|sign| sign.key.clone());
             lit
         });
+        self.is_open.set(self.question.is_some());
         let shows_question = self.question.is_some() || self.going.is_some();
         let is_wanted = shows_question || !self.kept.is_empty() || self.returning.is_some();
-        let layer = (is_wanted && !self.is_hung)
-            .then(|| Rc::new(AskedLayer(cx.weak_entity())) as Rc<dyn PageLayer>);
+        let layer = (is_wanted && !self.is_hung).then(|| {
+            Rc::new(AskedLayer {
+                note: cx.weak_entity(),
+                is_open: self.is_open.clone(),
+            }) as Rc<dyn PageLayer>
+        });
         let starts = lit
             .as_ref()
             .map(|sign| self.places_in_text(sign, &editor, cx))
@@ -1080,10 +1398,11 @@ impl NoteAsked {
             .rows
             .iter()
             .filter(|row| !reading.study.formulas[row.formula].display)
-            .filter(|row| matches!(row.signs.as_slice(), [only] if only.key == sign.key))
             .filter(|row| {
                 let whole = signs::key(&reading.text[row.range.clone()]);
-                whole == signs::key(&row.signs[0].tex)
+                row.signs
+                    .iter()
+                    .any(|other| other.key == sign.key && signs::key(&other.tex) == whole)
             })
             .filter_map(|row| Some(anchor(&snapshot, row.range.start.checked_sub(1)?)))
             .collect()
@@ -1139,28 +1458,42 @@ impl NoteAsked {
     // --- The click ---
 
     fn press(&mut self, event: &MouseDownEvent, window: &Window, cx: &App) {
-        let is_plain = event.button == MouseButton::Left
-            && event.click_count == 1
-            && !event.modifiers.modified();
-        let is_on_page = self
-            .editor
-            .read_with(cx, |editor, _| {
-                // An open look of study, or what it carries under the pointer, has the click.
-                !layer_takes_click(editor, LayerOwner::Study, event.position, cx)
-                    && editor
-                        .drawn_text()
-                        .is_some_and(|drawn| drawn.is_hovered(window))
-            })
-            .unwrap_or(false);
-        self.pressed_at = (is_plain && is_on_page).then_some(event.position);
-    }
-
-    /// A click on a sign asks what it is, and one on anything else does nothing.
-    fn release(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(pressed) = self.pressed_at.take() else {
+        self.press = None;
+        let Some(editor) = self.editor.upgrade() else {
             return;
         };
-        let slipped = event.position - pressed;
+        let note = editor.read(cx);
+        let at = event.position;
+        let is_on_page = note
+            .drawn_text()
+            .is_some_and(|drawn| drawn.is_hovered(window));
+        if event.button != MouseButton::Left
+            || event.modifiers.modified()
+            || !is_on_page
+            // An open look of study, or what it carries under the pointer, has the click.
+            || layer_takes_click(note, LayerOwner::Study, at, cx)
+        {
+            return;
+        }
+        let is_on_held_row = self.question.is_some()
+            && chosen_row(note)
+                .and_then(|row| bounds_of(&editor, row, cx))
+                .is_some_and(|row| row.contains(&at));
+        let question = self.question.as_ref().filter(|_| is_on_held_row);
+        self.press = Some(Press {
+            at,
+            is_on_held_row,
+            asked: question.and_then(|question| question.asked.clone()),
+        });
+    }
+
+    /// A click on a sign of the chosen row asks what it is. The first click on a row chooses it,
+    /// so the second of a double click asks.
+    fn release(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(press) = self.press.take() else {
+            return;
+        };
+        let slipped = event.position - press.at;
         if slipped.x.abs().max(slipped.y.abs()) > px(SLIP)
             || self.question.is_some()
             || self.is_kept_from_view(cx)
@@ -1170,6 +1503,9 @@ impl NoteAsked {
         let Some(editor) = self.editor.upgrade() else {
             return;
         };
+        if !press.is_on_held_row && !was_pressed_when_chosen(editor.read(cx)) {
+            return;
+        }
         let position = event.position;
         let is_on_formula = formulas_on_page(&editor, cx)
             .iter()
@@ -1178,7 +1514,7 @@ impl NoteAsked {
             return;
         }
         self.read_note(window, cx, move |note, reading, window, cx| {
-            note.clicked(reading, position, window, cx);
+            note.clicked(reading, position, press.asked, window, cx);
         });
     }
 
@@ -1186,6 +1522,7 @@ impl NoteAsked {
         &mut self,
         reading: Rc<Reading>,
         position: Point<Pixels>,
+        asked: Option<Sign>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1238,6 +1575,10 @@ impl NoteAsked {
             in_window(&note, cx, |note, window, cx| {
                 let picture = cut.fit(picture);
                 if let Some(sign) = cut.sign_at(position, picture, scale).cloned() {
+                    // Once more on a letter of a derivative means the whole of that.
+                    let is_again = asked.is_some_and(|asked| asked.range == sign.range);
+                    let whole = is_again.then(|| reading.derivative_around(&sign)).flatten();
+                    let sign = whole.unwrap_or(sign);
                     note.ask_for(reading, sign, position, window, cx);
                 }
             });
@@ -1268,16 +1609,12 @@ impl NoteAsked {
             .find(|line| line.signs.iter().any(|other| other.range == sign.range));
         self.open(position.y, window, cx);
         self.line_found(reading.clone(), line, window, cx);
-        self.answer(&reading, Some(sign), cx);
+        self.answer(&reading, Some(sign), window, cx);
     }
 }
 
 /// How long the thread takes to the place that says it and back.
 pub(crate) const THREAD: Duration = Duration::from_millis(480);
-
-fn one_line(tex: &str) -> String {
-    tex.split_whitespace().collect::<Vec<_>>().join(" ")
-}
 
 /// Whether the text under the pointer has formulas in it at all. Asked before
 /// the note is read for a click.
@@ -1329,7 +1666,15 @@ fn scroll_by(editor: &Entity<Editor>, lines: f64, window: &mut Window, cx: &mut 
     });
 }
 
-fn second_file_of(editor: &Editor, cx: &App) -> Option<PathBuf> {
+/// How many lines of the page are above the window.
+fn scrolled_down(editor: &Entity<Editor>, cx: &mut App) -> f64 {
+    editor.update(cx, |editor, cx| {
+        let row = editor.scroll_position(cx).y;
+        editor.display_snapshot(cx).visual_y_for_row(row)
+    })
+}
+
+pub(crate) fn second_file_of(editor: &Editor, cx: &App) -> Option<PathBuf> {
     let buffer = editor.buffer().read(cx).as_singleton()?;
     let path = buffer.read(cx).file()?.as_local()?.abs_path(cx);
     Some(path.with_extension("study"))
@@ -1347,6 +1692,50 @@ impl Question {
         self.thread = None;
         self.texts = Texts::default();
         self.hold = Hold::Free;
+        self.agent = None;
+    }
+
+    /// The words under the answer.
+    pub(crate) fn set_line(&mut self, line: &str) {
+        self.texts.place = Some(formula_text(line));
+    }
+
+    /// The sign that was asked, or what was typed.
+    pub(crate) fn tex(&self) -> String {
+        match &self.asked {
+            Some(sign) => one_line(&sign.tex),
+            None => self.typed.trim().to_string(),
+        }
+    }
+
+    /// Where it was asked. In a long paragraph that is where the sign stands.
+    fn at(&self) -> Option<usize> {
+        let own = self.asked.as_ref().map(|asked| asked.range.start);
+        let Some(line) = &self.line else {
+            return own;
+        };
+        let is_on_line = |at: &usize| line.signs.iter().any(|sign| sign.range.start == *at);
+        own.filter(is_on_line).or(Some(line.at))
+    }
+
+    pub(crate) fn question_for_agent(&self, covered: &[Range<usize>]) -> Option<AgentQuestion> {
+        let reading = self.reading.as_ref()?;
+        Some(sent::question(
+            reading,
+            Some(self.tex()),
+            self.at()?,
+            covered,
+        ))
+    }
+
+    /// The sign with the row that its answer is kept for: the one it was asked at, or else its own.
+    pub(crate) fn sign_and_row(&self) -> Option<(String, String)> {
+        let reading = self.reading.as_ref()?;
+        let row = reading.row_at(self.at()?).or_else(|| {
+            let asked = self.asked.as_ref()?;
+            reading.row_at(asked.range.start)
+        })?;
+        Some((self.tex(), one_line(&reading.text[row.range.clone()])))
     }
 
     /// The sign that Enter would ask for.
@@ -1378,10 +1767,14 @@ impl Question {
             .find(|sign| sign.range == asked.range)
             .or_else(|| line.signs.iter().find(|sign| sign.key == asked.key))
             .or_else(|| line.signs.first());
-        let Some(sign) = sign else {
-            return Some(Spot::Line(line.at));
+        let formula = match sign {
+            Some(sign) => &reading.study.formulas[reading.formula_in(&sign.range)?],
+            // A row of numbers is still no line of words.
+            None => match reading.formula_in(&(line.at..line.at)) {
+                Some(formula) => &reading.study.formulas[formula],
+                None => return Some(Spot::Line(line.at)),
+            },
         };
-        let formula = &reading.study.formulas[reading.formula_in(&sign.range)?];
         let dollars = if formula.display { 2 } else { 1 };
         let range = formula.range.start.checked_sub(dollars)?..formula.range.end + dollars;
         Some(if formula.display {
@@ -1464,7 +1857,10 @@ impl EntityInputHandler for NoteAsked {
     }
 }
 
-struct AskedLayer(WeakEntity<NoteAsked>);
+struct AskedLayer {
+    note: WeakEntity<NoteAsked>,
+    is_open: Rc<Cell<bool>>,
+}
 
 impl PageLayer for AskedLayer {
     fn draw(
@@ -1474,13 +1870,22 @@ impl PageLayer for AskedLayer {
         window: &mut Window,
         cx: &mut App,
     ) -> LayerElements {
-        self.0
+        self.note
             .update(cx, |note, cx| note.draw(page, editor, window, cx))
             .unwrap_or_default()
     }
 
+    /// The question is about that row until it closes.
+    fn row_line(&self, _: &App) -> RowLine {
+        if self.is_open.get() {
+            RowLine::Held
+        } else {
+            RowLine::Free
+        }
+    }
+
     fn dismiss(&self, window: &mut Window, cx: &mut App) -> bool {
-        self.0
+        self.note
             .update(cx, |note, cx| note.put_away(window, cx))
             .log_err()
             .unwrap_or(false)

@@ -8,7 +8,8 @@
 //! `cargo run -p suzuri_study --example study_stills -- FOLDER`, from inside the checkout, which
 //! it reads the assets from. With `STILLS_BOOK=1` it draws a derivation that is set like a page of
 //! a book instead, and a step whose reason is out of sight. `STILLS_WIDTH` is the width of the
-//! window, and `STILLS_THEME` is `night` or `day` for only one of them.
+//! window, `STILLS_THEME` is `night` or `day` for only one of them, and `STILLS_SHELF=1` leaves
+//! out all but the names of fractions.
 
 #[cfg(target_os = "linux")]
 fn main() -> anyhow::Result<()> {
@@ -245,6 +246,95 @@ $$
 
     const FAR_LOOKS: [Look; 1] = [("far", 0, &[(700, false), (1900, false)])];
 
+    /// Names over a row and under it: the signs of a numerator are shut in from below.
+    const SHELF: &str = r"# A shelf between two walls
+
+The shelf lies on two brackets, one at each wall. It carries books along all of its length, about as many on each metre as on the next.
+
+Neither bracket is nearer to the books than the other, so each of them carries half.
+
+$$
+R = \frac{qL}{2}
+$$
+
+A board on its edge bends far less than the same board laid flat, although it is no heavier.
+
+What counts is how high it stands, and that three times over.
+
+$$
+I = \frac{b h^3}{12} = 7
+$$
+
+Between the brackets the shelf sinks a little, most of all half way.
+
+How far it sinks at each place follows from the load on it and from what holds it at the ends.
+
+$$
+E I w(x) = \frac{q}{24} x^4 - \frac{q L}{12} x^3
+$$
+
+What is left is shared out once more, in parts that are themselves shares.
+
+There is one name for each of them.
+
+$$
+a = \frac{b}{\frac{c}{d}}
+$$
+
+That is all there is to know about a shelf.
+";
+
+    /// The first row once more, where nothing stands over it.
+    const SHELF_TOP: &str = r"$$
+R = \frac{qL}{2}
+$$
+
+Neither bracket is nearer to the books than the other, so each of them carries half.
+";
+
+    /// And beside its reason, like in a book.
+    const SHELF_BOOK: &str = r"# A shelf between two walls
+
+The shelf lies on two brackets, one at each wall. It carries books along all of its length, about as many on each metre as on the next.
+
+**Step 1, share the load.** Neither bracket is nearer to the books, so by symmetry each of them carries one half of all that lies on the shelf:
+
+$$
+R = \frac{qL}{2}
+$$
+
+**Step 2, say what holds it.** The board on its edge has this second moment:
+
+$$
+I = \frac{b h^3}{12} \tag{4}
+$$
+
+**Step 3.** What is left is shared once more:
+
+$$
+a = b c
+$$
+
+A board on its edge bends far less than the same board laid flat, although it is no heavier.
+";
+
+    const SHELF_NAMES: &str = r#"{"study": 1, "list": [
+        "R  what each bracket carries",
+        "q  load on each metre of shelf  value: $0.3\\,\\text{kN/m}$",
+        "L  length between the brackets  value: $1.2\\,\\text{m}$",
+        "I  how much its shape resists bending",
+        "b  how wide the board is  value: $18\\,\\text{mm}$",
+        "h  how high the board is  value: $200\\,\\text{mm}$",
+        "E  how stiff the wood is",
+        "w  how far it sinks",
+        "x  how far from the left wall",
+        "a  what each of them gets",
+        "c  the first share",
+        "d  the second share"
+    ], "rows": []}"#;
+
+    const SHELF_ROWS: [&str; 4] = ["shelf", "section", "sinks", "shares"];
+
     type Look = (&'static str, usize, &'static [(u64, bool)]);
 
     /// Which formula of the note is looked at, and the milliseconds after the look opened. Tab is
@@ -441,6 +531,7 @@ $$
             .unwrap_or(1180.);
         let is_book = std::env::var_os("STILLS_BOOK").is_some();
         let only = std::env::var("STILLS_THEME").ok();
+        let is_shelf = std::env::var_os("STILLS_SHELF").is_some();
         for (theme, file) in [("Suzuri Dark", "night"), ("Suzuri Light", "day")] {
             if only.as_ref().is_some_and(|only| only != file) {
                 continue;
@@ -465,6 +556,10 @@ $$
                 desk.book(&FAR_LOOKS, &folder, file)?;
                 continue;
             }
+            shelf(theme, width, &folder, file)?;
+            if is_shelf {
+                continue;
+            }
             let mut desk = Desk::open(theme, width, NOTE, STUDY, &folder)?;
             let mut rows = Vec::new();
             for (formula, name) in MOVES.iter().enumerate() {
@@ -475,10 +570,28 @@ $$
             let mut desk = Desk::open(theme, width, NAMED, NAMES, &folder)?;
             let mut rows = Vec::new();
             for (formula, name) in NAMED_ROWS.iter().enumerate() {
-                rows.push(desk.named(width, formula, name, file)?);
+                rows.push(desk.named(width, formula, name, &folder, file)?);
             }
             sheet(&rows).save(folder.join(format!("names-{file}.png")))?;
         }
+        Ok(())
+    }
+
+    /// The names of fractions, where there is room over them, where there is none, and beside a
+    /// reason.
+    fn shelf(theme: &'static str, width: f32, folder: &Path, file: &str) -> Result<()> {
+        let mut rows = Vec::new();
+        for (note, names) in [
+            (SHELF, SHELF_ROWS.as_slice()),
+            (SHELF_TOP, &["top"]),
+            (SHELF_BOOK, &["beside", "numbered", "low"]),
+        ] {
+            let mut desk = Desk::open(theme, width, note, SHELF_NAMES, folder)?;
+            for (formula, name) in names.iter().enumerate() {
+                rows.push(desk.named(width, formula, name, folder, file)?);
+            }
+        }
+        sheet(&rows).save(folder.join(format!("fractions-{file}.png")))?;
         Ok(())
     }
 
@@ -800,6 +913,7 @@ $$
             width: f32,
             formula: usize,
             name: &str,
+            folder: &Path,
             theme: &str,
         ) -> Result<RgbaImage> {
             let formulas = self.formulas();
@@ -830,7 +944,7 @@ $$
                         && drawn.picture.top() - figure.bottom() < px(100.)
                 })
                 .map(|figure| figure.top())
-                .fold(drawn.picture.top() - px(30.), Pixels::min);
+                .fold(drawn.picture.top() - px(190.), Pixels::min);
             let crop = |shot: &RgbaImage| {
                 let left = (drawn.seen.left().as_f32() - 8.).max(0.) * scale;
                 let right = (width - 8.) * scale;
@@ -858,7 +972,12 @@ $$
                 if is_tab {
                     self.tab()?;
                 } else {
-                    stills.push(crop(&self.shot()?));
+                    let still = crop(&self.shot()?);
+                    if time >= 900 {
+                        let file = format!("{theme}-names-{name}-{time:04}.png");
+                        still.save(folder.join(file))?;
+                    }
+                    stills.push(still);
                 }
             }
             self.space(false)?;

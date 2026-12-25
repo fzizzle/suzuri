@@ -22,6 +22,8 @@ use crate::read::Sign;
 /// A formula cut at its signs.
 pub(crate) struct Cut {
     pieces: Pieces,
+    /// Where each of the signs is in the text that was cut. Some are parts of others.
+    marks: Vec<Range<usize>>,
     signs: Vec<Sign>,
 }
 
@@ -69,7 +71,11 @@ pub(crate) fn cut(
         font_size: 64.,
     };
     let pieces = math_render::cut(drawn, style, &theme, marks)?;
-    Some(Cut { pieces, signs })
+    Some(Cut {
+        pieces,
+        marks: marks.to_vec(),
+        signs,
+    })
 }
 
 /// Where a place of the note is in the text the page drew, which can have other
@@ -214,13 +220,8 @@ impl Cut {
         lit: Hsla,
     ) -> Option<Lit> {
         let placed = Placed::new(&self.pieces, picture, scale);
-        let is_meant = |piece: &usize| {
-            self.pieces.signs[*piece]
-                .mark
-                .and_then(|mark| self.signs.get(mark))
-                .is_some_and(|sign| sign.key == key)
-        };
-        let (meant, rest): (Vec<_>, Vec<_>) = (0..self.pieces.signs.len()).partition(is_meant);
+        let is_lit = self.lit_pieces(key);
+        let (meant, rest): (Vec<_>, Vec<_>) = (0..is_lit.len()).partition(|piece| is_lit[*piece]);
         if meant.is_empty() {
             return None;
         }
@@ -242,6 +243,25 @@ impl Cut {
             ),
             pictures,
         })
+    }
+
+    /// Which pieces the sign with this key is made of.
+    pub fn lit_pieces(&self, key: &str) -> Vec<bool> {
+        let wanted = (self.marks.iter().zip(&self.signs))
+            .filter(|(_, sign)| sign.key == key)
+            .map(|(mark, _)| mark)
+            .collect::<Vec<_>>();
+        // A piece is told by the smallest sign it is in, and that can be a part of the wanted one.
+        let is_meant = |mark: Option<usize>| {
+            mark.and_then(|mark| self.marks.get(mark))
+                .is_some_and(|mark| {
+                    wanted
+                        .iter()
+                        .any(|wanted| wanted.start <= mark.start && mark.end <= wanted.end)
+                })
+        };
+        let pieces = self.pieces.signs.iter();
+        pieces.map(|piece| is_meant(piece.mark)).collect()
     }
 
     fn picture(&self, pieces: &[usize], placed: Placed) -> Option<Picture> {

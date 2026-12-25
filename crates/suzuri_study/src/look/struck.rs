@@ -59,6 +59,8 @@ struct Cancel {
     body: Range<usize>,
     /// With a power or an index behind it, which may be the number of its reason.
     all: Range<usize>,
+    /// What stands at the tip of an arrow through it, without its braces.
+    reason: Option<Range<usize>>,
     way: Stroked,
 }
 
@@ -95,12 +97,27 @@ fn argument(text: &str) -> Option<usize> {
     Some(before + length)
 }
 
+/// What is in an argument, without the white space and the braces around it.
+fn inside(source: &str, argument: Range<usize>) -> Option<Range<usize>> {
+    let text = source.get(argument.clone())?.trim();
+    let has_braces = text.starts_with('{');
+    let text = if has_braces {
+        text.get(1..text.len() - 1)?
+    } else {
+        text
+    };
+    let words = text.trim();
+    let start = argument.end - usize::from(has_braces) - text.trim_start().len();
+    (!words.is_empty()).then(|| start..start + words.len())
+}
+
 fn cancels(source: &str) -> Vec<Cancel> {
     let mut found = Vec::new();
     for (at, _) in source.match_indices('\\') {
         let rest = &source[at..];
         let command = [
             (r"\cancel", Stroked::Up),
+            (r"\cancelto", Stroked::Up),
             (r"\bcancel", Stroked::Down),
             (r"\xcancel", Stroked::Both),
         ]
@@ -112,10 +129,19 @@ fn cancels(source: &str) -> Vec<Cancel> {
         let Some((command, way)) = command else {
             continue;
         };
-        let Some(length) = argument(&rest[command.len()..]) else {
+        let mut start = at + command.len();
+        let mut reason = None;
+        if command == r"\cancelto" {
+            let Some(length) = argument(&source[start..]) else {
+                continue;
+            };
+            reason = inside(source, start..start + length);
+            start += length;
+        }
+        let Some(length) = argument(&source[start..]) else {
             continue;
         };
-        let body = at..at + command.len() + length;
+        let body = at..start + length;
         let mut end = body.end;
         while let Some(script) = source[end..].trim_start().strip_prefix(['^', '_']) {
             let Some(length) = argument(script) else {
@@ -126,6 +152,7 @@ fn cancels(source: &str) -> Vec<Cancel> {
         found.push(Cancel {
             all: at..end,
             body,
+            reason,
             way,
         });
     }
@@ -160,6 +187,7 @@ fn cancels_of(formula: &Formula, row: usize) -> Vec<Cancel> {
         .map(|cancel| Cancel {
             body: formula.in_note(&cancel.body),
             all: formula.in_note(&cancel.all),
+            reason: cancel.reason.map(|reason| formula.in_note(&reason)),
             way: cancel.way,
         })
         .filter(|cancel| row.range.start <= cancel.body.start && cancel.body.end <= row.range.end)
@@ -187,14 +215,20 @@ fn pieces_of(lean: &Lean, formula: &Formula, row: usize) -> Vec<Piece> {
             |cancel: &&Cancel| cancel.all.start <= range.start && range.end <= cancel.all.end;
         let around = cancels.iter().filter(holds);
         let piece = match around.min_by_key(|cancel| cancel.all.len()) {
-            Some(cancel) => Piece {
-                range: cancel.all.clone(),
-                end: if range.start >= cancel.body.end {
-                    End::Words(range, cancel.way)
-                } else {
-                    End::Tip(cancel.way)
-                },
-            },
+            Some(cancel) => {
+                let is_reason = range.start >= cancel.body.end
+                    || cancel.reason.as_ref().is_some_and(|reason| {
+                        reason.start <= range.start && range.end <= reason.end
+                    });
+                Piece {
+                    range: cancel.all.clone(),
+                    end: if is_reason {
+                        End::Words(range, cancel.way)
+                    } else {
+                        End::Tip(cancel.way)
+                    },
+                }
+            }
             None => Piece {
                 range,
                 end: End::Middle,
@@ -246,6 +280,7 @@ pub(super) fn cut_at(study: &Study, formula: usize) -> Vec<Range<usize>> {
         );
         for cancel in cancels_of(read, row) {
             ranges.extend([cancel.all, cancel.body]);
+            ranges.extend(cancel.reason);
         }
     }
     ranges
@@ -937,7 +972,7 @@ impl Struck {
             grown: covered,
             margin: 16. * laid.unit,
         };
-        let mut strokes = paint::cover(laid.cover, boxes, scale, page, covered, None, growth);
+        let mut strokes = paint::cover(&[laid.cover], boxes, scale, page, covered, None, growth);
         strokes.push(Stroke::Fill {
             corners: Corners::default(),
             bounds: laid.row.dilate(1.),
@@ -1119,10 +1154,12 @@ fn middle(ends: &[Vec<Point<f32>>]) -> f32 {
 struct Placed {
     /// In [`Row::parts`].
     part: usize,
+    /// Where an arrow goes through it, only that.
     signs: Vec<usize>,
     /// The signs that the rope ends at instead, and the way the piece is struck.
     words: Option<Vec<usize>>,
     way: Option<Stroked>,
+    is_arrow: bool,
 }
 
 impl Placed {
@@ -1139,6 +1176,10 @@ impl Placed {
             Stroked::Down => !is_above,
             Stroked::Both => true,
         };
+        if self.is_arrow && is_above {
+            // On its head, away from the words that the tip points to.
+            return vec![point(around.right() - 3. * unit, around.top())];
+        }
         let x = if is_right {
             around.right() - unit
         } else {
@@ -1210,11 +1251,15 @@ impl Row {
         let mut lines = HashSet::new();
         let mut spans = Vec::new();
         let mut in_terms = HashSet::new();
+        let mut arrows = Vec::new();
         for cancel in cancels_of(formula, row) {
-            let body = signs_in(&cancel.body)?;
+            let mut body = signs_in(&cancel.body)?;
+            // What stands at the tip of an arrow is beyond it.
+            let reason = cancel.reason.as_ref().and_then(signs_in);
+            body.retain(|sign| !reason.iter().flatten().any(|other| other == sign));
             let all = signs_in(&cancel.all)?;
             struck.extend(all.iter().copied());
-            in_terms.extend(all);
+            in_terms.extend(all.iter().copied());
             // The line through a term is as large as all of it.
             let around = side.box_of(&body)?.size;
             let (line, rest): (Vec<_>, Vec<_>) = body.into_iter().partition(|&sign| {
@@ -1222,14 +1267,20 @@ impl Row {
                 one.width >= 0.93 * around.width && one.height >= 0.93 * around.height
             });
             if !rest.is_empty() {
-                spans.extend(inner(&rest).map(|span| (span, Beside::Term)));
-                lines.extend(line);
+                // A power behind it, or what stands at the tip, goes where the term goes.
+                let term = all.into_iter().filter(|sign| !line.contains(sign));
+                let span = inner(&term.collect::<Vec<_>>());
+                spans.extend(span.map(|span| (span, Beside::Term)));
+                lines.extend(line.iter().copied());
+                if cancel.reason.is_some() && !line.is_empty() {
+                    arrows.push((cancel.all, line));
+                }
             }
         }
         let mut pieces = Vec::new();
         for (index, reason) in reasons.iter().enumerate() {
             for piece in &reason.pieces {
-                let signs = signs_in(&piece.range)?;
+                let mut signs = signs_in(&piece.range)?;
                 let body = signs.iter().copied().filter(|sign| !lines.contains(sign));
                 let span = inner(&body.collect::<Vec<_>>())?;
                 spans.push((span, Beside::Term));
@@ -1242,7 +1293,21 @@ impl Row {
                     End::Tip(way) | End::Words(_, way) => Some(way),
                     End::Middle => None,
                 };
-                pieces.push((index, span, signs, words, way));
+                let arrow = arrows.iter().find(|(term, _)| *term == piece.range);
+                if let Some((_, arrow)) = arrow {
+                    signs.clone_from(arrow);
+                }
+                pieces.push((
+                    span,
+                    index,
+                    Placed {
+                        part: 0,
+                        signs,
+                        words,
+                        way,
+                        is_arrow: arrow.is_some(),
+                    },
+                ));
             }
         }
         // The number of a reason over its term is a part of that.
@@ -1297,14 +1362,12 @@ impl Row {
             let part = part_at(side.sign_box(sign).center().x);
             parts.get_mut(part)?.push(sign);
         }
-        pieces.sort_by(|a, b| (a.1.0 + a.1.1).total_cmp(&(b.1.0 + b.1.1)));
+        pieces.sort_by(|(a, ..), (b, ..)| (a.0 + a.1).total_cmp(&(b.0 + b.1)));
         let mut groups: Vec<Group> = Vec::new();
-        for (reason, span, signs, words, way) in pieces {
+        for (span, reason, piece) in pieces {
             let piece = Placed {
                 part: part_at((span.0 + span.1) / 2.),
-                signs,
-                words,
-                way,
+                ..piece
             };
             match groups.last_mut() {
                 Some(group) if group.reason == reason => group.pieces.push(piece),
@@ -1412,7 +1475,27 @@ mod tests {
                 (r"\xcancel{\{ c}", r"\xcancel{\{ c}", Stroked::Both),
             ]
         );
-        assert_eq!(cancels(r"\cancelto{0}{x} + \cancel{a"), []);
+        for (source, reason, body) in [
+            (r"\cancelto{0}{x}", Some("0"), r"\cancelto{0}{x}"),
+            (
+                r"\cancelto{ (1) }{a_{b}}^2",
+                Some("(1)"),
+                r"\cancelto{ (1) }{a_{b}}",
+            ),
+            (r"\cancelto 0 x + y", Some("0"), r"\cancelto 0 x"),
+            (r"\cancelto{}{x}", None, r"\cancelto{}{x}"),
+        ] {
+            let found = cancels(source);
+            let [one] = found.as_slice() else {
+                panic!("{source}: {found:?}");
+            };
+            assert_eq!(one.reason.clone().map(|reason| &source[reason]), reason);
+            assert_eq!(&source[one.body.clone()], body);
+            assert_eq!(one.way, Stroked::Up);
+        }
+        for source in [r"\cancelto{0}", r"\cancelto{0", r"\cancel{a"] {
+            assert_eq!(cancels(source), []);
+        }
     }
 
     #[test]
@@ -1433,19 +1516,15 @@ mod tests {
                     .iter()
                     .fold(row, |row, name| row.replace(name, ""))
             };
-            // Struck terms are written `!x`, and each row is a formula of its own.
+            // Struck terms are written `!x`, those with an arrow `?x`, and each row is a formula of its own.
+            let struck = |row: &str| row.replace('!', r"\cancel ").replace('?', r"\cancelto 0 ");
             let note = rows
                 .iter()
-                .map(|row| {
-                    format!(
-                        "$${}$$\n\nWith $x$:\n\n",
-                        plain(row).replace('!', r"\cancel ")
-                    )
-                })
+                .map(|row| format!("$${}$$\n\nWith $x$:\n\n", struck(&plain(row))))
                 .collect::<String>();
             let entries = rows
                 .iter()
-                .map(|row| serde_json::json!({"row": row.replace('!', r"\cancel ")}))
+                .map(|row| serde_json::json!({"row": struck(row)}))
                 .collect::<Vec<_>>();
             let file = serde_json::json!({"study": 1, "rows": entries}).to_string();
             let study = crate::read(&note, &file);
@@ -1475,6 +1554,10 @@ mod tests {
         // All with the name light, but for one that is struck.
         let row = "r + @a{s} + @a{v} + @a{!t}";
         assert_eq!(left(&[row, "@a{u} = 0"], "r"), is("s v", "u"));
+        assert_eq!(
+            left(&["r + @a{s} + @a{?t}", "@a{u} = 0"], "r"),
+            is("s", "u")
+        );
         // One that has a reason goes.
         assert_eq!(left(&["r + @a{s} + !t", "@a{u} = 0"], "s"), None);
         // Another name, one of the tool, and what came from outside.

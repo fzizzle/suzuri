@@ -22,6 +22,8 @@ mod model_search;
 mod model_selector;
 mod model_selector_popover;
 mod profile_selector;
+// SUZURI: a chat about a sign of a note, from the page.
+mod suzuri_chat_about_note;
 // SUZURI: "Open Thread in Claude Code" in the agent panel menu.
 mod suzuri_open_in_claude_code;
 mod system_notifications;
@@ -88,6 +90,7 @@ pub use external_source_prompt::ExternalSourcePrompt;
 pub(crate) use mode_selector::ModeSelector;
 pub(crate) use model_selector::ModelSelector;
 pub(crate) use model_selector_popover::ModelSelectorPopover;
+pub use suzuri_chat_about_note::open_chat_about_note;
 pub use thread_import::{
     AcpThreadImportOnboarding, CrossChannelImportOnboarding, ThreadImportModal,
     channels_with_threads, import_threads_from_other_channels,

@@ -390,6 +390,11 @@ impl CommandPaletteDelegate {
         _: &mut Context<Picker<Self>>,
     ) {
         self.updating_matches.take();
+        // SUZURI: a row chosen for other words, as by a pointer resting on the list, is not the
+        // one that is meant now.
+        if query != self.latest_query {
+            self.selected_ix = 0;
+        }
         self.latest_query = query;
 
         let mut new_matches = Vec::new();
@@ -1778,6 +1783,28 @@ mod tests {
         cx.background_executor.run_until_parked();
         palette.read_with(cx, |palette, cx| {
             assert_eq!(palette.query(cx), "editor: open");
+        });
+    }
+
+    #[gpui::test]
+    async fn test_new_words_choose_the_best_match_again(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        let project = Project::test(app_state.fs.clone(), [], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+
+        let palette = open_palette_with_history(&workspace, &[], cx);
+        // A pointer that rests over the list chooses the row under it.
+        palette.update_in(cx, |palette, window, cx| {
+            palette.set_hovered_index(5, window, cx)
+        });
+        cx.simulate_input("editor");
+        cx.background_executor.run_until_parked();
+
+        palette.read_with(cx, |palette, _| {
+            assert!(palette.delegate.matches.len() > 1);
+            assert_eq!(palette.delegate.selected_ix, 0);
         });
     }
 

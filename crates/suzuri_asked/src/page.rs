@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use editor::{Editor, display_map::ToDisplayPoint as _};
 use gpui::{App, Bounds, Entity, Pixels, Point, Window, point, px, size};
-use markdown_live_preview::{Thing, bounds_of, formulas_on_page, thing_containing};
+use markdown_live_preview::{Thing, ThingKind, bounds_of, formulas_on_page, thing_containing};
 use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _};
 
 use crate::read::{Reading, Sign};
@@ -124,9 +124,39 @@ pub(crate) fn lines_in_sight(
     lines
 }
 
+/// The line of a row that is meant, with all the signs that are written in it. A paragraph has those
+/// of all its lines.
+pub(crate) fn line_of(reading: &Reading, editor: &Entity<Editor>, row: &Thing, cx: &App) -> Line {
+    let snapshot = editor.read(cx).buffer().read(cx).snapshot(cx);
+    let range = row.range.start.to_offset(&snapshot).0..row.range.end.to_offset(&snapshot).0;
+    let signs = reading
+        .rows
+        .iter()
+        .flat_map(|row| &row.signs)
+        .filter(|sign| range.start <= sign.range.start && sign.range.end <= range.end)
+        .cloned()
+        .collect::<Vec<_>>();
+    let at = signs.first().map_or_else(
+        || {
+            // Inside of the dollars, so that it is known to be in a formula.
+            let formula = reading.formula_in(&range);
+            formula.map_or(range.start, |formula| {
+                range.start.max(reading.study.formulas[formula].range.start)
+            })
+        },
+        |first| first.range.start,
+    );
+    Line {
+        at,
+        anchor: anchor(&snapshot, at),
+        // In a long paragraph the question stands at the line of the first sign.
+        thing: (row.kind != ThingKind::Text).then(|| row.clone()),
+        signs,
+    }
+}
+
 /// Whether the line is a row of a formula on lines of its own.
 fn has_formula(line: &Line) -> bool {
-    use markdown_live_preview::ThingKind;
     line.thing.as_ref().is_some_and(|thing| {
         matches!(
             thing.kind,

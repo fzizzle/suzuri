@@ -526,12 +526,14 @@ impl ThemeSettings {
         if let Some(experimental_theme_overrides) = &self.experimental_theme_overrides {
             let mut theme = (*arc_theme).clone();
             ThemeSettings::modify_theme(&mut theme, experimental_theme_overrides);
+            crate::keep_selections_readable(&mut theme);
             arc_theme = Arc::new(theme);
         }
 
         if let Some(theme_overrides) = self.theme_overrides.get(arc_theme.name.as_ref()) {
             let mut theme = (*arc_theme).clone();
             ThemeSettings::modify_theme(&mut theme, theme_overrides);
+            crate::keep_selections_readable(&mut theme);
             arc_theme = Arc::new(theme);
         }
 

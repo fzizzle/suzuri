@@ -1,4 +1,4 @@
-//! The one thing here that writes into a note: an answer that is kept, and the
+//! The one thing here that writes into the note itself: an answer that is kept, and the
 //! same step taken back.
 //!
 //! It is written only when the note is what was read, in the editor and on the
@@ -84,6 +84,9 @@ impl NoteAsked {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.take_back_file(again, window, cx) {
+            return true;
+        }
         let Some(buffer) = self.buffer(cx) else {
             return false;
         };
@@ -108,7 +111,7 @@ impl NoteAsked {
         true
     }
 
-    fn buffer(&self, cx: &Context<Self>) -> Option<Entity<Buffer>> {
+    pub(crate) fn buffer(&self, cx: &Context<Self>) -> Option<Entity<Buffer>> {
         let editor = self.editor.upgrade()?;
         editor.read(cx).buffer().read(cx).as_singleton()
     }

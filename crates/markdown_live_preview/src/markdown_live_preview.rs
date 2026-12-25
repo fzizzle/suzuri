@@ -80,7 +80,7 @@ pub use page_layer::{
     set_page_layer, text_column, text_font,
 };
 /// For a picture of a note that another crate draws, so that the lamp lights it as on the page.
-pub use pdf_viewer::lamp_pictures::paint_figure;
+pub use pdf_viewer::lamp_pictures::{page_colors, paint_figure};
 pub use question_strip::{Question, questions as note_questions};
 pub use reading::{
     MeantBy, RowMeant, choose_row, chosen_row, is_page_on_its_way, let_go_of_row, row_meant,
@@ -618,10 +618,12 @@ fn attach_live_preview(
     let weak_editor = cx.weak_entity();
     subscriptions.push(editor.register_action::<editor::actions::Backspace>(
         move |_, _window, cx| {
-            if !clear_selected_table_cells(&weak_editor, cx)
-                && !delete_selected_table_unit(&weak_editor, cx)
-                && !delete_adjacent_citation(&weak_editor, false, cx)
-                && !delete_adjacent_to_block(&weak_editor, false, cx)
+            // These write to the text itself, past what a read-only editor refuses.
+            if takes_no_writing(&weak_editor, cx)
+                || !clear_selected_table_cells(&weak_editor, cx)
+                    && !delete_selected_table_unit(&weak_editor, cx)
+                    && !delete_adjacent_citation(&weak_editor, false, cx)
+                    && !delete_adjacent_to_block(&weak_editor, false, cx)
             {
                 cx.propagate();
             }
@@ -630,10 +632,12 @@ fn attach_live_preview(
     let weak_editor = cx.weak_entity();
     subscriptions.push(
         editor.register_action::<editor::actions::Delete>(move |_, _window, cx| {
-            if !clear_selected_table_cells(&weak_editor, cx)
-                && !delete_selected_table_unit(&weak_editor, cx)
-                && !delete_adjacent_citation(&weak_editor, true, cx)
-                && !delete_adjacent_to_block(&weak_editor, true, cx)
+            // These write to the text itself, past what a read-only editor refuses.
+            if takes_no_writing(&weak_editor, cx)
+                || !clear_selected_table_cells(&weak_editor, cx)
+                    && !delete_selected_table_unit(&weak_editor, cx)
+                    && !delete_adjacent_citation(&weak_editor, true, cx)
+                    && !delete_adjacent_to_block(&weak_editor, true, cx)
             {
                 cx.propagate();
             }
@@ -728,6 +732,7 @@ fn attach_live_preview(
     // cache lets a change on disk drop just that entry, and lets closing the
     // editor release every image it decoded.
     let image_cache = RetainAllImageCache::new(cx);
+    let drawing_cache = suzuri_ink::DrawingCache::new(cx);
     if let Some(project) = editor.project().cloned() {
         let bibliography = Bibliography::global(cx);
         Bibliography::ensure_project(&bibliography, &project, cx);
@@ -757,6 +762,7 @@ fn attach_live_preview(
         }
         subscriptions.push(cx.subscribe_in(&project, window, {
             let image_cache = image_cache.clone();
+            let drawing_cache = drawing_cache.clone();
             let bibliography = bibliography.clone();
             move |editor, project, event, window, cx| {
                 let project::Event::WorktreeUpdatedEntries(worktree_id, changes) = event else {
@@ -821,8 +827,18 @@ fn attach_live_preview(
                             // Matches how `resolve_image_source` keys the
                             // cache. A just-deleted file cannot be
                             // canonicalized; fall back to the literal path so
-                            // an exactly-spelled reference still evicts.
-                            images.push(std::fs::canonicalize(&absolute).unwrap_or(absolute));
+                            // an exactly-spelled reference still evicts. Forget
+                            // both spellings when they differ so an earlier
+                            // failed load on the uncanonicalized path retries.
+                            match std::fs::canonicalize(&absolute) {
+                                Ok(canonical) => {
+                                    if canonical != absolute {
+                                        images.push(absolute);
+                                    }
+                                    images.push(canonical);
+                                }
+                                Err(_) => images.push(absolute),
+                            }
                             images_moved |= *change != PathChange::Updated;
                         } else if is_note_extension(extension) {
                             created |=
@@ -856,12 +872,17 @@ fn attach_live_preview(
 
                 if !changed_images.is_empty() {
                     image_cache.update(cx, |image_cache, cx| {
-                        for path in changed_images {
+                        for path in &changed_images {
                             image_cache.remove(
                                 &Resource::Path(Arc::from(path.as_path())),
                                 window,
                                 cx,
                             );
+                        }
+                    });
+                    drawing_cache.update(cx, |drawing_cache, _| {
+                        for path in &changed_images {
+                            drawing_cache.forget(path);
                         }
                     });
                     if images_moved {
@@ -938,6 +959,7 @@ fn attach_live_preview(
         concealments: Vec::new(),
         source_for_command: Default::default(),
         image_cache,
+        drawing_cache,
         image_files: Default::default(),
         pdf_pages: pdf_page::PageStore::new(
             editor
@@ -986,6 +1008,7 @@ fn attach_live_preview(
         math_keys: HashSet::default(),
         math_line_styles: BTreeMap::new(),
         reveal_requires_focus: callout.is_some(),
+        version_of: None,
         focused: false,
         focus_awaits_mouse_up: false,
         question_strip: Default::default(),
@@ -1022,6 +1045,9 @@ struct LivePreviewAddon {
     /// Cache backing every local image this editor renders, so a file changed
     /// on disk can be evicted from it. See `register_editor`.
     image_cache: Entity<RetainAllImageCache>,
+    /// Cache backing every local SVG drawing this editor renders, adapting
+    /// colours for the current page theme and lamp state.
+    drawing_cache: Entity<suzuri_ink::DrawingCache>,
     image_files: note_files::ImageFiles,
     pdf_pages: Entity<pdf_page::PageStore>,
     diagrams: Entity<frames_page::NoteDiagrams>,
@@ -1104,6 +1130,8 @@ struct LivePreviewAddon {
     /// source only while `focused`, so the editor reads as a rendered
     /// document until it is clicked into.
     reveal_requires_focus: bool,
+    /// The note that this editor shows an older version of. See [`show_version_of`].
+    version_of: Option<PathBuf>,
     /// Tracked from the editor's focus events, and only while
     /// `reveal_requires_focus` is set.
     focused: bool,
@@ -1731,7 +1759,9 @@ impl InlineMarker {
     /// the rest of the line rendered.
     fn reveal_span(&self) -> &Range<Anchor> {
         match &self.kind {
-            InlineKind::Hide { reveal_span } => reveal_span,
+            InlineKind::Hide { reveal_span } | InlineKind::LineBreak { reveal_span, .. } => {
+                reveal_span
+            }
             // Math reveals when the selection touches the formula, so putting
             // the cursor in it hands back the LaTeX to edit.
             InlineKind::Bullet
@@ -1753,6 +1783,15 @@ enum InlineKind {
         /// The whole construct (e.g. `**bold**` including delimiters); the
         /// marker reveals when the selection touches this span.
         reveal_span: Range<Anchor>,
+    },
+    /// `<br>` and the space after it, which ends its row. See `line_break`.
+    LineBreak {
+        /// The line of the file: the mark shows while that one is edited.
+        reveal_span: Range<Anchor>,
+        /// Its `>`, which ends the row where the mark shows.
+        close: Range<Anchor>,
+        /// Not where the line of the file ends right after it anyway.
+        breaks: bool,
     },
     /// An unordered list marker, rendered as a bullet glyph.
     Bullet,
@@ -2312,6 +2351,15 @@ pub fn reveal_source_only_while_focused(
     });
 }
 
+/// Draws an older version of `note` as the note is drawn, in an editor that takes no writing.
+/// Its pictures and links are those of the note, and no source opens at the cursor.
+pub fn show_version_of(editor: &mut Editor, note: PathBuf, cx: &mut Context<Editor>) {
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.version_of = Some(note);
+    }
+    recompute(editor, cx);
+}
+
 fn is_enabled(addon: &LivePreviewAddon, cx: &App) -> bool {
     addon
         .enabled_override
@@ -2326,7 +2374,9 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
     // A callout's body is a read-only copy of part of the note, and drawing
     // it rendered is all it is for. A note whose file cannot be written is drawn as well, as
     // the copy of somebody else's note is not.
-    let renders = addon.callout.is_some() || editor.capability(cx) != Capability::ReadOnly;
+    let renders = addon.callout.is_some()
+        || addon.version_of.is_some()
+        || editor.capability(cx) != Capability::ReadOnly;
     let is_callout_body = addon.callout.is_some();
     let outer_definitions = addon
         .callout
@@ -2920,6 +2970,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         addon.decoration_passes += 1;
     }
     let image_cache = addon.image_cache.clone();
+    let drawing_cache = addon.drawing_cache.clone();
     let pdf_pages = addon.pdf_pages.clone();
     let diagrams = addon.diagrams.clone();
     let places = addon.places.clone();
@@ -3067,6 +3118,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             continue;
         }
         if reveal.reveals_inline(index) {
+            concealments.extend(line_break::shown(marker, look));
             inline_math.extend(math_rows::InlineMath::shown_as_source(marker));
             continue;
         }
@@ -3664,6 +3716,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 language_registry: language_registry.clone(),
                 project: project.clone(),
                 image_cache: image_cache.clone(),
+                drawing_cache: drawing_cache.clone(),
                 pdf_pages: pdf_pages.clone(),
                 diagrams: diagrams.clone(),
                 places: places.clone(),
@@ -3718,6 +3771,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     base_directory.clone(),
                     marker.indent_columns,
                     image_cache.clone(),
+                    drawing_cache.clone(),
                     diagram_tab::mermaid_diagram_source(&source),
                 )
             }
@@ -3819,6 +3873,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                                     space_before,
                                     space_after,
                                 },
+                                CellSegment::Break => CellPiece::Break,
                                 CellSegment::Math(source) => {
                                     let key = MathKey {
                                         source: SharedString::from(source.to_string()),
@@ -3858,6 +3913,9 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     weak_editor.clone(),
                     marker.range.clone(),
                     marker.indent_columns,
+                    base_directory.clone(),
+                    image_cache.clone(),
+                    drawing_cache.clone(),
                 )
             }
             BlockRenderKind::Image {
@@ -3888,6 +3946,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     image_destination(destination.as_deref(), &source).map(Cow::into_owned),
                     SharedString::from(alt.clone()),
                     image_cache.clone(),
+                    drawing_cache.clone(),
                 );
                 frames_page::look_beside_picture(
                     render,
@@ -4927,6 +4986,8 @@ enum MathEntry {
         /// disagree. Kept whatever the setting says, so that turning the
         /// number check on needs no new render.
         number_mismatch: Option<SharedString>,
+        /// Names its commands that are not known here, which stand in it in code letters.
+        unknown: Option<SharedString>,
         /// Where its rows are, if they can be told.
         rows: Arc<[RowPlace]>,
         /// Where its first row has its baseline and its equals signs.
@@ -5108,6 +5169,8 @@ fn render_math_entry(key: &MathKey) -> MathEntry {
     };
     match math_render::render_to_svg(&key.source, key.style, &theme) {
         Ok(rendered) => MathEntry::Ready {
+            unknown: (!rendered.unknown.is_empty())
+                .then(|| format!("Not known here: {}", rendered.unknown.join(", ")).into()),
             baseline_fraction: rendered.baseline_fraction(),
             width_em: rendered.width_em,
             height_em: rendered.height_em + rendered.depth_em,
@@ -5413,7 +5476,9 @@ fn fold_placeholder(
     // default placeholder text, whose visual is replaced by the rendered
     // element at its measured width.
     let collapsed_text = match &marker.kind {
-        InlineKind::Hide { .. } => Some(SharedString::new_static("")),
+        InlineKind::Hide { .. } | InlineKind::LineBreak { .. } => {
+            Some(SharedString::new_static(""))
+        }
         // The label stands in for the link in the display text, so soft
         // wrapping and the cursor's column math see the width that is drawn.
         InlineKind::Link { label, .. } => Some(placeholder_display_text(label)),
@@ -5423,8 +5488,13 @@ fn fold_placeholder(
         | InlineKind::Footnote { .. }
         | InlineKind::Math { .. } => None,
     };
+    if let InlineKind::LineBreak { breaks, .. } = marker.kind {
+        return line_break::hidden_placeholder(breaks);
+    }
     let render: Arc<dyn Send + Sync + Fn(_, _, &mut App) -> gpui::AnyElement> = match &marker.kind {
-        InlineKind::Hide { .. } => Arc::new(|_, _, _| Empty.into_any_element()),
+        InlineKind::Hide { .. } | InlineKind::LineBreak { .. } => {
+            Arc::new(|_, _, _| Empty.into_any_element())
+        }
         InlineKind::Bullet => Arc::new(|_, _, _| {
             at_editor_font_size(|font_size, cx| {
                 div()
@@ -5545,7 +5615,7 @@ fn fold_placeholder(
             let source = source.clone();
             let style = *style;
             let range = marker.range.clone();
-            Arc::new(move |fold_id, _, cx| {
+            Arc::new(move |fold_id: editor::display_map::FoldId, _, cx| {
                 let source = source.clone();
                 let editor = editor.clone();
                 let range = range.clone();
@@ -5567,6 +5637,7 @@ fn fold_placeholder(
                             width_em,
                             height_em,
                             number_mismatch,
+                            unknown,
                             ..
                         }) => {
                             let layout = InlineMathLayout::new(
@@ -5597,6 +5668,11 @@ fn fold_placeholder(
                                         .h(layout.height)
                                         .w(layout.width),
                                 )
+                                .children(number_check::unknown_word(
+                                    fold_id.clone(),
+                                    unknown.as_ref().filter(|_| !is_read),
+                                    layout.pad_top + layout.height,
+                                ))
                                 .children(number_check::mismatch_line(
                                     fold_id,
                                     number_mismatch.as_ref().filter(|_| !is_read),
@@ -5665,6 +5741,8 @@ fn hidden_placeholder() -> FoldPlaceholder {
 fn marker_content_key(kind: &InlineKind) -> u64 {
     match kind {
         InlineKind::Hide { .. } => 0,
+        InlineKind::LineBreak { breaks: true, .. } => line_break::BREAKS_CONTENT_KEY,
+        InlineKind::LineBreak { breaks: false, .. } => line_break::HIDDEN_CONTENT_KEY,
         InlineKind::Bullet => 1,
         InlineKind::Checkbox { checked, .. } => 2 + u64::from(*checked),
         // The label is what the placeholder draws, so a `[^1]` edited into
@@ -5749,6 +5827,12 @@ fn buffer_base_directory(editor: &Editor, cx: &App) -> Option<PathBuf> {
     {
         return callout.base_directory.clone();
     }
+    if let Some(note) = editor
+        .addon::<LivePreviewAddon>()
+        .and_then(|addon| addon.version_of.as_deref())
+    {
+        return note.parent().map(Path::to_path_buf);
+    }
     let buffer = editor.buffer().read(cx).as_singleton()?;
     let file = buffer.read(cx).file()?;
     let local = file.as_local()?;
@@ -5796,6 +5880,7 @@ fn render_markdown_block(
     base_directory: Option<PathBuf>,
     indent_columns: u32,
     image_cache: Entity<RetainAllImageCache>,
+    drawing_cache: Entity<suzuri_ink::DrawingCache>,
     diagram: Option<SharedString>,
 ) -> RenderBlock {
     Arc::new(move |block_cx| {
@@ -5848,6 +5933,7 @@ fn render_markdown_block(
         let range = range.clone();
         let base_directory = base_directory.clone();
         let image_cache = image_cache.clone();
+        let drawing_cache = drawing_cache.clone();
         let gutter_width =
             block_cx.margins.gutter.full_width() + block_cx.em_width * indent_columns as f32;
         // The scroll range can exceed the pane width because of other source
@@ -5877,7 +5963,12 @@ fn render_markdown_block(
             .child(
                 MarkdownElement::new(markdown.clone(), style)
                     .image_resolver(move |destination, _cx| {
-                        resolve_image_source(destination, base_directory.as_deref(), &image_cache)
+                        resolve_image_source(
+                            destination,
+                            base_directory.as_deref(),
+                            &image_cache,
+                            &drawing_cache,
+                        )
                     })
                     .paint_images_as(Rc::new(lamp_pictures::paint_figure))
                     // A click on the widget's own text never reaches the
@@ -6653,6 +6744,12 @@ fn record_drag_source(
         .log_err();
 }
 
+fn takes_no_writing(weak_editor: &WeakEntity<Editor>, cx: &App) -> bool {
+    weak_editor
+        .upgrade()
+        .is_some_and(|editor| editor.read(cx).read_only(cx))
+}
+
 /// Deletes a single character in buffer space when the deletion borders a
 /// rendered block widget, bypassing the editor's display-map-based deletion.
 ///
@@ -6797,8 +6894,12 @@ fn copy_selected_in_table(weak_editor: &WeakEntity<Editor>, cx: &mut App) -> boo
     copy_selected_table_cells(weak_editor, cx) || copy_selected_table_unit(weak_editor, cx)
 }
 
-/// Like [`copy_selected_in_table`]. Cells are emptied, a row or a column is deleted.
+/// Like [`copy_selected_in_table`]. Cells are emptied, a row or a column is deleted, but nothing in
+/// an editor that takes no writing.
 fn cut_selected_in_table(weak_editor: &WeakEntity<Editor>, cx: &mut App) -> bool {
+    if takes_no_writing(weak_editor, cx) {
+        return copy_selected_in_table(weak_editor, cx);
+    }
     let cut_cells =
         copy_selected_table_cells(weak_editor, cx) && clear_selected_table_cells(weak_editor, cx);
     cut_cells
@@ -7469,6 +7570,8 @@ enum CellSegment<'a> {
         space_after: bool,
     },
     Math(&'a str),
+    /// A `<br>`, where the cell has formulas: its pieces stand side by side.
+    Break,
 }
 
 /// Splits a cell's text around its `$...$` and `\(...\)` formulas, with the
@@ -7620,14 +7723,30 @@ fn closes_before_digit(text: &str, close_end: usize) -> bool {
         .is_some_and(|character| character.is_ascii_digit())
 }
 
+/// A run of text between two formulas, cut at its breaks.
 fn push_cell_text<'a>(segments: &mut Vec<CellSegment<'a>>, text: &'a str) {
+    let mut from = 0;
+    for mark in line_break::marks_in(text) {
+        push_cell_run(segments, &text[from..mark.start]);
+        // A break takes the space beside it.
+        if let Some(CellSegment::Text { space_after, .. }) = segments.last_mut() {
+            *space_after = false;
+        }
+        segments.push(CellSegment::Break);
+        from = mark.end;
+    }
+    push_cell_run(segments, &text[from..]);
+}
+
+fn push_cell_run<'a>(segments: &mut Vec<CellSegment<'a>>, text: &'a str) {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return;
     }
+    let is_after_break = matches!(segments.last(), Some(CellSegment::Break));
     segments.push(CellSegment::Text {
         text: trimmed,
-        space_before: text.starts_with(char::is_whitespace),
+        space_before: !is_after_break && text.starts_with(char::is_whitespace),
         space_after: text.ends_with(char::is_whitespace),
     });
 }
@@ -7666,6 +7785,8 @@ enum CellPiece {
         space_after: bool,
     },
     Math(MathKey),
+    /// What follows begins a new line.
+    Break,
 }
 
 fn render_cell_pieces(
@@ -7689,6 +7810,7 @@ fn render_cell_pieces(
             .child(markdown_element(markdown))
             .into_any_element();
     }
+    let has_breaks = pieces.iter().any(|piece| matches!(piece, CellPiece::Break));
     h_flex()
         .min_w_0()
         .flex_wrap()
@@ -7699,7 +7821,17 @@ fn render_cell_pieces(
             _ => this,
         })
         .children(pieces.iter().enumerate().map(|(index, piece)| {
-            match piece {
+            let begins_line = index
+                .checked_sub(1)
+                .and_then(|before| pieces.get(before))
+                .is_none_or(|before| matches!(before, CellPiece::Break));
+            let element = match piece {
+                // As wide as the cell, it takes a row of the pieces to itself, and what follows
+                // goes below. One at the start or after another one is an empty line.
+                CellPiece::Break => div()
+                    .w_full()
+                    .when(begins_line, |this| this.child(" "))
+                    .into_any_element(),
                 CellPiece::Text {
                     markdown,
                     space_before,
@@ -7736,6 +7868,7 @@ fn render_cell_pieces(
                                 width_em,
                                 height_em,
                                 number_mismatch,
+                                unknown,
                                 ..
                             }) => {
                                 let line_id = ElementId::Name(piece_id.clone());
@@ -7779,6 +7912,11 @@ fn render_cell_pieces(
                                             .h(layout.height)
                                             .w(layout.width),
                                     )
+                                    .children(number_check::unknown_word(
+                                        line_id.clone(),
+                                        unknown.as_ref().filter(|_| !look.is_reading()),
+                                        layout.pad_top + layout.height,
+                                    ))
                                     .children(number_check::mismatch_line(
                                         line_id,
                                         number_mismatch.as_ref(),
@@ -7799,7 +7937,25 @@ fn render_cell_pieces(
                     })
                     .into_any_element()
                 }
+            };
+            // A formula is less tall than a line of text. Where a cell has more lines than one,
+            // what begins a line goes with a sign that takes no width, as one item, so that
+            // the line is as tall as one of text.
+            if !has_breaks || !begins_line || matches!(piece, CellPiece::Break) {
+                return element;
             }
+            h_flex()
+                .min_w_0()
+                .child(
+                    div()
+                        .flex_none()
+                        .w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .child("\u{200b}"),
+                )
+                .child(element)
+                .into_any_element()
         }))
         .into_any_element()
 }
@@ -7818,6 +7974,9 @@ fn render_table_block(
     editor: WeakEntity<Editor>,
     table_range: Range<Anchor>,
     indent_columns: u32,
+    base_directory: Option<PathBuf>,
+    image_cache: Entity<RetainAllImageCache>,
+    drawing_cache: Entity<suzuri_ink::DrawingCache>,
 ) -> RenderBlock {
     let known_columns = reading::table::KnownColumns::default();
     Arc::new(move |block_cx| {
@@ -7871,7 +8030,19 @@ fn render_table_block(
             let text_pressed = text_pressed.clone();
             let right_clicked = right_clicked.clone();
             let pressed_markdown = markdown.clone();
+            let base_directory = base_directory.clone();
+            let image_cache = image_cache.clone();
+            let drawing_cache = drawing_cache.clone();
             let element = MarkdownElement::new(markdown.clone(), style.clone())
+                .image_resolver(move |destination, _cx| {
+                    resolve_image_source(
+                        destination,
+                        base_directory.as_deref(),
+                        &image_cache,
+                        &drawing_cache,
+                    )
+                })
+                .paint_images_as(Rc::new(lamp_pictures::paint_figure))
                 .on_url_click(move |url, window, cx| {
                     open_rendered_link(&editor, &url, None, window, cx)
                 })
@@ -9115,6 +9286,7 @@ fn render_image_block(
     destination: Option<String>,
     alt: SharedString,
     image_cache: Entity<RetainAllImageCache>,
+    drawing_cache: Entity<suzuri_ink::DrawingCache>,
 ) -> RenderBlock {
     Arc::new(move |block_cx| {
         let look = Look::of_weak(&editor, block_cx.app);
@@ -9185,11 +9357,11 @@ fn render_image_block(
         // exactly; a reference-style image whose label nothing defines falls
         // back to the markdown renderer.
         let resolved = match &image_path {
-            Some(path) => Some(cached_image_source(path, &image_cache)),
+            Some(path) => Some(cached_image_source(path, &image_cache, &drawing_cache)),
             None if file.is_some() => None,
-            None => destination
-                .as_deref()
-                .and_then(|destination| resolve_image_source(destination, None, &image_cache)),
+            None => destination.as_deref().and_then(|destination| {
+                resolve_image_source(destination, None, &image_cache, &drawing_cache)
+            }),
         };
         let muted = block_cx.app.theme().colors().text_muted;
         let preview_name: SharedString = destination
@@ -10742,6 +10914,7 @@ struct CalloutBodyEditor {
     language_registry: Option<Arc<LanguageRegistry>>,
     project: Option<Entity<Project>>,
     image_cache: Entity<RetainAllImageCache>,
+    drawing_cache: Entity<suzuri_ink::DrawingCache>,
     pdf_pages: Entity<pdf_page::PageStore>,
     diagrams: Entity<frames_page::NoteDiagrams>,
     places: Arc<parking_lot::Mutex<page::Places>>,
@@ -10959,6 +11132,7 @@ impl CalloutBodyEditor {
             attach_live_preview(&mut editor, Some(parent), window, cx);
             if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
                 addon.image_cache = self.image_cache.clone();
+                addon.drawing_cache = self.drawing_cache.clone();
                 addon.pdf_pages = self.pdf_pages.clone();
                 addon.diagrams = self.diagrams.clone();
                 addon.places = self.places.clone();
@@ -11285,6 +11459,7 @@ fn render_math_block(
                 width_em,
                 height_em,
                 number_mismatch,
+                unknown,
                 numbers,
                 ..
             }) if !held => {
@@ -11322,6 +11497,11 @@ fn render_math_block(
                     .on_children_prepainted(formula.follow())
                     .child(element)
                     // Below its own source the formula is still being written.
+                    .children(number_check::unknown_word(
+                        block_cx.block_id,
+                        unknown.as_ref().filter(|_| !below && !is_read),
+                        size.height,
+                    ))
                     .children(number_check::mismatch_line(
                         block_cx.block_id,
                         number_mismatch.as_ref().filter(|_| !below && !is_read),
@@ -12260,10 +12440,17 @@ fn is_image_extension(extension: &str) -> bool {
     )
 }
 
+fn is_svg_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"))
+}
+
 fn resolve_image_source(
     destination: &str,
     base_directory: Option<&std::path::Path>,
     image_cache: &Entity<RetainAllImageCache>,
+    drawing_cache: &Entity<suzuri_ink::DrawingCache>,
 ) -> Option<ImageSource> {
     if destination.starts_with("data:") {
         return None;
@@ -12274,10 +12461,24 @@ fn resolve_image_source(
         ))));
     }
     let path = local_image_path(destination, base_directory)?;
-    Some(cached_image_source(&path, image_cache))
+    Some(cached_image_source(&path, image_cache, drawing_cache))
 }
 
-fn cached_image_source(path: &Path, image_cache: &Entity<RetainAllImageCache>) -> ImageSource {
+fn cached_image_source(
+    path: &Path,
+    image_cache: &Entity<RetainAllImageCache>,
+    drawing_cache: &Entity<suzuri_ink::DrawingCache>,
+) -> ImageSource {
+    if is_svg_path(path) {
+        let file: Arc<Path> = Arc::from(path);
+        let drawing_cache = drawing_cache.clone();
+        return ImageSource::Custom(Arc::new(move |window, cx| {
+            let page = lamp_pictures::page_colors(cx);
+            drawing_cache.update(cx, |drawing_cache, cx| {
+                drawing_cache.load(&file, page, window, cx)
+            })
+        }));
+    }
     // Deliberately not `ImageSource::Resource`: that reads through gpui's
     // app-level asset cache, which has no eviction, so a file rewritten in
     // place would keep serving its first-decoded bitmap. Routing every local
@@ -12290,6 +12491,18 @@ fn cached_image_source(path: &Path, image_cache: &Entity<RetainAllImageCache>) -
             image_cache.load(&resource, window, cx)
         })
     }))
+}
+
+/// The image source for a local picture belonging to `editor`: local SVGs go
+/// through the editor's [`suzuri_ink::DrawingCache`], and all other pictures
+/// through its [`RetainAllImageCache`].
+pub fn picture_source(editor: &Entity<Editor>, file: &Path, cx: &App) -> ImageSource {
+    let path = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
+    if let Some(addon) = editor.read(cx).addon::<LivePreviewAddon>() {
+        cached_image_source(&path, &addon.image_cache, &addon.drawing_cache)
+    } else {
+        ImageSource::Resource(Resource::Path(Arc::from(path)))
+    }
 }
 
 /// An image's destination as written, or the one its label is defined with.
@@ -12758,7 +12971,10 @@ impl Extraction<'_> {
                 let before = &prose[..index];
                 let trimmed = before.trim_end_matches([' ', '\t']);
                 let trailing = before.len() - trimmed.len();
-                if trailing >= 2 || trimmed.ends_with('\\') {
+                if trailing >= 2
+                    || trimmed.ends_with('\\')
+                    || line_break::ends_with_line_break(trimmed)
+                {
                     continue;
                 }
                 let after = &prose[index + 1..];
@@ -13482,6 +13698,7 @@ impl Extraction<'_> {
                 "latex_block" => {
                     self.latex(node);
                 }
+                "html_tag" => self.line_break(node),
                 "code_span" => {
                     self.code_spans.push(node.byte_range());
                     let mut content = node.byte_range();
@@ -15153,6 +15370,7 @@ mod found_piece;
 mod frames_page;
 mod heights;
 mod level_text;
+mod line_break;
 mod list_hang;
 mod math_rows;
 mod note_files;

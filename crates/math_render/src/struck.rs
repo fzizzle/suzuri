@@ -5,7 +5,7 @@ use ratex_layout::{
     LayoutBox,
     layout_box::{BoxContent, VBoxChildKind},
 };
-use ratex_parser::ParseNode;
+use ratex_parser::{ParseNode, parse_node::Measurement};
 use ratex_types::{Color, PathCommand};
 
 const CANCELTO_STYLE: &str = "cancelto";
@@ -16,6 +16,8 @@ const ARROW_MARKER_COLOR: Color = Color::rgb(1.0 / 255.0, 2.0 / 255.0, 3.0 / 255
 const RATEX_CANCEL_PAD_EM: f64 = 0.2;
 /// How far the repaired strike reaches past either side of a multi-character term.
 const CANCEL_PAD_EM: f64 = 0.05;
+/// The room between the end of a strike and a power or an index beside it.
+const SCRIPT_ROOM_EM: f64 = 0.15;
 
 /// Arrow geometry in em, relative to the term's box `(width w, height h, depth d)`.
 const ARROW_HEAD_LEN_EM: f64 = 0.18;
@@ -23,7 +25,8 @@ const ARROW_HEAD_DEG: f64 = 22.0;
 
 /// Turns each `\htmlStyle{cancelto}{\cancel{...}}` produced by `\cancelto` into
 /// an `Enclose` with label `\cancelto` and the marker border colour so RaTeX
-/// lays out a 0.3 em invisible frame around the term.
+/// lays out a 0.3 em invisible frame around the term. Powers and indices behind
+/// the other struck terms get a little room.
 pub(crate) fn name_arrows(nodes: &mut [ParseNode]) {
     for node in nodes {
         name_arrow(node);
@@ -55,6 +58,59 @@ fn name_arrow(node: &mut ParseNode) {
     }
     for child in crate::sign_places::children(node) {
         name_arrow(child);
+    }
+    // The arrows inside have their names by now, and their room with them.
+    give_scripts_room(node);
+}
+
+/// The strike ends where a power or an index begins, and would touch it.
+fn give_scripts_room(node: &mut ParseNode) {
+    let ParseNode::SupSub {
+        mode,
+        base: Some(base),
+        sup,
+        sub,
+        ..
+    } = node
+    else {
+        return;
+    };
+    let (is_up, is_down) = ends_of_strike(base);
+    if !(is_up && sup.is_some() || is_down && sub.is_some()) {
+        return;
+    }
+    let room = ParseNode::Kern {
+        mode: *mode,
+        dimension: Measurement {
+            number: SCRIPT_ROOM_EM,
+            unit: "em".to_string(),
+        },
+        loc: None,
+    };
+    let term = std::mem::replace(base.as_mut(), room.clone());
+    **base = ParseNode::OrdGroup {
+        mode: *mode,
+        body: vec![term, room],
+        semisimple: None,
+        loc: None,
+    };
+}
+
+/// Whether the strike of the last term in `node` ends at its upper right corner,
+/// and whether one ends at its lower right corner.
+fn ends_of_strike(node: &ParseNode) -> (bool, bool) {
+    match node {
+        ParseNode::Enclose { label, .. } => match label.as_str() {
+            r"\cancel" => (true, false),
+            r"\bcancel" => (false, true),
+            r"\xcancel" => (true, true),
+            _ => (false, false),
+        },
+        ParseNode::OrdGroup { body, .. }
+        | ParseNode::Html { body, .. }
+        | ParseNode::Color { body, .. }
+        | ParseNode::Styling { body, .. } => body.last().map_or((false, false), ends_of_strike),
+        _ => (false, false),
     }
 }
 
@@ -336,6 +392,74 @@ mod tests {
                 assert!((px - sx).abs() < 0.01 && (py - sy).abs() < 0.01);
             }
         }
+    }
+
+    /// How far the nearest line through a term is from the ink of the scripts,
+    /// which are the small signs.
+    fn air_beside_scripts(source: &str) -> f64 {
+        let drawn = list(source);
+        let scripts = drawn.items.iter().filter(
+            |item| matches!(item, DisplayItem::GlyphPath { scale, .. } if (*scale - 0.7).abs() < 1e-4),
+        );
+        let scripts: Vec<_> = scripts.map(item_extent).collect();
+        assert!(!scripts.is_empty(), "{source}");
+        let mut nearest = f64::INFINITY;
+        for item in &drawn.items {
+            let DisplayItem::Path {
+                x,
+                y,
+                commands,
+                fill: false,
+                ..
+            } = item
+            else {
+                continue;
+            };
+            let mut from = (0.0, 0.0);
+            for command in commands {
+                match command {
+                    PathCommand::MoveTo { x, y } => from = (*x, *y),
+                    PathCommand::LineTo { x: to_x, y: to_y } => {
+                        for step in 0..=200 {
+                            let share = f64::from(step) / 200.0;
+                            let at_x = x + from.0 + (to_x - from.0) * share;
+                            let at_y = y + from.1 + (to_y - from.1) * share;
+                            for script in &scripts {
+                                nearest = nearest.min(point_to_box_distance(at_x, at_y, *script));
+                            }
+                        }
+                        from = (*to_x, *to_y);
+                    }
+                    _ => panic!("{source}: a line is straight"),
+                }
+            }
+        }
+        nearest
+    }
+
+    #[test]
+    fn a_power_does_not_touch_the_line_through_its_term() {
+        for source in [
+            r"\cancel{\dfrac{a}{b}}^{(2)}",
+            r"\cancel{k a_1}^{(2)}",
+            r"\cancel{x}^2",
+            r"\cancel{A}^{(3)}",
+            r"\bcancel{k a}_{0}",
+            r"\xcancel{k a}^{(2)}_{0}",
+            r"{\cancel{k a}}^{(2)}",
+            r"\htmlStyle{color:#0a0100}{\cancel{k a}}^{(2)}",
+        ] {
+            let air = air_beside_scripts(source);
+            assert!((0.09..0.3).contains(&air), "{source}: {air:.3}");
+        }
+        // Where the line ends at the other corner, all is where it was.
+        let first = |source: &str| {
+            let scripts = glyphs(source).into_iter().filter(|glyph| glyph.3 < 0.9);
+            scripts.map(|glyph| glyph.1).fold(f64::INFINITY, f64::min)
+        };
+        let plain = first("{k a}_{0}");
+        assert!((first(r"\cancel{k a}_{0}") - plain).abs() < 1e-6);
+        assert!((first(r"\sout{k a}_{0}") - plain).abs() < 1e-6);
     }
 
     #[test]

@@ -840,7 +840,6 @@ fn lines(
 /// has the page: it brings that back.
 fn see(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     let is_off_page = is_partly_off_page(editor);
-    let is_hidden = page_layer::row_line(editor, cx) == RowLine::Hidden;
     let scrolled = editor.scroll_position(cx).y;
     let Some((row, sight)) = state(editor)
         .and_then(|state| state.chosen.as_ref())
@@ -848,6 +847,9 @@ fn see(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     else {
         return;
     };
+    // While its line is hidden, and while an open question turns the page to another place and
+    // back.
+    let is_held = page_layer::row_line(editor, cx) != RowLine::Free;
     let Some(page) = Page::of(cx.entity_id(), editor, cx) else {
         return;
     };
@@ -880,7 +882,7 @@ fn see(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     {
         chosen.sight = Sight::Coming { at, frames_left };
         window.request_animation_frame();
-    } else if is_hidden || chosen.is_by_arrows || chosen.scrolled == scrolled {
+    } else if is_held || chosen.is_by_arrows || chosen.scrolled == scrolled {
         // Or it is only being typeset anew.
         chosen.sight = Sight::Out;
     } else {

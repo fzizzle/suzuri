@@ -71,7 +71,10 @@ pub(crate) fn reveals_source(editor: &Editor) -> bool {
 
 /// Whether the source at the selections shows right now.
 pub(crate) fn selections_open_source(editor: &Editor) -> bool {
-    reveals_source(editor) && !keeps_page_drawn(editor) && !is_reading(editor)
+    let is_version = editor
+        .addon::<LivePreviewAddon>()
+        .is_some_and(|addon| addon.version_of.is_some());
+    reveals_source(editor) && !keeps_page_drawn(editor) && !is_reading(editor) && !is_version
 }
 
 pub(crate) fn reveal_signature(

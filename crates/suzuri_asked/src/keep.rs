@@ -1,0 +1,438 @@
+//! An answer of the agent that is kept: an entry of the list `asked` in the second
+//! file of the note. The note itself does not change.
+//!
+//! The file is written only while it is what was read, and in one go. What it has
+//! besides stays as it was.
+
+use std::{
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use anyhow::Result;
+use chrono::{Datelike as _, Local, NaiveDate};
+use fs::{Fs, RenameOptions};
+use gpui::{AppContext as _, AsyncWindowContext, Context, WeakEntity, Window};
+use language::TransactionId;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json, ser::Formatter};
+use util::ResultExt as _;
+
+use crate::{
+    agent::MODEL,
+    asked::{AgentAnswer, NoteAsked, Stage, in_window, second_file_of},
+    read::Reading,
+    signs,
+    write::{CANNOT, CHANGED},
+};
+
+const LIST: &str = "asked";
+const UNREADABLE: &str = "The second file cannot be read, so this was not kept.";
+const FILE_CHANGED: &str = "The second file has changed meanwhile. Nothing was written.";
+const FILE_CANNOT: &str = "The second file cannot be written. Nothing was kept.";
+const NO_ROW: &str = "This line has no formula to keep it with.";
+
+const BY_AGENT: &str = "From the agent, not from the note. Enter keeps it.";
+/// Where a chat can be opened. Short, so that it stays at two lines beside the page.
+const BY_AGENT_OR_CHAT: &str = "From the agent, not the note. Enter keeps it, A opens the chat.";
+const JUST_KEPT: &str = "Kept with the note, from the agent.";
+
+/// An answer in the list. One without a sign is about its row, and not read here.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub(crate) struct Entry {
+    pub sign: String,
+    /// The row of the note, on one line. The answer counts while the note has it.
+    pub row: String,
+    /// A few words, for the names of the signs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub says: String,
+    pub by: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The day, such as 2026-12-25.
+    #[serde(default)]
+    pub on: String,
+}
+
+/// The entries about signs that can be read. A bad one harms no other.
+pub(crate) fn entries(file: &str) -> Vec<Entry> {
+    let Some(Value::Array(list)) = read(file).and_then(|mut file| file.remove(LIST)) else {
+        return Vec::new();
+    };
+    let entries = list.into_iter().map(serde_json::from_value::<Entry>);
+    entries
+        .filter_map(Result::ok)
+        .filter(|entry| !entry.says.trim().is_empty())
+        .collect()
+}
+
+fn read(file: &str) -> Option<Map<String, Value>> {
+    let file = file.strip_prefix('\u{feff}').unwrap_or(file);
+    serde_json::from_str(file).ok()
+}
+
+/// The second file with an entry more, in place of one about the same sign. `None` for a file that
+/// is not one.
+pub(crate) fn with_entry(file: Option<&str>, entry: &Entry) -> Option<String> {
+    let mut parts = match file {
+        Some(file) => read(file)?,
+        None => Map::from_iter([("study".to_string(), json!(1))]),
+    };
+    let list = parts.entry(LIST).or_insert_with(|| json!([]));
+    let list = list.as_array_mut()?;
+    let key = signs::key(&entry.sign);
+    list.retain(|other| {
+        let sign = other.get("sign").and_then(Value::as_str);
+        sign.is_none_or(|sign| signs::key(sign) != key)
+    });
+    list.push(serde_json::to_value(entry).ok()?);
+    written(&parts)
+}
+
+/// As the tool that names the pieces of a note writes the file: a line for each entry of a list.
+fn written(parts: &Map<String, Value>) -> Option<String> {
+    let lines = parts
+        .iter()
+        .map(|(key, value)| {
+            let value = match value {
+                Value::Array(list) => {
+                    let entries = list.iter().map(on_one_line);
+                    format!("[\n {}]", entries.collect::<Option<Vec<_>>>()?.join(",\n "))
+                }
+                value => on_one_line(value)?,
+            };
+            Some(format!("{}: {value}", on_one_line(&json!(key))?))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(format!("{{{}}}\n", lines.join(",\n")))
+}
+
+fn on_one_line(value: &Value) -> Option<String> {
+    let mut line = Vec::new();
+    let mut serializer = serde_json::Serializer::with_formatter(&mut line, Spaced);
+    value.serialize(&mut serializer).log_err()?;
+    String::from_utf8(line).log_err()
+}
+
+/// A blank after each comma and colon.
+struct Spaced;
+
+impl Spaced {
+    fn next<W: ?Sized + io::Write>(writer: &mut W, is_first: bool) -> io::Result<()> {
+        if is_first {
+            Ok(())
+        } else {
+            writer.write_all(b", ")
+        }
+    }
+}
+
+impl Formatter for Spaced {
+    fn begin_array_value<W: ?Sized + io::Write>(
+        &mut self,
+        writer: &mut W,
+        is_first: bool,
+    ) -> io::Result<()> {
+        Self::next(writer, is_first)
+    }
+
+    fn begin_object_key<W: ?Sized + io::Write>(
+        &mut self,
+        writer: &mut W,
+        is_first: bool,
+    ) -> io::Result<()> {
+        Self::next(writer, is_first)
+    }
+
+    fn begin_object_value<W: ?Sized + io::Write>(&mut self, writer: &mut W) -> io::Result<()> {
+        writer.write_all(b": ")
+    }
+}
+
+/// Under an answer that was kept before.
+pub(crate) fn kept_on(day: &str, today: NaiveDate) -> String {
+    let Ok(day) = NaiveDate::parse_from_str(day, "%Y-%m-%d") else {
+        return "From the agent, kept with the note.".into();
+    };
+    let format = if day.year() == today.year() {
+        "%-d %B"
+    } else {
+        "%-d %B %Y"
+    };
+    format!("From the agent, kept {}.", day.format(format))
+}
+
+/// A second file as it was and as it was made.
+pub(crate) struct FileStep {
+    path: PathBuf,
+    before: Option<String>,
+    after: Option<String>,
+    /// What the note itself could take back then, so that both are taken back in their order.
+    over: Option<TransactionId>,
+}
+
+impl AgentAnswer {
+    pub fn line(&self, has_chat: bool) -> String {
+        match &self.kept_on {
+            Some(day) => kept_on(day, Local::now().date_naive()),
+            None if self.is_just_kept => JUST_KEPT.into(),
+            None if has_chat => BY_AGENT_OR_CHAT.into(),
+            None => BY_AGENT.into(),
+        }
+    }
+}
+
+impl NoteAsked {
+    /// Enter on an answer of the agent.
+    pub(crate) fn keep_answer(
+        &mut self,
+        answer: &AgentAnswer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.writing.is_some() || answer.kept_on.is_some() || answer.is_just_kept {
+            return;
+        }
+        let (Some(editor), Some(question)) = (self.editor.upgrade(), &self.question) else {
+            return;
+        };
+        if question.is_stale {
+            return self.say(CHANGED, cx);
+        }
+        let path = second_file_of(editor.read(cx), cx);
+        let (Some(path), Some(reading)) = (path, question.reading.clone()) else {
+            return self.say(CANNOT, cx);
+        };
+        let Some((sign, row)) = question.sign_and_row() else {
+            return self.say(NO_ROW, cx);
+        };
+        let entry = Entry {
+            sign,
+            row,
+            name: answer.name.clone(),
+            says: answer.text.clone(),
+            by: "agent".into(),
+            model: Some(MODEL.into()),
+            on: Local::now().format("%Y-%m-%d").to_string(),
+        };
+        let Some(after) = with_entry(reading.file.as_deref(), &entry) else {
+            return self.say(UNREADABLE, cx);
+        };
+        let step = FileStep {
+            path,
+            before: reading.file.clone(),
+            after: Some(after),
+            over: self.top_of_undo(cx),
+        };
+        self.undone_files.clear();
+        self.write_file(step, false, window, cx);
+    }
+
+    fn top_of_undo(&self, cx: &Context<Self>) -> Option<TransactionId> {
+        let step = self.buffer(cx)?.read(cx).peek_undo_stack()?;
+        Some(step.transaction_id())
+    }
+
+    /// Undo and redo on the page. Returns false when the last step is not a file.
+    pub(crate) fn take_back_file(
+        &mut self,
+        again: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let top = self.top_of_undo(cx);
+        let steps = if again {
+            &mut self.undone_files
+        } else {
+            &mut self.kept_files
+        };
+        if steps.last().is_none_or(|step| step.over != top) {
+            return false;
+        }
+        if self.writing.is_none()
+            && let Some(step) = steps.pop()
+        {
+            self.write_file(step, !again, window, cx);
+        }
+        true
+    }
+
+    /// Makes the step, or takes it back.
+    fn write_file(
+        &mut self,
+        step: FileStep,
+        is_back: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.editor.upgrade() else {
+            return;
+        };
+        let (file_system, text) = {
+            let editor = editor.read(cx);
+            let project = editor
+                .project()
+                .map(|project| project.read(cx).fs().clone());
+            (project, editor.buffer().read(cx).snapshot(cx).text())
+        };
+        let Some(file_system) = file_system else {
+            return self.say(FILE_CANNOT, cx);
+        };
+        self.writing = Some(cx.spawn_in(window, async move |note, cx| {
+            let (from, to) = if is_back {
+                (&step.after, &step.before)
+            } else {
+                (&step.before, &step.after)
+            };
+            let written = replace(&file_system, &step.path, from.as_deref(), to.as_deref()).await;
+            if let Err(problem) = written {
+                let words = match problem {
+                    Problem::Changed => FILE_CHANGED,
+                    Problem::Unreadable => UNREADABLE,
+                    Problem::Cannot(error) => {
+                        log::error!("the second file was not written: {error:#}");
+                        FILE_CANNOT
+                    }
+                };
+                in_window(&note, cx, |note, _, cx| {
+                    note.writing = None;
+                    if let Some(question) = &mut note.question {
+                        // The next question reads the file anew.
+                        question.is_stale = true;
+                    }
+                    note.say(words, cx);
+                });
+                return;
+            }
+            let file = to.clone();
+            let reading = cx
+                .background_spawn(async move { Reading::new(text, file.as_deref()) })
+                .await;
+            is_written(&note, step, is_back, reading, cx);
+        }));
+    }
+}
+
+fn is_written(
+    note: &WeakEntity<NoteAsked>,
+    step: FileStep,
+    is_back: bool,
+    reading: Reading,
+    cx: &mut AsyncWindowContext,
+) {
+    in_window(note, cx, |note, _, cx| {
+        note.writing = None;
+        if is_back {
+            note.undone_files.push(step);
+        } else {
+            note.kept_files.push(step);
+        }
+        let has_chat = note.has_chat(cx);
+        let Some(question) = &mut note.question else {
+            return;
+        };
+        let is_same_note = question
+            .reading
+            .as_ref()
+            .is_some_and(|before| before.text == reading.text);
+        if !is_same_note {
+            return;
+        }
+        let sign = question.sign_and_row().map(|(sign, _)| signs::key(&sign));
+        if let Stage::Agent(answer) = &mut question.stage {
+            let is_kept = sign.is_some_and(|sign| reading.kept(&sign).is_some());
+            answer.is_just_kept = is_kept;
+            answer.kept_on = None;
+            let line = answer.line(has_chat);
+            question.set_line(&line);
+        }
+        question.reading = Some(reading.into());
+        question.notice = None;
+        note.changed(cx);
+    });
+}
+
+enum Problem {
+    /// The file is not what was read.
+    Changed,
+    Unreadable,
+    Cannot(anyhow::Error),
+}
+
+impl<E: Into<anyhow::Error>> From<E> for Problem {
+    fn from(error: E) -> Self {
+        Self::Cannot(error.into())
+    }
+}
+
+/// Writes a file that has `from` in it, in one go. `None` is no file.
+async fn replace(
+    file_system: &Arc<dyn Fs>,
+    path: &Path,
+    from: Option<&str>,
+    to: Option<&str>,
+) -> Result<(), Problem> {
+    let is_there = file_system.metadata(path).await?;
+    let (Some(from), Some(metadata)) = (from, &is_there) else {
+        if is_there.is_some() && file_system.load(path).await.is_err() {
+            return Err(Problem::Unreadable);
+        }
+        if from.is_some() || is_there.is_some() {
+            return Err(Problem::Changed);
+        }
+        let beside = fs::path_beside(path, LIST);
+        let to = to.unwrap_or_default().as_bytes();
+        file_system.write_beside(&beside, None, to).await?;
+        // Nobody else can have made one meanwhile.
+        let made = file_system
+            .rename(&beside, path, RenameOptions::default())
+            .await;
+        if made.is_err() {
+            remove(file_system, &beside).await;
+        }
+        return Ok(made?);
+    };
+    if file_system.load(path).await? != from {
+        return Err(Problem::Changed);
+    }
+    if !metadata.is_writable {
+        return Err(Problem::Cannot(anyhow::anyhow!("it is read-only")));
+    }
+    let Some(to) = to else {
+        // It was made here, and nobody has changed it.
+        return Ok(file_system.remove_file(path, Default::default()).await?);
+    };
+    // A link stays one.
+    let path = &file_system.canonicalize(path).await?;
+    let beside = fs::path_beside(path, LIST);
+    let new = file_system
+        .write_beside(&beside, Some(path), to.as_bytes())
+        .await?;
+    if new.is_some() {
+        if file_system.change_places(&beside, path).await.is_ok() {
+            // What was in the file until this moment.
+            let old = file_system.load(&beside).await;
+            let is_as_read = old.is_ok_and(|old| old == from);
+            if !is_as_read {
+                file_system.change_places(&beside, path).await?;
+            }
+            remove(file_system, &beside).await;
+            return if is_as_read {
+                Ok(())
+            } else {
+                Err(Problem::Changed)
+            };
+        }
+        remove(file_system, &beside).await;
+    }
+    // Not every disk can do that.
+    file_system.overwrite(path, to.as_bytes()).await?;
+    Ok(())
+}
+
+async fn remove(file_system: &Arc<dyn Fs>, beside: &Path) {
+    let removed = file_system.remove_file(beside, Default::default()).await;
+    removed.log_err();
+}

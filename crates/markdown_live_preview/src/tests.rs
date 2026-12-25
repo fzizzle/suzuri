@@ -21,11 +21,13 @@ mod callout_title;
 mod chosen_row;
 mod column;
 mod comments;
+mod drawings;
 mod edge;
 mod equation_numbers;
 mod frames_page;
 mod heights;
 mod lamp_cost;
+mod line_break;
 mod mouse_before_paint;
 mod note_files;
 mod note_menu;
@@ -1317,12 +1319,21 @@ fn test_image_source_resolution_decodes_percent_encoding(cx: &mut TestAppContext
     std::fs::write(dir.join(file_name), b"png").unwrap();
 
     let image_cache = cx.update(RetainAllImageCache::new);
+    let drawing_cache = cx.update(suzuri_ink::DrawingCache::new);
     let destination = "Screenshot%202026-08-09%20at%2011.38.37\u{202f}AM.png";
     assert!(
-        resolve_image_source(destination, Some(&dir), &image_cache).is_some(),
+        resolve_image_source(destination, Some(&dir), &image_cache, &drawing_cache).is_some(),
         "percent-encoded path failed to resolve"
     );
-    assert!(resolve_image_source("missing%20file.png", Some(&dir), &image_cache).is_none());
+    assert!(
+        resolve_image_source(
+            "missing%20file.png",
+            Some(&dir),
+            &image_cache,
+            &drawing_cache
+        )
+        .is_none()
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -5178,6 +5189,7 @@ async fn test_repeated_callouts_with_long_display_math_settle_in_one_frame(
                 height_em: 1.,
                 svg: Arc::from(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec()),
                 number_mismatch: None,
+                unknown: None,
                 rows: Arc::from([]),
                 first_row: Arc::default(),
                 numbers: None,
@@ -5276,6 +5288,7 @@ async fn test_callout_grows_for_a_tall_inline_formula(cx: &mut TestAppContext) {
             height_em: 4.,
             svg: Arc::from(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec()),
             number_mismatch: None,
+            unknown: None,
             rows: Arc::from([]),
             first_row: Arc::default(),
             numbers: None,
@@ -6619,6 +6632,36 @@ async fn test_backspace_after_a_citation_deletes_the_whole_group(cx: &mut TestAp
     cx.assert_editor_state("A claim [@doe202ˇ] stands\n");
 }
 
+/// These keys take out a drawn thing in the text itself, past what a read-only editor refuses.
+#[gpui::test]
+async fn test_a_note_that_takes_no_writing_loses_nothing_to_a_key(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+
+    for (backspace_at, delete_at) in [
+        (
+            "A claim [@doe2020]ˇ stands\n",
+            "A claim ˇ[@doe2020] stands\n",
+        ),
+        (
+            "One\n\n$$\na = b\n$$\nˇ\nTwo\n",
+            "One\nˇ\n$$\na = b\n$$\n\nTwo\n",
+        ),
+    ] {
+        for (is_forward, state) in [(false, backspace_at), (true, delete_at)] {
+            cx.set_state(state);
+            cx.executor().run_until_parked();
+            cx.update_editor(|editor, _, _| editor.set_read_only(true));
+            if is_forward {
+                cx.dispatch_action(editor::actions::Delete);
+            } else {
+                cx.dispatch_action(editor::actions::Backspace);
+            }
+            cx.assert_editor_state(state);
+            cx.update_editor(|editor, _, _| editor.set_read_only(false));
+        }
+    }
+}
+
 #[gpui::test]
 async fn test_citation_key_start_finds_pandoc_contexts(cx: &mut TestAppContext) {
     let cases: &[(&str, Option<usize>)] = &[
@@ -7216,8 +7259,14 @@ async fn image_sizes_across_eviction(
     write_image(4, 2);
 
     let image_cache = cx.update(RetainAllImageCache::new);
-    let source = resolve_image_source(destination, Some(base_directory), &image_cache)
-        .expect("an existing image file should resolve");
+    let drawing_cache = cx.update(suzuri_ink::DrawingCache::new);
+    let source = resolve_image_source(
+        destination,
+        Some(base_directory),
+        &image_cache,
+        &drawing_cache,
+    )
+    .expect("an existing image file should resolve");
     assert!(
         matches!(source, ImageSource::Custom(_)),
         "a local image resolved to an app-level asset source, which cannot be \
@@ -7348,8 +7397,14 @@ async fn test_image_reference_climbing_out_of_its_folder_reloads(cx: &mut TestAp
 #[gpui::test]
 fn test_remote_images_still_use_the_shared_asset_cache(cx: &mut TestAppContext) {
     let image_cache = cx.update(RetainAllImageCache::new);
-    let source = resolve_image_source("https://example.com/a.png", None, &image_cache)
-        .expect("an http destination should resolve");
+    let drawing_cache = cx.update(suzuri_ink::DrawingCache::new);
+    let source = resolve_image_source(
+        "https://example.com/a.png",
+        None,
+        &image_cache,
+        &drawing_cache,
+    )
+    .expect("an http destination should resolve");
     assert!(matches!(source, ImageSource::Resource(Resource::Uri(_))));
 }
 
@@ -9326,6 +9381,7 @@ fn test_split_cell_math() {
                     space_after,
                 } => format!("text({text}, {space_before}, {space_after})"),
                 CellSegment::Math(source) => format!("math({source})"),
+                CellSegment::Break => "break".to_string(),
             })
             .collect::<Vec<_>>()
     };
@@ -10830,6 +10886,7 @@ fn test_math_eviction_preserves_shared_results_until_the_last_reader_leaves() {
             height_em: 1.,
             baseline_fraction: 0.,
             number_mismatch: None,
+            unknown: None,
             rows: Arc::from([]),
             first_row: Arc::default(),
             numbers: None,
