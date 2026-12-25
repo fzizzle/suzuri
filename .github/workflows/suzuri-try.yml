@@ -1,0 +1,133 @@
+# The tests of one piece of work, before it is joined with the others.
+name: Suzuri, one piece of work
+on:
+  push:
+    branches: ['try/**']
+permissions:
+  contents: read
+concurrency:
+  group: suzuri-try-lamp
+  cancel-in-progress: true
+env:
+  CC: clang
+  CXX: clang++
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  # Where this piece of work began.
+  BASE: 8b34f7c50489760cf61565ae48902a8fdfc41a4c
+jobs:
+  tests:
+    if: github.repository == 'fzizzle/suzuri'
+    # Each part builds all the tests, and runs
+    # half of them.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Free disk space
+        run: |
+          df -h /
+          nohup sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL > /dev/null 2>&1 &
+      - run: ./script/linux
+      - uses: taiki-e/install-action@a6b2e2dcd845ddd7f509ce4f3ed3d922b80cc5d9
+        with:
+          tool: nextest
+      - &changed
+        name: List the changed crates
+        shell: bash
+        run: |
+          git fetch --quiet --depth=1 origin "$BASE"
+          args=()
+          while read -r crate; do
+            [ -f "crates/$crate/Cargo.toml" ] || continue
+            args+=(-p "$(grep -m1 '^name' "crates/$crate/Cargo.toml" | cut -d'"' -f2)")
+          done < <(git diff --name-only "$BASE" HEAD -- crates | cut -d/ -f2 | sort -u)
+          [ ${#args[@]} -gt 0 ] || { echo "::error::No crate has changed."; exit 1; }
+          echo "CRATES=${args[*]}" | tee -a "$GITHUB_ENV"
+      - name: Build the tests
+        run: |
+          cargo nextest run --locked $CRATES --no-run
+      # These machines are slow: what takes 20 seconds at home takes a minute here.
+      - name: Tests
+        run: |
+          sed -i 's/period = "60s"/period = "240s"/; s/period = "300s"/period = "600s"/' .config/nextest.toml
+          cargo nextest run --locked $CRATES --no-fail-fast --no-tests=warn \
+            --partition count:${{ matrix.part }}/2 2>&1 | tee tests.log ||
+            echo "Some fail, see below."
+      # Only a test that does not fail in the original counts. These fail there for the
+      # same reasons (run of 24 December 2026).
+      - name: Name the tests that fail
+        run: |
+          cat > known.txt <<'END'
+          agent_ui inline_assistant::tests::test_accepted_assist_releases_buffer
+          git_ui git_panel::tests::test_history_tab_pane_navigation_focuses_rendered_panel
+          git_ui git_panel::tests::test_toggle_without_repository
+          language buffer_tests::test_bracket_colorization_indices_remain_stable_across_row_chunks
+          language syntax_map::syntax_map_tests::test_markdown_injections_with_same_start_and_different_ends
+          project_panel project_panel_tests::test_focus_follows_mouse_into_blank_area
+          project_panel tests::undo::undo_create_dirty_file
+          workspace pane::tests::test_close_all_items
+          workspace pane::tests::test_dont_save_single_file_reloads_from_disk
+          workspace tests::test_failed_close_window_resets_removing
+          workspace tests::test_no_save_prompt_when_multi_buffer_dirty_items_closed
+          workspace tests::test_prompting_to_save_only_on_last_item_for_entry
+          workspace tests::test_save_prompt_when_dirty_multi_buffer_closed_with_some_of_its_dirty_items_not_present_in_the_pane
+          zed::bin/zed zed::tests::test_open_paths_action
+          zed::bin/zed zed::tests::test_pane_actions
+          zed::bin/zed zed::tests::test_quit_checks_all_workspaces_for_dirty_items
+          zed::bin/zed zed::tests::test_reload_checks_all_workspaces_for_dirty_items
+          zed::bin/zed zed::tests::test_window_edit_state_restoring_disabled
+          END
+          sed 's/\x1b\[[0-9;]*m//g' tests.log > plain.log
+          sed -nE 's/^ *(FAIL|TIMEOUT|SIG[A-Z]+|LEAK-FAIL) +\[[^]]*\] *(\([^)]*\) *)?//p' plain.log | sort -u > failed.txt
+          {
+            echo "### Known before"
+            grep -x -F -f known.txt failed.txt || true
+            echo "### New"
+            grep -v -x -F -f known.txt failed.txt || true
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          grep -qE '^ *Summary \[' plain.log || { echo "::error::The tests did not get to their end."; exit 1; }
+          if grep -q -v -x -F -f known.txt failed.txt; then exit 1; fi
+      - uses: actions/upload-artifact@v6
+        if: ${{ !cancelled() }}
+        with:
+          name: tests-log-${{ matrix.part }}
+          retention-days: 7
+          path: |
+            tests.log
+            failed.txt
+
+  # It starts from nothing each time: the tests take longer, and the 10 GB that
+  # GitHub stores are needed for the apps.
+  lint:
+    if: github.repository == 'fzizzle/suzuri'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Free disk space
+        run: nohup sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL > /dev/null 2>&1 &
+      - run: ./script/linux
+      - *changed
+      # The tests turn on helpers that the app does not have.
+      - name: The app compiles without the helpers of the tests
+        run: cargo check --locked -p zed
+      - name: Clippy
+        if: ${{ !cancelled() && env.CRATES != '' }}
+        run: cargo clippy --locked $CRATES --all-targets --keep-going -- -D warnings
+      - if: ${{ !cancelled() }}
+        run: cargo fmt --all -- --check
