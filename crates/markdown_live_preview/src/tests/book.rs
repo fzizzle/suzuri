@@ -165,6 +165,9 @@ async fn test_what_is_a_step(cx: &mut TestAppContext) {
     let cases = [
         is_step("Divide both sides by $b$."),
         is_step("With the load $F$,"),
+        is_step("Diviser les deux côtés par $b$."),
+        is_step("Éliminer $b$."),
+        is_step("On divise par $b$."),
         is_step("**Step 2.** Nothing is lost here."),
         is_step("**Step 2, solve for $x$.** Nothing is lost here:"),
         (
@@ -172,6 +175,8 @@ async fn test_what_is_a_step(cx: &mut TestAppContext) {
             true,
         ),
         is_none("Nothing is lost here."),
+        is_none("Rien ne se perd ici."),
+        is_none("On the left nothing changes."),
         is_none("**A moment** is a force times its lever:"),
         is_none("Divide by $b$. The rest is as it was before, which is good to know."),
         is_none("- Divide both sides by $b$:"),

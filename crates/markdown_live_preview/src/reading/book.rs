@@ -14,7 +14,8 @@
 //!   else in it is bold, as a definition is.
 //! - It leads on to the formula: it has such a label, or ends with a colon, a comma or no mark at
 //!   all. A whole sentence with its full stop leads on only when it stands on the line right above
-//!   the formula, or tells what is done, as "Divide both sides by two." does.
+//!   the formula, or tells what is done, as "Divide both sides by two." does, in English or in
+//!   French.
 //!
 //! The formula has to have a sign such as `=` that is certain to be found in the drawing. A formula
 //! that the note has in a box, `\boxed`, is a result. It joins the derivation right above it
@@ -100,6 +101,29 @@ const DOING: &[&str] = &[
     "sum",
     "take",
     "use",
+];
+/// The same in French, besides "on" with a verb, as in "On divise par deux."
+const DOING_IN_FRENCH: &[&str] = &[
+    "additionner",
+    "appliquer",
+    "diviser",
+    "développer",
+    "dériver",
+    "éliminer",
+    "factoriser",
+    "insérer",
+    "intégrer",
+    "isoler",
+    "multiplier",
+    "remplacer",
+    "résoudre",
+    "simplifier",
+    "soustraire",
+    "utiliser",
+];
+/// After "on" in English, as in "On the left nothing changes."
+const AFTER_ENGLISH_ON: &[&str] = &[
+    "an", "both", "each", "its", "one", "that", "the", "these", "this",
 ];
 
 /// Words with a full stop that ends no sentence, as in "Eq. 3".
@@ -276,13 +300,17 @@ fn leads_on(text: &str, label: usize, is_right_above: bool) -> bool {
     match sentence.chars().last() {
         Some('?' | '!') => false,
         Some('.') => {
-            let first = sentence
-                .split(|sign: char| !sign.is_alphabetic())
-                .next()
-                .unwrap_or_default()
-                .to_lowercase();
+            let sentence_in_lowercase = sentence.to_lowercase();
+            let mut words = sentence_in_lowercase.split(|sign: char| !sign.is_alphabetic());
+            let first = words.next().unwrap_or_default();
+            let is_french_on = first == "on"
+                && words
+                    .next()
+                    .is_some_and(|next| !next.is_empty() && !AFTER_ENGLISH_ON.contains(&next));
             has_label
-                || DOING.contains(&first.as_str())
+                || is_french_on
+                || DOING.contains(&first)
+                || DOING_IN_FRENCH.contains(&first)
                 || (is_right_above && sentence.chars().count() <= LONGEST_SENTENCE)
         }
         _ => true,
