@@ -166,6 +166,8 @@ pub struct ScrollManager {
     _save_scroll_position_task: Task<()>,
     // SUZURI: Until anything scrolls. See `note_place.rs`.
     pub(crate) opened_at: Option<crate::note_place::OpenedAt>,
+    // SUZURI: Until anything scrolls. See `held_line.rs`.
+    pub(crate) held_line: Option<crate::held_line::HeldLine>,
 }
 
 impl ScrollManager {
@@ -190,6 +192,7 @@ impl ScrollManager {
             minimap_thumb_state: None,
             _save_scroll_position_task: Task::ready(()),
             opened_at: None, // SUZURI
+            held_line: None, // SUZURI
         }
     }
 
@@ -386,6 +389,7 @@ impl ScrollManager {
         self.scroll_max_x.take();
         self.autoscroll_request.take();
         self.opened_at.take(); // SUZURI
+        self.held_line.take(); // SUZURI
 
         let current = self.anchor.read(cx);
         if current.scroll_anchor == adjusted_anchor {
