@@ -1,9 +1,10 @@
 //! Asks about signs of an invented note without a window on the desktop, and
 //! keeps the pictures: by night, by day and in a narrow window.
 //!
-//!     asked_stills <folder> [narrow|margin]
+//!     asked_stills <folder> [narrow|margin|derivative]
 //!
 //! `margin` draws what a look of study has beside the page, with a kept answer and a question.
+//! `derivative` asks about a letter of one and then about the whole.
 
 use std::{
     cell::RefCell,
@@ -67,6 +68,29 @@ const NOTE: &str = indoc! {r"
     $$
     \tau = \frac{m c}{h A}, \qquad T(t) = T_a + \Delta T \, e^{-t / \tau}
     $$
+"};
+
+/// Nothing in it says what its letters are.
+const BEAM: &str = indoc! {r"
+    # Bending a beam
+
+    ## Step 1: From the load to the moment
+
+    The load $q$ on a short piece is carried by the moments at its two ends. Take the piece shorter and shorter:
+
+    $$
+    \frac{\partial^2 M}{\partial x^2} = - q
+    $$
+
+    ## Step 2: From the moment to the bend
+
+    The beam bends most where the moment is largest, and a stiff one bends less:
+
+    $$
+    M = - E I \frac{d^2 w}{dx^2}, \qquad \varphi = \frac{dw}{dx}
+    $$
+
+    That is all for one beam.
 "};
 
 /// The reason for its second formula is far below, and an answer is kept to the words before that.
@@ -304,6 +328,7 @@ fn main() -> Result<()> {
     let files = json!({
         "Plate.md": NOTE,
         "Plate.study": study.to_string(),
+        "Beam.md": BEAM,
         "Tank.md": tank(),
         "Tank.study": TANK_STUDY,
     });
@@ -385,6 +410,33 @@ fn main() -> Result<()> {
         studio.keep("m4-the-page-again.png")?;
         return Ok(());
     }
+    if part.as_deref() == Some("derivative") {
+        studio.read(&notes.join("Beam.md"))?;
+        for theme in ["dark", "light"] {
+            if theme == "light" {
+                studio.wear("Suzuri Light");
+            }
+            let formula = studio.formula(0);
+            studio.point_at(formula.center() + point(px(3.), px(0.)));
+            studio.point_at(formula.center());
+            studio.key("?");
+            studio.key("tab");
+            studio.go_on(600);
+            studio.keep(&format!("d1-the-whole-is-lit-{theme}.png"))?;
+            studio.key("enter");
+            studio.go_on(1200);
+            studio.keep(&format!("d2-in-general-{theme}.png"))?;
+            studio.key("shift-tab");
+            studio.go_on(600);
+            studio.keep(&format!("d3-the-letter-is-lit-{theme}.png"))?;
+            studio.key("escape");
+            studio.go_on(600);
+            studio.keep(&format!("d4-the-row-stays-chosen-{theme}.png"))?;
+            studio.key("escape");
+            studio.go_on(600);
+        }
+        return Ok(());
+    }
     studio.read(&notes.join("Plate.md"))?;
     if is_narrow {
         let formula = studio.formula(0);
@@ -437,7 +489,10 @@ fn main() -> Result<()> {
     // The next one the page has to be turned for.
     studio.scroll(-160.);
     let last = studio.formula(2);
-    studio.click(point(last.left() + px(4.), last.center().y));
+    // The first click chooses the row.
+    for _ in 0..2 {
+        studio.click(point(last.left() + px(4.), last.center().y));
+    }
     studio.go_on(1200);
     studio.keep("08-clicked-by-day.png")?;
     studio.key("enter");

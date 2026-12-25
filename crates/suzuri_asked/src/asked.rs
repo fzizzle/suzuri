@@ -50,6 +50,7 @@ pub(crate) const GIVE_WAY: Duration = Duration::from_millis(100);
 const SLIP: f32 = 4.;
 
 pub(crate) const NO_PLACE: &str = "This line has no place for a footnote.";
+const GENERAL: &str = "In general, not from this note.";
 pub(crate) const SILENT: &str = "The note does not plainly say what this is.";
 
 /// The pointer at the last key, by window.
@@ -202,6 +203,8 @@ pub(crate) enum Stage {
     Answered(Answer),
     /// Another part of the note says it, and that may be about something else.
     Elsewhere(Range<usize>),
+    /// What the sign is in any note.
+    General,
     Silent,
 }
 
@@ -228,11 +231,12 @@ enum Pressed {
 }
 
 /// The button that is down on the page.
-#[derive(Clone, Copy)]
 struct Press {
     at: Point<Pixels>,
     /// On the chosen row while a question holds that.
     is_on_held_row: bool,
+    /// What the question was about.
+    asked: Option<Sign>,
 }
 
 /// What a question shows, typeset.
@@ -720,7 +724,7 @@ impl NoteAsked {
                     None => self.say(NO_PLACE, cx),
                 }
             }
-            Stage::Elsewhere(_) | Stage::Silent => {}
+            Stage::Elsewhere(_) | Stage::General | Stage::Silent => {}
         }
     }
 
@@ -744,12 +748,17 @@ impl NoteAsked {
             None => Reply::Silent,
         };
         question.asked = sign;
+        let mut general = None;
         let (stage, place) = match reply {
             Reply::Says(answer) => {
                 let place = answer.place.clone();
                 (Stage::Answered(answer), place)
             }
             Reply::Elsewhere(place) => (Stage::Elsewhere(place.clone()), Some(place)),
+            Reply::General(words) => {
+                general = Some(formula_text(&words));
+                (Stage::General, None)
+            }
             Reply::Silent => (Stage::Silent, None),
         };
         let is_answer = matches!(stage, Stage::Answered(_));
@@ -758,12 +767,14 @@ impl NoteAsked {
             Stage::Elsewhere(_) => Some(formula_text(
                 "This part of the note does not say it. Another one does:",
             )),
+            Stage::General => general,
             Stage::Silent => Some(formula_text(SILENT)),
             Stage::Asking => None,
         };
         question.texts.place = match &place {
             Some(place) => Some(formula_text(&reading.name_of(place, at))),
             None if is_answer => Some(formula_text("from the names kept with the note")),
+            None if stage == Stage::General => Some(formula_text(GENERAL)),
             None => None,
         };
         question.said_at = place
@@ -1117,10 +1128,11 @@ impl NoteAsked {
             .rows
             .iter()
             .filter(|row| !reading.study.formulas[row.formula].display)
-            .filter(|row| matches!(row.signs.as_slice(), [only] if only.key == sign.key))
             .filter(|row| {
                 let whole = signs::key(&reading.text[row.range.clone()]);
-                whole == signs::key(&row.signs[0].tex)
+                row.signs
+                    .iter()
+                    .any(|other| other.key == sign.key && signs::key(&other.tex) == whole)
             })
             .filter_map(|row| Some(anchor(&snapshot, row.range.start.checked_sub(1)?)))
             .collect()
@@ -1197,7 +1209,12 @@ impl NoteAsked {
             && chosen_row(note)
                 .and_then(|row| bounds_of(&editor, row, cx))
                 .is_some_and(|row| row.contains(&at));
-        self.press = Some(Press { at, is_on_held_row });
+        let question = self.question.as_ref().filter(|_| is_on_held_row);
+        self.press = Some(Press {
+            at,
+            is_on_held_row,
+            asked: question.and_then(|question| question.asked.clone()),
+        });
     }
 
     /// A click on a sign of the chosen row asks what it is. The first click on a row chooses it,
@@ -1227,7 +1244,7 @@ impl NoteAsked {
             return;
         }
         self.read_note(window, cx, move |note, reading, window, cx| {
-            note.clicked(reading, position, window, cx);
+            note.clicked(reading, position, press.asked, window, cx);
         });
     }
 
@@ -1235,6 +1252,7 @@ impl NoteAsked {
         &mut self,
         reading: Rc<Reading>,
         position: Point<Pixels>,
+        asked: Option<Sign>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1287,6 +1305,10 @@ impl NoteAsked {
             in_window(&note, cx, |note, window, cx| {
                 let picture = cut.fit(picture);
                 if let Some(sign) = cut.sign_at(position, picture, scale).cloned() {
+                    // Once more on a letter of a derivative means the whole of that.
+                    let is_again = asked.is_some_and(|asked| asked.range == sign.range);
+                    let whole = is_again.then(|| reading.derivative_around(&sign)).flatten();
+                    let sign = whole.unwrap_or(sign);
                     note.ask_for(reading, sign, position, window, cx);
                 }
             });

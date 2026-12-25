@@ -7,7 +7,7 @@ use serde_json::json;
 use crate::{
     footnote::{Insertion, Spot, insertions, kept},
     read::{Reading, Reply, Sign},
-    signs::{key, signs, typed},
+    signs::{SignKind, in_general, key, signs, typed},
 };
 
 fn found(row: &str) -> Vec<String> {
@@ -33,9 +33,9 @@ fn a_sign_has_all_that_makes_it_another_one() {
         ),
         (
             r"\frac{\partial w}{\partial z}",
-            vec![r"\partial w", r"\partial z"],
+            vec!["w", r"\frac{\partial w}{\partial z}", "z"],
         ),
-        (r"\frac{d^2 w}{dz^2}", vec!["d^2w", "dz"]),
+        (r"\frac{d^2 w}{dz^2}", vec!["w", r"\frac{d^2w}{dz^2}", "z"]),
         (r"e^{-t / \tau} + e^{(1)}", vec!["t", r"\tau", "e^{(1)}"]),
         (r"u^{n+1} - u^n", vec!["u^{n+1}", "u^n"]),
         // Units, functions, tags and numbers stand for nothing one can ask about.
@@ -56,6 +56,139 @@ fn a_sign_has_all_that_makes_it_another_one() {
         keys.iter().map(|sign| &sign.key).collect::<Vec<_>>(),
         ["q^1", "q^2"]
     );
+}
+
+#[test]
+fn a_derivative_gives_its_letters_and_itself() {
+    for (row, expected) in [
+        (
+            r"\frac{\partial^2 M}{\partial x^2}",
+            vec!["M", r"\frac{\partial^2M}{\partial x^2}", "x"],
+        ),
+        // The operator alone has no letter on top.
+        (r"\frac{d}{dx} u", vec!["x", r"\frac d{dx}", "u"]),
+        (
+            r"k \, d^2 T / dx^2 + q",
+            vec!["k", "T", "d^2T/dx^2", "x", "q"],
+        ),
+        (
+            r"\dfrac{\mathrm{d} \sigma_{xx}}{\mathrm{d} x_1}",
+            vec![
+                r"\sigma_{xx}",
+                r"\dfrac{\mathrm d\sigma_{xx}}{\mathrm dx_1}",
+                "x_1",
+            ],
+        ),
+        (
+            r"\tfrac{\partial^2 u}{\partial x \, \partial y}",
+            vec!["u", r"\tfrac{\partial^2u}{\partial x\partial y}", "x", "y"],
+        ),
+        // One in the other, each after what it is of.
+        (
+            r"\frac{d}{dx}\left( \frac{dw}{dx} \right)",
+            vec!["x", r"\frac d{dx}", "w", r"\frac{dw}{dx}", "x"],
+        ),
+    ] {
+        assert_eq!(found(row), expected, "{row}");
+    }
+    let whole = signs(r"\frac{dM}{dx}", &[]).swap_remove(1);
+    assert_eq!((whole.kind, whole.range), (SignKind::Derivative, 0..13));
+}
+
+#[test]
+fn a_change_outside_a_fraction_stays_one_sign() {
+    for (row, expected) in [
+        ("dN = q dx", vec!["dN", "q", "dx"]),
+        (
+            r"\alpha \Delta T + \delta u",
+            vec![r"\alpha", r"\Delta T", r"\delta u"],
+        ),
+        (r"\frac{\Delta T}{e}", vec![r"\Delta T", "e"]),
+        // A diameter is no change, on the line or under it.
+        (r"\frac{d_1}{d_2}", vec!["d_1", "d_2"]),
+        (r"\frac{d + t}{L}", vec!["d", "t", "L"]),
+        (r"\frac{4 Q}{\pi d^2}", vec!["Q", r"\pi", "d"]),
+        (r"\frac{d}{2}", vec!["d"]),
+        (r"\frac{d}{L}", vec!["d", "L"]),
+        ("dN / A", vec!["dN", "A"]),
+    ] {
+        assert_eq!(found(row), expected, "{row}");
+    }
+}
+
+#[test]
+fn a_named_derivative_still_wins() {
+    // A part of it that has a name is one sign, and the whole keeps its own name.
+    let named = [key(r"\partial^2 M"), key("dw"), key(r"E I \frac{dw}{dx}")];
+    let keys = |row: &str| {
+        let signs = signs(row, &named).into_iter().map(|sign| sign.key);
+        signs.collect::<Vec<_>>()
+    };
+    assert_eq!(
+        keys(r"\frac{\partial^2 M}{\partial x^2}"),
+        [r"\partial^2M", r"\frac{\partial^2M}{\partial x^2}", "x"]
+    );
+    assert_eq!(keys(r"\frac{dw}{dx}"), ["dw", r"\frac{dw}{dx}", "x"]);
+    assert_eq!(keys(r"E I \frac{dw}{dx}"), [r"EI\frac{dw}{dx}"]);
+    // A name of its own does not take those of its letters away.
+    let itself = [key(r"\frac{dw}{dx}")];
+    let signs = signs(r"\frac{dw}{dx}", &itself).into_iter();
+    assert_eq!(
+        signs.map(|sign| sign.key).collect::<Vec<_>>(),
+        ["w", r"\frac{dw}{dx}", "x"]
+    );
+
+    let note = "Bend it:\n\n$$\n\\theta = \\frac{dw}{dx} + \\frac{du}{dx}\n$$\n\n\
+                Here $\\frac{du}{dx}$ is the stretch of the bar.\n";
+    let list = json!({"study": 1, "list": [r"\frac{dw}{dx}  slope of the beam"]});
+    let reading = Reading::new(note.into(), Some(&list.to_string()));
+    assert_eq!(
+        says(&reading, r"\frac{dw}{dx}", "Bend").as_deref(),
+        Some("slope of the beam")
+    );
+    assert_eq!(
+        says(&reading, r"\frac{du}{dx}", "Bend").as_deref(),
+        Some("is the stretch of the bar")
+    );
+}
+
+#[test]
+fn a_derivative_says_what_it_is_in_any_note() {
+    for (tex, words) in [
+        (
+            r"\frac{\partial^2 M}{\partial x^2}",
+            Some("How fast $M$ changes along $x$, taken twice."),
+        ),
+        (r"\frac{dT}{dt}", Some("How fast $T$ changes with $t$.")),
+        (
+            "d^3 w/dx^3",
+            Some("How fast $w$ changes along $x$, taken three times."),
+        ),
+        (
+            r"\frac{d^n y}{dx^n}",
+            Some("How fast $y$ changes along $x$, taken $n$ times."),
+        ),
+        (
+            r"\frac{\partial^3 u}{\partial x^2 \partial t}",
+            Some("How fast $u$ changes along $x$ (twice), then with $t$."),
+        ),
+        (
+            r"\frac{d}{dx}",
+            Some("How fast what comes after it changes along $x$."),
+        ),
+        ("dN", None),
+        (r"\frac{a}{b}", None),
+    ] {
+        assert_eq!(in_general(tex).as_deref(), words, "{tex}");
+    }
+    // Only where the note itself is silent, and only of the whole.
+    let reading = Reading::new("$$\nq = \\frac{dM}{dx}\n$$\n".into(), None);
+    let (whole, at) = sign(&reading, r"\frac{dM}{dx}", "$$");
+    let general = "How fast $M$ changes along $x$.";
+    assert_eq!(reading.answer(&whole, at), Reply::General(general.into()));
+    let (letter, at) = sign(&reading, "M", "$$");
+    assert_eq!(reading.answer(&letter, at), Reply::Silent);
+    assert_eq!(reading.derivative_around(&letter), Some(whole));
 }
 
 #[test]
@@ -133,7 +266,7 @@ fn says(reading: &Reading, tex: &str, after: &str) -> Option<String> {
             assert_eq!(answer.tex, sign.tex);
             Some(answer.words)
         }
-        Reply::Elsewhere(_) | Reply::Silent => None,
+        Reply::Elsewhere(_) | Reply::General(_) | Reply::Silent => None,
     }
 }
 

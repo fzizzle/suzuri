@@ -33,6 +33,9 @@ const RIGHT: Pixels = px(18.);
 /// How much of the page goes while the place is shown.
 const DIM: f32 = 0.58;
 
+/// The colour of an answer that is not the note's.
+const NOT_THE_NOTE: f32 = 0.85;
+
 /// The words of a question and the colours they have.
 struct Pen {
     column: TextColumn,
@@ -390,15 +393,18 @@ impl NoteAsked {
                 this.child(pen.words(&self.question_mark, true, 1., pen.quiet, window, cx))
             });
         let comes = question.answer_show.at(now);
-        let is_answer = matches!(question.stage, Stage::Answered(_));
         let answer = question.texts.answer.as_ref().map(|answer| {
-            let color = if is_answer { pen.ink } else { pen.quiet };
-            let words = if is_answer {
-                pen.words(answer, false, 1., color, window, cx)
-                    .debug_selector(|| "asked-answer".into())
-            } else {
-                pen.words(answer, true, 0.92, color, window, cx)
-                    .debug_selector(|| "asked-silent".into())
+            let words = match question.stage {
+                Stage::Answered(_) => pen
+                    .words(answer, false, 1., pen.ink, window, cx)
+                    .debug_selector(|| "asked-answer".into()),
+                // What the note does not say itself leans, and is a little quieter.
+                Stage::General => pen
+                    .words(answer, true, 1., pen.ink.opacity(NOT_THE_NOTE), window, cx)
+                    .debug_selector(|| "asked-general".into()),
+                _ => pen
+                    .words(answer, true, 0.92, pen.quiet, window, cx)
+                    .debug_selector(|| "asked-silent".into()),
             };
             words.mt(pen.size * 0.35).opacity(comes)
         });

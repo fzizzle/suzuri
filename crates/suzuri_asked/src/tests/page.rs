@@ -1030,3 +1030,94 @@ async fn the_row_stays_while_a_question_is_open(cx: &mut TestAppContext) {
     desk.keys("escape");
     assert_eq!(desk.chosen(), None);
 }
+
+const BEAM: &str = indoc! {r"
+    # Beam
+
+    The load bends it:
+
+    $$
+    \frac{d^2 M}{dx^2} = - q
+    $$
+
+    That is all.
+"};
+
+/// Where a formula is clicked for a sign, from its left and top in shares of its size.
+fn in_formula(formula: Bounds<Pixels>, across: f32, down: f32) -> Point<Pixels> {
+    formula.origin + point(formula.size.width * across, formula.size.height * down)
+}
+
+#[gpui::test]
+async fn a_second_click_takes_the_whole_derivative(cx: &mut TestAppContext) {
+    let names = r#"{ "study": 1, "list": ["M  bending moment"] }"#;
+    let mut desk = Desk::open_with(cx, BEAM, names).await;
+    let formula = desk.formula();
+    let asked_tex = |desk: &mut Desk| {
+        let asked = desk.asked();
+        desk.cx.read(|cx| {
+            let sign = asked.read(cx).question.as_ref()?.asked.as_ref()?;
+            Some(sign.tex.clone())
+        })
+    };
+    // The last letter over the line.
+    let letter = (0..30)
+        .map(|step| in_formula(formula, 0.02 * step as f32, 0.25))
+        .find(|at| {
+            desk.click_sign(*at);
+            let is_letter = asked_tex(&mut desk).as_deref() == Some("M");
+            desk.keys("escape escape");
+            is_letter
+        })
+        .expect("the letter is there");
+    desk.click_sign(letter);
+    assert_eq!(desk.answer(), answered("M", "bending moment"));
+    desk.click(letter);
+    let whole = Some(r"\frac{d^2 M}{dx^2}".to_string());
+    assert_eq!(asked_tex(&mut desk), whole);
+    assert!(desk.is_shown("asked-general") && desk.is_shown("asked-from"));
+    assert!(!desk.is_shown("asked-silent"));
+    desk.click(letter);
+    assert_eq!(asked_tex(&mut desk).as_deref(), Some("M"));
+    // Enter has nothing of the note to keep.
+    desk.click(letter);
+    desk.keys("enter");
+    assert_eq!(desk.text(), BEAM);
+
+    desk.keys("escape");
+    desk.keys("? enter");
+    assert_eq!(asked_tex(&mut desk).as_deref(), Some("M"));
+    desk.keys("tab enter");
+    assert_eq!(asked_tex(&mut desk), whole);
+    desk.keys("tab enter");
+    assert_eq!(asked_tex(&mut desk).as_deref(), Some("x"));
+}
+
+#[gpui::test]
+async fn the_whole_derivative_is_lit_with_its_letters(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, BEAM).await;
+    desk.keys("? tab");
+    let asked = desk.asked();
+    let note = desk.note.clone();
+    let (whole, letter) = desk.cx.read(|cx| {
+        let asked = asked.read(cx);
+        let drawn = formulas_on_page(&note, cx).remove(0);
+        let cut = asked.cuts[&drawn.source].clone().expect("it can be cut");
+        let question = asked.question.as_ref().expect("a question");
+        let key = question.lit.clone().expect("the whole is lit");
+        assert_eq!(key, r"\frac{d^2M}{dx^2}");
+        (cut.lit_pieces(&key), cut.lit_pieces("M"))
+    });
+    // d, 2, M, the line, d, x and 2, and then "= - q".
+    assert_eq!(
+        whole.iter().filter(|is_lit| **is_lit).count(),
+        7,
+        "{whole:?}"
+    );
+    assert_eq!(
+        whole.iter().filter(|is_lit| !**is_lit).count(),
+        3,
+        "{whole:?}"
+    );
+    assert_eq!(letter.iter().filter(|is_lit| **is_lit).count(), 1);
+}
