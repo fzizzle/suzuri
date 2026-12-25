@@ -10,6 +10,7 @@ pub(crate) mod callout;
 mod chosen_row;
 mod edge;
 mod journey;
+mod kept;
 mod light;
 mod links;
 pub(crate) mod marks;
@@ -44,7 +45,7 @@ pub use callout::{CalloutLook, callout_look};
 pub use chosen_row::{
     MeantBy, RowMeant, choose_row, chosen_row, let_go_of_row, row_meant, was_pressed_when_chosen,
 };
-pub(crate) use chosen_row::{follow_sheet, init, register as register_row};
+pub(crate) use chosen_row::{follow_sheet, register as register_row};
 pub(crate) use edge::{covered, draw as draw_edge, register as register_edge};
 #[cfg(test)]
 pub(crate) use journey::covers_lines;
@@ -57,6 +58,11 @@ pub(crate) use place::{
 #[cfg(test)]
 pub(crate) use screens::{TestScreen, test_screens};
 pub(crate) use search::{marked, marked_title, marks_result, redraw as mark_matches, show_result};
+
+pub(crate) fn init(cx: &mut App) {
+    chosen_row::init(cx);
+    kept::init(cx);
+}
 
 actions!(
     markdown,
@@ -337,6 +343,7 @@ fn toggle(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     }
     // The note at hand first. The others hear of it when this update is over.
     follow(editor, window, cx);
+    kept::keep(window, cx);
 }
 
 /// Draws the note the way its window has it now, with the text where it was on the screen.
