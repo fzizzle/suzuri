@@ -1494,6 +1494,25 @@ impl DisplayMap {
         widths_changed
     }
 
+    /// SUZURI: See [`Editor::set_concealment_widths`].
+    pub(crate) fn set_concealment_widths(
+        &mut self,
+        owner: TypeId,
+        widths: &[(Range<Anchor>, Pixels)],
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let buffer = self.buffer.read(cx).snapshot(cx);
+        let widths = self
+            .fold_map
+            .other_concealment_widths(owner, widths, &buffer);
+        !widths.is_empty() && self.update_fold_widths(widths, cx)
+    }
+
+    /// SUZURI: The width that lines are wrapped to, once the text was laid out.
+    pub(crate) fn wrap_width(&self, cx: &App) -> Option<Pixels> {
+        self.wrap_map.read(cx).wrap_width()
+    }
+
     pub(crate) fn current_inlays(&self) -> slice::Iter<'_, Inlay> {
         self.inlay_map.current_inlays()
     }

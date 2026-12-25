@@ -693,6 +693,11 @@ impl BlockMap {
         self.custom_blocks_by_id.contains_key(&id)
     }
 
+    /// SUZURI: How many rows a custom block takes up, if it is there and takes up any.
+    pub(super) fn custom_block_rows(&self, id: CustomBlockId) -> Option<u32> {
+        self.custom_blocks_by_id.get(&id)?.height
+    }
+
     #[ztracing::instrument(skip_all)]
     pub(crate) fn read(
         &self,
