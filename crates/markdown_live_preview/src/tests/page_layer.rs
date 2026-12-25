@@ -2,7 +2,8 @@ use std::cell::{Cell, RefCell};
 
 use super::*;
 use crate::{
-    FormulaText, LayerElements, PageLayer, TextPart, display_formula,
+    FormulaText, LayerElements, LayerOwner, PageLayer, TextPart, display_formula,
+    page_layer::covered_foot,
     question_strip::{Strip, show_asked_again},
     set_layer_formulas, set_page_layer, text_column,
 };
@@ -129,15 +130,15 @@ fn attach(layer: TestLayer, cx: &mut EditorTestContext) -> Rc<TestLayer> {
     let layer = Rc::new(layer);
     cx.update_editor(|editor, _, cx| {
         let display = layer.formula.borrow().iter().cloned().collect::<Vec<_>>();
-        set_page_layer(editor, Some(layer.clone()), cx);
-        set_layer_formulas(editor, &[&layer.text], &display, cx);
+        set_page_layer(editor, LayerOwner::Voice, Some(layer.clone()), cx);
+        set_layer_formulas(editor, LayerOwner::Voice, &[&layer.text], &display, cx);
     });
     draw(cx);
     layer
 }
 
 fn detach(cx: &mut EditorTestContext) {
-    cx.update_editor(|editor, _, cx| set_page_layer(editor, None, cx));
+    cx.update_editor(|editor, _, cx| set_page_layer(editor, LayerOwner::Voice, None, cx));
     draw(cx);
 }
 
@@ -381,13 +382,21 @@ async fn test_a_layers_formula_is_typeset_and_kept(cx: &mut TestAppContext) {
         formula: RefCell::new(Some(r"\frac{a}{b}".into())),
         ..TestLayer::new(0)
     });
-    cx.update_editor(|editor, _, cx| set_page_layer(editor, Some(layer.clone()), cx));
+    cx.update_editor(|editor, _, cx| {
+        set_page_layer(editor, LayerOwner::Voice, Some(layer.clone()), cx);
+    });
     draw(&mut cx);
     assert!(cx.cx.debug_bounds(LATEX).is_some());
     assert_eq!(cx.cx.debug_bounds(FORMULA), None);
 
     cx.update_editor(|editor, _, cx| {
-        set_layer_formulas(editor, &[&layer.text], &[r"\frac{a}{b}".into()], cx);
+        set_layer_formulas(
+            editor,
+            LayerOwner::Voice,
+            &[&layer.text],
+            &[r"\frac{a}{b}".into()],
+            cx,
+        );
     });
     draw(&mut cx);
     let size = bounds(FORMULA, &mut cx).size;
@@ -405,7 +414,7 @@ async fn test_a_layers_formula_is_typeset_and_kept(cx: &mut TestAppContext) {
 
     // A new set takes the place of the last one, and none is left behind.
     cx.update_editor(|editor, _, cx| {
-        set_layer_formulas(editor, &[], &[r"\frac{a}{b}".into()], cx);
+        set_layer_formulas(editor, LayerOwner::Voice, &[], &[r"\frac{a}{b}".into()], cx);
         recompute(editor, cx);
     });
     draw(&mut cx);
@@ -509,8 +518,13 @@ async fn test_a_callout_body_has_no_layer(cx: &mut TestAppContext) {
     let bodies = callout_body_editors(&editor, &mut cx.cx);
     assert_eq!(bodies.len(), 1);
     bodies[0].update(&mut cx.cx, |body, cx| {
-        set_page_layer(body, Some(Rc::new(TestLayer::new(0))), cx);
-        set_layer_formulas(body, &[], &["x".into()], cx);
+        set_page_layer(
+            body,
+            LayerOwner::Voice,
+            Some(Rc::new(TestLayer::new(0))),
+            cx,
+        );
+        set_layer_formulas(body, LayerOwner::Voice, &[], &["x".into()], cx);
         let addon = body.addon::<LivePreviewAddon>().expect("live preview");
         assert!(addon.page_layer.is_none());
         assert!(addon.layer_formulas.is_empty());
@@ -777,4 +791,222 @@ async fn test_a_tall_piece_is_not_uncovered_under_the_question(cx: &mut TestAppC
         tall.start < strip.bottom() + px(60.),
         "{tall:?} is at the top"
     );
+}
+
+/// A layer with a mark of its own, over the page and at its foot, that tells a
+/// shared log when it is painted and when Escape reaches it.
+struct Marked {
+    name: &'static str,
+    foot_height: Pixels,
+    to_dismiss: Cell<usize>,
+    painted: Rc<RefCell<Vec<&'static str>>>,
+    asked: Rc<RefCell<Vec<&'static str>>>,
+}
+
+impl PageLayer for Marked {
+    fn draw(
+        &self,
+        _: &TextOverlayContext,
+        _: &Entity<Editor>,
+        _: &mut Window,
+        _: &mut App,
+    ) -> LayerElements {
+        let name = self.name;
+        let painted = self.painted.clone();
+        let over_page = gpui::canvas(
+            |_, _, _| {},
+            move |_, _, _, _| painted.borrow_mut().push(name),
+        );
+        LayerElements {
+            over_page: Some(over_page.size_full().into_any_element()),
+            foot: Some(
+                div()
+                    .debug_selector(move || name.into())
+                    .w_full()
+                    .h(self.foot_height)
+                    .into_any_element(),
+            ),
+        }
+    }
+
+    fn dismiss(&self, _: &mut Window, _: &mut App) -> bool {
+        self.asked.borrow_mut().push(self.name);
+        let to_dismiss = self.to_dismiss.get();
+        self.to_dismiss.set(to_dismiss.saturating_sub(1));
+        to_dismiss > 0
+    }
+}
+
+const STUDY: &str = "test-study";
+const VOICE: &str = "test-voice";
+
+struct Both {
+    study: Rc<Marked>,
+    voice: Rc<Marked>,
+    painted: Rc<RefCell<Vec<&'static str>>>,
+    asked: Rc<RefCell<Vec<&'static str>>>,
+}
+
+fn hang(owner: LayerOwner, layer: Option<Rc<Marked>>, cx: &mut EditorTestContext) {
+    let layer = layer.map(|layer| layer as Rc<dyn PageLayer>);
+    cx.update_editor(|editor, _, cx| set_page_layer(editor, owner, layer, cx));
+    draw(cx);
+}
+
+/// The layer on top is hung first: the owners say who is where, not the time.
+fn attach_both(to_dismiss: usize, cx: &mut EditorTestContext) -> Both {
+    let painted = Rc::new(RefCell::new(Vec::new()));
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let marked = |name, foot_height| {
+        Rc::new(Marked {
+            name,
+            foot_height,
+            to_dismiss: Cell::new(to_dismiss),
+            painted: painted.clone(),
+            asked: asked.clone(),
+        })
+    };
+    let study = marked(STUDY, px(30.));
+    let voice = marked(VOICE, px(50.));
+    hang(LayerOwner::Voice, Some(voice.clone()), cx);
+    hang(LayerOwner::Study, Some(study.clone()), cx);
+    Both {
+        study,
+        voice,
+        painted,
+        asked,
+    }
+}
+
+fn covered(cx: &mut EditorTestContext) -> Pixels {
+    cx.update_editor(|editor, _, _| covered_foot(editor))
+}
+
+#[gpui::test]
+async fn test_two_layers_lie_in_the_order_of_their_owners(cx: &mut TestAppContext) {
+    let mut cx = open(NOTE, cx).await;
+    let both = attach_both(0, &mut cx);
+    both.painted.borrow_mut().clear();
+    draw(&mut cx);
+    let painted = both.painted.borrow().clone();
+    assert!(!painted.is_empty());
+    assert!(
+        painted.chunks(2).all(|drawing| drawing == [STUDY, VOICE]),
+        "{painted:?}"
+    );
+
+    let page = page(&mut cx);
+    let study = bounds(STUDY, &mut cx);
+    let voice = bounds(VOICE, &mut cx);
+    assert_eq!(voice.bottom(), page.bottom());
+    assert_eq!(study.bottom(), voice.top());
+    assert_eq!(covered(&mut cx), px(80.));
+
+    ask_again(FLUX_ROW, &mut cx);
+    let strip = bounds(STRIP, &mut cx);
+    let study = bounds(STUDY, &mut cx);
+    let voice = bounds(VOICE, &mut cx);
+    assert_eq!(strip.bottom(), page.bottom());
+    assert_eq!(voice.bottom(), strip.top());
+    assert_eq!(study.bottom(), voice.top());
+    assert_eq!((study.size.height, voice.size.height), (px(30.), px(50.)));
+    assert_eq!(covered(&mut cx), strip.size.height + px(80.));
+}
+
+#[gpui::test]
+async fn test_escape_reaches_the_top_layer_first(cx: &mut TestAppContext) {
+    let mut cx = open(NOTE, cx).await;
+    press(&mut cx, ToggleSheet);
+    let both = attach_both(1, &mut cx);
+
+    press(&mut cx, Cancel);
+    assert_eq!(*both.asked.borrow(), [VOICE]);
+    assert_eq!(both.study.to_dismiss.get(), 1);
+    assert!(has_sheet(&mut cx));
+
+    both.asked.borrow_mut().clear();
+    press(&mut cx, Cancel);
+    assert_eq!(*both.asked.borrow(), [VOICE, STUDY]);
+    assert_eq!(both.study.to_dismiss.get(), 0);
+    assert!(has_sheet(&mut cx));
+
+    both.asked.borrow_mut().clear();
+    press(&mut cx, Cancel);
+    assert_eq!(*both.asked.borrow(), [VOICE, STUDY]);
+    assert!(!has_sheet(&mut cx), "neither layer had anything left");
+
+    // What the reader is in the middle of still comes before both.
+    both.voice.to_dismiss.set(1);
+    both.asked.borrow_mut().clear();
+    cx.update_editor(|editor, window, cx| {
+        editor.change_selections(SelectionEffects::default(), window, cx, |selections| {
+            selections.select_ranges([Point::new(0, 0)..Point::new(0, 3)]);
+        });
+    });
+    press(&mut cx, Cancel);
+    assert!(both.asked.borrow().is_empty());
+    assert_eq!(both.voice.to_dismiss.get(), 1);
+}
+
+#[gpui::test]
+async fn test_taking_one_layer_away_leaves_the_other(cx: &mut TestAppContext) {
+    let mut cx = open(NOTE, cx).await;
+    let both = attach_both(1, &mut cx);
+    let bottom = page(&mut cx).bottom();
+
+    hang(LayerOwner::Study, None, &mut cx);
+    assert_eq!(cx.cx.debug_bounds(STUDY), None);
+    assert_eq!(bounds(VOICE, &mut cx).bottom(), bottom);
+    assert_eq!(covered(&mut cx), px(50.));
+    press(&mut cx, Cancel);
+    assert_eq!(*both.asked.borrow(), [VOICE]);
+
+    hang(LayerOwner::Study, Some(both.study.clone()), &mut cx);
+    hang(LayerOwner::Voice, None, &mut cx);
+    assert_eq!(cx.cx.debug_bounds(VOICE), None);
+    assert_eq!(bounds(STUDY, &mut cx).bottom(), bottom);
+    assert_eq!(covered(&mut cx), px(30.));
+    both.asked.borrow_mut().clear();
+    press(&mut cx, Cancel);
+    assert_eq!(*both.asked.borrow(), [STUDY]);
+
+    hang(LayerOwner::Study, None, &mut cx);
+    assert_eq!(cx.cx.debug_bounds(STUDY), None);
+    assert_eq!(covered(&mut cx), px(0.));
+}
+
+#[gpui::test]
+async fn test_each_layer_has_its_own_formulas(cx: &mut TestAppContext) {
+    let mut cx = open(NOTE, cx).await;
+    attach_both(0, &mut cx);
+    let ask_for = |owner, formulas: &[&str], cx: &mut EditorTestContext| {
+        let formulas = formulas
+            .iter()
+            .map(|latex| SharedString::from(latex.to_string()))
+            .collect::<Vec<_>>();
+        cx.update_editor(|editor, _, cx| {
+            set_layer_formulas(editor, owner, &[], &formulas, cx);
+            recompute(editor, cx);
+        });
+        draw(cx);
+    };
+
+    ask_for(LayerOwner::Study, &["s = 1", "q = 0"], &mut cx);
+    ask_for(LayerOwner::Voice, &["v = 2", "q = 0"], &mut cx);
+    for latex in ["s = 1", "v = 2", "q = 0"] {
+        assert!(asks_for(latex, &mut cx), "{latex}");
+    }
+
+    // The one that both asked for stays while one of them wants it.
+    ask_for(LayerOwner::Voice, &["w = 3"], &mut cx);
+    assert!(!asks_for("v = 2", &mut cx));
+    for latex in ["s = 1", "q = 0", "w = 3"] {
+        assert!(asks_for(latex, &mut cx), "{latex}");
+    }
+
+    hang(LayerOwner::Study, None, &mut cx);
+    cx.update_editor(|editor, _, cx| recompute(editor, cx));
+    assert!(!asks_for("s = 1", &mut cx));
+    assert!(!asks_for("q = 0", &mut cx));
+    assert!(asks_for("w = 3", &mut cx));
 }

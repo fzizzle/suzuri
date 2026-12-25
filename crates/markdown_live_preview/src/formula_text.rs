@@ -157,11 +157,13 @@ pub fn formula_sizes(texts: &[&FormulaText], display: &[SharedString], cx: &App)
     FormulaSizes(in_text.chain(display.map(|key| size(&key))).collect())
 }
 
-/// Tells the note which formulas its layer shows, inside text and on lines of
-/// their own, so that they are typeset and kept. Replaces the last set. Call
-/// it when they change, and not from [`PageLayer::draw`](crate::PageLayer::draw).
+/// Tells the note which formulas the layer of `owner` shows, inside text and on
+/// lines of their own, so that they are typeset and kept. Replaces the last set
+/// of that owner. Call it when they change, and not from
+/// [`PageLayer::draw`](crate::PageLayer::draw).
 pub fn set_layer_formulas(
     editor: &mut Editor,
+    owner: LayerOwner,
     texts: &[&FormulaText],
     display: &[SharedString],
     cx: &mut Context<Editor>,
@@ -172,17 +174,20 @@ pub fn set_layer_formulas(
     else {
         return;
     };
-    addon.layer_formulas = texts
-        .iter()
-        .flat_map(|text| text.math_keys().cloned())
-        .chain(
-            display
-                .iter()
-                .filter_map(|latex| math_key(latex, MathStyle::Display)),
-        )
-        .collect();
+    addon.layer_formulas.retain(|(of, _)| *of != owner);
+    addon.layer_formulas.extend(
+        texts
+            .iter()
+            .flat_map(|text| text.math_keys().cloned())
+            .chain(
+                display
+                    .iter()
+                    .filter_map(|latex| math_key(latex, MathStyle::Display)),
+            )
+            .map(|key| (owner, key)),
+    );
     // The next pass over the note drops those of the set before.
     let mut math_keys = addon.math_keys.clone();
-    math_keys.extend(addon.layer_formulas.iter().cloned());
+    math_keys.extend(addon.layer_formulas.iter().map(|(_, key)| key.clone()));
     update_math_requests(editor, math_keys, cx);
 }

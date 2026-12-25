@@ -11,8 +11,9 @@ use gpui::{
     Subscription, Task, WeakEntity, Window, canvas, div, point, px, size,
 };
 use markdown_live_preview::{
-    LayerElements, PageLayer, Thing, ThingKind, bounds_of, reading::is_reading, set_layer_formulas,
-    set_page_layer, text_column, thing_at, thing_containing, thing_nearest, thing_of_attention,
+    LayerElements, LayerOwner, PageLayer, Thing, ThingKind, bounds_of, reading::is_reading,
+    set_layer_formulas, set_page_layer, text_column, thing_at, thing_containing, thing_nearest,
+    thing_of_attention,
 };
 use multi_buffer::{MultiBufferSnapshot, ToOffset as _};
 use suzuri_voice::claude_code::INSTALL_PAGE;
@@ -184,7 +185,9 @@ impl TalkView {
 
     fn hang_layer(&self, note: &Entity<Editor>, is_needed: bool, cx: &mut Context<Self>) {
         let layer = is_needed.then(|| Rc::new(TalkLayer(cx.weak_entity())) as Rc<dyn PageLayer>);
-        note.update(cx, |note, cx| set_page_layer(note, layer, cx));
+        note.update(cx, |note, cx| {
+            set_page_layer(note, LayerOwner::Voice, layer, cx)
+        });
     }
 
     /// Makes room for the field at the foot of this note, with or without a talk
@@ -745,7 +748,7 @@ impl TalkView {
             None => Default::default(),
         };
         note.update(cx, |note, cx| {
-            set_layer_formulas(note, &texts, formulas, cx)
+            set_layer_formulas(note, LayerOwner::Voice, &texts, formulas, cx)
         });
     }
 

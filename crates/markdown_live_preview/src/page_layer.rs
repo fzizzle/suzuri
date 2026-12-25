@@ -1,6 +1,6 @@
-//! Lets another crate draw over a note, together with the question strip. The
+//! Lets other crates draw over a note, together with the question strip. The
 //! editor has room for one overlay, and Escape has to reach the topmost thing
-//! first, so both go through here.
+//! first, so all of them go through here.
 
 use editor::{SoftWrap, TextOverlayContext};
 use gpui::{Bounds, canvas, px};
@@ -9,20 +9,44 @@ use super::*;
 use question_strip::DrawnStrip;
 use reading::page::Look;
 
+/// Whose layer it is. Each owner has one place on a note, and the layers lie
+/// over each other in this order, the lowest first.
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub enum LayerOwner {
+    /// The look at a formula while a note is studied.
+    Study,
+    /// The voice mode, on top.
+    Voice,
+}
+
+/// The layers of a note, each in the place of its owner.
+#[derive(Clone, Default)]
+pub(crate) struct PageLayers([Option<Rc<dyn PageLayer>>; 2]);
+
+impl PageLayers {
+    pub(crate) fn is_none(&self) -> bool {
+        self.0.iter().all(Option::is_none)
+    }
+
+    fn lowest_first(&self) -> impl DoubleEndedIterator<Item = &Rc<dyn PageLayer>> {
+        self.0.iter().flatten()
+    }
+}
+
 /// What a layer draws, each laid out with the whole text area to itself.
 #[derive(Default)]
 pub struct LayerElements {
     /// Starts at the top left of the text area, under the question strip.
     pub over_page: Option<AnyElement>,
     /// Stands at the foot of the text area, on the question asked again when
-    /// there is one.
+    /// there is one, and on the feet of the layers above this one.
     pub foot: Option<AnyElement>,
 }
 
 /// Something drawn over a note that moves none of its text.
 pub trait PageLayer: 'static {
     /// Called on every layout of the note, with a page that ends where a question asked again
-    /// begins. Must not notify.
+    /// begins. The feet of other layers are not taken off it. Must not notify.
     fn draw(
         &self,
         page: &TextOverlayContext,
@@ -35,11 +59,12 @@ pub trait PageLayer: 'static {
     fn dismiss(&self, window: &mut Window, cx: &mut App) -> bool;
 }
 
-/// Hangs a layer on a note in place of the one it had, or takes that away with
-/// `None`, together with the formulas it asked for. What draws the body of a
-/// callout is not a note and gets none.
+/// Hangs a layer on a note in place of the one its owner had, or takes that away
+/// with `None`, together with the formulas it asked for. The layers of other
+/// owners stay. What draws the body of a callout is not a note and gets none.
 pub fn set_page_layer(
     editor: &mut Editor,
+    owner: LayerOwner,
     layer: Option<Rc<dyn PageLayer>>,
     cx: &mut Context<Editor>,
 ) {
@@ -50,9 +75,9 @@ pub fn set_page_layer(
         return;
     };
     if layer.is_none() {
-        addon.layer_formulas.clear();
+        addon.layer_formulas.retain(|(of, _)| *of != owner);
     }
-    addon.page_layer = layer;
+    addon.page_layer.0[owner as usize] = layer;
     cx.notify();
 }
 
@@ -109,7 +134,7 @@ pub fn text_column(
     }
 }
 
-/// How much of the foot of the page was under a layer or a question asked again when it was
+/// How much of the foot of the page was under layers and a question asked again when it was
 /// drawn last.
 pub(crate) fn covered_foot(editor: &Editor) -> Pixels {
     editor
@@ -117,16 +142,18 @@ pub(crate) fn covered_foot(editor: &Editor) -> Pixels {
         .map_or(px(0.), |addon| addon.covered_foot.get())
 }
 
-fn layer(editor: &Editor) -> Option<Rc<dyn PageLayer>> {
-    editor.addon::<LivePreviewAddon>()?.page_layer.clone()
+fn layers(editor: &Editor) -> PageLayers {
+    editor
+        .addon::<LivePreviewAddon>()
+        .map_or_else(PageLayers::default, |addon| addon.page_layer.clone())
 }
 
 /// Call it before the listeners of what is drawn under a layer are registered.
 pub(crate) fn register(editor: &mut Editor, cx: &mut Context<Editor>) -> Subscription {
     let weak_editor = cx.weak_entity();
     editor.register_action::<editor::actions::Cancel>(move |_, window, cx| {
-        let layer = weak_editor.read_with(cx, |editor, _| layer(editor));
-        let Some(layer) = layer.ok().flatten() else {
+        let layers = weak_editor.read_with(cx, |editor, _| layers(editor));
+        let Some(layers) = layers.ok().filter(|layers| !layers.is_none()) else {
             cx.propagate();
             return;
         };
@@ -139,17 +166,21 @@ pub(crate) fn register(editor: &mut Editor, cx: &mut Context<Editor>) -> Subscri
             }
             reading::is_selecting(editor, cx).then_some(false)
         });
-        let is_done = is_done_before_layer
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| layer.dismiss(window, cx));
+        // One press puts away one thing, so the topmost layer that has
+        // something is the only one to hear of it.
+        let is_done = is_done_before_layer.ok().flatten().unwrap_or_else(|| {
+            layers
+                .lowest_first()
+                .rev()
+                .any(|layer| layer.dismiss(window, cx))
+        });
         if !is_done {
             cx.propagate();
         }
     })
 }
 
-/// The overlay of a note: the question strip, with the layer if there is one.
+/// The overlay of a note: the question strip, with the layers if there are any.
 pub(crate) fn draw(
     editor: &Entity<Editor>,
     strip: Option<DrawnStrip>,
@@ -157,31 +188,40 @@ pub(crate) fn draw(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyElement> {
-    let LayerElements { over_page, foot } = match layer(editor.read(cx)) {
-        Some(layer) => {
-            let mut text_bounds = page.text_bounds;
-            if let Some(DrawnStrip::Foot(_, height)) = &strip {
-                text_bounds.size.height = (text_bounds.size.height - *height).max(px(0.));
-            }
-            let above_strip = TextOverlayContext {
-                text_bounds,
-                margin: page.margin,
-                line_height: page.line_height,
-                top_row: page.top_row,
-                cursor_y: page.cursor_y,
-            };
-            layer.draw(&above_strip, editor, window, cx)
+    let mut over_page = Vec::new();
+    let mut feet = Vec::new();
+    let layers = layers(editor.read(cx));
+    if !layers.is_none() {
+        let mut text_bounds = page.text_bounds;
+        if let Some(DrawnStrip::Foot(_, height)) = &strip {
+            text_bounds.size.height = (text_bounds.size.height - *height).max(px(0.));
         }
-        None => LayerElements::default(),
-    };
-    let (top, foot) = match (strip, foot) {
-        (Some(DrawnStrip::Top(strip)), foot) => (Some(strip), foot),
-        (Some(DrawnStrip::Foot(strip, _)), None) => (None, Some(strip)),
-        (Some(DrawnStrip::Foot(strip, _)), Some(foot)) => {
-            let foot = v_flex().child(foot).child(div().flex_none().child(strip));
-            (None, Some(foot.into_any_element()))
+        let above_strip = TextOverlayContext {
+            text_bounds,
+            margin: page.margin,
+            line_height: page.line_height,
+            top_row: page.top_row,
+            cursor_y: page.cursor_y,
+        };
+        for layer in layers.lowest_first() {
+            let drawn = layer.draw(&above_strip, editor, window, cx);
+            over_page.extend(drawn.over_page);
+            feet.extend(drawn.foot);
         }
-        (None, foot) => (None, foot),
+    }
+    let mut top = None;
+    match strip {
+        Some(DrawnStrip::Top(strip)) => top = Some(strip),
+        Some(DrawnStrip::Foot(strip, _)) if feet.is_empty() => feet.push(strip),
+        Some(DrawnStrip::Foot(strip, _)) => {
+            feet.push(div().flex_none().child(strip).into_any_element());
+        }
+        None => {}
+    }
+    let foot = if feet.len() > 1 {
+        Some(v_flex().children(feet).into_any_element())
+    } else {
+        feet.pop()
     };
     let covered = editor
         .read(cx)
@@ -190,10 +230,9 @@ pub(crate) fn draw(
         .clone();
     covered.set(px(0.));
     let foot = foot.map(|foot| at_the_foot(foot, covered));
-    let mut elements = [over_page, top, foot]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>();
+    let mut elements = over_page;
+    elements.extend(top);
+    elements.extend(foot);
     if elements.len() > 1 {
         return Some(
             Layers {

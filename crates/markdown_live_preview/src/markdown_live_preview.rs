@@ -68,7 +68,7 @@ pub use page::{
     Thing, ThingKind, bounds_of, thing_at, thing_containing, thing_nearest, thing_of_attention,
 };
 pub use page_layer::{
-    LayerElements, PageLayer, TextColumn, set_page_layer, text_column, text_font,
+    LayerElements, LayerOwner, PageLayer, TextColumn, set_page_layer, text_column, text_font,
 };
 use reading::{
     measures::{CODE_SCALE, Measures, TABLE_HEADER_WEIGHT},
@@ -951,7 +951,7 @@ fn attach_live_preview(
         ask_again: Default::default(),
         reading: reading::NoteReading::new(callout.is_none().then_some(window)),
         places: Default::default(),
-        page_layer: None,
+        page_layer: Default::default(),
         covered_foot: Default::default(),
         layer_formulas: HashSet::default(),
         callout,
@@ -1060,12 +1060,13 @@ struct LivePreviewAddon {
     reading: reading::NoteReading,
     /// Where the widgets are drawn. The body of a callout shares the note's.
     places: Arc<parking_lot::Mutex<page::Places>>,
-    /// What another crate draws over the note. See [`set_page_layer`].
-    page_layer: Option<Rc<dyn PageLayer>>,
+    /// What other crates draw over the note. See [`set_page_layer`].
+    page_layer: page_layer::PageLayers,
     /// See [`page_layer::covered_foot`].
     covered_foot: Rc<Cell<Pixels>>,
-    /// The formulas that layer shows, which the note keeps typeset for it.
-    layer_formulas: HashSet<MathKey>,
+    /// The formulas those layers show, which the note keeps typeset for them,
+    /// each under the owner that asked.
+    layer_formulas: HashSet<(LayerOwner, MathKey)>,
     /// Set on an editor that draws a callout's body: where its text really
     /// lives. See [`callout_body_editor`].
     callout: Option<CalloutParent>,
@@ -4041,7 +4042,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     addon
                         .question_strip
                         .math_keys()
-                        .chain(&addon.layer_formulas)
+                        .chain(addon.layer_formulas.iter().map(|(_, key)| key))
                 }),
         )
         .cloned()
@@ -4235,7 +4236,7 @@ fn clear_decorations(
     editor.clear_highlights(HighlightKey::MarkdownLivePreview(QUOTE_PARAGRAPH_GAP), cx);
     let mut math_keys = HashSet::default();
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-        math_keys.clone_from(&addon.layer_formulas);
+        math_keys.extend(addon.layer_formulas.iter().map(|(_, key)| key.clone()));
         addon.inline_math.clear();
         addon.concealments.clear();
         // Nothing left is drawn, so there is no page to cover.

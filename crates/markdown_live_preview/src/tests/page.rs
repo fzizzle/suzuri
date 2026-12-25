@@ -2,7 +2,7 @@ use std::{cell::RefCell, time::Duration};
 
 use super::*;
 use crate::{
-    LayerElements, PageLayer, Thing, ThingKind, bounds_of,
+    LayerElements, LayerOwner, PageLayer, Thing, ThingKind, bounds_of,
     reading::{ToggleReadingMode, measures::Measures, selected_on_page},
     set_page_layer, thing_at, thing_containing, thing_nearest, thing_of_attention,
 };
@@ -637,7 +637,9 @@ async fn test_a_layer_is_told_places_of_its_own_frame(cx: &mut TestAppContext) {
             thing: thing(text, &mut cx),
             seen: RefCell::default(),
         });
-        cx.update_editor(|editor, _, cx| set_page_layer(editor, Some(layer.clone()), cx));
+        cx.update_editor(|editor, _, cx| {
+            set_page_layer(editor, LayerOwner::Voice, Some(layer.clone()), cx)
+        });
         draw(&mut cx);
         let before = place(&layer.thing, &mut cx).expect("it is on screen");
         for (rows, moved_by) in [(1., -1.), (0., 0.)] {
