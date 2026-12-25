@@ -28,7 +28,7 @@ use markdown_live_preview::{
     reading::{is_reading, measures::Measures},
     set_layer_formulas, set_page_layer, text_column, text_font, tinted_boxes,
 };
-use math_render::{MathStyle, MathTheme};
+use math_render::{MathStyle, MathTheme, Redrawn};
 use multi_buffer::ToOffset as _;
 use theme::ActiveTheme as _;
 use util::ResultExt as _;
@@ -636,14 +636,15 @@ impl Page {
 }
 
 /// What a formula is cut at: the names of the second file, and the relation of each row. `None`
-/// when what the page drew is not the text the file was read from.
-fn marks_of(formula: &Formula, drawn: &str) -> Option<Vec<Mark>> {
+/// when what is on the page is not the text the file was read from. The places are those in
+/// `written`, the formula as the note has it.
+fn marks_of(formula: &Formula, written: &str) -> Option<Vec<Mark>> {
     let solid = |text: &str| {
         text.char_indices()
             .filter(|(_, character)| !character.is_whitespace())
             .collect::<Vec<_>>()
     };
-    let (read, shown) = (solid(&formula.source), solid(drawn));
+    let (read, shown) = (solid(&formula.source), solid(written));
     if !read.iter().map(|c| c.1).eq(shown.iter().map(|c| c.1)) {
         return None;
     }
@@ -694,7 +695,23 @@ fn marks_of(formula: &Formula, drawn: &str) -> Option<Vec<Mark>> {
     Some(marks)
 }
 
-pub(crate) fn cut(source: &str, mut marks: Vec<Mark>) -> Option<Cut> {
+/// The same marks in the text that a formula is drawn from. One that the page has cut in its middle
+/// is a mark in each of the rows.
+pub(crate) fn marks_in(redrawn: &Redrawn, marks: Vec<Mark>) -> Vec<Mark> {
+    marks
+        .into_iter()
+        .flat_map(|mark| {
+            let places = redrawn.places_of(&mark.range).into_iter();
+            places.map(move |range| Mark {
+                range,
+                ..mark.clone()
+            })
+        })
+        .collect()
+}
+
+/// `is_one_row`: the rows it is drawn in are one row of the note.
+pub(crate) fn cut(source: &str, is_one_row: bool, mut marks: Vec<Mark>) -> Option<Cut> {
     let theme = MathTheme {
         text_color: gpui::black(),
         font_size: 64.,
@@ -720,9 +737,16 @@ pub(crate) fn cut(source: &str, mut marks: Vec<Mark>) -> Option<Cut> {
         marks.retain(keep);
         pieces = at(&marks);
     }
+    let mut pieces = pieces?;
+    let lines = if is_one_row {
+        std::mem::take(&mut pieces.rows)
+    } else {
+        Vec::new()
+    };
     Some(Cut {
-        pieces: pieces?,
+        pieces,
         marks,
+        lines,
     })
 }
 
@@ -996,7 +1020,7 @@ impl NoteStudy {
             if let Some(place) = page.rows.get(&row)
                 && let Some(drawn) = page.formulas.get(place.formula)
             {
-                self.start_cut(row.formula, drawn.source.clone(), cx);
+                self.start_cut(row.formula, drawn, cx);
             }
         }
         if !part_ids(&study, &entries_of(&study, at)).is_empty() {
@@ -1063,7 +1087,8 @@ impl NoteStudy {
     }
 
     /// A formula is cut when it is first looked at, and kept while the note stays as it is.
-    fn start_cut(&mut self, formula: usize, source: SharedString, cx: &mut Context<Self>) {
+    fn start_cut(&mut self, formula: usize, drawn: &FormulaOnPage, cx: &mut Context<Self>) {
+        let source = drawn.source.clone();
         if self
             .cuts
             .get(&formula)
@@ -1071,15 +1096,21 @@ impl NoteStudy {
         {
             return;
         }
-        let marks = self
-            .study
-            .as_ref()
-            .and_then(|study| marks_of(study.formulas.get(formula)?, &source));
+        let marks = self.study.as_ref().and_then(|study| match &drawn.redrawn {
+            Some(redrawn) => {
+                let marks = marks_of(study.formulas.get(formula)?, &drawn.written)?;
+                Some(marks_in(redrawn, marks))
+            }
+            None => marks_of(study.formulas.get(formula)?, &source),
+        });
         let Some(marks) = marks else {
             return;
         };
-        let drawn = source.clone();
-        let cutting = cx.background_spawn(async move { cut(&drawn, marks).map(Arc::new) });
+        let is_one_row = drawn.rows.is_empty();
+        let cutting = cx.background_spawn({
+            let source = source.clone();
+            async move { cut(&source, is_one_row, marks).map(Arc::new) }
+        });
         let task = cx.spawn(async move |note, cx| {
             let cut = cutting.await;
             note.update(cx, |note, cx| {
