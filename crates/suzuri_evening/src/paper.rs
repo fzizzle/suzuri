@@ -5,15 +5,15 @@ use std::{
 
 use editor::{Editor, TextOverlayContext, display_map::ToDisplayPoint as _};
 use gpui::{
-    AnyElement, App, AvailableSpace, BorderStyle, Bounds, DispatchPhase, Entity, Font, FontStyle,
+    AnyElement, App, AvailableSpace, BorderStyle, Bounds, ContentMask, DispatchPhase, Entity, Font, FontStyle,
     Hsla, InteractiveElement as _, IntoElement as _, MouseDownEvent, ParentElement as _, Pixels,
     Point, ScrollEvent, SharedString, Size, Styled as _, Subscription, TextAlign, TextRun, Window,
     WrappedLine, canvas, div, fill, linear_color_stop, linear_gradient, point, px, quad, size,
     transparent_black,
 };
 use markdown_live_preview::{
-    LayerElements, PageLayer, Thing, evening_line_bounds, evening_line_surface, text_column,
-    text_font,
+    LayerElements, PageLayer, Thing, TintedBox, evening_line_bounds, sheet_is_laid, text_column,
+    text_font, tinted_boxes,
 };
 use multi_buffer::ToOffset as _;
 use theme::ActiveTheme as _;
@@ -70,6 +70,7 @@ pub(super) struct Paper {
     line: Thing,
     line_removed: Cell<bool>,
     place: Cell<Option<Placement>>,
+    boxes: RefCell<Vec<TintedBox>>,
     pen_from: Cell<Option<Point<Pixels>>>,
     face: RefCell<Option<(Font, Pixels)>>,
     tried_scroll: Cell<Option<Size<Pixels>>>,
@@ -85,6 +86,7 @@ impl Paper {
             line,
             line_removed: Cell::new(false),
             place: Cell::new(None),
+            boxes: RefCell::default(),
             pen_from: Cell::new(None),
             face: RefCell::default(),
             tried_scroll: Cell::new(None),
@@ -164,6 +166,8 @@ impl Paper {
             scene,
             viewport,
             place: None,
+            ground,
+            boxes: self.boxes.borrow().clone(),
             night: night_ground(ground, ink),
             light_page: ground.l > ink.l,
             accent,
@@ -276,6 +280,7 @@ impl PageLayer for Paper {
         if self.active.get() {
             self.keep_visible(page, line, note, window);
         }
+        let boxes = tinted_boxes(note, cx);
         let place = line.map(|line| {
             let column_left = bounds.left() + column.left;
             let right = (column_left + column.width).min(bounds.right() - INSET);
@@ -283,7 +288,10 @@ impl PageLayer for Paper {
                 .text_system()
                 .em_layout_width(window.text_system().resolve_font(&font), font_size);
             let left = line.left().min(right - em * 28.).max(column_left);
-            let (ground, has_sheet) = evening_line_surface(note, &self.line, cx);
+            let ground = boxes
+                .iter()
+                .rfind(|tinted| tinted.bounds.contains(&line.center()))
+                .map_or_else(|| cx.theme().colors().editor_background, |tinted| tinted.color);
             Placement {
                 page: bounds,
                 line: line.intersect(&bounds),
@@ -293,10 +301,11 @@ impl PageLayer for Paper {
                 ),
                 column_left,
                 ground,
-                has_sheet,
+                has_sheet: sheet_is_laid(note.read(cx)),
             }
         });
         self.place.set(place);
+        self.boxes.replace(boxes);
         let Some((words, mut place)) = resting.zip(place) else {
             return LayerElements::default();
         };
@@ -413,6 +422,8 @@ pub(super) struct Frame {
     scene: Scene,
     viewport: Bounds<Pixels>,
     place: Option<Placement>,
+    ground: Hsla,
+    boxes: Vec<TintedBox>,
     night: Hsla,
     light_page: bool,
     accent: Hsla,
@@ -452,7 +463,7 @@ impl Frame {
                     paint_band(place, window);
                 }
                 if dusk > 0. {
-                    paint_plates(self.viewport, place, dusk, window);
+                    self.paint_plates(place, dusk, window);
                 }
                 self.words.paint(place.field.origin, window, cx);
                 paint_pen(
@@ -473,6 +484,26 @@ impl Frame {
             }
         }
     }
+    fn paint_plates(&self, place: Placement, dusk: f32, window: &mut Window) {
+        let line = snap(place.line, window);
+        for plate in around(self.viewport, line) {
+            if plate.is_empty() {
+                continue;
+            }
+            window.paint_quad(fill(plate, self.ground.opacity(dusk)));
+            window.with_content_mask(Some(ContentMask { bounds: plate }), |window| {
+                for tinted in &self.boxes {
+                    if !plate.intersect(&tinted.bounds).is_empty() {
+                        window.paint_quad(
+                            fill(tinted.bounds, tinted.color.opacity(dusk))
+                                .corner_radii(tinted.corner),
+                        );
+                    }
+                }
+            });
+        }
+    }
+
 }
 
 fn ease(t: f32) -> f32 {
@@ -530,16 +561,6 @@ fn paint_band(place: Placement, window: &mut Window) {
                     linear_color_stop(ground.alpha(0.), 1.),
                 ),
             ));
-        }
-    }
-}
-
-fn paint_plates(viewport: Bounds<Pixels>, place: Placement, dusk: f32, window: &mut Window) {
-    let line = snap(place.line, window);
-    let ground = place.ground.opacity(dusk);
-    for plate in around(viewport, line) {
-        if !plate.is_empty() {
-            window.paint_quad(fill(plate, ground));
         }
     }
 }

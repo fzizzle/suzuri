@@ -66,8 +66,7 @@ use note_files::OpenIn;
 pub use note_files::{LinkedFile, find_linked_file};
 pub use page::{
     FormulaOnPage, Thing, ThingKind, TintedBox, bounds_of, evening_line, evening_line_bounds,
-    evening_line_surface, formulas_on_page, thing_at, thing_containing, thing_nearest,
-    thing_of_attention, tinted_boxes,
+    formulas_on_page, thing_at, thing_containing, thing_nearest, thing_of_attention, tinted_boxes,
 };
 pub use page_layer::{
     LayerElements, LayerOwner, PageLayer, TextColumn, set_page_layer, text_column, text_font,
@@ -76,7 +75,7 @@ use reading::{
     measures::{CODE_SCALE, Measures, TABLE_HEADER_WEIGHT},
     page::{Look, Typesetting},
 };
-pub use sheet::covered_from;
+pub use sheet::{covered_from, is_laid as sheet_is_laid};
 
 actions!(
     markdown,

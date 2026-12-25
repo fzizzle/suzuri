@@ -364,7 +364,8 @@ pub(crate) fn prepare_edit(editor: &mut Editor, window: &mut Window, cx: &mut Co
     put_sheet_away(editor, cx);
 }
 
-pub(crate) fn is_laid(editor: &Editor) -> bool {
+/// Whether a sheet is covering part of this note.
+pub fn is_laid(editor: &Editor) -> bool {
     sheet(editor).is_some()
 }
 

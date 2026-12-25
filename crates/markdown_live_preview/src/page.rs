@@ -205,17 +205,6 @@ pub fn evening_line_bounds(
     })
 }
 
-/// The ground behind the evening line and whether the rest of the page is under the sheet.
-pub fn evening_line_surface(editor: &Entity<Editor>, line: &Thing, cx: &App) -> (gpui::Hsla, bool) {
-    let ground = crate::reading::page::background(&editor.downgrade(), cx);
-    Page::new(editor, cx).map_or((ground, false), |page| {
-        (
-            page.evening_ground(line, ground),
-            page.addon.sheet.is_some(),
-        )
-    })
-}
-
 /// The smallest thing that holds all of `range`, or the things it runs over as
 /// one. It need not be on screen, but of a callout that is out of sight or open
 /// as text only the paragraphs are told apart, and a collapsed one is one
@@ -1303,27 +1292,6 @@ impl<'a> Page<'a> {
             return self.thing(block, ThingKind::Formula);
         }
         line
-    }
-
-    fn evening_ground(&self, line: &Thing, ground: gpui::Hsla) -> gpui::Hsla {
-        let range = self.offsets(&line.range);
-        let Some((body, inner)) = self.drawn_bodies().find_map(|body| {
-            let outer = self.offsets(&body.parent.range);
-            if outer.start <= range.start && range.end <= outer.end && outer != range {
-                let inner = body.thing_inside(line)?;
-                return Some((body, inner));
-            }
-            None
-        }) else {
-            return ground;
-        };
-        let ground = match body.parent.kind {
-            Some(kind) if body.parent.reading => {
-                ground.blend(crate::reading::callout::fill(kind, self.cx))
-            }
-            _ => ground,
-        };
-        body.page.evening_ground(&inner, ground)
     }
 
     fn visible_bounds(&self, thing: &Thing) -> Option<Bounds<Pixels>> {
