@@ -193,7 +193,7 @@ pub fn evening_line_bounds(
 ) -> Option<Bounds<Pixels>> {
     let page = Page::new(editor, cx)?;
     let line = page.whole_formula(line.clone());
-    page.visible_bounds(&line).or_else(|| {
+    page.visible_bounds_with(&line, true).or_else(|| {
         if !page.offsets(&line.range).is_empty() {
             return None;
         }
@@ -202,6 +202,17 @@ pub fn evening_line_bounds(
         let mut bounds = drawn.row_bounds(row)?.intersect(&drawn.bounds());
         bounds.size.width = px(1.);
         Some(bounds)
+    })
+}
+
+/// The ground behind the evening line and whether the rest of the page is under the sheet.
+pub fn evening_line_surface(editor: &Entity<Editor>, line: &Thing, cx: &App) -> (gpui::Hsla, bool) {
+    let ground = crate::reading::page::background(&editor.downgrade(), cx);
+    Page::new(editor, cx).map_or((ground, false), |page| {
+        (
+            page.evening_ground(line, ground),
+            page.addon.sheet.is_some(),
+        )
     })
 }
 
@@ -1148,7 +1159,32 @@ impl<'a> Page<'a> {
         line
     }
 
+    fn evening_ground(&self, line: &Thing, ground: gpui::Hsla) -> gpui::Hsla {
+        let range = self.offsets(&line.range);
+        let Some((body, inner)) = self.drawn_bodies().find_map(|body| {
+            let outer = self.offsets(&body.parent.range);
+            if outer.start <= range.start && range.end <= outer.end && outer != range {
+                let inner = body.thing_inside(line)?;
+                return Some((body, inner));
+            }
+            None
+        }) else {
+            return ground;
+        };
+        let ground = match body.parent.kind {
+            Some(kind) if body.parent.reading => {
+                ground.blend(crate::reading::callout::fill(kind, self.cx))
+            }
+            _ => ground,
+        };
+        body.page.evening_ground(&inner, ground)
+    }
+
     fn visible_bounds(&self, thing: &Thing) -> Option<Bounds<Pixels>> {
+        self.visible_bounds_with(thing, false)
+    }
+
+    fn visible_bounds_with(&self, thing: &Thing, one_text_row: bool) -> Option<Bounds<Pixels>> {
         if self.is_covered(&thing.range.start) {
             return None;
         }
@@ -1158,8 +1194,13 @@ impl<'a> Page<'a> {
             block.start <= range.start && range.end <= block.end && block != range
         });
         let bounds = match (body, thing.kind) {
-            (Some(body), _) => body.page.visible_bounds(&body.thing_inside(thing)?),
+            (Some(body), _) => body
+                .page
+                .visible_bounds_with(&body.thing_inside(thing)?, one_text_row),
             (None, ThingKind::FormulaRow { .. }) => self.row_bounds(&thing.range),
+            (None, ThingKind::Text) if one_text_row => self
+                .evening_text_row_bounds(thing)
+                .or_else(|| self.whole_bounds(&thing.range)),
             (None, _) => self.whole_bounds(&thing.range),
         }?;
         let mut seen = self.drawn.as_ref()?.bounds();
@@ -1170,6 +1211,28 @@ impl<'a> Page<'a> {
         // Scrolling goes by whole pixels, so what is just out of sight can
         // still reach a fraction of one into it.
         (visible.size.height > px(0.5) && visible.size.width > px(0.)).then_some(visible)
+    }
+
+    fn evening_text_row_bounds(&self, thing: &Thing) -> Option<Bounds<Pixels>> {
+        let drawn = self.drawn.as_ref()?;
+        let map = drawn.snapshot();
+        if !thing.range.start.is_valid(map.buffer_snapshot()) {
+            return None;
+        }
+        let row = thing.range.start.to_display_point(map).row();
+        let mut bounds = drawn.row_bounds(row)?;
+        if let Some(markers) = &self.addon.markers
+            && markers
+                .list_items
+                .binary_search_by_key(&row, |item| item.words_start().to_display_point(map).row())
+                .is_ok()
+        {
+            // The reading-mode bullet is a placeholder in the row's leading space.
+            let left = drawn.text_left().min(bounds.left());
+            bounds.size.width = bounds.right() - left;
+            bounds.origin.x = left;
+        }
+        Some(bounds)
     }
 
     /// The row where it is written if the formula is open, else in the drawing.

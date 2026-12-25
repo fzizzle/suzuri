@@ -15,8 +15,9 @@ use reading::page::Look;
 pub enum LayerOwner {
     /// The look at a formula while a note is studied.
     Study,
-    /// The voice mode, on top.
+    /// The voice mode, below Evening.
     Voice,
+    /// Good Night, on top.
     Evening,
 }
 
