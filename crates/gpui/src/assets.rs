@@ -68,6 +68,16 @@ impl RenderImage {
         }
     }
 
+    /// The first frame of this image with other pixels, in BGRA like its own. It is shown
+    /// as large as this one. `None` if they are not as many.
+    pub fn with_pixels(&self, pixels: Vec<u8>) -> Option<Self> {
+        let size = self.size(0);
+        let buffer = image::ImageBuffer::from_raw(size.width.into(), size.height.into(), pixels)?;
+        let mut image = Self::new([Frame::new(buffer)]);
+        image.scale_factor = self.scale_factor;
+        Some(image)
+    }
+
     /// Convert this image into a byte slice.
     pub fn as_bytes(&self, frame_index: usize) -> Option<&[u8]> {
         self.data
