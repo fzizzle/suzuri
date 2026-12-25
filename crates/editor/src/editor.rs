@@ -50,6 +50,7 @@ mod split;
 pub mod split_editor_view;
 
 mod aim; // SUZURI
+mod blocks_ahead; // SUZURI
 mod bookmarks;
 #[cfg(test)]
 mod code_completion_tests;
@@ -1430,9 +1431,10 @@ pub struct Editor {
     focused_block: Option<FocusedBlock>,
     next_scroll_position: NextScrollCursorCenterTopBottom,
     addons: TypeIdHashMap<Box<dyn Addon>>,
-    text_overlay: Option<TextOverlay>, // SUZURI
-    frames_resizing_blocks: usize,     // SUZURI
-    place: note_place::PlaceMemory,    // SUZURI
+    text_overlay: Option<TextOverlay>,       // SUZURI
+    frames_resizing_blocks: usize,           // SUZURI
+    blocks_ahead: blocks_ahead::BlocksAhead, // SUZURI
+    place: note_place::PlaceMemory,          // SUZURI
     registered_buffers: HashMap<BufferId, OpenLspBufferHandle>,
     language_detection_task: Task<()>,
     load_diff_task: Option<Shared<Task<()>>>,
@@ -2831,9 +2833,10 @@ impl Editor {
             focused_block: None,
             next_scroll_position: NextScrollCursorCenterTopBottom::default(),
             addons: Default::default(),
-            text_overlay: None,        // SUZURI
-            frames_resizing_blocks: 0, // SUZURI
-            place: Default::default(), // SUZURI
+            text_overlay: None,               // SUZURI
+            frames_resizing_blocks: 0,        // SUZURI
+            blocks_ahead: Default::default(), // SUZURI
+            place: Default::default(),        // SUZURI
             registered_buffers: HashMap::default(),
             language_detection_task: Task::ready(()),
             _scroll_cursor_center_top_bottom_task: Task::ready(()),
