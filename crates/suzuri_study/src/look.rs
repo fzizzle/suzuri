@@ -7,6 +7,7 @@
 
 mod carried;
 mod leans;
+mod struck;
 
 use std::{
     any::Any,
@@ -29,7 +30,7 @@ use gpui::{
 };
 use markdown_live_preview::{
     FormulaOnPage, FormulaSizes, FormulaText, LayerElements, LayerOwner, PageLayer, TextColumn,
-    TextPart, figures_on_page, formula_sizes, formulas_on_page, page_in_sight,
+    TextPart, TintedBox, figures_on_page, formula_sizes, formulas_on_page, page_in_sight,
     reading::{WayBack, is_reading, measures::Measures},
     set_layer_formulas, set_page_layer, text_column, text_font, tinted_boxes,
 };
@@ -446,6 +447,9 @@ pub(crate) struct NoteStudy {
     pub(crate) card_at: Option<Bounds<Pixels>>,
     #[cfg(test)]
     pub(crate) lit_words: Vec<Bounds<Pixels>>,
+    /// Where the reasons of a struck row were last put.
+    #[cfg(test)]
+    pub(crate) reasons_at: Vec<Bounds<Pixels>>,
     /// Where what is handed to this part was last put.
     #[cfg(test)]
     pub(crate) carried_at: Option<Bounds<Pixels>>,
@@ -1008,6 +1012,8 @@ impl NoteStudy {
             #[cfg(test)]
             lit_words: Vec::new(),
             #[cfg(test)]
+            reasons_at: Vec::new(),
+            #[cfg(test)]
             carried_at: None,
         }
     }
@@ -1377,8 +1383,18 @@ impl NoteStudy {
         if self.stay_at_visit(cx) {
             return true;
         }
-        if self.leaving.is_none() && self.go_there(window, cx) {
-            return true;
+        if self.leaving.is_none() {
+            // Over a struck row Enter goes to the reason under the pointer, and does nothing
+            // anywhere else.
+            if let Some(reason) = self.reason_under(window.mouse_position(), window) {
+                if let Some(place) = reason {
+                    self.go_to(place, window, cx);
+                }
+                return true;
+            }
+            if self.go_there(window, cx) {
+                return true;
+            }
         }
         match &mut self.look {
             Some(look) if is_open => {
@@ -1638,6 +1654,7 @@ impl NoteStudy {
             self.reason_at = None;
             self.card_at = None;
             self.lit_words.clear();
+            self.reasons_at.clear();
             self.carried_at = None;
         }
         if self.carrying.is_visiting() && !matches!(self.key, Key::Waiting { .. }) {

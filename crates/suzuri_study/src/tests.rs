@@ -1,5 +1,6 @@
 mod carried;
 mod leans;
+mod struck;
 
 use std::{path::Path, sync::Arc, time::Duration};
 

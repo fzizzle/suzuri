@@ -12,7 +12,7 @@ use markdown_live_preview::{
 };
 use multi_buffer::{MultiBufferOffset, MultiBufferSnapshot};
 
-use super::*;
+use super::{struck::Struck, *};
 use crate::{Lean, Place, Shown};
 
 /// What a look goes through at one line.
@@ -72,7 +72,7 @@ pub(super) const EDGE: Pixels = px(18.);
 const ABOVE: Pixels = px(17.);
 const BELOW: Pixels = px(20.);
 /// How much smaller it may be than it is at best, until it cannot be read well any more.
-const SIZES: [f32; 4] = [1., 0.9, 0.8, 0.72];
+pub(super) const SIZES: [f32; 4] = [1., 0.9, 0.8, 0.72];
 
 /// The places in [`Study::leans`] of what a line leans on, in the order in which it comes.
 pub(super) fn leans_at(study: &Study, line: Line) -> Vec<usize> {
@@ -111,6 +111,7 @@ pub(super) fn cited_in(study: &Study, formula: usize) -> Vec<Range<usize>> {
         .iter()
         .filter(|lean| is_in(&lean.line))
         .flat_map(|lean| lean.cited.iter().cloned())
+        .chain(struck::cut_at(study, formula))
         .collect()
 }
 
@@ -267,6 +268,9 @@ pub(super) struct Leaning {
     since: Option<Instant>,
     former: Option<Former>,
     laid: Option<(LaidFor, Option<Laid>)>,
+    /// The things that belong to pieces of the row, when there are several: they come first, and
+    /// all together.
+    struck: Option<Struck>,
 }
 
 impl Leaning {
@@ -284,11 +288,19 @@ impl Leaning {
             since: None,
             former: None,
             laid: None,
+            struck: Struck::new(study, line),
         }
     }
 
+    /// The struck row, while all its reasons are shown.
+    pub(super) fn struck(&self) -> Option<&Struck> {
+        let struck = self.struck.as_ref()?;
+        (struck.fits() != Some(false) && !struck.is_left()).then_some(struck)
+    }
+
     pub(super) fn texts(&self) -> impl Iterator<Item = &FormulaText> {
-        self.cards.iter().flat_map(Card::texts)
+        let struck = self.struck.iter().flat_map(Struck::texts);
+        self.cards.iter().flat_map(Card::texts).chain(struck)
     }
 
     pub(super) fn formulas(&self) -> Vec<SharedString> {
@@ -309,11 +321,32 @@ impl Leaning {
             self.things.remove(at);
             self.cards.remove(at);
         }
+        self.struck = None;
         self
     }
 
     /// Goes on to the next thing, if there is one.
     pub(super) fn next(&mut self, now: Instant) -> bool {
+        if let Some(struck) = &mut self.struck
+            && !struck.is_left()
+        {
+            match struck.fits() {
+                // Until it is laid out it cannot be told what comes next.
+                None => return true,
+                Some(false) => self.struck = None,
+                Some(true) => {
+                    if self.things.iter().all(|thing| struck.holds(*thing)) {
+                        return false;
+                    }
+                    let mut are_left = self.things.iter().map(|thing| !struck.holds(*thing));
+                    self.cards.retain(|_| are_left.next().unwrap_or(true));
+                    self.things.retain(|thing| !struck.holds(*thing));
+                    struck.leave(now);
+                    self.since = Some(now);
+                    return true;
+                }
+            }
+        }
         if self.at + 1 >= self.things.len() {
             return false;
         }
@@ -394,7 +427,7 @@ fn bracket(around: Bounds<f32>, unit: f32, color: Hsla) -> Stroke {
     }
 }
 
-fn on_screen(bounds: Bounds<Pixels>, scale: f32) -> Bounds<f32> {
+pub(super) fn on_screen(bounds: Bounds<Pixels>, scale: f32) -> Bounds<f32> {
     bounds.map(|value| value.as_f32() * scale)
 }
 
@@ -417,10 +450,16 @@ impl NoteStudy {
             let thing = leaning.things.get(leaning.at)?;
             Some(self.study.as_ref()?.leans.get(*thing)?.from.clone())
         });
-        let (Some(place), Some(study), Some(editor)) =
-            (place, self.study.clone(), self.editor.upgrade())
-        else {
+        let Some(place) = place else {
             return false;
+        };
+        self.go_to(place, window, cx);
+        true
+    }
+
+    pub(super) fn go_to(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(study), Some(editor)) = (self.study.clone(), self.editor.upgrade()) else {
+            return;
         };
         let range = place.range(&study.formulas);
         let way_back = editor.update(cx, |editor, cx| {
@@ -432,7 +471,6 @@ impl NoteStudy {
         self.ways_back.push(way_back);
         self.drop_look(cx);
         self.arrived = Some((place, cx.background_executor().now()));
-        true
     }
 
     /// Escape, after going to something: back to the line. Returns false when there is no way back.
@@ -553,7 +591,15 @@ impl NoteStudy {
         };
         let (text, seen) = (page.text_bounds, layout.seen);
         // Where the thing stands if it need not come.
-        let there = in_sight(&lean.from, study, &layout, editor, cx);
+        let boxes = tinted_boxes(editor, cx);
+        let looks = CardLook::new(page, editor, window, cx);
+        leaning.struck.take_if(|struck| struck.is_gone(now));
+        if let Some(struck) = &mut leaning.struck {
+            struck.lay_out(study, &self.cuts, &layout, text, &boxes, &looks, window, cx);
+        }
+        // While the reasons of a struck row are all there, no thing comes by itself.
+        let is_struck = leaning.struck().is_some();
+        let there = in_sight(&lean.from, study, &layout, editor, cx).filter(|_| !is_struck);
 
         look.bands = bands(look.stop.line, line, there, &layout, scale);
         if look
@@ -573,7 +619,7 @@ impl NoteStudy {
             &look.bands,
             turned,
             1. - (1. - presence) * (1. - presence),
-            &tinted_boxes(editor, cx),
+            &boxes,
             scale,
             cx.theme().colors().editor_background,
             None,
@@ -588,6 +634,12 @@ impl NoteStudy {
         // What points there, and that of the thing before it on its way out.
         leaning.former.take_if(|former| left_of(former.at) <= 0.);
         let mut lit = Lit::default();
+        let mut opened_row = struck::Drawn::default();
+        if let Some(struck) = &mut leaning.struck {
+            let is_leaving = self.leaving.is_some();
+            opened_row = struck.draw(presence, is_leaving, seen, &boxes, &looks, window, cx);
+            lit.strokes.append(&mut opened_row.strokes);
+        }
         if let Some(former) = &leaning.former
             && let Some(thing) = leaning.things.get(former.thing)
             && let Some(lean) = study.leans.get(*thing)
@@ -605,17 +657,21 @@ impl NoteStudy {
                 cx,
             );
         }
-        let pointing = lit.add_pointing(
-            lean,
-            look.stop.line,
-            coming(LIGHT) * presence,
-            study,
-            &self.cuts,
-            &layout,
-            editor,
-            scale,
-            cx,
-        );
+        let pointing = if is_struck {
+            None
+        } else {
+            lit.add_pointing(
+                lean,
+                look.stop.line,
+                coming(LIGHT) * presence,
+                study,
+                &self.cuts,
+                &layout,
+                editor,
+                scale,
+                cx,
+            )
+        };
         // A paragraph is only left clear: its formulas would not be lit with its words.
         if there.is_some() && !matches!(lean.from, Place::Text(_)) {
             let strength = coming(LIGHT) * presence;
@@ -623,8 +679,7 @@ impl NoteStudy {
         }
 
         // The thing itself.
-        let looks = CardLook::new(page, editor, window, cx);
-        let mut cards = Vec::new();
+        let mut cards = opened_row.reasons;
         if let Some(former) = &leaning.former
             && let Some(laid) = former.laid
             && let Some(card) = leaning.cards.get(former.thing)
@@ -634,6 +689,7 @@ impl NoteStudy {
         }
         let mut card_at = None;
         if there.is_none()
+            && !is_struck
             && let Some(card) = leaning.cards.get(leaning.at)
         {
             let room = Room {
@@ -682,10 +738,17 @@ impl NoteStudy {
             || is_leaving
             || look.former.is_some()
             || leaning.former.is_some()
+            || opened_row.is_moving
             || t < end
         {
             window.request_animation_frame();
         }
+        let reasons_at = leaning
+            .struck()
+            .into_iter()
+            .flat_map(|struck| struck.places(scale))
+            .map(|(bounds, _)| bounds)
+            .collect::<Vec<_>>();
         look.last.clone_from(&lit.strokes);
         strokes.append(&mut lit.strokes);
         lit.strokes = strokes;
@@ -693,6 +756,7 @@ impl NoteStudy {
         #[cfg(test)]
         {
             self.card_at = card_at;
+            self.reasons_at.clone_from(&reasons_at);
             self.lit_words = lit.words.iter().map(|(words, _)| words.bounds).collect();
             self.drawn.clone_from(&lit.strokes);
         }
@@ -715,7 +779,13 @@ impl NoteStudy {
                     }
                     let is_on = |bounds: &Bounds<Pixels>| bounds.contains(&event.position);
                     note.update(cx, |note, cx| {
-                        if card_at.as_ref().is_some_and(is_on) {
+                        if reasons_at.iter().any(is_on) {
+                            cx.stop_propagation();
+                            let reason = note.reason_under(event.position, window);
+                            if let Some(place) = reason.flatten() {
+                                note.go_to(place, window, cx);
+                            }
+                        } else if card_at.as_ref().is_some_and(is_on) {
                             cx.stop_propagation();
                             note.go_there(window, cx);
                         } else if !kept.iter().any(is_on) {
@@ -984,7 +1054,7 @@ impl Lit {
 }
 
 /// A row as it was cut, with what is behind it.
-fn side_of(
+pub(super) fn side_of(
     cuts: &HashMap<usize, Cutting>,
     layout: &Page,
     at: RowAt,
@@ -998,7 +1068,7 @@ fn side_of(
 }
 
 /// The signs of a row that such a mark is around.
-fn signs_of(side: &Side, is_meant: impl Fn(&Mark) -> bool) -> Vec<usize> {
+pub(super) fn signs_of(side: &Side, is_meant: impl Fn(&Mark) -> bool) -> Vec<usize> {
     let marks = &side.cut.marks;
     let mut signs = side.signs.clone();
     signs.retain(|&sign| side.marks_around(sign).any(|mark| is_meant(&marks[mark])));
@@ -1021,10 +1091,10 @@ struct Room {
 /// What a card is drawn with.
 pub(super) struct CardLook {
     pub(super) column: TextColumn,
-    font: Font,
+    pub(super) font: Font,
     pub(super) note_size: Pixels,
     pub(super) words: Hsla,
-    quiet: Hsla,
+    pub(super) quiet: Hsla,
     hairline: Hsla,
     paper: Hsla,
 }

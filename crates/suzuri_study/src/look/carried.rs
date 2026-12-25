@@ -348,6 +348,8 @@ impl NoteStudy {
             thing.landed.is_some()
                 && Stage::first(stop) == Stage::Leans
                 && leans_at(study, stop.line).contains(&thing.lean)
+                // A row with several struck terms opens with all of their reasons.
+                && struck::together(study, stop.line).is_empty()
         };
         is_pointed || stop.is_none_or(stands_by)
     }
