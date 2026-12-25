@@ -225,6 +225,7 @@ members = [
     "crates/suzuri_notes",
     "crates/suzuri_recent_files",
     "crates/suzuri_recovery",
+    "crates/suzuri_stand",
     "crates/suzuri_study",
     "crates/suzuri_sync",
     "crates/suzuri_update",
@@ -525,6 +526,8 @@ suzuri_migration = { path = "crates/suzuri_migration" }
 suzuri_notes = { path = "crates/suzuri_notes" }
 suzuri_recent_files = { path = "crates/suzuri_recent_files" }
 suzuri_recovery = { path = "crates/suzuri_recovery" }
+suzuri_stand = { path = "crates/suzuri_stand" }
+suzuri_study = { path = "crates/suzuri_study" }
 suzuri_sync = { path = "crates/suzuri_sync" }
 suzuri_update = { path = "crates/suzuri_update" }
 suzuri_voice = { path = "crates/suzuri_voice" }

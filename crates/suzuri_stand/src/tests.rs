@@ -1,0 +1,613 @@
+//! The stand over real notes in a window. The motions are switched off but for
+//! the tests that are about them.
+
+use std::{path::Path, sync::Arc, time::Duration};
+
+use editor::{Editor, display_map::ToDisplayPoint as _};
+use fs::FakeFs;
+use gpui::{
+    Entity, Focusable as _, KeyDownEvent, KeyUpEvent, Keystroke, Pixels, PlatformInput, Point,
+    TestAppContext, VisualTestContext, px, size,
+};
+use indoc::indoc;
+use language::{Language, LanguageConfig};
+use markdown_live_preview::{
+    ToggleSheet, cached_display_formula, covered_from, reading::ToggleReadingMode,
+};
+use multi_buffer::{MultiBufferOffset, ToOffset as _};
+use pretty_assertions::assert_eq;
+use project::Project;
+use serde_json::json;
+use settings::SettingsStore;
+use util::path;
+use workspace::{MultiWorkspace, Workspace};
+
+use crate::{TheStand, stand::HOLD};
+
+const ROD: &str = indoc! {r"
+    # Hanging steel rod
+
+    ## Question
+
+    A steel rod of length $L = 2\,\text{m}$ carries a load $F$. Find how far its end comes down.
+
+    ### Step 1: Stress
+
+    Spread the force evenly over the section:
+
+    $$
+    \sigma = \frac{F}{S}
+    $$
+
+    > [!tip] Check the units
+    > One newton on a square millimetre is a megapascal.
+
+    ### Step 2: Strain
+
+    Steel stretches in proportion to its stress:
+
+    $$
+    \varepsilon = \frac{\sigma}{E} = \frac{120}{210\,000} = 5.7 \cdot 10^{-4} = 0.57 \text{ per thousand of the length of the whole rod}
+    $$
+
+    ### Step 3: End
+
+    Every millimetre stretches alike:
+
+    $$
+    u = \varepsilon L
+    $$
+"};
+
+const LECTURE: &str = indoc! {r"
+    # Lecture on beams
+
+    ## 1. Assumptions
+
+    Plane sections stay plane.
+"};
+
+/// What each number of taps on Space uncovers, from the first step on: the
+/// step, whether its clue and its result show, and after which words the sheet
+/// then lies.
+const TAPS: [(usize, bool, bool, Option<&str>); 7] = [
+    (1, false, false, None),
+    (1, true, false, None),
+    (1, true, true, Some("is a megapascal.")),
+    (2, false, false, Some("proportion to its stress:")),
+    (2, false, true, Some("of the whole rod}\n$$")),
+    (3, false, false, Some("stretches alike:")),
+    (3, false, true, None),
+];
+
+struct Desk {
+    workspace: Entity<Workspace>,
+    fs: Arc<FakeFs>,
+}
+
+impl Desk {
+    async fn new(cx: &mut TestAppContext) -> (Self, &mut VisualTestContext) {
+        cx.update(|cx| {
+            zlog::init_test();
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+            markdown_live_preview::init(cx);
+            crate::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/notes"),
+            json!({ "Rod.md": ROD, "Lecture.md": LECTURE }),
+        )
+        .await;
+        let project = Project::test(fs.clone(), [path!("/notes").as_ref()], cx).await;
+        project.read_with(cx, |project, _| {
+            project.languages().add(language::markdown_lang());
+            project.languages().add(Arc::new(Language::new(
+                LanguageConfig {
+                    name: "Markdown-Inline".into(),
+                    hidden: true,
+                    ..LanguageConfig::default()
+                },
+                Some(tree_sitter_md::INLINE_LANGUAGE.into()),
+            )));
+        });
+        let (root, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = root.read_with(cx, |root, _| root.workspace().clone());
+        cx.update(|_, cx| {
+            let keymap = settings::DEFAULT_KEYMAP_PATH;
+            let keys = settings::KeymapFile::load_asset_allow_partial_failure(keymap, cx);
+            cx.bind_keys(keys.expect("the default keymap"));
+        });
+        resize(1252., 614., cx);
+        (Self { workspace, fs }, cx)
+    }
+
+    /// Opens the note in reading view.
+    async fn read(&self, name: &str, cx: &mut VisualTestContext) -> Entity<Editor> {
+        let path = Path::new(path!("/notes")).join(name);
+        let item = self
+            .workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.open_abs_path(path, workspace::OpenOptions::default(), window, cx)
+            })
+            .await
+            .expect("the note opens");
+        draw(cx);
+        cx.dispatch_action(ToggleReadingMode);
+        draw(cx);
+        item.downcast::<Editor>().expect("an editor")
+    }
+
+    async fn write(&self, name: &str, text: &str, cx: &mut VisualTestContext) {
+        let path = Path::new(path!("/notes")).join(name);
+        self.fs.insert_file(path, text.as_bytes().to_vec()).await;
+        draw(cx);
+    }
+}
+
+fn draw(cx: &mut VisualTestContext) {
+    for _ in 0..3 {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+}
+
+fn resize(width: f32, height: f32, cx: &mut VisualTestContext) {
+    let window = cx.update(|window, _| window.window_handle());
+    cx.simulate_window_resize(window, size(px(width), px(height)));
+    draw(cx);
+}
+
+fn open_stand(cx: &mut VisualTestContext) {
+    cx.dispatch_action(TheStand);
+    draw(cx);
+}
+
+fn press(cx: &mut VisualTestContext) {
+    let keystroke = Keystroke::parse("space").expect("a key");
+    cx.update(|window, cx| {
+        let event = KeyDownEvent {
+            keystroke,
+            is_held: false,
+            prefer_character_input: false,
+        };
+        window.dispatch_event(PlatformInput::KeyDown(event), cx);
+    });
+}
+
+fn release(cx: &mut VisualTestContext) {
+    let keystroke = Keystroke::parse("space").expect("a key");
+    cx.update(|window, cx| {
+        window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+    });
+}
+
+fn tap(cx: &mut VisualTestContext) {
+    press(cx);
+    release(cx);
+    draw(cx);
+}
+
+fn key(key: &str, cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes(key);
+    draw(cx);
+}
+
+/// The steps that are drawn, and whether a clue and a result are.
+fn shown(cx: &mut VisualTestContext) -> (Vec<usize>, bool, bool) {
+    let steps = ["stand-step-1", "stand-step-2", "stand-step-3"];
+    let steps = (1..)
+        .zip(steps)
+        .filter(|(_, step)| cx.debug_bounds(step).is_some())
+        .map(|(number, _)| number)
+        .collect();
+    let clue = cx.debug_bounds("stand-clue").is_some();
+    (steps, clue, cx.debug_bounds("stand-result").is_some())
+}
+
+fn is_open(cx: &mut VisualTestContext) -> bool {
+    cx.debug_bounds("stand").is_some()
+}
+
+/// Where every line of the note is that the sheet leaves free.
+fn page(note: &Entity<Editor>, cx: &mut VisualTestContext) -> (Vec<Option<Point<Pixels>>>, f64) {
+    let sheet = covered(note, cx).map_or(0, |covered| covered.len());
+    note.update_in(cx, |editor, window, cx| {
+        let snapshot = editor.snapshot(window, cx);
+        let text = snapshot.buffer_snapshot().text();
+        let free = text[..text.len() - sheet].trim_end().len();
+        let lines = text.lines().scan(0, |next, line| {
+            let start = *next;
+            *next += line.len() + 1;
+            Some(start)
+        });
+        let places = lines
+            .take_while(|start| *start < free)
+            .map(|start| {
+                let start = MultiBufferOffset(start).to_display_point(&snapshot);
+                editor.display_to_pixel_point(start, &snapshot, window, cx)
+            })
+            .collect();
+        (places, editor.scroll_position(cx).y)
+    })
+}
+
+/// What the sheet covers, without the blank lines before it.
+fn covered(note: &Entity<Editor>, cx: &mut VisualTestContext) -> Option<String> {
+    note.update(cx, |editor, cx| {
+        let from = covered_from(editor, cx)?;
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let from = from.to_offset(&snapshot).0;
+        Some(snapshot.text()[from..].trim_start().to_string())
+    })
+}
+
+#[gpui::test]
+async fn test_a_note_without_steps_says_so_and_stays_as_it_is(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let note = desk.read("Lecture.md", cx).await;
+    let before = page(&note, cx);
+    open_stand(cx);
+    assert!(!is_open(cx));
+    assert_eq!(page(&note, cx), before);
+    let said = desk
+        .workspace
+        .read_with(cx, |workspace, _| workspace.notification_ids().len());
+    assert_eq!(said, 1);
+
+    cx.dispatch_action(ToggleReadingMode);
+    draw(cx);
+    let is_offered = cx.update(|window, cx| window.is_action_available(&TheStand, cx));
+    assert!(!is_offered, "a note that is being written has no stand");
+}
+
+#[gpui::test]
+async fn test_the_keys_go_on_and_back_and_never_show_a_result_too_early(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.read("Rod.md", cx).await;
+    open_stand(cx);
+    let state = |taps: usize| {
+        let (step, clue, result, _) = TAPS[taps];
+        (vec![step], clue, result)
+    };
+    for taps in 0..TAPS.len() {
+        assert_eq!(shown(cx), state(taps), "after {taps} taps");
+        if taps + 1 < TAPS.len() {
+            tap(cx);
+        }
+    }
+    for taps in (0..TAPS.len()).rev() {
+        assert_eq!(shown(cx), state(taps), "back to {taps} taps");
+        key(if taps % 2 == 0 { "up" } else { "backspace" }, cx);
+    }
+    assert_eq!(shown(cx), state(0), "there is nothing before the first");
+
+    tap(cx);
+    tap(cx);
+    key("tab", cx);
+    assert_eq!(shown(cx), state(0), "covered to be written once more");
+}
+
+#[gpui::test]
+async fn test_space_held_shows_the_question_and_does_not_go_on(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.read("Rod.md", cx).await;
+    open_stand(cx);
+    let before = shown(cx);
+    press(cx);
+    cx.executor().advance_clock(HOLD - Duration::from_millis(1));
+    draw(cx);
+    assert_eq!(cx.debug_bounds("stand-look"), None);
+    cx.executor().advance_clock(Duration::from_millis(1));
+    draw(cx);
+    assert!(cx.debug_bounds("stand-look").is_some());
+    release(cx);
+    draw(cx);
+    assert_eq!(cx.debug_bounds("stand-look"), None);
+    assert_eq!(shown(cx), before);
+}
+
+#[gpui::test]
+async fn test_escape_gives_the_page_back_from_anywhere(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let note = desk.read("Rod.md", cx).await;
+    note.update_in(cx, |editor, window, cx| {
+        editor.set_scroll_position(gpui::point(0., 1.5), window, cx);
+    });
+    draw(cx);
+    let before = page(&note, cx);
+    for (taps, (.., sheet_after)) in TAPS.into_iter().enumerate() {
+        open_stand(cx);
+        for _ in 0..taps {
+            tap(cx);
+        }
+        key("escape", cx);
+        assert!(!is_open(cx), "after {taps} taps");
+        let (places, scroll) = page(&note, cx);
+        assert_eq!(scroll, before.1, "after {taps} taps");
+        assert_eq!(places, before.0[..places.len()], "after {taps} taps");
+        assert!(cx.update(|window, cx| note.focus_handle(cx).is_focused(window)));
+        let expected = sheet_after.map(|words| {
+            let end = ROD.find(words).expect("the words are in the note") + words.len();
+            ROD[end..].trim_start().to_string()
+        });
+        assert_eq!(covered(&note, cx), expected, "after {taps} taps");
+        if expected.is_some() {
+            cx.dispatch_action(ToggleSheet);
+            draw(cx);
+        }
+        assert_eq!(page(&note, cx), before, "after {taps} taps and the sheet");
+    }
+    assert_eq!(note.read_with(cx, |note, cx| note.text(cx)), ROD);
+}
+
+#[gpui::test]
+async fn test_other_keys_leave_no_trace_in_the_note(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let note = desk.read("Rod.md", cx).await;
+    let state = |cx: &mut VisualTestContext| {
+        let place = note.read_with(cx, |note, _| *note.selections.newest_anchor());
+        (page(&note, cx), place)
+    };
+    let before = state(cx);
+    open_stand(cx);
+    for other in [
+        "down",
+        "left",
+        "right",
+        "pagedown",
+        "end",
+        "home",
+        "ctrl-end",
+        "ctrl-down",
+        "enter",
+        "j",
+        "shift-space",
+        "shift-down",
+        "ctrl-a",
+        "delete",
+    ] {
+        key(other, cx);
+        assert_eq!(shown(cx), (vec![1], false, false), "{other}");
+    }
+    key("escape", cx);
+    assert_eq!(state(cx), before);
+    assert_eq!(note.read_with(cx, |note, cx| note.text(cx)), ROD);
+}
+
+#[gpui::test]
+async fn test_the_sheet_says_where_to_begin_and_is_gone_after_the_last_step(
+    cx: &mut TestAppContext,
+) {
+    let (desk, cx) = Desk::new(cx).await;
+    let note = desk.read("Rod.md", cx).await;
+    open_stand(cx);
+    for _ in 0..2 {
+        tap(cx);
+    }
+    key("escape", cx);
+    open_stand(cx);
+    assert_eq!(shown(cx), (vec![2], false, false));
+    // Nothing was uncovered, so the sheet lies as it lay.
+    let lay = covered(&note, cx);
+    key("escape", cx);
+    assert_eq!(covered(&note, cx), lay);
+
+    open_stand(cx);
+    for _ in 0..4 {
+        assert!(is_open(cx));
+        tap(cx);
+    }
+    assert!(!is_open(cx));
+    assert_eq!(covered(&note, cx), None);
+}
+
+#[gpui::test]
+async fn test_all_steps_have_one_size_of_letters_and_nothing_is_cut(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.read("Rod.md", cx).await;
+    for (width, height) in [(1252., 614.), (1900., 1000.), (640., 720.)] {
+        resize(width, height, cx);
+        open_stand(cx);
+        let mut letters = Vec::new();
+        for latex in [
+            r"\sigma = \frac{F}{S}",
+            r"\varepsilon = \frac{\sigma}{E} = \frac{120}{210\,000} = 5.7 \cdot 10^{-4} = 0.57 \text{ per thousand of the length of the whole rod}",
+            r"u = \varepsilon L",
+        ] {
+            while !shown(cx).2 {
+                tap(cx);
+            }
+            let formula = cx.update(|_, cx| cached_display_formula(latex, cx));
+            let formula = formula.expect("it is typeset");
+            let bounds = cx.debug_bounds("mdlp-layer-formula").expect("it is drawn");
+            assert!(bounds.right() < px(width) && bounds.left() > px(0.));
+            letters.push(bounds.size.height / px(formula.height_em));
+            let ledge = cx.debug_bounds("stand-ledge").expect("a ledge");
+            assert!(bounds.bottom() < ledge.top());
+            tap(cx);
+        }
+        // The window puts them on whole pixels.
+        let rounding = letters[0] * 0.02;
+        assert!((letters[0] - letters[2]).abs() < rounding, "{letters:?}");
+        // The widest is made smaller by itself only where the others would get
+        // too small to be read.
+        assert!(letters[1] <= letters[0] + rounding, "{letters:?}");
+        assert!(
+            width < 1000. || letters[0] - letters[1] < rounding,
+            "{letters:?}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn test_formulas_are_there_in_the_first_frame(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.read("Rod.md", cx).await;
+    cx.update(|window, cx| {
+        window.dispatch_action(Box::new(TheStand), cx);
+    });
+    // Without a turn for the background, which is where formulas are typeset.
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    assert!(is_open(cx));
+    tap(cx);
+    tap(cx);
+    assert!(cx.debug_bounds("mdlp-layer-formula").is_some());
+    assert_eq!(cx.debug_bounds("mdlp-layer-latex"), None);
+}
+
+#[gpui::test]
+async fn test_what_a_step_needs_stands_at_the_side_or_at_the_foot(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.read("Rod.md", cx).await;
+    open_stand(cx);
+    tap(cx);
+    tap(cx);
+    tap(cx);
+    assert_eq!(
+        cx.debug_bounds("stand-need-1"),
+        None,
+        "there is no second file"
+    );
+    key("escape", cx);
+
+    let study = json!({ "list": [r"\sigma  stress", r"E  stiffness  value: $210$ GPa"] });
+    desk.write("Rod.study", &study.to_string(), cx).await;
+    open_stand(cx);
+    assert_eq!(shown(cx).0, [2]);
+    let need = cx.debug_bounds("stand-need-1").expect("what it needs");
+    let step = cx.debug_bounds("stand-step-2").expect("the step");
+    let ledge = cx.debug_bounds("stand-ledge").expect("the ledge");
+    assert!(need.left() >= step.right() && need.bottom() < ledge.top());
+
+    resize(640., 720., cx);
+    let need = cx.debug_bounds("stand-need-1").expect("what it needs");
+    let ledge = cx.debug_bounds("stand-ledge").expect("the ledge");
+    assert!(need.top() > ledge.bottom() && need.right() < px(640.));
+}
+
+#[gpui::test]
+async fn test_another_text_puts_the_stand_away(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let note = desk.read("Rod.md", cx).await;
+    open_stand(cx);
+    tap(cx);
+    note.update(cx, |note, cx| {
+        note.buffer().update(cx, |buffer, cx| {
+            let start = MultiBufferOffset(0)..MultiBufferOffset(0);
+            buffer.edit([(start, "\n")], None, cx);
+            buffer.undo(cx);
+        });
+    });
+    draw(cx);
+    assert!(!is_open(cx));
+    assert!(cx.update(|window, cx| note.focus_handle(cx).is_focused(window)));
+
+    open_stand(cx);
+    assert!(is_open(cx));
+    desk.write("Rod.md", &ROD.replace("Step 3", "Step 4"), cx)
+        .await;
+    assert!(!is_open(cx));
+    assert_eq!(covered(&note, cx), None);
+}
+
+/// Goes through every key at many moments of the movement before, and looks at
+/// every frame.
+#[gpui::test]
+async fn test_no_two_things_are_in_one_place_while_they_move(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let study = json!({
+        "list": [r"\sigma  stress", r"\varepsilon  strain", "E  stiffness  value: 210", "L  length  value: 2"],
+        "beside": [{ "at": "Steel stretches", "book": "Book#Hooke", "formula": r"\sigma = E \varepsilon" }],
+    });
+    desk.write("Rod.study", &study.to_string(), cx).await;
+    let note = desk.read("Rod.md", cx).await;
+    let before = page(&note, cx);
+    cx.update(|_, cx| cx.set_reduce_motion(false));
+    let mut has_walked = false;
+    for frames in [1, 7, 16, 40] {
+        cx.update(|window, cx| window.dispatch_action(Box::new(TheStand), cx));
+        for key in [
+            "space",
+            "space",
+            "space",
+            "backspace",
+            "space",
+            "space",
+            "space",
+            "up",
+            "up",
+            "space",
+            "tab",
+            "space",
+            "space",
+            "escape",
+        ] {
+            for _ in 0..frames {
+                frame(cx);
+                let things = [
+                    "stand-step-1",
+                    "stand-step-2",
+                    "stand-step-3",
+                    "stand-result",
+                    "stand-clue",
+                    "stand-need-1",
+                    "stand-need-2",
+                    "stand-need-3",
+                    "stand-walk",
+                ];
+                let places = things
+                    .into_iter()
+                    .filter_map(|thing| Some((thing, cx.debug_bounds(thing)?)))
+                    .collect::<Vec<_>>();
+                has_walked |= cx.debug_bounds("stand-walk").is_some();
+                for (index, (thing, place)) in places.iter().enumerate() {
+                    for (other, other_place) in &places[index + 1..] {
+                        assert!(
+                            !place.intersects(other_place),
+                            "{thing} {place:?} and {other} {other_place:?} before {key}, {frames} frames each"
+                        );
+                    }
+                }
+            }
+            if key == "space" {
+                press(cx);
+                release(cx);
+            } else {
+                cx.simulate_keystrokes(key);
+            }
+        }
+        for _ in 0..20 {
+            frame(cx);
+        }
+        draw(cx);
+        assert!(!is_open(cx));
+        cx.dispatch_action(ToggleSheet);
+        draw(cx);
+        if covered(&note, cx).is_some() {
+            cx.dispatch_action(ToggleSheet);
+            draw(cx);
+        }
+        assert_eq!(page(&note, cx), before);
+    }
+    assert!(has_walked);
+}
+
+fn frame(cx: &mut VisualTestContext) {
+    cx.executor().advance_clock(Duration::from_millis(16));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.simulate_next_frame(cx);
+        window.draw(cx).clear(cx);
+    });
+}

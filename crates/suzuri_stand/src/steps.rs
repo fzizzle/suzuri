@@ -1,0 +1,807 @@
+//! Finds the exercises of a note and the steps they are solved in. Nothing is
+//! guessed: a step is one that the note numbers, or a part of the exercise as
+//! the question strip finds them.
+
+#[cfg(test)]
+mod tests;
+
+use std::ops::Range;
+
+use markdown_live_preview::{Question, note_questions};
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Exercise {
+    /// The whole question, for when Space is held.
+    pub question: Vec<Piece>,
+    pub question_figure: Option<Figure>,
+    pub steps: Vec<Step>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    /// "Step 3" or "3.", as the note has it. Empty for a part of an exercise.
+    pub label: String,
+    /// Without the label. Markdown.
+    pub title: String,
+    /// What is asked at this place of the note. Markdown.
+    pub ask: String,
+    pub range: Range<usize>,
+    /// What stands before the result.
+    pub say: Vec<Piece>,
+    /// A figure that stands before the result.
+    pub figure: Option<Figure>,
+    pub clue: Option<Clue>,
+    /// All from the first result on, which stays covered until it is asked for.
+    pub worked: Vec<Piece>,
+    /// A place in the last thing that shows while the result is covered. `None`
+    /// when the result is in the same paragraph as the number of the step and
+    /// nothing stands above that.
+    pub said_at: Option<usize>,
+    /// A place in the last thing that shows with the result.
+    pub worked_at: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Clue {
+    pub title: String,
+    pub body: Vec<Piece>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Piece {
+    pub range: Range<usize>,
+    pub kind: PieceKind,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PieceKind {
+    /// A paragraph or a list item, as Markdown.
+    Text(String),
+    /// LaTeX on lines of its own, without its dollars.
+    Formula(String),
+    /// Rows of cells, as Markdown. The first row is the header.
+    Table(Vec<Vec<String>>),
+    Code(String),
+    Figure(Figure),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Figure {
+    pub range: Range<usize>,
+    /// The picture as the note names it. `None` for what only the page can
+    /// draw: a page of a PDF, a diagram, something interactive.
+    pub picture: Option<String>,
+}
+
+/// A piece of the note with where it stands.
+#[derive(Clone, Debug)]
+pub(crate) struct Block {
+    pub piece: Piece,
+    heading: Option<usize>,
+    /// Where each of the quotes around it starts, the outermost first.
+    quotes: Vec<usize>,
+    /// How many lists it is in, and its number or bullet if it opens an item.
+    lists: usize,
+    item: Option<String>,
+}
+
+impl Block {
+    pub fn text(&self) -> Option<&str> {
+        match &self.piece.kind {
+            PieceKind::Text(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    fn start(&self) -> usize {
+        self.piece.range.start
+    }
+}
+
+pub fn exercises(note: &str) -> Vec<Exercise> {
+    let blocks = blocks(note);
+    let questions = note_questions(note);
+    let mut groups = named_steps(&blocks, &questions);
+    // The entries of one question follow each other, one for each of its parts.
+    for entries in questions.chunk_by(|a, b| a.source == b.source) {
+        let (Some(first), Some(last)) = (entries.first(), entries.last()) else {
+            continue;
+        };
+        let scope = first.source.start..last.scope_end;
+        let is_told = groups
+            .iter()
+            .flatten()
+            .any(|opening| scope.contains(&blocks[opening.block].start()));
+        if is_told {
+            continue;
+        }
+        let numbered = numbered_steps(&blocks, first.source.end..last.scope_end);
+        groups.push(if numbered.len() > 1 {
+            numbered
+        } else {
+            parts(&blocks, entries)
+        });
+    }
+    groups.retain(|group| !group.is_empty());
+    groups.sort_by_key(|group| group[0].block);
+
+    let starts = groups
+        .iter()
+        .flatten()
+        .map(|opening| opening.block)
+        .collect::<Vec<_>>();
+    let mut before = 0;
+    groups
+        .iter()
+        .map(|group| {
+            let exercise = read_exercise(&blocks, group, &starts, before, &questions);
+            before = exercise.steps.last().map_or(before, |step| step.range.end);
+            exercise
+        })
+        .collect()
+}
+
+// --- Openings ---
+
+/// Where a step begins.
+struct Opening {
+    block: usize,
+    /// "Step 2a" comes after "Step 2".
+    number: (u32, Option<char>),
+    label: String,
+    title: String,
+    /// What follows the title in the same paragraph.
+    rest: String,
+}
+
+fn named_steps(blocks: &[Block], questions: &[Question]) -> Vec<Vec<Opening>> {
+    let mut groups: Vec<Vec<Opening>> = Vec::new();
+    for (index, block) in blocks.iter().enumerate() {
+        let Some((head, rest)) = head_of(block) else {
+            continue;
+        };
+        let Some((label, number, title)) = step_name(&head) else {
+            continue;
+        };
+        let opening = Opening {
+            block: index,
+            number,
+            label,
+            title: clean_title(title),
+            rest: rest.to_string(),
+        };
+        let goes_on = groups.last_mut().filter(|group| {
+            group.last().is_some_and(|last| {
+                let between = blocks[last.block].start()..block.start();
+                last.number < number
+                    && !questions
+                        .iter()
+                        .any(|question| between.contains(&question.source.start))
+            })
+        });
+        match goes_on {
+            Some(group) => group.push(opening),
+            None => groups.push(vec![opening]),
+        }
+    }
+    groups
+}
+
+/// "3. …", all written the same way as the first of them.
+fn numbered_steps(blocks: &[Block], scope: Range<usize>) -> Vec<Opening> {
+    let mut found: Vec<Opening> = Vec::new();
+    for (index, block) in blocks.iter().enumerate() {
+        if !scope.contains(&block.start()) {
+            continue;
+        }
+        let Some((head, rest)) = head_of(block) else {
+            continue;
+        };
+        let item = block.item.as_deref().filter(|item| *item != BULLET);
+        let numbered = match item {
+            Some(item) => number_before(item).map(|(number, _)| (number, head.as_str())),
+            None => number_before(&head),
+        };
+        let Some((number, title)) = numbered else {
+            continue;
+        };
+        let goes_on = found.last().is_none_or(|last| {
+            let last_block = &blocks[last.block];
+            last.number.0 < number
+                && (
+                    last_block.heading,
+                    last_block.lists,
+                    last_block.quotes.len(),
+                ) == (block.heading, block.lists, block.quotes.len())
+        });
+        if goes_on {
+            found.push(Opening {
+                block: index,
+                number: (number, None),
+                label: format!("{number}."),
+                title: clean_title(title),
+                rest: rest.to_string(),
+            });
+        }
+    }
+    found
+}
+
+/// The parts of a question that a heading below it names.
+fn parts(blocks: &[Block], entries: &[Question]) -> Vec<Opening> {
+    entries
+        .windows(2)
+        .filter(|pair| pair[1].text != entries[0].text)
+        .filter_map(|pair| {
+            let start = pair[0].scope_end;
+            let block = blocks.iter().position(|block| block.start() >= start)?;
+            let title = blocks[block]
+                .text()
+                .filter(|_| blocks[block].heading.is_some())?;
+            Some(Opening {
+                block,
+                number: (0, None),
+                label: String::new(),
+                title: title.to_string(),
+                rest: String::new(),
+            })
+        })
+        .collect()
+}
+
+/// A heading, or the bold words a paragraph opens with and the rest of it.
+fn head_of(block: &Block) -> Option<(String, &str)> {
+    let text = block.text()?;
+    if block.heading.is_some() {
+        return Some((text.replace("**", ""), ""));
+    }
+    let mark = ["**", "__"]
+        .into_iter()
+        .find(|mark| text.starts_with(mark))?;
+    let (head, rest) = text[mark.len()..].split_once(mark)?;
+    let rest = rest.trim_start_matches(|character: char| {
+        character.is_whitespace() || matches!(character, '.' | ',' | ':' | ';' | '–' | '—')
+    });
+    Some((head.to_string(), rest))
+}
+
+/// The label, the number and the title of "Step 3, integrate".
+fn step_name(head: &str) -> Option<(String, (u32, Option<char>), &str)> {
+    let head = head.trim();
+    let word_end = head.find(|character: char| !character.is_alphabetic())?;
+    let word = head[..word_end].to_lowercase();
+    if !matches!(word.as_str(), "step" | "étape" | "etape") {
+        return None;
+    }
+    let after = head[word_end..].trim_start();
+    let digits = after.len() - after.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let number = after[..digits].parse().ok()?;
+    let mut rest = after[digits..].chars();
+    let is_word = |character: Option<char>| character.is_some_and(char::is_alphanumeric);
+    let letter = rest.next().filter(char::is_ascii_lowercase);
+    let rest = match letter {
+        Some(_) => rest.as_str(),
+        None => &after[digits..],
+    };
+    if is_word(rest.chars().next()) {
+        return None;
+    }
+    let label = head[..head.len() - rest.len()].to_string();
+    Some((label, (number, letter), rest))
+}
+
+/// The 3 of "3. Integrate" and of "3) Integrate", and not of "3.2 Beams".
+fn number_before(text: &str) -> Option<(u32, &str)> {
+    let digits = text.find(|character: char| !character.is_ascii_digit())?;
+    let rest = text[digits..].strip_prefix(['.', ')'])?;
+    if rest.starts_with(|character: char| character.is_ascii_digit()) {
+        return None;
+    }
+    Some((text[..digits].parse().ok()?, rest))
+}
+
+fn clean_title(title: &str) -> String {
+    let title = title.trim_matches(|character: char| {
+        character.is_whitespace() || matches!(character, '.' | ',' | ':' | ';' | '–' | '—' | '-')
+    });
+    let mut characters = title.chars();
+    match characters.next() {
+        Some(first) => first.to_uppercase().chain(characters).collect(),
+        None => String::new(),
+    }
+}
+
+// --- What a step holds ---
+
+fn read_exercise(
+    blocks: &[Block],
+    group: &[Opening],
+    starts: &[usize],
+    before: usize,
+    questions: &[Question],
+) -> Exercise {
+    let start = blocks[group[0].block].start();
+    let asked = questions
+        .iter()
+        .rfind(|question| (question.source.start..question.scope_end).contains(&start))
+        .map(|question| question.source.clone());
+    let first_heading =
+        blocks[..group[0].block]
+            .iter()
+            .rfind(|block| match blocks[group[0].block].heading {
+                Some(level) => block.heading.is_some_and(|other| other < level),
+                None => block.heading.is_some(),
+            });
+    // The first step under the question: what is below it can give an answer away.
+    let work = asked.as_ref().map_or(start, |asked| {
+        starts
+            .iter()
+            .map(|block| blocks[*block].start())
+            .find(|start| *start > asked.start)
+            .unwrap_or(start)
+    });
+    let told = match (&asked, first_heading) {
+        (Some(asked), _) => asked.start..asked.end.min(work),
+        (None, Some(heading)) => heading.piece.range.end.max(before)..start,
+        (None, None) => before..start,
+    };
+    let above = blocks
+        .iter()
+        .filter(|block| told.contains(&block.start()) && block.heading.is_none())
+        .collect::<Vec<_>>();
+    // A hint or a solution in the question is no part of it.
+    let depth = above.first().map_or(0, |block| block.quotes.len());
+    let question = above
+        .iter()
+        .filter(|block| block.quotes.len() <= depth)
+        .filter(|block| !matches!(block.piece.kind, PieceKind::Figure(_)))
+        .map(|block| without_callout_mark(block))
+        .collect::<Vec<_>>();
+    let question_figure = blocks
+        .iter()
+        .filter(|block| (told.start..work).contains(&block.start()))
+        .find_map(|block| figure(&block.piece));
+
+    let ask_here = |place: usize| {
+        let entry = questions.iter().find(|question| {
+            Some(&question.source) == asked.as_ref() && place < question.scope_end
+        });
+        match entry {
+            // Steps in the same section as the question are in its text.
+            Some(entry) if entry.source.end <= work => entry.text.clone(),
+            _ => question
+                .iter()
+                .find_map(|piece| match &piece.kind {
+                    PieceKind::Text(text) => Some(text.clone()),
+                    _ => None,
+                })
+                .or_else(|| Some(first_heading?.text()?.to_string()))
+                .unwrap_or_default(),
+        }
+    };
+
+    let steps = group
+        .iter()
+        .map(|opening| {
+            let first = &blocks[opening.block];
+            let after = opening.block + 1;
+            let length = blocks[after..]
+                .iter()
+                .enumerate()
+                .position(|(index, block)| {
+                    let is_next = starts.contains(&(after + index));
+                    let is_above = match first.heading {
+                        Some(level) => block.heading.is_some_and(|other| other <= level),
+                        None => block.heading.is_some() || block.lists < first.lists,
+                    };
+                    let is_question = questions.iter().any(|question| {
+                        (first.piece.range.end..=block.start()).contains(&question.source.start)
+                    });
+                    is_next || is_above || is_question || block.quotes.len() < first.quotes.len()
+                })
+                .unwrap_or(blocks.len() - after);
+            let above = opening
+                .block
+                .checked_sub(1)
+                .map(|above| blocks[above].start());
+            read_step(
+                opening,
+                first,
+                &blocks[after..after + length],
+                above,
+                ask_here(first.start()),
+            )
+        })
+        .collect();
+    Exercise {
+        question,
+        question_figure,
+        steps,
+    }
+}
+
+fn read_step(
+    opening: &Opening,
+    first: &Block,
+    blocks: &[Block],
+    above: Option<usize>,
+    ask: String,
+) -> Step {
+    let depth = first.quotes.len();
+    let mut main = Vec::new();
+    if !opening.rest.is_empty() {
+        main.push(Piece {
+            range: first.piece.range.clone(),
+            kind: PieceKind::Text(opening.rest.clone()),
+        });
+    }
+    // The callouts in the step, each with its kind.
+    let mut asides: Vec<(usize, String, Clue)> = Vec::new();
+    for block in blocks {
+        let quote = block.quotes.get(depth).copied();
+        let same = asides.last_mut().filter(|aside| Some(aside.0) == quote);
+        if let Some((_, _, aside)) = same {
+            aside.body.push(without_callout_mark(block));
+            continue;
+        }
+        let callout = block.text().and_then(callout).zip(quote);
+        let Some(((kind, title, body), quote)) = callout else {
+            main.push(shown_piece(block));
+            continue;
+        };
+        let body = (!body.is_empty()).then(|| Piece {
+            range: block.piece.range.clone(),
+            kind: PieceKind::Text(body.to_string()),
+        });
+        let clue = Clue {
+            title: title.to_string(),
+            body: body.into_iter().collect(),
+        };
+        asides.push((quote, kind, clue));
+    }
+    let clue_end = |clue: &Clue| clue.body.last().map_or(0, last_place);
+    let clue = asides
+        .iter()
+        .position(|(_, kind, _)| is_clue(kind))
+        .map(|index| asides.remove(index).2);
+
+    let is_result =
+        |piece: &Piece| !matches!(piece.kind, PieceKind::Text(_) | PieceKind::Figure(_));
+    let is_text = |piece: &Piece| matches!(piece.kind, PieceKind::Text(_));
+    let result = main
+        .iter()
+        .position(is_result)
+        // Without a formula or a table the drawing is what the step is for.
+        .or_else(|| main.iter().position(|piece| !is_text(piece)))
+        // One paragraph alone tells the result; before others it says what to do.
+        .unwrap_or(if main.len() > 1 { 1 } else { 0 });
+    let mut worked = main.split_off(result.min(main.len()));
+    let mut say = main;
+    if worked.is_empty() {
+        worked = asides
+            .into_iter()
+            .filter(|(_, kind, _)| !is_clue(kind))
+            .flat_map(|(_, _, aside)| aside.body)
+            .collect();
+    }
+    let figure = say.iter().find_map(figure);
+    let said_at = say.last().map(|piece| piece.range.start).or_else(|| {
+        let shares = worked
+            .first()
+            .is_some_and(|piece| piece.range == first.piece.range);
+        if shares { above } else { Some(first.start()) }
+    });
+    say.retain(is_text);
+
+    let end = blocks
+        .last()
+        .map_or(first.piece.range.end, |block| block.piece.range.end);
+    let worked_at = worked
+        .last()
+        .map_or(first.start(), last_place)
+        .max(clue.as_ref().map_or(0, clue_end));
+    Step {
+        label: opening.label.clone(),
+        title: opening.title.clone(),
+        ask,
+        range: first.start()..end,
+        say,
+        figure,
+        clue,
+        worked,
+        said_at,
+        worked_at,
+    }
+}
+
+fn last_place(piece: &Piece) -> usize {
+    piece.range.end.saturating_sub(1).max(piece.range.start)
+}
+
+fn figure(piece: &Piece) -> Option<Figure> {
+    match &piece.kind {
+        PieceKind::Figure(figure) => Some(figure.clone()),
+        _ => None,
+    }
+}
+
+/// A piece on its own does not show that it was a heading or in a list.
+fn shown_piece(block: &Block) -> Piece {
+    let mut piece = block.piece.clone();
+    if let PieceKind::Text(text) = &mut piece.kind {
+        if block.heading.is_some() {
+            *text = format!("**{}**", text.replace("**", ""));
+        } else if let Some(item) = &block.item {
+            *text = format!("{item} {text}");
+        }
+    }
+    piece
+}
+
+fn without_callout_mark(block: &Block) -> Piece {
+    let mut piece = shown_piece(block);
+    if let Some((_, title, body)) = block.text().and_then(callout) {
+        piece.kind = PieceKind::Text(format!("{title}\n{body}").trim().to_string());
+    }
+    piece
+}
+
+/// The kind, the title and the first paragraph of a callout.
+fn callout(text: &str) -> Option<(String, &str, &str)> {
+    let (kind, rest) = text.strip_prefix("[!")?.split_once(']')?;
+    let rest = rest.strip_prefix(['+', '-']).unwrap_or(rest);
+    let (title, body) = rest.split_once('\n').unwrap_or((rest, ""));
+    Some((kind.trim().to_lowercase(), title.trim(), body.trim()))
+}
+
+fn is_clue(kind: &str) -> bool {
+    matches!(
+        kind,
+        "tip" | "hint" | "clue" | "indice" | "astuce" | "warning" | "caution" | "attention"
+    )
+}
+
+// --- Blocks ---
+
+const BULLET: &str = "•";
+
+/// The note as one row of pieces, each with its place.
+pub(crate) fn blocks(note: &str) -> Vec<Block> {
+    let note = &without_comments(note);
+    let options = Options::ENABLE_TABLES
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_MATH
+        | Options::ENABLE_WIKILINKS
+        | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
+    let mut writer = Writer {
+        note,
+        blocks: Vec::new(),
+        run: None,
+        heading: None,
+        quotes: Vec::new(),
+        lists: Vec::new(),
+        item: None,
+    };
+    let mut events = Parser::new_ext(note, options).into_offset_iter();
+    while let Some((event, range)) = events.next() {
+        match event {
+            Event::Start(Tag::BlockQuote(_)) => {
+                writer.end_run();
+                writer.quotes.push(range.start);
+            }
+            Event::End(TagEnd::BlockQuote(_)) => {
+                writer.end_run();
+                writer.quotes.pop();
+            }
+            Event::Start(Tag::Heading { level, .. }) => {
+                writer.end_run();
+                writer.heading = Some(level as usize);
+            }
+            Event::End(TagEnd::Heading(_)) => {
+                writer.end_run();
+                writer.heading = None;
+            }
+            Event::Start(Tag::List(first)) => {
+                writer.end_run();
+                writer.lists.push(first);
+            }
+            Event::End(TagEnd::List(_)) => {
+                writer.end_run();
+                writer.lists.pop();
+            }
+            Event::Start(Tag::Item) => {
+                writer.end_run();
+                writer.item = Some(match writer.lists.last_mut() {
+                    Some(Some(number)) => {
+                        *number += 1;
+                        format!("{}.", *number - 1)
+                    }
+                    _ => BULLET.to_string(),
+                });
+            }
+            Event::DisplayMath(latex) => {
+                writer.push(range, PieceKind::Formula(latex.trim().to_string()));
+            }
+            Event::Start(Tag::Image { dest_url, .. }) => {
+                skip_to(&mut events, |end| matches!(end, TagEnd::Image));
+                let picture = is_picture(&dest_url).then(|| dest_url.to_string());
+                writer.push_figure(range, picture);
+            }
+            Event::Start(Tag::Table(_)) => {
+                let mut rows: Vec<Vec<String>> = Vec::new();
+                for (event, range) in events.by_ref() {
+                    match event {
+                        Event::Start(Tag::TableHead | Tag::TableRow) => rows.push(Vec::new()),
+                        Event::Start(Tag::TableCell) => {
+                            let cell = note[range].trim_matches(['|', ' ']);
+                            if let Some(row) = rows.last_mut() {
+                                row.push(cell.replace("\\|", "|"));
+                            }
+                        }
+                        Event::End(TagEnd::Table) => break,
+                        _ => {}
+                    }
+                }
+                writer.push(range, PieceKind::Table(rows));
+            }
+            Event::Start(Tag::CodeBlock(kind)) => {
+                let code = text_to(&mut events, |end| matches!(end, TagEnd::CodeBlock));
+                let is_diagram =
+                    matches!(&kind, CodeBlockKind::Fenced(name) if &**name == "mermaid");
+                if is_diagram {
+                    writer.push_figure(range, None);
+                } else {
+                    writer.push(range, PieceKind::Code(code.trim_end().to_string()));
+                }
+            }
+            Event::Start(Tag::HtmlBlock) => {
+                let html = text_to(&mut events, |end| matches!(end, TagEnd::HtmlBlock));
+                if html.contains("<iframe") || html.contains("<img") {
+                    writer.push_figure(range, None);
+                }
+            }
+            Event::Start(Tag::MetadataBlock(_)) => {
+                skip_to(&mut events, |end| matches!(end, TagEnd::MetadataBlock(_)));
+            }
+            Event::Start(Tag::Paragraph | Tag::FootnoteDefinition(_))
+            | Event::End(TagEnd::Paragraph | TagEnd::Item | TagEnd::FootnoteDefinition)
+            | Event::Rule => writer.end_run(),
+            _ => writer.go_on(range),
+        }
+    }
+    writer.end_run();
+    writer.blocks
+}
+
+struct Writer<'a> {
+    note: &'a str,
+    blocks: Vec<Block>,
+    /// The text that is being read. Items of a list can have it without a
+    /// paragraph around it.
+    run: Option<Range<usize>>,
+    heading: Option<usize>,
+    quotes: Vec<usize>,
+    lists: Vec<Option<u64>>,
+    item: Option<String>,
+}
+
+impl Writer<'_> {
+    fn go_on(&mut self, range: Range<usize>) {
+        let run = self.run.get_or_insert(range.clone());
+        run.end = run.end.max(range.end);
+    }
+
+    fn end_run(&mut self) {
+        let Some(run) = self.run.take() else {
+            return;
+        };
+        let source = &self.note[run.clone()];
+        // A place in the text itself, not in the line above it.
+        let marks = |character: char| character.is_whitespace() || character == '>';
+        let start = run.start + source.len() - source.trim_start_matches(marks).len();
+        let depth = self.quotes.len();
+        let text = source
+            .trim_matches(marks)
+            .lines()
+            .map(|line| {
+                let mut line = line.trim();
+                for _ in 0..depth {
+                    line = line.strip_prefix('>').unwrap_or(line).trim_start();
+                }
+                line
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        // The full stop after a formula is not worth a line.
+        if text.contains(char::is_alphanumeric) {
+            let end = start + source.trim_matches(marks).len();
+            self.add(start..end, PieceKind::Text(text));
+        }
+    }
+
+    fn push(&mut self, range: Range<usize>, kind: PieceKind) {
+        self.end_run();
+        self.add(range, kind);
+    }
+
+    fn push_figure(&mut self, range: Range<usize>, picture: Option<String>) {
+        let figure = Figure {
+            range: range.clone(),
+            picture,
+        };
+        self.push(range, PieceKind::Figure(figure));
+    }
+
+    fn add(&mut self, range: Range<usize>, kind: PieceKind) {
+        self.blocks.push(Block {
+            piece: Piece { range, kind },
+            heading: self.heading,
+            quotes: self.quotes.clone(),
+            lists: self.lists.len(),
+            item: self.item.take(),
+        });
+    }
+}
+
+fn is_picture(target: &str) -> bool {
+    let is_file = !target.contains("://");
+    let kind = target.rsplit_once('.').map(|(_, kind)| kind.to_lowercase());
+    is_file
+        && kind.is_some_and(|kind| {
+            matches!(
+                kind.as_str(),
+                "svg" | "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp"
+            )
+        })
+}
+
+fn skip_to<'a>(
+    events: &mut impl Iterator<Item = (Event<'a>, Range<usize>)>,
+    is_end: impl Fn(&TagEnd) -> bool,
+) {
+    text_to(events, is_end);
+}
+
+fn text_to<'a>(
+    events: &mut impl Iterator<Item = (Event<'a>, Range<usize>)>,
+    is_end: impl Fn(&TagEnd) -> bool,
+) -> String {
+    let mut text = String::new();
+    for (event, _) in events {
+        match event {
+            Event::End(end) if is_end(&end) => break,
+            Event::Text(part) | Event::Html(part) => text.push_str(&part),
+            _ => {}
+        }
+    }
+    text
+}
+
+/// Blanks what stands between two `%%`, which the page does not show either.
+/// Every place stays where it is.
+fn without_comments(note: &str) -> String {
+    let mut shown = String::with_capacity(note.len());
+    for (index, part) in note.split("%%").enumerate() {
+        let is_last = shown.len() + part.len() >= note.len();
+        if index % 2 == 0 {
+            shown.push_str(part);
+        } else if note[shown.len()..].contains("%%") {
+            shown.extend(part.chars().map(|character| {
+                if character == '\n' {
+                    "\n".to_string()
+                } else {
+                    " ".repeat(character.len_utf8())
+                }
+            }));
+        } else {
+            shown.push_str(part);
+        }
+        if !is_last {
+            shown.push_str("  ");
+        }
+    }
+    shown
+}

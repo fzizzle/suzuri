@@ -1,0 +1,1018 @@
+//! Draws the stand: the question small at the top, one step in large type, its
+//! result on a thin ledge, and at the side what the step needs.
+
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    path::{Path, PathBuf},
+    rc::Rc,
+    time::Instant,
+};
+
+use editor::{Editor, TextOverlayContext};
+use gpui::{
+    AnyElement, App, Bounds, Context, CursorStyle, Entity, Font, FontStyle, FontWeight, Hsla, Img,
+    InteractiveElement as _, IntoElement as _, ObjectFit, ParentElement as _, Pixels, Point, Rgba,
+    SharedString, Size, Styled as _, StyledImage as _, Transformation, Window, canvas, div, img,
+    point, prelude::FluentBuilder as _, px, relative, size, svg,
+};
+use markdown_live_preview::{
+    FormulaText, TextColumn, bounds_of, cached_display_formula, display_formula,
+    reading::is_reading, text_column,
+};
+use theme::ActiveTheme as _;
+use ui::{h_flex, v_flex};
+
+use crate::{
+    Close, CoverAgain, GoBack, GoOn, TheStand,
+    fit::{Fit, largest, measure},
+    motion::{Tween, UNSEEN, part},
+    needs::{Need, NeedContent, NeedKey},
+    stand::{Look, Shows, Stand, UP_FROM, Walk},
+    steps::{Clue, Piece, PieceKind, Step},
+};
+
+pub(crate) const KEY_CONTEXT: &str = "SuzuriStand";
+
+type Places = Rc<RefCell<HashMap<NeedKey, Bounds<Pixels>>>>;
+
+/// A piece of the note, ready to be drawn.
+pub(crate) enum Drawn {
+    Text(FormulaText),
+    Formula(SharedString),
+    Table(Vec<Vec<FormulaText>>),
+    Code(SharedString),
+    /// With the name of its file, if it is a picture.
+    Figure(Option<String>),
+}
+
+impl Drawn {
+    pub fn new(piece: &Piece) -> Self {
+        match &piece.kind {
+            PieceKind::Text(text) => Self::Text(FormulaText::from_markdown(text)),
+            PieceKind::Formula(latex) => Self::Formula(latex.clone().into()),
+            PieceKind::Table(rows) => Self::Table(
+                rows.iter()
+                    .map(|row| {
+                        row.iter()
+                            .map(|cell| FormulaText::from_markdown(cell))
+                            .collect()
+                    })
+                    .collect(),
+            ),
+            PieceKind::Code(code) => Self::Code(code.clone().into()),
+            PieceKind::Figure(figure) => Self::Figure(figure.picture.clone()),
+        }
+    }
+
+    pub fn formulas<'a>(
+        &'a self,
+        texts: &mut Vec<&'a FormulaText>,
+        display: &mut Vec<SharedString>,
+    ) {
+        match self {
+            Self::Text(text) => texts.push(text),
+            Self::Formula(latex) => display.push(latex.clone()),
+            Self::Table(rows) => texts.extend(rows.iter().flatten()),
+            Self::Code(_) | Self::Figure(_) => {}
+        }
+    }
+}
+
+pub(crate) struct DrawnClue {
+    title: FormulaText,
+    body: Vec<Drawn>,
+}
+
+pub(crate) struct DrawnNeed {
+    pub key: NeedKey,
+    pub with_result: bool,
+    content: Vec<Drawn>,
+    caption: FormulaText,
+}
+
+/// What a step says, ready to be drawn.
+pub(crate) struct StepTexts {
+    pub ask: FormulaText,
+    title: FormulaText,
+    say: Vec<Drawn>,
+    pub clue: Option<DrawnClue>,
+    pub worked: Vec<Drawn>,
+    pub needs: Vec<DrawnNeed>,
+}
+
+impl StepTexts {
+    pub fn new(step: &Step) -> Self {
+        let title = if step.title.is_empty() {
+            &step.label
+        } else {
+            &step.title
+        };
+        let clue = |clue: &Clue| DrawnClue {
+            title: FormulaText::from_markdown(&clue.title),
+            body: clue.body.iter().map(Drawn::new).collect(),
+        };
+        Self {
+            ask: FormulaText::from_markdown(&step.ask),
+            title: FormulaText::from_markdown(title),
+            say: step.say.iter().map(Drawn::new).collect(),
+            clue: step.clue.as_ref().map(clue),
+            worked: step.worked.iter().map(Drawn::new).collect(),
+            needs: Vec::new(),
+        }
+    }
+
+    pub fn set_needs(&mut self, needs: Vec<Need>) {
+        self.needs = needs
+            .into_iter()
+            .map(|need| DrawnNeed {
+                key: need.key,
+                with_result: need.with_result,
+                content: match need.content {
+                    NeedContent::Formula(latex) => vec![Drawn::Formula(latex.into())],
+                    NeedContent::Lines(lines) => lines
+                        .iter()
+                        .map(|line| Drawn::Text(FormulaText::from_markdown(line)))
+                        .collect(),
+                },
+                caption: FormulaText::from_markdown(&need.caption),
+            })
+            .collect();
+    }
+
+    pub fn formulas<'a>(
+        &'a self,
+        texts: &mut Vec<&'a FormulaText>,
+        display: &mut Vec<SharedString>,
+    ) {
+        texts.extend([&self.ask, &self.title]);
+        let clue = self.clue.iter();
+        for piece in self
+            .say
+            .iter()
+            .chain(clue.flat_map(|clue| &clue.body))
+            .chain(&self.worked)
+            .chain(self.needs.iter().flat_map(|need| &need.content))
+        {
+            piece.formulas(texts, display);
+        }
+        texts.extend(self.clue.iter().map(|clue| &clue.title));
+        texts.extend(self.needs.iter().map(|need| &need.caption));
+    }
+}
+
+/// Draws words and formulas in the font of the note.
+pub(crate) struct Pen<'a> {
+    column: TextColumn,
+    font: Font,
+    /// The width of a space in shares of the size of the text.
+    space: f32,
+    pictures: &'a HashMap<String, PathBuf>,
+    pub unit: Pixels,
+    ink: Hsla,
+    quiet: Hsla,
+    line: Hsla,
+    clue: Hsla,
+    on_ledge: Option<Places>,
+    at_side: Option<Places>,
+}
+
+impl<'a> Pen<'a> {
+    pub fn new(
+        column: TextColumn,
+        pictures: &'a HashMap<String, PathBuf>,
+        unit: Pixels,
+        window: &Window,
+        cx: &App,
+    ) -> Self {
+        let font = column.font(cx);
+        let font_id = window.text_system().resolve_font(&font);
+        let space = window.text_system().layout_width(font_id, px(100.), ' ') / px(100.);
+        let colors = cx.theme().colors();
+        Self {
+            column,
+            font,
+            space,
+            pictures,
+            unit,
+            ink: colors.text,
+            quiet: colors.text_muted,
+            line: colors.border,
+            clue: cx.theme().status().warning,
+            on_ledge: None,
+            at_side: None,
+        }
+    }
+
+    fn text(
+        &self,
+        text: &FormulaText,
+        font_size: Pixels,
+        font: &Font,
+        color: Hsla,
+        window: &Window,
+        cx: &App,
+    ) -> gpui::Div {
+        let words = text.render(
+            self.column,
+            font,
+            font_size,
+            color,
+            font_size * self.space,
+            window,
+            cx,
+        );
+        div()
+            .font(font.clone())
+            .text_size(font_size)
+            .line_height(relative(1.42))
+            .text_color(color)
+            .child(words)
+    }
+
+    fn italic(&self) -> Font {
+        Font {
+            style: FontStyle::Italic,
+            ..self.font.clone()
+        }
+    }
+
+    fn piece(
+        &self,
+        piece: &Drawn,
+        letters: Pixels,
+        text_size: Pixels,
+        width: Option<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> gpui::Div {
+        match piece {
+            Drawn::Text(text) => self.text(text, text_size, &self.font, self.ink, window, cx),
+            Drawn::Formula(latex) => div()
+                .text_size(letters)
+                .when_some(width, |this, width| this.w(width))
+                .child(display_formula(latex, self.column, self.ink)),
+            Drawn::Table(rows) => {
+                let table = self.table(rows, text_size, window, cx);
+                let Some(width) = width else {
+                    return table;
+                };
+                let natural = measure(table.into_any_element(), None, window, cx).width;
+                let scale = (width / natural.max(px(1.))).min(1.);
+                self.table(rows, text_size * scale, window, cx)
+            }
+            Drawn::Code(code) => div()
+                .font_family(theme::theme_settings(cx).buffer_font(cx).family.clone())
+                .text_size(text_size * 0.8)
+                .line_height(relative(1.4))
+                .text_color(self.ink)
+                .child(code.clone()),
+            Drawn::Figure(picture) => {
+                match picture.as_ref().and_then(|name| self.pictures.get(name)) {
+                    Some(path) => {
+                        let widest = self.unit * 360.;
+                        let width = width.map_or(widest, |width| width.min(widest));
+                        div().child(whole_picture(path, size(width, self.unit * 200.)))
+                    }
+                    None => div()
+                        .font(self.italic())
+                        .text_size(text_size)
+                        .text_color(self.quiet)
+                        .child("The drawing is in the note."),
+                }
+            }
+        }
+    }
+
+    fn table(
+        &self,
+        rows: &[Vec<FormulaText>],
+        text_size: Pixels,
+        window: &Window,
+        cx: &App,
+    ) -> gpui::Div {
+        let columns = rows.iter().map(Vec::len).max().unwrap_or(1).max(1);
+        let cells = rows
+            .iter()
+            .enumerate()
+            .flat_map(|(row, cells)| (0..columns).map(move |column| (row, cells.get(column))));
+        div()
+            .grid()
+            .grid_cols_max_content(columns as u16)
+            .children(cells.map(|(row, cell)| {
+                let cell =
+                    cell.map(|cell| self.text(cell, text_size, &self.font, self.ink, window, cx));
+                h_flex()
+                    .py(text_size * 0.2)
+                    .pr(text_size * 1.2)
+                    .when(row == 0, |this| this.border_b_1().border_color(self.line))
+                    .children(cell)
+            }))
+    }
+
+    pub fn head(
+        &self,
+        texts: &StepTexts,
+        title_size: Pixels,
+        text_size: Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let title = self
+            .text(&texts.title, title_size, &self.font, self.ink, window, cx)
+            .line_height(relative(1.12))
+            .pt(title_size * 0.22)
+            .mb(self.unit * 10.);
+        let say = texts
+            .say
+            .iter()
+            .map(|piece| self.piece(piece, text_size, text_size, None, window, cx))
+            .collect::<Vec<_>>();
+        v_flex()
+            .child(title)
+            .child(v_flex().gap(text_size * 0.4).children(say))
+            .into_any_element()
+    }
+
+    pub fn result(
+        &self,
+        step: usize,
+        worked: &[Drawn],
+        letters: Pixels,
+        text_size: Pixels,
+        width: Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let pieces = worked
+            .iter()
+            .enumerate()
+            .map(|(index, piece)| {
+                let drawn = self.piece(piece, letters, text_size, Some(width), window, cx);
+                let places = self
+                    .on_ledge
+                    .clone()
+                    .filter(|_| matches!(piece, Drawn::Formula(_)));
+                noted(drawn, NeedKey::Found(step, index), places)
+            })
+            .collect::<Vec<_>>();
+        v_flex()
+            .items_start()
+            .gap(text_size * 0.5)
+            .children(pieces)
+            .into_any_element()
+    }
+
+    pub fn clue(
+        &self,
+        clue: &DrawnClue,
+        font_size: Pixels,
+        width: Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let bold = Font {
+            weight: FontWeight::SEMIBOLD,
+            ..self.font.clone()
+        };
+        let title = |window: &mut Window, cx: &mut App| {
+            self.text(&clue.title, font_size, &bold, self.clue, window, cx)
+        };
+        let title_width = measure(title(window, cx).into_any_element(), None, window, cx).width;
+        let has_title = !clue.title.is_empty();
+        // Beside its title, unless that is a line of its own.
+        let is_beside = has_title && title_width < width * 0.4;
+        let gap = font_size * 0.5;
+        let body_width = if is_beside {
+            width - title_width - gap
+        } else {
+            width
+        };
+        let body = clue
+            .body
+            .iter()
+            .map(|piece| self.piece(piece, font_size, font_size, Some(body_width), window, cx))
+            .collect::<Vec<_>>();
+        let body = v_flex().w(body_width).gap(font_size * 0.3).children(body);
+        let title = has_title.then(|| title(window, cx));
+        if is_beside {
+            let title = title.map(|title| title.flex_none().w(title_width + px(1.)));
+            h_flex()
+                .items_start()
+                .gap(gap - px(1.))
+                .children(title)
+                .child(body)
+                .into_any_element()
+        } else {
+            v_flex().children(title).child(body).into_any_element()
+        }
+    }
+
+    /// With `None` for its width it is as wide as it likes.
+    pub fn need(
+        &self,
+        need: &DrawnNeed,
+        font_size: Pixels,
+        width: Option<Pixels>,
+        content_shows: f32,
+        caption_shows: f32,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let content = need
+            .content
+            .iter()
+            .map(|piece| self.piece(piece, font_size, font_size * 0.88, width, window, cx))
+            .collect::<Vec<_>>();
+        let caption_size = (font_size * 0.69).max(px(12.5));
+        let caption = self.text(
+            &need.caption,
+            caption_size,
+            &self.italic(),
+            self.quiet,
+            window,
+            cx,
+        );
+        let content = v_flex()
+            .gap(font_size * 0.3)
+            .opacity(content_shows)
+            .children(content);
+        v_flex()
+            .child(noted(content, need.key.clone(), self.at_side.clone()))
+            .when(!need.caption.is_empty(), |this| {
+                this.child(
+                    caption
+                        .opacity(caption_shows)
+                        .max_w(self.unit * 300.)
+                        .mt(self.unit * 7.),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// As many of the words as one line holds.
+    pub fn one_line(
+        &self,
+        text: &FormulaText,
+        font_size: Pixels,
+        width: Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> FormulaText {
+        let mut fits = |count: usize| {
+            let cut = text.cut_after(count);
+            let line = self.text(&cut, font_size, &self.font, self.quiet, window, cx);
+            let width = measure(line.into_any_element(), None, window, cx).width <= width;
+            width.then_some(cut)
+        };
+        let (mut few, mut many) = (1, text.word_count());
+        if let Some(whole) = fits(many) {
+            return whole;
+        }
+        while few + 1 < many {
+            let middle = (few + many) / 2;
+            if fits(middle).is_some() {
+                few = middle;
+            } else {
+                many = middle;
+            }
+        }
+        text.cut_after(few)
+    }
+}
+
+/// As large as `room` allows. An image that knows only its own ratio would grow out of
+/// it at the foot.
+fn whole_picture(path: &Path, room: Size<Pixels>) -> Img {
+    img(path.to_path_buf())
+        .w(room.width)
+        .h(room.height)
+        .aspect_ratio(room.width / room.height)
+        .object_fit(ObjectFit::Contain)
+}
+
+/// Keeps where `element` is drawn.
+fn noted(element: gpui::Div, key: NeedKey, places: Option<Places>) -> gpui::Div {
+    let Some(places) = places else {
+        return element;
+    };
+    element.relative().child(
+        canvas(
+            move |bounds, _, _| {
+                places.borrow_mut().insert(key, bounds);
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0(),
+    )
+}
+
+fn between(from: Pixels, to: Pixels, way: f32) -> Pixels {
+    from + (to - from) * way
+}
+
+fn mixed(from: Hsla, to: Hsla, way: f32) -> Hsla {
+    let (from, to) = (Rgba::from(from), Rgba::from(to));
+    let mix = |from: f32, to: f32| from + (to - from) * way;
+    Rgba {
+        r: mix(from.r, to.r),
+        g: mix(from.g, to.g),
+        b: mix(from.b, to.b),
+        a: mix(from.a, to.a),
+    }
+    .into()
+}
+
+impl Stand {
+    pub fn draw(
+        &mut self,
+        page: &TextOverlayContext,
+        editor: &Entity<Editor>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !is_reading(editor.read(cx)) {
+            cx.defer_in(window, |stand, window, cx| stand.put_away(window, cx));
+            return None;
+        }
+        let now = cx.background_executor().now();
+        let room = page.text_bounds.size;
+        let origin = page.text_bounds.origin;
+        let column = text_column(page, editor, window, cx);
+        self.refit(room, column, window, cx);
+        self.settle(now, cx);
+        let fit = self.fit.as_ref()?;
+        let mut pen = Pen::new(column, &self.pictures, fit.unit, window, cx);
+        pen.on_ledge = Some(self.on_ledge.clone());
+        pen.at_side = Some(self.at_side.clone());
+
+        // How much is seen of all that is not the look. A figure on the page
+        // has the page to itself.
+        let side = self.motion.side.at(now);
+        let is_on_page = matches!(self.look, Some(Look::Page(_)));
+        let rest = if is_on_page { side } else { 1. };
+        let mut things = Vec::new();
+        things.extend(self.draw_ask(fit, &pen, now, rest, window, cx));
+        things.extend(self.draw_steps(fit, &pen, room, origin, now, rest, window, cx));
+        things.push(self.draw_ledge(fit, room, origin, now, rest, cx));
+        things.extend(self.draw_needs(fit, &pen, now, side, window, cx));
+        things.extend(self.draw_walks(origin, now, side, cx));
+        things.extend(self.draw_look(fit, &pen, room, now, window, cx));
+
+        let hole = match &self.look {
+            Some(Look::Page(thing)) => bounds_of(editor, thing, cx)
+                .map(|bounds| Bounds::new(bounds.origin - origin, bounds.size)),
+            _ => None,
+        };
+        let page_shows = self.motion.page.at(now);
+        let is_closing = self.closing.is_some();
+        let cover = Hsla {
+            a: if is_closing { 1. } else { page_shows },
+            ..cx.theme().colors().editor_background
+        };
+        let look = self.motion.look.at(now);
+        if self.moves(now) {
+            window.request_animation_frame();
+        }
+
+        Some(
+            div()
+                .id("suzuri-stand")
+                .debug_selector(|| "stand".into())
+                .key_context(KEY_CONTEXT)
+                .track_focus(&self.focus)
+                .on_action(cx.listener(|stand, _: &GoOn, window, cx| {
+                    stand.space_down(window, cx);
+                }))
+                .on_action(cx.listener(|stand, _: &GoBack, _, cx| stand.go_back(cx)))
+                .on_action(cx.listener(|stand, _: &CoverAgain, window, cx| {
+                    stand.tab(window, cx);
+                }))
+                .on_action(cx.listener(|stand, _: &Close, window, cx| stand.close(window, cx)))
+                .on_action(cx.listener(|stand, _: &TheStand, window, cx| {
+                    stand.close(window, cx);
+                }))
+                .on_key_up(cx.listener(|stand, event, window, cx| {
+                    stand.key_up(event, window, cx);
+                }))
+                .occlude()
+                .cursor(CursorStyle::Arrow)
+                .size_full()
+                .relative()
+                .overflow_hidden()
+                .when(is_closing, |this| this.opacity(page_shows))
+                .children(covers(hole, room, cover, look))
+                .children(things)
+                .into_any_element(),
+        )
+    }
+
+    fn draw_ask(
+        &self,
+        fit: &Fit,
+        pen: &Pen,
+        now: Instant,
+        rest: f32,
+        window: &Window,
+        cx: &App,
+    ) -> [AnyElement; 2] {
+        let step = &fit.steps[self.at.step];
+        let (top, font_size) = if fit.is_wide { (42., 21.) } else { (26., 18.) };
+        let (top, font_size) = (fit.unit * top, fit.unit * font_size);
+        let quiet =
+            part(self.motion.page.at(now), 0.3, 1.) * (1. - 0.58 * self.motion.look.at(now)) * rest;
+        let count = format!("Step {} of {}", self.at.step + 1, self.texts.len());
+        let count = div()
+            .debug_selector(|| "stand-count".into())
+            .absolute()
+            .top(top)
+            .map(|this| {
+                if fit.is_wide {
+                    this.left(fit.side)
+                } else {
+                    this.right(fit.left)
+                }
+            })
+            .font(pen.italic())
+            .text_size(font_size)
+            .line_height(relative(1.42))
+            .text_color(pen.quiet)
+            .opacity(quiet)
+            .child(count);
+        let ask = pen
+            .text(&step.ask, font_size, &pen.font, pen.quiet, window, cx)
+            .debug_selector(|| "stand-ask".into())
+            .absolute()
+            .top(top)
+            .left(fit.left)
+            .whitespace_nowrap()
+            .opacity(quiet);
+        [ask.into_any_element(), count.into_any_element()]
+    }
+
+    fn draw_steps(
+        &self,
+        fit: &Fit,
+        pen: &Pen,
+        room: Size<Pixels>,
+        origin: Point<Pixels>,
+        now: Instant,
+        rest: f32,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<AnyElement> {
+        let mut things = Vec::new();
+        for (index, motion) in self.motion.steps.iter().enumerate() {
+            let (texts, sizes) = (&self.texts[index], &fit.steps[index]);
+            let shown = |tween: &Tween| Some(tween.at(now)).filter(|shows| *shows >= UNSEEN);
+            if let Some(shows) = shown(&motion.head) {
+                let own = point(fit.left, fit.head_top());
+                // The first one comes from half the way to its place on the page.
+                let was_at = self.head_was_at.filter(|_| index == self.entry.step);
+                let from = was_at.map_or(point(px(0.), fit.unit * 26.), |place| {
+                    let way = (place - origin - own) * 0.5;
+                    let most = px(180.);
+                    // The side is not its own.
+                    let right = if fit.is_wide {
+                        (fit.side - fit.left - fit.head_width(room)).min(most)
+                    } else {
+                        most
+                    };
+                    point(way.x.clamp(-most, right), way.y.clamp(-most, most))
+                });
+                let place = own + from * (1. - shows);
+                let head = pen.head(texts, sizes.title_size, sizes.text_size, window, cx);
+                things.push(
+                    div()
+                        .debug_selector(|| format!("stand-step-{}", index + 1))
+                        .absolute()
+                        .left(place.x)
+                        .top(place.y)
+                        .w(fit.head_width(room))
+                        .opacity(part(shows, 0., 0.7) * rest)
+                        .child(head)
+                        .into_any_element(),
+                );
+            }
+            if let Some(shows) = shown(&motion.result) {
+                let is_away =
+                    |walk: &Walk| matches!(walk.key, NeedKey::Found(from, _) if from == index);
+                // What is on its way over is not here too.
+                let away = self.motion.walks.iter().any(is_away);
+                let result = pen.result(
+                    index,
+                    &texts.worked,
+                    sizes.letters,
+                    sizes.text_size,
+                    sizes.result_width,
+                    window,
+                    cx,
+                );
+                things.push(
+                    div()
+                        .debug_selector(|| match away {
+                            true => "stand-result-on-its-way".into(),
+                            false => "stand-result".into(),
+                        })
+                        .absolute()
+                        .left(fit.left)
+                        .bottom(
+                            room.height - fit.ledge + fit.above_ledge()
+                                - fit.unit * 10. * (1. - shows),
+                        )
+                        .w(sizes.result_width)
+                        .opacity(if away { 0. } else { shows * rest })
+                        .child(result)
+                        .into_any_element(),
+                );
+            }
+            if let Some((shows, clue)) = shown(&motion.clue).zip(texts.clue.as_ref()) {
+                let width = room.width - fit.left * 2.;
+                let clue = pen.clue(clue, sizes.clue_size, width, window, cx);
+                // In a narrow window the look stands here.
+                let rest = if fit.is_wide {
+                    rest
+                } else {
+                    self.motion.side.at(now)
+                };
+                things.push(
+                    div()
+                        .debug_selector(|| "stand-clue".into())
+                        .absolute()
+                        .left(fit.left)
+                        .top(fit.clue_top() + fit.unit * 8. * (1. - shows))
+                        .w(width)
+                        .opacity(shows * rest)
+                        .child(clue)
+                        .into_any_element(),
+                );
+            }
+        }
+        things
+    }
+
+    /// The ledge comes out of the edge of the sheet, or up from below.
+    fn draw_ledge(
+        &self,
+        fit: &Fit,
+        room: Size<Pixels>,
+        origin: Point<Pixels>,
+        now: Instant,
+        rest: f32,
+        cx: &App,
+    ) -> AnyElement {
+        let shows = self.motion.ledge.at(now);
+        let from = self
+            .sheet_was_at
+            .map(|sheet| sheet - origin.y)
+            .filter(|sheet| *sheet >= px(0.) && *sheet <= room.height)
+            .unwrap_or(room.height);
+        div()
+            .debug_selector(|| "stand-ledge".into())
+            .absolute()
+            .top(between(from, fit.ledge, shows))
+            .left(fit.left)
+            .right(fit.left)
+            .h(px(1.))
+            .bg(cx.theme().colors().border)
+            .opacity(part(shows, 0., 0.5) * rest)
+            .into_any_element()
+    }
+
+    fn draw_needs(
+        &self,
+        fit: &Fit,
+        pen: &Pen,
+        now: Instant,
+        side: f32,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<AnyElement> {
+        let mut things = Vec::new();
+        for motion in &self.motion.needs {
+            let shows = motion.show.at(now) * side;
+            let place = motion.place.filter(|_| shows >= UNSEEN);
+            let Some(([left, top], (step, index))) = place.zip(self.find_need(&motion.key)) else {
+                continue;
+            };
+            let sizes = &fit.steps[step];
+            let width = sizes.needs[index].1;
+            let walk = self.motion.walks.iter().find(|walk| walk.key == motion.key);
+            // The formula itself is on its way.
+            let (content, caption) =
+                walk.map_or((1., 1.), |walk| (0., part(walk.gone.at(now), 0.65, 0.95)));
+            let need = &self.texts[step].needs[index];
+            let need = pen.need(
+                need,
+                sizes.need_size,
+                Some(width),
+                content,
+                caption,
+                window,
+                cx,
+            );
+            things.push(
+                div()
+                    .debug_selector(|| match walk {
+                        Some(_) => "stand-need-on-its-way".into(),
+                        None => format!("stand-need-{}", index + 1),
+                    })
+                    .absolute()
+                    .left(px(left.at(now)))
+                    .top(px(top.at(now)))
+                    .w(width)
+                    .opacity(shows)
+                    .child(need)
+                    .into_any_element(),
+            );
+        }
+        things
+    }
+
+    /// Results on their way: first along the ledge and then up.
+    fn draw_walks(
+        &self,
+        origin: Point<Pixels>,
+        now: Instant,
+        side: f32,
+        cx: &App,
+    ) -> Vec<AnyElement> {
+        let mut things = Vec::new();
+        for walk in &self.motion.walks {
+            let NeedKey::Found(step, piece) = walk.key else {
+                continue;
+            };
+            let Some(Drawn::Formula(latex)) = self.texts[step].worked.get(piece) else {
+                continue;
+            };
+            let Some(formula) = cached_display_formula(latex, cx) else {
+                continue;
+            };
+            // It begins at the left edge of the room it has.
+            let bounds = |places: &Places| {
+                let bounds = *places.borrow().get(&walk.key)?;
+                let width = bounds.size.height * (formula.width_em / formula.height_em.max(0.01));
+                Some(Bounds::new(
+                    bounds.origin - origin,
+                    size(width.min(bounds.size.width), bounds.size.height),
+                ))
+            };
+            let Some(from) = bounds(&self.on_ledge) else {
+                continue;
+            };
+            let to = bounds(&self.at_side).unwrap_or(from);
+            let gone = walk.gone.at(now);
+            let (along, up) = (part(gone, 0., 0.56), part(gone, UP_FROM, 0.78));
+            let scale = between(from.size.width, to.size.width, along) / from.size.width;
+            let height = from.size.height * scale;
+            let center = point(
+                between(from.left(), to.left(), along) + from.size.width * scale / 2.,
+                between(from.bottom(), to.bottom(), up) - height / 2.,
+            );
+            let lit = part(gone, 0., 0.15) * (1. - part(gone, 0.75, 1.));
+            let need = self.motion.needs.iter().find(|need| need.key == walk.key);
+            let shows = if walk.gone.target() == 1. {
+                need.map_or(1., |need| need.show.at(now))
+            } else {
+                1.
+            };
+            let colors = cx.theme().colors();
+            let place = Bounds::new(
+                point(
+                    center.x - from.size.width * scale / 2.,
+                    center.y - height / 2.,
+                ),
+                size(from.size.width * scale, height),
+            );
+            things.push(
+                div()
+                    .debug_selector(|| "stand-walk".into())
+                    .absolute()
+                    .left(place.left())
+                    .top(place.top())
+                    .w(place.size.width)
+                    .h(place.size.height)
+                    .into_any_element(),
+            );
+            things.push(
+                svg()
+                    .data(&formula.svg)
+                    .text_color(mixed(colors.text, colors.text_accent, lit))
+                    .with_transformation(Transformation::scale(size(scale, scale)))
+                    .absolute()
+                    .left(center.x - from.size.width / 2.)
+                    .top(center.y - from.size.height / 2.)
+                    .w(from.size.width)
+                    .h(from.size.height)
+                    .opacity(shows * side)
+                    .into_any_element(),
+            );
+        }
+        things
+    }
+
+    fn draw_look(
+        &self,
+        fit: &Fit,
+        pen: &Pen,
+        room: Size<Pixels>,
+        now: Instant,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<AnyElement> {
+        let shows = self.motion.look.at(now);
+        let look = self.look.as_ref().filter(|_| shows >= UNSEEN)?;
+        let (place, end, font_size) = if fit.is_wide {
+            let end = if self.at.shows == Shows::Result {
+                fit.steps[self.at.step].side_end
+            } else {
+                fit.ledge - fit.unit * 16.
+            };
+            (point(fit.side, fit.needs_top()), end, fit.unit * 22.)
+        } else {
+            let end = room.height - fit.unit * 16.;
+            (point(fit.left, fit.clue_top()), end, fit.unit * 18.)
+        };
+        let right = if fit.is_wide {
+            fit.unit * 60.
+        } else {
+            fit.left
+        };
+        let width = room.width - place.x - right;
+        let height = (end - place.y).max(px(1.));
+        let look = match look {
+            Look::Page(_) => return None,
+            Look::Picture(path) => {
+                let room = size(width.min(fit.unit * 374.), height.min(fit.unit * 330.));
+                whole_picture(path, room).into_any_element()
+            }
+            Look::Question => {
+                let question = |scale: f32, window: &mut Window, cx: &mut App| {
+                    let font_size = font_size * scale;
+                    let pieces = self
+                        .question
+                        .iter()
+                        .map(|piece| {
+                            pen.piece(piece, font_size, font_size, Some(width), window, cx)
+                        })
+                        .collect::<Vec<_>>();
+                    v_flex()
+                        .gap(font_size * 0.4)
+                        .children(pieces)
+                        .into_any_element()
+                };
+                let scale = largest(|scale| {
+                    let question = question(scale, window, cx);
+                    measure(question, Some(width), window, cx).height <= height
+                });
+                question(scale, window, cx)
+            }
+        };
+        Some(
+            div()
+                .debug_selector(|| "stand-look".into())
+                .absolute()
+                .left(place.x)
+                .top(place.y)
+                .w(width)
+                .opacity(shows)
+                .child(look)
+                .into_any_element(),
+        )
+    }
+}
+
+/// The page under the stand is covered, but for `hole`.
+fn covers(
+    hole: Option<Bounds<Pixels>>,
+    room: Size<Pixels>,
+    color: Hsla,
+    open: f32,
+) -> Vec<AnyElement> {
+    let part = |left: Pixels, top: Pixels, right: Pixels, bottom: Pixels, color: Hsla| {
+        div()
+            .absolute()
+            .left(left)
+            .top(top)
+            .w((right - left).max(px(0.)))
+            .h((bottom - top).max(px(0.)))
+            .bg(color)
+            .into_any_element()
+    };
+    let (none, width, height) = (px(0.), room.width, room.height);
+    let Some(hole) = hole else {
+        return vec![part(none, none, width, height, color)];
+    };
+    let seen = Hsla {
+        a: color.a * (1. - open),
+        ..color
+    };
+    vec![
+        part(none, none, width, hole.top(), color),
+        part(none, hole.top(), hole.left(), hole.bottom(), color),
+        part(hole.left(), hole.top(), hole.right(), hole.bottom(), seen),
+        part(hole.right(), hole.top(), width, hole.bottom(), color),
+        part(none, hole.bottom(), width, height, color),
+    ]
+}
