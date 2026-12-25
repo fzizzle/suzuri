@@ -419,7 +419,7 @@ fn cover_line(
                 Some(below) if !sheet::is_laid(editor) => {
                     sheet::lay_sheet(editor, below, window, cx)
                 }
-                _ => sheet::toggle(editor, window, cx),
+                _ => sheet::toggle(editor, None, window, cx),
             })
             .log_err();
     })

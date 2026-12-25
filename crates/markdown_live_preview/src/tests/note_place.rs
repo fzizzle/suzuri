@@ -478,3 +478,171 @@ async fn test_a_note_emptied_for_a_moment_stays_at_its_place(cx: &mut TestAppCon
     open_file(&mut vault, "Note.md").await;
     assert_eq!(first_visible(&mut vault), top);
 }
+
+/// Another program changes the file, and `check` looks at every frame from then on.
+async fn written(vault: &mut Vault<'_>, text: &str, check: fn(&mut Vault<'_>)) {
+    vault.write("Note.md", text).await;
+    vault.cx.run_until_parked();
+    check(vault);
+    for _ in 0..60 {
+        super::reading_behaviour::frame(vault);
+        check(vault);
+    }
+}
+
+/// Lays the sheet after the piece or the row that `text` is in.
+fn lay_after(vault: &mut Vault, text: &str) {
+    active(vault).update_in(vault.cx, |note, window, cx| {
+        let source = note.text(cx);
+        let at = source.find(text).expect("in the note");
+        let below = note.buffer().read(cx).snapshot(cx);
+        let below = below.anchor_after(MultiBufferOffset(at));
+        crate::lay_sheet(note, below, window, cx);
+    });
+    frames(vault);
+}
+
+fn put_cursor_at(vault: &mut Vault, text: &str) {
+    let row = active(vault).read_with(vault.cx, |note, cx| {
+        let source = note.text(cx);
+        let before = &source[..source.find(text).expect("in the note")];
+        before.matches('\n').count() as u32
+    });
+    put_cursor(vault, row);
+}
+
+/// The first line under the sheet.
+fn first_covered(vault: &mut Vault) -> Option<String> {
+    active(vault).update(vault.cx, |note, cx| {
+        let row = crate::covered_from(note, cx)?.row as usize;
+        note.text(cx).lines().nth(row).map(str::to_string)
+    })
+}
+
+#[track_caller]
+fn assert_no_secret(vault: &mut Vault<'_>) {
+    let page = active(vault).update(vault.cx, |note, cx| note.display_text(cx));
+    assert!(!page.contains("secret"), "{page}");
+}
+
+fn note_with_secrets() -> String {
+    let (shown, covered) = long_note()
+        .split_once("para031")
+        .map(|(shown, covered)| (shown.to_string(), format!("para031{covered}")))
+        .expect("it is long enough");
+    shown + &covered.replace("para", "secret")
+}
+
+#[gpui::test]
+async fn test_a_sheet_stays_when_the_note_is_emptied_and_written_again(cx: &mut TestAppContext) {
+    let note = note_with_secrets();
+    let mut vault = open(cx, &[("Note.md", &note)]).await;
+    for reading in [false, true] {
+        if reading {
+            switch(&mut vault);
+        }
+        show(&mut vault, "para025", 90.);
+        put_cursor_at(&mut vault, "para028");
+        lay_after(&mut vault, "para030");
+        let covered = first_covered(&mut vault);
+        assert!(
+            covered
+                .as_ref()
+                .is_some_and(|line| line.starts_with("secret031"))
+        );
+        for again in [note.clone(), note.replace("para010", "one more\n\npara010")] {
+            written(&mut vault, "", assert_no_secret).await;
+            written(&mut vault, &again, assert_no_secret).await;
+            assert_eq!(first_covered(&mut vault), covered, "reading: {reading}");
+        }
+        close(&mut vault).await;
+        open_file(&mut vault, "Note.md").await;
+        assert_eq!(first_covered(&mut vault), covered, "it is remembered");
+        assert_no_secret(&mut vault);
+        active(&mut vault).update_in(vault.cx, |note, window, cx| {
+            assert!(crate::lift_sheet(note, window, cx));
+        });
+        written(&mut vault, &note, |_| {}).await;
+    }
+}
+
+const ROWS: &str = "\\begin{aligned}\na &= b \\\\\n&= secret_1 \\\\\n&= secret_2\n\\end{aligned}";
+
+/// Neither as they are written nor drawn.
+#[track_caller]
+fn assert_one_row(vault: &mut Vault<'_>) {
+    assert_no_secret(vault);
+    active(vault).read_with(vault.cx, |note, _| {
+        let addon = note.addon::<LivePreviewAddon>().expect("it is a note");
+        for block in &addon.applied_blocks {
+            let is_whole = |key: &MathKey| key.source.trim() == ROWS;
+            assert!(!block.math_keys.iter().any(is_whole), "all rows are drawn");
+        }
+    });
+}
+
+#[gpui::test]
+async fn test_covered_rows_stay_covered_when_the_note_is_written_again(cx: &mut TestAppContext) {
+    let note = format!("Words.\n\nBefore\n\n$$\n{ROWS}\n$$\n\nThe secret end.\n");
+    let mut vault = open(cx, &[("Note.md", &note)]).await;
+    for reading in [false, true] {
+        if reading {
+            switch(&mut vault);
+        }
+        put_cursor_at(&mut vault, "Before");
+        lay_after(&mut vault, "a &= b");
+        assert_one_row(&mut vault);
+        assert_eq!(
+            first_covered(&mut vault).as_deref(),
+            Some("&= secret_1 \\\\")
+        );
+        for again in [note.clone(), format!("One more.\n\n{note}")] {
+            written(&mut vault, "", assert_one_row).await;
+            written(&mut vault, &again, assert_one_row).await;
+            assert_eq!(
+                first_covered(&mut vault).as_deref(),
+                Some("&= secret_1 \\\\")
+            );
+        }
+        active(&mut vault).update_in(vault.cx, |note, window, cx| {
+            assert!(crate::lift_sheet(note, window, cx));
+        });
+        written(&mut vault, &note, |_| {}).await;
+    }
+}
+
+#[gpui::test]
+async fn test_a_jump_lifts_the_sheet_after_a_rewrite(cx: &mut TestAppContext) {
+    let note = note_with_secrets();
+    let mut vault = open(cx, &[("Note.md", &note)]).await;
+    for change in ["emptied", "longer", "there and back"] {
+        put_cursor_at(&mut vault, "para028");
+        lay_after(&mut vault, "para030");
+        match change {
+            "there and back" => {
+                let buffer = active(&mut vault).read_with(vault.cx, |note, cx| {
+                    note.buffer().read(cx).as_singleton().expect("one file")
+                });
+                buffer.update(vault.cx, |buffer, cx| {
+                    let end = buffer.len();
+                    buffer.edit([(end..end, "secret")], None, cx);
+                    buffer.edit([(end..end + 6, "")], None, cx);
+                    buffer.did_reload(buffer.version(), buffer.line_ending(), None, cx);
+                });
+                frames(&mut vault);
+            }
+            _ => {
+                written(&mut vault, "", assert_no_secret).await;
+                let more = if change == "longer" {
+                    "one more\n\n"
+                } else {
+                    ""
+                };
+                written(&mut vault, &format!("{more}{note}"), assert_no_secret).await;
+            }
+        }
+        assert!(first_covered(&mut vault).is_some(), "{change}");
+        put_cursor_at(&mut vault, "secret040");
+        assert_eq!(first_covered(&mut vault), None, "{change}");
+    }
+}

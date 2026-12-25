@@ -17,6 +17,8 @@ use reading::{measures::Measures, page::Look};
 /// over each other in this order, the lowest first.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, strum::EnumCount)]
 pub enum LayerOwner {
+    /// The line beside the row that a key means.
+    Row,
     /// The strokes beside what came into the note from somewhere else.
     Elsewhere,
     /// The strokes beside a paragraph of which there are two versions, and both of them.
@@ -63,6 +65,18 @@ pub struct LayerElements {
     pub foot: Option<AnyElement>,
 }
 
+/// What an open layer has to do with the line beside the row that a key means.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RowLine {
+    /// The mouse and the arrows move it.
+    #[default]
+    Free,
+    /// It stays where it is.
+    Held,
+    /// It stays where it is, and is not drawn.
+    Hidden,
+}
+
 /// Something drawn over a note that moves none of its text.
 pub trait PageLayer: 'static {
     /// Whether what it draws over the note keeps a part of it from view now. See
@@ -91,6 +105,12 @@ pub trait PageLayer: 'static {
     /// too. No view of the note may be in an update.
     fn takes_click(&self, _position: gpui::Point<Pixels>, _cx: &App) -> bool {
         false
+    }
+
+    /// What it does with the line beside the row that a key means. The editor can be in an update:
+    /// look only at the layer's own state.
+    fn row_line(&self, _cx: &App) -> RowLine {
+        RowLine::Free
     }
 
     /// What it has drawn in the margin of the page, in the window, for a layer above to stand
@@ -177,6 +197,22 @@ pub fn layer_takes_click(
     layers(editor).0[owner as usize]
         .as_ref()
         .is_some_and(|layer| layer.takes_click(position, cx))
+}
+
+/// The same of all the layers.
+pub(crate) fn any_takes_click(editor: &Editor, position: gpui::Point<Pixels>, cx: &App) -> bool {
+    layers(editor)
+        .lowest_first()
+        .any(|layer| layer.takes_click(position, cx))
+}
+
+/// What the layers have to do with the line beside a row. The most that one of them asks for goes.
+pub(crate) fn row_line(editor: &Editor, cx: &App) -> RowLine {
+    layers(editor)
+        .lowest_first()
+        .map(|layer| layer.row_line(cx))
+        .max()
+        .unwrap_or_default()
 }
 
 /// Where the layer of `owner` stands in the margin, see [`PageLayer::drawn_beside`]. No view of

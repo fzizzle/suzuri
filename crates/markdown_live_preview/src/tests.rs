@@ -18,6 +18,7 @@ mod before_edit;
 mod beside;
 mod book;
 mod callout_title;
+mod chosen_row;
 mod column;
 mod comments;
 mod edge;

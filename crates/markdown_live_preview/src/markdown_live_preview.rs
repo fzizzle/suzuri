@@ -74,7 +74,7 @@ pub use page::{
     thing_of_attention, tinted_boxes,
 };
 pub use page_layer::{
-    LayerElements, LayerOwner, PageLayer, TextColumn, dismiss_page_layer, drawn_beside,
+    LayerElements, LayerOwner, PageLayer, RowLine, TextColumn, dismiss_page_layer, drawn_beside,
     drawn_column, empty_column, formula_em, has_page_layer, hide_on_page, is_note_partly_off_page,
     is_partly_off_page, layer_takes_click, light_formulas, note_editors, ranges_kept_from_view,
     set_page_layer, text_column, text_font,
@@ -82,7 +82,10 @@ pub use page_layer::{
 /// For a picture of a note that another crate draws, so that the lamp lights it as on the page.
 pub use pdf_viewer::lamp_pictures::paint_figure;
 pub use question_strip::{Question, questions as note_questions};
-pub use reading::{is_page_on_its_way, uncover};
+pub use reading::{
+    MeantBy, RowMeant, choose_row, chosen_row, is_page_on_its_way, let_go_of_row, row_meant,
+    uncover, was_pressed_when_chosen,
+};
 use reading::{
     measures::{CODE_SCALE, Measures, TABLE_HEADER_WEIGHT},
     page::{Look, Typesetting},
@@ -307,6 +310,7 @@ impl Settings for MarkdownLivePreviewSettings {
 
 pub fn init(cx: &mut App) {
     cx.observe_new(register_editor).detach();
+    reading::init(cx);
 }
 
 /// The font a rendered note is drawn in: the buffer font, with its family
@@ -714,6 +718,7 @@ fn attach_live_preview(
         subscriptions.extend(sheet::register(editor, window, cx));
         subscriptions.extend(frames_page::register(editor, cx));
         subscriptions.extend(reading::register(editor, window, cx));
+        subscriptions.extend(reading::register_row(editor, cx));
     }
 
     // Local images are cached by path, so overwriting a file in place (say,

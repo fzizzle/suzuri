@@ -17,7 +17,9 @@ use text::{Bias, Point};
 use super::{book, is_reading, page::Look};
 use crate::{
     AppliedBlock, BlockRenderKind, BodyMapping, CalloutParent, LivePreviewAddon,
-    block_markdown_style, diagram_tab, page, page_layer, question_strip,
+    block_markdown_style, diagram_tab,
+    page::{self, Page, Thing},
+    page_layer, question_strip,
 };
 
 /// Widgets are measured while they are drawn, so where a text ends up is only known after a frame
@@ -382,10 +384,33 @@ fn past_edge(
     window: &Window,
     cx: &mut Context<Editor>,
 ) -> Option<Pixels> {
+    let y = screen_y(editor, position, window, cx)?;
+    past_edge_of(editor, y, scrolled)
+}
+
+/// The same for a row that can be chosen, with all its lines.
+pub(super) fn past_edge_of_row(
+    editor: &mut Editor,
+    row: &Thing,
+    window: &Window,
+    cx: &mut Context<Editor>,
+) -> Option<Pixels> {
+    let height = Page::of(cx.entity_id(), editor, cx)?.height_of_formula(row);
+    let y = match height {
+        Some(y) => y,
+        None => {
+            let first = screen_y(editor, row.range.start, window, cx)?;
+            let last = screen_y(editor, row.range.end, window, cx)?;
+            first.start..last.end.max(first.end)
+        }
+    };
+    past_edge_of(editor, y, px(0.))
+}
+
+fn past_edge_of(editor: &Editor, y: Range<Pixels>, scrolled: Pixels) -> Option<Pixels> {
     let bounds = editor.last_bounds().copied()?;
     let top = bounds.top() + question_strip::covered(editor);
     let bottom = (bounds.bottom() - page_layer::covered_foot(editor)).max(top);
-    let y = screen_y(editor, position, window, cx)?;
     let start = y.start - scrolled;
     // The start of a row that is higher than the page.
     let end = start + (y.end - y.start).min(bottom - top);
@@ -404,6 +429,7 @@ pub(super) fn bring_into_view(
     cx: &mut Context<Editor>,
 ) {
     super::uncover(editor, position..position, cx);
+    super::chosen_row::moved_otherwise(editor);
     over_frames(editor, window, cx, move |editor, window, cx| {
         let Some(bounds) = editor.last_bounds().copied() else {
             return;
@@ -427,6 +453,7 @@ impl WayBack {
     }
 
     pub fn follow(self, editor: &mut Editor, window: &Window, cx: &mut Context<Editor>) {
+        super::chosen_row::moved_otherwise(editor);
         keep(self.0, editor, window, cx);
     }
 }
