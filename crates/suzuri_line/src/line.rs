@@ -20,8 +20,8 @@ use gpui::{
     point, px, size,
 };
 use markdown_live_preview::{
-    PieceFormulas, PieceInk, TextColumn, empty_column, is_live_preview_enabled, is_partly_off_page,
-    note_editors, ranges_kept_from_view, uncover_below,
+    PieceFormulas, PieceInk, TextColumn, covered_from, empty_column, is_live_preview_enabled,
+    is_partly_off_page, note_editors, ranges_kept_from_view, uncover_below,
 };
 use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
 use project::ProjectPath;
@@ -159,6 +159,9 @@ pub struct TheLine {
     kept_off: HashSet<Arc<Path>>,
     /// The ranges covered in the open note now, if a part of it is kept off the page.
     kept_here: Option<Vec<Range<usize>>>,
+    /// The open note by the headings that show, with the count of its edits and the ranges it was
+    /// read for, so that a long note is not read at every letter.
+    in_part: Option<(usize, Vec<Range<usize>>, Arc<Note>)>,
     asked: Arc<Asked>,
     said: Option<Said>,
     chosen: usize,
@@ -278,6 +281,7 @@ impl TheLine {
             rows: Vec::new(),
             kept_off: HashSet::default(),
             kept_here: None,
+            in_part: None,
             asked: Arc::default(),
             said: None,
             chosen: 0,
@@ -465,10 +469,10 @@ impl TheLine {
             self.show_last_places(cx);
             return;
         }
-        self.kept_off = notes_kept_off(cx);
-        self.kept_here = self.here_covered(cx);
+        let (kept_off, kept_here) = (notes_kept_off(cx), self.here_covered(cx));
         let mut known = self.reader.read(cx).known();
-        known.course = self.searchable_course(&self.kept_off, self.kept_here.as_deref(), cx);
+        known.course = self.searchable_course(&kept_off, kept_here.as_deref(), cx);
+        (self.kept_off, self.kept_here) = (kept_off, kept_here);
         let here = self
             .here
             .clone()
@@ -581,13 +585,13 @@ impl TheLine {
             })
     }
 
-    fn here_covered(&self, cx: &App) -> Option<Vec<Range<usize>>> {
+    fn here_covered(&self, cx: &mut App) -> Option<Vec<Range<usize>>> {
         let note = &self.page.as_ref()?.note;
         here_covered(note, cx)
     }
 
     fn searchable_course(
-        &self,
+        &mut self,
         kept_off: &HashSet<Arc<Path>>,
         kept_here: Option<&[Range<usize>]>,
         cx: &App,
@@ -597,13 +601,27 @@ impl TheLine {
         if let (Some(page), Some(covered)) = (&self.page, kept_here)
             && let Some(path) = path_of(&page.note, cx)
         {
-            let folder = reader
-                .course()
-                .note(&path)
-                .map(|note| note.folder.clone())
-                .unwrap_or_default();
-            let text = page.note.read(cx).buffer().read(cx).snapshot(cx).text();
-            course.put(Note::uncovered_headings(path, folder, &text, covered));
+            let buffer = page.note.read(cx).buffer().read(cx).snapshot(cx);
+            let edits = buffer.edit_count();
+            let known = self
+                .in_part
+                .as_ref()
+                .filter(|(read_at, read_for, _)| *read_at == edits && read_for == covered);
+            let note = match known {
+                Some((_, _, note)) => note.clone(),
+                None => {
+                    let folder = reader
+                        .course()
+                        .note(&path)
+                        .map(|note| note.folder.clone())
+                        .unwrap_or_default();
+                    let text = buffer.text();
+                    let note = Arc::new(Note::uncovered_headings(path, folder, &text, covered));
+                    self.in_part = Some((edits, covered.to_vec(), note.clone()));
+                    note
+                }
+            };
+            course.put(note);
         }
         course
     }
@@ -1873,47 +1891,63 @@ impl TheLine {
     }
 }
 
-/// The notes of which a part is kept off the page in an open editor, as during an exam. They answer
-/// nothing until that is over, since what answers could be what is kept from the reader.
-fn notes_kept_off(cx: &App) -> HashSet<Arc<Path>> {
-    note_editors(cx)
-        .iter()
-        .filter(|note| is_partly_off_page(note.read(cx)))
-        .filter_map(|note| path_of(note, cx))
-        .collect()
+/// The notes of which a part is kept from the reader in an open editor: off the page, as during an
+/// exam, under paper, or under a sheet. They answer nothing until that is over, since what answers
+/// could be what is kept.
+fn notes_kept_off(cx: &mut App) -> HashSet<Arc<Path>> {
+    let mut kept_off = HashSet::default();
+    for note in note_editors(cx) {
+        if (is_partly_off_page(note.read(cx)) || under_sheet(&note, cx).is_some())
+            && let Some(path) = path_of(&note, cx)
+        {
+            kept_off.insert(path);
+        }
+    }
+    kept_off
+}
+
+/// The bytes of `note` from where its sheet lies to its end, if it has one.
+fn under_sheet(note: &Entity<Editor>, cx: &mut App) -> Option<Range<usize>> {
+    note.update(cx, |note, cx| {
+        let from = covered_from(note, cx)?;
+        let snapshot = note.buffer().read(cx).snapshot(cx);
+        Some(from.to_offset(&snapshot).0..snapshot.len().0)
+    })
 }
 
 /// The byte ranges kept from view in `note` (and any other open view of the same buffer).
 /// `None` when nothing in the note is kept from view.
-fn here_covered(note: &Entity<Editor>, cx: &App) -> Option<Vec<Range<usize>>> {
-    let buffer = note.read(cx).buffer().read(cx).as_singleton();
-    let len = note.read(cx).buffer().read(cx).snapshot(cx).len().0;
+fn here_covered(note: &Entity<Editor>, cx: &mut App) -> Option<Vec<Range<usize>>> {
+    let buffer = |note: &Entity<Editor>, cx: &App| note.read(cx).buffer().read(cx).as_singleton();
+    let own = buffer(note, cx);
+    let mut views = vec![note.clone()];
+    if own.is_some() {
+        let others = note_editors(cx).into_iter();
+        views.extend(others.filter(|other| other != note && buffer(other, cx) == own));
+    }
     let mut is_covered = false;
     let mut ranges = Vec::new();
-    let mut collect = |editor: &Editor| {
+    for view in views {
+        if let Some(under) = under_sheet(&view, cx) {
+            is_covered = true;
+            ranges.push(under);
+        }
+        let editor = view.read(cx);
         if !is_partly_off_page(editor) {
-            return;
+            continue;
         }
         is_covered = true;
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let len = snapshot.len().0;
         let kept = ranges_kept_from_view(editor);
         if kept.is_empty() {
             ranges.push(0..len);
-            return;
         }
-        let own = editor.buffer().read(cx).snapshot(cx);
         for range in kept {
-            let start = range.start.to_offset(&own).0.min(len);
-            let end = range.end.to_offset(&own).0.min(len);
+            let start = range.start.to_offset(&snapshot).0.min(len);
+            let end = range.end.to_offset(&snapshot).0.min(len);
             if start < end {
                 ranges.push(start..end);
-            }
-        }
-    };
-    collect(note.read(cx));
-    if buffer.is_some() {
-        for other in note_editors(cx) {
-            if other != *note && other.read(cx).buffer().read(cx).as_singleton() == buffer {
-                collect(other.read(cx));
             }
         }
     }
