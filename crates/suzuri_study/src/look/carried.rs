@@ -8,6 +8,7 @@
 
 use gpui::prelude::FluentBuilder as _;
 use markdown_live_preview::{reading::show_text, text_on_page};
+use multi_buffer::MultiBufferOffset;
 
 use super::{
     leans::{
@@ -114,19 +115,42 @@ impl Carrying {
 fn drawn_range(editor: &Entity<Editor>, cx: &App) -> Option<Range<usize>> {
     let drawn = editor.read(cx).drawn_text()?;
     let (rows, map) = (drawn.visible_rows(), drawn.snapshot());
-    let at = |row| {
+    // Of what is drawn as one thing, all belongs to it.
+    let at = |row, bias| {
         let point = editor::DisplayPoint::new(row, 0);
-        map.clip_point(point, editor::Bias::Left)
-            .to_offset(map, editor::Bias::Left)
-            .0
+        map.clip_point(point, bias).to_offset(map, bias).0
     };
     let end = map.buffer_snapshot().len().0;
     let last = if rows.end > map.max_point().row() {
         end
     } else {
-        at(rows.end)
+        at(rows.end, editor::Bias::Right)
     };
-    Some(at(rows.start)..last)
+    Some(at(rows.start, editor::Bias::Left)..last)
+}
+
+/// Whether a line that is not in sight stands above the page. A callout is drawn as one thing, and
+/// when it is taller than the page only what follows the line in it can tell.
+fn has_been_read(line: &Range<usize>, editor: &Entity<Editor>, cx: &App) -> bool {
+    let Some(drawn) = drawn_range(editor, cx) else {
+        return false;
+    };
+    if line.start < drawn.start {
+        return true;
+    }
+    if line.start >= drawn.end {
+        return false;
+    }
+    let snapshot = editor.read(cx).buffer().read(cx).snapshot(cx);
+    let after = MultiBufferOffset(line.end)..MultiBufferOffset(drawn.end.max(line.end));
+    let after = snapshot.text_for_range(after).collect::<String>();
+    let mut start = line.end;
+    after.split_inclusive('\n').any(|row| {
+        let words = row.trim_start_matches(['>', ' ', '\t']);
+        let range = start + row.len() - words.len()..start + row.trim_end().len();
+        start += row.len();
+        !range.is_empty() && !rows_of_text(editor, &range, cx).is_empty()
+    })
 }
 
 /// What of a place is drawn.
@@ -204,11 +228,11 @@ fn next_carried(
         if line.is_some_and(|line| *line != lean.line) {
             break;
         }
-        let start = lean.line.range(&study.formulas).start;
         let is_reached = pointing_to(index, study, &layout, editor, cx)
             .is_some_and(|pointing| is_within(pointing, layout.seen));
-        // What is above the page has been read.
-        if !is_reached && (start < drawn.start || !has_begun(part)) {
+        if !is_reached
+            && (!has_begun(part) || has_been_read(&lean.line.range(&study.formulas), editor, cx))
+        {
             continue;
         }
         // It is no use beside the text while it can be read in its place.
@@ -583,9 +607,8 @@ impl NoteStudy {
         let layout = Page::new(&study, &editor, cx);
         let line = bounds_of(&lean.line, &study, &layout, &editor, cx)
             .filter(|line| line.intersects(&layout.seen));
-        let start = lean.line.range(&study.formulas).start;
         let is_above =
-            line.is_none() && drawn_range(&editor, cx).is_some_and(|drawn| start < drawn.start);
+            line.is_none() && has_been_read(&lean.line.range(&study.formulas), &editor, cx);
         if is_above || (thing.landed.is_some() && line.is_none()) {
             self.forget_after_drawing(window, cx);
             return nothing;
