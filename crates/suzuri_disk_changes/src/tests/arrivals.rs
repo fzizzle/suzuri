@@ -553,3 +553,50 @@ async fn what_git_brought_has_the_time_of_its_commit(cx: &mut TestAppContext) {
     let words = desk.drawn().words.map(|(words, _)| words);
     assert_eq!(words.as_deref(), Some("from elsewhere, three hours ago"));
 }
+
+#[gpui::test]
+async fn a_sheet_stays_over_what_it_covers(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(&long_note(), cx).await;
+    desk.read();
+    desk.put_cursor("Paragraph 12");
+    desk.editor.update_in(&mut desk.cx, |_, window, cx| {
+        window.dispatch_action(Box::new(markdown_live_preview::ToggleSheet), cx);
+    });
+    desk.frames(600);
+    let assert_covered = |desk: &mut Desk| {
+        desk.editor.update(&mut desk.cx, |editor, cx| {
+            assert!(markdown_live_preview::sheet_is_laid(editor));
+            let page = editor.display_text(cx);
+            assert!(!page.contains("Paragraph 14"), "{page}");
+            assert!(!page.contains("Not for your eyes"), "{page}");
+        });
+        assert_eq!(desk.drawn().strokes, Vec::new());
+    };
+    assert_covered(&mut desk);
+
+    let below = with_new_above("Paragraph 50", "Not for your eyes.");
+    desk.comes_in(&below).await;
+    desk.frames(1200);
+    assert_covered(&mut desk);
+
+    // In the writing view, joined into a page that has words of its own, not written to the
+    // file yet.
+    desk.read();
+    write(&desk.editor, "# A wall", "# The wall", &mut desk.cx);
+    desk.put_cursor("Paragraph 12");
+    desk.editor.update_in(&mut desk.cx, |_, window, cx| {
+        window.dispatch_action(Box::new(markdown_live_preview::ToggleSheet), cx);
+    });
+    desk.frame();
+    let more = below.replace("Paragraph 52", "Not for your eyes either.\n\nParagraph 52");
+    desk.comes_in(&more).await;
+    desk.frames(8000);
+    let text = desk
+        .editor
+        .read_with(&desk.cx, |editor, cx| editor.text(cx));
+    assert!(
+        text.contains("# The wall") && text.contains("either."),
+        "{text}"
+    );
+    assert_covered(&mut desk);
+}

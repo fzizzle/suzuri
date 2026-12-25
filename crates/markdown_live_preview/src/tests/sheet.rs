@@ -281,7 +281,7 @@ async fn test_typing_lifts_the_sheet(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn test_undo_and_reload_lift_the_sheet(cx: &mut TestAppContext) {
+async fn test_undo_and_an_edit_lift_the_sheet_and_a_reload_does_not(cx: &mut TestAppContext) {
     let mut cx = open("oneˇ\n\ntwo", cx).await;
     cx.update_editor(|editor, window, cx| editor.handle_input("!", window, cx));
     press(&mut cx, ToggleSheet);
@@ -296,8 +296,10 @@ async fn test_undo_and_reload_lift_the_sheet(cx: &mut TestAppContext) {
         buffer.did_reload(buffer.version(), buffer.line_ending(), None, cx);
     });
     cx.executor().run_until_parked();
+    assert!(sheet(&mut cx).is_some());
+    assert!(!cx.display_text().contains("two"));
+    press(&mut cx, ToggleSheet);
     assert_eq!(sheet(&mut cx), None);
-    assert_eq!(cx.display_text(), "one\n\ntwo");
 
     // A change that no command of this editor made.
     press(&mut cx, ToggleSheet);
@@ -1088,4 +1090,98 @@ async fn test_a_piece_that_was_left_scrolls_nothing(cx: &mut TestAppContext) {
         let scrolled = cx.update_editor(|editor, _, cx| editor.scroll_position(cx).y);
         assert_eq!(scrolled, 0., "{leaves}");
     }
+}
+
+/// Another program changes `from` into `to`, and the file is read again.
+fn comes_in(cx: &mut EditorTestContext, from: &str, to: &str) {
+    cx.update_buffer(|buffer, cx| {
+        let at = buffer.text().find(from).expect("it is in the note");
+        buffer.edit([(at..at + from.len(), to)], None, cx);
+        buffer.did_reload(buffer.version(), buffer.line_ending(), None, cx);
+    });
+    cx.executor().run_until_parked();
+}
+
+fn assert_covered(cx: &mut EditorTestContext, shown: &str) {
+    assert!(sheet(cx).is_some(), "the sheet is gone");
+    let page = cx.display_text();
+    assert!(page.contains(shown), "{page}");
+    assert!(!page.contains("secret"), "{page}");
+}
+
+#[gpui::test]
+async fn test_text_from_elsewhere_leaves_the_sheet(cx: &mut TestAppContext) {
+    let mut cx = open(
+        "oneˇ\n\ntwo\n\nsecret three\n\nsecret four\n\nsecret five",
+        cx,
+    )
+    .await;
+    press(&mut cx, MoveDown);
+    press(&mut cx, MoveDown);
+    press(&mut cx, ToggleSheet);
+    assert_covered(&mut cx, "two");
+
+    // Far below, above, and in what is covered.
+    comes_in(&mut cx, "secret five", "secret five\n\nsecret six");
+    assert_covered(&mut cx, "two");
+    comes_in(&mut cx, "one", "zero\n\none");
+    assert_covered(&mut cx, "two");
+    assert_eq!(covered(&mut cx).map(|point| point.row), Some(6));
+    comes_in(&mut cx, "secret four", "secret 4\n\nsecret more");
+    assert_covered(&mut cx, "two");
+    // The line that it begins at goes.
+    comes_in(&mut cx, "secret three\n\n", "");
+    assert_covered(&mut cx, "two");
+    assert_eq!(covered(&mut cx).map(|point| point.row), Some(6));
+    // The last line that shows is written anew, and what was covered stands above it.
+    comes_in(&mut cx, "two\n\nsecret 4", "secret 4\n\ntwice");
+    assert_covered(&mut cx, "one");
+    // All of it is written anew.
+    cx.update_buffer(|buffer, cx| {
+        buffer.set_text("one\n\nsecret five\n\nsecret six", cx);
+        buffer.did_reload(buffer.version(), buffer.line_ending(), None, cx);
+    });
+    cx.executor().run_until_parked();
+    assert_covered(&mut cx, "one");
+}
+
+#[gpui::test]
+async fn test_a_joined_change_and_a_sheet_put_aside(cx: &mut TestAppContext) {
+    let mut cx = open("oneˇ\n\nsecret two\n\nsecret three", cx).await;
+    press(&mut cx, ToggleSheet);
+    // Joined into a page with words of one's own, so that it is not as the file is.
+    let joined = |cx: &mut EditorTestContext, words: &str| {
+        cx.update_buffer(|buffer, cx| {
+            let end = buffer.len();
+            buffer.edit([(end..end, words)], None, cx);
+            crate::came_from_elsewhere(cx.entity_id(), buffer.version(), cx);
+        });
+        cx.executor().run_until_parked();
+    };
+    joined(&mut cx, "\n\nsecret four");
+    assert_covered(&mut cx, "one");
+
+    cx.update_editor(|editor, window, cx| crate::put_sheet_aside(editor, window, cx));
+    cx.executor().run_until_parked();
+    joined(&mut cx, "\n\nsecret five");
+    comes_in(&mut cx, "one", "zero\n\none");
+    cx.update_editor(|editor, window, cx| crate::lay_sheet_again(editor, window, cx));
+    cx.executor().run_until_parked();
+    assert_covered(&mut cx, "one");
+    assert_eq!(covered(&mut cx).map(|point| point.row), Some(4));
+}
+
+#[gpui::test]
+async fn test_a_formula_that_was_rewritten_is_covered_whole(cx: &mut TestAppContext) {
+    let mut cx = open(DERIVATION, cx).await;
+    press(&mut cx, ToggleSheet);
+    press(&mut cx, MoveDown);
+    let shown = |cx: &mut EditorTestContext| sheet(cx).and_then(|sheet| sheet.shown_rows);
+    assert_eq!(shown(&mut cx), Some(1));
+    comes_in(&mut cx, "Before", "Long before");
+    assert_eq!(shown(&mut cx), Some(1));
+    comes_in(&mut cx, "a &= b", "a &= g");
+    assert_eq!(shown(&mut cx), None);
+    assert!(sheet(&mut cx).is_some());
+    assert!(!cx.display_text().contains("frac"), "{}", cx.display_text());
 }

@@ -85,9 +85,9 @@ use reading::{
     page::{Look, Typesetting},
 };
 pub use sheet::{
-    CoveredFormula, cover_below, covered_formula, covered_from, is_laid as sheet_is_laid,
-    lay_sheet, lay_sheet_again, lift_sheet, put_sheet_aside, show_and_cover_below, uncover_below,
-    uncover_next,
+    CoveredFormula, came_from_elsewhere, cover_below, covered_formula, covered_from,
+    is_laid as sheet_is_laid, is_text_from_elsewhere, lay_sheet, lay_sheet_again, lift_sheet,
+    put_sheet_aside, show_and_cover_below, uncover_below, uncover_next,
 };
 
 actions!(
@@ -922,6 +922,7 @@ fn attach_live_preview(
         hidden_by_layer: Vec::new(),
         sheet: None,
         sheet_aside: None,
+        sheet_text: None,
         restoring_sheet: None,
         last_piece: None,
         uncovered_piece: None,
@@ -1127,6 +1128,8 @@ struct LivePreviewAddon {
     sheet: Option<Sheet>,
     /// The reader's sheet while another covers the note. See [`sheet::put_sheet_aside`].
     sheet_aside: Option<Sheet>,
+    /// The text that the boundary of the sheet, laid or aside, was last found in.
+    sheet_text: Option<MultiBufferSnapshot>,
     restoring_sheet: Option<(Anchor, Sheet)>,
     last_piece: Option<LastPiece>,
     uncovered_piece: Option<UncoveredPiece>,
