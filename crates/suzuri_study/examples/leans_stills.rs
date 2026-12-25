@@ -208,11 +208,11 @@ The bricks and what is between them are taken as one stuff, with one number for 
 
 What a small cube of the wall takes up has come in through its six sides, or was made in it. With all that we know, most of it goes:
 
-$$\rho c \left( @time{\cancel{\frac{\partial T}{\partial t}}} + @along{\cancel{u \frac{\partial T}{\partial x}}} + @solid{\cancel{v \frac{\partial T}{\partial y}}} + @solid{\cancel{w \frac{\partial T}{\partial z}}} \right) = \lambda \left( @long{\cancel{\frac{\partial^2 T}{\partial x^2}}} + \frac{\partial^2 T}{\partial y^2} + @high{\cancel{\frac{\partial^2 T}{\partial z^2}}} \right) + @source{\cancel{q}} + @rubs{\cancel{\Phi}}$$
+$$\rho c \left( @time{\cancel{\frac{\partial T}{\partial t}}} + @along{\cancel{u \frac{\partial T}{\partial x}}} + @solid{\cancel{v \frac{\partial T}{\partial y}}} + @solid{\cancel{w \frac{\partial T}{\partial z}}} \right) = \lambda \left( @long{\cancel{\frac{\partial^2 T}{\partial x^2}}} + @through{\frac{\partial^2 T}{\partial y^2}} + @high{\cancel{\frac{\partial^2 T}{\partial z^2}}} \right) + @source{\cancel{q}} + @rubs{\cancel{\Phi}}$$
 
 Only the way through the wall is left:
 
-$$\frac{\partial^2 T}{\partial y^2} = 0$$
+$$@through{\frac{d^2 T}{d y^2}} = 0$$
 
 So the temperature goes down evenly from the warm side to the cold one, whatever the wall is made of.
 
@@ -249,9 +249,11 @@ We only look at the outside.
 > [!note] At noon
 > The sun gives $s$ to each piece of it, and the air takes some away:
 >
-> $$@time2{\cancel{c \frac{dT}{dt}}} + @high2{\cancel{\lambda \frac{dT}{dz}}} + b (T - T_0) = s$$
+> $$@time2{\cancel{c \frac{dT}{dt}}} + @high2{\cancel{\lambda \frac{dT}{dz}}} + @air{b (T - T_0)} = s$$
 >
-> A white wall takes less than a dark one.
+> A white wall takes less than a dark one, but in both of them only the air is left:
+>
+> $$@air{b (T - T_0)} = s$$
 
 In the evening it is the other way round, and the wall gives its warmth back.
 
@@ -267,11 +269,13 @@ Only a window makes a difference that can be felt at once.
         };
         let (balance, drying, pipe) = (row(r"\rho c \left"), row(r"\cancel{c"), row("@time1"));
         let noon = row("@time2");
+        let (through, air) = (row(r"@through{\frac{d^2"), "@air{b (T - T_0)} = s");
         let short = plain(&drying);
         serde_json::json!({
             "study": 1,
             "list": [r"\lambda  how well the wall leads heat", r"\rho  how heavy it is"],
-            "rows": [{"row": balance}, {"row": drying}, {"row": pipe}, {"row": noon}],
+            "rows": [{"row": balance}, {"row": drying}, {"row": pipe}, {"row": noon},
+                {"row": through}, {"row": air}],
             "uses": [
                 {"from": "**Steady heat.**", "at": [
                     {"at": "@time"}, {"at": "@time1"}, {"at": "@time2"}, {"at": short, "by": "(1)"}]},
