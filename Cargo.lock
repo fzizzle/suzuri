@@ -11081,6 +11081,7 @@ name = "markdown_export"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "assets",
  "citations",
  "db",
  "editor",
@@ -11091,11 +11092,13 @@ dependencies = [
  "log",
  "markdown_live_preview",
  "paths",
+ "pdf_viewer",
  "project",
  "pulldown-cmark 0.13.6",
  "settings",
  "sha2 0.10.9",
  "smol",
+ "suzuri_ink",
  "suzuri_notes",
  "tempfile",
  "theme",

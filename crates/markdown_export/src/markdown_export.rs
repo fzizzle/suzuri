@@ -37,7 +37,7 @@ pub use pandoc::Format;
 
 use output::Place;
 use pandoc::CslInput;
-use preprocess::{Drawing, Preprocessed, Vault};
+use preprocess::{Drawing, Picture, Preprocessed, Vault};
 
 /// Typst rather than a LaTeX engine: the live preview already provisions it,
 /// so a PDF export on a machine with no TeX costs one small download instead
@@ -163,6 +163,7 @@ struct Request {
     format: Format,
     source: String,
     drawings: Vec<Drawing>,
+    pictures: Vec<Picture>,
     output: PathBuf,
     resource_directory: PathBuf,
     bibliography: Option<PathBuf>,
@@ -221,6 +222,7 @@ impl Request {
             format: self.format,
             source: self.source.clone(),
             drawings: self.drawings.clone(),
+            pictures: self.pictures.clone(),
             output: self.output.clone(),
             resource_directory: self.resource_directory.clone(),
             bibliography: self.bibliography.clone(),
@@ -272,6 +274,7 @@ fn build_request(
         text: source,
         missing_embeds,
         drawings,
+        pictures,
     } = preprocess::preprocess(&text, source_directory.as_deref(), &vault, &citation_keys);
     // Only worth resolving when there is a bibliography to format against.
     let csl = bibliography
@@ -282,6 +285,7 @@ fn build_request(
         format,
         source,
         drawings,
+        pictures,
         output: path.with_extension(format.extension()),
         note: path,
         resource_directory: source_directory.unwrap_or_else(|| PathBuf::from(".")),
@@ -397,6 +401,8 @@ fn write(
         format,
         source: request.source,
         drawings: request.drawings,
+        pictures: request.pictures,
+        svg_renderer: cx.svg_renderer(),
         output: request.output,
         resource_directory: request.resource_directory,
         bibliography: request.bibliography,

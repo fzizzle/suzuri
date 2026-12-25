@@ -4,14 +4,14 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
-use gpui::{App, Entity};
+use gpui::{App, Entity, SvgRenderer};
 use project::Project;
 use typeset_preview::Downloader;
 
 use crate::{
     ProjectVault,
     pandoc::{self, Format, READER, Tools},
-    preprocess::{self, Drawing},
+    preprocess::{self, Drawing, Picture},
 };
 
 /// A file that the page names.
@@ -25,6 +25,8 @@ pub struct PageFile {
 pub struct PageText {
     pub markdown: String,
     drawings: Vec<Drawing>,
+    pictures: Vec<Picture>,
+    svg_renderer: SvgRenderer,
 }
 
 impl PageText {
@@ -36,6 +38,8 @@ impl PageText {
         Self {
             markdown: processed.text,
             drawings: processed.drawings,
+            pictures: processed.pictures,
+            svg_renderer: cx.svg_renderer(),
         }
     }
 }
@@ -70,6 +74,13 @@ pub(crate) async fn typeset_with(page: Page, tools: Tools) -> Result<()> {
         &page.directory,
         staging.path(),
         None,
+    )?;
+    let (markdown, _) = pandoc::stage_pictures(
+        &markdown,
+        &page.text.pictures,
+        &page.directory,
+        staging.path(),
+        &page.text.svg_renderer,
     )?;
     for file in &page.files {
         std::fs::write(staging.path().join(&file.name), &file.content)

@@ -12,13 +12,19 @@
 //! nothing extra, where routing through LaTeX would mean a TeX Live download
 //! measured in hundreds of megabytes.
 
+use std::collections::HashMap;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 use github_releases::AssetKind;
+use gpui::SvgRenderer;
 use typeset_preview::Downloader;
 
-use crate::preprocess::{Drawing, escape_text};
+use crate::preprocess::{Drawing, Picture, escape_text, split_destination};
+
+/// Same ceiling as GPUI's local image reader (128 MiB).
+const MAX_LOCAL_SVG_BYTES: u64 = 128 * 1024 * 1024;
 
 /// The pinned Pandoc release, bumped deliberately rather than tracking latest.
 const PANDOC_TAG: &str = "3.11";
@@ -73,6 +79,13 @@ impl Format {
             Format::Epub => "EPUB",
         }
     }
+
+    /// Whether local SVGs should be adapted for white paper before Pandoc sees
+    /// them. HTML keeps the original file so the browser evaluates CSS rules
+    /// itself; LaTeX leaves external image references alone.
+    fn fits_pictures(self) -> bool {
+        !matches!(self, Format::Html | Format::Latex)
+    }
 }
 
 /// How the citation style reaches Pandoc's citeproc.
@@ -93,6 +106,9 @@ pub struct Conversion {
     pub source: String,
     /// Pages whose drawing goes where `source` has an image for it.
     pub drawings: Vec<Drawing>,
+    /// Local SVG pictures that may need fitting for white paper.
+    pub pictures: Vec<Picture>,
+    pub svg_renderer: SvgRenderer,
     pub output: PathBuf,
     /// The note's own folder: the working directory for the run, so relative
     /// image paths resolve the way they do in the preview.
@@ -287,8 +303,19 @@ pub async fn convert(conversion: Conversion, tools: Tools) -> Result<Vec<PathBuf
         staging.path(),
         drawing_folder.as_deref(),
     )?;
+    let (source, has_staged_pictures) = if conversion.format.fits_pictures() {
+        stage_pictures(
+            &source,
+            &conversion.pictures,
+            &conversion.resource_directory,
+            staging.path(),
+            &conversion.svg_renderer,
+        )?
+    } else {
+        (source, false)
+    };
     std::fs::write(&input, source).context("writing the document to convert")?;
-    let resource_path = if conversion.drawings.is_empty() {
+    let resource_path = if conversion.drawings.is_empty() && !has_staged_pictures {
         conversion.resource_directory.clone().into_os_string()
     } else {
         // The note's folder is where Pandoc runs. Its own name may have the
@@ -431,6 +458,8 @@ pub(crate) fn stage_drawings(
         let directory = drawing.directory.as_deref().unwrap_or(note_directory);
         match drawing.page.first_drawing(directory) {
             Ok(svg) => {
+                let svg = suzuri_ink::resolve(&svg, &suzuri_ink::PageColors::white_paper())
+                    .unwrap_or(svg);
                 let mut file = staging.to_path_buf();
                 if let Some(folder) = folder {
                     file.push(folder);
@@ -453,6 +482,128 @@ pub(crate) fn stage_drawings(
         }
     }
     Ok(source)
+}
+
+/// Adapts local SVG pictures for white paper and stages only those whose bytes
+/// changed into `staging` as `suzuri-picture-N.svg`. Missing or unreadable
+/// files stay as written, and the note's folder is never modified.
+pub(crate) fn stage_pictures(
+    source: &str,
+    pictures: &[Picture],
+    note_directory: &Path,
+    staging: &Path,
+    renderer: &SvgRenderer,
+) -> Result<(String, bool)> {
+    if pictures.is_empty() {
+        return Ok((source.to_string(), false));
+    }
+
+    let paper = suzuri_ink::PageColors::white_paper();
+    let mut staged_by_path: HashMap<PathBuf, Option<String>> = HashMap::new();
+    let mut staged_count = 0usize;
+    let mut output = String::with_capacity(source.len());
+    let mut rest = source;
+
+    for picture in pictures {
+        let Some(pos) = rest.find(&picture.image) else {
+            continue;
+        };
+        output.push_str(&rest[..pos]);
+
+        let directory = picture.directory.as_deref().unwrap_or(note_directory);
+        let (raw_path, title_suffix) = split_destination(&picture.destination);
+        let clean_path = raw_path
+            .split('#')
+            .next()
+            .unwrap_or(raw_path)
+            .split('?')
+            .next()
+            .unwrap_or(raw_path);
+        let decoded = percent_decode(clean_path);
+        let file_path = if Path::new(&decoded).is_absolute() {
+            PathBuf::from(&decoded)
+        } else {
+            directory.join(&decoded)
+        };
+
+        let staged_name = if let Some(cached) = staged_by_path.get(&file_path) {
+            cached.clone()
+        } else {
+            let entry = match read_regular_svg(&file_path, MAX_LOCAL_SVG_BYTES) {
+                Some(bytes) => {
+                    let fitted = suzuri_ink::fit(&bytes, &paper, renderer);
+                    if fitted.svg != bytes {
+                        staged_count += 1;
+                        let name = format!("suzuri-picture-{staged_count}.svg");
+                        std::fs::write(staging.join(&name), &fitted.svg)
+                            .context("writing a fitted picture for export")?;
+                        Some(name)
+                    } else {
+                        None
+                    }
+                }
+                None => None,
+            };
+            staged_by_path.insert(file_path, entry.clone());
+            entry
+        };
+
+        match staged_name {
+            Some(name) => {
+                let marker = format!("]({})", picture.destination);
+                let replacement = format!("]({name}{title_suffix})");
+                output.push_str(&picture.image.replacen(&marker, &replacement, 1));
+            }
+            None => output.push_str(&picture.image),
+        }
+        rest = &rest[pos + picture.image.len()..];
+    }
+
+    output.push_str(rest);
+    Ok((output, staged_count > 0))
+}
+
+fn read_regular_svg(path: &Path, max_bytes: u64) -> Option<Vec<u8>> {
+    let metadata = std::fs::metadata(path).ok()?;
+    if !metadata.is_file() || metadata.len() > max_bytes {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
+    let capacity = usize::try_from(metadata.len()).unwrap_or(0);
+    let mut bytes = Vec::with_capacity(capacity);
+    file.take(max_bytes + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > max_bytes {
+        return None;
+    }
+    Some(bytes)
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| input.to_string())
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 /// The PATH with `directory` in front, so Pandoc finds a provisioned engine by
@@ -534,6 +685,11 @@ fn number_after(text: &str, prefix: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+
+    fn test_svg_renderer() -> SvgRenderer {
+        SvgRenderer::new(Arc::new(assets::Assets))
+    }
 
     fn exported(note: &str, directory: &Path) -> (String, tempfile::TempDir) {
         struct EmptyVault;
@@ -603,6 +759,8 @@ mod tests {
                 format,
                 source: processed.text,
                 drawings: processed.drawings,
+                pictures: processed.pictures,
+                svg_renderer: test_svg_renderer(),
                 output: output.clone(),
                 resource_directory: week.clone(),
                 bibliography: None,
@@ -753,6 +911,8 @@ mod tests {
         let conversion = Conversion {
             format: Format::Html,
             drawings: Vec::new(),
+            pictures: Vec::new(),
+            svg_renderer: test_svg_renderer(),
             source: "Shown here [@vaswani2017attention].\n\n## References\n".to_string(),
             output: output.clone(),
             resource_directory: directory.path().to_path_buf(),
@@ -832,6 +992,8 @@ mod tests {
         let conversion = Conversion {
             format: Format::Html,
             drawings: Vec::new(),
+            pictures: Vec::new(),
+            svg_renderer: test_svg_renderer(),
             source: processed.text,
             output: output.clone(),
             resource_directory: directory.path().to_path_buf(),
@@ -936,6 +1098,8 @@ mod tests {
         let conversion = Conversion {
             format: Format::Html,
             drawings: Vec::new(),
+            pictures: Vec::new(),
+            svg_renderer: test_svg_renderer(),
             source: processed.text,
             output: output.clone(),
             resource_directory: directory.path().to_path_buf(),
@@ -1024,6 +1188,8 @@ mod tests {
         let conversion = Conversion {
             format: Format::Pdf,
             drawings: Vec::new(),
+            pictures: Vec::new(),
+            svg_renderer: test_svg_renderer(),
             source: "# A Paper\n\nWith a sentence, $x^2$ of math, and a figure:\n\n\
                      ![](figure.svg){width=40}\n"
                 .to_string(),
@@ -1047,6 +1213,345 @@ mod tests {
             bytes.starts_with(b"%PDF"),
             "the output is not a PDF: {:?}",
             &bytes[..bytes.len().min(16)]
+        );
+    }
+
+    const LIGHT_INK_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="160" height="80" viewBox="0 0 160 80">
+  <line x1="10" y1="30" x2="150" y2="30" stroke="#e4e3ec" stroke-width="4"/>
+  <text x="20" y="62" font-size="16" fill="#e4e3ec">u(y)</text>
+</svg>"##;
+
+    const NAMED_CART_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="120" viewBox="0 0 200 120">
+<style>
+svg { --ink: #e4e3ec; --page: #121314; fill: none; stroke: var(--ink); }
+@media (prefers-color-scheme: light) {
+  svg { --ink: #1b1b2b; --page: #ffffff; }
+}
+.paper { fill: var(--page); stroke: var(--ink); stroke-width: 3; }
+.wheel { stroke: var(--ink); stroke-width: 3; }
+</style>
+<rect class="paper" x="20" y="20" width="160" height="70"/>
+<circle class="wheel" cx="55" cy="98" r="12"/>
+<circle class="wheel" cx="145" cy="98" r="12"/>
+</svg>"##;
+
+    fn sample_bgra_on_white(
+        image: &gpui::RenderImage,
+        svg_w: usize,
+        svg_h: usize,
+        x: usize,
+        y: usize,
+    ) -> (u8, u8, u8) {
+        let size = image.size(0);
+        let width = i32::from(size.width) as usize;
+        let height = i32::from(size.height) as usize;
+        let sx = x * width / svg_w;
+        let sy = y * height / svg_h;
+        let pixels = image.as_bytes(0).expect("rendered pixels");
+        let i = (sy * width + sx) * 4;
+        let a = u32::from(pixels[i + 3]);
+        let over = |c: u8| ((u32::from(c) * a + 255 * (255 - a)) / 255) as u8;
+        (over(pixels[i + 2]), over(pixels[i + 1]), over(pixels[i]))
+    }
+
+    #[test]
+    fn a_picture_with_light_ink_is_dark_on_paper() {
+        let dir = tempfile::tempdir().expect("note dir");
+        std::fs::write(dir.path().join("flow.svg"), LIGHT_INK_SVG).expect("write svg");
+        let staging = tempfile::tempdir().expect("staging dir");
+
+        let vault = crate::ProjectVault::for_directory(dir.path());
+        let processed = crate::preprocess::preprocess(
+            "![[flow.svg|320]]\n\n![Flow|240](flow.svg)\n",
+            Some(dir.path()),
+            &vault,
+            &Default::default(),
+        );
+        let renderer = test_svg_renderer();
+        let (rewritten, staged) = stage_pictures(
+            &processed.text,
+            &processed.pictures,
+            dir.path(),
+            staging.path(),
+            &renderer,
+        )
+        .expect("stage pictures");
+
+        assert!(staged);
+        assert!(
+            rewritten.contains("![](suzuri-picture-1.svg){width=320}"),
+            "{rewritten}"
+        );
+        assert!(
+            rewritten.contains("![Flow](suzuri-picture-1.svg){width=240}"),
+            "{rewritten}"
+        );
+
+        let fitted_bytes =
+            std::fs::read(staging.path().join("suzuri-picture-1.svg")).expect("staged svg");
+        let rendered = renderer
+            .render_single_frame(&fitted_bytes, 1.0)
+            .expect("render staged svg");
+        let (r, g, b) = sample_bgra_on_white(&rendered, 160, 80, 80, 30);
+        let line_color: gpui::Hsla = gpui::Rgba {
+            r: f32::from(r) / 255.0,
+            g: f32::from(g) / 255.0,
+            b: f32::from(b) / 255.0,
+            a: 1.0,
+        }
+        .into();
+        let ratio = suzuri_ink::contrast(line_color, gpui::rgb(0xffffff).into());
+        assert!(ratio >= 3.0, "line contrast on paper too low: {ratio:.2}");
+    }
+
+    #[test]
+    fn named_colours_are_worked_out_for_paper() {
+        let dir = tempfile::tempdir().expect("note dir");
+        std::fs::write(dir.path().join("cart.svg"), NAMED_CART_SVG).expect("write cart");
+        let staging = tempfile::tempdir().expect("staging dir");
+
+        let vault = crate::ProjectVault::for_directory(dir.path());
+        let processed = crate::preprocess::preprocess(
+            "![](cart.svg)\n",
+            Some(dir.path()),
+            &vault,
+            &Default::default(),
+        );
+        let renderer = test_svg_renderer();
+        let (rewritten, staged) = stage_pictures(
+            &processed.text,
+            &processed.pictures,
+            dir.path(),
+            staging.path(),
+            &renderer,
+        )
+        .expect("stage pictures");
+        assert!(staged);
+        assert!(rewritten.contains("suzuri-picture-1.svg"), "{rewritten}");
+
+        let fitted_text = std::fs::read_to_string(staging.path().join("suzuri-picture-1.svg"))
+            .expect("read staged cart");
+        assert!(!fitted_text.contains("var("), "{fitted_text}");
+        assert!(!fitted_text.contains("<style"), "{fitted_text}");
+
+        // Rasterise with the same usvg engine Typst uses: inside the cart box
+        // must be white paper (no black block), and its edge must be dark ink.
+        let image = renderer
+            .render_single_frame(fitted_text.as_bytes(), 1.0)
+            .expect("render cart");
+        let inside = sample_bgra_on_white(&image, 200, 120, 100, 55);
+        assert!(
+            inside.0 > 240 && inside.1 > 240 && inside.2 > 240,
+            "inside of cart should be white paper, got {inside:?}"
+        );
+        let edge = sample_bgra_on_white(&image, 200, 120, 100, 20);
+        assert!(
+            edge.0 < 80 && edge.1 < 80 && edge.2 < 80,
+            "outline of cart should be dark ink, got {edge:?}"
+        );
+
+        // Frames drawings with named colours are also resolved in stage_drawings.
+        let frames_svg = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 120'>\
+            <style>svg { --ink: #e4e3ec; --page: #121314; fill: none; stroke: var(--ink); }\
+            @media (prefers-color-scheme: light) { svg { --ink: #1b1b2b; } }\
+            .paper { fill: var(--page); stroke: none; }\
+            .line { stroke: var(--ink); stroke-width: 3; }</style>\
+            <rect class='paper' width='200' height='120'/>\
+            <line class='line' x1='20' y1='60' x2='180' y2='60'/></svg>";
+        let frames_html = format!(
+            "<script id=\"frames\" type=\"application/json\">\
+             {{\"label\":\"t\",\"values\":[1],\"start\":0,\"svgs\":[\"{frames_svg}\"]}}</script>"
+        );
+        std::fs::write(dir.path().join("slider.html"), frames_html).expect("write frames");
+        let frames_processed = crate::preprocess::preprocess(
+            "![](slider.html)\n",
+            Some(dir.path()),
+            &vault,
+            &Default::default(),
+        );
+        let staging_frames = tempfile::tempdir().expect("frames staging");
+        stage_drawings(
+            &frames_processed.text,
+            &frames_processed.drawings,
+            dir.path(),
+            staging_frames.path(),
+            None,
+        )
+        .expect("stage frames");
+        let staged_frame =
+            std::fs::read_to_string(staging_frames.path().join("suzuri-drawing-1.svg"))
+                .expect("read staged frame");
+        assert!(!staged_frame.contains("var("), "{staged_frame}");
+    }
+
+    #[test]
+    fn html_keeps_the_file_as_it_is() {
+        assert!(!Format::Html.fits_pictures());
+        assert!(!Format::Latex.fits_pictures());
+        assert!(Format::Pdf.fits_pictures());
+        assert!(Format::Docx.fits_pictures());
+        assert!(Format::Epub.fits_pictures());
+
+        let Ok(pandoc) = which::which("pandoc") else {
+            return;
+        };
+        let dir = tempfile::tempdir().expect("note dir");
+        std::fs::write(dir.path().join("cart.svg"), NAMED_CART_SVG).expect("write cart");
+        let vault = crate::ProjectVault::for_directory(dir.path());
+        let processed = crate::preprocess::preprocess(
+            "![](cart.svg)\n",
+            Some(dir.path()),
+            &vault,
+            &Default::default(),
+        );
+        let out_dir = tempfile::tempdir().expect("out dir");
+        let output = out_dir.path().join("note.html");
+        let conversion = Conversion {
+            format: Format::Html,
+            source: processed.text,
+            drawings: processed.drawings,
+            pictures: processed.pictures,
+            svg_renderer: test_svg_renderer(),
+            output: output.clone(),
+            resource_directory: dir.path().to_path_buf(),
+            bibliography: None,
+            csl: None,
+            pdf_engine: "typst".to_string(),
+        };
+        smol::block_on(convert(
+            conversion,
+            Tools {
+                pandoc,
+                pdf_engine: None,
+            },
+        ))
+        .expect("html export");
+        let html = std::fs::read_to_string(&output).expect("read html");
+        assert!(!html.contains("suzuri-picture"), "{html}");
+    }
+
+    #[test]
+    fn the_folder_of_the_note_gets_no_file() {
+        let dir = tempfile::tempdir().expect("note dir");
+        std::fs::write(dir.path().join("cart.svg"), NAMED_CART_SVG).expect("write cart");
+        let vault = crate::ProjectVault::for_directory(dir.path());
+        let processed = crate::preprocess::preprocess(
+            "![](cart.svg)\n\n![](missing.svg)\n",
+            Some(dir.path()),
+            &vault,
+            &Default::default(),
+        );
+        let staging = tempfile::tempdir().expect("staging");
+        let (rewritten, staged) = stage_pictures(
+            &processed.text,
+            &processed.pictures,
+            dir.path(),
+            staging.path(),
+            &test_svg_renderer(),
+        )
+        .expect("stage pictures");
+        assert!(staged);
+        assert!(rewritten.contains("![](missing.svg)"), "{rewritten}");
+
+        let list_names = |folder: &Path| {
+            let mut names: Vec<_> = std::fs::read_dir(folder)
+                .expect("read dir")
+                .map(|entry| entry.expect("entry").file_name())
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(list_names(dir.path()), ["cart.svg"]);
+
+        if let Ok(pandoc) = which::which("pandoc") {
+            let out_dir = tempfile::tempdir().expect("out dir");
+            let output = out_dir.path().join("note.docx");
+            let conversion = Conversion {
+                format: Format::Docx,
+                source: processed.text,
+                drawings: processed.drawings,
+                pictures: processed.pictures,
+                svg_renderer: test_svg_renderer(),
+                output,
+                resource_directory: dir.path().to_path_buf(),
+                bibliography: None,
+                csl: None,
+                pdf_engine: "typst".to_string(),
+            };
+            smol::block_on(convert(
+                conversion,
+                Tools {
+                    pandoc,
+                    pdf_engine: None,
+                },
+            ))
+            .expect("docx export");
+            assert_eq!(list_names(dir.path()), ["cart.svg"]);
+        }
+    }
+
+    #[test]
+    fn a_page_with_named_colours_is_typeset() {
+        let Ok(pandoc) = which::which("pandoc") else {
+            return;
+        };
+        let Some(typst) = which::which("typst")
+            .ok()
+            .or_else(|| typeset_preview::provisioned_typst_path().filter(|p| p.exists()))
+        else {
+            return;
+        };
+
+        let dir = tempfile::tempdir().expect("note dir");
+        std::fs::write(dir.path().join("cart.svg"), NAMED_CART_SVG).expect("write cart");
+        let vault = crate::ProjectVault::for_directory(dir.path());
+        let processed = crate::preprocess::preprocess(
+            "# Cart\n\n![](cart.svg){width=300}\n",
+            Some(dir.path()),
+            &vault,
+            &Default::default(),
+        );
+        let out_dir = tempfile::tempdir().expect("out dir");
+        let output = out_dir.path().join("cart.pdf");
+        let conversion = Conversion {
+            format: Format::Pdf,
+            source: processed.text,
+            drawings: processed.drawings,
+            pictures: processed.pictures,
+            svg_renderer: test_svg_renderer(),
+            output: output.clone(),
+            resource_directory: dir.path().to_path_buf(),
+            bibliography: None,
+            csl: None,
+            pdf_engine: "typst".to_string(),
+        };
+        smol::block_on(convert(
+            conversion,
+            Tools {
+                pandoc,
+                pdf_engine: Some(typst),
+            },
+        ))
+        .expect("PDF typeset");
+
+        let pdf_bytes = std::fs::read(&output).expect("read pdf");
+        let page = pdf_viewer::render_page_image(&pdf_bytes, 0, 800)
+            .expect("render PDF page 0")
+            .image;
+        let pixels = page.as_bytes(0).expect("page pixels");
+        let mut dark_pixels = 0usize;
+        let mut total_pixels = 0usize;
+        for pixel in pixels.chunks_exact(4) {
+            total_pixels += 1;
+            if pixel[0] < 80 && pixel[1] < 80 && pixel[2] < 80 {
+                dark_pixels += 1;
+            }
+        }
+        assert!(dark_pixels > 50, "expected drawn lines on PDF page");
+        // A filled black block over the cart would darken a huge fraction of the page.
+        assert!(
+            dark_pixels * 20 < total_pixels,
+            "too many dark pixels ({dark_pixels}/{total_pixels}); looks like a black block"
         );
     }
 }
