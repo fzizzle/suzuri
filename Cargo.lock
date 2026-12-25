@@ -18882,6 +18882,50 @@ dependencies = [
 ]
 
 [[package]]
+name = "suzuri_paper"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "assets",
+ "client",
+ "clock",
+ "db",
+ "editor",
+ "fs",
+ "futures 0.3.34",
+ "gpui",
+ "gpui_platform",
+ "gpui_wgpu",
+ "grammars",
+ "http_client",
+ "language",
+ "log",
+ "managed_resources",
+ "markdown_export",
+ "markdown_live_preview",
+ "math_render",
+ "multi_buffer",
+ "paths",
+ "pdf_viewer",
+ "pretty_assertions",
+ "project",
+ "pulldown-cmark 0.13.6",
+ "serde",
+ "serde_json",
+ "settings",
+ "suzuri_clock",
+ "tempfile",
+ "theme",
+ "theme_settings",
+ "tree-sitter-md",
+ "typeset_preview",
+ "ui",
+ "util",
+ "workspace",
+ "zlog",
+]
+
+[[package]]
 name = "suzuri_recent_files"
 version = "0.1.0"
 dependencies = [
@@ -24450,6 +24494,7 @@ dependencies = [
  "suzuri_clock",
  "suzuri_disk_changes",
  "suzuri_migration",
+ "suzuri_paper",
  "suzuri_recent_files",
  "suzuri_recovery",
  "suzuri_sync",
