@@ -377,7 +377,13 @@ impl Lit {
     }
 
     /// The words of the note once more in the accent colour, `strength` of the way there.
-    fn add_words(&mut self, rows: Vec<TextOnPage>, strength: f32, scale: f32, accent: Hsla) {
+    pub(super) fn add_words(
+        &mut self,
+        rows: Vec<TextOnPage>,
+        strength: f32,
+        scale: f32,
+        accent: Hsla,
+    ) {
         for row in rows {
             self.strokes.push(Stroke::Fill {
                 corners: Corners::default(),
@@ -639,7 +645,7 @@ impl NoteStudy {
             &boxes,
             scale,
             cx.theme().colors().editor_background,
-            None,
+            &[],
         );
         if let Some(former) = before
             && left_of(former.at) > 0.

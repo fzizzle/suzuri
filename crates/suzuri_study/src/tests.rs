@@ -1,5 +1,6 @@
 mod carried;
 mod leans;
+mod reason;
 mod struck;
 
 use std::{path::Path, sync::Arc, time::Duration};
@@ -576,7 +577,15 @@ fn a_piece_that_crosses_over_goes_through_nothing_that_stands() {
         );
         Side::new(cut.clone(), picture, bounds, row, 2.)
     };
-    let plan = Plan::new(&side(0), &side(1), false, false, false, 60.);
+    let plan = Plan::new(
+        &side(0),
+        &side(1),
+        false,
+        false,
+        false,
+        60.,
+        f32::MIN..f32::MAX,
+    );
     let color = gpui::black();
     let colors = Colors {
         ink: color,
@@ -681,7 +690,15 @@ fn only_what_moved_or_came_new_stays_lit() {
     };
     // How wide the lit pictures of the landed row and of the row above are.
     let lit = |fades: bool| {
-        let plan = Plan::new(&side(0), &side(1), false, fades, false, 60.);
+        let plan = Plan::new(
+            &side(0),
+            &side(1),
+            false,
+            fades,
+            false,
+            60.,
+            f32::MIN..f32::MAX,
+        );
         plan.strokes(5000., false, colors)
             .into_iter()
             .filter_map(|stroke| match stroke {
@@ -1447,7 +1464,7 @@ fn what_the_page_carries_to_a_further_line_did_not_move() {
     };
     let start = side(above, true, marks(above), px(0.));
     let lit = ends.map(|end| {
-        let plan = Plan::new(&start, &end, false, false, true, 60.);
+        let plan = Plan::new(&start, &end, false, false, true, 60., f32::MIN..f32::MAX);
         let lit = plan.strokes(5000., false, colors).into_iter();
         let lit = lit.filter_map(|stroke| match stroke {
             Stroke::Sign { sprite, color, .. } if color == gpui::red() => {

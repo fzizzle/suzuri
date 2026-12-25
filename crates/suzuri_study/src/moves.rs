@@ -426,7 +426,7 @@ pub(crate) fn mix(from: Hsla, to: Hsla, how_much: f32) -> Hsla {
 impl Plan {
     /// `leaves_left_unsaid`: the row begins with its equals sign, so what stands left of it in
     /// the row above stays there. `fades`: nothing may travel. `has_text_between`: something of
-    /// the note stands between the two rows.
+    /// the note stands between the two rows. `room`: from where to where the row above may reach.
     pub(crate) fn new(
         above: &Side,
         target: &Side,
@@ -434,6 +434,7 @@ impl Plan {
         fades: bool,
         has_text_between: bool,
         line_height: f32,
+        room: Range<f32>,
     ) -> Self {
         let equals_of = |side: &Side| {
             side.signs
@@ -526,7 +527,15 @@ impl Plan {
                 .flatten(),
         );
 
-        let down = how_far_down(above, target, above_axis, target_axis, &copied, &pairs);
+        let down = how_far_down(
+            above,
+            target,
+            above_axis,
+            target_axis,
+            &copied,
+            &pairs,
+            room,
+        );
         let are_moves = moved(above, target, above_axis, target_axis, &pairs);
 
         let looks = |side: &Side, signs: &[usize]| {
@@ -651,6 +660,11 @@ impl Plan {
             trails,
             fades,
         }
+    }
+
+    /// What is covered until then.
+    pub(crate) fn reach(&self) -> Bounds<f32> {
+        self.target_cover
     }
 
     /// When the shapes are those of the row itself.
@@ -874,7 +888,8 @@ impl Plan {
 }
 
 /// How far the row above comes down: so that its equals sign comes to stand where that of the
-/// row is, or else what both have, or else its middle.
+/// row is, or else what both have, or else its middle. Where that would put a part of it out of
+/// `room`, it comes straight down.
 fn how_far_down(
     above: &Side,
     target: &Side,
@@ -882,6 +897,7 @@ fn how_far_down(
     target_axis: Option<Bounds<f32>>,
     copied: &[usize],
     pairs: &[(String, Vec<usize>, Vec<usize>, bool)],
+    room: Range<f32>,
 ) -> Point<f32> {
     let by = match (above_axis, target_axis) {
         (Some(above), Some(target)) => target.center() - above.center(),
@@ -899,6 +915,12 @@ fn how_far_down(
         }
     };
     let mut by = point(by.x.round(), by.y.round());
+    let is_out = above
+        .box_of(copied)
+        .is_some_and(|copy| copy.left() + by.x < room.start || copy.right() + by.x > room.end);
+    if is_out {
+        by.x = 0.;
+    }
     // Under a tall neighbour it stands a hair lower, so that the two do not touch: a fraction
     // under a fraction, or a row taller than the one it came down to.
     let clear = 0.15 * above.per_em;

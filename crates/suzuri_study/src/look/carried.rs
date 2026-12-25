@@ -583,7 +583,7 @@ impl NoteStudy {
             &tinted_boxes(&editor, cx),
             scale,
             cx.theme().colors().editor_background,
-            None,
+            &[],
         );
         strokes.append(&mut lit.strokes);
         lit.strokes = strokes;
