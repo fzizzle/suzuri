@@ -105,6 +105,12 @@ impl TextColumn {
     pub fn line_height(&self, cx: &App) -> Pixels {
         (self.look.text_size(cx) * self.look.line_height(cx)).round()
     }
+
+    /// An em of a formula on a line of its own. It is smaller than that of the text if the letters
+    /// of the text are smaller for their size.
+    pub fn formula_em(&self, cx: &App) -> Pixels {
+        self.look.text_size(cx) * self.look.formula_scale(cx)
+    }
 }
 
 /// The font of a note's text as it is now, and its size.
