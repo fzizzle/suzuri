@@ -8,6 +8,8 @@ use serde_json::json;
 use std::{path::Path, time::SystemTime};
 use text::LineEnding;
 
+mod questions;
+
 const NOTE: &str = "/notes/note.md";
 const STORE: &str = "/kept";
 const OLD: &str = "# Beam\n\nFirst.\n\nSecond.\n";

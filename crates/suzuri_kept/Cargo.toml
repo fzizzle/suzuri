@@ -27,6 +27,8 @@ gpui.workspace = true
 imara-diff.workspace = true
 log.workspace = true
 parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 sha2.workspace = true
 text.workspace = true
 
@@ -36,7 +38,6 @@ libc.workspace = true
 [dev-dependencies]
 fs = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
-serde_json.workspace = true
 tempfile.workspace = true
 util = { workspace = true, features = ["test-support"] }
 

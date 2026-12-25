@@ -150,6 +150,7 @@ impl Lines {
                         cx.notify();
                     }
                     KeptEvent::Moved { old, new } => keeper.move_lines(old, new, cx),
+                    KeptEvent::Asked { .. } => {}
                 },
             )
             .detach();
@@ -675,6 +676,9 @@ fn message(why: Why, name: &str) -> String {
         ),
         Why::NotOpened => {
             format!("{name} could not be opened again. What was not saved is kept.")
+        }
+        Why::OtherVersion => {
+            format!("There were two versions of a paragraph in {name}. Both are kept.")
         }
         Why::SecondFile => format!(
             "A sync program put another version of {name} into a second file, with something that \

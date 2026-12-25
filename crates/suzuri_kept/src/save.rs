@@ -3,6 +3,7 @@
 
 use crate::{
     join,
+    questions::Questions,
     store::{Kept, LastSaved, Store, Why, hash, remove},
 };
 use anyhow::{Context as _, Result, bail};
@@ -150,6 +151,11 @@ pub async fn save(
     }
     let last_saved = store.last_saved(&file).await;
     let mut last_saved = last_saved.lock().await;
+    let questions = store.questions(fs, note).await.unwrap_or_else(|error| {
+        // Then the other version is kept once more.
+        log::error!("{error:#}");
+        Questions::default()
+    });
     let saving = Saving {
         fs,
         executor,
@@ -159,9 +165,14 @@ pub async fn save(
         bytes: &bytes,
         new: &new,
         last_saved: &last_saved,
+        questions: &questions,
     };
     let mut saved = saving.run().await?;
     last_saved.set(new.page, &new.text, new.expected_text());
+    if let Err(error) = store.questions_saved(fs, note, &new.text).await {
+        // They are found again by comparing the texts.
+        log::error!("what is asked about {note:?} is noted down for an older text: {error:#}");
+    }
     drop(last_saved);
     note_down(fs, store, note, &new.text, &mut saved).await;
     Ok(saved)
@@ -207,6 +218,8 @@ struct Saving<'a> {
     new: &'a NewText,
     bytes: &'a [u8],
     last_saved: &'a LastSaved,
+    /// What is asked about need not be on the page.
+    questions: &'a Questions,
 }
 
 impl Saving<'_> {
@@ -215,7 +228,11 @@ impl Saving<'_> {
         if old_text.is_some_and(|old| self.last_saved.is(self.new.page, &old)) {
             Unseen::AsExpected
         } else {
-            self.new.unseen_in(old)
+            let mut unseen = self.new.unseen_in(old);
+            if let Unseen::Paragraphs(paragraphs) = &mut unseen {
+                paragraphs.retain(|paragraph| !self.questions.have(paragraph));
+            }
+            unseen
         }
     }
 
