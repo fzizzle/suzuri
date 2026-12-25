@@ -611,6 +611,17 @@ pub(crate) fn draw_piece(
     cx: &App,
 ) -> AnyElement {
     match piece {
+        Piece::Text { text, style } if style.raised => {
+            let accent = cx.theme().colors().text_accent;
+            div()
+                .relative()
+                .top(font_size * -0.3)
+                .font(font.clone())
+                .text_size(font_size * 0.75)
+                .text_color(accent.opacity(color.a))
+                .child(text.clone())
+                .into_any_element()
+        }
         Piece::Text { text, style } => {
             let marks = Marks {
                 bold: style.bold,
@@ -1201,6 +1212,8 @@ pub(crate) struct PieceStyle {
     pub bold: bool,
     pub italic: bool,
     pub code: bool,
+    /// The mark of a footnote.
+    pub raised: bool,
 }
 
 #[derive(Clone)]
@@ -1221,11 +1234,16 @@ const FORMULA_MARKS: RangeInclusive<char> = '\u{e000}'..='\u{f8ff}';
 /// A question as words that flow one after the other. The strip has room for
 /// two rows, so paragraphs, lists and displayed formulas all run on.
 pub(crate) fn words(markdown: &str) -> Vec<Word> {
-    first_words(markdown, MAX_WORDS)
+    first_words(markdown, MAX_WORDS, Options::empty())
 }
 
-/// Not more of them than `most`.
-pub(crate) fn first_words(markdown: &str, most: usize) -> Vec<Word> {
+/// All of them, and the marks of footnotes as the page has them.
+pub(crate) fn all_words(markdown: &str) -> Vec<Word> {
+    // These do not ask for the text of the footnote to be there too.
+    first_words(markdown, usize::MAX, Options::ENABLE_OLD_FOOTNOTES)
+}
+
+fn first_words(markdown: &str, most: usize, options: Options) -> Vec<Word> {
     let text = on_one_line(markdown, most);
     let mut formulas = Vec::new();
     let mut prose = String::new();
@@ -1259,11 +1277,16 @@ pub(crate) fn first_words(markdown: &str, most: usize) -> Vec<Word> {
     let mut bold = 0;
     let mut italic = 0;
     let mut image = 0;
-    for event in Parser::new_ext(&prose, Options::ENABLE_STRIKETHROUGH) {
+    for event in Parser::new_ext(&prose, options | Options::ENABLE_STRIKETHROUGH) {
         let style = PieceStyle {
             bold: bold > 0,
             italic: italic > 0,
             code: false,
+            raised: false,
+        };
+        let raised = PieceStyle {
+            raised: true,
+            ..style
         };
         match event {
             Event::Start(Tag::Strong) => bold += 1,
@@ -1281,6 +1304,11 @@ pub(crate) fn first_words(markdown: &str, most: usize) -> Vec<Word> {
                     ..style
                 },
             ),
+            Event::FootnoteReference(label) => writer.write(&footnote_name(&label), raised),
+            Event::Start(Tag::FootnoteDefinition(label)) => {
+                writer.write(&footnote_name(&label), raised);
+                writer.in_word = false;
+            }
             // A line that starts with a number is parsed as a list.
             Event::Start(Tag::List(Some(number))) => writer.write(&format!("{number}. "), style),
             Event::InlineHtml(_) => writer.in_word = false,
