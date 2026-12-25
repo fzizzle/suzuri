@@ -370,7 +370,7 @@ fn is_on_a_page(path: Option<&Path>, contents: &str, cx: &App) -> bool {
                 };
                 let buffer = buffer.read(cx);
                 let file = project::File::from_dyn(buffer.file());
-                let of = file.and_then(|file| Some(file.worktree.read(cx).absolutize(&file.path)));
+                let of = file.map(|file| file.worktree.read(cx).absolutize(&file.path));
                 of.as_deref() == path && buffer.text() == contents
             })
         })
