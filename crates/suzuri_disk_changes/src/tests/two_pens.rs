@@ -7,7 +7,8 @@
 //! Nothing is lost means:
 //!
 //! 1. Every word that a pen wrote and did not take away itself is in the note, or in a kept version
-//!    that the student is told about, at every moment and not only at the end.
+//!    that the student is told about, at every moment and not only at the end. What another program
+//!    wrote into the file is such a word from when a page has seen it, until a student deletes it.
 //! 2. Whatever is joined without asking has the formulas of one of the two versions, all of them
 //!    and in their order, so that no formula stands beside one that its writer had not seen.
 //!
@@ -215,11 +216,12 @@ fn sums(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// The rule that is trusted: words join by themselves, and formulas only when one side alone
-/// changed any.
-fn may_join(base: &str, ours: &str, theirs: &str) -> bool {
-    let [base, ours, theirs] = [base, ours, theirs].map(sums);
-    ours == base || theirs == base || ours == theirs
+/// The rule that is trusted: words join by themselves. The formulas of the joined text have to be
+/// those of one of the two versions, all of them and in their order. It is asked of the result,
+/// as two changes that are harmless one by one can still put a formula on the page twice.
+fn may_join(joined: &str, ours: &str, theirs: &str) -> bool {
+    let [joined, ours, theirs] = [joined, ours, theirs].map(sums);
+    joined == ours || joined == theirs
 }
 
 /// What stands between the marks of formulas. The check of the rule, so it shares nothing with it.
@@ -304,6 +306,10 @@ impl World {
     fn put_by_sync(&mut self, pen: usize, text: String, time: usize) {
         let old = self.pens[pen].file.clone();
         self.put_file(pen, text, time);
+        self.count_never_seen(old);
+    }
+
+    fn count_never_seen(&mut self, old: Option<File>) {
         if old.is_some_and(|old| !old.is_seen) {
             for word in self.words_out_of_reach() {
                 let name = &self.words[word].text;
@@ -364,9 +370,12 @@ impl World {
         self.write_down(side);
     }
 
-    /// The student of `side` made `after` of `before`. What goes that way, they took away.
+    /// The student of `side` made `after` of `before`. What they wrote and goes that way, they took
+    /// away. What the other pen wrote is kept over there. Another program keeps nothing, so what a
+    /// student deletes of it by hand counts as taken away.
     fn did_by_hand(&mut self, side: usize, before: &str, after: &str) {
-        for word in self.words.iter_mut().filter(|word| word.by == side) {
+        let words = self.words.iter_mut();
+        for word in words.filter(|word| word.by == side || word.by == 2) {
             let was_there = before.contains(&word.text);
             let is_there = after.contains(&word.text);
             if was_there != is_there {
@@ -475,14 +484,14 @@ impl World {
         } else {
             let base = page.saved.clone();
             let joined = self.joined(side, &ours, &theirs);
-            let is_trusted = !care.asks_about_formulas || may_join(&base, &ours, &theirs);
+            let is_trusted = !care.asks_about_formulas || may_join(&joined.text, &ours, &theirs);
             if !joined.is_clean || !is_trusted {
                 self.asked += 1;
                 self.ask(side, theirs);
                 return;
             }
             self.joined += 1;
-            self.check_joined(&ours, &theirs, &joined.text);
+            self.check_joined(&base, &ours, &theirs, &joined.text);
             (joined.text, true)
         };
         if care.keeps_what_goes && loses_words(&ours, &text) && !self.keep(side, ours) {
@@ -511,7 +520,7 @@ impl World {
         join::join(base, ours, theirs)
     }
 
-    fn check_joined(&mut self, ours: &str, theirs: &str, joined: &str) {
+    fn check_joined(&mut self, base: &str, ours: &str, theirs: &str, joined: &str) {
         let is_of_one = [ours, theirs]
             .iter()
             .any(|one| formulas(one) == formulas(joined));
@@ -519,7 +528,8 @@ impl World {
         let is_whole = blocks(joined).iter().all(|block| known.contains(block));
         if !is_of_one || !is_whole {
             self.wrong.get_or_insert(format!(
-                "joined without asking, and nobody wrote this:\n{joined}"
+                "joined without asking, and nobody wrote this:\n{joined}\nIt was\n{base:?}\nhere\n\
+                 {ours:?}\nthere\n{theirs:?}"
             ));
         }
     }
@@ -541,8 +551,10 @@ impl World {
         page.time = time;
         page.is_saved_known = true;
         page.is_asking = false;
+        let is_full = self.pens[side].is_full;
         if let Some(file) = &mut self.pens[side].file {
-            file.is_seen = true;
+            // Seen only counts when it was noted down, for a full disk remembers nothing.
+            file.is_seen = !is_full;
         }
         self.write_down(side);
     }
@@ -729,7 +741,7 @@ impl World {
         let pen = &mut self.pens[side];
         pen.page = Some(page);
         if let Some(file) = &mut pen.file {
-            file.is_seen = !is_asking && pen.unsaved.is_none();
+            file.is_seen = !is_asking && pen.unsaved.is_none() && !pen.is_full;
         }
         self.write_down(side);
     }
@@ -833,8 +845,12 @@ impl World {
             }
             Step::Return(pen) => {
                 let pen = &mut self.pens[pen];
-                if let Some(file) = pen.vanished.take() {
-                    pen.file.get_or_insert(file);
+                let old = pen.vanished.take();
+                if pen.file.is_none() {
+                    pen.file = old;
+                } else {
+                    // The sync program has put another in its place.
+                    self.count_never_seen(old);
                 }
             }
             Step::ProgramReads(pen) => {
@@ -1272,7 +1288,7 @@ fn formulas_of_two_pens_are_asked_about() {
                     "{what}: {block}"
                 );
             }
-            let asks = !joined.is_clean || !may_join(DERIVATION, ours, theirs);
+            let asks = !joined.is_clean || !may_join(&joined.text, ours, theirs);
             assert!(asks || !has_to_ask, "{what}: not asked about");
             if joined.is_clean && has_to_ask && !wrong_today.contains(&what) {
                 wrong_today.push(what);
@@ -1297,7 +1313,13 @@ fn formulas_of_two_pens_are_asked_about() {
 fn words_that_rest_on_a_formula_are_not_seen() {
     let ours = DERIVATION.replace("= 0.2", "= 0.01");
     let theirs = DERIVATION.replace("The end.", "So the block stays where it is.\n\nThe end.");
-    assert!(may_join(DERIVATION, &ours, &theirs));
+    let read = join::blocks(DERIVATION);
+    let base = Base {
+        text: DERIVATION,
+        read: &read,
+    };
+    let joined = join::join(Some(base), &ours, &theirs);
+    assert!(joined.is_clean && may_join(&joined.text, &ours, &theirs));
 }
 
 /// Two versions joined letter by letter, as some sync programs do it: every change that does not
@@ -1337,7 +1359,7 @@ fn joined_by_letters(base: &str, ours: &str, theirs: &str) -> String {
 /// is one that nobody wrote, and it comes as any other change of the other computer does.
 #[test]
 fn letters_joined_before_are_a_formula_nobody_wrote() {
-    let base = "The load.\n\n$$\nM = q L^2 / 2\n$$\n\nThe end.\n";
+    let base = "The load.\n\nIt rests.\n\n$$\nM = q L^2 / 2\n$$\n\nThe end.\n";
     let here = base.replace("/ 2", "/ 8");
     let there = base.replace("M = q", "M = -p");
     let file = joined_by_letters(base, &here, &there);
@@ -1345,10 +1367,34 @@ fn letters_joined_before_are_a_formula_nobody_wrote() {
     assert!(!formulas(&here).contains(&formulas(&file)[0]));
     assert!(!formulas(&there).contains(&formulas(&file)[0]));
 
-    // The page with nothing unsaved follows the file, and where there is something unsaved, the
+    // A page with nothing unsaved follows the file and says nothing. Where there is something
+    // unsaved, it asks when the formula was written since the note was opened. When it was not, the
     // formula is one that only the other side changed.
-    let read = join::blocks(base);
-    assert!(!join::takes_out(&here, &file, &read));
+    assert!(!join::takes_out(&here, &file, &join::blocks(base)));
+    let read = join::blocks(&here);
     let ours = here.replace("The load.", "The load, once more.");
-    assert!(may_join(&here, &ours, &file));
+    let base = Base {
+        text: &here,
+        read: &read,
+    };
+    let joined = join::join(Some(base), &ours, &file);
+    assert!(joined.is_clean && may_join(&joined.text, &ours, &file));
+}
+
+/// The same step written on both computers, but at two places of what both had: the real joining
+/// puts it on the page twice and calls that clean. The trusted rule asks.
+#[test]
+fn the_same_formula_from_both_is_not_put_in_twice() {
+    let base = "One.\n\nTwo.\n\nThree.\n";
+    let ours = base.replace("One.", "One.\n\n$$\nR = q L\n$$");
+    let theirs = format!("New.\n\n$$\nR = q L\n$$\n\n{base}");
+    let read = join::blocks(base);
+    let base = Base {
+        text: base,
+        read: &read,
+    };
+    let joined = join::join(Some(base), &ours, &theirs);
+    assert!(joined.is_clean);
+    assert_eq!(joined.text.matches("R = q L").count(), 2);
+    assert!(!may_join(&joined.text, &ours, &theirs));
 }
