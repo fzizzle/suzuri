@@ -990,7 +990,11 @@ async fn look_at_change(
             _ => now,
         };
         last_change = Some((at, at_rest_since));
-        let is_at_rest = now.duration_since(at_rest_since) >= AT_REST;
+        // Git has put two versions into the file, and the sync takes them apart in a moment.
+        let is_between = versions
+            .as_ref()
+            .is_some_and(|versions| join::is_between_versions(&versions.theirs));
+        let is_at_rest = now.duration_since(at_rest_since) >= AT_REST && !is_between;
         if !is_at_rest && now.duration_since(started) < PATIENCE {
             continue;
         }

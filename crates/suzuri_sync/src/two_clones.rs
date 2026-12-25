@@ -317,6 +317,33 @@ async fn a_page_that_is_open_shows_nothing_of_the_marks(cx: &mut TestAppContext)
     assert_eq!(*told.borrow(), ["kept Some(GaveWay)", "asked"]);
 }
 
+/// The notes can be in a folder that is only a link to where they are.
+#[cfg(unix)]
+#[gpui::test]
+async fn a_linked_folder_is_asked_about_by_its_own_name(cx: &mut TestAppContext) {
+    let mut clones = Clones::new(cx).await;
+    let link = clones.root.join("link");
+    std::os::unix::fs::symlink(clones.folder(1), &link).expect("a link");
+    let fs = fs::RealFs::new(None, cx.executor());
+    let project = Project::test(fs, [link.as_path()], cx).await;
+    clones.syncs[1] = cx.new(|cx| AutoSync::new(project, WeakEntity::new_invalid(), cx));
+    let (first, second) = (
+        changed("Warm it for a day."),
+        changed("Warm it until noon."),
+    );
+    clones.write(0, &first);
+    clones.wait(cx, "the first is pushed", |this, _| this.remote() == first);
+    clones.write(1, &second);
+    clones.wait(cx, "the second is pushed", |this, _| {
+        this.remote() == second
+    });
+    let (store, fs) = cx
+        .update(|cx| KeptVersions::store(cx))
+        .expect("there is a store");
+    let questions = store.questions(fs.as_ref(), &link.join(NOTE)).await;
+    assert_eq!(questions.expect("they can be read").open.len(), 1);
+}
+
 /// What somebody does with git themselves is theirs.
 #[gpui::test]
 async fn a_merge_that_was_begun_by_hand_is_left_alone(cx: &mut TestAppContext) {
