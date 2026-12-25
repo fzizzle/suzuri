@@ -475,6 +475,59 @@ async fn nothing_is_asked_while_covers_lie(cx: &mut TestAppContext) {
     .await;
 }
 
+const STEPS: &str = indoc! {r"
+    # Pipes
+
+    **Step 1.** Both pipes count:
+
+    $$
+    q = a + b
+    $$
+
+    **Step 2.** Put in what each of the two is:
+
+    $$
+    q = a + b = 1000 k + 2000 k + 3000 k + 4000 k = r + 5000 s + 6000 s + 7000 s + 8000 s
+    $$
+
+    That is enough for the garden.
+"};
+
+/// Set like a page of a book, such a formula has two rows on the page and is one of the note.
+#[gpui::test]
+async fn a_sign_in_the_second_row_of_a_cut_formula_is_asked(cx: &mut TestAppContext) {
+    let names = r#"{ "study": 1, "list": ["r  what leaks", "k  the first pipe"] }"#;
+    let mut desk = Desk::open_with(cx, STEPS, names).await;
+    let note = desk.note.clone();
+    let drawn = desk
+        .cx
+        .update(|_, cx| formulas_on_page(&note, cx).remove(1));
+    assert!(drawn.source.contains(r"\\"), "{}", drawn.source);
+    let em = drawn.picture.size.width / drawn.width_em;
+    let picture = drawn.picture;
+    let below = picture.bottom() - em * 0.6;
+    // It begins with the sign of the relation, and "r" follows on that.
+    let mut found = Vec::new();
+    for step in 0..12 {
+        desk.click(point(picture.left() + em * 0.3 * step as f32, below));
+        found.extend(desk.answer());
+        desk.keys("escape");
+        desk.keys("escape");
+    }
+    found.dedup();
+    assert_eq!(found.first(), answered("r", "what leaks").as_ref());
+    // And one in the first row is still the one of that row.
+    let mut found = Vec::new();
+    for step in 0..12 {
+        let x = picture.left() + em * (4. + 0.3 * step as f32);
+        desk.click(point(x, picture.top() + em * 0.5));
+        found.extend(desk.answer());
+        desk.keys("escape");
+        desk.keys("escape");
+    }
+    assert!(found.contains(&answered("k", "the first pipe").expect("an answer")));
+}
+
 const DERIVATION: &str = indoc! {r"
     # Plates
 

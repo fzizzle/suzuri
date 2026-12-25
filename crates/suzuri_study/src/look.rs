@@ -795,8 +795,9 @@ fn nearer(a: (f32, f32), b: (f32, f32)) -> Ordering {
 
 /// Tells where a range of the note is in the LaTeX that the page drew the formula from, which may
 /// have other spaces: at one place, or at several when the page has cut it in its middle. `None`
-/// when that is not the text the file was read from.
-fn places_in<'a>(
+/// when that is not the text the file was read from. Whoever looks for a sign on the page asks this,
+/// and does not look in the text of the note.
+pub fn places_in<'a>(
     formula: &'a Formula,
     drawn: &'a FormulaOnPage,
 ) -> Option<impl Fn(&Range<usize>) -> Vec<Range<usize>> + use<'a>> {
