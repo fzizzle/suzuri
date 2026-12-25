@@ -1,0 +1,818 @@
+use std::{cell::Cell, ops::Range, path::Path, rc::Rc, sync::Arc, time::Duration};
+
+use editor::Editor;
+use fs::{FakeFs, Fs as _};
+use gpui::{
+    BorrowAppContext as _, Entity, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext,
+    VisualTestContext, point, px, size,
+};
+use language::{Language, LanguageConfig};
+use markdown_live_preview::{
+    covered_from,
+    reading::{ToggleReadingMode, is_reading},
+};
+use pretty_assertions::assert_eq;
+use project::Project;
+use settings::SettingsStore;
+use util::path;
+use workspace::{MultiWorkspace, Workspace};
+
+use crate::{
+    AnExam, SetClock,
+    exam::{FOOT, HOLD, LINE, PAPER, is_under_way},
+    paint::{THREAD, WORDS, even_lines},
+    prompt::PROMPT,
+    questions::{ExamQuestion, find},
+    time::{Length, left_in_words, next_in_words, read_length},
+};
+
+/// Every answer in these notes says "namely", and nothing else does.
+const HEADINGS: &str = "\
+# A copper rod
+
+It is long and thin.
+
+## Question 1
+
+State the equation of heat along the rod.
+
+### Step 1: Balance a slice
+
+It is namely the flow in, less the flow out.
+
+### Step 2: Let it shrink
+
+The rest is namely a derivative.
+
+## Question 2
+
+Compute the diffusivity from the table.
+
+| Property | Value |
+| --- | --- |
+| Conductivity | 390 |
+
+### Answer
+
+It is namely large.
+";
+
+const LIST: &str = "\
+# A thrown ball
+
+## Exercise 4
+
+A ball leaves the ground at an angle.
+
+1. Find how long it flies.
+2. Compute how far it comes.
+3. Which angle brings it furthest?
+
+| Property | Value |
+| --- | --- |
+| Speed | 12 |
+
+## Solution
+
+### 1. The flight
+
+It is namely over at the second zero.
+
+### 2. The range
+
+It is namely the speed times the flight.
+
+### 3. The angle
+
+It is namely half of a right one.
+";
+
+const BOLD: &str = "\
+# A filter
+
+**Question 1 (2 pts).** Write its transfer function.
+
+**Answer.** It is namely a divider.
+
+**Question 2 (6 points).** Two parts are in the box.
+
+a) Determine the corner.
+
+b) What is the phase there?
+
+**Answer.**
+
+a) It is namely at 482 Hz.
+
+b) It is namely a quarter of a half turn.
+";
+
+const CALLOUTS: &str = "\
+# A bench with a lens
+
+> [!question] Question 1
+> Find where the image is.
+>
+> > [!answer]-
+> > It is namely behind the lens.
+
+> [!question] Question 2
+> Is the image upright?
+
+> [!solution]
+> It is namely not.
+";
+
+const ORDINARY: &str = "\
+# Setting up the bench
+
+## Before the start
+
+Clean the bench, and find the tools. Is the lamp warm?
+
+1. Check the stamp on the gauge.
+2. Use the flat side of the stop.
+3. Find the logbook and write the temperature in it.
+
+## Why it works
+
+**The lamp.** It gives the same light all day. The solution is unique.
+";
+
+/// Noon in the middle of 2030, so that no time zone puts an hour into another day.
+const NOON: u64 = 1_907_928_000;
+const MINUTE: u64 = 60;
+const DAY: u64 = 24 * 60 * MINUTE;
+
+// --- Reading a note ---
+
+struct Asked {
+    name: String,
+    shown: String,
+    answer: String,
+    weight: f32,
+}
+
+fn asked(note: &str) -> Vec<Asked> {
+    let text = |ranges: &[Range<usize>]| {
+        let parts: Vec<&str> = ranges.iter().map(|range| &note[range.clone()]).collect();
+        parts.join("\n")
+    };
+    find(note)
+        .iter()
+        .map(|question: &ExamQuestion| Asked {
+            name: question.name(),
+            shown: text(&question.shown),
+            answer: text(&question.answer),
+            weight: question.weight,
+        })
+        .collect()
+}
+
+#[test]
+fn test_questions_in_four_ways_of_writing() {
+    let check = |note: &str, expected: &[(&str, &str, &str, f32)]| {
+        let asked = asked(note);
+        let names: Vec<&str> = asked.iter().map(|asked| asked.name.as_str()).collect();
+        let expected_names: Vec<&str> = expected.iter().map(|(name, ..)| *name).collect();
+        assert_eq!(names, expected_names);
+        for (asked, (_, asks, answers, weight)) in asked.iter().zip(expected) {
+            assert!(asked.shown.contains(asks), "{}", asked.shown);
+            assert!(!asked.shown.contains("namely"), "{}", asked.shown);
+            assert!(asked.answer.contains(answers), "{}", asked.answer);
+            assert_eq!(asked.weight, *weight);
+        }
+        // Each answer is there once, and none is left out.
+        let answers: String = asked.into_iter().map(|asked| asked.answer).collect();
+        assert_eq!(
+            answers.matches("namely").count(),
+            note.matches("namely").count()
+        );
+    };
+    check(
+        HEADINGS,
+        &[
+            ("1", "State the equation", "Balance a slice", 2.),
+            ("2", "| Conductivity | 390 |", "large", 1.),
+        ],
+    );
+    check(
+        LIST,
+        &[
+            ("1", "how long", "second zero", 1.),
+            ("2", "how far", "the flight", 1.),
+            ("3", "Which angle", "right one", 1.),
+        ],
+    );
+    check(
+        BOLD,
+        &[
+            ("1", "transfer function", "divider", 2.),
+            ("2 a", "the corner", "482", 3.),
+            ("2 b", "the phase", "quarter", 3.),
+        ],
+    );
+    check(
+        CALLOUTS,
+        &[
+            ("1", "where the image is", "behind", 1.),
+            ("2", "upright", "not", 1.),
+        ],
+    );
+}
+
+#[test]
+fn test_what_is_given_for_a_list_shows_with_each_question_of_it() {
+    for asked in asked(LIST) {
+        assert!(asked.shown.contains("leaves the ground"));
+        assert!(asked.shown.contains("| Speed | 12 |"));
+        assert_eq!(
+            asked.shown.matches("\n1. ").count()
+                + asked.shown.matches("\n2. ").count()
+                + asked.shown.matches("\n3. ").count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn test_an_ordinary_note_has_no_questions() {
+    assert!(find(ORDINARY).is_empty());
+    assert!(find("").is_empty());
+}
+
+// --- Time ---
+
+#[test]
+fn test_lengths_of_time() {
+    for (text, minutes) in [
+        ("one hour", 60),
+        ("an exam, one hour", 60),
+        ("une heure", 60),
+        ("45 min", 45),
+        ("45'", 45),
+        ("90", 90),
+        ("1h30", 90),
+        ("1 h 30", 90),
+        ("1:30", 90),
+        ("1,5 h", 90),
+        ("an hour and a half", 90),
+        ("une heure et demie", 90),
+        ("une heure moins le quart", 45),
+        ("three quarters of an hour", 45),
+        ("half an hour", 30),
+        ("1 1/2 hours", 90),
+        ("1½ h", 90),
+        ("quatre-vingt-dix minutes", 90),
+        ("forty-five", 45),
+        ("two hours less ten", 110),
+    ] {
+        assert_eq!(read_length(text), Length::Minutes(minutes), "{text}");
+    }
+    for text in ["2 min", "6 hours", "four minutes"] {
+        assert_eq!(read_length(text), Length::TooShortOrLong, "{text}");
+    }
+    for text in [
+        "",
+        "an exam",
+        "0 min",
+        "1:",
+        "1:75",
+        "-30 min",
+        "30-45 min",
+        "a tenth of an hour",
+    ] {
+        assert_eq!(read_length(text), Length::Unclear, "{text}");
+    }
+}
+
+#[test]
+fn test_what_is_left_in_words() {
+    let said = |minutes: f32, length: u64| {
+        let left = Duration::from_secs_f32(minutes * 60.);
+        left_in_words(left, Duration::from_secs(length * MINUTE))
+    };
+    assert_eq!(said(0., 60), "no time is left");
+    assert_eq!(said(0.4, 60), "less than a minute is left");
+    assert_eq!(said(1., 60), "one minute is left");
+    assert_eq!(said(7.4, 60), "seven minutes are left");
+    assert_eq!(said(12., 60), "twelve minutes are left");
+    assert_eq!(said(13., 60), "about fifteen minutes are left");
+    assert_eq!(said(33., 60), "about thirty-five minutes are left");
+    assert_eq!(said(59., 60), "about an hour is left");
+    assert_eq!(said(76., 90), "about an hour and a quarter is left");
+    // Never more than there were.
+    assert_eq!(said(43., 43), "about forty-three minutes are left");
+
+    assert_eq!(next_in_words(30), "The next half hour is an exam.");
+    assert_eq!(next_in_words(60), "The next hour is an exam.");
+    assert_eq!(
+        next_in_words(100),
+        "The next hour and forty minutes are an exam."
+    );
+}
+
+#[test]
+fn test_the_words_beside_the_flame_break_evenly() {
+    assert_eq!(
+        even_lines("about twenty minutes are left", 18),
+        ["about twenty", "minutes are left"]
+    );
+    assert_eq!(even_lines("one minute is left", 18), ["one minute is left"]);
+}
+
+// --- An exam ---
+
+struct Desk {
+    workspace: Entity<Workspace>,
+}
+
+impl Desk {
+    async fn new<'a>(
+        notes: &[(&str, &str)],
+        cx: &'a mut TestAppContext,
+    ) -> (Self, &'a mut VisualTestContext) {
+        cx.update(|cx| {
+            zlog::init_test();
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            cx.set_global(db::AppDatabase::test_new());
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+            markdown_live_preview::init(cx);
+            crate::init(cx);
+            let keys = settings::KeymapFile::load_asset_allow_partial_failure(
+                settings::DEFAULT_KEYMAP_PATH,
+                cx,
+            );
+            cx.bind_keys(keys.expect("the shipped keys are read"));
+        });
+        let file_system = FakeFs::new(cx.executor());
+        file_system
+            .create_dir(path!("/notes").as_ref())
+            .await
+            .expect("a folder");
+        for (name, text) in notes {
+            let path = Path::new(path!("/notes")).join(name);
+            file_system
+                .insert_file(path, text.as_bytes().to_vec())
+                .await;
+        }
+        let project = Project::test(file_system, [path!("/notes").as_ref()], cx).await;
+        project.read_with(cx, |project, _| {
+            let formulas = LanguageConfig {
+                name: "Markdown-Inline".into(),
+                hidden: true,
+                ..LanguageConfig::default()
+            };
+            let grammar = tree_sitter_md::INLINE_LANGUAGE.into();
+            let languages = project.languages();
+            languages.add(language::markdown_lang());
+            languages.add(Arc::new(Language::new(formulas, Some(grammar))));
+        });
+        let (root, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        cx.simulate_resize(size(px(1200.), px(600.)));
+        let workspace = root.read_with(cx, |root, _| root.workspace().clone());
+        set_clock(0, cx);
+        (Self { workspace }, cx)
+    }
+
+    /// Opens a note as it was left, or for the first time to be written.
+    async fn open(&self, name: &str, cx: &mut VisualTestContext) -> Entity<Editor> {
+        let path = Path::new(path!("/notes")).join(name);
+        let item = self
+            .workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.open_abs_path(path, workspace::OpenOptions::default(), window, cx)
+            })
+            .await
+            .expect("the note opens");
+        draw(cx);
+        draw(cx);
+        item.downcast::<Editor>().expect("in an editor")
+    }
+
+    async fn read(&self, name: &str, cx: &mut VisualTestContext) -> Entity<Editor> {
+        let note = self.open(name, cx).await;
+        if !note.read_with(cx, |note, _| is_reading(note)) {
+            cx.dispatch_action(ToggleReadingMode);
+            // It holds on to its place for some pictures.
+            for _ in 0..6 {
+                draw(cx);
+            }
+        }
+        note
+    }
+
+    fn close(&self, note: Entity<Editor>, cx: &mut VisualTestContext) {
+        drop(note);
+        cx.dispatch_action(workspace::CloseActiveItem::default());
+        draw(cx);
+    }
+}
+
+fn draw(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        window.simulate_next_frame(cx);
+    });
+    cx.run_until_parked();
+}
+
+/// Sets the time of day alone, as the sleep of the computer does.
+fn set_clock(seconds: u64, cx: &mut VisualTestContext) {
+    let now = std::time::UNIX_EPOCH + Duration::from_secs(NOON + seconds);
+    cx.update(|_, cx| cx.set_global(SetClock(now)));
+}
+
+fn wait(time: Duration, cx: &mut VisualTestContext) {
+    cx.executor().advance_clock(time);
+    draw(cx);
+}
+
+fn key_down(key: &'static str, cx: &mut VisualTestContext) {
+    cx.simulate_event(KeyDownEvent {
+        keystroke: Keystroke::parse(key).expect("a key"),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    draw(cx);
+}
+
+fn key_up(key: &'static str, cx: &mut VisualTestContext) {
+    cx.simulate_event(KeyUpEvent {
+        keystroke: Keystroke::parse(key).expect("a key"),
+    });
+    draw(cx);
+}
+
+fn tap(key: &'static str, cx: &mut VisualTestContext) {
+    key_down(key, cx);
+    key_up(key, cx);
+}
+
+/// Begins an exam of the length that is proposed.
+fn begin(cx: &mut VisualTestContext) {
+    cx.dispatch_action(AnExam);
+    draw(cx);
+    assert!(cx.debug_bounds(PROMPT).is_some());
+    tap("enter", cx);
+    assert!(cx.debug_bounds(PROMPT).is_none());
+}
+
+fn is_drawn(selector: &'static str, cx: &mut VisualTestContext) -> bool {
+    cx.debug_bounds(selector).is_some()
+}
+
+fn page(note: &Entity<Editor>, cx: &mut VisualTestContext) -> String {
+    note.update(cx, |note, cx| note.display_text(cx))
+}
+
+fn takes_exam(note: &Entity<Editor>, cx: &mut VisualTestContext) -> bool {
+    note.read_with(cx, |note, _| is_under_way(note))
+}
+
+/// What the reader has before them: the text, the cursor and the scroll position.
+fn view(note: &Entity<Editor>, cx: &mut VisualTestContext) -> (String, String, gpui::Point<f64>) {
+    note.update(cx, |note, cx| {
+        let cursor = format!("{:?}", note.selections.disjoint_anchors_arc());
+        (note.display_text(cx), cursor, note.scroll_position(cx))
+    })
+}
+
+#[gpui::test]
+async fn test_answers_are_covered_at_every_moment(cx: &mut TestAppContext) {
+    // With a word of each question that no other has.
+    let notes: [(&str, &str, &[&str]); 3] = [
+        ("headings.md", HEADINGS, &["State", "Compute"]),
+        ("list.md", LIST, &["flies", "comes", "Which"]),
+        ("bold.md", BOLD, &["transfer", "corner", "phase"]),
+    ];
+    let files = notes.map(|(name, text, _)| (name, text));
+    let (desk, cx) = Desk::new(&files, cx).await;
+    for (name, text, words) in notes {
+        set_clock(0, cx);
+        let note = desk.read(name, cx).await;
+        begin(cx);
+        let check = |cx: &mut VisualTestContext| {
+            assert!(takes_exam(&note, cx) && is_drawn(THREAD, cx));
+            assert!(!page(&note, cx).contains("namely"));
+        };
+        let on_page =
+            |index: usize, cx: &mut VisualTestContext| page(&note, cx).contains(words[index]);
+        for index in 0..words.len() {
+            check(cx);
+            assert!(on_page(index, cx));
+            assert!(
+                (0..words.len()).all(|other| other == index || !on_page(other, cx)),
+                "{index} {}",
+                page(&note, cx)
+            );
+            key_down("space", cx);
+            wait(HOLD, cx);
+            assert!(is_drawn(WORDS, cx));
+            check(cx);
+            key_up("space", cx);
+            assert!(!is_drawn(WORDS, cx));
+            assert!(on_page(index, cx), "holding the key does not go on");
+            tap("space", cx);
+        }
+        // It was the last one, and the first press only says so.
+        check(cx);
+        tap("up", cx);
+        assert!(on_page(words.len() - 2, cx));
+        check(cx);
+        set_clock(3 * 60 * MINUTE, cx);
+        wait(Duration::from_secs(30), cx);
+        check(cx);
+        assert!(is_drawn(LINE, cx));
+        // Only the student brings the answers.
+        tap("space", cx);
+        assert!(on_page(0, cx) && page(&note, cx).contains("namely"));
+
+        note.read_with(cx, |note, cx| {
+            assert_eq!(note.text(cx), text);
+            assert!(!note.buffer().read(cx).is_dirty(cx));
+        });
+        desk.close(note, cx);
+    }
+}
+
+#[gpui::test]
+async fn test_a_note_without_questions_says_so(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", ORDINARY)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    let before = view(&note, cx);
+    cx.dispatch_action(AnExam);
+    draw(cx);
+    assert!(is_drawn(LINE, cx) && !is_drawn(PROMPT, cx) && !takes_exam(&note, cx));
+    assert_eq!(view(&note, cx), before);
+    wait(Duration::from_secs(6), cx);
+    assert!(!is_drawn(LINE, cx));
+}
+
+#[gpui::test]
+async fn test_the_time_goes_on_in_sleep_and_over_a_restart(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    tap("space", cx);
+    set_clock(10 * MINUTE, cx);
+    desk.close(note, cx);
+
+    // Three questions make 45 minutes, of which 5 are left now.
+    set_clock(40 * MINUTE, cx);
+    let note = desk.open("note.md", cx).await;
+    assert!(takes_exam(&note, cx) && is_drawn(THREAD, cx));
+    assert!(page(&note, cx).contains("how far"));
+    assert!(!page(&note, cx).contains("namely"));
+    wait(Duration::from_secs(60), cx);
+    assert!(!is_drawn(LINE, cx));
+
+    // It sleeps for a while, and no timer of its own runs in the meantime.
+    set_clock(46 * MINUTE, cx);
+    wait(Duration::from_secs(30), cx);
+    assert!(is_drawn(LINE, cx), "the time is over");
+    assert!(page(&note, cx).contains("how far"));
+    desk.close(note, cx);
+
+    // Nobody comes back to an exam of another day.
+    set_clock(DAY, cx);
+    let note = desk.open("note.md", cx).await;
+    assert!(!takes_exam(&note, cx));
+    assert!(page(&note, cx).contains("It is long") || page(&note, cx).contains("A thrown ball"));
+}
+
+#[gpui::test]
+async fn test_what_differed_comes_back_the_next_day(cx: &mut TestAppContext) {
+    let text = format!("{}\n{LIST}", "A line above.\n\n".repeat(40));
+    let (desk, cx) = Desk::new(&[("note.md", &text)], cx).await;
+    let is_covered = |note: &Entity<Editor>, cx: &mut VisualTestContext| {
+        note.update(cx, |note, cx| covered_from(note, cx).is_some())
+    };
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    for _ in 0..4 {
+        tap("space", cx);
+    }
+    // Marked and taken back.
+    tap("tab", cx);
+    assert!(is_drawn(PAPER, cx));
+    tap("tab", cx);
+    wait(Duration::from_secs(1), cx);
+    tap("space", cx);
+    assert!(page(&note, cx).contains("times the flight"));
+    assert!(!is_drawn(PAPER, cx));
+    tap("tab", cx);
+    assert!(is_drawn(PAPER, cx));
+    tap("space", cx);
+    assert!(!is_drawn(PAPER, cx));
+    tap("escape", cx);
+    assert!(!takes_exam(&note, cx));
+    desk.close(note, cx);
+
+    set_clock(MINUTE, cx);
+    let note = desk.open("note.md", cx).await;
+    assert!(!is_covered(&note, cx), "not on the same day");
+    desk.close(note, cx);
+
+    set_clock(DAY, cx);
+    let note = desk.open("note.md", cx).await;
+    assert!(is_covered(&note, cx) && is_drawn(LINE, cx));
+    assert!(note.read_with(cx, |note, _| is_reading(note)));
+    for _ in 0..6 {
+        draw(cx);
+    }
+    assert!(view(&note, cx).2.y > 20., "at the question");
+    let shown = page(&note, cx);
+    assert!(
+        shown.contains("how far") && !shown.contains("namely"),
+        "{shown}"
+    );
+    tap("escape", cx);
+    assert!(!is_covered(&note, cx) && !is_drawn(LINE, cx));
+    desk.close(note, cx);
+
+    let note = desk.open("note.md", cx).await;
+    assert!(!is_covered(&note, cx), "only once");
+}
+
+#[gpui::test]
+async fn test_escape_gives_the_page_back(cx: &mut TestAppContext) {
+    let text = format!("{}\n{LIST}", "A line above.\n\n".repeat(40));
+    let (desk, cx) = Desk::new(&[("note.md", &text)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    // The height of a table is a guess until it is first drawn.
+    for row in [70., 80., 90., 25.] {
+        note.update_in(cx, |note, window, cx| {
+            note.set_scroll_position(point(0., row), window, cx);
+        });
+        draw(cx);
+    }
+    let before = view(&note, cx);
+    assert!(before.2.y > 20.);
+    let expired = 3 * 60 * MINUTE;
+    // How it got there, and how many presses it takes out of it.
+    let stages: [(&[&'static str], u64, usize); 5] = [
+        (&[], 0, 2),
+        (&["space", "down", "up"], 0, 2),
+        (&["space"], expired, 1),
+        (&["space", "space", "space", "space"], 0, 1),
+        (&["space", "space", "space", "space", "space", "tab"], 0, 1),
+    ];
+    for (keys, seconds, presses) in stages {
+        set_clock(0, cx);
+        begin(cx);
+        assert_ne!(view(&note, cx), before);
+        for key in keys {
+            tap(key, cx);
+        }
+        set_clock(seconds, cx);
+        wait(Duration::from_secs(30), cx);
+        for press in 1..=presses {
+            tap("escape", cx);
+            assert_eq!(takes_exam(&note, cx), press < presses);
+        }
+        let after = view(&note, cx);
+        for (after, before) in after.0.lines().zip(before.0.lines()) {
+            assert_eq!(format!("{after:?}"), format!("{before:?}"), "{keys:?}");
+        }
+        assert_eq!(after, before);
+        assert!(!is_drawn(THREAD, cx) && !is_drawn(LINE, cx));
+    }
+
+    // Out of the line that asks for the length.
+    cx.dispatch_action(AnExam);
+    draw(cx);
+    tap("escape", cx);
+    assert!(!is_drawn(PROMPT, cx) && !takes_exam(&note, cx));
+    assert_eq!(view(&note, cx), before);
+}
+
+#[gpui::test]
+async fn test_the_note_can_be_written_during_an_exam(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    tap("space", cx);
+    cx.dispatch_action(ToggleReadingMode);
+    draw(cx);
+    assert!(!is_drawn(THREAD, cx) && page(&note, cx).contains("namely"));
+    cx.dispatch_action(editor::actions::MoveToEnd);
+    cx.simulate_input("x");
+    draw(cx);
+    note.read_with(cx, |note, cx| {
+        assert_eq!(note.text(cx).len(), LIST.len() + 1)
+    });
+
+    cx.dispatch_action(ToggleReadingMode);
+    draw(cx);
+    assert!(is_drawn(THREAD, cx) && page(&note, cx).contains("how far"));
+    assert!(!page(&note, cx).contains("namely"));
+}
+
+#[gpui::test]
+async fn test_how_often_the_thread_is_drawn(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    // The cursor of the note blinks while it is read, and has the page drawn each time.
+    cx.update(|_, cx| {
+        cx.update_global(|store: &mut SettingsStore, cx| {
+            store.update_user_settings(cx, |settings| settings.editor.cursor_blink = Some(false))
+        })
+    });
+    draw(cx);
+    let changes = Rc::new(Cell::new(0));
+    let count = changes.clone();
+    let _counting = cx.update(|_, cx| cx.observe(&note, move |_, _| count.set(count.get() + 1)));
+    let in_a_minute = |cx: &mut VisualTestContext| {
+        changes.set(0);
+        for _ in 0..60 {
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+        }
+        changes.get()
+    };
+    // Until all is done that opening it began.
+    in_a_minute(cx);
+    assert_eq!(in_a_minute(cx), 0);
+    begin(cx);
+    in_a_minute(cx);
+    // 45 minutes in 600 steps are 4.5 seconds a step.
+    let drawn = in_a_minute(cx);
+    assert!((12..=14).contains(&drawn), "{drawn} times");
+    set_clock(60 * MINUTE, cx);
+    in_a_minute(cx);
+    assert_eq!(in_a_minute(cx), 0, "nothing moves once it has burned down");
+    tap("space", cx);
+    in_a_minute(cx);
+    assert_eq!(in_a_minute(cx), 0);
+}
+
+/// The callout has an editor of its own for its text, with the keys of reading.
+#[gpui::test]
+async fn test_a_click_in_a_callout_leaves_the_keys_to_the_exam(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", CALLOUTS)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    let bounds = cx
+        .debug_bounds("mdlp-callout-Question 1")
+        .expect("the callout");
+    cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+    draw(cx);
+    let shown = page(&note, cx);
+    tap("space", cx);
+    assert!(takes_exam(&note, cx));
+    tap("space", cx);
+    tap("space", cx);
+    // The answers have come, with that of the first question inside its callout.
+    tap("space", cx);
+    assert_ne!(page(&note, cx), shown);
+}
+
+#[gpui::test]
+async fn test_a_long_question_can_be_read_to_its_end(cx: &mut TestAppContext) {
+    let given = "The bench is long, and so is what is given for it.\n\n".repeat(20);
+    let text = format!(
+        "# A bench\n\n## Question 1\n\n{given}| Part | Size |\n| --- | --- |\n| Leg | 2 |\n\nHow high is it?\n\n**Answer.** It is namely low.\n"
+    );
+    let (desk, cx) = Desk::new(&[("note.md", &text)], cx).await;
+    cx.simulate_resize(size(px(500.), px(400.)));
+    let note = desk.read("note.md", cx).await;
+    let place_of = |words: &str, cx: &mut VisualTestContext| {
+        let offset = text.find(words).expect("in the note");
+        note.update_in(cx, |note, window, cx| {
+            let map = note.display_snapshot(cx);
+            let place = map
+                .buffer_snapshot()
+                .anchor_after(multi_buffer::MultiBufferOffset(offset));
+            let y = note.window_y_of_text(place, &map, window, cx);
+            y.expect("it is drawn")
+        })
+    };
+    begin(cx);
+    for _ in 0..12 {
+        cx.dispatch_action(editor::actions::MovePageDown::default());
+        draw(cx);
+    }
+    let foot = cx.debug_bounds(FOOT).expect("the thread lies there");
+    let last = place_of("How high", cx);
+    assert!(
+        last.end <= foot.top() + px(1.) && last.start > px(100.),
+        "{last:?}"
+    );
+    assert!(last.end - last.start > px(15.), "{last:?}");
+
+    // The answer does not have to be looked for.
+    tap("space", cx);
+    tap("space", cx);
+    for _ in 0..4 {
+        draw(cx);
+    }
+    let foot = cx.debug_bounds(FOOT).expect("the thread lies there");
+    let answer = place_of("It is namely", cx);
+    assert!(answer.end <= foot.top(), "{answer:?} {foot:?}");
+}
