@@ -1087,3 +1087,34 @@ async fn a_click_elsewhere_sends_a_held_look_away(cx: &mut TestAppContext) {
     desk.up("space");
     assert_eq!(desk.scrolled(), 0., "and the key does nothing more");
 }
+
+#[gpui::test]
+async fn with_less_motion_the_names_only_fade_in(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, FALLING, Some(FALLING_NAMES)).await;
+    desk.cx.update(|_, cx| cx.set_reduce_motion(true));
+    desk.point_at_formula(0);
+    desk.down("space", false);
+    desk.wait(200);
+    // The hairlines and the names, half way in and at rest.
+    let seen = |desk: &mut Desk| {
+        let lines = desk
+            .drawn()
+            .into_iter()
+            .filter_map(|stroke| match stroke {
+                Stroke::Line { points, color } => Some((points, color.a)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        (lines, desk.named_at())
+    };
+    desk.wait(100);
+    let (early, early_names) = seen(&mut desk);
+    desk.wait(500);
+    let (late, late_names) = seen(&mut desk);
+    assert_eq!(early_names, late_names);
+    assert_eq!(early.len(), late.len());
+    for (early, late) in early.iter().zip(&late) {
+        assert_eq!(early.0, late.0, "nothing grows");
+        assert!(early.1 < late.1, "it fades in: {} {}", early.1, late.1);
+    }
+}

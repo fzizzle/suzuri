@@ -80,13 +80,14 @@ impl NoteStudy {
                     let path = path.clone();
                     async move {
                         let file = file_system.load(&path).await.ok()?;
-                        Some(crate::read(&text, &file))
+                        // Telling whether there is anything in it goes through every row.
+                        Some(Some(crate::read(&text, &file)).filter(has_anything))
                     }
                 })
                 .await;
             let has_file = read.is_some();
             note.update(cx, |note, cx| {
-                note.study_read(read.filter(has_anything).map(Rc::new), cx)
+                note.study_read(read.flatten().map(Rc::new), cx)
             })
             .ok();
             if !has_file {
