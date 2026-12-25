@@ -1906,7 +1906,6 @@ impl LocalWorktree {
 
         let write = cx.background_spawn({
             let fs = fs.clone();
-            let abs_path = abs_path.clone();
             async move {
                 // For UTF-8, use the optimized `fs.save` which writes Rope chunks directly to disk
                 // without allocating a contiguous string.
