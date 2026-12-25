@@ -6403,6 +6403,7 @@ mod tests {
                 "outline",
                 "outline_panel",
                 "pane",
+                "paper", // SUZURI
                 "picker",
                 "project_bookmarks",
                 "project_panel",
