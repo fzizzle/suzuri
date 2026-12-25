@@ -53,9 +53,10 @@ pub fn typeset(markdown: &str) -> (String, Vec<PageFile>) {
             continue;
         };
         let name = format!("suzuri-formula-{}.svg", files.len() + 1);
+        // With the numbers of the rows of a derivation.
+        let width_em = drawn.picture_width_em();
         let RenderedMath {
             svg,
-            width_em,
             height_em,
             depth_em,
             ..

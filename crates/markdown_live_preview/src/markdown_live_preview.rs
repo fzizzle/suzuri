@@ -40,7 +40,7 @@ use language::{
     language_settings::SoftWrap,
 };
 use markdown::{HeadingLevelStyles, Markdown, MarkdownElement, MarkdownFont, MarkdownStyle};
-use math_render::{MathStyle, MathTheme, RowPlace};
+use math_render::{MathStyle, MathTheme, NumbersPlace, RowPlace};
 use multi_buffer::{
     Anchor, MultiBuffer, MultiBufferOffset, MultiBufferRow, MultiBufferSnapshot, ToOffset as _,
     ToPoint as _,
@@ -4717,6 +4717,8 @@ enum MathEntry {
         number_mismatch: Option<SharedString>,
         /// Where its rows are, if they can be told.
         rows: Arc<[RowPlace]>,
+        /// Its numbers are in the picture too, but not in `width_em`.
+        numbers: Option<NumbersPlace>,
     },
     /// The formula does not parse. Callers keep showing the source, which is
     /// also what the user needs to see in order to fix it, marked with the
@@ -4892,6 +4894,7 @@ fn render_math_entry(key: &MathKey) -> MathEntry {
             width_em: rendered.width_em,
             height_em: rendered.height_em + rendered.depth_em,
             rows: rendered.rows.into(),
+            numbers: rendered.numbers,
             svg: Arc::from(rendered.svg.into_bytes()),
             number_mismatch: math_render::check_numbers(&key.source)
                 .map(|mismatch| mismatch.description().into()),
@@ -10936,6 +10939,7 @@ fn render_math_block(
 
         let is_read = reading::is_read(&editor, cx);
         let mut drawn = None;
+        let mut numbers_at_edge = None;
         let content = match cx
             .try_global::<MathCache>()
             .and_then(|cache| cache.entries.get(&key))
@@ -10945,32 +10949,38 @@ fn render_math_block(
                 width_em,
                 height_em,
                 number_mismatch,
+                numbers,
                 ..
             }) if !held => {
                 let drawing = FormulaDrawing {
                     svg: document.clone(),
                     width_em: *width_em,
                     height_em: *height_em,
+                    numbers: *numbers,
                 };
-                let height = drawing.size(font_size, look, available_width, cx).height;
-                let element = drawing.element(font_size, look, available_width, text_color, cx);
+                let formula = DrawnFormula::new(key.clone(), *width_em, *height_em);
+                let available = drawing.available(text_width, available_width);
+                let size = drawing.size(font_size, look, available, cx);
+                let (element, numbers) =
+                    drawing.in_column(size, text_width, text_color, formula.selector());
+                let formula = formula.with_numbers(numbers.as_ref());
+                numbers_at_edge = numbers;
                 // Typing lifts the sheet, and then all of it was drawn last.
                 if !is_covered {
                     *last_drawing.lock() = Some(drawing);
                 }
-                let formula = DrawnFormula::new(key.clone(), *width_em, *height_em);
                 drawn = Some(formula.clone());
                 div()
                     .debug_selector(|| "mdlp-math".into())
                     .relative()
                     .flex_none()
                     .on_children_prepainted(formula.follow())
-                    .child(element.debug_selector(formula.selector()))
+                    .child(element)
                     // Below its own source the formula is still being written.
                     .children(number_check::mismatch_line(
                         block_cx.block_id,
                         number_mismatch.as_ref().filter(|_| !below && !is_read),
-                        height,
+                        size.height,
                         cx,
                     ))
                     .into_any_element()
@@ -10979,6 +10989,7 @@ fn render_math_block(
                 last_drawing.lock().as_ref(),
                 entry,
                 font_size,
+                text_width,
                 available_width,
                 cx,
             ),
@@ -10996,6 +11007,11 @@ fn render_math_block(
         };
         let content = page::placed_ink(&editor, content, block_cx.block_id, cx);
         let content = reading::marked(content, &editor, &range, cx);
+        // What reads the place of a formula takes its picture for all of it.
+        let content = match numbers_at_edge {
+            Some(numbers) => numbers.around(content),
+            None => content,
+        };
         let cx = &*cx;
         div()
             .w(room.left + text_width)
@@ -14722,6 +14738,7 @@ mod callout_title;
 mod column;
 mod comments;
 mod diagram_tab;
+mod equation_numbers;
 mod formula_text;
 mod frames_page;
 mod level_text;

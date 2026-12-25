@@ -66,12 +66,12 @@ fn settings(vault: &mut Vault, change: impl FnOnce(&mut settings::SettingsConten
     draw(vault);
 }
 
-fn resize(vault: &mut Vault, width: f32) {
+pub(super) fn resize(vault: &mut Vault, width: f32) {
     vault.cx.simulate_resize(size(px(width), px(1500.)));
     draw(vault);
 }
 
-fn toggle_reading(vault: &mut Vault) {
+pub(super) fn toggle_reading(vault: &mut Vault) {
     vault.cx.dispatch_action(ToggleReadingMode);
     draw(vault);
 }
