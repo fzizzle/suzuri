@@ -746,6 +746,22 @@ async fn test_moving_on_the_last_piece_opens_it(cx: &mut TestAppContext) {
     assert_eq!(page(&mut cx), drawn);
 }
 
+/// Without a sheet too, and only for as long as the cursor is not moved.
+#[gpui::test]
+async fn test_the_formula_with_the_cursor_can_be_kept_drawn(cx: &mut TestAppContext) {
+    let mut cx = open("ˇ", cx).await;
+    cx.set_state("topˇ\n\n$$\na\n$$\n");
+    cx.executor().run_until_parked();
+    let drawn = page(&mut cx);
+    set_cursor(&mut cx, Point::new(3, 0));
+    let opened = page(&mut cx);
+    assert_ne!(opened, drawn);
+    cx.update_editor(|editor, _, cx| crate::keep_drawn_at_cursor(editor, cx));
+    assert_eq!(page(&mut cx), drawn);
+    set_cursor(&mut cx, Point::new(3, 0));
+    assert_eq!(page(&mut cx), opened);
+}
+
 #[gpui::test]
 async fn test_clicking_the_last_piece_opens_it(cx: &mut TestAppContext) {
     let mut cx = open("ˇ", cx).await;

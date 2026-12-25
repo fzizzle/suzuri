@@ -17,11 +17,11 @@ const FRAME: Duration = Duration::from_millis(16);
 const NEW: &str =
     "Heat goes by itself from the hot side to the cold one.\n\n$$\nq = \\frac{T_1 - T_2}{R}\n$$";
 
-struct Desk {
-    fs: Arc<FakeFs>,
-    workspace: Entity<Workspace>,
-    editor: Entity<Editor>,
-    cx: VisualTestContext,
+pub(super) struct Desk {
+    pub fs: Arc<FakeFs>,
+    pub workspace: Entity<Workspace>,
+    pub editor: Entity<Editor>,
+    pub cx: VisualTestContext,
 }
 
 fn init(cx: &mut TestAppContext) {
@@ -60,7 +60,7 @@ fn with_new_above(paragraph: &str, new: &str) -> String {
 }
 
 impl Desk {
-    async fn new(text: &str, cx: &mut TestAppContext) -> Self {
+    pub async fn new(text: &str, cx: &mut TestAppContext) -> Self {
         init(cx);
         let fs = FakeFs::new(cx.executor());
         fs.set_next_mtime(SystemTime::now() - Duration::from_secs(60 * 60 * 24));
@@ -69,7 +69,7 @@ impl Desk {
         Self::open(fs, cx).await
     }
 
-    async fn open(fs: Arc<FakeFs>, cx: &mut TestAppContext) -> Self {
+    pub async fn open(fs: Arc<FakeFs>, cx: &mut TestAppContext) -> Self {
         let (workspace, editor, mut cx) =
             open_window(fs.clone(), path!("/notes").as_ref(), "note.md", cx).await;
         let mut languages = Vec::new();
@@ -104,7 +104,7 @@ impl Desk {
     }
 
     /// Resolves to how many frames were asked for by the last one.
-    fn frame(&mut self) -> usize {
+    pub fn frame(&mut self) -> usize {
         self.cx.run_until_parked();
         DRAWN.with_borrow_mut(|drawn| *drawn = DrawnStrokes::default());
         self.cx.update(|window, cx| {
@@ -115,7 +115,7 @@ impl Desk {
         })
     }
 
-    fn frames(&mut self, milliseconds: u64) {
+    pub fn frames(&mut self, milliseconds: u64) {
         for _ in 0..=milliseconds / FRAME.as_millis() as u64 {
             self.frame();
             self.cx.executor().advance_clock(FRAME);
@@ -129,13 +129,13 @@ impl Desk {
     }
 
     /// Another program writes the note, twenty minutes ago.
-    async fn comes_in(&mut self, text: &str) {
+    pub async fn comes_in(&mut self, text: &str) {
         self.fs
             .set_next_mtime(SystemTime::now() - Duration::from_secs(20 * 60 + 5));
         write_elsewhere(&self.fs, text, &self.cx).await;
     }
 
-    fn put_cursor(&mut self, words: &str) {
+    pub fn put_cursor(&mut self, words: &str) {
         self.editor.update_in(&mut self.cx, |editor, window, cx| {
             let at = MultiBufferOffset(editor.text(cx).find(words).unwrap() + 3);
             editor.change_selections(
@@ -148,7 +148,7 @@ impl Desk {
         self.frames(100);
     }
 
-    fn read(&mut self) {
+    pub fn read(&mut self) {
         let focus = self
             .editor
             .read_with(&self.cx, |editor, cx| editor.focus_handle(cx));
@@ -159,7 +159,7 @@ impl Desk {
         self.frames(600);
     }
 
-    fn scroll(&mut self, lines: f64) {
+    pub fn scroll(&mut self, lines: f64) {
         self.editor.update_in(&mut self.cx, |editor, window, cx| {
             let mut position = editor.scroll_position(cx);
             position.y += lines;
@@ -175,7 +175,7 @@ impl Desk {
     }
 
     /// From the top of the window.
-    fn y_of(&mut self, words: &str) -> Pixels {
+    pub fn y_of(&mut self, words: &str) -> Pixels {
         self.editor.update_in(&mut self.cx, |editor, window, cx| {
             let map = editor.display_snapshot(cx);
             let text = map.buffer_snapshot();
@@ -184,7 +184,7 @@ impl Desk {
         })
     }
 
-    fn page(&self) -> Bounds<Pixels> {
+    pub fn page(&self) -> Bounds<Pixels> {
         self.editor
             .read_with(&self.cx, |editor, _| editor.drawn_text().unwrap().bounds())
     }
@@ -208,7 +208,7 @@ impl Desk {
         words.unwrap()
     }
 
-    async fn restart(self, cx: &mut TestAppContext) -> Self {
+    pub async fn restart(self, cx: &mut TestAppContext) -> Self {
         let Self {
             fs,
             workspace,

@@ -6437,6 +6437,7 @@ mod tests {
                 "theme_selector",
                 "toast",
                 "toolchain",
+                "two_versions", // SUZURI
                 "variable_list",
                 "vim",
                 "which_key",

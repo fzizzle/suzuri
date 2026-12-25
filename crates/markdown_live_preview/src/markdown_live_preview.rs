@@ -89,8 +89,9 @@ use reading::{
 };
 pub use sheet::{
     CoveredFormula, came_from_elsewhere, cover_below, covered_formula, covered_from,
-    is_laid as sheet_is_laid, is_text_from_elsewhere, lay_sheet, lay_sheet_again, lift_sheet,
-    put_sheet_aside, show_and_cover_below, uncover_below, uncover_next,
+    is_laid as sheet_is_laid, is_text_from_elsewhere, keep_drawn_at_cursor, lay_sheet,
+    lay_sheet_again, lift_sheet, put_sheet_aside, show_and_cover_below, uncover_below,
+    uncover_next,
 };
 
 actions!(
@@ -5389,6 +5390,15 @@ impl InlineMathLayout {
     }
 }
 
+/// An answer that was kept (`suzuri_asked`) has a long name for the file, and a short one on the
+/// page.
+fn footnote_name(label: &str) -> SharedString {
+    match label.strip_prefix("sz-ask-") {
+        Some(number) => format!("?{number}").into(),
+        None => label.to_string().into(),
+    }
+}
+
 fn fold_placeholder(
     marker: &InlineMarker,
     look: Look,
@@ -5507,11 +5517,7 @@ fn fold_placeholder(
             })
         }
         InlineKind::Footnote { label, .. } => {
-            // An answer that was kept (`suzuri_asked`) has a long name for the file, and
-            // a short one here.
-            let label = label
-                .strip_prefix("sz-ask-")
-                .map_or_else(|| label.clone(), |number| format!("?{number}").into());
+            let label = footnote_name(label);
             Arc::new(move |_, _, _| {
                 let label = label.clone();
                 at_editor_font_size(move |font_size, cx| {

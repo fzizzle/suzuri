@@ -14,7 +14,7 @@ mod notes;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use anyhow::{Context as _, Result, anyhow};
@@ -704,11 +704,15 @@ async fn run_cycle(
     // started the merge, and staging a file with conflict markers in it would
     // commit them.
     let candidates = if merging { &changes } else { &conflicted };
+    let written = match merging && !candidates.is_empty() {
+        true => time_of_other_side(&repository, cx).await,
+        false => None,
+    };
     let mut unresolved = Vec::new();
     for path in candidates {
         let abs_path = work_dir.join(path);
         // When Suzuri ended right after a pull.
-        settle_notes(&fs, std::iter::once(&abs_path), cx).await;
+        settle_notes(&fs, std::iter::once(&abs_path), written, cx).await;
         let is_unresolved = match fs.load(&abs_path).await {
             Ok(text) => has_conflict_markers(&text),
             // A deleted or binary file that git reports as conflicted cannot
@@ -735,11 +739,14 @@ async fn run_cycle(
         _ => Vec::new(),
     };
 
+    // A merge that keeps all from here has nothing to show, and is still to be committed: git pulls
+    // nothing before.
+    let has_changes = !changes.is_empty() || merging;
     let plan = plan_cycle(
         branch.as_ref(),
         rebasing,
         unresolved,
-        !changes.is_empty(),
+        has_changes,
         &remotes,
         trigger,
     )
@@ -789,7 +796,8 @@ async fn run_cycle(
             && fs.is_file(&repository_dir.join("MERGE_HEAD")).await
         {
             let notes = stopped_at.iter().map(|path| work_dir.join(path));
-            settle_notes(&fs, notes, cx).await;
+            let written = time_of_other_side(&repository, cx).await;
+            settle_notes(&fs, notes, written, cx).await;
             // The next cycle commits what is joined, or tells of what is not.
             return Ok(Outcome::Deferred);
         }
@@ -820,19 +828,34 @@ async fn run_cycle(
     })
 }
 
+/// When the last commit of the side was made that is being joined with this one. Of a sync that is a
+/// few seconds after the last change.
+async fn time_of_other_side(
+    repository: &Entity<Repository>,
+    cx: &mut AsyncApp,
+) -> Option<SystemTime> {
+    let show = repository.update(cx, |repository, _| repository.show("MERGE_HEAD".into()));
+    let commit = job_result(show.await).log_err()?;
+    let seconds = commit.commit_timestamp.try_into().ok()?;
+    SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(seconds))
+}
+
 /// One that cannot be settled keeps the marks of its conflict, and is told of.
 async fn settle_notes(
     fs: &Arc<dyn Fs>,
     notes: impl IntoIterator<Item = impl AsRef<Path>>,
+    written: Option<SystemTime>,
     cx: &mut AsyncApp,
 ) {
     let store = cx.update(|cx| KeptVersions::store(cx));
     let store = store.as_ref().map(|(store, _)| store.as_ref());
     let executor = cx.background_executor().clone();
     for note in notes {
-        let settle = notes::settle(fs.as_ref(), &executor, store, note.as_ref());
-        if let Err(error) = settle.await {
-            log::error!("two versions of a note stay in its file: {error:#}");
+        let note = note.as_ref();
+        match notes::settle(fs.as_ref(), &executor, store, note, written).await {
+            Ok(true) => cx.update(|cx| KeptVersions::tell_asked(note.to_path_buf(), cx)),
+            Ok(false) => {}
+            Err(error) => log::error!("two versions of a note stay in its file: {error:#}"),
         }
     }
 }
@@ -929,6 +952,7 @@ fn has_conflict_markers(text: &str) -> bool {
 
 fn commit_message(changes: &[PathBuf]) -> String {
     match changes {
+        [] => "Join two versions".to_string(),
         [path] => format!("Update {}", path.display()),
         _ => format!("Update {} files", changes.len()),
     }
@@ -1393,6 +1417,9 @@ fn sync_now(auto_sync: &Entity<AutoSync>, workspace: &mut Workspace, cx: &mut Co
         auto_sync.request(id, Trigger::Manual, Duration::ZERO, cx)
     });
 }
+
+#[cfg(test)]
+mod two_clones;
 
 #[cfg(test)]
 mod tests {

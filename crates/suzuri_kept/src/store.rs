@@ -1,7 +1,7 @@
 //! The folder of kept versions. Each note has a folder in it, and each version is a file whose name
 //! says when and why it was kept.
 
-use crate::{join, save::where_it_leads};
+use crate::{join, questions::is_of_questions, save::where_it_leads};
 use anyhow::{Context as _, Result};
 use chrono::{DateTime, Local, NaiveDateTime, TimeDelta};
 use collections::{HashMap, HashSet};
@@ -57,6 +57,9 @@ pub enum Why {
     NotOpened,
     /// A sync program put it into a second file beside the note.
     SecondFile,
+    /// A paragraph was changed on both sides, and this is the whole text of the side that is not in
+    /// the note.
+    OtherVersion,
 }
 
 impl Why {
@@ -71,6 +74,7 @@ impl Why {
             Self::WhileClosed => "changed while closed",
             Self::NotOpened => "unsaved",
             Self::SecondFile => "from a second file",
+            Self::OtherVersion => "the other version",
         }
     }
 
@@ -79,7 +83,7 @@ impl Why {
         matches!(self, Self::GaveWay | Self::WhileClosed)
     }
 
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::CameWhileSaving,
         Self::LeftBehind,
         Self::GaveWay,
@@ -89,6 +93,7 @@ impl Why {
         Self::WhileClosed,
         Self::NotOpened,
         Self::SecondFile,
+        Self::OtherVersion,
     ];
 
     fn of(path: &Path) -> Option<Self> {
@@ -132,8 +137,13 @@ pub struct Store {
     /// The folders that are noted down in this run of the program.
     noted_folders: Mutex<HashSet<PathBuf>>,
     /// One change of the folder at a time.
-    changes: Mutex<()>,
+    pub(crate) changes: Mutex<()>,
     notes: Mutex<HashMap<PathBuf, Arc<Mutex<LastSaved>>>>,
+    /// One change of what is asked at a time.
+    pub(crate) asking: Mutex<()>,
+    /// The notes whose file is about to be written with a question open, and a hash of what is
+    /// there until then.
+    pub(crate) giving_way: Mutex<HashMap<PathBuf, String>>,
 }
 
 /// What was put into the file of a note last, and by which page.
@@ -186,6 +196,8 @@ impl Store {
             noted_folders: Default::default(),
             changes: Default::default(),
             notes: Default::default(),
+            asking: Default::default(),
+            giving_way: Default::default(),
         }
     }
 
@@ -202,7 +214,7 @@ impl Store {
         }
     }
 
-    fn folder_of(&self, note: &Path) -> PathBuf {
+    pub(crate) fn folder_of(&self, note: &Path) -> PathBuf {
         let name = note.file_stem().unwrap_or_default().to_string_lossy();
         let name = name.chars().take(60).collect::<String>();
         self.folder.join(format!("{name} {}", hash_of_path(note)))
@@ -221,7 +233,7 @@ impl Store {
         self.keep_and_tell(fs, note, text, missing, why, true).await
     }
 
-    async fn keep_and_tell(
+    pub(crate) async fn keep_and_tell(
         &self,
         fs: &dyn Fs,
         note: &Path,
@@ -403,12 +415,16 @@ impl Store {
     }
 
     pub(crate) async fn make_folder_of_seen(&self, fs: &dyn Fs) -> Result<()> {
-        fs.create_private_dir(&self.folder.join(SEEN)).await
+        fs.create_private_dir(&self.folder_of_seen()).await
+    }
+
+    pub(crate) fn folder_of_seen(&self) -> PathBuf {
+        self.folder.join(SEEN)
     }
 
     pub(crate) fn seen_path(&self, note: &Path, extension: &str) -> PathBuf {
         let name = format!("{}.{extension}", hash_of_path(note));
-        self.folder.join(SEEN).join(name)
+        self.folder_of_seen().join(name)
     }
 
     /// Notes down what the file has. Not flushed, as it is done with every saving.
@@ -448,6 +464,8 @@ impl Store {
                 let not_known = join::gives_way(&before, known.unwrap_or_default());
                 missing.retain(|paragraph| not_known.contains(paragraph));
             }
+            let questions = self.questions(fs, note).await?;
+            missing.retain(|paragraph| !questions.have(paragraph));
             if !missing.is_empty() {
                 let text = before.as_bytes();
                 let keep = self.keep(fs, note, text, Some(&missing), Why::Replaced);
@@ -474,6 +492,8 @@ impl Store {
         file: &str,
         page: &str,
     ) -> Result<Vec<Kept>> {
+        // It still knows what the note had when it was closed.
+        let questions = self.questions(fs, note).await?;
         for (extension, why) in [("asked", Why::Replaced), ("file", Why::WhileClosed)] {
             let Some(seen) = self.seen(fs, note, extension).await? else {
                 continue;
@@ -481,6 +501,7 @@ impl Store {
             let mut missing = join::gives_way(&seen, file);
             let not_on_page = join::gives_way(&seen, page);
             missing.retain(|paragraph| not_on_page.contains(paragraph));
+            missing.retain(|paragraph| !questions.have(paragraph));
             if !missing.is_empty() && !self.is_from_here(fs, note, &seen, file).await {
                 let texts = [seen.as_str(), file];
                 let is_told = self.has_to_be_told(fs, note, why, texts, &missing).await;
@@ -489,6 +510,7 @@ impl Store {
                     .await?;
             }
         }
+        self.questions_in(fs, note, file).await?;
         self.take_in(fs, note, file).await?;
         remove(fs, &self.seen_path(note, "asked")).await?;
         self.untold(fs, note).await
@@ -498,7 +520,7 @@ impl Store {
     /// Resolves to whether there were any.
     pub async fn note_moved(&self, fs: &dyn Fs, old: &Path, new: &Path) -> Result<bool> {
         let _change = self.changes.lock().await;
-        for extension in ["asked", "own", "file", "unread"] {
+        for extension in ["asked", "own", "file", "unread", "questions"] {
             let path = self.seen_path(old, extension);
             if fs.is_file(&path).await {
                 let options = RenameOptions {
@@ -541,14 +563,20 @@ impl Store {
     }
 
     /// Removes the oldest versions when they are older than a season or take too much room. Never
-    /// the last one of a note, and never one that nobody was told of.
+    /// the last one of a note, and never one that nobody was told of. What a question is about does
+    /// not count at all until it is answered.
     pub(crate) async fn tidy(&self, fs: &dyn Fs, now: DateTime<Local>) -> Result<()> {
         let _change = self.changes.lock().await;
         let mut all = Vec::new();
         let mut size = 0;
+        let asked_about = self.asked_about(fs).await?;
         for note in self.notes(fs).await? {
             let untold = self.untold(fs, &note).await?;
             for (index, kept) in self.versions(fs, &note).await?.into_iter().enumerate() {
+                let name = kept.path.file_name().unwrap_or_default().to_string_lossy();
+                if asked_about.contains(name.as_ref()) {
+                    continue;
+                }
                 let length = fs.metadata(&kept.path).await?.map_or(0, |file| file.len);
                 size += length;
                 if index > 0 && !untold.contains(&kept) {
@@ -570,9 +598,12 @@ impl Store {
             size -= length;
         }
 
-        let seen = self.folder.join(SEEN);
+        let seen = self.folder_of_seen();
         for name in names_in(fs, &seen).await? {
             let path = seen.join(name);
+            if is_of_questions(&path) {
+                continue;
+            }
             let written = fs.metadata(&path).await?.map(|file| file.mtime);
             let written = written.map(|time| DateTime::<Local>::from(time.timestamp_for_user()));
             if written.is_some_and(|written| now.signed_duration_since(written) > SEEN_FOR) {
@@ -669,6 +700,29 @@ impl Store {
         fs.create_private_dir(&self.folder).await?;
         fs.atomic_write(path, lines.collect()).await
     }
+}
+
+/// In place of what is there, and flushed. With `is_named` also the name is on the disk, before
+/// anything is written on another one that relies on it.
+pub(crate) async fn write_flushed(
+    fs: &dyn Fs,
+    path: &Path,
+    text: &[u8],
+    is_named: bool,
+) -> Result<()> {
+    let beside = fs::path_beside(path, "new");
+    remove(fs, &beside).await?;
+    fs.write_beside(&beside, None, text).await?;
+    let options = RenameOptions {
+        overwrite: true,
+        ..Default::default()
+    };
+    fs.rename(&beside, path, options).await?;
+    if is_named {
+        // The same once more: flushing a file after it got its name flushes the name too.
+        fs.overwrite(path, text).await?;
+    }
+    Ok(())
 }
 
 /// Never half of it under that name.

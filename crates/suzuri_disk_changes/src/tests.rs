@@ -16,7 +16,9 @@ use workspace::{
 };
 
 mod arrivals;
+mod spread;
 mod two_pens;
+mod two_versions;
 mod ways_to_lose;
 
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(1000);

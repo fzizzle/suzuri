@@ -7,6 +7,7 @@
 pub mod join;
 mod left_behind;
 mod own;
+mod questions;
 mod save;
 mod store;
 #[cfg(test)]
@@ -15,6 +16,7 @@ mod unread;
 
 pub use left_behind::clean_up;
 pub use own::{Own, has_to_be_told};
+pub use questions::{Asking, Question, Questions};
 pub use save::{Expected, Format, IS_GONE, NewText, Saved, save};
 pub use store::{Kept, Store, Why};
 pub use unread::Unread;
@@ -34,6 +36,8 @@ pub use text::LineEnding;
 use text::Rope;
 
 const SOON: Duration = Duration::from_secs(3);
+/// By then the sync has taken two versions apart that git put into one file, or never will.
+const TAKEN_APART: Duration = Duration::from_secs(30);
 
 /// Tells every window what was kept.
 pub struct KeptVersions {
@@ -58,6 +62,8 @@ pub enum KeptEvent {
     Told(Vec<Kept>),
     /// What was kept of a note is in another folder now, as the note has another name.
     Moved { old: PathBuf, new: PathBuf },
+    /// Something else may be asked about this note now.
+    Asked { note: PathBuf },
 }
 
 impl EventEmitter<KeptEvent> for KeptVersions {}
@@ -114,6 +120,12 @@ impl KeptVersions {
         }
     }
 
+    pub fn tell_asked(note: PathBuf, cx: &mut App) {
+        if let Some(this) = Self::global(cx) {
+            this.update(cx, |_, cx| cx.emit(KeptEvent::Asked { note }));
+        }
+    }
+
     pub fn tell_not_taken_in(note: PathBuf, error: &Error, cx: &mut App) {
         let error = error.root_cause().to_string();
         if let Some(this) = Self::global(cx) {
@@ -132,12 +144,17 @@ impl KeptVersions {
         let Some((store, fs)) = Self::store(cx).filter(|_| is_note(&note)) else {
             return Task::ready(Ok(None));
         };
+        let executor = cx.background_executor().clone();
         let keep = cx.background_spawn({
             let note = note.clone();
             async move {
                 let (fs, page) = (fs.as_ref(), page.to_string());
                 let mut new = new;
                 LineEnding::normalize(&mut new);
+                if join::is_between_versions(&new) {
+                    // What comes of it is the next text, for which this one is given up.
+                    executor.timer(TAKEN_APART).await;
+                }
                 let is_from_here = store.is_from_here(fs, &note, &page, &new).await;
                 let gone = store.keep_before(fs, &note, &page, &new, Why::GaveWay);
                 let mut kept = gone.await?;
@@ -145,6 +162,9 @@ impl KeptVersions {
                     Ok(asked_about) => kept = kept.or(asked_about),
                     // It stays noted down, and is looked at again.
                     Err(error) => log::error!("{:?} is not kept yet: {error:#}", note),
+                }
+                if let Err(error) = store.questions_in(fs, &note, &new).await {
+                    log::error!("what is asked about {note:?} is not up to date: {error:#}");
                 }
                 if let Err(error) = store.take_in(fs, &note, &new).await {
                     log::error!("the text of {note:?} will not be known later: {error:#}");

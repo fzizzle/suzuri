@@ -1,6 +1,8 @@
 //! Git joins two versions of a file line by line, and puts two rows of one derivation together to a
 //! formula that nobody wrote. Notes are joined by the rule of [`suzuri_kept::join`] instead, whole
-//! blocks at a time, and what that does not join is asked about.
+//! blocks at a time, and what that does not join is asked about. If only a few paragraphs were
+//! changed on both sides, the note keeps its own and the others are noted down
+//! ([`suzuri_kept::Questions`]), so that the sync goes on.
 //!
 //! For the one pull, git is told to put both versions of a note into its file, with marks around them,
 //! and to stop there. That is a conflict like any other, so nothing is lost if Suzuri ends at this
@@ -11,14 +13,16 @@ use anyhow::{Context as _, Result};
 use collections::{HashMap, HashSet};
 use fs::Fs;
 use gpui::BackgroundExecutor;
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
 use suzuri_kept::{
-    Expected, Format, NewText, Store,
-    join::{self, Base, HERE, MIDDLE, THERE},
+    Asking, Expected, Format, NewText, Store,
+    join::{self, Apart, BEFORE, Base, HERE, MIDDLE, THERE},
 };
 use tempfile::TempDir;
 
-const BEFORE: &str = "||||||| before";
 /// Has the paths of the notes that were changed on both sides.
 const LIST: &str = "SUZURI_SYNC_NOTES";
 
@@ -121,7 +125,7 @@ impl<'a> Versions<'a> {
         Some(Self { ours, base, theirs })
     }
 
-    fn joined(&self) -> String {
+    fn joined(&self) -> Joined {
         let read: HashSet<String> = join::blocks(self.base);
         let base = Base {
             text: self.base,
@@ -131,31 +135,64 @@ impl<'a> Versions<'a> {
         let base = (!self.base.is_empty()).then_some(base);
         let joined = join::join(base, self.ours, self.theirs);
         if joined.is_clean {
-            joined.text
-        } else {
-            join::with_marks(self.ours, self.theirs)
+            return Joined::Clean(joined.text);
         }
+        let apart = base.and_then(|base| join::join_apart(base, self.ours, self.theirs));
+        apart.map_or(Joined::NotAtAll, Joined::Apart)
     }
 }
 
+#[derive(Debug, PartialEq)]
+enum Joined {
+    Clean(String),
+    Apart(Apart),
+    NotAtAll,
+}
+
 /// Joins the versions that git has put into the file of a note, or leaves marks where they differ.
-/// Any other file stays as it is.
+/// Any other file stays as it is. `written` is when the other side was written. Resolves to whether
+/// there is something to ask now.
 pub(crate) async fn settle(
     fs: &dyn Fs,
     executor: &BackgroundExecutor,
     store: Option<&Store>,
     note: &Path,
-) -> Result<()> {
+    written: Option<SystemTime>,
+) -> Result<bool> {
     if !suzuri_kept::is_note(note) || !fs.is_file(note).await {
-        return Ok(());
+        return Ok(false);
     }
     let there = fs.load(note).await?;
     let has_windows_ends = there.contains("\r\n");
     let there = there.replace("\r\n", "\n");
     let Some(versions) = Versions::in_file(&there) else {
-        return Ok(());
+        return Ok(false);
     };
-    let text = versions.joined();
+    let mut asked = None;
+    let text = match versions.joined() {
+        Joined::Clean(text) => text,
+        Joined::Apart(apart) if let Some(store) = store => {
+            let asking = Asking {
+                note,
+                apart: &apart,
+                ours: versions.ours,
+                is_typed: false,
+                theirs: versions.theirs,
+                written,
+            };
+            match store.ask(fs, asking).await {
+                Ok(before) => {
+                    asked = Some((store, before));
+                    apart.text
+                }
+                Err(error) => {
+                    log::error!("both versions stay in the note: {error:#}");
+                    join::with_marks(versions.ours, versions.theirs)
+                }
+            }
+        }
+        Joined::Apart(_) | Joined::NotAtAll => join::with_marks(versions.ours, versions.theirs),
+    };
     let format = Format {
         line_ending: if has_windows_ends {
             suzuri_kept::LineEnding::Windows
@@ -172,12 +209,21 @@ pub(crate) async fn settle(
                 format,
                 expected: Expected::Text(there),
             };
-            suzuri_kept::save(fs, executor, store, note, new).await?;
+            let saved = suzuri_kept::save(fs, executor, store, note, new).await;
+            if let Err(error) = saved {
+                if let Some((store, before)) = &asked {
+                    store.did_not_ask(fs, note, before).await?;
+                }
+                return Err(error);
+            }
         }
         None => fs.write(note, &format.write(&text)).await?,
     }
-    Ok(())
+    Ok(asked.is_some())
 }
+
+#[cfg(test)]
+mod two_computers;
 
 #[cfg(test)]
 mod tests {
@@ -195,7 +241,7 @@ mod tests {
         let theirs = BASE.replace("M / W", "50 / W");
         let file = in_file(&ours, BASE, &theirs);
         let joined = Versions::in_file(&file).unwrap().joined();
-        assert_eq!(joined, ours.replace("M / W", "50 / W"));
+        assert_eq!(joined, Joined::Clean(ours.replace("M / W", "50 / W")));
     }
 
     #[test]
@@ -203,10 +249,18 @@ mod tests {
         let ours = BASE.replace("L^2 / 2", "L^2 / 8");
         let theirs = BASE.replace("M / W", "50 / W");
         let file = in_file(&ours, BASE, &theirs);
+        let Joined::Apart(apart) = Versions::in_file(&file).unwrap().joined() else {
+            panic!("it is one paragraph");
+        };
+        assert_eq!(apart.text, ours);
+        assert_eq!(apart.contested.len(), 1);
+        assert!(theirs.contains(&apart.contested[0].theirs));
+
+        // With formulas of both in other paragraphs too, the student has to see both notes.
+        let theirs = theirs.replace("Second.", "Second, $x = 1$.");
+        let file = in_file(&ours, BASE, &theirs);
         let joined = Versions::in_file(&file).unwrap().joined();
-        assert_eq!(joined, join::with_marks(&ours, &theirs));
-        assert!(crate::has_conflict_markers(&joined));
-        assert!(joined.starts_with("# Beam\n\nFirst.\n\nSecond.\n\n<<<<<<<"));
+        assert_eq!(joined, Joined::NotAtAll);
     }
 
     #[test]

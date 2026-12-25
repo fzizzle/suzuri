@@ -21,6 +21,24 @@ pub struct Joined {
     pub other_version_at: Option<usize>,
 }
 
+/// Two versions of which everything is joined but some paragraphs that both have changed. Of these
+/// the text has ours.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Apart {
+    pub text: String,
+    pub contested: Vec<Contested>,
+}
+
+/// A paragraph that was changed on both sides.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Contested {
+    /// Where ours is in the joined text.
+    pub place: Range<usize>,
+    pub theirs: String,
+    /// What both have made theirs of.
+    pub before: String,
+}
+
 /// The text both versions started from.
 #[derive(Clone, Copy)]
 pub struct Base<'a> {
@@ -32,13 +50,8 @@ pub struct Base<'a> {
 /// Without a `base`, nobody can tell which of the versions was changed: everything that
 /// differs is kept twice.
 pub fn join(base: Option<Base>, ours: &str, theirs: &str) -> Joined {
-    let ours = Blocks::of(ours);
-    let theirs = Blocks::of(theirs);
-    let mut page = Page {
-        blocks: Vec::new(),
-        is_clean: ours.is_whole && theirs.is_whole && !ours.is_empty() && !theirs.is_empty(),
-        other_version_at: None,
-    };
+    let (ours, theirs) = (Blocks::of(ours), Blocks::of(theirs));
+    let mut page = Page::new(&ours, &theirs);
     if let Some(Base { text, read }) = base {
         let base = Blocks::of(text);
         page.is_clean &= base.is_whole;
@@ -50,8 +63,123 @@ pub fn join(base: Option<Base>, ours: &str, theirs: &str) -> Joined {
     page.finish(&ours, &theirs)
 }
 
+/// Joins what [`join`] does not, if all that is in the way is that a few paragraphs were changed on
+/// both sides. The student is asked about these later, and the note can be saved until then.
+///
+/// None if it is not as simple as that: one of the two has taken the paragraph out or has made
+/// several of it, it is not a paragraph that a reader sees, or there are too many. None also if
+/// some answer would put formulas of both versions into the note.
+pub fn join_apart(base: Base, ours: &str, theirs: &str) -> Option<Apart> {
+    const AT_MOST: usize = 3;
+    /// Of more paragraphs than one in so many, the whole note is what was changed.
+    const ONE_IN: usize = 3;
+
+    if [base.text, ours, theirs].into_iter().any(has_marks) {
+        return None;
+    }
+    let (ours, theirs) = (Blocks::of(ours), Blocks::of(theirs));
+    let before = Blocks::of(base.text);
+    let mut page = Page::new(&ours, &theirs);
+    page.is_clean &= before.is_whole;
+    page.contested = Some(Vec::new());
+    page.place_changes(&before.blocks, &ours.blocks, &theirs.blocks, base.read);
+
+    let contested = page.contested.take()?;
+    let blocks = page.blocks.clone();
+    let joined = page.finish(&ours, &theirs);
+    let paragraphs = places_on_page(&joined.text).len();
+    if !joined.is_clean
+        || contested.is_empty()
+        || contested.len() > AT_MOST
+        || contested.len() * ONE_IN > paragraphs
+    {
+        return None;
+    }
+    let of_one = [sums(&ours.blocks), sums(&theirs.blocks)];
+    let mixes = (1..1_usize << contested.len()).any(|answers| {
+        let mut blocks = blocks.clone();
+        for (index, (at, theirs, _)) in contested.iter().enumerate() {
+            if answers & (1 << index) != 0 {
+                blocks[*at] = *theirs;
+            }
+        }
+        !of_one.contains(&sums(&blocks))
+    });
+    if mixes {
+        return None;
+    }
+    let places = Blocks::of(&joined.text).places();
+    let contested = contested.into_iter().map(|(at, theirs, before)| {
+        Some(Contested {
+            place: places.get(at)?.clone(),
+            theirs: theirs.text.to_string(),
+            before,
+        })
+    });
+    Some(Apart {
+        contested: contested.collect::<Option<_>>()?,
+        text: joined.text,
+    })
+}
+
+/// Where the block at `place` in `old` is in `new`, as it was or written on. None if it was taken
+/// out.
+pub fn follow(old: &str, new: &str, place: &Range<usize>) -> Option<Range<usize>> {
+    if old == new {
+        return Some(place.clone());
+    }
+    let (old, new) = (Blocks::of(old), Blocks::of(new));
+    let index = old
+        .places()
+        .iter()
+        .position(|block| block.start <= place.start && place.start < block.end)?;
+    let text = old.blocks.get(index)?.text;
+    let places = new.places();
+    let mut moved_by = 0;
+    for change in changes(&old.blocks, &new.blocks) {
+        if index < change.old.start {
+            break;
+        }
+        if change.old.contains(&index) {
+            let is_alone = change.old.len() == 1;
+            let written = new.blocks.get(change.new.clone())?.iter().enumerate();
+            let (nearest, common) = written
+                .map(|(at, block)| (at, common_words(block.text, text)))
+                .rev()
+                .max_by_key(|(_, common)| *common)?;
+            let is_the_same = is_alone || common * 2 >= text.split_whitespace().count();
+            return is_the_same.then(|| places[change.new.start + nearest].clone());
+        }
+        moved_by += change.new.len() as isize - change.old.len() as isize;
+    }
+    places.get(index.checked_add_signed(moved_by)?).cloned()
+}
+
+fn common_words(new: &str, old: &str) -> usize {
+    let new = new.split_whitespace().collect::<HashSet<_>>();
+    let words = old.split_whitespace();
+    words.filter(|word| new.contains(word)).count()
+}
+
+/// Whether git has just put both versions into the file, and the sync is about to take them apart.
+pub fn is_between_versions(text: &str) -> bool {
+    let first = text.lines().next();
+    first == Some(HERE) && text.lines().any(|line| line == BEFORE)
+}
+
+/// Whether two versions stand in the text with the marks of a conflict around them.
+pub fn has_marks(text: &str) -> bool {
+    let mut opened = false;
+    text.lines().any(|line| {
+        opened |= line.starts_with("<<<<<<<");
+        opened && line.starts_with(">>>>>>>")
+    })
+}
+
 /// Git takes these for the marks of a conflict, and a sync waits until they are gone.
 pub const HERE: &str = "<<<<<<< this computer";
+/// Only while git and the sync are at it.
+pub const BEFORE: &str = "||||||| before";
 pub const MIDDLE: &str = "=======";
 pub const THERE: &str = ">>>>>>> the other computer";
 
@@ -92,16 +220,11 @@ pub fn with_marks(ours: &str, theirs: &str) -> String {
 /// comments.
 pub fn places_on_page(text: &str) -> Vec<Range<usize>> {
     let blocks = Blocks::of(text);
-    let mut end = blocks.lead.len();
-    let places = blocks.blocks.iter().filter_map(|block| {
-        let place = end..end + block.text.len();
-        end = place.end + block.gap.len();
-        let is_comment = ["<!--", "%%"]
-            .iter()
-            .any(|mark| block.text.trim_start().starts_with(mark));
-        (!block.is_properties && !is_comment).then_some(place)
-    });
-    places.collect()
+    let places = blocks.places().into_iter().zip(&blocks.blocks);
+    places
+        .filter(|(_, block)| block.is_on_page())
+        .map(|(place, _)| place)
+        .collect()
 }
 
 pub fn blocks(text: &str) -> HashSet<String> {
@@ -192,10 +315,7 @@ fn is_taken_out(block: &Block, left: &HashSet<&str>, read: &HashSet<String>) -> 
 
 /// Whether at least half of the words of `old` are in `new`.
 fn has_words_of(new: &str, old: &str) -> bool {
-    let new = new.split_whitespace().collect::<HashSet<_>>();
-    let count = old.split_whitespace().count();
-    let kept = old.split_whitespace().filter(|word| new.contains(word));
-    kept.count() * 2 >= count
+    common_words(new, old) * 2 >= old.split_whitespace().count()
 }
 
 #[derive(Clone, Copy)]
@@ -204,6 +324,14 @@ struct Block<'a> {
     /// From the end of the last line to the start of the next block.
     gap: &'a str,
     is_properties: bool,
+}
+
+impl Block<'_> {
+    /// Not so the properties and comments.
+    fn is_on_page(&self) -> bool {
+        let text = self.text.trim_start();
+        !self.is_properties && !["<!--", "%%"].iter().any(|mark| text.starts_with(mark))
+    }
 }
 
 struct Blocks<'a> {
@@ -247,6 +375,16 @@ impl<'a> Blocks<'a> {
 
     fn is_empty(&self) -> bool {
         self.blocks.is_empty()
+    }
+
+    fn places(&self) -> Vec<Range<usize>> {
+        let mut start = self.lead.len();
+        let places = self.blocks.iter().map(|block| {
+            let place = start..start + block.text.len();
+            start = place.end + block.gap.len();
+            place
+        });
+        places.collect()
     }
 }
 
@@ -430,9 +568,21 @@ struct Page<'a> {
     is_clean: bool,
     /// An index into `blocks`.
     other_version_at: Option<usize>,
+    /// If a paragraph that both have changed is to stay as it is here: where it is in `blocks`, the
+    /// other version, and what both started from.
+    contested: Option<Vec<(usize, Block<'a>, String)>>,
 }
 
 impl<'a> Page<'a> {
+    fn new(ours: &Blocks, theirs: &Blocks) -> Self {
+        Self {
+            blocks: Vec::new(),
+            is_clean: ours.is_whole && theirs.is_whole && !ours.is_empty() && !theirs.is_empty(),
+            other_version_at: None,
+            contested: None,
+        }
+    }
+
     fn place_changes(
         &mut self,
         base: &[Block],
@@ -487,8 +637,9 @@ impl<'a> Page<'a> {
             };
             let our_part = part(in_ours, our_length_change);
             let their_part = part(in_theirs, their_length_change);
+            let is_cut_off = they_are_cut_off && their_changes.peek().is_none();
             // A program that writes back an old copy has not seen what was written here since.
-            let they_take_out = (they_are_cut_off && their_changes.peek().is_none())
+            let they_take_out = is_cut_off
                 || base[place.clone()]
                     .iter()
                     .any(|block| is_taken_out(block, &left_by_them, read));
@@ -506,11 +657,21 @@ impl<'a> Page<'a> {
                     self.blocks.extend(our_blocks);
                     continue;
                 }
-                _ => {
-                    self.is_clean = false;
-                    self.place_both(our_blocks, their_blocks);
-                    continue;
-                }
+                _ => match self.contested.as_mut().zip(one_paragraph(
+                    &base[place.clone()],
+                    our_blocks,
+                    their_blocks,
+                )) {
+                    Some((contested, (before, theirs))) if !is_cut_off => {
+                        contested.push((self.blocks.len(), theirs, before));
+                        Side::Ours
+                    }
+                    _ => {
+                        self.is_clean = false;
+                        self.place_both(our_blocks, their_blocks);
+                        continue;
+                    }
+                },
             };
             self.blocks.extend(match side {
                 Side::Ours => our_blocks,
@@ -610,6 +771,22 @@ fn sums<'a>(blocks: &[Block<'a>]) -> Vec<&'a str> {
     };
     let texts = blocks.iter().map(|block| block.text);
     texts.filter(|text| says_a_number(text)).collect()
+}
+
+/// If each of the three is a paragraph that a reader sees: the first and the last of them.
+fn one_paragraph<'a>(
+    before: &[Block],
+    ours: &[Block],
+    theirs: &[Block<'a>],
+) -> Option<(String, Block<'a>)> {
+    match (before, ours, theirs) {
+        ([before], [ours], [theirs])
+            if before.is_on_page() && ours.is_on_page() && theirs.is_on_page() =>
+        {
+            Some((before.text.to_string(), *theirs))
+        }
+        _ => None,
+    }
 }
 
 fn is_same(one: &[Block], other: &[Block]) -> bool {
@@ -740,6 +917,172 @@ mod tests {
             texts.collect::<Vec<_>>(),
             ["# Beam", "$$\na\n\nb\n$$", "End."]
         );
+    }
+
+    fn apart(base: &str, ours: &str, theirs: &str) -> Option<Apart> {
+        let read = super::blocks(base);
+        join_apart(
+            Base {
+                text: base,
+                read: &read,
+            },
+            ours,
+            theirs,
+        )
+    }
+
+    #[test]
+    fn a_paragraph_changed_in_both_stays_as_it_is_here() {
+        let base = "# Kiln\n\nIt holds.\n\nWarm it slowly.\n\nThe door is thick.\n\nEnd.\n";
+        let ours = base.replace("slowly", "for two hours");
+        let theirs = base
+            .replace("slowly", "until noon")
+            .replace("End.", "Over.");
+        let apart = apart(base, &ours, &theirs).unwrap();
+        assert_eq!(apart.text, ours.replace("End.", "Over."));
+        let [contested] = apart.contested.as_slice() else {
+            panic!("{:?}", apart.contested);
+        };
+        assert_eq!(
+            &apart.text[contested.place.clone()],
+            "Warm it for two hours."
+        );
+        assert_eq!(contested.theirs, "Warm it until noon.");
+        assert_eq!(contested.before, "Warm it slowly.");
+        assert!(!join(Some(base), &ours, &theirs).is_clean);
+    }
+
+    #[test]
+    fn what_is_not_so_simple_is_not_joined_apart() {
+        let base = "---\nof: Kiln\n---\n\nA one.\n\nB two.\n\nC three.\n\n$$\nx = a\n$$\n\nD four.\n\n\
+                    <!-- E -->\n\n$$\ny = b\n$$\n\nF five.\n\nG six.\n\nH seven.\n\nI eight.\n\nJ nine.\n";
+        let change = |changes: &[(&str, &str)]| {
+            changes.iter().fold(base.to_string(), |text, (old, new)| {
+                assert!(text.contains(old), "{old}");
+                text.replace(old, new)
+            })
+        };
+        let is_joined = |ours: &[(&str, &str)], theirs: &[(&str, &str)]| {
+            apart(base, &change(ours), &change(theirs)).is_some()
+        };
+        assert!(is_joined(&[("one", "o")], &[("one", "t")]));
+        assert!(is_joined(&[("x = a", "x = c")], &[("x = a", "x = d")]));
+        let three = [("one", "o"), ("three", "o"), ("five", "o")];
+        let their_three = [("one", "t"), ("three", "t"), ("five", "t")];
+        assert!(is_joined(&three, &their_three));
+
+        for (why, ours, theirs) in [
+            (
+                "nothing is contested",
+                vec![("one", "o")],
+                vec![("four", "t")],
+            ),
+            (
+                "they took it out",
+                vec![("two", "o")],
+                vec![("B two.\n\n", "")],
+            ),
+            (
+                "it was taken out here",
+                vec![("B two.\n\n", "")],
+                vec![("two", "t")],
+            ),
+            (
+                "they made two of it",
+                vec![("two", "o")],
+                vec![("two", "t.\n\nMore")],
+            ),
+            (
+                "two were made of it here",
+                vec![("two", "o.\n\nMore")],
+                vec![("two", "t")],
+            ),
+            (
+                "properties",
+                vec![("of: Kiln", "of: o")],
+                vec![("of: Kiln", "of: t")],
+            ),
+            ("a comment", vec![("E --", "o --")], vec![("E --", "t --")]),
+            (
+                "their change touches it",
+                vec![("one", "o")],
+                vec![("one", "t"), ("two", "t")],
+            ),
+            (
+                "formulas of both",
+                vec![("x = a", "x = c")],
+                vec![("x = a", "x = d"), ("y = b", "y = d")],
+            ),
+            (
+                "formulas of both after an answer",
+                vec![("x = a", "x = c"), ("y = b", "y = c")],
+                vec![("x = a", "x = d")],
+            ),
+            (
+                "one that is not closed",
+                vec![("one", "o")],
+                vec![("one", "t"), ("H seven", "```")],
+            ),
+            (
+                "the end is missing",
+                vec![("one", "o")],
+                vec![("one", "t"), ("\n\nJ nine.\n", "")],
+            ),
+            (
+                "it stops in the middle",
+                vec![("J nine.", "J o.")],
+                vec![("J nine.\n", "J ni")],
+            ),
+            (
+                "marks of somebody",
+                vec![("one", "o")],
+                vec![
+                    ("one", "t"),
+                    ("I eight.", "<<<<<<< a\nI\n=======\nJ\n>>>>>>> b"),
+                ],
+            ),
+            (
+                "too many",
+                [three.as_slice(), &[("seven", "o")]].concat(),
+                [their_three.as_slice(), &[("seven", "t")]].concat(),
+            ),
+        ] {
+            assert!(!is_joined(&ours, &theirs), "{why}");
+        }
+        // Of a short note one paragraph is a large part.
+        assert_eq!(apart("A.\n\nB.\n", "A o.\n\nB.\n", "A t.\n\nB.\n"), None);
+    }
+
+    #[test]
+    fn a_paragraph_is_found_again() {
+        let old = "# Kiln\n\nIt holds.\n\nWarm it for two hours.\n\nEnd.\n";
+        let place = 19..41;
+        assert_eq!(&old[place.clone()], "Warm it for two hours.");
+        let found = |new: &str| Some(new[follow(old, new, &place)?].to_string());
+        for (new, expected) in [
+            (old.to_string(), Some("Warm it for two hours.")),
+            (format!("New.\n\n{old}"), Some("Warm it for two hours.")),
+            (
+                old.replace("It holds.\n\n", ""),
+                Some("Warm it for two hours."),
+            ),
+            (
+                old.replace("two", "three"),
+                Some("Warm it for three hours."),
+            ),
+            (old.replace("Warm it for two hours", "Fire"), Some("Fire.")),
+            (
+                old.replace(
+                    "Warm it for two hours.",
+                    "Look.\n\nWarm it for three hours.",
+                ),
+                Some("Warm it for three hours."),
+            ),
+            (old.replace("Warm it for two hours.\n\n", ""), None),
+            (String::new(), None),
+        ] {
+            assert_eq!(found(&new).as_deref(), expected, "{new}");
+        }
     }
 
     #[test]

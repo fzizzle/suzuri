@@ -6,7 +6,7 @@ use gpui::{Bounds, FontStyle, TextRun};
 
 use super::*;
 use callout_title::Marks;
-use question_strip::{Piece, PieceStyle, Word, WordWriter, draw_piece, unquoted, words};
+use question_strip::{Piece, PieceStyle, Word, WordWriter, draw_piece, unquoted};
 use still_page::FormulaDrawing;
 
 /// Which words and which LaTeX were asked for.
@@ -57,7 +57,17 @@ enum FoundBlock {
 }
 
 impl FoundPiece {
+    /// Of a long paragraph only the beginning, as there is room for on another page.
     pub fn new(markdown: &str, lights: &Lights) -> Self {
+        Self::with_words(markdown, lights, question_strip::words)
+    }
+
+    /// To the end, however long its paragraphs are, and with the marks of its footnotes.
+    pub fn whole(markdown: &str) -> Self {
+        Self::with_words(markdown, &Lights::NONE, question_strip::all_words)
+    }
+
+    fn with_words(markdown: &str, lights: &Lights, words: impl Fn(&str) -> Vec<Word>) -> Self {
         let lines = markdown
             .lines()
             .map(|line| unquoted(line, usize::MAX).1)
@@ -382,7 +392,7 @@ fn text_width(
     let Piece::Text { text, style } = piece else {
         return None;
     };
-    if style.code {
+    if style.code || style.raised {
         return None;
     }
     let marks = Marks {
@@ -599,5 +609,50 @@ mod tests {
         assert_eq!(blocks("$$x"), ["$$x$$"]);
         assert_eq!(blocks("```\na"), ["code: a"]);
         assert!(blocks("\n\n").is_empty());
+    }
+
+    #[test]
+    fn test_a_whole_piece_has_all_words_of_a_long_paragraph() {
+        let text = "word ".repeat(3000);
+        let word_count = |piece: FoundPiece| match piece.blocks.as_slice() {
+            [FoundBlock::Text { cells, .. }] => cells.iter().map(Vec::len).sum::<usize>(),
+            _ => 0,
+        };
+        assert_eq!(word_count(FoundPiece::whole(&text)), 3000);
+        assert!(word_count(FoundPiece::new(&text, &Lights::NONE)) < 3000);
+    }
+
+    #[test]
+    fn test_a_whole_piece_has_the_marks_of_its_footnotes() {
+        let raised = |markdown: &str| {
+            let piece = FoundPiece::whole(markdown);
+            let [FoundBlock::Text { cells, .. }] = piece.blocks.as_slice() else {
+                panic!("one paragraph")
+            };
+            let pieces = cells.iter().flatten().flatten();
+            let texts = pieces.filter_map(|(piece, _)| match piece {
+                Piece::Text { text, style } => Some((text.to_string(), style.raised)),
+                Piece::Math(_) => None,
+            });
+            texts.collect::<Vec<_>>()
+        };
+        let text = |text: &str| (text.to_string(), false);
+        let mark = |name: &str| (name.to_string(), true);
+        assert_eq!(
+            raised("so it bends:[^sz-ask-1] see[^2]."),
+            [
+                text("so"),
+                text("it"),
+                text("bends:"),
+                mark("?1"),
+                text("see"),
+                mark("2"),
+                text(".")
+            ]
+        );
+        assert_eq!(
+            raised("[^sz-ask-1]: the load"),
+            [mark("?1"), text("the"), text("load")]
+        );
     }
 }

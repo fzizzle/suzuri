@@ -743,6 +743,19 @@
       "tab": "paper::MineWentWrong",
     },
   },
+  // SUZURI: The keys while both versions of a paragraph are shown, to keep one of them.
+  {
+    "context": "Editor && SuzuriTwoVersions",
+    "bindings": {
+      "tab": "two_versions::Switch",
+      "shift-tab": "two_versions::Switch",
+      "up": "two_versions::Switch",
+      "down": "two_versions::Switch",
+      "left": "two_versions::Switch",
+      "right": "two_versions::Switch",
+      "enter": "two_versions::Keep",
+    },
+  },
   {
     "context": "Editor && extension == svg",
     "use_key_equivalents": true,
