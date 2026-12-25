@@ -45,6 +45,9 @@ pub(crate) const LINE: &str = "suzuri-paper-line";
 const KEY_CONTEXT: &str = "markdown_paper";
 /// 8 mm on a common screen, as on the sheet.
 const BETWEEN_RULES: Pixels = px(30.);
+/// How much of the colour of the text the rules of a cover have, over the page. A theme's border
+/// can be as good as the page, so the rules take their colour from the text.
+const RULE_SHARE: f32 = 0.22;
 const AROUND_COVER: Pixels = px(10.);
 /// A fraction in the last line of a working hangs below that line.
 const BELOW_LAST_LINE: Pixels = px(5.);
@@ -756,7 +759,7 @@ fn draw_cover(place: &Place, column: TextColumn, page: &TextOverlayContext, cx: 
     let paper = background(cx);
     let left = (column.left - AROUND_COVER).max(px(0.));
     let width = (column.width + AROUND_COVER * 2.).min(page.text_bounds.size.width - left);
-    let rule = cx.theme().colors().border;
+    let rule = paper.blend(cx.theme().colors().editor_foreground.opacity(RULE_SHARE));
     let inset = column.left - left;
     let top = place
         .beside_name

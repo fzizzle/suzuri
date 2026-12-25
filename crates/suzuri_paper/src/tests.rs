@@ -2,7 +2,9 @@ use std::{path::Path, sync::Arc};
 
 use editor::Editor;
 use fs::{FakeFs, Fs as _};
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px, size};
+use gpui::{
+    Entity, Modifiers, TestAppContext, UpdateGlobal as _, VisualTestContext, point, px, size,
+};
 use language::{Language, LanguageConfig};
 use markdown_export::{Page, PageText, page_needs, typeset_page};
 use markdown_live_preview::{
@@ -657,6 +659,80 @@ fn test_only_what_stands_in_a_callout_is_in_a_quote() {
     let exercise = exercise_at(text, 0);
     assert!(exercise.steps.iter().all(|step| step.is_in_quote));
     assert_eq!(exercise.steps.len(), 1);
+}
+
+/// How far a colour stands from the page it is on: 1 is not at all.
+fn contrast(color: gpui::Hsla, page: gpui::Hsla) -> f32 {
+    let light = |color: gpui::Hsla| {
+        let channel = |value: f32| {
+            if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let color = color.to_rgb();
+        0.2126 * channel(color.r) + 0.7152 * channel(color.g) + 0.0722 * channel(color.b) + 0.05
+    };
+    let (color, page) = (light(color), light(page));
+    color.max(page) / color.min(page)
+}
+
+#[gpui::test]
+async fn test_the_rules_of_a_cover_are_quiet_and_seen(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::read(ROD, cx).await;
+    // The first step alone, which has room for a few rules.
+    desk.lay(&[true, false, false, false], cx);
+    // The pages of the themes that come with the app, and of two from elsewhere, which give their
+    // borders the colour of the page.
+    for (page, words, border) in [
+        ("#121314", "#bbbebf", "#333536"),
+        ("#ffffff", "#202020", "#e5e5e5"),
+        ("#1c1d28", "#cdd6f4", "#1c1d28"),
+        ("#eeeff8", "#4c4f69", "#eeeff8"),
+    ] {
+        cx.update(|_, cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.theme.experimental_theme_overrides =
+                        Some(settings::ThemeStyleContent {
+                            colors: settings::ThemeColorsContent {
+                                editor_background: Some(page.to_string().into()),
+                                editor_foreground: Some(words.to_string().into()),
+                                border: Some(border.to_string().into()),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        });
+                });
+            });
+        });
+        draw(cx);
+        draw(cx);
+        let cover = cx.debug_bounds(COVER).expect("a cover");
+        let (quads, scale) = cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
+        let cover = cover.scale(scale);
+        let rules: Vec<f32> = quads
+            .iter()
+            .filter(|quad| {
+                (quad.bounds.size.height.0 - scale).abs() < 0.5
+                    && quad.bounds.size.width.0 > cover.size.width.0 / 2.
+                    && quad.bounds.top() >= cover.top()
+                    && quad.bounds.bottom() <= cover.bottom()
+            })
+            .filter_map(|quad| quad.background.as_solid())
+            .map(|color| {
+                let page = gpui::Rgba::try_from(page).expect("the page has a colour");
+                let page = gpui::Hsla::from(page);
+                contrast(page.blend(color), page)
+            })
+            .collect();
+        eprintln!("rules on {page}: {:?}", rules.first());
+        assert!(!rules.is_empty(), "{page}: no rules");
+        for seen in rules {
+            assert!((1.35..2.).contains(&seen), "{page}: {seen}");
+        }
+    }
 }
 
 #[gpui::test]
