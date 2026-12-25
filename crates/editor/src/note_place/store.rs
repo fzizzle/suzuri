@@ -14,7 +14,7 @@ use parking_lot::Mutex;
 use util::ResultExt as _;
 use workspace::{ItemId, WorkspaceDb, WorkspaceId};
 
-use super::NotePlace;
+use super::{NotePlace, PageMarks};
 
 /// The `DELETE` in `save_place_of_note` spells the same number.
 #[cfg(test)]
@@ -140,10 +140,24 @@ fn parse(stored: Result<Option<String>>) -> Option<NotePlace> {
     serde_json::from_str(&stored.log_err()??).log_err()
 }
 
+#[derive(Default)]
+struct StagedMarks(HashMap<String, PageMarks>);
+
+impl Global for StagedMarks {}
+
+pub(super) fn staged_marks<'a>(path: &str, cx: &'a App) -> Option<&'a PageMarks> {
+    cx.try_global::<StagedMarks>()?.0.get(path)
+}
+
+pub(super) fn stage_marks(path: String, marks: PageMarks, cx: &mut App) {
+    cx.default_global::<StagedMarks>().0.insert(path, marks);
+}
+
 pub(super) fn write_place_of_note(path: String, place: NotePlace, cx: &mut App) -> Task<()> {
     let Some(db) = SuzuriNotePlacesDb::try_global(cx) else {
         return Task::ready(());
     };
+    cx.default_global::<StagedMarks>().0.remove(&path);
     let unwritten = cx.default_global::<UnwrittenPlaces>().clone();
     unwritten.places.lock().insert(path.clone(), place);
     flush(path, unwritten, db, cx)

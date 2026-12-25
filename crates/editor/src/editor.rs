@@ -142,7 +142,9 @@ pub use multi_buffer::{
     MultiBufferOffset, MultiBufferOffsetUtf16, MultiBufferSnapshot, PathKey, RowInfo, ToOffset,
     ToPoint,
 };
-pub use note_place::{FirstTextOnScreen, OpenedText, SettleOpenedPlace, Spot}; // SUZURI
+pub use note_place::{
+    FirstTextOnScreen, NoteWork, OpenedText, SavedSheet, SettleOpenedPlace, Spot,
+}; // SUZURI
 pub use page::{PageLink, RangeColors}; // SUZURI
 pub use page_column::PageColumn; // SUZURI
 pub use split::{DiffStyleControls, SplittableEditor, ToggleSplitDiff};
@@ -13253,6 +13255,8 @@ pub enum EditorEvent {
     },
     /// Emitted when an underlying buffer changes, including edits made through another editor.
     BufferEdited,
+    /// The saved place has been applied to a newly opened note.
+    NotePlaceOpened,
     /// Emitted when this editor creates, undoes, or redoes an edit transaction.
     Edited {
         /// The transaction that changed the editor's buffer.

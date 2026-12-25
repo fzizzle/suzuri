@@ -419,6 +419,7 @@ impl Editor {
         }
 
         drop(regions);
+        let edit_count = snapshot.edit_count();
         drop(snapshot);
 
         self.transact(window, cx, |this, window, cx| {
@@ -549,6 +550,9 @@ impl Editor {
             );
             jsx_tag_auto_close::handle_from(this, initial_buffer_versions, window, cx);
         });
+        if !text.is_empty() && self.buffer.read(cx).read(cx).edit_count() != edit_count {
+            self.typed_in_note(window, cx);
+        }
     }
 
     pub fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
