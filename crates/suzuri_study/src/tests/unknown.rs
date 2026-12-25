@@ -395,3 +395,62 @@ async fn tab_passes_rows_by_that_have_only_words(cx: &mut TestAppContext) {
     );
     desk.up("space");
 }
+
+/// A row of struck terms that nobody has given reasons, with a second file and without one.
+#[gpui::test]
+async fn a_struck_row_without_reasons_says_so(cx: &mut TestAppContext) {
+    says_that_nothing_is_noted(cx, None).await;
+}
+
+#[gpui::test]
+async fn a_struck_row_of_a_note_with_a_study_says_so(cx: &mut TestAppContext) {
+    says_that_nothing_is_noted(cx, Some(r#"{"study": 1}"#)).await;
+}
+
+async fn says_that_nothing_is_noted(cx: &mut TestAppContext, study: Option<&str>) {
+    let struck = r"c \cancelto{(1)}{\frac{T}{t}} + \cancelto{\text{cont.}}{u T} = k T + \cancel{p}";
+    let note = format!("# Wall\n\nOnly one term is left.\n\n$$\n{struck}\n$$\n\nSo it is.\n");
+    let mut desk = Desk::open(cx, &long(&note), study).await;
+    desk.hear();
+    let formula = desk.formula(0);
+    desk.click(formula.center().x, formula.center().y);
+    desk.wait(1000);
+    desk.look();
+    assert_eq!(desk.nothing(), (true, true));
+    desk.up("space");
+    desk.wait(400);
+    // The pointer alone is enough.
+    desk.press("escape");
+    desk.point_at_formula(0);
+    desk.look();
+    assert_eq!(desk.nothing(), (true, true), "pointed at");
+    desk.up("space");
+}
+
+/// Where a page is set like a book the words stand beside the formula.
+#[gpui::test]
+async fn words_beside_a_formula_light_up(cx: &mut TestAppContext) {
+    let note = TANK.replace(
+        "**Step 2.** Put in what each of the two is.",
+        "**Step 2, fill it in.** Put in what each of the two is:",
+    );
+    let mut desk = Desk::open(cx, &note, Some(r#"{"study": 1, "list": []}"#)).await;
+    desk.cx.simulate_resize(size(px(1000.), px(700.)));
+    desk.set_like_a_book(true);
+    desk.wait(300);
+    let formula = desk.formula(1);
+    desk.click(formula.center().x, formula.top() + formula.size.height / 4.);
+    desk.wait(1000);
+    desk.look();
+    let words = desk.words("Put in")[0];
+    assert!(words.left() > formula.right(), "{words:?} {formula:?}");
+    let lit = desk.lit();
+    let (first, end) = (words.origin, words.right());
+    assert!(
+        lit.iter()
+            .any(|line| line.origin == first && line.right() >= end),
+        "{lit:?} {words:?}"
+    );
+    assert_eq!((desk.nothing(), desk.reason()), ((false, false), None));
+    desk.up("space");
+}
