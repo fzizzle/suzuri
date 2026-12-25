@@ -3,11 +3,18 @@
 //! out. What could be about another sign, or could be meant in another way,
 //! counts as not said.
 
-use std::{collections::HashMap, ops::Range};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 
 use suzuri_study::Study;
 
-use crate::signs::{self, Written};
+use crate::{
+    keep::{self, Entry},
+    sent::one_line,
+    signs::{self, SignKind, Written},
+};
 
 /// Stands for a formula in the flat text of a paragraph.
 const FORMULA: char = '\u{fffc}';
@@ -16,8 +23,12 @@ const FORMULA: char = '\u{fffc}';
 #[derive(Debug, Default)]
 pub(crate) struct Reading {
     pub text: String,
+    /// The second file as it is on the disk.
+    pub file: Option<String>,
     pub study: Study,
     pub rows: Vec<Row>,
+    /// What the agent said and was kept, by the keys of the signs, while its row is in the note.
+    kept: HashMap<String, Entry>,
     /// The signs of the list, by their keys. `None` for one that the list has
     /// with two meanings.
     named: HashMap<String, Option<usize>>,
@@ -46,6 +57,7 @@ pub(crate) struct Sign {
     pub tex: String,
     /// The line of the list that speaks of just this place.
     pub entry: Option<usize>,
+    pub kind: SignKind,
 }
 
 /// A run of text without a blank line, a heading or anything drawn in it.
@@ -83,8 +95,12 @@ struct Part {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Reply {
     Says(Answer),
+    /// The agent said it, and it was kept.
+    Kept(Entry),
     /// Only a part of the note says it that is not about this line.
     Elsewhere(Range<usize>),
+    /// The note says nothing, and this is so in any note.
+    General(String),
     Silent,
 }
 
@@ -136,10 +152,20 @@ impl Reading {
             .cloned()
             .collect::<Vec<_>>();
         let rows = rows(&text, &study, &known);
+        let written = rows.iter().map(|row| one_line(&text[row.range.clone()]));
+        let written = written.collect::<HashSet<_>>();
+        let kept = file.map(keep::entries).unwrap_or_default();
+        let kept = kept
+            .into_iter()
+            .filter(|entry| written.contains(&one_line(&entry.row)))
+            .map(|entry| (signs::key(&entry.sign), entry))
+            .collect();
         Self {
             text,
+            file: file.map(str::to_string),
             study,
             rows,
+            kept,
             named,
             paragraphs,
             said,
@@ -176,8 +202,42 @@ impl Reading {
         only(anywhere)
     }
 
-    /// What the note says of a sign that is asked about at a place in it.
+    /// What can be said of a sign that is asked about at a place in the note.
     pub fn answer(&self, sign: &Sign, at: usize) -> Reply {
+        let reply = self.says(sign, at);
+        if !matches!(reply, Reply::Says(_))
+            && let Some(entry) = self.kept(&sign.key)
+        {
+            return Reply::Kept(entry.clone());
+        }
+        match reply {
+            Reply::Silent if sign.kind == SignKind::Derivative => {
+                signs::in_general(&sign.tex).map_or(Reply::Silent, Reply::General)
+            }
+            reply => reply,
+        }
+    }
+
+    pub fn kept(&self, key: &str) -> Option<&Entry> {
+        self.kept.get(key)
+    }
+
+    /// The derivative that a letter is in, the smallest one.
+    pub fn derivative_around(&self, sign: &Sign) -> Option<Sign> {
+        self.rows
+            .iter()
+            .flat_map(|row| &row.signs)
+            .filter(|other| {
+                other.kind == SignKind::Derivative
+                    && other.range != sign.range
+                    && other.range.start <= sign.range.start
+                    && sign.range.end <= other.range.end
+            })
+            .min_by_key(|other| other.range.len())
+            .cloned()
+    }
+
+    fn says(&self, sign: &Sign, at: usize) -> Reply {
         let from_list = |entry: usize| {
             let words = self.study.names[entry].means.clone();
             Reply::Says(Answer {
@@ -238,6 +298,53 @@ impl Reading {
             place.start <= written.start && written.end <= place.end
                 || written.start <= place.start && place.end <= written.end
         })
+    }
+
+    /// The row that a place of the note is in.
+    pub fn row_at(&self, at: usize) -> Option<&Row> {
+        self.rows
+            .iter()
+            .find(|row| (row.range.start..=row.range.end).contains(&at))
+    }
+
+    /// The note from end to end: what stands before the first part, and then each of these.
+    pub fn sections(&self) -> Vec<Range<usize>> {
+        let starts = std::iter::once(0).chain(self.parts.iter().map(|part| part.start));
+        let ends = self.parts.iter().map(|part| part.start);
+        starts
+            .zip(ends.chain([self.text.len()]))
+            .map(|(start, end)| start..end)
+            .collect()
+    }
+
+    /// Places in [`Self::sections`], of those that `at` stands in, the innermost first.
+    pub fn sections_around(&self, at: usize) -> Vec<usize> {
+        let path = self.path(at).into_iter().rev();
+        path.map(|part| part + 1).collect()
+    }
+
+    /// Whether a section states the problem that is solved at a place.
+    pub fn states_problem_for(&self, section: usize, at: usize) -> bool {
+        let part = section.checked_sub(1).and_then(|part| self.parts.get(part));
+        part.is_some_and(|part| states_problem(&part.title) && self.is_about(part.start, at))
+    }
+
+    /// The headings over a place, the outermost first.
+    pub fn titles_above(&self, at: usize) -> Vec<&str> {
+        let path = self.path(at).into_iter();
+        path.map(|part| self.parts[part].title.as_str())
+            .filter(|title| !title.is_empty())
+            .collect()
+    }
+
+    /// The names that are kept with the note, a line for each.
+    pub fn names_list(&self) -> String {
+        let names = self.study.names.iter();
+        names
+            .filter(|name| !name.written.starts_with('@') && !name.means.is_empty())
+            .map(|name| format!("${}$: {}", name.written, name.means))
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     pub fn signs_of(&self, formula: usize) -> Vec<Sign> {
@@ -424,33 +531,47 @@ fn rows(text: &str, study: &Study, known: &[String]) -> Vec<Row> {
                         key: format!("@{}", mark.name),
                         tex,
                         entry: Some(entry),
+                        kind: SignKind::Plain,
                     })
                 })
+                .map(|sign| (sign.range.start, sign))
                 .collect::<Vec<_>>();
             let marked = found
                 .iter()
-                .map(|sign| sign.range.clone())
+                .map(|(_, sign)| sign.range.clone())
                 .collect::<Vec<_>>();
-            for Written { range: at, key } in signs::signs(&text[range.clone()], known) {
+            for written in signs::signs(&text[range.clone()], known) {
+                let Written {
+                    range: at,
+                    key,
+                    kind,
+                    order,
+                } = written;
                 let at = range.start + at.start..range.start + at.end;
-                let is_marked = marked
-                    .iter()
-                    .any(|marked| marked.start < at.end && at.start < marked.end);
+                let is_marked = marked.iter().any(|marked| {
+                    let is_part = kind == SignKind::Derivative
+                        && *marked != at
+                        && at.start <= marked.start
+                        && marked.end <= at.end;
+                    !is_part && marked.start < at.end && at.start < marked.end
+                });
                 if !is_marked {
-                    found.push(Sign {
+                    let sign = Sign {
                         tex: text[at.clone()].to_string(),
                         range: at,
                         key,
                         entry: None,
-                    });
+                        kind,
+                    };
+                    found.push((range.start + order, sign));
                 }
             }
-            found.sort_by_key(|sign| (sign.range.start, sign.range.end));
+            found.sort_by_key(|(order, sign)| (*order, sign.range.end));
             rows.push(Row {
                 formula,
                 index,
                 range,
-                signs: found,
+                signs: found.into_iter().map(|(_, sign)| sign).collect(),
             });
         }
     }
@@ -888,11 +1009,8 @@ impl Paragraph {
 /// The key of a formula that is one sign and nothing else.
 fn only_sign(formula: &str) -> Option<String> {
     let key = signs::key(formula);
-    let is_sign = matches!(
-        signs::signs(formula, &[]).as_slice(),
-        [only] if only.key == key
-    );
-    is_sign.then_some(key)
+    let signs = signs::signs(formula, &[]);
+    signs.iter().any(|sign| sign.key == key).then_some(key)
 }
 
 /// How long the words after a sign are that may give it a meaning.

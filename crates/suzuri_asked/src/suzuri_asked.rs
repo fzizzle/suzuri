@@ -1,25 +1,35 @@
 //! Asked here, answered here: on a line of a note that is being read, `?` asks
 //! what a sign is, and the answer stands beside the line.
 //!
-//! The answer is only ever quoted: from the names in the note's second file, or
-//! from a sentence of the note that plainly says it. [`read`] finds those, and
-//! says nothing where it is in doubt. No agent and no network is asked.
+//! The note answers first, and it is only ever quoted: from the names in its second
+//! file, or from a sentence that plainly says it. [`read`] finds those, and says
+//! nothing where it is in doubt. Only then the [`agent`] is asked, if the app has set
+//! one, with the little of the note that [`sent`] picks. What it says stands in the
+//! same place, and always with a line that says so.
 //!
-//! Enter keeps an answer as a footnote. That is the only thing here that writes
-//! into the note, and it is one step that can be taken back: see [`write`].
+//! Enter keeps an answer of the note as a footnote. That is the only thing here that
+//! writes into the note, and it is one step that can be taken back: see [`write`].
+//! One of the agent goes into the second file instead: see [`keep`]. What the agent
+//! said once is [`remembered`] on this computer. With an answer there, A opens a [`chat`]
+//! about it.
 //!
 //! What is drawn lies over the page as a [`PageLayer`], and the keys of an open
 //! question are in the default keymaps under a context of their own.
 //!
 //! [`PageLayer`]: markdown_live_preview::PageLayer
 
+mod agent;
 mod asked;
+mod chat;
 mod draw;
 mod footnote;
+mod keep;
 mod light;
 mod motion;
 mod page;
 mod read;
+mod remembered;
+mod sent;
 mod signs;
 #[cfg(test)]
 mod tests;
@@ -30,7 +40,9 @@ use std::any::TypeId;
 use command_palette_hooks::CommandPaletteFilter;
 use gpui::{App, actions};
 
+pub use agent::{About, AgentQuestion, AgentReply, Answerer, AskClaude, set_answerer};
 pub use asked::HOLD;
+pub use chat::{ChatAbout, on_open_chat};
 
 actions!(
     asked,
@@ -47,6 +59,8 @@ actions!(
         Erase,
         /// Held, shows the place that says so.
         LookThere,
+        /// Opens a chat about the sign, once there is an answer.
+        OpenChat,
         /// Closes what was opened last.
         PutAway,
     ]
@@ -62,6 +76,7 @@ pub fn init(cx: &mut App) {
             TypeId::of::<Confirm>(),
             TypeId::of::<Erase>(),
             TypeId::of::<LookThere>(),
+            TypeId::of::<OpenChat>(),
             TypeId::of::<PutAway>(),
         ]);
     });

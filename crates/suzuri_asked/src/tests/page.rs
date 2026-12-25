@@ -6,11 +6,14 @@ use editor::{Editor, actions::Undo};
 use fs::{FakeFs, Fs as _};
 use gpui::{
     Bounds, Entity, Focusable as _, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
-    Pixels, PlatformInput, Point, TestAppContext, VisualTestContext, point, px, size,
+    MouseDownEvent, MouseUpEvent, Pixels, PlatformInput, Point, TestAppContext, VisualTestContext,
+    point, px, size,
 };
 use indoc::indoc;
 use language::{Capability, Language, LanguageConfig};
-use markdown_live_preview::{covered_from, formulas_on_page, reading::ToggleReadingMode};
+use markdown_live_preview::{
+    chosen_row, covered_from, formulas_on_page, reading::ToggleReadingMode,
+};
 use pretty_assertions::assert_eq;
 use project::Project;
 use serde_json::json;
@@ -23,6 +26,9 @@ use crate::{
     read::Answer,
 };
 
+mod agent;
+mod chat;
+mod keep;
 mod margin;
 
 const NOTE: &str = indoc! {r"
@@ -169,6 +175,27 @@ impl<'a> Desk<'a> {
         self.draw();
     }
 
+    /// The first click chooses the row, and the second asks about the sign.
+    fn click_sign(&mut self, at: Point<Pixels>) {
+        self.click(at);
+        self.click(at);
+    }
+
+    /// What the chosen row says.
+    fn chosen(&mut self) -> Option<String> {
+        self.note.read_with(self.cx, |note, cx| {
+            let row = chosen_row(note)?.range.clone();
+            let snapshot = note.buffer().read(cx).snapshot(cx);
+            let text = snapshot.text_for_range(row).collect::<String>();
+            Some(text.trim_matches(['\n', '$']).to_string())
+        })
+    }
+
+    fn is_asking(&mut self) -> bool {
+        let asked = self.asked();
+        self.cx.read(|cx| asked.read(cx).question.is_some())
+    }
+
     fn asked(&mut self) -> Entity<NoteAsked> {
         self.cx.read(|cx| {
             let addon = self.note.read(cx).addon::<AskedAddon>();
@@ -259,10 +286,11 @@ async fn a_sign_is_typed_or_tabbed_to_and_answered(cx: &mut TestAppContext) {
 async fn a_click_on_a_sign_asks_and_one_beside_does_not(cx: &mut TestAppContext) {
     let mut desk = Desk::open(cx, NOTE).await;
     let formula = desk.formula();
-    desk.click(point(formula.left() + px(4.), formula.center().y));
+    desk.click_sign(point(formula.left() + px(4.), formula.center().y));
     assert_eq!(desk.answer(), answered("J", "is the inertia of the gate"));
     desk.click(point(formula.left() - px(60.), formula.center().y));
     assert!(!desk.is_shown("asked-question"));
+    // The row is still the chosen one.
     desk.click(point(formula.right() - px(4.), formula.center().y));
     assert_eq!(desk.answer(), answered("b", "arm of the push"));
     desk.keys("escape");
@@ -453,7 +481,7 @@ async fn nothing_is_said_of_what_is_kept(
         .cx
         .update(|_, cx| formulas_on_page(&note, cx).first().map(|it| it.picture));
     if let Some(picture) = drawn {
-        desk.click(point(picture.left() + px(4.), picture.center().y));
+        desk.click_sign(point(picture.left() + px(4.), picture.center().y));
         assert!(!is_asking(&mut desk), "nor by a click");
     }
 }
@@ -512,7 +540,7 @@ async fn a_sign_in_the_second_row_of_a_cut_formula_is_asked(cx: &mut TestAppCont
     // It begins with the sign of the relation, and "r" follows on that.
     let mut found = Vec::new();
     for step in 0..12 {
-        desk.click(point(picture.left() + em * 0.3 * step as f32, below));
+        desk.click_sign(point(picture.left() + em * 0.3 * step as f32, below));
         found.extend(desk.answer());
         desk.keys("escape");
         desk.keys("escape");
@@ -523,7 +551,7 @@ async fn a_sign_in_the_second_row_of_a_cut_formula_is_asked(cx: &mut TestAppCont
     let mut found = Vec::new();
     for step in 0..12 {
         let x = picture.left() + em * (4. + 0.3 * step as f32);
-        desk.click(point(x, picture.top() + em * 0.5));
+        desk.click_sign(point(x, picture.top() + em * 0.5));
         found.extend(desk.answer());
         desk.keys("escape");
         desk.keys("escape");
@@ -561,7 +589,7 @@ async fn a_click_with_a_look_open_is_the_looks(cx: &mut TestAppContext) {
         formula.left() + px(4.),
         formula.top() + formula.size.height / 6.,
     );
-    desk.click(sign);
+    desk.click_sign(sign);
     let asked = desk.asked();
     let is_asking = |desk: &mut Desk| {
         let asked = asked.clone();
@@ -650,7 +678,7 @@ async fn a_click_asks_while_a_result_is_carried(cx: &mut TestAppContext) {
         "{card:?} beside {picture:?}"
     );
 
-    desk.click(point(picture.left() + px(4.), picture.center().y));
+    desk.click_sign(point(picture.left() + px(4.), picture.center().y));
     let asked = desk.asked();
     assert!(
         desk.cx.read(|cx| asked.read(cx).question.is_some()),
@@ -747,6 +775,9 @@ async fn a_click_beside_what_is_from_elsewhere_still_asks(cx: &mut TestAppContex
         desk.cx.read(|cx| asked.read(cx).question.is_some())
     };
 
+    // So that the next click on it would ask.
+    desk.click(sign);
+    assert!(desk.chosen().is_some() && !is_asking(&mut desk));
     desk.space(true);
     desk.wait(Duration::from_secs(1));
     beside.is_on_it.set(true);
@@ -828,4 +859,268 @@ async fn the_note_has_its_keys_after_the_command_palette(cx: &mut TestAppContext
     desk.keys("escape");
     assert!(desk.has_keys());
     turns(&mut desk);
+}
+
+#[gpui::test]
+async fn the_first_click_chooses_and_the_next_one_asks(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let formula = desk.formula();
+    let sign = point(formula.left() + px(4.), formula.center().y);
+    desk.click(sign);
+    assert!(!desk.is_asking());
+    let row = desk.chosen();
+    assert_eq!(
+        row.as_deref(),
+        Some(r"J \ddot{\theta} + c \dot{\theta} = P b")
+    );
+    desk.click(sign);
+    assert_eq!(desk.answer(), answered("J", "is the inertia of the gate"));
+
+    // Another sign of the same row needs no more than one click.
+    desk.click(point(formula.right() - px(4.), formula.center().y));
+    assert_eq!(desk.answer(), answered("b", "arm of the push"));
+    desk.keys("escape");
+    assert!(!desk.is_asking());
+    assert_eq!(desk.chosen(), row);
+    desk.keys("escape");
+    assert_eq!(desk.chosen(), None);
+
+    // The second click of a double click is one too.
+    for click_count in [1, 2] {
+        assert!(!desk.is_asking());
+        desk.cx.simulate_event(MouseDownEvent {
+            position: sign,
+            modifiers: Modifiers::none(),
+            button: MouseButton::Left,
+            click_count,
+            first_mouse: false,
+        });
+        desk.cx.simulate_event(MouseUpEvent {
+            position: sign,
+            modifiers: Modifiers::none(),
+            button: MouseButton::Left,
+            click_count,
+        });
+        desk.draw();
+    }
+    assert_eq!(desk.answer(), answered("J", "is the inertia of the gate"));
+
+    // A row in the words of the note is chosen in the same way.
+    desk.keys("escape escape");
+    let below = point(formula.left(), formula.bottom() + px(40.));
+    let words = (0..20).find_map(|line| {
+        desk.click(below + point(px(0.), px(4. * line as f32)));
+        desk.chosen().filter(|row| row.contains("stay"))
+    });
+    assert!(words.is_some() && !desk.is_asking());
+    desk.keys("? enter");
+    assert_eq!(desk.answer(), answered("b", "arm of the push"));
+}
+
+const LEVERS: &str = indoc! {r"
+    # Levers
+
+    $$
+    \begin{aligned}
+    x + a &= b \\
+    y &= b - a \\
+    z &= c
+    \end{aligned}
+    $$
+
+    The numbers of the day:
+
+    $$
+    1 + 2 = 3
+    $$
+
+    That is all.
+"};
+
+const LEVER_NAMES: &str = r#"{ "study": 1, "list": [
+    "x  way of the first lever", "y  way of the second lever", "z  way of the third lever"
+] }"#;
+
+/// The middle of a row of the levers.
+fn lever(desk: &mut Desk, index: usize) -> Point<Pixels> {
+    let formula = desk.formula();
+    let height = formula.size.height * ((index as f32 + 0.5) / 3.);
+    point(formula.center().x, formula.top() + height)
+}
+
+#[gpui::test]
+async fn a_question_is_about_the_chosen_row(cx: &mut TestAppContext) {
+    let mut desk = Desk::open_with(cx, LEVERS, LEVER_NAMES).await;
+    let [second, third] = [1, 2].map(|index| lever(&mut desk, index));
+    desk.click(second);
+    desk.point_at(third);
+    desk.keys("? enter");
+    assert_eq!(desk.answer(), answered("y", "way of the second lever"));
+    desk.keys("escape escape");
+    assert_eq!(desk.chosen(), None);
+
+    // Without a choice it is the row that is pointed at, and the question chooses that.
+    let third = third + point(px(5.), px(0.));
+    desk.point_at(third);
+    desk.keys("? enter");
+    assert_eq!(desk.answer(), answered("z", "way of the third lever"));
+    assert!(desk.chosen().is_some_and(|row| row.starts_with("z &= c")));
+    // And without that the one that was asked last.
+    desk.keys("escape escape");
+    assert_eq!(desk.chosen(), None);
+    desk.keys("? enter");
+    assert_eq!(desk.answer(), answered("z", "way of the third lever"));
+}
+
+#[gpui::test]
+async fn a_row_without_signs_can_be_asked_about(cx: &mut TestAppContext) {
+    let mut desk = Desk::open_with(cx, LEVERS, LEVER_NAMES).await;
+    let note = desk.note.clone();
+    let numbers = desk
+        .cx
+        .update(|_, cx| formulas_on_page(&note, cx).remove(1).picture);
+    desk.click(numbers.center());
+    assert_eq!(desk.chosen().as_deref(), Some("1 + 2 = 3"));
+    desk.keys("?");
+    desk.keys("tab enter");
+    assert!(desk.is_shown("asked-question"));
+    assert_eq!(desk.answer(), None, "no sign of another row is offered");
+    desk.write("y");
+    desk.keys("enter");
+    assert_eq!(desk.answer(), answered("y", "way of the second lever"));
+    // What is kept goes to the words before, and never into the formula.
+    desk.keys("enter");
+    let kept = LEVERS.replace("of the day:", "of the day:[^sz-ask-1]");
+    assert_eq!(
+        desk.text(),
+        format!(
+            "{}\n\n[^sz-ask-1]: $y$ way of the second lever\n",
+            kept.trim_end()
+        )
+    );
+}
+
+#[gpui::test]
+async fn the_row_stays_while_a_question_is_open(cx: &mut TestAppContext) {
+    let far = "Turn it a little more.\n\n".repeat(60);
+    let note = LEVERS.replace("That is all.", &format!("{far}Here $y$ is far away."));
+    let names = r#"{ "study": 1, "list": ["x  far away"] }"#;
+    let mut desk = Desk::open_with(cx, &note, names).await;
+    let second = lever(&mut desk, 1);
+    desk.click(second);
+    let row = desk.chosen();
+    assert!(row.is_some());
+    desk.keys("?");
+    // The arrow gives the page its keys back, and is no step to another row.
+    desk.keys("down");
+    assert_eq!((desk.chosen(), desk.is_asking()), (row.clone(), false));
+    desk.keys("?");
+
+    // Not even a look at the place that says it takes it away.
+    desk.write("x");
+    desk.keys("enter");
+    assert!(desk.answer().is_some());
+    let start = desk.scrolled();
+    desk.space(true);
+    desk.wait(HOLD);
+    assert!(desk.scrolled() > start + 20., "the page is at the place");
+    desk.space(false);
+    assert_eq!((desk.scrolled(), desk.chosen()), (start, row.clone()));
+
+    desk.keys("escape");
+    assert!(!desk.is_asking());
+    assert_eq!(desk.chosen(), row);
+    desk.keys("escape");
+    assert_eq!(desk.chosen(), None);
+}
+
+const BEAM: &str = indoc! {r"
+    # Beam
+
+    The load bends it:
+
+    $$
+    \frac{d^2 M}{dx^2} = - q
+    $$
+
+    That is all.
+"};
+
+/// Where a formula is clicked for a sign, from its left and top in shares of its size.
+fn in_formula(formula: Bounds<Pixels>, across: f32, down: f32) -> Point<Pixels> {
+    formula.origin + point(formula.size.width * across, formula.size.height * down)
+}
+
+#[gpui::test]
+async fn a_second_click_takes_the_whole_derivative(cx: &mut TestAppContext) {
+    let names = r#"{ "study": 1, "list": ["M  bending moment"] }"#;
+    let mut desk = Desk::open_with(cx, BEAM, names).await;
+    let formula = desk.formula();
+    let asked_tex = |desk: &mut Desk| {
+        let asked = desk.asked();
+        desk.cx.read(|cx| {
+            let sign = asked.read(cx).question.as_ref()?.asked.as_ref()?;
+            Some(sign.tex.clone())
+        })
+    };
+    // The last letter over the line.
+    let letter = (0..30)
+        .map(|step| in_formula(formula, 0.02 * step as f32, 0.25))
+        .find(|at| {
+            desk.click_sign(*at);
+            let is_letter = asked_tex(&mut desk).as_deref() == Some("M");
+            desk.keys("escape escape");
+            is_letter
+        })
+        .expect("the letter is there");
+    desk.click_sign(letter);
+    assert_eq!(desk.answer(), answered("M", "bending moment"));
+    desk.click(letter);
+    let whole = Some(r"\frac{d^2 M}{dx^2}".to_string());
+    assert_eq!(asked_tex(&mut desk), whole);
+    assert!(desk.is_shown("asked-general") && desk.is_shown("asked-from"));
+    assert!(!desk.is_shown("asked-silent"));
+    desk.click(letter);
+    assert_eq!(asked_tex(&mut desk).as_deref(), Some("M"));
+    // Enter has nothing of the note to keep.
+    desk.click(letter);
+    desk.keys("enter");
+    assert_eq!(desk.text(), BEAM);
+
+    desk.keys("escape");
+    desk.keys("? enter");
+    assert_eq!(asked_tex(&mut desk).as_deref(), Some("M"));
+    desk.keys("tab enter");
+    assert_eq!(asked_tex(&mut desk), whole);
+    desk.keys("tab enter");
+    assert_eq!(asked_tex(&mut desk).as_deref(), Some("x"));
+}
+
+#[gpui::test]
+async fn the_whole_derivative_is_lit_with_its_letters(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, BEAM).await;
+    desk.keys("? tab");
+    let asked = desk.asked();
+    let note = desk.note.clone();
+    let (whole, letter) = desk.cx.read(|cx| {
+        let asked = asked.read(cx);
+        let drawn = formulas_on_page(&note, cx).remove(0);
+        let cut = asked.cuts[&drawn.source].clone().expect("it can be cut");
+        let question = asked.question.as_ref().expect("a question");
+        let key = question.lit.clone().expect("the whole is lit");
+        assert_eq!(key, r"\frac{d^2M}{dx^2}");
+        (cut.lit_pieces(&key), cut.lit_pieces("M"))
+    });
+    // d, 2, M, the line, d, x and 2, and then "= - q".
+    assert_eq!(
+        whole.iter().filter(|is_lit| **is_lit).count(),
+        7,
+        "{whole:?}"
+    );
+    assert_eq!(
+        whole.iter().filter(|is_lit| !**is_lit).count(),
+        3,
+        "{whole:?}"
+    );
+    assert_eq!(letter.iter().filter(|is_lit| **is_lit).count(), 1);
 }

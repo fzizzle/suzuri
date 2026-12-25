@@ -1,9 +1,11 @@
 //! Asks about signs of an invented note without a window on the desktop, and
 //! keeps the pictures: by night, by day and in a narrow window.
 //!
-//!     asked_stills <folder> [narrow|margin]
+//!     asked_stills <folder> [narrow|margin|derivative|agent|agent-narrow]
 //!
 //! `margin` draws what a look of study has beside the page, with a kept answer and a question.
+//! `derivative` asks about a letter of one and then about the whole.
+//! `agent` asks what the note does not say. A stand-in answers, and nobody is called.
 
 use std::{
     cell::RefCell,
@@ -20,7 +22,7 @@ use clock::FakeSystemClock;
 use editor::Editor;
 use fs::FakeFs;
 use gpui::{
-    AppContext as _, Bounds, Entity, HeadlessAppContext, KeyUpEvent, Keystroke, Modifiers,
+    App, AppContext as _, Bounds, Entity, HeadlessAppContext, KeyUpEvent, Keystroke, Modifiers,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point,
     ScrollDelta, ScrollEvent, Task, UpdateGlobal as _, WindowHandle, point, px, size,
 };
@@ -34,7 +36,8 @@ use markdown_live_preview::{
 use project::{LocalProjectFlags, Project};
 use serde_json::json;
 use settings::SettingsStore;
-use suzuri_asked::HOLD;
+use suzuri_asked::{AgentQuestion, AgentReply, Answerer, HOLD, on_open_chat, set_answerer};
+use suzuri_claude::Problem;
 use workspace::{AppState, MultiWorkspace};
 
 const NOTE: &str = indoc! {r"
@@ -68,6 +71,67 @@ const NOTE: &str = indoc! {r"
     \tau = \frac{m c}{h A}, \qquad T(t) = T_a + \Delta T \, e^{-t / \tau}
     $$
 "};
+
+/// Nothing in it says what its letters are.
+const BEAM: &str = indoc! {r"
+    # Bending a beam
+
+    ## Step 1: From the load to the moment
+
+    The load $q$ on a short piece is carried by the moments at its two ends. Take the piece shorter and shorter:
+
+    $$
+    \frac{\partial^2 M}{\partial x^2} = - q
+    $$
+
+    ## Step 2: From the moment to the bend
+
+    The beam bends most where the moment is largest, and a stiff one bends less:
+
+    $$
+    M = - E I \frac{d^2 w}{dx^2}, \qquad \varphi = \frac{dw}{dx}
+    $$
+
+    That is all for one beam.
+"};
+
+/// It never says what is asked for in its second row.
+const SPRINGS: &str = indoc! {r"
+    # Bar on two springs
+
+    ## Step 1: From the balance to the two rows
+
+    Each node of the bar is in balance. The first one is held, and the load $F$ pulls at the second:
+
+    $$
+    k u_1 - k u_2 = - R
+    $$
+
+    ## Step 2: Solve for the moving end
+
+    The held end does not move, so only one row is left:
+
+    $$
+    k u_2 = F
+    $$
+
+    With a load of $2\,\text{kN}$ that is all there is to find.
+"};
+
+/// Says what the picture needs, after a while.
+struct StandIn(Rc<RefCell<Result<AgentReply, Problem>>>);
+
+impl Answerer for StandIn {
+    fn ask(&self, _: AgentQuestion, cx: &mut App) -> Task<Result<AgentReply, Problem>> {
+        let reply = self.0.borrow().clone();
+        cx.spawn(async move |cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1500))
+                .await;
+            reply
+        })
+    }
+}
 
 /// The reason for its second formula is far below, and an answer is kept to the words before that.
 fn tank() -> String {
@@ -304,6 +368,8 @@ fn main() -> Result<()> {
     let files = json!({
         "Plate.md": NOTE,
         "Plate.study": study.to_string(),
+        "Beam.md": BEAM,
+        "Springs.md": SPRINGS,
         "Tank.md": tank(),
         "Tank.study": TANK_STUDY,
     });
@@ -343,8 +409,14 @@ fn main() -> Result<()> {
     let part = std::env::args().nth(2);
     let is_narrow = part.as_deref() == Some("narrow");
     let is_margin = part.as_deref() == Some("margin");
+    let is_agent = part.as_deref() == Some("agent");
+    let is_agent_narrow = part.as_deref() == Some("agent-narrow");
     let size = if is_narrow {
         size(px(640.), px(720.))
+    } else if is_agent_narrow {
+        size(px(700.), px(720.))
+    } else if is_agent {
+        size(px(1280.), px(720.))
     } else if is_margin {
         size(px(1320.), px(614.))
     } else {
@@ -383,6 +455,109 @@ fn main() -> Result<()> {
         studio.key("escape");
         studio.go_on(1200);
         studio.keep("m4-the-page-again.png")?;
+        return Ok(());
+    }
+    if part.as_deref() == Some("derivative") {
+        studio.read(&notes.join("Beam.md"))?;
+        for theme in ["dark", "light"] {
+            if theme == "light" {
+                studio.wear("Suzuri Light");
+            }
+            let formula = studio.formula(0);
+            studio.point_at(formula.center() + point(px(3.), px(0.)));
+            studio.point_at(formula.center());
+            studio.key("?");
+            studio.key("tab");
+            studio.go_on(600);
+            studio.keep(&format!("d1-the-whole-is-lit-{theme}.png"))?;
+            studio.key("enter");
+            studio.go_on(1200);
+            studio.keep(&format!("d2-in-general-{theme}.png"))?;
+            studio.key("shift-tab");
+            studio.go_on(600);
+            studio.keep(&format!("d3-the-letter-is-lit-{theme}.png"))?;
+            studio.key("escape");
+            studio.go_on(600);
+            studio.keep(&format!("d4-the-row-stays-chosen-{theme}.png"))?;
+            studio.key("escape");
+            studio.go_on(600);
+        }
+        return Ok(());
+    }
+    if is_agent || is_agent_narrow {
+        let next = Rc::new(RefCell::new(Ok(AgentReply::Unsure)));
+        let stand_in = Rc::new(StandIn(next.clone()));
+        studio.cx.update(|cx| {
+            set_answerer(stand_in, cx);
+            // Only its line is drawn here.
+            on_open_chat(cx, Rc::new(|_, _, _| {}));
+        });
+        studio.read(&notes.join("Springs.md"))?;
+        let says = AgentReply::Says {
+            name: Some("displacement of node 2".into()),
+            text: "The displacement of node 2, the unknown the rows are solved for.".into(),
+        };
+        // Later than any picture is made.
+        let tomorrow = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs() as i64
+            + 24 * 3600;
+        let limit = Problem::Limit {
+            until: Some(tomorrow),
+        };
+        // What the agent said is remembered for as long as this runs, so each answer comes after
+        // the errors, and in both themes at once.
+        let replies = [
+            ("not-installed", Err(Problem::NotInstalled)),
+            ("not-signed-in", Err(Problem::SignedOut)),
+            ("offline", Err(Problem::Offline)),
+            ("limit", Err(limit)),
+            ("no-answer", Err(Problem::Busy)),
+            ("answer", Ok(says)),
+            // About the first sign.
+            ("unsure", Ok(AgentReply::Unsure)),
+        ];
+        let wide = if is_agent { "" } else { "narrow-" };
+        let both = |studio: &mut Studio, name: &str| -> Result<()> {
+            for (theme, title) in [("light", "Suzuri Light"), ("dark", "Suzuri Dark")] {
+                studio.wear(title);
+                studio.go_on(200);
+                studio.keep(&format!("{wide}{name}-{theme}.png"))?;
+            }
+            Ok(())
+        };
+        let formula = studio.formula(1);
+        for (index, (name, reply)) in replies.iter().enumerate() {
+            *next.borrow_mut() = reply.clone();
+            studio.point_at(formula.center() + point(px(3.), px(0.)));
+            studio.point_at(formula.center());
+            studio.key("?");
+            if *name != "unsure" {
+                studio.key("tab");
+            }
+            studio.key("enter");
+            if index == 0 {
+                studio.go_on(700);
+                both(&mut studio, "a0-asks")?;
+            }
+            studio.go_on(2600);
+            both(&mut studio, &format!("a{}-{name}", index + 1))?;
+            if *name == "answer" {
+                studio.key("enter");
+                studio.go_on(600);
+                both(&mut studio, "k1-just-kept")?;
+                studio.key("escape");
+                studio.key("?");
+                studio.key("tab");
+                studio.key("enter");
+                studio.go_on(600);
+                both(&mut studio, "k2-kept-before")?;
+                studio.key("escape");
+                studio.act(editor::actions::Undo);
+            }
+            studio.key("escape");
+            studio.go_on(600);
+        }
         return Ok(());
     }
     studio.read(&notes.join("Plate.md"))?;
@@ -437,7 +612,10 @@ fn main() -> Result<()> {
     // The next one the page has to be turned for.
     studio.scroll(-160.);
     let last = studio.formula(2);
-    studio.click(point(last.left() + px(4.), last.center().y));
+    // The first click chooses the row.
+    for _ in 0..2 {
+        studio.click(point(last.left() + px(4.), last.center().y));
+    }
     studio.go_on(1200);
     studio.keep("08-clicked-by-day.png")?;
     studio.key("enter");

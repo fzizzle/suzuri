@@ -807,6 +807,14 @@ fn main() {
         suzuri_paper::init(cx); // SUZURI
         suzuri_lamp::init(cx); // SUZURI
         suzuri_asked::init(cx); // SUZURI
+        // SUZURI: who answers what a note does not say, and the chat about it.
+        suzuri_asked::set_answerer(Rc::new(suzuri_asked::AskClaude), cx);
+        suzuri_asked::on_open_chat(
+            cx,
+            Rc::new(|about, window, cx| {
+                agent_ui::open_chat_about_note(&about.note, about.message(), window, cx);
+            }),
+        );
         tabular_data_preview::init(cx);
         svg_preview::init(cx);
         onboarding::init(cx);

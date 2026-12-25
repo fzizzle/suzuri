@@ -718,6 +718,12 @@
     },
   },
   {
+    "context": "SuzuriAsked && asked_answered",
+    "bindings": {
+      "a": "asked::OpenChat",
+    },
+  },
+  {
     "context": "(Editor && markdown_reading) > Markdown",
     "bindings": {
       "copy": "markdown::CopyAsMarkdown",
