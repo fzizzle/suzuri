@@ -1,0 +1,1268 @@
+//! Resolves CSS custom properties, `@media`, `currentColor`, `light-dark()`,
+//! and `<style>` rules in an SVG document into plain XML attributes.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::Range;
+
+use usvg::roxmltree::{Document, Node, ParsingOptions};
+
+use crate::style::{self, Declaration, RawRule};
+use crate::{PageColors, hsla_to_hex};
+
+const MAX_NODES: usize = 100_000;
+const MAX_RULE_ELEMENT_PRODUCT: usize = 4_000_000;
+const MAX_VAR_DEPTH: usize = 16;
+/// Names that lead to each other several times grow without end: a value that
+/// needs more replacements than this counts as unreadable.
+const MAX_VAR_REPLACEMENTS: usize = 256;
+const MAX_VALUE_LEN: usize = 8 * 1024;
+/// Elements are walked through by recursion, which a deeper file would overflow.
+const MAX_ELEMENT_DEPTH: usize = 256;
+
+/// Resolves CSS variables, `@media`, `currentColor`, `light-dark()`, and `:root`
+/// rules in `svg` for `page`, writing plain attributes and removing `<style>` and
+/// `class`. Returns `None` when nothing in `svg` needs resolving or `svg` is
+/// unreadable or exceeds the safety limits.
+pub fn resolve(svg: &str, page: &PageColors) -> Option<String> {
+    if !might_need_resolve(svg) {
+        return None;
+    }
+    let options = ParsingOptions {
+        allow_dtd: true,
+        ..ParsingOptions::default()
+    };
+    let doc = Document::parse_with_options(svg, options).ok()?;
+    if !needs_resolve(svg, &doc) || is_too_deep(&doc) {
+        return None;
+    }
+    resolve_document(svg, &doc, page)
+}
+
+/// Whether elements stand deeper in each other than they can be walked through.
+fn is_too_deep(doc: &Document<'_>) -> bool {
+    let mut depth = 0usize;
+    let mut open = vec![doc.root_element().children()];
+    while let Some(children) = open.last_mut() {
+        match children.next() {
+            Some(child) if child.is_element() => {
+                depth = depth.max(open.len());
+                if depth > MAX_ELEMENT_DEPTH {
+                    return true;
+                }
+                open.push(child.children());
+            }
+            Some(_) => {}
+            None => {
+                open.pop();
+            }
+        }
+    }
+    false
+}
+
+/// Runs the full CSS cascade whenever `<style>`, `style=`, or any dynamic CSS
+/// syntax is present, returning `Some((expanded, had_dynamic_rules))`.
+/// Returns `None` if the document is invalid or exceeds safety limits.
+pub(crate) fn cascade_for_fit(svg: &str, page: &PageColors) -> Option<(String, bool)> {
+    let options = ParsingOptions {
+        allow_dtd: true,
+        ..ParsingOptions::default()
+    };
+    let doc = Document::parse_with_options(svg, options).ok()?;
+    if doc.root_element().tag_name().name() != "svg" || is_too_deep(&doc) {
+        return None;
+    }
+    let dynamic = needs_resolve(svg, &doc);
+    if dynamic || might_need_resolve(svg) {
+        let expanded = resolve_document(svg, &doc, page)?;
+        Some((expanded, dynamic))
+    } else {
+        if doc.descendants().count() > MAX_NODES {
+            return None;
+        }
+        Some((svg.to_string(), false))
+    }
+}
+
+fn might_need_resolve(svg: &str) -> bool {
+    contains_ascii_ignore_case(svg, "var(")
+        || contains_ascii_ignore_case(svg, "@media")
+        || contains_ascii_ignore_case(svg, "currentcolor")
+        || contains_ascii_ignore_case(svg, "light-dark(")
+        || contains_ascii_ignore_case(svg, ":root")
+        || contains_ascii_ignore_case(svg, "<style")
+        || contains_ascii_ignore_case(svg, "style=")
+}
+
+fn needs_resolve(svg: &str, doc: &Document<'_>) -> bool {
+    if contains_ascii_ignore_case(svg, "var(")
+        || contains_ascii_ignore_case(svg, "@media")
+        || contains_ascii_ignore_case(svg, "currentcolor")
+        || contains_ascii_ignore_case(svg, "light-dark(")
+        || contains_ascii_ignore_case(svg, ":root")
+    {
+        return true;
+    }
+
+    for node in doc.descendants() {
+        if !node.is_element() {
+            continue;
+        }
+        if is_css_style_element(node) {
+            if let Some(text) = node.text() {
+                if text.contains("--") {
+                    return true;
+                }
+            }
+        }
+        if let Some(style_attr) = node.attribute("style") {
+            if style_attr.contains("--") {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
+fn resolve_document(svg: &str, doc: &Document<'_>, page: &PageColors) -> Option<String> {
+    let mut node_count = 0usize;
+    let mut element_count = 0usize;
+    let mut raw_rules: Vec<RawRule> = Vec::new();
+    let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+
+    for node in doc.descendants() {
+        node_count += 1;
+        if node_count > MAX_NODES {
+            return None;
+        }
+        if node.is_element() {
+            if is_css_style_element(node) {
+                if let Some(text) = node.text() {
+                    raw_rules.extend(style::parse_stylesheet(text, page));
+                }
+                edits.push((node.range(), String::new()));
+            } else {
+                element_count += 1;
+            }
+        }
+    }
+
+    let mut compiled_rules = Vec::new();
+    let mut order = 0usize;
+    for rule in &raw_rules {
+        for sel_text in &rule.selectors {
+            if let Some(selector) = simplecss::Selector::parse(sel_text) {
+                let specificity = selector.specificity();
+                compiled_rules.push(CompiledRule {
+                    selector,
+                    specificity,
+                    order,
+                    declarations: &rule.declarations,
+                });
+                order += 1;
+            }
+        }
+    }
+
+    if compiled_rules.len().saturating_mul(element_count) > MAX_RULE_ELEMENT_PRODUCT {
+        return None;
+    }
+
+    let ctx = ResolveContext {
+        svg,
+        page,
+        page_ground_hex: hsla_to_hex(page.ground),
+        page_ink_hex: hsla_to_hex(page.ink),
+        rules: &compiled_rules,
+    };
+
+    let root = doc.root_element();
+    if root.tag_name().name() != "svg" {
+        return None;
+    }
+
+    let empty_vars = HashMap::new();
+    walk_element(root, &empty_vars, None, &ctx, &mut edits);
+
+    Some(apply_edits(svg, edits))
+}
+
+struct CompiledRule<'a> {
+    selector: simplecss::Selector<'a>,
+    specificity: [u8; 3],
+    order: usize,
+    declarations: &'a [Declaration],
+}
+
+struct ResolveContext<'a> {
+    svg: &'a str,
+    page: &'a PageColors,
+    page_ground_hex: String,
+    page_ink_hex: String,
+    rules: &'a [CompiledRule<'a>],
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Priority {
+    tier: u8,
+    specificity: [u8; 3],
+    order: usize,
+}
+
+#[derive(Clone)]
+struct Candidate {
+    priority: Priority,
+    value: String,
+    from_existing_attr: bool,
+}
+
+fn walk_element(
+    node: Node<'_, '_>,
+    inherited_vars: &HashMap<String, String>,
+    inherited_color: Option<&str>,
+    ctx: &ResolveContext<'_>,
+    edits: &mut Vec<(Range<usize>, String)>,
+) {
+    if is_css_style_element(node) {
+        return;
+    }
+
+    let mut custom_candidates: HashMap<String, Vec<Candidate>> = HashMap::new();
+    let mut prop_candidates: HashMap<String, Vec<Candidate>> = HashMap::new();
+    let mut existing_attrs: HashMap<&str, (Range<usize>, &str)> = HashMap::new();
+    let mut class_range: Option<Range<usize>> = None;
+    let mut style_range: Option<Range<usize>> = None;
+    let mut inline_decls: Vec<Declaration> = Vec::new();
+
+    for (attr_idx, attr) in node.attributes().enumerate() {
+        if attr.namespace().is_some() {
+            continue;
+        }
+        let name = attr.name();
+        if name == "class" {
+            class_range = Some(attr.range());
+            continue;
+        }
+        if name == "style" {
+            style_range = Some(attr.range());
+            inline_decls = style::parse_declarations(attr.value());
+            continue;
+        }
+        existing_attrs.insert(name, (attr.range(), attr.value()));
+        if is_presentation_attr(name) {
+            prop_candidates
+                .entry(name.to_string())
+                .or_default()
+                .push(Candidate {
+                    priority: Priority {
+                        tier: 0,
+                        specificity: [0, 0, 0],
+                        order: attr_idx,
+                    },
+                    value: attr.value().to_string(),
+                    from_existing_attr: true,
+                });
+        }
+    }
+
+    let xml_el = XmlElement(node);
+    let mut decl_seq = 0usize;
+    for rule in ctx.rules {
+        if rule.selector.matches(&xml_el) {
+            for decl in rule.declarations {
+                let tier = if decl.important { 3 } else { 1 };
+                let candidate = Candidate {
+                    priority: Priority {
+                        tier,
+                        specificity: rule.specificity,
+                        order: rule.order * 10_000 + decl_seq,
+                    },
+                    value: decl.value.clone(),
+                    from_existing_attr: false,
+                };
+                decl_seq += 1;
+                if decl.name.starts_with("--") {
+                    custom_candidates
+                        .entry(decl.name.clone())
+                        .or_default()
+                        .push(candidate);
+                } else if is_presentation_attr(&decl.name) {
+                    prop_candidates
+                        .entry(decl.name.clone())
+                        .or_default()
+                        .push(candidate);
+                }
+            }
+        }
+    }
+
+    for (idx, decl) in inline_decls.into_iter().enumerate() {
+        let tier = if decl.important { 4 } else { 2 };
+        let candidate = Candidate {
+            priority: Priority {
+                tier,
+                specificity: [0, 0, 0],
+                order: idx,
+            },
+            value: decl.value,
+            from_existing_attr: false,
+        };
+        if decl.name.starts_with("--") {
+            custom_candidates
+                .entry(decl.name)
+                .or_default()
+                .push(candidate);
+        } else if is_presentation_attr(&decl.name) {
+            prop_candidates
+                .entry(decl.name)
+                .or_default()
+                .push(candidate);
+        }
+    }
+
+    // Build custom property environment for this element.
+    let mut raw_vars = inherited_vars.clone();
+    let mut newly_defined = Vec::new();
+    for (name, mut cands) in custom_candidates {
+        cands.sort_by(|a, b| b.priority.cmp(&a.priority));
+        if let Some(winner) = cands.into_iter().next() {
+            raw_vars.insert(name.clone(), winner.value);
+            newly_defined.push(name);
+        }
+    }
+    let mut elem_vars = raw_vars.clone();
+    for name in newly_defined {
+        if let Some(raw_val) = raw_vars.get(&name) {
+            let mut visiting = vec![name.clone()];
+            let mut budget = MAX_VAR_REPLACEMENTS;
+            match resolve_value(raw_val, &raw_vars, ctx, 0, &mut visiting, &mut budget) {
+                Some(resolved) => {
+                    elem_vars.insert(name, resolved);
+                }
+                None => {
+                    elem_vars.remove(&name);
+                }
+            }
+        }
+    }
+
+    // Resolve each property by descending cascade priority.
+    let mut resolved_props: BTreeMap<String, (String, Priority, bool)> = BTreeMap::new();
+    let mut dropped_existing: HashSet<&str> = HashSet::new();
+
+    for (name, mut cands) in prop_candidates {
+        cands.sort_by(|a, b| b.priority.cmp(&a.priority));
+        let mut chosen = None;
+        for cand in cands {
+            let mut visiting = Vec::new();
+            let mut budget = MAX_VAR_REPLACEMENTS;
+            if let Some(val) =
+                resolve_value(&cand.value, &elem_vars, ctx, 0, &mut visiting, &mut budget)
+            {
+                chosen = Some((val, cand.priority, cand.from_existing_attr));
+                break;
+            }
+        }
+        match chosen {
+            Some(winner) => {
+                resolved_props.insert(name, winner);
+            }
+            None => {
+                if let Some((orig_name, _)) = existing_attrs.get_key_value(name.as_str()) {
+                    dropped_existing.insert(orig_name);
+                }
+            }
+        }
+    }
+
+    // Determine effective `color` on this element for `currentColor`.
+    let elem_color_owned: Option<String> = match resolved_props.get("color") {
+        Some((val, _, _))
+            if !val.eq_ignore_ascii_case("inherit")
+                && !val.eq_ignore_ascii_case("currentcolor") =>
+        {
+            Some(val.clone())
+        }
+        _ => inherited_color.map(str::to_string),
+    };
+    let effective_color = elem_color_owned.as_deref().unwrap_or(&ctx.page_ink_hex);
+
+    // Replace `currentColor` in all resolved properties.
+    for (name, (val, _, from_existing)) in &mut resolved_props {
+        if name == "color" && val.eq_ignore_ascii_case("currentcolor") {
+            let replacement = inherited_color.unwrap_or(&ctx.page_ink_hex).to_string();
+            if *val != replacement {
+                *val = replacement;
+                *from_existing = false;
+            }
+            continue;
+        }
+        if contains_ascii_ignore_case(val, "currentcolor") {
+            let replaced = replace_current_color(val, effective_color);
+            if replaced != *val {
+                *val = replaced;
+                *from_existing = false;
+            }
+        }
+    }
+
+    // Partition into style-only properties vs plain XML attributes.
+    let font_shorthand_prio = resolved_props.get("font").map(|(_, p, _)| *p);
+    let marker_shorthand_prio = resolved_props.get("marker").map(|(_, p, _)| *p);
+
+    let mut style_entries: Vec<(Priority, String, String)> = Vec::new();
+    let mut plain_attrs: Vec<(String, String)> = Vec::new();
+    let mut remove_ranges: Vec<Range<usize>> = Vec::new();
+
+    if let Some(range) = class_range {
+        remove_ranges.push(range);
+    }
+    if let Some(range) = style_range {
+        remove_ranges.push(range);
+    }
+    for name in &dropped_existing {
+        if let Some((range, _)) = existing_attrs.get(name) {
+            remove_ranges.push(range.clone());
+        }
+    }
+
+    for (name, (val, prio, from_existing)) in resolved_props {
+        let is_style_only = is_style_only_prop(&name)
+            || font_shorthand_prio.is_some_and(|fp| is_font_longhand(&name) && prio > fp)
+            || marker_shorthand_prio.is_some_and(|mp| is_marker_longhand(&name) && prio > mp);
+
+        if font_shorthand_prio.is_some_and(|fp| is_font_longhand(&name) && prio < fp)
+            || marker_shorthand_prio.is_some_and(|mp| is_marker_longhand(&name) && prio < mp)
+        {
+            if let Some((range, _)) = existing_attrs.get(name.as_str()) {
+                remove_ranges.push(range.clone());
+            }
+            continue;
+        }
+
+        if is_style_only {
+            if let Some((range, _)) = existing_attrs.get(name.as_str()) {
+                remove_ranges.push(range.clone());
+            }
+            style_entries.push((prio, name, val));
+            continue;
+        }
+
+        if let Some((range, orig_val)) = existing_attrs.get(name.as_str()) {
+            if from_existing && *orig_val == val {
+                continue;
+            }
+            remove_ranges.push(range.clone());
+        }
+        plain_attrs.push((name, val));
+    }
+
+    for range in remove_ranges {
+        let expanded = expand_leading_space(ctx.svg, range);
+        edits.push((expanded, String::new()));
+    }
+
+    if !plain_attrs.is_empty() || !style_entries.is_empty() {
+        if let Some(insert_pos) = opening_tag_insert_pos(ctx.svg, node.range().start) {
+            let mut inserted = String::new();
+            for (name, val) in plain_attrs {
+                inserted.push(' ');
+                inserted.push_str(&name);
+                inserted.push_str("=\"");
+                push_xml_attr_escaped(&mut inserted, &val);
+                inserted.push('"');
+            }
+            if !style_entries.is_empty() {
+                style_entries.sort_by_key(|(prio, _, _)| *prio);
+                inserted.push_str(" style=\"");
+                for (idx, (_, name, val)) in style_entries.into_iter().enumerate() {
+                    if idx > 0 {
+                        inserted.push(';');
+                    }
+                    inserted.push_str(&name);
+                    inserted.push(':');
+                    push_xml_attr_escaped(&mut inserted, &val);
+                }
+                inserted.push('"');
+            }
+            edits.push((insert_pos..insert_pos, inserted));
+        }
+    }
+
+    for child in node.children() {
+        if child.is_element() {
+            walk_element(child, &elem_vars, elem_color_owned.as_deref(), ctx, edits);
+        }
+    }
+}
+
+fn resolve_value(
+    raw: &str,
+    vars: &HashMap<String, String>,
+    ctx: &ResolveContext<'_>,
+    depth: usize,
+    visiting: &mut Vec<String>,
+    budget: &mut usize,
+) -> Option<String> {
+    let step1 = resolve_light_dark(raw, ctx.page)?;
+    let step2 = resolve_vars(&step1, vars, ctx, depth, visiting, budget)?;
+    let step3 = resolve_light_dark(&step2, ctx.page)?;
+    Some(step3)
+}
+
+fn resolve_vars(
+    input: &str,
+    vars: &HashMap<String, String>,
+    ctx: &ResolveContext<'_>,
+    depth: usize,
+    visiting: &mut Vec<String>,
+    budget: &mut usize,
+) -> Option<String> {
+    if depth > MAX_VAR_DEPTH {
+        return None;
+    }
+    if !contains_ascii_ignore_case(input, "var(") {
+        return Some(input.to_string());
+    }
+
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+
+    while i < bytes.len() {
+        if matches!(bytes[i], b'"' | b'\'') {
+            let quote = bytes[i];
+            let start = i;
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i = (i + 2).min(bytes.len());
+                    continue;
+                }
+                if bytes[i] == quote {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            out.push_str(&input[start..i]);
+            continue;
+        }
+
+        if i + 4 <= bytes.len()
+            && bytes[i..i + 4].eq_ignore_ascii_case(b"var(")
+            && (i == 0 || !is_ident_char(bytes[i - 1]))
+        {
+            *budget = budget.checked_sub(1)?;
+            let close = find_matching_paren(input, i + 3)?;
+            let inner = &input[i + 4..close];
+            let (var_name, fallback) = match find_top_level_comma(inner) {
+                Some(comma) => (inner[..comma].trim(), Some(inner[comma + 1..].trim())),
+                None => (inner.trim(), None),
+            };
+            if !var_name.starts_with("--") || var_name.len() <= 2 {
+                return None;
+            }
+
+            let resolved = if var_name == "--page" || var_name == "--paper" {
+                ctx.page_ground_hex.clone()
+            } else if visiting.iter().any(|v| v == var_name) {
+                return None;
+            } else if let Some(val) = vars.get(var_name) {
+                visiting.push(var_name.to_string());
+                let res = resolve_value(val, vars, ctx, depth + 1, visiting, budget);
+                visiting.pop();
+                match res {
+                    Some(v) => v,
+                    None => match fallback {
+                        Some(fb) => resolve_value(fb, vars, ctx, depth + 1, visiting, budget)?,
+                        None => return None,
+                    },
+                }
+            } else if let Some(fb) = fallback {
+                resolve_value(fb, vars, ctx, depth + 1, visiting, budget)?
+            } else if var_name == "--ink" || var_name == "--text-normal" {
+                ctx.page_ink_hex.clone()
+            } else {
+                return None;
+            };
+
+            out.push_str(&resolved);
+            if out.len() > MAX_VALUE_LEN {
+                return None;
+            }
+            i = close + 1;
+            continue;
+        }
+
+        let ch = input[i..].chars().next()?;
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+
+    Some(out)
+}
+
+fn resolve_light_dark(input: &str, page: &PageColors) -> Option<String> {
+    if !contains_ascii_ignore_case(input, "light-dark(") {
+        return Some(input.to_string());
+    }
+
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+
+    while i < bytes.len() {
+        if matches!(bytes[i], b'"' | b'\'') {
+            let quote = bytes[i];
+            let start = i;
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i = (i + 2).min(bytes.len());
+                    continue;
+                }
+                if bytes[i] == quote {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            out.push_str(&input[start..i]);
+            continue;
+        }
+
+        if i + 11 <= bytes.len()
+            && bytes[i..i + 11].eq_ignore_ascii_case(b"light-dark(")
+            && (i == 0 || !is_ident_char(bytes[i - 1]))
+        {
+            let close = find_matching_paren(input, i + 10)?;
+            let inner = &input[i + 11..close];
+            let comma = find_top_level_comma(inner)?;
+            let light_arg = inner[..comma].trim();
+            let dark_arg = inner[comma + 1..].trim();
+            if find_top_level_comma(dark_arg).is_some() {
+                return None;
+            }
+            let picked = if page.is_dark() { dark_arg } else { light_arg };
+            let resolved = resolve_light_dark(picked, page)?;
+            out.push_str(&resolved);
+            i = close + 1;
+            continue;
+        }
+
+        let ch = input[i..].chars().next()?;
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+
+    Some(out)
+}
+
+fn replace_current_color(input: &str, replacement: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if i + 12 <= bytes.len() && bytes[i..i + 12].eq_ignore_ascii_case(b"currentcolor") {
+            let before_ok = i == 0 || !is_ident_char(bytes[i - 1]);
+            let after_ok = i + 12 == bytes.len() || !is_ident_char(bytes[i + 12]);
+            if before_ok && after_ok {
+                out.push_str(replacement);
+                i += 12;
+                continue;
+            }
+        }
+        let ch = input[i..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn find_matching_paren(input: &str, open_paren: usize) -> Option<usize> {
+    let bytes = input.as_bytes();
+    let mut depth = 0usize;
+    let mut i = open_paren;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' | b'\'' => {
+                let quote = bytes[i];
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i = (i + 2).min(bytes.len());
+                        continue;
+                    }
+                    if bytes[i] == quote {
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            b'(' => depth += 1,
+            b')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn find_top_level_comma(input: &str) -> Option<usize> {
+    let bytes = input.as_bytes();
+    let mut depth = 0usize;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' | b'\'' => {
+                let quote = bytes[i];
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i = (i + 2).min(bytes.len());
+                        continue;
+                    }
+                    if bytes[i] == quote {
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            b',' if depth == 0 => return Some(i),
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+pub(crate) fn opening_tag_insert_pos(svg: &str, tag_start: usize) -> Option<usize> {
+    let bytes = svg.as_bytes();
+    let mut i = tag_start;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' | b'\'' => {
+                let quote = bytes[i];
+                i += 1;
+                while i < bytes.len() && bytes[i] != quote {
+                    i += 1;
+                }
+            }
+            b'>' => {
+                return if i > tag_start && bytes[i - 1] == b'/' {
+                    Some(i - 1)
+                } else {
+                    Some(i)
+                };
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+pub(crate) fn expand_leading_space(svg: &str, range: Range<usize>) -> Range<usize> {
+    let bytes = svg.as_bytes();
+    if range.start > 0 && bytes[range.start - 1].is_ascii_whitespace() {
+        (range.start - 1)..range.end
+    } else {
+        range
+    }
+}
+
+pub(crate) fn apply_edits(svg: &str, mut edits: Vec<(Range<usize>, String)>) -> String {
+    edits.sort_by_key(|(range, _)| (range.start, range.end));
+    let mut out = String::with_capacity(svg.len());
+    let mut cursor = 0usize;
+    for (range, replacement) in edits {
+        if range.start < cursor {
+            continue;
+        }
+        out.push_str(&svg[cursor..range.start]);
+        out.push_str(&replacement);
+        cursor = range.end;
+    }
+    out.push_str(&svg[cursor..]);
+    out
+}
+
+fn push_xml_attr_escaped(out: &mut String, value: &str) {
+    for ch in value.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            _ => out.push(ch),
+        }
+    }
+}
+
+fn is_css_style_element(node: Node<'_, '_>) -> bool {
+    if node.tag_name().name() != "style" {
+        return false;
+    }
+    matches!(node.attribute("type"), None | Some("text/css"))
+}
+
+fn is_style_only_prop(name: &str) -> bool {
+    matches!(
+        name,
+        "font" | "marker" | "mix-blend-mode" | "isolation" | "font-kerning"
+    )
+}
+
+fn is_font_longhand(name: &str) -> bool {
+    matches!(
+        name,
+        "font-style"
+            | "font-variant"
+            | "font-weight"
+            | "font-stretch"
+            | "font-size"
+            | "font-family"
+            | "line-height"
+            | "font-size-adjust"
+    )
+}
+
+fn is_marker_longhand(name: &str) -> bool {
+    matches!(name, "marker-start" | "marker-mid" | "marker-end")
+}
+
+fn is_presentation_attr(name: &str) -> bool {
+    matches!(
+        name,
+        "alignment-baseline"
+            | "baseline-shift"
+            | "clip-path"
+            | "clip-rule"
+            | "color"
+            | "color-interpolation"
+            | "color-interpolation-filters"
+            | "direction"
+            | "display"
+            | "dominant-baseline"
+            | "fill"
+            | "fill-opacity"
+            | "fill-rule"
+            | "filter"
+            | "flood-color"
+            | "flood-opacity"
+            | "font"
+            | "font-family"
+            | "font-kerning"
+            | "font-optical-sizing"
+            | "font-size"
+            | "font-size-adjust"
+            | "font-stretch"
+            | "font-style"
+            | "font-variant"
+            | "font-weight"
+            | "image-rendering"
+            | "isolation"
+            | "kerning"
+            | "letter-spacing"
+            | "lighting-color"
+            | "marker"
+            | "marker-end"
+            | "marker-mid"
+            | "marker-start"
+            | "mask"
+            | "mix-blend-mode"
+            | "opacity"
+            | "overflow"
+            | "paint-order"
+            | "shape-rendering"
+            | "stop-color"
+            | "stop-opacity"
+            | "stroke"
+            | "stroke-dasharray"
+            | "stroke-dashoffset"
+            | "stroke-linecap"
+            | "stroke-linejoin"
+            | "stroke-miterlimit"
+            | "stroke-opacity"
+            | "stroke-width"
+            | "text-anchor"
+            | "text-decoration"
+            | "text-rendering"
+            | "unicode-bidi"
+            | "vector-effect"
+            | "visibility"
+            | "word-spacing"
+            | "writing-mode"
+    )
+}
+
+fn is_ident_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'-' || b == b'_'
+}
+
+fn contains_ascii_ignore_case(haystack: &str, needle: &str) -> bool {
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    if n.len() > h.len() {
+        return false;
+    }
+    h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
+}
+
+struct XmlElement<'a, 'input: 'a>(Node<'a, 'input>);
+
+impl simplecss::Element for XmlElement<'_, '_> {
+    fn parent_element(&self) -> Option<Self> {
+        self.0.parent_element().map(XmlElement)
+    }
+
+    fn prev_sibling_element(&self) -> Option<Self> {
+        self.0.prev_sibling_element().map(XmlElement)
+    }
+
+    fn has_local_name(&self, name: &str) -> bool {
+        self.0.tag_name().name() == name
+    }
+
+    fn attribute_matches(
+        &self,
+        local_name: &str,
+        operator: simplecss::AttributeOperator<'_>,
+    ) -> bool {
+        match self.0.attribute(local_name) {
+            Some(value) => operator.matches(value),
+            None => false,
+        }
+    }
+
+    fn pseudo_class_matches(&self, class: simplecss::PseudoClass<'_>) -> bool {
+        match class {
+            simplecss::PseudoClass::FirstChild => self.prev_sibling_element().is_none(),
+            _ => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::rgb;
+    use usvg::roxmltree::Document;
+
+    use super::*;
+
+    fn dark_page() -> PageColors {
+        PageColors {
+            ground: rgb(0x121314).into(),
+            ink: rgb(0xe4e3ec).into(),
+            strength: 1.0,
+            is_print: false,
+        }
+    }
+
+    fn light_page() -> PageColors {
+        PageColors {
+            ground: rgb(0xffffff).into(),
+            ink: rgb(0x1b1b2b).into(),
+            strength: 1.0,
+            is_print: false,
+        }
+    }
+
+    #[test]
+    fn a_name_in_the_root_rule_does_not_lose_the_rest_of_it() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+<style>svg{--ink:#e4e3ec;fill:none;stroke:var(--ink)}</style>
+<path d="M0 0L10 10"/>
+</svg>"#;
+        let out = resolve(svg, &dark_page()).expect("should resolve");
+        assert!(!out.contains("<style"));
+        let doc = Document::parse(&out).expect("valid XML");
+        let root = doc.root_element();
+        assert_eq!(root.attribute("fill"), Some("none"));
+        assert_eq!(root.attribute("stroke"), Some("#e4e3ec"));
+    }
+
+    #[test]
+    fn the_rules_for_a_light_page_count_only_there() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+<style>
+svg{--ink:#e4e3ec;stroke:var(--ink)}
+@media (prefers-color-scheme:light){svg{--ink:#1b1b2b}}
+</style>
+<path d="M0 0L10 10"/>
+</svg>"#;
+        let on_dark = resolve(svg, &dark_page()).expect("dark resolves");
+        let on_light = resolve(svg, &light_page()).expect("light resolves");
+
+        let dark_doc = Document::parse(&on_dark).expect("valid XML");
+        let light_doc = Document::parse(&on_light).expect("valid XML");
+        assert_eq!(dark_doc.root_element().attribute("stroke"), Some("#e4e3ec"));
+        assert_eq!(
+            light_doc.root_element().attribute("stroke"),
+            Some("#1b1b2b")
+        );
+    }
+
+    #[test]
+    fn paper_has_the_colour_of_the_page() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+<style>
+svg{--page:#1c1d28;--paper:#eeeff8}
+.a{fill:var(--page)}
+.b{fill:var(--paper)}
+</style>
+<rect id="a" class="a" width="10" height="10"/>
+<rect id="b" class="b" width="10" height="10"/>
+</svg>"#;
+        let on_dark = resolve(svg, &dark_page()).expect("resolves");
+        let doc = Document::parse(&on_dark).expect("valid XML");
+        let a = doc
+            .descendants()
+            .find(|n| n.attribute("id") == Some("a"))
+            .unwrap();
+        let b = doc
+            .descendants()
+            .find(|n| n.attribute("id") == Some("b"))
+            .unwrap();
+        assert_eq!(a.attribute("fill"), Some("#121314"));
+        assert_eq!(b.attribute("fill"), Some("#121314"));
+    }
+
+    #[test]
+    fn an_unknown_name_is_inherited_and_not_black() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+<style>
+g{fill:#336699;stroke:#996633}
+.bad{fill:var(--unknown);stroke:var(--nope)}
+</style>
+<g><path id="p" class="bad" d="M0 0L10 10"/></g>
+</svg>"#;
+        let out = resolve(svg, &dark_page()).expect("resolves");
+        let doc = Document::parse(&out).expect("valid XML");
+        let p = doc
+            .descendants()
+            .find(|n| n.attribute("id") == Some("p"))
+            .unwrap();
+        assert_eq!(p.attribute("fill"), None);
+        assert_eq!(p.attribute("stroke"), None);
+        assert!(!out.contains("#000000"));
+        assert!(!out.contains("black"));
+    }
+
+    #[test]
+    fn a_fallback_is_taken() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+<style>
+.a{stroke:var(--missing, #123456)}
+.b{stroke:var(--missing, var(--also-missing, #abcdef))}
+.c{stroke:var(--ink)}
+</style>
+<path id="a" class="a" d="M0 0L10 10"/>
+<path id="b" class="b" d="M0 0L10 10"/>
+<path id="c" class="c" d="M0 0L10 10"/>
+</svg>"#;
+        let out = resolve(svg, &dark_page()).expect("resolves");
+        let doc = Document::parse(&out).expect("valid XML");
+        let attr = |id: &str| {
+            doc.descendants()
+                .find(|n| n.attribute("id") == Some(id))
+                .and_then(|n| n.attribute("stroke"))
+                .map(str::to_string)
+        };
+        assert_eq!(attr("a").as_deref(), Some("#123456"));
+        assert_eq!(attr("b").as_deref(), Some("#abcdef"));
+        assert_eq!(attr("c").as_deref(), Some("#e4e3ec"));
+    }
+
+    #[test]
+    fn names_in_a_circle_end() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+<style>
+svg{--a:var(--b);--b:var(--a)}
+path{stroke:var(--a)}
+</style>
+<path id="p" d="M0 0L10 10"/>
+</svg>"#;
+        let out = resolve(svg, &dark_page()).expect("resolves without hanging");
+        let doc = Document::parse(&out).expect("valid XML");
+        let p = doc
+            .descendants()
+            .find(|n| n.attribute("id") == Some("p"))
+            .unwrap();
+        assert_eq!(p.attribute("stroke"), None);
+    }
+
+    #[test]
+    fn current_color_is_the_ink_of_the_page() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+<path id="plain" stroke="currentColor" d="M0 0L10 10"/>
+<g color="#336699"><path id="grouped" stroke="currentColor" d="M0 0L10 10"/></g>
+</svg>"##;
+        let out = resolve(svg, &dark_page()).expect("resolves");
+        let doc = Document::parse(&out).expect("valid XML");
+        let plain = doc
+            .descendants()
+            .find(|n| n.attribute("id") == Some("plain"))
+            .unwrap();
+        let grouped = doc
+            .descendants()
+            .find(|n| n.attribute("id") == Some("grouped"))
+            .unwrap();
+        assert_eq!(plain.attribute("stroke"), Some("#e4e3ec"));
+        assert_eq!(grouped.attribute("stroke"), Some("#336699"));
+    }
+
+    #[test]
+    fn heavier_rules_win() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+<style>
+:root{--a:#111111}
+path{stroke:#111111;fill:#111111}
+.cls{stroke:#222222;fill:#222222}
+.cls{stroke:#333333}
+.imp{fill:#555555 !important}
+</style>
+<path id="p1" class="cls" d="M0 0L10 10"/>
+<path id="p2" class="cls" style="stroke:#444444" d="M0 0L10 10"/>
+<path id="p3" class="cls imp" style="fill:#666666" d="M0 0L10 10"/>
+<path id="p4" class="cls imp" style="fill:#777777 !important" d="M0 0L10 10"/>
+</svg>"##;
+        let out = resolve(svg, &dark_page()).expect("resolves");
+        let doc = Document::parse(&out).expect("valid XML");
+        let get = |id: &str, attr: &str| {
+            doc.descendants()
+                .find(|n| n.attribute("id") == Some(id))
+                .and_then(|n| n.attribute(attr))
+                .map(str::to_string)
+        };
+        assert_eq!(get("p1", "stroke").as_deref(), Some("#333333"));
+        assert_eq!(get("p2", "stroke").as_deref(), Some("#444444"));
+        assert_eq!(get("p3", "fill").as_deref(), Some("#555555"));
+        assert_eq!(get("p4", "fill").as_deref(), Some("#777777"));
+    }
+
+    #[test]
+    fn ids_and_sizes_stay() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -6 620 230" width="620" height="230">
+<title>Diagram title</title>
+<style>svg{--ink:#e4e3ec;stroke:var(--ink)}</style>
+<g id="jet"><path id="cut" d="M1 2L3 4"/></g>
+</svg>"#;
+        let out = resolve(svg, &dark_page()).expect("resolves");
+        let doc = Document::parse(&out).expect("valid XML");
+        let root = doc.root_element();
+        assert_eq!(root.attribute("viewBox"), Some("0 -6 620 230"));
+        assert_eq!(root.attribute("width"), Some("620"));
+        assert_eq!(root.attribute("height"), Some("230"));
+        let title = doc
+            .descendants()
+            .find(|n| n.has_tag_name("title"))
+            .and_then(|n| n.text());
+        assert_eq!(title, Some("Diagram title"));
+        assert!(doc.descendants().any(|n| n.attribute("id") == Some("jet")));
+        assert!(doc.descendants().any(|n| n.attribute("id") == Some("cut")));
+    }
+
+    #[test]
+    fn a_file_without_such_rules_is_left_alone() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+<!-- comment with -- inside -->
+<style>path{fill:none;stroke:#1b1b2b}</style>
+<path d="M0 0L10 10"/>
+</svg>"#;
+        assert_eq!(resolve(svg, &dark_page()), None);
+    }
+
+    #[test]
+    fn media_queries_and_light_dark() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+<style>
+path{stroke:light-dark(#111111, #eeeeee)}
+@media print{path{fill:#000000}}
+@media screen and (prefers-color-scheme: dark){path{fill:#ffffff}}
+@media not (min-width: 100px){path{fill:#ff0000}}
+</style>
+<path id="p" d="M0 0L10 10"/>
+</svg>"#;
+        let on_dark = resolve(svg, &dark_page()).expect("dark");
+        let dark_doc = Document::parse(&on_dark).expect("valid XML");
+        let p = dark_doc
+            .descendants()
+            .find(|n| n.attribute("id") == Some("p"))
+            .unwrap();
+        assert_eq!(p.attribute("stroke"), Some("#eeeeee"));
+        assert_eq!(p.attribute("fill"), Some("#ffffff"));
+
+        let on_print = resolve(svg, &PageColors::white_paper()).expect("print");
+        let print_doc = Document::parse(&on_print).expect("valid XML");
+        let p = print_doc
+            .descendants()
+            .find(|n| n.attribute("id") == Some("p"))
+            .unwrap();
+        assert_eq!(p.attribute("stroke"), Some("#111111"));
+        assert_eq!(p.attribute("fill"), Some("#000000"));
+    }
+
+    #[test]
+    fn letters_of_every_alphabet_are_no_trouble() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg">
+<style>
+:abcé{fill:red}
+:root{--a:#123456;--é:1}
+text{font-family:abé, 漢字, vaé, light-darké, currentcoloé;fill:var(--a)}
+</style>
+<text id="p">x</text>
+</svg>"##;
+        let resolved = resolve(svg, &dark_page()).expect("resolved");
+        let doc = Document::parse(&resolved).expect("valid XML");
+        let text = doc
+            .descendants()
+            .find(|node| node.attribute("id") == Some("p"))
+            .expect("the text");
+        assert_eq!(text.attribute("fill"), Some("#123456"));
+        assert_eq!(
+            text.attribute("font-family"),
+            Some("abé, 漢字, vaé, light-darké, currentcoloé")
+        );
+    }
+
+    #[test]
+    fn names_that_multiply_come_to_an_end() {
+        let mut names = String::from("--n0: ;");
+        for level in 1..=15 {
+            let previous = format!("var(--n{})", level - 1);
+            names.push_str(&format!("--n{level}:{};", previous.repeat(10)));
+        }
+        let svg = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg"><style>:root{{{names}}}
+path{{fill:var(--n15);stroke:#123456}}</style><path id="p" d="M0 0L1 1"/></svg>"##
+        );
+        let started = std::time::Instant::now();
+        let resolved = resolve(&svg, &dark_page()).expect("resolved");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert!(resolved.contains("#123456"));
+    }
+
+    #[test]
+    fn a_file_with_very_deep_groups_is_left_alone() {
+        let deep = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" style="fill:currentColor">{}{}</svg>"#,
+            "<g>".repeat(900),
+            "</g>".repeat(900)
+        );
+        assert_eq!(resolve(&deep, &dark_page()), None);
+        assert!(cascade_for_fit(&deep, &dark_page()).is_none());
+    }
+}
