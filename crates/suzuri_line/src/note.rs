@@ -1,0 +1,713 @@
+//! A note in the pieces that it can be found by: a paragraph with the formulas that belong to it,
+//! an item of a list, a row of a table. A piece keeps its Markdown, so that it can be drawn as it
+//! stands on its own page.
+
+use std::{collections::BTreeMap, ops::Range, path::Path, sync::Arc};
+
+use crate::{
+    signs::{Formula, Reading},
+    words::{is_asking, plain_text, root_key, words_of},
+};
+
+/// Where a word stands: in a piece, in a heading, or in the name of the note or its folders.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Place {
+    Piece(u32),
+    Heading(u32),
+    Name,
+    Folder,
+}
+
+#[derive(Debug)]
+pub struct Piece {
+    /// In the text of the note.
+    pub range: Range<usize>,
+    /// The heading it stands under.
+    pub heading: Option<u32>,
+    /// Whether it asks something, as an exercise does.
+    pub asks: bool,
+}
+
+#[derive(Debug)]
+pub struct Heading {
+    pub range: Range<usize>,
+    /// Without its marks.
+    pub title: Range<usize>,
+    /// The one it is under.
+    pub parent: Option<u32>,
+    level: usize,
+}
+
+pub struct Note {
+    pub path: Arc<Path>,
+    /// The name without its ending.
+    pub name: String,
+    /// The folders it is in, from the one that is open.
+    pub folder: String,
+    pub text: Arc<str>,
+    pub pieces: Vec<Piece>,
+    pub headings: Vec<Heading>,
+    /// With the piece each belongs to.
+    pub formulas: Vec<(u32, Formula)>,
+    /// In the order of the alphabet.
+    words: Vec<(Box<str>, Box<[Place]>)>,
+    /// The same by their roots, each with its places in `words`.
+    roots: Vec<(Box<str>, u32)>,
+}
+
+/// More of one paragraph than anybody reads in a list.
+const LONGEST_PIECE: usize = 4000;
+
+impl Note {
+    /// `folder` is where the note is in the folder that is open.
+    pub fn read(path: Arc<Path>, folder: String, text: Arc<str>) -> Self {
+        let name = path
+            .file_stem()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let mut reader = Reader {
+            text: &text,
+            pieces: Vec::new(),
+            headings: Vec::new(),
+            is_open: false,
+        };
+        reader.read();
+        let Reader {
+            pieces, headings, ..
+        } = reader;
+
+        let mut words = BTreeMap::<String, Vec<Place>>::new();
+        let mut put = |text: &str, place: Place| {
+            for (_, word) in words_of(text) {
+                let places = words.entry(word).or_default();
+                if places.last() != Some(&place) {
+                    places.push(place);
+                }
+            }
+        };
+        let mut formulas = Vec::new();
+        for (index, piece) in pieces.iter().enumerate() {
+            let source = text.get(piece.range.clone()).unwrap_or_default();
+            for part in parts(source) {
+                match part {
+                    Part::Text(text) => put(text, Place::Piece(index as u32)),
+                    Part::Formula(latex) => {
+                        let formula = Formula::read(latex, Reading::Note);
+                        if !formula.is_nothing() {
+                            formulas.push((index as u32, formula));
+                        }
+                        for words in words_in_formula(latex) {
+                            put(words, Place::Piece(index as u32));
+                        }
+                    }
+                }
+            }
+        }
+        for (index, heading) in headings.iter().enumerate() {
+            let title = text.get(heading.title.clone()).unwrap_or_default();
+            put(title, Place::Heading(index as u32));
+        }
+        put(&name, Place::Name);
+        put(&folder, Place::Folder);
+
+        let words = words
+            .into_iter()
+            .map(|(word, mut places)| {
+                places.sort_unstable();
+                places.dedup();
+                (word.into_boxed_str(), places.into_boxed_slice())
+            })
+            .collect::<Vec<_>>();
+        let mut roots = words
+            .iter()
+            .enumerate()
+            .map(|(index, (word, _))| (root_key(word).into_boxed_str(), index as u32))
+            .collect::<Vec<_>>();
+        roots.sort_unstable();
+        Self {
+            path,
+            name,
+            folder,
+            text,
+            pieces,
+            headings,
+            formulas,
+            words,
+            roots,
+        }
+    }
+
+    pub fn source(&self, piece: u32) -> &str {
+        self.pieces
+            .get(piece as usize)
+            .and_then(|piece| self.text.get(piece.range.clone()))
+            .unwrap_or_default()
+            .trim_end()
+    }
+
+    pub fn title(&self, heading: u32) -> &str {
+        self.headings
+            .get(heading as usize)
+            .and_then(|heading| self.text.get(heading.title.clone()))
+            .unwrap_or_default()
+    }
+
+    /// The heading and all that it is under, the nearest first.
+    pub fn headings_over(&self, piece: u32) -> impl Iterator<Item = u32> {
+        let heading = self
+            .pieces
+            .get(piece as usize)
+            .and_then(|piece| piece.heading);
+        self.and_parents(heading)
+    }
+
+    pub fn and_parents(&self, heading: Option<u32>) -> impl Iterator<Item = u32> {
+        std::iter::successors(heading, |heading| {
+            self.headings.get(*heading as usize)?.parent
+        })
+    }
+
+    /// Where a word stands that is written whole, with any ending.
+    pub fn places_of(&self, root: &str) -> impl Iterator<Item = Place> {
+        let start = self.roots.partition_point(|(known, _)| &**known < root);
+        self.roots
+            .iter()
+            .skip(start)
+            .take_while(move |(known, _)| **known == *root)
+            .filter_map(|(_, word)| self.words.get(*word as usize))
+            .flat_map(|(_, places)| places.iter().copied())
+    }
+
+    /// Where the words stand that begin like this.
+    pub fn places_beginning(&self, start: &str) -> impl Iterator<Item = Place> {
+        let first = self.words.partition_point(|(known, _)| &**known < start);
+        self.words
+            .iter()
+            .skip(first)
+            .take_while(move |(known, _)| known.starts_with(start))
+            .flat_map(|(_, places)| places.iter().copied())
+    }
+
+    pub fn words(&self) -> impl Iterator<Item = &str> {
+        self.words.iter().map(|(word, _)| &**word)
+    }
+
+    #[cfg(test)]
+    pub fn bytes(&self) -> usize {
+        let words = self
+            .words
+            .iter()
+            .map(|(word, places)| word.len() + size_of_val(&**places));
+        let roots = self.roots.iter().map(|(root, _)| root.len());
+        let formulas = self.formulas.iter().map(|(_, formula)| formula.bytes() + 4);
+        size_of::<Self>()
+            + self.text.len()
+            + size_of_val(&*self.pieces)
+            + size_of_val(&*self.headings)
+            + size_of_val(&*self.words)
+            + size_of_val(&*self.roots)
+            + words.sum::<usize>()
+            + roots.sum::<usize>()
+            + formulas.sum::<usize>()
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Part<'a> {
+    Text(&'a str),
+    Formula(&'a str),
+}
+
+/// The words of some Markdown, and its formulas without their marks. Links give their words, and
+/// not where they lead.
+pub fn parts(source: &str) -> Vec<Part<'_>> {
+    let mut parts = Vec::new();
+    let mut rest = source;
+    let mut offset = 0;
+    while let Some(found) = rest.get(offset..).and_then(|rest| rest.find('$')) {
+        let start = offset + found;
+        if rest.as_bytes().get(start.wrapping_sub(1)) == Some(&b'\\') {
+            offset = start + 1;
+            continue;
+        }
+        let mark = if rest[start..].starts_with("$$") {
+            "$$"
+        } else {
+            "$"
+        };
+        let inner = start + mark.len();
+        let end = rest[inner..].find(mark).map(|end| inner + end);
+        // A price is no formula: `$` stands right at the first and the last sign of one.
+        let is_formula = end.filter(|end| {
+            let source = &rest[inner..*end];
+            mark == "$$"
+                || !source.is_empty()
+                    && !source.starts_with(char::is_whitespace)
+                    && !source.ends_with(char::is_whitespace)
+                    && !source.contains("\n\n")
+        });
+        let Some(end) = is_formula else {
+            offset = inner;
+            continue;
+        };
+        if start > 0 {
+            parts.push(Part::Text(&rest[..start]));
+        }
+        parts.push(Part::Formula(&rest[inner..end]));
+        rest = &rest[end + mark.len()..];
+        offset = 0;
+    }
+    if !rest.is_empty() {
+        parts.push(Part::Text(rest));
+    }
+    parts
+}
+
+/// What stands in `\text{…}`.
+fn words_in_formula(latex: &str) -> impl Iterator<Item = &str> {
+    latex.split("\\text{").skip(1).filter_map(|rest| {
+        let end = rest.find('}')?;
+        rest.get(..end)
+    })
+}
+
+struct Reader<'a> {
+    text: &'a str,
+    pieces: Vec<Piece>,
+    headings: Vec<Heading>,
+    /// Whether a formula on lines of its own, or the rest of the sentence after it, still belongs
+    /// to the last piece.
+    is_open: bool,
+}
+
+struct Line<'a> {
+    start: usize,
+    text: &'a str,
+}
+
+impl Line<'_> {
+    fn end(&self) -> usize {
+        self.start + self.text.len()
+    }
+}
+
+impl<'a> Reader<'a> {
+    fn read(&mut self) {
+        let body = without_properties(self.text);
+        let mut start = self.text.len() - body.len();
+        let mut lines = Vec::new();
+        for line in body.split_inclusive('\n') {
+            lines.push(Line {
+                start,
+                text: line.trim_end_matches(['\n', '\r']),
+            });
+            start += line.len();
+        }
+        let mut lines = lines.as_slice();
+        while let Some((line, rest)) = lines.split_first() {
+            let trimmed = line.text.trim();
+            if trimmed.is_empty() {
+                lines = rest;
+                continue;
+            }
+            if let Some(end) = hidden_until(trimmed) {
+                let count = rest
+                    .iter()
+                    .position(|line| line.text.contains(end))
+                    .map_or(lines.len(), |position| position + 2);
+                lines = &lines[count..];
+                self.is_open = false;
+                continue;
+            }
+            if let Some(level) = heading_level(line.text) {
+                self.heading(line, level);
+                lines = rest;
+                continue;
+            }
+            let count = self.block(lines);
+            lines = &lines[count.max(1).min(lines.len())..];
+        }
+    }
+
+    fn heading(&mut self, line: &Line, level: usize) {
+        self.is_open = false;
+        let title = line.text.trim_start_matches(['#', ' ']);
+        let start = line.end() - title.len();
+        let title = title.trim_end_matches(['#', ' ']);
+        if title.is_empty() {
+            return;
+        }
+        let parent = self
+            .headings
+            .iter()
+            .rposition(|heading| heading.level < level)
+            .map(|parent| parent as u32);
+        self.headings.push(Heading {
+            range: line.start..line.end(),
+            title: start..start + title.len(),
+            parent,
+            level,
+        });
+    }
+
+    /// Reads one block and gives how many lines it has.
+    fn block(&mut self, lines: &[Line]) -> usize {
+        let first = &lines[0];
+        let trimmed = first.text.trim_start();
+        if let Some(fence) = ["```", "~~~"]
+            .into_iter()
+            .find(|fence| trimmed.starts_with(fence))
+        {
+            let end = lines
+                .iter()
+                .skip(1)
+                .position(|line| line.text.trim_start().starts_with(fence));
+            let count = end.map_or(lines.len(), |end| end + 2);
+            self.is_open = false;
+            self.piece(&lines[..count], false);
+            return count;
+        }
+        if trimmed.starts_with("$$") {
+            let is_closed = trimmed[2..].contains("$$");
+            let end = lines
+                .iter()
+                .skip(1)
+                .position(|line| line.text.contains("$$"));
+            let count = if is_closed {
+                1
+            } else {
+                end.map_or(lines.len(), |end| end + 2)
+            };
+            if self.is_open
+                && let Some(piece) = self.pieces.last_mut()
+                && let Some(last) = lines.get(count - 1)
+                && last.end() - piece.range.start < LONGEST_PIECE
+            {
+                piece.range.end = last.end();
+            } else {
+                self.piece(&lines[..count], false);
+                self.is_open = true;
+            }
+            return count;
+        }
+        if trimmed.starts_with('>') {
+            let count = lines
+                .iter()
+                .take_while(|line| line.text.trim_start().starts_with('>'))
+                .count();
+            self.is_open = false;
+            let is_question = trimmed
+                .trim_start_matches(['>', ' '])
+                .to_lowercase()
+                .starts_with("[!question]");
+            self.quote(&lines[..count], is_question);
+            return count;
+        }
+        if trimmed.starts_with('|') {
+            let count = lines
+                .iter()
+                .take_while(|line| line.text.trim_start().starts_with('|'))
+                .count();
+            self.is_open = false;
+            for line in &lines[..count] {
+                if line.text.contains(char::is_alphanumeric) {
+                    self.piece(std::slice::from_ref(line), false);
+                }
+            }
+            return count;
+        }
+        let is_item = is_list_item(trimmed);
+        let count = 1 + lines[1..]
+            .iter()
+            .take_while(|line| {
+                let text = line.text.trim_start();
+                !text.is_empty()
+                    && !is_list_item(text)
+                    && heading_level(line.text).is_none()
+                    && !["$$", ">", "|", "```", "~~~"]
+                        .iter()
+                        .any(|start| text.starts_with(start))
+            })
+            .count();
+        let lines = &lines[..count];
+        // "is a martingale" after its formula goes on with the sentence before that.
+        let goes_on = self.is_open
+            && !is_item
+            && trimmed.starts_with(char::is_lowercase)
+            && self.pieces.last().is_some_and(|piece| {
+                self.text
+                    .get(piece.range.clone())
+                    .is_some_and(|source| source.trim_end().ends_with("$$"))
+            });
+        if goes_on
+            && let Some(piece) = self.pieces.last_mut()
+            && let Some(last) = lines.last()
+            && last.end() - piece.range.start < LONGEST_PIECE
+        {
+            piece.range.end = last.end();
+            return count;
+        }
+        let is_picture = trimmed.starts_with("![") && trimmed.ends_with([')', ']']) && count == 1;
+        let is_rule = !trimmed.contains(char::is_alphanumeric) && !trimmed.contains('$');
+        self.is_open = !is_picture && !is_rule;
+        if self.is_open {
+            self.piece(lines, false);
+        }
+        count
+    }
+
+    /// The paragraphs of a quote or a callout, each a piece with its marks.
+    fn quote(&mut self, lines: &[Line], is_question: bool) {
+        for lines in lines.split(|line| {
+            line.text
+                .trim_start_matches(['>', ' '])
+                .trim_end()
+                .is_empty()
+        }) {
+            let is_title =
+                |line: &&Line| line.text.trim_start_matches(['>', ' ']).starts_with("[!");
+            let skipped = lines
+                .first()
+                .filter(is_title)
+                .filter(|_| lines.len() > 1)
+                .map_or(0, |_| 1);
+            let is_whole = lines.iter().any(|line| line.text.contains("$$"));
+            if let Some(lines) = lines.get(skipped..).filter(|lines| !lines.is_empty()) {
+                if is_whole
+                    && lines[0]
+                        .text
+                        .trim_start_matches(['>', ' '])
+                        .starts_with("$$")
+                {
+                    let end = lines[lines.len() - 1].end();
+                    if let Some(piece) = self
+                        .pieces
+                        .last_mut()
+                        .filter(|piece| end - piece.range.start < LONGEST_PIECE)
+                        .filter(|piece| {
+                            self.text
+                                .get(piece.range.end..lines[0].start)
+                                .is_some_and(|between| {
+                                    between.trim_matches(['>', ' ', '\n', '\r']).is_empty()
+                                })
+                        })
+                    {
+                        piece.range.end = end;
+                        continue;
+                    }
+                }
+                self.piece(lines, is_question);
+            }
+        }
+    }
+
+    fn piece(&mut self, lines: &[Line], is_question: bool) {
+        let (Some(first), Some(last)) = (lines.first(), lines.last()) else {
+            return;
+        };
+        let start = first.end() - first.text.trim_start().len();
+        let mut end = last.end();
+        if end - start > LONGEST_PIECE {
+            end = lines
+                .iter()
+                .map(Line::end)
+                .take_while(|end| end - start <= LONGEST_PIECE)
+                .last()
+                .unwrap_or_else(|| self.text.floor_char_boundary(start + LONGEST_PIECE));
+        }
+        let asks = is_question || self.text.get(start..end).is_some_and(asks_something);
+        self.pieces.push(Piece {
+            range: start..end,
+            heading: self.headings.len().checked_sub(1).map(|last| last as u32),
+            asks,
+        });
+    }
+}
+
+/// The mark that ends what a reader does not see.
+fn hidden_until(line: &str) -> Option<&'static str> {
+    if line.starts_with("<!--") && !line.contains("-->") {
+        Some("-->")
+    } else if line.starts_with("%%") && !line[2..].contains("%%") {
+        Some("%%")
+    } else {
+        None
+    }
+}
+
+fn without_properties(text: &str) -> &str {
+    let mut lines = text.split_inclusive('\n');
+    if lines.next().is_none_or(|line| line.trim_end() != "---") {
+        return text;
+    }
+    let mut end = text.len() - lines.clone().map(str::len).sum::<usize>();
+    for line in lines {
+        end += line.len();
+        if line.trim_end() == "---" {
+            return text.get(end..).unwrap_or_default();
+        }
+    }
+    text
+}
+
+fn heading_level(line: &str) -> Option<usize> {
+    let level = line.bytes().take_while(|byte| *byte == b'#').count();
+    ((1..=6).contains(&level) && line[level..].starts_with([' ', '\t'])).then_some(level)
+}
+
+fn is_list_item(line: &str) -> bool {
+    if let Some(rest) = line.strip_prefix(['-', '*', '+']) {
+        return rest.starts_with(' ');
+    }
+    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    digits > 0
+        && line
+            .get(digits..)
+            .and_then(|rest| rest.strip_prefix(['.', ')']))
+            .is_some_and(|rest| rest.starts_with(' '))
+}
+
+/// `**a.** Show that …`, `3) Calculer …`, `Is the flow turbulent?`
+fn asks_something(source: &str) -> bool {
+    let words = parts(source)
+        .into_iter()
+        .map_while(|part| match part {
+            Part::Text(text) => Some(text),
+            Part::Formula(_) => None,
+        })
+        .next()
+        .map(words_of)
+        .unwrap_or_default();
+    let first = words
+        .iter()
+        .take(3)
+        .find(|(_, word)| word.chars().count() > 1 && !word.starts_with(|c: char| c.is_numeric()));
+    let has_question_mark = source.trim_end().ends_with('?');
+    has_question_mark || first.is_some_and(|(_, word)| is_asking(word))
+}
+
+/// Headings that every exercise has, which say nothing of where a thing comes from.
+pub fn is_common_heading(title: &str) -> bool {
+    const COMMON: [&str; 16] = [
+        "problem statement",
+        "statement",
+        "problem",
+        "question",
+        "questions",
+        "approach",
+        "solution",
+        "answer",
+        "definitions",
+        "enonce",
+        "corrige",
+        "reponse",
+        "donnees",
+        "given",
+        "notes",
+        "exercise",
+    ];
+    let title = plain_text(title);
+    let title = title.trim_start_matches(|c: char| c.is_numeric() || c == ' ');
+    COMMON.contains(&title)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(text: &str) -> Note {
+        let path = Arc::from(Path::new("/course/Heat/Exercise 3.md"));
+        Note::read(path, "Heat".into(), text.into())
+    }
+
+    fn sources(note: &Note) -> Vec<&str> {
+        (0..note.pieces.len())
+            .map(|piece| note.source(piece as u32))
+            .collect()
+    }
+
+    #[test]
+    fn test_a_formula_belongs_to_the_sentence_around_it() {
+        let note = read(
+            "---\ntags: heat\n---\n# Wall\n\nThe flux is\n\n$$\nq = -k T'\n$$\n\nwhich is constant.\n\n\
+             Another thought.\n\n## Two layers\n\n**a.** Show that it is half.\n- one\n- two\n  more\n",
+        );
+        assert_eq!(
+            sources(&note),
+            [
+                "The flux is\n\n$$\nq = -k T'\n$$\n\nwhich is constant.",
+                "Another thought.",
+                "**a.** Show that it is half.",
+                "- one",
+                "- two\n  more",
+            ]
+        );
+        assert_eq!(note.title(1), "Two layers");
+        assert_eq!(note.headings_over(2).collect::<Vec<_>>(), [1, 0]);
+        let asks = note.pieces.iter().map(|piece| piece.asks);
+        assert_eq!(asks.collect::<Vec<_>>(), [false, false, true, false, false]);
+        assert_eq!(note.formulas.len(), 1);
+    }
+
+    #[test]
+    fn test_callouts_tables_and_what_is_hidden() {
+        let note = read(
+            "> [!question] Exercise 3\n> How warm is the wall?\n>\n> $$\n> q = k T\n> $$\n\n\
+             | Wall | Depth |\n|---|---|\n| brick | 0.2 |\n\n<!-- not\nshown -->\n\n![[wall.svg]]\n\n---\n\n\
+             ```\ncode = 1\n```\n",
+        );
+        assert_eq!(
+            sources(&note),
+            [
+                "> How warm is the wall?\n>\n> $$\n> q = k T\n> $$",
+                "| Wall | Depth |",
+                "| brick | 0.2 |",
+                "```\ncode = 1\n```",
+            ]
+        );
+        assert!(note.pieces[0].asks);
+    }
+
+    #[test]
+    fn test_words_have_their_places() {
+        let note = read("# Walls\n\nThe costs are $5 and $6, and $x$ is a wall.\n");
+        let places = |root: &str| note.places_of(root).collect::<Vec<_>>();
+        assert_eq!(places("wall"), [Place::Piece(0), Place::Heading(0)]);
+        assert_eq!(places("heat"), [Place::Folder]);
+        assert_eq!(places("exercis"), [Place::Name]);
+        assert_eq!(places("5"), [Place::Piece(0)]);
+        assert_eq!(
+            note.places_beginning("cos").collect::<Vec<_>>(),
+            [Place::Piece(0)]
+        );
+        assert_eq!(note.formulas.len(), 1);
+    }
+
+    #[test]
+    fn test_no_note_is_too_strange_to_read() {
+        for text in [
+            "",
+            "\n\n",
+            "---\n",
+            "$$",
+            "$$\n",
+            ">",
+            "> [!question]",
+            "#",
+            "# ",
+            "```",
+            "|",
+            "%%",
+            "<!--",
+            "é$",
+            "$é$$",
+            "- ",
+            "\r\n# a\r\n\r\nb\r\n",
+        ] {
+            read(text);
+        }
+        read(&format!("${}$", "{(\\frac^_".repeat(3000)));
+        read(&"é".repeat(9000));
+        read(&"> x\n".repeat(3000));
+    }
+}

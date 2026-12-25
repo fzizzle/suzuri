@@ -1,0 +1,290 @@
+use std::time::{Duration, Instant};
+
+use super::*;
+use crate::invented::{NOTES, large_course};
+
+fn note(folder: &str, name: &str, text: &str) -> Note {
+    let path = Path::new("/course").join(folder).join(format!("{name}.md"));
+    Note::read(path.into(), folder.to_string(), Arc::from(text))
+}
+
+fn course() -> Course {
+    let mut course = Course::default();
+    for (folder, name, text) in NOTES {
+        course.put(note(folder, name, text));
+    }
+    course
+}
+
+/// What is typed, the note that is meant, and how the piece begins.
+const QUESTIONS: [(&str, &str, &str); 30] = [
+    ("k = ES/L", "Beams 1", "The force over"),
+    ("ES/L = k", "Beams 1", "The force over"),
+    ("how stiff is the rod", "Beams 1", "**a.** A steel rod"),
+    ("PL^3/3EI", "Beams 2", "**a.** Show"),
+    ("PL3/(3EI)", "Beams 2", "**a.** Show"),
+    ("largest deflection cantilever", "Beams 2", "**a.** Show"),
+    ("bh^3/12", "Sections", "The second moment"),
+    (
+        "where is bh3/12, axis through the middle",
+        "Sections",
+        "The second moment",
+    ),
+    (
+        "second moment of area rectangle",
+        "Sections",
+        "The second moment",
+    ),
+    ("theta = TL/GJ", "Shafts", "The shaft turns"),
+    ("pi d^4/32", "Shafts", "The shaft turns"),
+    ("angle of twist", "Shafts", "The shaft turns"),
+    ("tau_w = mu V/h", "Viscosity", "Between two plates"),
+    (
+        "shear stress on the wall",
+        "Viscosity",
+        "Between two plates",
+    ),
+    ("Re = rho U D/mu", "Pipes", "Is the flow"),
+    ("is the flow turbulent?", "Pipes", "Is the flow"),
+    ("q = -lambda dT/dx", "Walls", "The wall loses"),
+    (
+        "(T1 - T2)/(e1/lambda1 + e2/lambda2)",
+        "Walls",
+        "The wall loses",
+    ),
+    ("omega0 = sqrt(k/m)", "One mass", "The mass on"),
+    ("cos(omega_d t + phi)", "One mass", "With a small"),
+    ("P(M|T)", "Bayes", "The test for"),
+    ("probability of being ill", "Bayes", "The test for"),
+    ("mean = 1/lambda", "Waiting", "The waiting time"),
+    ("hoop stress", "Tanks", "The thin tank"),
+    ("sum N n L/ES", "Trusses", "The truss is"),
+    ("sigma = -E alpha Delta T", "Heated rods", "The rod is held"),
+    ("coupling matrix zero", "Laminates", "The laminate is"),
+    ("theta'' + g/l theta = 0", "Pendulum", "Write the equation"),
+    ("fleche console", "Poutres", "**a.** Montrer"),
+    ("cercle de mohr", "Contraintes", "Tracer le cercle"),
+];
+
+fn ask(course: &Course, typed: &str) -> Answer {
+    course.ask(typed, None, &OtherWords::default())
+}
+
+fn first_piece(answer: &Answer) -> Option<(&str, &str)> {
+    answer.found.iter().find_map(|found| match found.place {
+        FoundPlace::Piece(piece) => Some((found.note.name.as_str(), found.note.source(piece))),
+        _ => None,
+    })
+}
+
+#[track_caller]
+fn check_questions(course: &Course) {
+    let mut wrong = Vec::new();
+    for (question, name, start) in QUESTIONS {
+        let answer = ask(course, question);
+        let piece = first_piece(&answer);
+        if !piece.is_some_and(|(note, source)| note == name && source.starts_with(start)) {
+            wrong.push((question, piece.map(|(_, source)| source.to_string())));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn test_thirty_questions_find_their_exercise_first() {
+    check_questions(&course());
+}
+
+#[test]
+fn test_what_is_not_there_is_not_found() {
+    let course = course();
+    for (question, missing) in [
+        ("ES/L^2 = k", "ES/L^2 = k"),
+        ("PL^4/3EI", "PL^4/3EI"),
+        ("bh^3/11", "bh^3/11"),
+        ("P(T|X)", "P(T|X)"),
+        ("theta'' + g/l theta = 1", "theta'' + g/l theta = 1"),
+        ("k = ES/2L", "k = ES/2L"),
+        ("entropy", "entropy"),
+        ("Photosynthesis ", "Photosynthesis"),
+        ("magnetism", "magnetism"),
+        ("kubernetes", "kubernetes"),
+    ] {
+        let answer = ask(&course, question);
+        assert!(answer.found.is_empty(), "{question}");
+        assert_eq!(answer.said, Some(Said::Missing(vec![missing.into()])));
+    }
+
+    // What the notes have of a question is shown, and what they do not have is said.
+    let answer = ask(&course, "magnetism of the pendulum ");
+    assert_eq!(answer.said, Some(Said::Missing(vec!["magnetism".into()])));
+    assert!(!answer.found.is_empty());
+    // Words that are far apart are not an answer.
+    let answer = ask(&course, "pendulum piston ");
+    assert_eq!(answer.said, Some(Said::NotTogether));
+    assert!(answer.found.is_empty());
+    // A formula is found without the words beside it, which stand somewhere else or nowhere.
+    let answer = ask(&course, "piston kubernetes sqrt(k/m) ");
+    assert_eq!(answer.said, Some(Said::NotTogether));
+    assert_eq!(first_piece(&answer).map(|(name, _)| name), Some("One mass"));
+}
+
+#[test]
+fn test_a_formula_is_the_same_however_it_was_written() {
+    for (written, typed) in [
+        (r"\frac{ES}{L}", "ES/L"),
+        (r"\frac{a+b}{2}", "(a+b)/2"),
+        (r"\dfrac{P L^{3}}{3 E I}", "PL^3/(3EI)"),
+        (r"\sigma_{\theta}", "sigma_theta"),
+        (r"\sqrt{\frac{k}{m}}", "sqrt(k/m)"),
+        (r"\sqrt{\frac{k}{m}}", r"\sqrt{\frac{k}{m}}"),
+        (r"\left( x + 1 \right)^{2}", "(x+1)^2"),
+        (r"\tau \leq \tau_{\max}", "tau <= tau_max"),
+        (r"P(A \mid B)", "P(A|B)"),
+        (r"\sigma_{(a)} = 2 F", "sigma = 2F"),
+        ("α = β", "alpha = beta"),
+        (r"\omega_0 t", "omega0 t"),
+    ] {
+        assert!(is_same(written, typed), "{typed}");
+    }
+    for (written, typed) in [
+        ("L^3", "L_3"),
+        (r"k = \frac{F}{u}", "k = F"),
+        ("q_{12}", "q_1"),
+        (r"\frac{P}{k} = 7", "k = 7"),
+        ("E S", "E/S"),
+        (r"\frac{ES}{2L}", "ES/L"),
+    ] {
+        assert!(!is_same(written, typed), "{typed}");
+    }
+}
+
+fn is_same(written: &str, typed: &str) -> bool {
+    Formula::read(written, Reading::Note)
+        .meets(&Formula::read(typed, Reading::Typed))
+        .is_some_and(|score| score >= 3.)
+}
+
+#[test]
+fn test_half_a_word() {
+    let course = course();
+    let answer = ask(&course, "lamin");
+    assert_eq!(
+        first_piece(&answer).map(|(name, _)| name),
+        Some("Laminates")
+    );
+    assert_eq!(answer.said, None);
+    // Nothing begins so, but it may be too early to say so.
+    let answer = ask(&course, "laminx");
+    assert!(answer.is_open && answer.found.is_empty());
+    let answer = ask(&course, "laminx ");
+    assert!(!answer.is_open);
+    assert_eq!(answer.said, Some(Said::Missing(vec!["laminx".into()])));
+    // After a blank the word is whole.
+    assert!(ask(&course, "lamin ").found.is_empty());
+    // A formula that ends in an equals sign goes on.
+    assert!(ask(&course, "zeta = ").is_open);
+    for nothing in ["", " ", "the ", "k", "$"] {
+        let answer = ask(&course, nothing);
+        assert!(answer.is_open && answer.found.is_empty() && answer.said.is_none());
+    }
+}
+
+#[test]
+fn test_one_slip_is_mended_and_told() {
+    let answer = ask(&course(), "stres in the thcik wall ");
+    // "stres" is the root of "stress" already.
+    assert_eq!(answer.said, Some(Said::ReadAs("thick".into())));
+    assert_eq!(first_piece(&answer).map(|(name, _)| name), Some("Tanks"));
+    assert!(answer.asked.lights_word("thick"));
+}
+
+#[test]
+fn test_names_and_headings_are_found() {
+    let course = course();
+    let answer = ask(&course, "beams 2");
+    let places = answer.found.iter();
+    let places = places
+        .map(|found| (found.note.name.as_str(), found.place))
+        .collect::<Vec<_>>();
+    assert_eq!(places.first(), Some(&("Beams 2", FoundPlace::Note)));
+    let answer = ask(&course, "hollow box");
+    let found = answer.found.first().expect("it is there");
+    assert_eq!(found.heading(), Some("The hollow box"));
+    let answer = ask(&course, "ecoulements");
+    assert_eq!(
+        answer.found.first().map(|found| found.place),
+        Some(FoundPlace::Note)
+    );
+}
+
+#[test]
+fn test_what_was_asked_is_lit() {
+    let asked = Asked::new("deflection of the P L^3/3EI", &OtherWords::default());
+    assert!(asked.lights_word("deflections"));
+    assert!(!asked.lights_word("the"));
+    assert!(asked.lights_formula(r"v = \frac{P L^3}{3 E I}"));
+    assert!(!asked.lights_formula(r"v = \frac{P L^2}{3 E I}"));
+}
+
+#[test]
+fn test_other_words_find_the_same() {
+    let others = OtherWords::parse(r#"{"girder": ["cantilever"]}"#).expect("it is a list");
+    let answer = course().ask("free end of the girder", None, &others);
+    assert_eq!(first_piece(&answer).map(|(name, _)| name), Some("Beams 2"));
+}
+
+#[test]
+fn test_a_note_that_changes_or_goes() {
+    let mut course = course();
+    let (folder, name, _) = NOTES[1];
+    course.put(note(folder, name, "Now about zeppelins.\n"));
+    assert_eq!(course.len(), NOTES.len());
+    assert!(
+        ask(&course, "largest deflection cantilever ")
+            .found
+            .is_empty()
+    );
+    let answer = ask(&course, "zeppelin");
+    assert_eq!(first_piece(&answer).map(|(name, _)| name), Some("Beams 2"));
+    assert!(course.remove(Path::new("/course/Structures/Beams 2.md")));
+    assert!(ask(&course, "zeppelin").found.is_empty());
+}
+
+#[test]
+fn test_a_key_in_six_hundred_notes() {
+    let notes = large_course(600, 20_000);
+    let start = Instant::now();
+    let mut course = Course::default();
+    for (folder, name, text) in &notes {
+        course.put(note(folder, name, text));
+    }
+    let reading = start.elapsed();
+    check_questions(&course);
+    let (mut keys, mut all, mut slowest) = (0, Duration::ZERO, (Duration::ZERO, ""));
+    for (question, ..) in QUESTIONS {
+        // Every key on the way there is a question of its own.
+        for (end, _) in question.char_indices().skip(1) {
+            let start = Instant::now();
+            ask(&course, &question[..end]);
+            let time = start.elapsed();
+            keys += 1;
+            all += time;
+            if time > slowest.0 {
+                slowest = (time, &question[..end]);
+            }
+        }
+    }
+    println!(
+        "{} notes read in {} ms, {:.1} MB; an answer takes {:.1} ms, at most {:.1} ms ({:?})",
+        course.len(),
+        reading.as_millis(),
+        course.bytes() as f32 / 1e6,
+        all.as_secs_f32() * 1000. / keys as f32,
+        slowest.0.as_secs_f32() * 1000.,
+        slowest.1,
+    );
+    assert!(course.bytes() < 32 << 20);
+    // This is a slow build, and the answer is made beside the window.
+    assert!(slowest.0 < Duration::from_millis(400), "{slowest:?}");
+}

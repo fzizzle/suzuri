@@ -18809,6 +18809,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "suzuri_line"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "assets",
+ "collections",
+ "command_palette_hooks",
+ "db",
+ "editor",
+ "fs",
+ "futures 0.3.34",
+ "gpui",
+ "gpui_platform",
+ "grammars",
+ "language",
+ "markdown_live_preview",
+ "menu",
+ "multi_buffer",
+ "paths",
+ "project",
+ "serde",
+ "serde_json",
+ "settings",
+ "suzuri_notes",
+ "tempfile",
+ "text",
+ "theme",
+ "theme_settings",
+ "tree-sitter-md",
+ "ui",
+ "util",
+ "workspace",
+ "worktree",
+ "zed_actions",
+ "zlog",
+]
+
+[[package]]
 name = "suzuri_migration"
 version = "0.1.0"
 dependencies = [

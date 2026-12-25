@@ -1,0 +1,420 @@
+use std::path::{Path, PathBuf};
+
+use fs::FakeFs;
+use gpui::{BorrowAppContext as _, Modifiers, TestAppContext, VisualTestContext};
+use language::{Language, LanguageConfig};
+use markdown_live_preview::{covered_from, reading::is_reading, text_font};
+use project::Project;
+use settings::SettingsStore;
+use text::Point as TextPoint;
+use util::path;
+use workspace::{AppState, MultiWorkspace};
+
+use super::*;
+use crate::{Open, invented::NOTES};
+
+const NOTE: &str = "# Kiln\n\nThe wall of the kiln has two layers.\n\nOne is of brick, and the \
+    other one of wool.\n\nThe flux goes through both.\n\nNothing is stored between them.\n\nThe \
+    layers add up.\n";
+const PATH: &str = path!("/course/Kiln.md");
+
+/// Nothing stands beside the text, so that it has a column.
+const SETTINGS: &str = r#"{
+    "git": {"git_gutter": "hide"},
+    "gutter": {
+        "line_numbers": false,
+        "folds": false,
+        "runnables": false,
+        "breakpoints": false,
+        "bookmarks": false
+    }
+}"#;
+
+struct Desk {
+    workspace: Entity<Workspace>,
+    file_system: Arc<FakeFs>,
+}
+
+impl Desk {
+    async fn new(cx: &mut TestAppContext) -> (Self, &mut VisualTestContext) {
+        let app_state = cx.update(|cx| {
+            zlog::init_test();
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store
+                    .set_user_settings(SETTINGS, cx)
+                    .result()
+                    .expect("the settings are read");
+            });
+            let state = AppState::test(cx);
+            command_palette_hooks::init(cx);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+            markdown_live_preview::init(cx);
+            crate::init(cx);
+            let keys = settings::KeymapFile::load_asset_allow_partial_failure(
+                settings::DEFAULT_KEYMAP_PATH,
+                cx,
+            );
+            cx.bind_keys(keys.expect("the keymap is read"));
+            state
+        });
+        let file_system = app_state.fs.as_fake();
+        file_system
+            .insert_tree(path!("/course"), serde_json::json!({ "Kiln.md": NOTE }))
+            .await;
+        let settings = paths::settings_file();
+        if let Some(folder) = settings.parent() {
+            file_system.create_dir(folder).await.expect("it is made");
+        }
+        file_system.insert_file(settings, SETTINGS.into()).await;
+        for (folder, name, text) in NOTES {
+            let path = Path::new(path!("/course")).join(folder);
+            file_system.create_dir(&path).await.expect("it is made");
+            file_system
+                .insert_file(path.join(format!("{name}.md")), text.into())
+                .await;
+        }
+        let project = Project::test(file_system.clone(), [path!("/course").as_ref()], cx).await;
+        project.read_with(cx, |project, _| {
+            project.languages().add(language::markdown_lang());
+            project.languages().add(Arc::new(Language::new(
+                LanguageConfig {
+                    name: "Markdown-Inline".into(),
+                    hidden: true,
+                    ..LanguageConfig::default()
+                },
+                Some(tree_sitter_md::INLINE_LANGUAGE.into()),
+            )));
+        });
+        let (root, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = root.read_with(cx, |root, _| root.workspace().clone());
+        cx.simulate_resize(size(px(1200.), px(700.)));
+        let desk = Self {
+            workspace,
+            file_system,
+        };
+        wait(3000, cx);
+        (desk, cx)
+    }
+
+    async fn open_note(&self, cx: &mut VisualTestContext) -> Entity<Editor> {
+        let opened = self.workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_abs_path(PathBuf::from(PATH), OpenOptions::default(), window, cx)
+        });
+        let note = opened
+            .await
+            .expect("the note opens")
+            .downcast::<Editor>()
+            .expect("in an editor");
+        wait(300, cx);
+        note
+    }
+
+    fn line(&self, cx: &mut VisualTestContext) -> Option<Entity<TheLine>> {
+        self.workspace
+            .read_with(cx, |workspace, cx| workspace.active_modal::<TheLine>(cx))
+    }
+
+    fn foot(&self, cx: &mut VisualTestContext) -> String {
+        let line = self.line(cx).expect("the line is open");
+        line.read_with(cx, |line, cx| {
+            let foot = line.foot(cx).unwrap_or_default();
+            foot.iter().map(|(part, _)| part.as_ref()).collect()
+        })
+    }
+
+    /// The names of the notes that are found.
+    fn found(&self, cx: &mut VisualTestContext) -> Vec<String> {
+        let line = self.line(cx).expect("the line is open");
+        line.read_with(cx, |line, _| {
+            let names = line.rows.iter().map(|row| match &row.target {
+                Target::Place { path, .. } | Target::Note(path) => path
+                    .file_stem()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                Target::NewNote(name) => format!("new: {name}"),
+            });
+            names.collect()
+        })
+    }
+}
+
+/// Lets pictures and the clock go by.
+fn wait(milliseconds: u64, cx: &mut VisualTestContext) {
+    for _ in 0..=milliseconds / 20 {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        });
+        cx.executor().advance_clock(Duration::from_millis(20));
+    }
+    cx.run_until_parked();
+}
+
+fn open_line(cx: &mut VisualTestContext) {
+    cx.dispatch_action(Open);
+    wait(700, cx);
+}
+
+fn press(key: &str, cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes(key);
+    wait(40, cx);
+}
+
+/// All that Escape has to give back.
+#[derive(Debug, PartialEq)]
+struct Before {
+    text: String,
+    cursor: TextPoint,
+    scrolled: gpui::Point<f64>,
+    first_row: Option<Bounds<Pixels>>,
+    letters: Pixels,
+    width: Option<Pixels>,
+    is_light: bool,
+    is_covered: bool,
+    is_focused: bool,
+}
+
+fn before(note: &Entity<Editor>, cx: &mut VisualTestContext) -> Before {
+    cx.update(|window, cx| {
+        let letters = text_font(note, cx).1;
+        let is_light = cx.theme().appearance().is_light();
+        let is_focused = note.focus_handle(cx).is_focused(window);
+        note.update(cx, |note, cx| Before {
+            text: note.text(cx),
+            cursor: note
+                .selections
+                .newest::<TextPoint>(&note.display_snapshot(cx))
+                .head(),
+            scrolled: note.scroll_position(cx),
+            first_row: note.drawn_text().and_then(|drawn| {
+                let row = drawn.visible_rows().start;
+                drawn.row_bounds(row)
+            }),
+            letters,
+            width: note.page_column(cx).map(|column| column.width),
+            is_light,
+            is_covered: covered_from(note, cx).is_some(),
+            is_focused,
+        })
+    })
+}
+
+#[gpui::test]
+async fn test_escape_gives_everything_back(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let note = desk.open_note(cx).await;
+    let was = before(&note, cx);
+    open_line(cx);
+    let question = cx.debug_bounds(QUESTION).expect("the line is open");
+    let page = note.read_with(cx, |note, _| note.drawn_text().expect("drawn").bounds());
+    assert!(question.top() > page.top() && question.bottom() < page.bottom());
+    cx.simulate_input("hoop stress");
+    wait(700, cx);
+    assert_eq!(desk.found(cx).first().map(String::as_str), Some("Tanks"));
+    assert!(cx.debug_bounds("the-line-row-0").is_some());
+    press("down", cx);
+    press("escape", cx);
+    wait(600, cx);
+    assert!(desk.line(cx).is_none());
+    assert_eq!(before(&note, cx), was);
+
+    // A click beside it is an Escape without the motion.
+    open_line(cx);
+    cx.simulate_click(point(px(5.), px(690.)), Modifiers::none());
+    wait(100, cx);
+    assert!(desk.line(cx).is_none());
+    assert_eq!(before(&note, cx), was);
+    // Nothing goes on running.
+    cx.update(|window, cx| {
+        window.simulate_next_frame(cx);
+        window.draw(cx).clear(cx);
+        assert_eq!(window.simulate_next_frame(cx), 0);
+    });
+}
+
+#[gpui::test]
+async fn test_nothing_is_said_of_a_word_that_is_being_typed(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.open_note(cx).await;
+    open_line(cx);
+    cx.simulate_input("pendul");
+    wait(100, cx);
+    let found = desk.found(cx);
+    assert_eq!(found.first().map(String::as_str), Some("Pendulum"));
+    cx.simulate_input("x");
+    wait(200, cx);
+    assert_eq!(desk.found(cx), found, "what was found stays");
+    assert!(!desk.foot(cx).contains("not in your notes"));
+    wait(500, cx);
+    assert_eq!(desk.foot(cx), "“pendulx” is not in your notes.");
+    assert_eq!(desk.found(cx), ["new: pendulx"]);
+
+    // A blank says that the word is whole.
+    press("secondary-a backspace", cx);
+    cx.simulate_input("zeppelin ");
+    wait(60, cx);
+    assert_eq!(desk.foot(cx), "“zeppelin” is not in your notes.");
+    // So does Enter, which does not make the note yet.
+    press("secondary-a backspace", cx);
+    cx.simulate_input("airship");
+    press("enter", cx);
+    assert_eq!(desk.foot(cx), "“airship” is not in your notes.");
+    press("enter", cx);
+    wait(300, cx);
+    assert!(desk.line(cx).is_none());
+    let made = Path::new(path!("/course/airship.md"));
+    assert!(desk.file_system.is_file(made).await);
+}
+
+#[gpui::test]
+async fn test_enter_goes_there(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let note = desk.open_note(cx).await;
+    let was = before(&note, cx);
+    open_line(cx);
+    cx.simulate_input("is the flow turbulent?");
+    wait(700, cx);
+    let row = cx.debug_bounds("the-line-row-0").expect("it is found");
+    press("enter", cx);
+    wait(3000, cx);
+    assert!(desk.line(cx).is_none());
+    let there = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.active_item_as::<Editor>(cx).expect("a note")
+    });
+    assert_ne!(there, note);
+    let line = cx.update(|window, cx| {
+        assert!(there.focus_handle(cx).is_focused(window));
+        let place = there.read(cx).selections.newest_anchor().head();
+        let text = there.read(cx).text(cx);
+        let snapshot = there.read(cx).buffer().read(cx).snapshot(cx);
+        let start = place.to_offset(&snapshot).0;
+        assert!(text[start..].starts_with("Is the flow in the pipe"));
+        markdown_live_preview::drawn_line(&there, place, window, cx).expect("it is drawn")
+    });
+    assert!(line.top() <= row.top() + px(1.));
+    // The note that was left is as it was.
+    assert_eq!(note.read_with(cx, |note, cx| note.text(cx)), was.text);
+}
+
+#[gpui::test]
+async fn test_wishes_there_and_back(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let note = desk.open_note(cx).await;
+    let was = before(&note, cx);
+    let wish = |typed: &str, cx: &mut VisualTestContext| {
+        open_line(cx);
+        cx.simulate_input(typed);
+        wait(400, cx);
+    };
+    let back = |cx: &mut VisualTestContext| {
+        press("escape", cx);
+        wait(700, cx);
+        assert!(desk.line(cx).is_none());
+        assert_eq!(before(&note, cx), was);
+    };
+
+    // The letters wait for Enter, which is slow for a long note.
+    wish("larger letters", cx);
+    assert_eq!(desk.foot(cx), "Enter makes the letters larger.");
+    assert_eq!(before(&note, cx).letters, was.letters);
+    press("enter", cx);
+    wait(400, cx);
+    assert!(before(&note, cx).letters > was.letters);
+    assert!(desk.foot(cx).starts_with("The letters are larger."));
+    back(cx);
+    wish("plus petit", cx);
+    press("enter", cx);
+    assert!(before(&note, cx).letters < was.letters);
+    back(cx);
+
+    for (typed, is_wider) in [("wider", true), ("plus étroit", false)] {
+        wish(typed, cx);
+        let width = before(&note, cx).width.expect("a column");
+        assert_eq!(width > was.width.expect("a column"), is_wider, "{typed}");
+        back(cx);
+    }
+
+    wish(if was.is_light { "night" } else { "jour" }, cx);
+    let foot = desk.foot(cx);
+    assert!(foot.starts_with("It is"), "{foot}");
+    back(cx);
+    wish(if was.is_light { "day" } else { "nuit" }, cx);
+    assert!(desk.foot(cx).contains("already"));
+    back(cx);
+
+    wish("cover the rest", cx);
+    assert!(before(&note, cx).is_covered);
+    back(cx);
+    wish("cover the rest", cx);
+    press("enter", cx);
+    wait(500, cx);
+    assert!(before(&note, cx).is_covered);
+    wish("uncover", cx);
+    press("enter", cx);
+    wait(500, cx);
+    assert!(!before(&note, cx).is_covered);
+
+    // A wish that is typed on into something else is taken back.
+    wish("wider", cx);
+    cx.simulate_input(" beam");
+    wait(400, cx);
+    assert_eq!(before(&note, cx).width, was.width);
+    press("escape", cx);
+    wait(500, cx);
+
+    wish("reading mode", cx);
+    press("enter", cx);
+    wait(300, cx);
+    assert!(note.read_with(cx, |note, _| is_reading(note)));
+    wish("write", cx);
+    press("enter", cx);
+    wait(300, cx);
+    assert!(!note.read_with(cx, |note, _| is_reading(note)));
+
+    // Enter keeps it, in the settings too, and the row stays where it was.
+    let first_row = before(&note, cx).first_row.map(|row| row.top());
+    wish("wider", cx);
+    let wider = before(&note, cx).width;
+    press("enter", cx);
+    wait(700, cx);
+    assert!(desk.line(cx).is_none());
+    let kept = before(&note, cx);
+    assert_eq!(kept.width, wider);
+    assert_eq!(kept.first_row.map(|row| row.top()), first_row);
+    let settings = desk
+        .file_system
+        .load(paths::settings_file())
+        .await
+        .expect("they are written");
+    assert!(settings.contains("column_width"));
+}
+
+#[gpui::test]
+async fn test_the_line_opens_in_an_empty_window(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    open_line(cx);
+    assert!(cx.debug_bounds(QUESTION).is_some());
+    cx.simulate_input("larger");
+    wait(200, cx);
+    assert!(!desk.foot(cx).contains("Enter"), "there are no letters");
+    press("secondary-a backspace", cx);
+    cx.simulate_input("cercle de mohr");
+    press("enter", cx);
+    wait(1500, cx);
+    assert!(desk.line(cx).is_none());
+    let there = desk.workspace.read_with(cx, |workspace, cx| {
+        let note = workspace.active_item_as::<Editor>(cx)?;
+        Some(note.read(cx).text(cx))
+    });
+    assert!(there.is_some_and(|text| text.contains("cercle de Mohr")));
+
+    // With nothing asked, the way back is there.
+    desk.open_note(cx).await;
+    open_line(cx);
+    assert_eq!(desk.found(cx), ["Contraintes"]);
+}
