@@ -2,9 +2,9 @@ use std::{cell::RefCell, time::Duration};
 
 use super::*;
 use crate::{
-    LayerElements, LayerOwner, PageLayer, Thing, ThingKind, bounds_of,
+    LayerElements, LayerOwner, PageLayer, Thing, ThingKind, bounds_of, formulas_on_page,
     reading::{ToggleReadingMode, measures::Measures, selected_on_page},
-    set_page_layer, thing_at, thing_containing, thing_nearest, thing_of_attention,
+    set_page_layer, thing_at, thing_containing, thing_nearest, thing_of_attention, tinted_boxes,
 };
 use editor::{DrawnText, SelectionEffects, TextOverlayContext, display_map::DisplayRow};
 use gpui::{Bounds, point, px, size};
@@ -1247,5 +1247,56 @@ async fn test_on_a_page_only_what_is_selected_has_the_attention(cx: &mut TestApp
             Some(snapshot.text_for_range(range).collect::<String>())
         });
         assert_eq!(selected.as_deref(), Some(text));
+    }
+}
+
+#[gpui::test]
+async fn test_the_formulas_of_a_page_are_told_with_the_paper_under_them(cx: &mut TestAppContext) {
+    let note = indoc::indoc! {r"
+        Beforeˇ
+
+        $$
+        \begin{aligned}
+        a &= b \\
+          &= c
+        \end{aligned}
+        $$
+
+        > [!note] Remember
+        > $$d = e$$
+
+        After
+    "};
+    let mut cx = open(note, cx).await;
+    cx.cx.simulate_resize(size(px(1400.), px(1200.)));
+    press(&mut cx, ToggleReadingMode);
+    draw(&mut cx);
+    let editor = cx.editor.clone();
+    let (formulas, boxes) = cx
+        .cx
+        .update(|_, cx| (formulas_on_page(&editor, cx), tinted_boxes(&editor, cx)));
+
+    let [plain, boxed] = formulas.as_slice() else {
+        panic!("two formulas, not {formulas:?}");
+    };
+    let [callout] = boxes.as_slice() else {
+        panic!("one box, not {boxes:?}");
+    };
+    assert_eq!(plain.rows.len(), 2);
+    assert_eq!(plain.rows_shown, 2);
+    assert!(plain.source.contains(r"a &= b"));
+    assert_eq!(boxed.source.trim(), "d = e");
+    assert_eq!(boxed.paper, callout.color);
+    assert_ne!(plain.paper, boxed.paper);
+    assert!(callout.bounds.contains(&boxed.picture.center()));
+    assert!(!callout.bounds.contains(&plain.picture.center()));
+    for formula in [plain, boxed] {
+        assert!(formula.seen.contains(&formula.picture.center()));
+        let range = formula.range.clone();
+        let text = cx.update_editor(|editor, _, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            snapshot.text_for_range(range).collect::<String>()
+        });
+        assert!(text.contains(formula.source.trim().lines().next().unwrap_or_default()));
     }
 }

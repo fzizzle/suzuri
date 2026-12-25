@@ -12,9 +12,9 @@ use editor::{
     display_map::{BlockContext, BlockId, CustomBlockId, DisplayRow, ToDisplayPoint as _},
 };
 use gpui::{
-    AnyElement, App, Bounds, Edges, ElementId, Entity, EntityId, GlobalElementId,
-    InspectorElementId, IntoElement, LayoutId, Pixels, Point, Styled as _, WeakEntity, Window,
-    canvas, point, px, size,
+    AnyElement, App, Bounds, Edges, ElementId, Entity, EntityId, GlobalElementId, Hsla,
+    InspectorElementId, IntoElement, LayoutId, Pixels, Point, SharedString, Styled as _,
+    WeakEntity, Window, canvas, point, px, size,
 };
 use math_render::RowPlace;
 use multi_buffer::{
@@ -25,9 +25,9 @@ use text::Bias;
 
 use crate::{
     AppliedBlock, BlockMarker, BlockRenderKind, CalloutParent, CalloutSyntax, LivePreviewAddon,
-    MathCache, MathEntry, callout_body, parse_frontmatter_properties, plain_quote_body,
-    quarto_callout_body, quote_line_prefix_len,
-    reading::{is_reading, marks_result, selected_on_page},
+    MATH_LAYOUT_EM, MathCache, MathEntry, callout_body, parse_frontmatter_properties,
+    plain_quote_body, quarto_callout_body, quote_line_prefix_len,
+    reading::{is_reading, marks_result, page::background, selected_on_page},
     sheet::pieces,
 };
 
@@ -170,6 +170,89 @@ pub fn bounds_of(editor: &Entity<Editor>, thing: &Thing, cx: &App) -> Option<Bou
     Page::new(editor, cx)?.visible_bounds(thing)
 }
 
+/// A formula on lines of its own, where it was drawn last, for a layer that draws it again in
+/// pieces.
+#[derive(Clone, Debug)]
+pub struct FormulaOnPage {
+    /// The whole of it in the note, fences and all.
+    pub range: Range<Anchor>,
+    /// The LaTeX it was typeset from.
+    pub source: SharedString,
+    /// Its picture, with what of it is out of sight. The picture is `width_em` by `height_em`,
+    /// and was typeset at `typeset_em` units to the em.
+    pub picture: Bounds<Pixels>,
+    pub width_em: f32,
+    pub height_em: f32,
+    pub typeset_em: f32,
+    /// Where its rows are in the picture, when it has several that can be told apart.
+    pub rows: Arc<[RowPlace]>,
+    /// How many of those rows the sheet leaves showing.
+    pub rows_shown: usize,
+    /// What is behind it: the page, or the fill of the callout it is in.
+    pub paper: Hsla,
+    /// The part of the window in which the note is seen.
+    pub seen: Bounds<Pixels>,
+}
+
+/// A box of its own colour behind a part of a page, such as that of a callout.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TintedBox {
+    pub bounds: Bounds<Pixels>,
+    /// As it looks, not as it is laid over the page.
+    pub color: Hsla,
+    pub corner: Pixels,
+}
+
+/// The formulas on lines of their own that were drawn last, those in callouts and quotes too.
+/// Like [`bounds_of`] this looks only at what is on screen.
+pub fn formulas_on_page(editor: &Entity<Editor>, cx: &App) -> Vec<FormulaOnPage> {
+    let Some(page) = Page::new(editor, cx) else {
+        return Vec::new();
+    };
+    let Some(mut seen) = page.drawn.as_ref().map(|drawn| drawn.bounds()) else {
+        return Vec::new();
+    };
+    let top = page.addon.question_strip.covered().min(seen.size.height);
+    seen.origin.y += top;
+    seen.size.height -= top;
+    seen.size.height -= page.addon.covered_foot.get().min(seen.size.height);
+    page.formulas(&editor.downgrade(), seen)
+}
+
+/// The tinted boxes that were drawn last, an outer one before those in it.
+pub fn tinted_boxes(editor: &Entity<Editor>, cx: &App) -> Vec<TintedBox> {
+    editor
+        .read(cx)
+        .addon::<LivePreviewAddon>()
+        .map_or_else(Vec::new, |addon| addon.places.lock().drawn.boxes.clone())
+}
+
+/// Goes into a tinted box, over all of it, and records where the box is drawn. `editor` draws the
+/// box, and `fill` is what the box lays over what is behind it.
+pub(crate) fn tinted_box(
+    editor: &WeakEntity<Editor>,
+    fill: Hsla,
+    corner: Pixels,
+    cx: &App,
+) -> Option<AnyElement> {
+    let places = editor
+        .upgrade()?
+        .read(cx)
+        .addon::<LivePreviewAddon>()?
+        .places
+        .clone();
+    let color = background(editor, cx).blend(fill);
+    let record = move |bounds: Bounds<Pixels>, _: &mut Window, _: &mut App| {
+        places.lock().drawing.boxes.push(TintedBox {
+            bounds,
+            color,
+            corner,
+        });
+    };
+    let place = canvas(record, |_, _, _, _| {}).absolute().inset_0();
+    Some(place.into_any_element())
+}
+
 /// Where the widgets of a note were drawn.
 #[derive(Default)]
 pub(crate) struct Places {
@@ -198,6 +281,7 @@ pub(crate) fn finish_frame(editor: &Entity<Editor>, cx: &App) {
     places.drawing.blocks.clear();
     places.drawing.table_rows.clear();
     places.drawing.bodies.clear();
+    places.drawing.boxes.clear();
 }
 
 #[derive(Default)]
@@ -210,6 +294,7 @@ struct FramePlaces {
     /// The editors that draw the text of the callouts and quotes on screen,
     /// and of those in them.
     bodies: Vec<WeakEntity<Editor>>,
+    boxes: Vec<TintedBox>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -492,6 +577,8 @@ struct Page<'a> {
     addon: &'a LivePreviewAddon,
     snapshot: MultiBufferSnapshot,
     drawn: Option<DrawnText>,
+    /// Known for the body of a callout or a quote.
+    drawn_by: Option<WeakEntity<Editor>>,
     cx: &'a App,
 }
 
@@ -507,6 +594,7 @@ impl<'a> Page<'a> {
             addon: editor.addon::<LivePreviewAddon>()?,
             snapshot: editor.buffer().read(cx).snapshot(cx),
             drawn: editor.drawn_text(),
+            drawn_by: None,
             cx,
         })
     }
@@ -765,6 +853,63 @@ impl<'a> Page<'a> {
         })
     }
 
+    /// See [`formulas_on_page`]. `editor` draws this page.
+    fn formulas(&self, editor: &WeakEntity<Editor>, seen: Bounds<Pixels>) -> Vec<FormulaOnPage> {
+        let paper = background(editor, self.cx);
+        let mut formulas = self
+            .drawn_blocks()
+            .filter_map(|(applied, place)| {
+                let BlockRenderKind::Math { .. } = &applied.kind else {
+                    return None;
+                };
+                if applied.held || self.is_covered(&applied.range.start) {
+                    return None;
+                }
+                let key = applied.math_keys.first()?;
+                let Some(MathEntry::Ready {
+                    width_em,
+                    height_em,
+                    rows,
+                    ..
+                }) = self.cx.try_global::<MathCache>()?.entries.get(key)
+                else {
+                    return None;
+                };
+                let rows_shown = self
+                    .formula_rows(applied)
+                    .map_or(rows.len(), |rows| rows.shown);
+                Some(FormulaOnPage {
+                    range: applied.range.clone(),
+                    source: key.source.clone(),
+                    picture: place.ink?,
+                    width_em: *width_em,
+                    height_em: *height_em,
+                    typeset_em: MATH_LAYOUT_EM,
+                    rows: rows.clone(),
+                    rows_shown,
+                    paper,
+                    seen,
+                })
+            })
+            .collect::<Vec<_>>();
+        for body in self.drawn_bodies() {
+            let Some(drawn_by) = body.page.drawn_by.clone() else {
+                continue;
+            };
+            formulas.extend(body.page.formulas(&drawn_by, seen).into_iter().filter_map(
+                |mut formula| {
+                    let thing = body.thing_outside(Thing {
+                        range: formula.range,
+                        kind: ThingKind::Formula,
+                    })?;
+                    formula.range = thing.range;
+                    Some(formula)
+                },
+            ));
+        }
+        formulas
+    }
+
     /// See [`end_of_line`].
     fn end_of_line(&self, applied: &AppliedBlock, y: Pixels, is_start: bool) -> text::Point {
         let place = self
@@ -870,7 +1015,8 @@ impl<'a> Page<'a> {
     fn drawn_bodies(&self) -> impl Iterator<Item = Body<'a>> {
         let bodies = self.addon.places.lock().drawn.bodies.clone();
         bodies.into_iter().filter_map(|body| {
-            let page = Page::new(&body.upgrade()?, self.cx)?;
+            let mut page = Page::new(&body.upgrade()?, self.cx)?;
+            page.drawn_by = Some(body);
             let parent = page.addon.callout.as_ref()?;
             (parent.editor.entity_id() == self.editor_id && parent.edits_parent()).then(|| Body {
                 parent,
