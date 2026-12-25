@@ -10,7 +10,7 @@ use editor::{
     DisplayPoint, Editor,
     display_map::{BlockId, DisplayRow, DisplaySnapshot},
 };
-use gpui::{App, Context, Entity, EntityId, Pixels, Window, px};
+use gpui::{App, Context, Entity, EntityId, Pixels, Window, WindowId, px};
 use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
 use text::{Bias, Point};
 
@@ -57,6 +57,10 @@ impl Place {
 
     /// Puts the text back to where it was.
     pub(super) fn restore(self, editor: &mut Editor, window: &Window, cx: &mut Context<Editor>) {
+        if let Some((line, below)) = book::line_beside(editor, &self.text, cx) {
+            editor.scroll_text_to_window_y(line, self.y - below, cx);
+            return;
+        }
         let inside_widget = self.widget_top.and_then(|widget_top| {
             let snapshot = editor.buffer().read(cx).snapshot(cx);
             let point = self.text.to_point(&snapshot);
@@ -65,6 +69,72 @@ impl Place {
         });
         editor.scroll_text_to_window_y(self.text, self.y - inside_widget.unwrap_or_default(), cx);
     }
+}
+
+/// Makes a change to a note that nobody has asked for, as when its formulas are typeset, and has
+/// the text at the top of its page stay where it is.
+pub(crate) fn hold_page(
+    note: &Entity<Editor>,
+    cx: &mut App,
+    change: impl FnOnce(&mut Editor, &mut Context<Editor>),
+) {
+    let window = held_in(note.read(cx)).and_then(|id| {
+        cx.windows()
+            .into_iter()
+            .find(|window| window.window_id() == id)
+    });
+    let mut change = Some(change);
+    if let Some(window) = window {
+        window
+            .update(cx, |_, window, cx| {
+                note.update(cx, |editor, cx| {
+                    // Formulas come in batches, and the page may still be on its way back.
+                    let held = editor.addon::<LivePreviewAddon>().and_then(|addon| {
+                        let (movement, place) = addon.reading.held.as_ref()?;
+                        (*movement == addon.reading.movements).then(|| place.clone())
+                    });
+                    let place = held.or_else(|| Place::take(editor, window, cx));
+                    if let Some(change) = change.take() {
+                        change(editor, cx);
+                    }
+                    if let Some(place) = place {
+                        place.clone().restore(editor, window, cx);
+                        keep(Some(place.clone()), editor, window, cx);
+                        hold(place, editor, window, cx);
+                    }
+                });
+            })
+            .ok();
+    }
+    // It is in no window, or that is busy.
+    if let Some(change) = change {
+        note.update(cx, change);
+    }
+}
+
+/// Until `keep` is done.
+fn hold(place: Place, editor: &mut Editor, window: &Window, cx: &mut Context<Editor>) {
+    let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
+        return;
+    };
+    let movement = addon.reading.movements;
+    addon.reading.held = Some((movement, place));
+    after_frame(FRAMES_TO_SETTLE, window, cx, move |left, editor, _, _| {
+        if left <= 1
+            && let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
+        {
+            addon.reading.held.take_if(|(held, _)| *held == movement);
+        }
+    });
+}
+
+/// The window of a page that stands still. The editor itself sees to a place it was opened at,
+/// which it knows from when the page was whole.
+fn held_in(note: &Editor) -> Option<WindowId> {
+    let reading = &note.addon::<LivePreviewAddon>()?.reading;
+    let is_moving = reading.glide.is_some() || reading.edge.travel.purpose().is_some();
+    let stands = is_reading(note) && !is_moving && note.opened_text().is_none();
+    reading.window.filter(|_| stands)
 }
 
 /// Goes on putting `place` back while the widgets around it are measured. `None` is the very top of

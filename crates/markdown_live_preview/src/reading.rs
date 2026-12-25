@@ -44,7 +44,9 @@ pub(crate) use edge::{draw as draw_edge, register as register_edge};
 pub(crate) use journey::covers_lines;
 pub use journey::uncover;
 pub(crate) use links::{jump_to, link_at, link_in_text, link_text, passes_over_missing};
-pub(crate) use place::{first_text_on_screen, line_height, screen_y, settle_opened_place};
+pub(crate) use place::{
+    first_text_on_screen, hold_page, line_height, screen_y, settle_opened_place,
+};
 #[cfg(test)]
 pub(crate) use screens::{TestScreen, test_screens};
 pub(crate) use search::{marked, marked_title, marks_result, redraw as mark_matches, show_result};
@@ -150,6 +152,8 @@ pub(crate) struct NoteReading {
     glide: Option<behaviour::Glide>,
     /// Counts what moved the page, so that none of it goes on once something else does.
     movements: usize,
+    /// What the page is being held at while its formulas are typeset, and the movement that is.
+    held: Option<(usize, place::Place)>,
     matches: search::Matches,
     page: page::PageState,
     pub(crate) book: book::Book,

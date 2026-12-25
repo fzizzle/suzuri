@@ -531,6 +531,58 @@ async fn test_the_line_that_is_read_stays(cx: &mut TestAppContext) {
     }
 }
 
+/// Shows the note as it is before its formulas are typeset, until `act` is over.
+fn before_typeset<R>(vault: &mut Vault, act: impl FnOnce(&mut Vault) -> R) -> R {
+    let editor = active(vault);
+    let typeset = vault.cx.update(|_, cx| {
+        let cache = cx.global_mut::<MathCache>();
+        let pending = cache.entries.keys().cloned();
+        let pending = pending.map(|key| (key, MathEntry::Pending)).collect();
+        std::mem::replace(&mut cache.entries, pending)
+    });
+    editor.update(vault.cx, |editor, cx| {
+        let addon = editor.addon_mut::<LivePreviewAddon>().expect("a note");
+        addon.reading.book = Default::default();
+        apply_decorations(editor, cx);
+    });
+    frames(vault);
+    // A result has no box from the start.
+    assert!(set_steps(vault).iter().all(|step| step.form == "middle"));
+    let result = act(vault);
+    // Not from within an update of the window, as there.
+    vault.cx.cx.update(|cx| finish_math_batch(typeset, cx));
+    frames(vault);
+    result
+}
+
+/// The page changes once after it was opened, when all its formulas are typeset.
+#[gpui::test]
+async fn test_the_line_at_the_top_stays_when_the_steps_are_set(cx: &mut TestAppContext) {
+    let note = format!("{EXERCISE}\n{}", "More.\n\n".repeat(60));
+    let mut vault = open(cx, &note, 1400.).await;
+    let editor = active(&mut vault);
+    for scrolled in [0., 6., 11., 14., 17.7, 20., 25., 31.4] {
+        let read = before_typeset(&mut vault, |vault| {
+            editor.update_in(vault.cx, |editor, window, cx| {
+                let row = editor.display_snapshot(cx).row_for_visual_y(scrolled);
+                editor.set_scroll_position(gpui::point(0., row), window, cx);
+            });
+            frames(vault);
+            editor.update_in(vault.cx, |editor, window, cx| {
+                crate::reading::first_text_on_screen(editor, window, cx).expect("a page")
+            })
+        });
+        assert_eq!(set_steps(&mut vault).len(), 8);
+        let y = editor.update_in(vault.cx, |editor, window, cx| {
+            crate::reading::screen_y(editor, read.0, window, cx).expect("it is there")
+        });
+        assert!(
+            (y.start - read.1).abs() < px(1.5),
+            "{y:?} for {read:?} at {scrolled}"
+        );
+    }
+}
+
 /// Neither how a formula is written nor how it is drawn is typeset again when the note goes from
 /// one look to the other.
 #[gpui::test]

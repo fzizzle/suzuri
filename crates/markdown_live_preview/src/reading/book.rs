@@ -127,6 +127,9 @@ pub(crate) struct Book {
     /// How far each formula was below the first line of its reason in the page that was drawn last,
     /// in lines.
     distances: Mutex<Option<(RowsId, HashMap<Anchor, f64>)>>,
+    /// The page that was drawn last before the reasons stood in as they do now. How far its
+    /// formulas were from their reasons says nothing any more.
+    rows_before: Option<RowsId>,
 }
 
 /// A formula that is not drawn as any other is.
@@ -433,13 +436,16 @@ impl Book {
     }
 
     /// How far below the first line of its reason the block of a formula is, in lines. To look that
-    /// up for every formula in every frame would be half of the time a frame takes. `None` for one
-    /// that was not in the page that was drawn last.
+    /// up for every formula in every frame would be half of the time a frame takes. `None` if the
+    /// page that was drawn last has other rows or was without it.
     fn distance(&self, step: &Step, editor: &Editor) -> Option<f64> {
         let drawn = editor.drawn_text()?;
         let map = &drawn.snapshot().display_snapshot;
         let mut distances = self.distances.lock();
         let rows_id = map.rows_id();
+        if self.rows_before.as_ref() == Some(&rows_id) {
+            return None;
+        }
         let (_, distances) = match &mut *distances {
             Some(known) if known.0 == rows_id => known,
             known => known.insert((rows_id, HashMap::default())),
@@ -447,7 +453,6 @@ impl Book {
         if let Some(distance) = distances.get(&step.formula) {
             return Some(*distance);
         }
-        // Before the reasons stood in, there were other rows.
         let line = super::screens::y_of(step.reason.as_ref()?.start, map);
         let row = step.formula.to_display_point(map).row();
         if !map.is_block_line(row) {
@@ -1377,6 +1382,12 @@ pub(crate) fn apply(editor: &mut Editor, cx: &mut Context<Editor>) {
     editor.set_rows_drawn_below(rows_below);
     editor.set_line_indents(indents, cx);
     color(editor, reasons, cx);
+    let rows_before = editor
+        .drawn_text()
+        .map(|drawn| drawn.snapshot().display_snapshot.rows_id());
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.reading.book.rows_before = rows_before;
+    }
 }
 
 fn color(editor: &mut Editor, reasons: Vec<Range<Anchor>>, cx: &mut Context<Editor>) {
@@ -1467,6 +1478,22 @@ pub(crate) fn placed(
     (placed, step.scale)
 }
 
+fn beside(editor: &Editor, formula: &Anchor, cx: &App) -> Option<(Anchor, Pixels, Pixels)> {
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let addon = editor.addon::<LivePreviewAddon>()?;
+    let step = addon.reading.book.step(formula, &snapshot)?;
+    let Form::Beside { top, height, .. } = step.form else {
+        return None;
+    };
+    Some((step.reason.as_ref()?.start, top, height))
+}
+
+/// The first line of the reason that a formula stands beside, and how far below the top of that
+/// the formula begins.
+pub(super) fn line_beside(editor: &Editor, formula: &Anchor, cx: &App) -> Option<(Anchor, Pixels)> {
+    beside(editor, formula, cx).map(|(line, top, _)| (line, top))
+}
+
 /// Where a formula beside its reason is, from the top of the window. `None` for all others.
 pub(super) fn window_y(
     editor: &mut Editor,
@@ -1474,18 +1501,9 @@ pub(super) fn window_y(
     window: &Window,
     cx: &mut Context<Editor>,
 ) -> Option<Range<Pixels>> {
-    let snapshot = editor.buffer().read(cx).snapshot(cx);
-    let step = editor
-        .addon::<LivePreviewAddon>()?
-        .reading
-        .book
-        .step(formula, &snapshot)?
-        .clone();
-    let Form::Beside { top, height, .. } = step.form else {
-        return None;
-    };
+    let (line, top, height) = beside(editor, formula, cx)?;
     let map = editor.display_snapshot(cx);
-    let line = editor.window_y_of_text(step.reason?.start, &map, window, cx)?;
+    let line = editor.window_y_of_text(line, &map, window, cx)?;
     let top = line.start + top;
     Some(top..top + height.max(place::line_height(editor, window, cx)))
 }

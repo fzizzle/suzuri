@@ -4953,7 +4953,7 @@ fn finish_math_batch(results: impl IntoIterator<Item = (MathKey, MathEntry)>, cx
     }
     let mut bodies = Vec::new();
     for reader in affected.iter().filter_map(WeakEntity::upgrade) {
-        reader.update(cx, |editor, cx| {
+        reading::hold_page(&reader, cx, |editor, cx| {
             apply_math_line_styles(editor, cx);
             cx.notify();
             let Some(addon) = editor.addon::<LivePreviewAddon>() else {
