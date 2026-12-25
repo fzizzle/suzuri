@@ -139,6 +139,7 @@ impl Desk {
                     .file_stem()
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_default(),
+                Target::Help(item) => item.word.to_string(),
                 Target::NewNote(name) => format!("new: {name}"),
             });
             names.collect()
@@ -398,8 +399,9 @@ async fn test_wishes_there_and_back(cx: &mut TestAppContext) {
     assert!(settings.contains("column_width"));
 }
 
-// It stands in for the practice exam of another crate, which is there only while a note is read.
+// They stand in for actions of other crates that this crate does not depend on.
 gpui::actions!(clock, [AnExam]);
+gpui::actions!(lamp, [TheLamp]);
 
 #[gpui::test]
 async fn test_a_wish_is_offered_only_where_it_can_be_granted(cx: &mut TestAppContext) {
@@ -939,5 +941,251 @@ async fn test_escape_gives_back_the_room_that_was_open(cx: &mut TestAppContext) 
         wait(600, cx);
         assert_eq!(note.update(cx, |note, cx| note.opening(cx)), room);
         assert_eq!(before(&note, cx).scrolled, was.scrolled);
+    }
+}
+
+#[gpui::test]
+async fn test_help_opens_narrows_and_goes(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    open_at(&desk, path!("/course/Fluids/Pipes.md"), cx).await;
+    let note = desk.open_note(cx).await;
+    let was = before(&note, cx);
+
+    open_line(cx);
+    assert!(desk.foot(cx).contains("? for help."), "{}", desk.foot(cx));
+    assert_eq!(desk.found(cx), ["Pipes"]);
+
+    cx.simulate_input("?");
+    wait(40, cx);
+    let line = desk.line(cx).expect("the line is open");
+    let all = line.read_with(cx, |line, _| line.help_items());
+    assert!(all.len() > 5, "first list is there within 40 ms");
+
+    cx.simulate_input(" lamp");
+    wait(40, cx);
+    let narrowed = line.read_with(cx, |line, _| line.help_items());
+    assert!(!narrowed.is_empty() && narrowed.len() < all.len());
+    assert_eq!(narrowed[0].word, "lamp");
+
+    // Backspace widens back to the first list.
+    for _ in 0..5 {
+        press("backspace", cx);
+    }
+    let widened = line.read_with(cx, |line, _| line.help_items());
+    assert_eq!(widened.len(), all.len());
+
+    // `? xyz` with no hit offers no new note and tells why.
+    cx.simulate_input(" xyz");
+    wait(100, cx);
+    assert!(desk.found(cx).is_empty());
+    assert_eq!(desk.foot(cx), "There is no word for “xyz” here.");
+    for _ in 0..4 {
+        press("backspace", cx);
+    }
+
+    // Removing `?` brings the last places back.
+    press("backspace", cx);
+    assert_eq!(desk.found(cx), ["Pipes"]);
+
+    // `help xyz` without a hit falls back to searching the notes.
+    cx.simulate_input("help hoop");
+    wait(700, cx);
+    assert_eq!(desk.found(cx).first().map(String::as_str), Some("Tanks"));
+
+    press("escape", cx);
+    wait(700, cx);
+    assert!(desk.line(cx).is_none());
+    assert_eq!(before(&note, cx), was);
+}
+
+#[gpui::test]
+async fn test_looking_for_a_word_does_nothing(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let note = desk.open_note(cx).await;
+    let was = before(&note, cx);
+    open_line(cx);
+
+    for query in ["? night", "? wider", "? cover"] {
+        press("secondary-a backspace", cx);
+        for letter in query.chars() {
+            cx.simulate_input(&letter.to_string());
+            wait(20, cx);
+            let now = before(&note, cx);
+            assert_eq!(now.is_light, was.is_light, "{query}");
+            assert_eq!(now.width, was.width, "{query}");
+            assert_eq!(now.is_covered, was.is_covered, "{query}");
+        }
+        wait(400, cx);
+        let now = before(&note, cx);
+        assert_eq!(now.is_light, was.is_light, "{query}");
+        assert_eq!(now.width, was.width, "{query}");
+        assert_eq!(now.is_covered, was.is_covered, "{query}");
+    }
+
+    press("escape", cx);
+    wait(700, cx);
+    assert_eq!(before(&note, cx), was);
+}
+
+#[gpui::test]
+async fn test_enter_in_the_help_does_it(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let note = desk.open_note(cx).await;
+    let outline_calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    desk.workspace.update(cx, |workspace, _| {
+        let calls = outline_calls.clone();
+        workspace.register_action(move |_, _: &zed_actions::outline::ToggleOutline, _, _| {
+            calls.set(calls.get() + 1);
+        });
+    });
+    let was = before(&note, cx);
+
+    open_line(cx);
+    cx.simulate_input("? wider");
+    wait(60, cx);
+    press("enter", cx);
+    wait(700, cx);
+    assert!(desk.line(cx).is_none());
+    assert!(before(&note, cx).width > was.width);
+    let settings = desk
+        .file_system
+        .load(paths::settings_file())
+        .await
+        .expect("settings written");
+    assert!(settings.contains("column_width"));
+
+    open_line(cx);
+    cx.simulate_input("? contents");
+    wait(60, cx);
+    press("enter", cx);
+    wait(200, cx);
+    assert!(desk.line(cx).is_none());
+    assert_eq!(outline_calls.get(), 1);
+}
+
+#[gpui::test]
+async fn test_help_stays_while_the_notes_are_read(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.open_note(cx).await;
+    open_line(cx);
+    cx.simulate_input("?");
+    wait(40, cx);
+    let line = desk.line(cx).expect("the line is open");
+    let before_keys: Vec<RowKey> = line.read_with(cx, |line, _| {
+        line.rows.iter().map(|r| r.key.clone()).collect()
+    });
+    assert!(!before_keys.is_empty());
+
+    // The reader announces a change while help is open.
+    desk.file_system
+        .insert_file(path!("/course/Fresh.md"), "# Fresh\n\nNew note.\n".into())
+        .await;
+    line.update(cx, |line, cx| {
+        line.reader.update(cx, |_, cx| cx.notify());
+    });
+    wait(600, cx);
+    let after_keys: Vec<RowKey> = line.read_with(cx, |line, _| {
+        line.rows.iter().map(|r| r.key.clone()).collect()
+    });
+    assert_eq!(after_keys, before_keys);
+}
+
+#[gpui::test]
+async fn test_help_begins_at_what_can_be_done(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.open_note(cx).await;
+    open_line(cx);
+    cx.simulate_input("?");
+    wait(60, cx);
+    let line = desk.line(cx).expect("the line is open");
+    line.read_with(cx, |line, _| {
+        let items = line.help_items();
+        let first = items.iter().position(|item| item.why_not.is_none());
+        assert_eq!(Some(line.chosen), first);
+        assert!(items.iter().any(|item| item.why_not.is_some()));
+    });
+    assert_eq!(desk.foot(cx), "Enter does it. ↓ shows the rest.");
+}
+
+#[gpui::test]
+async fn test_help_says_why_not(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let note = desk.open_note(cx).await;
+    let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+    desk.workspace.update(cx, |workspace, _| {
+        let (note, asked) = (note.clone(), asked.clone());
+        workspace.register_action_renderer(move |div, _, _, cx| {
+            let asked = asked.clone();
+            div.when(is_reading(note.read(cx)), |div| {
+                div.on_action(move |_: &AnExam, _, _| asked.set(asked.get() + 1))
+            })
+        });
+    });
+
+    open_line(cx);
+    cx.simulate_input("? exam");
+    wait(60, cx);
+    assert_eq!(desk.foot(cx), "Only in reading view.");
+    press("enter", cx);
+    wait(200, cx);
+    assert!(desk.line(cx).is_some(), "line stays open");
+    assert_eq!(asked.get(), 0, "exam did not start");
+    assert_eq!(desk.foot(cx), "Only in reading view.");
+}
+
+#[gpui::test]
+async fn test_help_fits_a_narrow_window(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let _note = desk.open_note(cx).await;
+    cx.update(|_, cx| {
+        cx.set_reduce_motion(true);
+        theme_settings::adjust_buffer_font_size(cx, |_| px(48.));
+    });
+    wait(100, cx);
+
+    for width in [700., 420., 360.] {
+        cx.simulate_resize(size(px(width), px(700.)));
+        wait(100, cx);
+        open_line(cx);
+        cx.simulate_input("?");
+        wait(60, cx);
+
+        let line = desk.line(cx).expect("the line is open");
+        let (page, column) =
+            cx.update(|window, cx| line.read(cx).place(window, cx).expect("line has a page"));
+        assert!(column.width <= page.size.width + px(0.5), "width {width}");
+
+        for step in 0..=30 {
+            let (first, fitting, chosen) =
+                line.read_with(cx, |line, _| (line.first, line.fitting, line.chosen));
+            assert!(
+                chosen >= first && chosen < first + fitting,
+                "chosen {chosen} in {first}..{} at width {width}, step {step}",
+                first + fitting
+            );
+            for selector in [HELP_WORD, HELP_SENTENCE, HELP_KEY] {
+                if let Some(bounds) = cx.debug_bounds(selector) {
+                    assert!(
+                        bounds.left() >= column.left - px(0.5)
+                            && bounds.right() <= column.left + column.width + px(0.5),
+                        "{selector} {bounds:?} exceeds column {:?} at width {width}, step {step}",
+                        (column.left, column.left + column.width)
+                    );
+                }
+            }
+            let chosen_bounds = cx.debug_bounds(CHOSEN_ROW).expect("chosen row is drawn");
+            assert!(
+                chosen_bounds.top() >= page.top() - px(0.5)
+                    && chosen_bounds.bottom() <= page.bottom() + px(0.5),
+                "chosen row {chosen_bounds:?} clipped in {page:?} at width {width}, step {step}"
+            );
+            if step < 30 {
+                press("down", cx);
+            }
+        }
+
+        press("escape", cx);
+        wait(100, cx);
+        assert!(desk.line(cx).is_none());
     }
 }

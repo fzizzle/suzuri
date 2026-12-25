@@ -5,7 +5,7 @@ use std::{path::Path, sync::Arc};
 
 use editor::Editor;
 use file_finder::FileFinder;
-use gpui::{Entity, Focusable as _, TestAppContext, VisualTestContext, px, size};
+use gpui::{Entity, Focusable as _, KeyBinding, TestAppContext, VisualTestContext, px, size};
 use language::{Language, LanguageConfig};
 use markdown_live_preview::reading::{ToggleReadingMode, is_reading};
 use multi_buffer::MultiBufferOffset;
@@ -394,5 +394,95 @@ async fn the_commands_show_their_keys(cx: &mut TestAppContext) {
         if system.folder == "macos" {
             assert_eq!(shown(&Open::default()).as_deref(), Some("p"));
         }
+    }
+}
+
+#[gpui::test]
+async fn test_help_tells_the_keys_that_are_set(cx: &mut TestAppContext) {
+    for system in SYSTEMS {
+        let (desk, cx) = Desk::new(system, None, notes(), cx).await;
+        desk.open("Kiln.md", cx).await;
+        cx.dispatch_action(ToggleReadingMode);
+        draw(cx);
+
+        let key_of = |word: &str, cx: &mut VisualTestContext| {
+            let line = desk
+                .workspace
+                .read_with(cx, |workspace, cx| workspace.active_modal::<TheLine>(cx))
+                .expect("the line is open");
+            line.read_with(cx, |line, _| {
+                line.help_items()
+                    .into_iter()
+                    .find(|item| item.word == word)
+                    .and_then(|item| item.key)
+            })
+        };
+
+        cx.dispatch_action(Open::default());
+        draw(cx);
+        cx.simulate_input("?");
+        draw(cx);
+
+        assert_eq!(key_of("stand", cx).as_deref(), Some("F9"), "{system:?}");
+        let is_mac = cx.update(|_, cx| cx.platform_info().is_mac());
+        let expected_read = match (system.folder, is_mac) {
+            ("macos", true) => "Cmd+E",
+            ("macos", false) => "Super+E",
+            _ => "Ctrl+E",
+        };
+        assert_eq!(
+            key_of("read", cx).as_deref(),
+            Some(expected_read),
+            "{system:?}"
+        );
+        let expected_new = match (system.folder, is_mac) {
+            ("macos", true) => "Cmd+N",
+            ("macos", false) => "Super+N",
+            _ => "Ctrl+N",
+        };
+        assert_eq!(
+            key_of("new note", cx).as_deref(),
+            Some(expected_new),
+            "{system:?}"
+        );
+        // And `key_text` for the target system spells it with Cmd on Mac and Ctrl on Linux.
+        let read_binding = cx.update(|window, cx| {
+            let note = desk
+                .workspace
+                .read(cx)
+                .active_item_as::<Editor>(cx)
+                .expect("a note");
+            window
+                .highest_precedence_binding_for_action_in(
+                    &ToggleReadingMode,
+                    &note.focus_handle(cx),
+                )
+                .expect("reading binding")
+        });
+        assert_eq!(
+            crate::help::key_text(&read_binding, system.folder == "macos"),
+            if system.folder == "macos" {
+                "Cmd+E"
+            } else {
+                "Ctrl+E"
+            }
+        );
+
+        key("escape", cx);
+        cx.update(|_, cx| {
+            cx.bind_keys([KeyBinding::new(
+                "f10",
+                suzuri_stand::TheStand,
+                Some("Editor && extension == md"),
+            )]);
+        });
+        draw(cx);
+
+        cx.dispatch_action(Open::default());
+        draw(cx);
+        cx.simulate_input("?");
+        draw(cx);
+        assert_eq!(key_of("stand", cx).as_deref(), Some("F10"), "{system:?}");
+        key("escape", cx);
     }
 }

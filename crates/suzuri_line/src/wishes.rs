@@ -53,114 +53,105 @@ pub enum Deed {
 #[derive(Debug)]
 pub struct Wish {
     pub deed: Deed,
-    phrases: &'static [&'static str],
-    /// "The page is wider." once it is done, or what Enter does.
+    pub phrases: &'static [&'static str],
+    pub french: &'static [&'static str],
+    /// What the wish does, as a short phrase ("makes the letters larger").
     pub sentence: &'static str,
     /// Whether it is about the note that is open.
-    needs_note: bool,
+    pub needs_note: bool,
 }
 
-const fn wish(deed: Deed, sentence: &'static str, phrases: &'static [&'static str]) -> Wish {
+impl Wish {
+    pub fn all_phrases(&self) -> impl Iterator<Item = &'static str> + Clone {
+        self.phrases.iter().chain(self.french.iter()).copied()
+    }
+}
+
+const fn wish(
+    deed: Deed,
+    sentence: &'static str,
+    phrases: &'static [&'static str],
+    french: &'static [&'static str],
+) -> Wish {
     Wish {
         deed,
         phrases,
+        french,
         sentence,
         needs_note: false,
     }
 }
 
-const fn of_note(deed: Deed, sentence: &'static str, phrases: &'static [&'static str]) -> Wish {
+const fn of_note(
+    deed: Deed,
+    sentence: &'static str,
+    phrases: &'static [&'static str],
+    french: &'static [&'static str],
+) -> Wish {
     Wish {
         needs_note: true,
-        ..wish(deed, sentence, phrases)
+        ..wish(deed, sentence, phrases, french)
     }
 }
 
-pub static WISHES: [Wish; 46] = [
+pub static WISHES: &[Wish] = &[
     of_note(
         Deed::Letters(Step::More),
         "makes the letters larger",
-        &[
-            "larger",
-            "bigger",
-            "larger text",
-            "enlarge",
-            "zoom in",
-            "plus grand",
-            "agrandir",
-            "grossir",
-        ],
+        &["larger", "bigger", "larger text", "enlarge", "zoom in"],
+        &["plus grand", "agrandir", "grossir"],
     ),
     of_note(
         Deed::Letters(Step::Less),
         "makes the letters smaller",
-        &["smaller", "zoom out", "plus petit", "reduire", "rapetisser"],
+        &["smaller", "zoom out"],
+        &["plus petit", "reduire", "rapetisser"],
     ),
     of_note(
         Deed::Letters(Step::Normal),
         "gives the letters their normal size",
-        &[
-            "normal size",
-            "reset zoom",
-            "taille normale",
-            "taille habituelle",
-        ],
+        &["normal size", "reset zoom"],
+        &["taille normale", "taille habituelle"],
     ),
     of_note(
         Deed::Width(Step::More),
-        "The page is wider.",
-        &["wider", "widen", "broader", "plus large", "elargir"],
+        "makes the page wider",
+        &["wider", "widen", "broader"],
+        &["plus large", "elargir"],
     ),
     of_note(
         Deed::Width(Step::Less),
-        "The page is narrower.",
-        &["narrower", "narrow", "plus etroit", "retrecir"],
+        "makes the page narrower",
+        &["narrower", "narrow"],
+        &["plus etroit", "retrecir"],
     ),
     of_note(
         Deed::Width(Step::Normal),
-        "The page has its normal width.",
-        &["normal width", "largeur normale", "largeur habituelle"],
+        "gives the page its normal width",
+        &["normal width"],
+        &["largeur normale", "largeur habituelle"],
     ),
     wish(
         Deed::Light(Light::Day),
-        "It is day.",
-        &[
-            "day",
-            "daylight",
-            "light",
-            "bright",
-            "light mode",
-            "jour",
-            "clair",
-            "mode clair",
-        ],
+        "turns the page light",
+        &["day", "daylight", "light", "bright", "light mode"],
+        &["jour", "clair", "mode clair"],
     ),
     wish(
         Deed::Light(Light::Night),
-        "It is night.",
-        &[
-            "night",
-            "dark",
-            "dark mode",
-            "nuit",
-            "sombre",
-            "mode sombre",
-            "mode nuit",
-        ],
+        "turns the page dark",
+        &["night", "dark", "dark mode"],
+        &["nuit", "sombre", "mode sombre", "mode nuit"],
     ),
     wish(
         Deed::Light(Light::AsTheComputer),
-        "Day and night come with those of the computer.",
-        &[
-            "system theme",
-            "automatic theme",
-            "theme systeme",
-            "theme automatique",
-        ],
+        "follows day and night of the computer",
+        &["system theme", "automatic theme"],
+        &["theme systeme", "theme automatique"],
     ),
     of_note(
         Deed::Cover,
-        "What comes after this line is covered.",
+        "covers what comes after this line",
         &[
             "cover",
             "hide",
@@ -168,6 +159,8 @@ pub static WISHES: [Wish; 46] = [
             "cover rest",
             "hide answer",
             "hide solution",
+        ],
+        &[
             "cacher",
             "couvrir",
             "masquer",
@@ -178,271 +171,231 @@ pub static WISHES: [Wish; 46] = [
     of_note(
         Deed::Uncover,
         "takes the cover away",
-        &[
-            "uncover",
-            "unhide",
-            "show rest",
-            "decouvrir",
-            "demasquer",
-            "montrer suite",
-        ],
+        &["uncover", "unhide", "show rest"],
+        &["decouvrir", "demasquer", "montrer suite"],
+    ),
+    of_note(
+        Deed::Command("markdown::ToggleSheet"),
+        "lays the sheet over what comes next, or takes it away",
+        &["sheet", "lay sheet", "lift sheet"],
+        &["feuille"],
     ),
     of_note(
         Deed::Read(true),
         "shows the notes as pages to read",
-        &[
-            "read",
-            "reading",
-            "reading mode",
-            "lire",
-            "lecture",
-            "mode lecture",
-        ],
+        &["read", "reading", "reading mode"],
+        &["lire", "lecture", "mode lecture"],
     ),
     of_note(
         Deed::Read(false),
         "goes back to writing",
-        &["write", "writing", "edit", "ecrire", "ecriture", "modifier"],
+        &["write", "writing", "edit"],
+        &["ecrire", "ecriture", "modifier"],
     ),
     of_note(
         Deed::Command("clock::AnExam"),
         "asks the questions of this note, as in an exam",
-        &["exam", "practice exam", "examen", "examen blanc"],
+        &["exam", "practice exam"],
+        &["examen", "examen blanc"],
     ),
     of_note(
         Deed::Command("stand::TheStand"),
         "shows this exercise in large type, one step at a time",
-        &["stand", "pupitre"],
+        &["stand"],
+        &["pupitre"],
     ),
     // Before the export, which has the same words for where there is no sheet.
     of_note(
         Deed::Command("paper::Print"),
         "makes a sheet of this exercise to print",
-        &["print", "imprimer"],
+        &["print"],
+        &["imprimer"],
+    ),
+    of_note(
+        Deed::Command("study::GoodNight"),
+        "ends the evening here, with a word to yourself",
+        &["good night"],
+        &["bonne nuit"],
     ),
     wish(
         Deed::Command("lamp::TheLamp"),
         "shows the lamp, to make the page lighter or darker",
-        &["lamp", "lampe"],
+        &["lamp"],
+        &["lampe"],
     ),
     of_note(
         Deed::Command("markdown_export::ExportToPdf"),
         "makes a PDF of this note, beside it",
-        &["pdf", "print", "export pdf", "imprimer", "exporter pdf"],
+        &["pdf", "print", "export pdf"],
+        &["imprimer", "exporter pdf"],
     ),
     of_note(
         Deed::Command("markdown_export::ExportToDocx"),
         "makes a Word document of this note, beside it",
-        &["word", "docx", "export word", "exporter word"],
+        &["word", "docx", "export word"],
+        &["exporter word"],
     ),
     of_note(
         Deed::Command("markdown_export::ExportToHtml"),
         "makes a web page of this note, beside it",
-        &[
-            "html",
-            "web page",
-            "export html",
-            "page web",
-            "exporter html",
-        ],
+        &["html", "web page", "export html"],
+        &["page web", "exporter html"],
     ),
     of_note(
         Deed::Command("markdown_export::ExportToLatex"),
         "makes a LaTeX file of this note, beside it",
-        &["latex", "export latex", "exporter latex"],
+        &["latex", "export latex"],
+        &["exporter latex"],
     ),
     of_note(
         Deed::Command("markdown_export::ExportToEpub"),
         "makes a book for a reader of this note, beside it",
-        &["epub", "ebook", "export epub", "exporter epub"],
+        &["epub", "ebook", "export epub"],
+        &["exporter epub"],
     ),
     wish(
         Deed::Command("workspace::NewFile"),
         "begins a new note",
-        &[
-            "new note",
-            "new page",
-            "blank page",
-            "nouvelle note",
-            "nouvelle page",
-            "page blanche",
-        ],
+        &["new note", "new page", "blank page"],
+        &["nouvelle note", "nouvelle page", "page blanche"],
     ),
     wish(
         Deed::Command("pane::GoBack"),
         "goes back to where you were",
-        &["back", "go back", "retour", "revenir"],
+        &["back", "go back"],
+        &["retour", "revenir"],
     ),
     wish(
         Deed::Command("pane::GoForward"),
         "goes forward again",
-        &["forward", "go forward", "avancer"],
+        &["forward", "go forward"],
+        &["avancer"],
     ),
     wish(
         Deed::Command("projects::OpenRecentFile"),
         "shows the notes that were open lately",
-        &[
-            "recent",
-            "recent notes",
-            "history",
-            "recents",
-            "notes recentes",
-            "historique",
-        ],
+        &["recent", "recent notes", "history"],
+        &["recents", "notes recentes", "historique"],
     ),
     wish(
         Deed::Command("file_finder::Toggle"),
         "looks for a file by its name",
-        &[
-            "find file",
-            "open file",
-            "chercher fichier",
-            "ouvrir fichier",
-        ],
+        &["find file", "open file"],
+        &["chercher fichier", "ouvrir fichier"],
     ),
     wish(
         Deed::Command("workspace::Open"),
         "opens a folder",
-        &["open folder", "ouvrir dossier"],
+        &["open folder"],
+        &["ouvrir dossier"],
     ),
     of_note(
         Deed::Command("workspace::Save"),
         "saves this note",
-        &["save", "enregistrer", "sauvegarder"],
+        &["save"],
+        &["enregistrer", "sauvegarder"],
     ),
     of_note(
         Deed::Command("workspace::SaveAs"),
         "saves this note under another name",
-        &["save as", "enregistrer sous"],
+        &["save as"],
+        &["enregistrer sous"],
     ),
     of_note(
         Deed::Command("pane::CloseActiveItem"),
         "closes this note",
-        &["close", "close note", "fermer"],
+        &["close", "close note"],
+        &["fermer"],
     ),
     wish(
         Deed::Command("pane::ReopenClosedItem"),
         "opens again what was closed last",
-        &["reopen", "rouvrir"],
+        &["reopen"],
+        &["rouvrir"],
     ),
     of_note(
         Deed::Command("editor::Undo"),
         "takes back what was written last",
-        &["undo", "annuler", "defaire"],
+        &["undo"],
+        &["annuler", "defaire"],
     ),
     of_note(
         Deed::Command("editor::Redo"),
         "writes again what was taken back",
-        &["redo", "refaire", "retablir"],
+        &["redo"],
+        &["refaire", "retablir"],
     ),
     of_note(
         Deed::Command("buffer_search::Deploy"),
         "looks for a word in this note",
-        &[
-            "find in note",
-            "search in note",
-            "search here",
-            "chercher ici",
-            "chercher dans note",
-        ],
+        &["find in note", "search in note", "search here"],
+        &["chercher ici", "chercher dans note"],
     ),
     of_note(
         Deed::Command("buffer_search::DeployReplace"),
         "replaces a word in this note",
-        &["replace", "remplacer"],
+        &["replace"],
+        &["remplacer"],
     ),
     of_note(
         Deed::Command("outline::Toggle"),
         "shows the headings of this note",
-        &[
-            "contents",
-            "outline",
-            "headings",
-            "sommaire",
-            "table matieres",
-            "titres",
-        ],
+        &["contents", "outline", "headings"],
+        &["sommaire", "table matieres", "titres"],
     ),
     of_note(
         Deed::Command("note_graph::OpenLocalGraph"),
         "draws the notes around this one",
-        &["graph", "links", "graphe", "liens"],
+        &["graph", "links"],
+        &["graphe", "liens"],
     ),
     of_note(
         Deed::Command("markdown::AskMeLater"),
         "writes down a question to be asked again later",
-        &[
-            "ask me later",
-            "ask later",
-            "remind me",
-            "demander plus tard",
-            "rappeler",
-        ],
+        &["ask me later", "ask later", "remind me"],
+        &["demander plus tard", "rappeler"],
     ),
     wish(
         Deed::Command("auto_sync::SyncNow"),
         "takes the notes to your other computers now",
-        &[
-            "sync",
-            "sync now",
-            "synchronise",
-            "synchronize",
-            "synchroniser",
-        ],
+        &["sync", "sync now", "synchronise", "synchronize"],
+        &["synchroniser"],
     ),
     of_note(
         Deed::Command("pane::SplitRight"),
         "shows this note twice, side by side",
-        &[
-            "side by side",
-            "split",
-            "two pages",
-            "cote a cote",
-            "deux pages",
-        ],
+        &["side by side", "split", "two pages"],
+        &["cote a cote", "deux pages"],
     ),
     wish(
         Deed::Command("zed::ToggleFullScreen"),
         "fills the screen, or leaves it",
-        &["full screen", "fullscreen", "plein ecran"],
+        &["full screen", "fullscreen"],
+        &["plein ecran"],
     ),
     wish(
         Deed::Command("theme_selector::Toggle"),
         "shows the colours to choose from",
-        &["theme", "themes", "colours", "colors", "couleurs"],
+        &["theme", "themes", "colours", "colors"],
+        &["couleurs"],
     ),
     wish(
         Deed::Command("zed::OpenSettings"),
         "opens the settings",
-        &[
-            "settings",
-            "preferences",
-            "options",
-            "reglages",
-            "parametres",
-        ],
+        &["settings", "preferences", "options"],
+        &["reglages", "parametres"],
     ),
     wish(
         Deed::Command("zed::OpenKeymap"),
         "shows the keys",
-        &[
-            "keys",
-            "shortcuts",
-            "keyboard shortcuts",
-            "raccourcis",
-            "touches",
-        ],
+        &["keys", "shortcuts", "keyboard shortcuts"],
+        &["raccourcis", "touches"],
     ),
     wish(
         Deed::Command("workspace::ToggleLeftDock"),
         "shows the list of notes, or puts it away",
-        &[
-            "list of notes",
-            "sidebar",
-            "file list",
-            "liste notes",
-            "barre laterale",
-        ],
+        &["list of notes", "sidebar", "file list"],
+        &["liste notes", "barre laterale"],
     ),
 ];
 
@@ -478,8 +431,7 @@ pub fn read(
         .iter()
         .filter(|wish| has_note || !wish.needs_note)
         .flat_map(|wish| {
-            wish.phrases
-                .iter()
+            wish.all_phrases()
                 .map(move |phrase| (wish, telling(phrase)))
         });
     // Another form of a word will do for a wish about how the page looks. A command does something,
@@ -579,6 +531,13 @@ pub fn done(wish: &Wish) -> &'static str {
         Deed::Letters(Step::More) => "The letters are larger.",
         Deed::Letters(Step::Less) => "The letters are smaller.",
         Deed::Letters(Step::Normal) => "The letters have their normal size.",
+        Deed::Width(Step::More) => "The page is wider.",
+        Deed::Width(Step::Less) => "The page is narrower.",
+        Deed::Width(Step::Normal) => "The page has its normal width.",
+        Deed::Light(Light::Day) => "It is day.",
+        Deed::Light(Light::Night) => "It is night.",
+        Deed::Light(Light::AsTheComputer) => "Day and night come with those of the computer.",
+        Deed::Cover => "What comes after this line is covered.",
         _ => wish.sentence,
     }
 }
@@ -884,6 +843,9 @@ mod tests {
             ("cover the rest", Deed::Cover),
             ("cacher la suite", Deed::Cover),
             ("découvrir", Deed::Uncover),
+            ("sheet", Deed::Command("markdown::ToggleSheet")),
+            ("the sheet", Deed::Command("markdown::ToggleSheet")),
+            ("good night", Deed::Command("study::GoodNight")),
             ("Practice exam", Deed::Command("clock::AnExam")),
             ("examen", Deed::Command("clock::AnExam")),
             ("the stand", Deed::Command("stand::TheStand")),
@@ -905,6 +867,8 @@ mod tests {
             "day of the exam",
             "read the pressure",
             "cover plate",
+            "sheets",
+            "sheet metal",
             "rest",
             "plus",
         ] {
@@ -952,12 +916,13 @@ mod tests {
     #[test]
     fn test_no_phrase_is_two_wishes() {
         let mut known = collections::HashMap::default();
-        for wish in &WISHES {
-            for phrase in wish.phrases {
+        for wish in WISHES {
+            assert!(!wish.phrases.is_empty(), "{}", wish.sentence);
+            for phrase in wish.all_phrases() {
                 let words = telling(phrase);
                 let words = words.iter().map(|word| root_key(word)).collect::<Vec<_>>();
                 assert!(!words.is_empty(), "{phrase}");
-                assert_eq!(*phrase, plain_text(phrase), "it is written plainly");
+                assert_eq!(phrase, plain_text(phrase), "it is written plainly");
                 if let Some(other) = known.insert(words, wish.sentence) {
                     let is_for_want_of_a_sheet =
                         wish.deed == Deed::Command("markdown_export::ExportToPdf");

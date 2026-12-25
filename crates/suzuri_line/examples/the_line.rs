@@ -74,6 +74,21 @@ fn main() -> Result<()> {
         return Ok(());
     }
     for (name, theme, width) in [
+        ("help-night", "Suzuri Dark", 1280.),
+        ("help-day", "Suzuri Light", 1280.),
+        ("help-700-night", "Suzuri Dark", 700.),
+        ("help-700-day", "Suzuri Light", 700.),
+    ] {
+        if only
+            .as_deref()
+            .is_none_or(|only| only == name || only == "help")
+        {
+            let notes = invented::NOTES.len();
+            let dimensions = size(px(width), px(800.));
+            Stage::new(name, theme, dimensions, &output, notes, 0)?.play_help()?;
+        }
+    }
+    for (name, theme, width) in [
         ("files-night", "Suzuri Dark", 1320.),
         ("files-day", "Suzuri Light", 1320.),
         ("files-narrow", "Suzuri Dark", 560.),
@@ -153,6 +168,7 @@ impl Stage {
             editor::init(cx);
             Project::init(&state.client, cx);
             markdown_live_preview::init(cx);
+            suzuri_stand::init(cx);
             suzuri_line::init(cx);
             let keys = settings::KeymapFile::load_asset_allow_partial_failure(
                 settings::DEFAULT_KEYMAP_PATH,
@@ -303,6 +319,45 @@ impl Stage {
         self.dispatch(suzuri_line::Open::default())?;
         self.wait(700)?;
         self.shot("way-back")?;
+        Ok(())
+    }
+
+    /// The help list in the line, on dark and light pages and at 700 px.
+    fn play_help(mut self) -> Result<()> {
+        self.open_note()?;
+        self.dispatch(ToggleReadingMode)?;
+        self.wait(600)?;
+
+        self.dispatch(suzuri_line::Open::default())?;
+        self.wait(700)?;
+        self.shot("empty-foot")?;
+
+        self.type_text("?")?;
+        self.wait(500)?;
+        self.shot("open")?;
+
+        for _ in 0..8 {
+            self.press("down")?;
+            self.wait(60)?;
+        }
+        self.wait(400)?;
+        self.shot("down")?;
+
+        self.type_text(" dark")?;
+        self.wait(400)?;
+        self.shot("narrow")?;
+
+        self.press("escape")?;
+        self.wait(700)?;
+
+        // Writing view: reading-only entries stand quieter.
+        self.dispatch(ToggleReadingMode)?;
+        self.wait(400)?;
+        self.dispatch(suzuri_line::Open::default())?;
+        self.wait(700)?;
+        self.type_text("?")?;
+        self.wait(500)?;
+        self.shot("writing")?;
         Ok(())
     }
 

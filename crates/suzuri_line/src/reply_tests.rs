@@ -48,7 +48,7 @@ fn rows(typed: &str, known: &Known) -> Vec<String> {
         let (path, is_page) = match &row.key {
             RowKey::Found(path, ..) => (path.clone(), true),
             RowKey::File(path) => (path.clone(), false),
-            RowKey::Visited(_) => continue,
+            RowKey::Visited(_) | RowKey::Help(_) => continue,
             RowKey::NewNote => {
                 names.push("new".into());
                 continue;

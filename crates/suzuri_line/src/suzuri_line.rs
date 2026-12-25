@@ -7,6 +7,7 @@
 mod course;
 mod files;
 mod glide;
+mod help;
 #[cfg(test)]
 mod invented;
 #[cfg(test)]
