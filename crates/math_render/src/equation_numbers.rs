@@ -88,11 +88,11 @@ pub(crate) fn first_baseline(drawn: &DisplayList, left: f64) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use ratex_layout::{LayoutOptions, layout};
+    use ratex_layout::LayoutOptions;
 
     use crate::{
-        EDGE_EM, MathStyle, MathTheme, NumbersPlace, RenderedMath, cut, parse_to_draw,
-        render_to_svg, source_position,
+        EDGE_EM, MathStyle, MathTheme, NumbersPlace, RenderedMath, cut, lay_out_boxes,
+        parse_to_draw, render_to_svg, source_position,
     };
 
     fn typeset(source: &str) -> RenderedMath {
@@ -202,7 +202,7 @@ mod tests {
         };
         let sources = NUMBERED.iter().map(|(source, _)| *source);
         for source in sources.chain([r"a \tag{1}", r"x \tag*{Å}"]) {
-            let whole = layout(&parse_to_draw(source).expect("a formula"), &options);
+            let whole = lay_out_boxes(&parse_to_draw(source).expect("a formula"), &options);
             let rendered = typeset(source);
             for (now, before) in [
                 (rendered.height_em, whole.height),

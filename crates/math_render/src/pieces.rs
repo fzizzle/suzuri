@@ -651,7 +651,7 @@ fn ink(element: &str, (width, height): (f32, f32), units_per_em: f32) -> Option<
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::render_to_svg;
 
@@ -660,7 +660,7 @@ mod tests {
 
     /// Formulas and the pieces in them that are marked. A piece is written
     /// between `⟨` and `⟩`, and they may stand inside each other.
-    const FORMULAS: &[&str] = &[
+    pub(crate) const FORMULAS: &[&str] = &[
         r"⟨E⟩ = ⟨m⟩ ⟨c⟩^2",
         r"⟨F⟩ - ⟨N_1⟩ - ⟨N_2⟩ = 0",
         r"\frac{⟨q⟩ ⟨L⟩^2}{8}",
@@ -675,6 +675,7 @@ mod tests {
         r"\cancel{⟨N⟩} + dN - ⟨\cancel{N}⟩ = 0",
         r"\frac{p\,\cancel{⟨b⟩}}{⟨\cancel{b}⟩} = c\,⟨b⟩",
         r"\bcancel{⟨x + 1⟩} + \xcancel{y}",
+        r"⟨\cancelto{⟨(1)⟩}{⟨\frac{a}{b}⟩}⟩ + c",
         r"\begin{pmatrix} ⟨a⟩ & b \\ c & ⟨d⟩ \end{pmatrix}",
         r"⟨\begin{pmatrix} a & b \\ c & d \end{pmatrix}⟩ \vec{v}",
         r"\begin{bmatrix} ⟨k_1⟩ & -k_1 \\ -k_1 & ⟨k_1⟩ \end{bmatrix} \begin{bmatrix} u \\ v \end{bmatrix}",
