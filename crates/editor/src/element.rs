@@ -9452,7 +9452,8 @@ impl Element for EditorElement {
                                     + clipped_top_in_visual_rows
                                     + visible_height_in_visual_rows,
                             )
-                            .ceil() as u32,
+                            .ceil() as u32
+                            + self.editor.read(cx).line_indents.rows_below, // SUZURI
                         max_row.next_row().0,
                     );
                     let end_row = DisplayRow(end_row);

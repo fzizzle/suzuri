@@ -157,6 +157,11 @@ pub(super) struct Covered {
 }
 
 impl Covered {
+    /// Rather than that something shows through.
+    pub(super) fn hides(&self) -> bool {
+        self.share > 0.5
+    }
+
     /// At the top and at the foot of the page.
     pub(super) fn areas(&self, page: Bounds<Pixels>) -> [Bounds<Pixels>; 2] {
         let above = size(page.size.width, self.above.min(page.size.height));
@@ -319,9 +324,7 @@ pub(super) fn turn_page(
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
-    let is_moving = editor
-        .addon::<LivePreviewAddon>()
-        .is_some_and(|addon| addon.reading.edge.travel.journey.is_some());
+    let is_moving = is_page_on_its_way(editor);
     let from = bound_for(editor, cx);
     let apart = f64::from(APART / line_height(editor, window, cx));
     let stands_on = stands_on(editor, from, cx);

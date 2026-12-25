@@ -1,0 +1,144 @@
+//! SUZURI: Lines that stand in from the left without a space being written in front of them, as a
+//! reason that is set beside its formula. All the rows of such a line are wrapped under each other,
+//! as those of an indented line are.
+
+use gpui::Context;
+use multi_buffer::Anchor;
+use project::InlayId;
+use text::{Bias, Point, Rope};
+use util::post_inc;
+
+use crate::{
+    DisplayPoint, DisplaySnapshot, Editor,
+    inlays::{Inlay, InlayContent},
+};
+
+#[derive(Default)]
+pub(crate) struct LineIndents {
+    lines: Vec<(InlayId, Anchor, u32)>,
+    /// See [`Editor::set_rows_drawn_below`].
+    pub(crate) rows_below: u32,
+}
+
+impl DisplaySnapshot {
+    /// The text the page is at when this is at its top. To the left of a line that stands in is the
+    /// end of the line above, which is another row.
+    pub(crate) fn text_at_top(&self, top: DisplayPoint) -> Point {
+        let mut text = self.clip_point(top, Bias::Left);
+        if text.row() < top.row() {
+            let after_room = self.clip_point(top, Bias::Right);
+            if after_room.row() == top.row() {
+                text = after_room;
+            }
+        }
+        text.to_point(self)
+    }
+}
+
+impl Editor {
+    /// Has the lines that begin at these places stand in by so many spaces, and no other lines.
+    /// What is selected, copied or searched is the text as before.
+    pub fn set_line_indents(&mut self, indents: Vec<(Anchor, u32)>, cx: &mut Context<Self>) {
+        let is_same = self.line_indents.lines.len() == indents.len()
+            && self
+                .line_indents
+                .lines
+                .iter()
+                .zip(&indents)
+                .all(|((_, line, spaces), new)| (line, spaces) == (&new.0, &new.1));
+        if is_same {
+            return;
+        }
+        let lines = indents
+            .into_iter()
+            .map(|(line, spaces)| {
+                let id = InlayId::DebuggerValue(post_inc(&mut self.next_inlay_id));
+                (id, line, spaces)
+            })
+            .collect();
+        let old = std::mem::replace(&mut self.line_indents.lines, lines);
+        let old = old.into_iter().map(|(id, _, _)| id).collect::<Vec<_>>();
+        let new = self
+            .line_indents
+            .lines
+            .iter()
+            .map(|(id, line, spaces)| Inlay {
+                id: *id,
+                position: *line,
+                content: InlayContent::Text(Rope::from(" ".repeat(*spaces as usize).as_str())),
+            })
+            .collect();
+        self.splice_inlays(&old, new, cx);
+    }
+
+    /// Lays out this many rows below the last one in view as well, for a block that is drawn beside
+    /// the lines above it.
+    pub fn set_rows_drawn_below(&mut self, rows: u32) {
+        self.line_indents.rows_below = rows;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+    use multi_buffer::{MultiBufferOffset, ToPoint as _};
+    use text::Point;
+
+    use crate::{
+        actions::{Copy, SelectAll},
+        editor_tests::init_test,
+        test::editor_test_context::EditorTestContext,
+    };
+
+    #[gpui::test]
+    async fn test_a_line_stands_in_and_stays_as_it_is_written(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+        let mut cx = EditorTestContext::new(cx).await;
+        let text = &format!("one\n{}\nthree", "word ".repeat(60).trim_end());
+        cx.set_state(&format!("ˇ{text}"));
+        cx.update_editor(|editor, _, cx| {
+            editor.set_soft_wrap_mode(language::language_settings::SoftWrap::EditorWidth, cx)
+        });
+        cx.run_until_parked();
+        let before = cx.display_text();
+
+        let line = cx.update_editor(|editor, _, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            snapshot.anchor_before(Point::new(1, 0))
+        });
+        cx.update_editor(|editor, _, cx| editor.set_line_indents(vec![(line, 6)], cx));
+        cx.run_until_parked();
+        let shown = cx.display_text();
+        let rows = shown.split('\n').collect::<Vec<_>>();
+        assert!(rows.len() > 3, "{shown}");
+        assert_eq!((rows.first(), rows.last()), (Some(&"one"), Some(&"three")));
+        let line_rows = &rows[1..rows.len() - 1];
+        let stands_in = |row: &&str| row.starts_with("      word");
+        assert!(line_rows.iter().all(stands_in), "{shown}");
+
+        cx.dispatch_action(SelectAll);
+        cx.dispatch_action(Copy);
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied.as_ref(), Some(text));
+        // The text begins after the room in front of it.
+        let column = cx.update_editor(|editor, _, cx| {
+            use crate::display_map::ToDisplayPoint as _;
+            let map = editor.display_snapshot(cx);
+            MultiBufferOffset(4).to_display_point(&map).column()
+        });
+        assert!(column == 0 || column == 6, "{column}");
+
+        // A page with the line at its top is at that line, not at the one above.
+        cx.update_editor(|editor, window, cx| {
+            editor.set_scroll_position(gpui::point(0., 1.5), window, cx);
+            let map = editor.display_snapshot(cx);
+            let top = editor.scroll_manager.native_anchor(&map, cx);
+            let line = top.anchor.to_point(map.buffer_snapshot());
+            assert_eq!((line, top.offset.y), (Point::new(1, 0), 0.5));
+        });
+
+        cx.update_editor(|editor, _, cx| editor.set_line_indents(Vec::new(), cx));
+        cx.run_until_parked();
+        assert_eq!(cx.display_text(), before);
+    }
+}

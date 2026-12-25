@@ -61,6 +61,7 @@ mod editor_block_comment_tests;
 #[cfg(test)]
 mod editor_tests;
 mod hanging_lines; // SUZURI
+mod line_indents; // SUZURI
 mod new_note; // SUZURI
 mod note_place; // SUZURI
 mod page; // SUZURI
@@ -1254,8 +1255,9 @@ pub struct Editor {
     /// When inline assist editors are linked, they all render cursors because
     /// typing enters text into each of them, even the ones that aren't focused.
     pub(crate) show_cursor_when_unfocused: bool,
-    hide_local_cursors: bool,        // SUZURI: see `set_show_local_cursors`
-    is_over_page_link: bool,         // SUZURI: see `page`
+    hide_local_cursors: bool, // SUZURI: see `set_show_local_cursors`
+    line_indents: line_indents::LineIndents, // SUZURI
+    is_over_page_link: bool,  // SUZURI: see `page`
     page_column: Option<PageColumn>, // SUZURI
     aimed_press: Option<aim::AimedPress>, // SUZURI
     first_press: Option<aim::FirstPress>, // SUZURI
@@ -2650,11 +2652,12 @@ impl Editor {
         let mut editor = Self {
             focus_handle,
             show_cursor_when_unfocused: false,
-            hide_local_cursors: false, // SUZURI
-            is_over_page_link: false,  // SUZURI
-            page_column: None,         // SUZURI
-            aimed_press: None,         // SUZURI
-            first_press: None,         // SUZURI
+            hide_local_cursors: false,        // SUZURI
+            line_indents: Default::default(), // SUZURI
+            is_over_page_link: false,         // SUZURI
+            page_column: None,                // SUZURI
+            aimed_press: None,                // SUZURI
+            first_press: None,                // SUZURI
             last_focused_descendant: None,
             buffer: multi_buffer.clone(),
             display_map: display_map.clone(),

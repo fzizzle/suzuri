@@ -390,7 +390,13 @@ impl Lit {
     }
 
     /// The words of the note once more in the accent colour, `strength` of the way there.
-    fn add_words(&mut self, rows: Vec<TextOnPage>, strength: f32, scale: f32, accent: Hsla) {
+    pub(super) fn add_words(
+        &mut self,
+        rows: Vec<TextOnPage>,
+        strength: f32,
+        scale: f32,
+        accent: Hsla,
+    ) {
         for row in rows {
             self.strokes.push(Stroke::Fill {
                 corners: Corners::default(),
@@ -552,7 +558,7 @@ impl NoteStudy {
                 .get(&row)
                 .and_then(|row| layout.formulas.get(row.formula))
         {
-            self.start_cut(row.formula, drawn.source.clone(), cx);
+            self.start_cut(row.formula, drawn, cx);
         }
         let mut lit = Lit::default();
         let scale = window.scale_factor();
@@ -671,7 +677,7 @@ impl NoteStudy {
             &boxes,
             scale,
             cx.theme().colors().editor_background,
-            None,
+            &[],
         );
         if let Some(former) = before
             && left_of(former.at) > 0.
@@ -1141,12 +1147,11 @@ fn signs_at(
 ) -> Vec<usize> {
     let drawn = layout.rows.get(&at);
     let drawn = drawn.and_then(|row| layout.formulas.get(row.formula));
-    let formula = study.formulas.get(at.formula);
-    let place = formula.zip(drawn);
-    let Some(place) = place.and_then(|(formula, drawn)| place_in(formula, &drawn.source)) else {
+    let places = study.formulas.get(at.formula).zip(drawn);
+    let Some(places) = places.and_then(|(formula, drawn)| places_in(formula, drawn)) else {
         return Vec::new();
     };
-    let ranges = ranges.iter().filter_map(place).collect::<Vec<_>>();
+    let ranges = ranges.iter().flat_map(places).collect::<Vec<_>>();
     signs_of(side, |mark| ranges.contains(&mark.range))
 }
 

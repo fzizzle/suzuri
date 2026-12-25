@@ -363,8 +363,14 @@ pub fn light_formulas(editor: &mut Editor, starts: Vec<Anchor>, cx: &mut Context
     }
 }
 
-/// The colour of a formula in the text of `editor`.
-pub(crate) fn formula_color(editor: &WeakEntity<Editor>, range: &Range<Anchor>, cx: &App) -> Hsla {
+/// The colour of a formula in the text of `editor`. It is quiet in the reason for a step of a
+/// derivation, as the words around it are.
+pub(crate) fn formula_color(
+    editor: &WeakEntity<Editor>,
+    range: &Range<Anchor>,
+    is_quiet: bool,
+    cx: &App,
+) -> Hsla {
     let is_lit = editor.upgrade().is_some_and(|editor| {
         let editor = editor.read(cx);
         let lit = editor
@@ -380,6 +386,8 @@ pub(crate) fn formula_color(editor: &WeakEntity<Editor>, range: &Range<Anchor>, 
     let colors = cx.theme().colors();
     if is_lit {
         colors.text_accent
+    } else if is_quiet {
+        colors.text_muted
     } else {
         colors.editor_foreground
     }

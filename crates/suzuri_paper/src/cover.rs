@@ -8,15 +8,16 @@ use std::{any::TypeId, ops::Range, rc::Rc, time::Duration};
 
 use editor::{Addon, DisplayPoint, Editor, EditorEvent, TextOverlayContext};
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, Context, DispatchPhase, ElementId, Entity,
-    Focusable as _, KeyContext, MouseButton, Pixels, SharedString, Subscription, WeakEntity,
-    Window, actions, ease_out_quint, px,
+    Animation, AnimationExt as _, AnyElement, App, Bounds, Context, DispatchPhase, ElementId,
+    Entity, Focusable as _, KeyContext, MouseButton, Pixels, SharedString, Subscription,
+    WeakEntity, Window, actions, ease_out_quint, px,
 };
 use markdown_live_preview::{
-    LayerElements, LayerOwner, LineMark, PageLayer, TextColumn, dismiss_page_layer, hide_on_page,
-    reading::is_reading, set_page_layer, text_column, uncover_below,
+    FormulaOnPage, LayerElements, LayerOwner, LineMark, PageLayer, TextColumn, dismiss_page_layer,
+    formulas_on_page, hide_on_page, reading::is_reading, set_page_layer, text_column,
+    uncover_below,
 };
-use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _, ToPoint as _};
+use multi_buffer::{Anchor, AnchorRangeExt as _, MultiBufferOffset, ToOffset as _, ToPoint as _};
 use suzuri_clock::{background, line_of_keys, window_y_below};
 use ui::prelude::*;
 use util::ResultExt as _;
@@ -39,6 +40,7 @@ actions!(
 );
 
 pub(crate) const COVER: &str = "suzuri-paper-cover";
+pub(crate) const FORMULA_COVER: &str = "suzuri-paper-formula-cover";
 pub(crate) const LINE: &str = "suzuri-paper-line";
 const KEY_CONTEXT: &str = "markdown_paper";
 /// 8 mm on a common screen, as on the sheet.
@@ -516,7 +518,8 @@ impl PageLayer for PaperLayer {
         cx: &mut App,
     ) -> LayerElements {
         let column = text_column(page, editor, window, cx);
-        let places = editor.update(cx, |editor, cx| places(editor, page, window, cx));
+        let formulas = formulas_on_page(editor, cx);
+        let places = editor.update(cx, |editor, cx| places(editor, &formulas, page, window, cx));
         let Some(covers) = covers(editor.read(cx)) else {
             return LayerElements::default();
         };
@@ -592,11 +595,15 @@ struct Place {
     /// What of the line that names it is working already: its height, and how far in it starts.
     beside_name: Option<(Range<Pixels>, Pixels)>,
     below: Range<Pixels>,
+    /// The formulas of it that begin higher than `below`: in a derivation that is set like a page
+    /// of a book they stand to the left of the line that names the step.
+    beside_line: Vec<Bounds<Pixels>>,
     is_in_quote: bool,
 }
 
 fn places(
     editor: &mut Editor,
+    formulas: &[FormulaOnPage],
     page: &TextOverlayContext,
     window: &mut Window,
     cx: &mut Context<Editor>,
@@ -643,10 +650,21 @@ fn places(
         } else {
             None
         };
+        let working = step.working.to_offset(snapshot);
+        let beside_line = formulas
+            .iter()
+            .filter(|formula| {
+                let start = formula.range.start.to_offset(snapshot);
+                working.start <= start && start < working.end && !step.is_in_quote
+            })
+            .map(|formula| formula.picture - page.text_bounds.origin)
+            .filter(|picture| picture.top() < first.end)
+            .collect();
         places.push(Place {
             step: index,
             name,
             beside_name,
+            beside_line,
             below: first.end..last.max(first.end),
             is_in_quote: step.is_in_quote,
         });
@@ -679,6 +697,18 @@ fn draw_cover(place: &Place, column: TextColumn, page: &TextOverlayContext, cx: 
                 .right_0()
                 .top_0()
                 .h(line.end - line.start)
+                .bg(paper),
+        );
+    }
+    for picture in &place.beside_line {
+        cover = cover.child(
+            div()
+                .debug_selector(|| FORMULA_COVER.into())
+                .absolute()
+                .left_0()
+                .top(picture.top() - top)
+                .w(picture.right() - left)
+                .h(place.below.start - picture.top())
                 .bg(paper),
         );
     }

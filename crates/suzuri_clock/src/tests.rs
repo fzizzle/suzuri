@@ -805,10 +805,12 @@ async fn test_a_long_question_can_be_read_to_its_end(cx: &mut TestAppContext) {
     }
     let foot = cx.debug_bounds(FOOT).expect("the thread lies there");
     let last = place_of("How high", cx);
+    let seen = cx.update(|_, cx| markdown_live_preview::page_in_sight(&note, cx));
+    let seen = seen.expect("the page is drawn");
     // A page is turned by whole screens, so the last line can stand high on the last one.
     assert!(
-        last.end <= foot.top() + px(1.) && last.start > px(60.),
-        "{last:?}"
+        last.end <= foot.top() + px(1.) && last.start > px(60.) && last.start >= seen.top(),
+        "{last:?} {seen:?} {foot:?}"
     );
     assert!(last.end - last.start > px(15.), "{last:?}");
 
