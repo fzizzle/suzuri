@@ -217,6 +217,15 @@ fn trim_metadata_range(source: &str, range: Range<usize>) -> Range<usize> {
     start..end
 }
 
+/// SUZURI: Whether `html` opens (`true`) or closes (`false`) what is marked with a highlighter.
+pub(crate) fn mark_tag(html: &str) -> Option<bool> {
+    match html.trim() {
+        "<mark>" => Some(true),
+        "</mark>" => Some(false),
+        _ => None,
+    }
+}
+
 fn is_br_tag(html: &str) -> bool {
     let Some(inner) = html
         .trim()
@@ -583,7 +592,7 @@ pub(crate) fn parse_markdown_with_options(
                 while match parser.peek() {
                     Some((pulldown_cmark::Event::Text(_), _)) => true,
                     Some((pulldown_cmark::Event::InlineHtml(html), _)) => {
-                        parse_html && !is_br_tag(html)
+                        parse_html && !is_br_tag(html) && mark_tag(html).is_none()
                     }
                     _ => false,
                 } {

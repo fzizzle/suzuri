@@ -58,6 +58,7 @@ pub use ask_again::{AskMeLater, LineMark};
 use before_edit::SourceForCommand;
 use beside::Beside;
 use callout_title::CalloutTitle;
+use cell_text::{CellSegment, split_cell_math};
 use column::TextRoom;
 pub use formula_text::{
     CachedFormula, FormulaSizes, FormulaText, TextPart, cached_display_formula, display_formula,
@@ -2487,7 +2488,7 @@ impl HighlightColors {
             // background; deriving it from the theme's warning hue keeps it legible
             // in both Suzuri Light and Dark instead of pinning a yellow that only
             // works in one.
-            highlight_background: status.warning.opacity(0.28),
+            highlight_background: cell_text::mark_background(cx),
             tag_background: status.info_background,
             // Same pill the markdown preview draws for inline code.
             code_background: colors.editor_foreground.opacity(0.08),
@@ -3822,7 +3823,8 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                         let end = range.end.to_offset(&snapshot);
                         let text: String = snapshot.text_for_range(start..end).collect();
                         let text = comments::without_comments(text.trim());
-                        let text = wikilink_link_text(text.trim()).into_owned();
+                        let text = wikilink_link_text(text.trim());
+                        let text = cell_text::marks_as_html(&text);
                         split_cell_math(&text)
                             .into_iter()
                             .enumerate()
@@ -3832,18 +3834,22 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                                     space_before,
                                     space_after,
                                 } => CellPiece::Text {
-                                    markdown: cell_markdown(text, (row, column, index), cx),
+                                    markdown: cell_markdown(&text, (row, column, index), cx),
                                     space_before,
                                     space_after,
                                 },
                                 CellSegment::Break => CellPiece::Break,
-                                CellSegment::Math(source) => {
+                                CellSegment::Math {
+                                    source,
+                                    link,
+                                    marked,
+                                } => {
                                     let key = MathKey {
                                         source: SharedString::from(source.to_string()),
                                         style: MathStyle::Inline,
                                     };
                                     block_math.push(key.clone());
-                                    CellPiece::Math(key)
+                                    CellPiece::Math { key, link, marked }
                                 }
                             })
                             .collect::<Vec<_>>()
@@ -7497,50 +7503,6 @@ fn apply_table_structural_change(
 /// The editable table widget: rendered grid, click-to-edit cells, and
 /// add-row/add-column affordances.
 #[allow(clippy::too_many_arguments)]
-/// A run of a table cell's text: Markdown, or an inline formula, which the
-/// `markdown` crate does not render.
-enum CellSegment<'a> {
-    Text {
-        text: &'a str,
-        space_before: bool,
-        space_after: bool,
-    },
-    Math(&'a str),
-    /// A `<br>`, where the cell has formulas: its pieces stand side by side.
-    Break,
-}
-
-/// Splits a cell's text around its `$...$` and `\(...\)` formulas, with the
-/// same delimiter rules as the editor's inline math. pulldown-cmark finds the
-/// dollar ones, so a `$` inside a code span or escaped as `\$` stays text. A
-/// cell is one line, so `\[...\]` there is never display math.
-fn split_cell_math(text: &str) -> Vec<CellSegment<'_>> {
-    let formulas = cell_math_ranges(text);
-    if formulas.is_empty() {
-        return vec![CellSegment::Text {
-            text,
-            space_before: false,
-            space_after: false,
-        }];
-    }
-
-    let mut segments = Vec::new();
-    let mut cursor = 0;
-    for (construct, source) in formulas {
-        if let Some(between) = text.get(cursor..construct.start) {
-            push_cell_text(&mut segments, between);
-        }
-        if let Some(source) = text.get(source) {
-            segments.push(CellSegment::Math(source));
-        }
-        cursor = construct.end;
-    }
-    if let Some(rest) = text.get(cursor..) {
-        push_cell_text(&mut segments, rest);
-    }
-    segments
-}
-
 fn cell_math_ranges(text: &str) -> Vec<(Range<usize>, Range<usize>)> {
     let mut formulas = Vec::new();
     let mut code = Vec::new();
@@ -7659,34 +7621,6 @@ fn closes_before_digit(text: &str, close_end: usize) -> bool {
         .is_some_and(|character| character.is_ascii_digit())
 }
 
-/// A run of text between two formulas, cut at its breaks.
-fn push_cell_text<'a>(segments: &mut Vec<CellSegment<'a>>, text: &'a str) {
-    let mut from = 0;
-    for mark in line_break::marks_in(text) {
-        push_cell_run(segments, &text[from..mark.start]);
-        // A break takes the space beside it.
-        if let Some(CellSegment::Text { space_after, .. }) = segments.last_mut() {
-            *space_after = false;
-        }
-        segments.push(CellSegment::Break);
-        from = mark.end;
-    }
-    push_cell_run(segments, &text[from..]);
-}
-
-fn push_cell_run<'a>(segments: &mut Vec<CellSegment<'a>>, text: &'a str) {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return;
-    }
-    let is_after_break = matches!(segments.last(), Some(CellSegment::Break));
-    segments.push(CellSegment::Text {
-        text: trimmed,
-        space_before: !is_after_break && text.starts_with(char::is_whitespace),
-        space_after: text.ends_with(char::is_whitespace),
-    });
-}
-
 /// The style of a cell's text with the alignment of its column. A Markdown
 /// element takes its alignment from the style, not from the box around it, so
 /// only this puts the lines of a text that wraps where the column asks.
@@ -7720,7 +7654,13 @@ enum CellPiece {
         space_before: bool,
         space_after: bool,
     },
-    Math(MathKey),
+    Math {
+        key: MathKey,
+        /// Where the link leads that it is in the text of.
+        link: Option<SharedString>,
+        /// Whether it is within `==…==`.
+        marked: bool,
+    },
     /// What follows begins a new line.
     Break,
 }
@@ -7733,6 +7673,7 @@ fn render_cell_pieces(
     on_formula_press: OnFormulaPress,
     math_color: Hsla,
     alignment: CellAlignment,
+    editor: &WeakEntity<Editor>,
     markdown_element: &dyn Fn(&Entity<Markdown>) -> AnyElement,
 ) -> AnyElement {
     // `min_w_0` is load-bearing: as a flex item the markdown container would
@@ -7784,16 +7725,17 @@ fn render_cell_pieces(
                     })
                     .child(markdown_element(markdown))
                     .into_any_element(),
-                CellPiece::Math(key) => {
+                CellPiece::Math { key, link, marked } => {
                     let key = key.clone();
                     let piece_id = SharedString::from(format!("{cell_id}-piece-{index}"));
                     let on_formula_press = on_formula_press.clone();
                     let index_among_same = pieces
                         .iter()
                         .take(index)
-                        .filter(|piece| matches!(piece, CellPiece::Math(other) if *other == key))
+                        .filter(|piece| matches!(piece, CellPiece::Math { key: other, .. } if *other == key))
                         .count();
-                    at_editor_font_size(move |font_size, cx| {
+                    let around_id = piece_id.clone();
+                    let formula = at_editor_font_size(move |font_size, cx| {
                         match cx
                             .try_global::<MathCache>()
                             .and_then(|cache| cache.entries.get(&key))
@@ -7871,7 +7813,8 @@ fn render_cell_pieces(
                             ),
                         }
                     })
-                    .into_any_element()
+                    .into_any_element();
+                    cell_text::formula_in_text(formula, around_id, link.clone(), *marked, editor)
                 }
             };
             // A formula is less tall than a line of text. Where a cell has more lines than one,
@@ -8401,6 +8344,7 @@ fn render_table_block(
                             on_formula_press.clone(),
                             colors.editor_foreground,
                             alignment,
+                            &editor,
                             &|markdown| {
                                 let style = header_style.as_ref().filter(|_| is_header);
                                 let style = aligned(style.unwrap_or(&style_of_rows), alignment);
@@ -13671,6 +13615,7 @@ impl Extraction<'_> {
                                 !label.is_empty()
                                     && !label
                                         .contains(['*', '_', '`', '[', ']', '!', '<', '\\', '\n'])
+                                    && cell_math_ranges(label).is_empty()
                             }),
                         _ => None,
                     };
@@ -13816,8 +13761,16 @@ impl Extraction<'_> {
                     Some(pipe) => (&inner[..pipe], &inner[pipe + 1..], start + 2 + pipe + 1),
                     None => (inner, inner, start + 2),
                 };
+                // The grammar takes the inner brackets for a link of their own.
+                self.forget_link_within(start..end);
                 let range = self.anchor_range(label_start..end - 2);
                 self.link_text.push(range);
+                // As with a Markdown link, a formula in the label is drawn in the text.
+                if !cell_math_ranges(label).is_empty() {
+                    self.hide(start..label_start, start..end);
+                    self.hide(end - 2..end, start..end);
+                    continue;
+                }
                 self.inline.push(InlineMarker {
                     range: self.anchor_range(start..end),
                     kind: InlineKind::Link {
@@ -13830,6 +13783,26 @@ impl Extraction<'_> {
             }
         }
         self.prose_regions = regions;
+    }
+
+    /// Takes back the signs hidden for a link in `range`, and its text.
+    fn forget_link_within(&mut self, range: Range<usize>) {
+        let snapshot = self.snapshot;
+        let is_within = |inner: &Range<Anchor>| {
+            range.start <= inner.start.to_offset(snapshot).0
+                && inner.end.to_offset(snapshot).0 <= range.end
+        };
+        self.link_text.retain(|text| !is_within(text));
+        self.inline.retain(|marker| {
+            let InlineKind::Hide { reveal_span } = &marker.kind else {
+                return true;
+            };
+            let starts_with_bracket = self
+                .text
+                .get(reveal_span.start.to_offset(snapshot).0..)
+                .is_some_and(|text| text.starts_with('['));
+            !starts_with_bracket || !is_within(reveal_span)
+        });
     }
 
     /// Renders an Obsidian embed as a block widget when it is the only
@@ -15247,6 +15220,7 @@ mod ask_again;
 mod before_edit;
 mod beside;
 mod callout_title;
+mod cell_text;
 mod column;
 mod comments;
 mod diagram_tab;

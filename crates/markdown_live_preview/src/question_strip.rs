@@ -627,6 +627,7 @@ pub(crate) fn draw_piece(
                 bold: style.bold,
                 italic: style.italic,
                 code: style.code,
+                marked: false,
                 struck: false,
             };
             let font = level_text::font_with(font, marks, look, cx);

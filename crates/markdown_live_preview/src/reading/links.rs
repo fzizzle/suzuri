@@ -70,6 +70,18 @@ pub(crate) fn link_in_text(
         let rest: String = snapshot
             .text_for_range(range.end.to_point(snapshot)..end)
             .collect();
+        let before: String = snapshot
+            .text_for_range(Point::new(row, 0)..range.start.to_point(snapshot))
+            .collect();
+        if rest.starts_with("]]")
+            && let Some((_, target)) = before.rsplit_once("[[")
+        {
+            // Without another name for it, the text is the name.
+            let target = target.strip_suffix('|').unwrap_or(&text).trim();
+            return Some(LinkDestination::Wikilink(SharedString::from(
+                target.to_string(),
+            )));
+        }
         destination_after(&rest, &text, &markers.definitions)
     } else if markers.code.iter().any(holds) {
         None
