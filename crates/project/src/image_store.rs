@@ -159,7 +159,9 @@ impl ImageItem {
         let image_format = match image::guess_format(image_bytes) {
             Ok(format) => format,
             Err(_) => {
-                let svg = usvg::Tree::from_data(image_bytes, &usvg::Options::default())?;
+                // SUZURI: `usvg_options_without_files`
+                let options = gpui::usvg_options_without_files();
+                let svg = usvg::Tree::from_data(image_bytes, &options)?;
                 let size = svg.size().to_int_size();
                 return Ok(ImageMetadata {
                     width: size.width(),
@@ -953,7 +955,8 @@ fn create_gpui_image(content: Vec<u8>) -> anyhow::Result<Arc<gpui::Image>> {
     let format = match image::guess_format(&content) {
         Ok(format) => format,
         Err(_) => {
-            usvg::Tree::from_data(&content, &usvg::Options::default())?;
+            // SUZURI: `usvg_options_without_files`
+            usvg::Tree::from_data(&content, &gpui::usvg_options_without_files())?;
             return Ok(Arc::new(gpui::Image::from_bytes(
                 gpui::ImageFormat::Svg,
                 content,
