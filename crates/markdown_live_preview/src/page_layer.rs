@@ -90,6 +90,25 @@ pub fn set_page_layer(
     cx.notify();
 }
 
+/// Whether a layer keeps a part of the note off the page now. See [`hide_on_page`].
+pub fn is_partly_off_page(editor: &Editor) -> bool {
+    editor
+        .addon::<LivePreviewAddon>()
+        .is_some_and(|addon| !addon.hidden_by_layer.is_empty())
+}
+
+/// Puts away what the layer of `owner` has, as Escape on it would. Returns whether it had
+/// something. The layer may change the note, so `editor` must not be in an update.
+pub fn dismiss_page_layer(
+    editor: &Entity<Editor>,
+    owner: LayerOwner,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let layer = layers(editor.read(cx)).0[owner as usize].clone();
+    layer.is_some_and(|layer| layer.dismiss(window, cx))
+}
+
 /// Keeps `ranges` off the page until the next call, for a layer that shows only a part of the
 /// note. The text, its folds and what is saved stay as they are. A sheet on the page is lifted,
 /// since it would cover the part that shows.

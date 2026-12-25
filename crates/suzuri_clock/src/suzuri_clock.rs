@@ -16,8 +16,8 @@ mod time;
 use std::time::Duration;
 
 use editor::Editor;
-use gpui::{App, Context, Entity, Window, actions};
-use markdown_live_preview::reading::is_reading;
+use gpui::{App, Context, Entity, Focusable as _, Window, actions};
+use markdown_live_preview::{LayerOwner, dismiss_page_layer, reading::is_reading};
 use workspace::Workspace;
 
 pub use time::SetClock;
@@ -79,12 +79,18 @@ fn ask_for_length(workspace: &mut Workspace, window: &mut Window, cx: &mut Conte
                 started_at: time::now(cx),
                 length: Duration::from_secs(u64::from(minutes) * 60),
             };
+            // The note can have changed while the line was open.
+            let questions = questions::find(&asked.read(cx).text(cx));
+            if questions.is_empty() {
+                return;
+            }
+            // A stand over the note would show the answers, so it goes first. The keys are for
+            // the note then, and do not go back to the stand when the line closes.
+            if dismiss_page_layer(&asked, LayerOwner::Stand, window, cx) {
+                window.focus(&asked.focus_handle(cx), cx);
+            }
             asked.update(cx, |note, cx| {
-                // The note can have changed while the line was open.
-                let questions = questions::find(&note.text(cx));
-                if !questions.is_empty() {
-                    exam::begin(note, questions, timing, 0, window, cx);
-                }
+                exam::begin(note, questions, timing, 0, window, cx);
             });
         };
         prompt::Prompt::new(note, proposal, begin, window, cx)

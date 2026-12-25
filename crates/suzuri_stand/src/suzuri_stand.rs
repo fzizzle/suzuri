@@ -21,7 +21,7 @@ use std::any::TypeId;
 use command_palette_hooks::CommandPaletteFilter;
 use editor::Editor;
 use gpui::{App, Context, Div, Entity, InteractiveElement as _, Window, actions};
-use markdown_live_preview::{is_live_preview_enabled, reading::is_reading};
+use markdown_live_preview::{is_live_preview_enabled, is_partly_off_page, reading::is_reading};
 use workspace::Workspace;
 
 pub use stand::HOLD;
@@ -59,7 +59,8 @@ pub fn init(cx: &mut App) {
     .detach();
 }
 
-/// The command is there while a note is in front that is being read.
+/// The command is there while a note is in front that is being read, and shows all of itself:
+/// the stand reads the whole note, also what is kept off the page, as the answers of an exam.
 fn offer(div: Div, workspace: &Workspace, _: &mut Window, cx: &mut Context<Workspace>) -> Div {
     let Some(note) = note_being_read(workspace, cx) else {
         return div;
@@ -74,5 +75,7 @@ fn note_being_read(workspace: &Workspace, cx: &App) -> Option<Entity<Editor>> {
     let editor = note.read(cx);
     let buffer = editor.buffer().read(cx).as_singleton()?;
     let is_note = buffer.read(cx).language()?.name() == "Markdown";
-    (is_note && is_live_preview_enabled(editor, cx) && is_reading(editor)).then_some(note)
+    let is_whole = !is_partly_off_page(editor);
+    (is_note && is_whole && is_live_preview_enabled(editor, cx) && is_reading(editor))
+        .then_some(note)
 }

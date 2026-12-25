@@ -32,6 +32,7 @@ workspace.workspace = true
 assets.workspace = true
 client = { workspace = true, features = ["test-support"] }
 clock = { workspace = true, features = ["test-support"] }
+command_palette_hooks.workspace = true
 db = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }
 fs = { workspace = true, features = ["test-support"] }
@@ -46,6 +47,7 @@ pretty_assertions.workspace = true
 project = { workspace = true, features = ["test-support"] }
 serde_json.workspace = true
 settings = { workspace = true, features = ["test-support"] }
+suzuri_stand.workspace = true
 theme = { workspace = true, features = ["test-support"] }
 theme_settings.workspace = true
 tree-sitter-md.workspace = true

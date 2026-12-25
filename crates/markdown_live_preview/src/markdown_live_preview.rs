@@ -70,8 +70,8 @@ pub use page::{
     formulas_on_page, thing_at, thing_containing, thing_nearest, thing_of_attention, tinted_boxes,
 };
 pub use page_layer::{
-    LayerElements, LayerOwner, PageLayer, TextColumn, formula_em, hide_on_page, set_page_layer,
-    text_column, text_font,
+    LayerElements, LayerOwner, PageLayer, TextColumn, dismiss_page_layer, formula_em, hide_on_page,
+    is_partly_off_page, set_page_layer, text_column, text_font,
 };
 pub use question_strip::{Question, questions as note_questions};
 use reading::{

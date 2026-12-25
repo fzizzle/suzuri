@@ -340,6 +340,8 @@ impl Desk {
             theme_settings::init(theme::LoadThemes::JustBase, cx);
             editor::init(cx);
             markdown_live_preview::init(cx);
+            command_palette_hooks::init(cx);
+            suzuri_stand::init(cx);
             crate::init(cx);
             let keys = settings::KeymapFile::load_asset_allow_partial_failure(
                 settings::DEFAULT_KEYMAP_PATH,
@@ -818,4 +820,33 @@ async fn test_a_long_question_can_be_read_to_its_end(cx: &mut TestAppContext) {
     let foot = cx.debug_bounds(FOOT).expect("the thread lies there");
     let answer = place_of("It is namely", cx);
     assert!(answer.end <= foot.top(), "{answer:?} {foot:?}");
+}
+
+#[gpui::test]
+async fn test_the_stand_is_not_there_with_an_exam(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    let open_stand = |cx: &mut VisualTestContext| {
+        cx.dispatch_action(suzuri_stand::TheStand);
+        draw(cx);
+        wait(Duration::from_secs(1), cx);
+    };
+    open_stand(cx);
+    assert!(cx.debug_bounds("stand").is_some());
+
+    begin(cx);
+    wait(Duration::from_secs(1), cx);
+    assert!(takes_exam(&note, cx));
+    assert!(cx.debug_bounds("stand").is_none(), "it closes first");
+
+    open_stand(cx);
+    assert!(cx.debug_bounds("stand").is_none(), "it does not open");
+
+    // The keys are the exam's: after the last question Space brings the answers.
+    let first = page(&note, cx);
+    tap("down", cx);
+    assert_ne!(page(&note, cx), first);
+    tap("space", cx);
+    tap("space", cx);
+    assert!(page(&note, cx).contains("namely"), "the answers have come");
 }
