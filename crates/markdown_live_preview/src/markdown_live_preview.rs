@@ -441,6 +441,8 @@ fn attach_live_preview(
                 open_row::refresh(editor, cx);
                 if still_page::selections_need_a_pass(editor, cx) {
                     apply_decorations(editor, cx);
+                } else {
+                    spaces::mark(editor, cx);
                 }
             }
             // The row is drawn as it is written at once, and not only when the note was read again.
@@ -2415,6 +2417,7 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
     reading::refresh(editor, cx);
     column::refresh(editor, cx);
     apply_note_font(editor, markers.is_some(), cx);
+    editor.set_plain_spaces(markers.is_some(), cx);
     apply_emphasis_highlights(editor, markers.as_deref(), cx);
     if let Some(markers) = &markers {
         reading::page::mark_done_tasks(editor, markers, cx);
@@ -2443,6 +2446,7 @@ const HIGHLIGHT: usize = 8;
 const TAG: usize = 9;
 const CITATION_UNKNOWN: usize = 10;
 const CODE: usize = 11;
+const SPACE: usize = 12;
 const HEADING_STYLE_BASE: usize = 100;
 const QUOTE_PARAGRAPH_GAP: usize = 199;
 
@@ -2922,6 +2926,7 @@ struct DesiredBlock<'a> {
 fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     before_edit::put_widgets_back(editor, cx);
     open_row::refresh(editor, cx);
+    spaces::mark(editor, cx);
     let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
         return;
     };
@@ -12632,6 +12637,7 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
         extraction.scan_quarto_attributes();
     }
     extraction.hide_comments_and_block_ids();
+    extraction.hide_signs_without_width();
     let soft_breaks = extraction.soft_breaks();
 
     let Extraction {
@@ -15271,6 +15277,7 @@ pub mod question_text {
 pub mod reading;
 mod sections;
 mod sheet;
+mod spaces;
 mod still_page;
 mod title_press;
 

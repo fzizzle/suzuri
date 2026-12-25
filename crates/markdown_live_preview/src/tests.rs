@@ -48,6 +48,7 @@ mod row_start;
 mod sections;
 mod sheet;
 mod slider_page;
+mod spaces;
 mod speed_page;
 mod still_page;
 mod table_keys;

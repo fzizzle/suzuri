@@ -10353,6 +10353,15 @@ impl Editor {
         cx.notify();
     }
 
+    // SUZURI: In code a space that breaks no line can be a trap, so it is marked. In a text
+    // that is read it is a space, as wide as its font has it.
+    pub fn set_plain_spaces(&mut self, plain_spaces: bool, cx: &mut Context<Self>) {
+        let map = &self.display_map;
+        if map.update(cx, |map, cx| map.set_plain_spaces(plain_spaces, cx)) {
+            cx.notify();
+        }
+    }
+
     // SUZURI: A theme gives highlights other colors and nothing else.
     /// Changes the colors of highlights without looking for their places again.
     pub fn recolor_text_highlights(
