@@ -45,6 +45,8 @@ pub(crate) struct DiagramPainter {
     built: Option<Built>,
     #[cfg(test)]
     pub(crate) build_count: usize,
+    #[cfg(test)]
+    pub(crate) color_count: usize,
 }
 
 struct NoteColors {
@@ -114,6 +116,10 @@ impl DiagramPainter {
             Arc::ptr_eq(&known.diagram, diagram) && known.surroundings == *surroundings
         });
         if !has_colors {
+            #[cfg(test)]
+            {
+                self.color_count += 1;
+            }
             self.built = None;
             self.colors = Some(NoteColors {
                 diagram: diagram.clone(),

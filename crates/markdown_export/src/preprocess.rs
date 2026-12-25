@@ -59,6 +59,18 @@ pub struct Preprocessed {
     /// discovering the hole themselves.
     pub missing_embeds: Vec<String>,
     pub drawings: Vec<Drawing>,
+    pub pictures: Vec<Picture>,
+}
+
+/// A local SVG picture named in the text, adapted for white paper when staged.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Picture {
+    /// The folder of the note that shows it.
+    pub directory: Option<PathBuf>,
+    /// The destination inside `(...)` as written in markdown.
+    pub destination: String,
+    /// The rewritten markdown image snippet in the text.
+    pub image: String,
 }
 
 /// Stands in the text for the drawing of a page with a slider. The page is
@@ -88,6 +100,7 @@ pub fn preprocess(
         citation_keys,
         missing_embeds: Vec::new(),
         drawings: Vec::new(),
+        pictures: Vec::new(),
         open: Vec::new(),
         depth: 0,
     };
@@ -110,6 +123,7 @@ pub fn preprocess(
         text: output,
         missing_embeds: state.missing_embeds,
         drawings: state.drawings,
+        pictures: state.pictures,
     }
 }
 
@@ -120,6 +134,7 @@ struct State<'a> {
     citation_keys: &'a HashSet<String>,
     missing_embeds: Vec<String>,
     drawings: Vec<Drawing>,
+    pictures: Vec<Picture>,
     /// Notes currently being expanded, innermost last. A target already in
     /// here would embed itself.
     open: Vec<PathBuf>,
@@ -249,7 +264,7 @@ fn convert_body(body: &str, source: &Source, state: &mut State) -> String {
                 expand_embed(&mut output, prefix, target, section, source, state);
             }
             None => {
-                output.push_str(&convert_line(line, state));
+                output.push_str(&convert_line(line, source.directory, state));
                 output.push('\n');
             }
         }
@@ -720,10 +735,10 @@ pub(crate) fn heading_title(line: &str) -> Option<(usize, &str)> {
     Some((level, rest.trim()))
 }
 
-fn convert_line(line: &str, state: &mut State) -> String {
+fn convert_line(line: &str, directory: Option<&Path>, state: &mut State) -> String {
     let line = convert_callout_header(line);
     let line = escape_list_lookalike(&line);
-    convert_inline(&line, state)
+    convert_inline(&line, directory, state)
 }
 
 /// Pandoc starts a list at `(1)`, `a.`, `iv.`, `B)`, and `#.`, where the
@@ -828,14 +843,14 @@ fn title_case(word: &str) -> String {
 
 /// Rewrites the inline constructs Pandoc would misread, skipping code spans so
 /// a note about `[[wikilinks]]` survives being written about.
-fn convert_inline(line: &str, state: &mut State) -> String {
+fn convert_inline(line: &str, directory: Option<&Path>, state: &mut State) -> String {
     let mut output = String::with_capacity(line.len());
     let mut rest = line;
     while !rest.is_empty() {
         match rest.find('`') {
             Some(index) => {
                 let (before, from_tick) = rest.split_at(index);
-                output.push_str(&convert_inline_segment(before, state));
+                output.push_str(&convert_inline_segment(before, directory, state));
                 match code_span_length(from_tick) {
                     Some(length) => {
                         output.push_str(&from_tick[..length]);
@@ -850,7 +865,7 @@ fn convert_inline(line: &str, state: &mut State) -> String {
                 }
             }
             None => {
-                output.push_str(&convert_inline_segment(rest, state));
+                output.push_str(&convert_inline_segment(rest, directory, state));
                 break;
             }
         }
@@ -880,10 +895,10 @@ fn code_span_length(text: &str) -> Option<usize> {
     None
 }
 
-fn convert_inline_segment(segment: &str, state: &mut State) -> String {
+fn convert_inline_segment(segment: &str, directory: Option<&Path>, state: &mut State) -> String {
     let with_embeds = convert_media_embeds(segment, state);
     let with_links = convert_wikilinks(&with_embeds);
-    let with_images = convert_image_widths(&with_links);
+    let with_images = convert_image_widths(&with_links, directory, state);
     let with_strikes = double_single_tildes(&with_images);
     let with_citations = escape_unknown_citations(&with_strikes, state.citation_keys);
     escape_tags(&with_citations)
@@ -1133,8 +1148,10 @@ fn rewrite_brackets(
 }
 
 /// Obsidian's `![alt|640](path)` width syntax, which Pandoc reads as part of
-/// the alt text, becomes Pandoc's own `{width=640}` attribute.
-fn convert_image_widths(segment: &str) -> String {
+/// the alt text, becomes Pandoc's own `{width=640}` attribute. Local `.svg`
+/// pictures are also recorded so print and document exports can adapt them for
+/// white paper.
+fn convert_image_widths(segment: &str, directory: Option<&Path>, state: &mut State) -> String {
     let mut output = String::with_capacity(segment.len());
     let mut rest = segment;
     while let Some(start) = rest.find("![") {
@@ -1153,26 +1170,70 @@ fn convert_image_widths(segment: &str) -> String {
             break;
         };
         let destination = &remainder[1..paren];
+        let (path_part, _) = split_destination(destination);
+        let is_svg = extension_of(path_part).as_deref() == Some("svg");
         // Such a picture can stand for a diagram that plays, beside it.
-        let alt = if extension_of(destination).as_deref() == Some("svg") {
+        let alt = if is_svg {
             brackets_on_paper(alt)
         } else {
             alt.to_string()
         };
         output.push_str(&rest[..start]);
-        match alt
+        let image = match alt
             .rsplit_once('|')
             .and_then(|(text, width)| parse_width(width).map(|width| (text.to_string(), width)))
         {
-            Some((text, width)) => {
-                output.push_str(&format!("![{text}]({destination}){{width={width}}}"));
-            }
-            None => output.push_str(&format!("![{alt}]({destination})")),
+            Some((text, width)) => format!("![{text}]({destination}){{width={width}}}"),
+            None => format!("![{alt}]({destination})"),
+        };
+        if is_svg && is_local_destination(path_part) {
+            state.pictures.push(Picture {
+                directory: directory.map(Path::to_path_buf),
+                destination: destination.to_string(),
+                image: image.clone(),
+            });
         }
+        output.push_str(&image);
         rest = &remainder[paren + 1..];
     }
     output.push_str(rest);
     output
+}
+
+/// Splits a markdown link destination into its raw path/URL part (without
+/// angle brackets) and any trailing title suffix.
+pub(crate) fn split_destination(destination: &str) -> (&str, &str) {
+    let trimmed = destination.trim();
+    if let Some(after_open) = trimmed.strip_prefix('<')
+        && let Some(close) = after_open.find('>')
+    {
+        return (&after_open[..close], &after_open[close + 1..]);
+    }
+    match trimmed.find(|c: char| c.is_ascii_whitespace()) {
+        Some(pos) => (&trimmed[..pos], &trimmed[pos..]),
+        None => (trimmed, ""),
+    }
+}
+
+fn is_local_destination(path_part: &str) -> bool {
+    let path_part = path_part.trim();
+    if path_part.is_empty() {
+        return false;
+    }
+    // Reject URI schemes such as `http:`, `https:`, `data:`, `file:` (length >= 2
+    // so Windows drive prefixes like `C:\` are not mistaken for a scheme).
+    if let Some(colon) = path_part.as_bytes().iter().position(|&b| b == b':') {
+        let prefix = &path_part.as_bytes()[..colon];
+        if prefix.len() >= 2
+            && prefix[0].is_ascii_alphabetic()
+            && prefix
+                .iter()
+                .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+        {
+            return false;
+        }
+    }
+    true
 }
 
 /// Escapes `#tag` so Pandoc reads it as text.

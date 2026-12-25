@@ -244,16 +244,34 @@ fn read_frames(json: &[u8]) -> Result<Diagram> {
     let mut canvas = None;
     let mut paper = None;
     let mut joined = String::new();
+    let white_page = suzuri_ink::PageColors {
+        is_print: false,
+        ..suzuri_ink::PageColors::white_paper()
+    };
+    let mut resolved_bytes = 0_usize;
     for index in 0..values.len() {
         let name = || format!("in setting {}", index + 1);
         let svg = drawings.get(index, &mut joined).with_context(name)?;
+        check_tags(svg).with_context(name)?;
+        let resolved = suzuri_ink::resolve(svg, &white_page);
+        let svg = match &resolved {
+            Some(resolved) => {
+                check_tags(resolved).with_context(name)?;
+                resolved.as_str()
+            }
+            None => svg,
+        };
+        resolved_bytes = resolved_bytes.saturating_add(svg.len());
+        ensure!(
+            resolved_bytes <= MAX_BYTES,
+            "the drawings are larger than 4 MB"
+        );
         let options = ParsingOptions {
             // No entities, which could name files or unfold without end.
             allow_dtd: false,
             nodes_limit: (MAX_NUMBERS * 4) as u32,
             ..ParsingOptions::default()
         };
-        check_tags(svg).with_context(name)?;
         let document = Document::parse_with_options(svg.trim(), options)
             .context("the SVG cannot be read")
             .with_context(name)?;
@@ -661,9 +679,10 @@ impl Style {
     }
 }
 
-/// Attributes that change nothing of what is seen.
+/// Attributes that change nothing of what is seen. `color` only feeds
+/// `currentColor`, which is already resolved before the reader runs.
 fn is_ignored(name: &str) -> bool {
-    matches!(name, "id" | "role" | "lang" | "version") || name.starts_with("aria-")
+    matches!(name, "id" | "role" | "lang" | "version" | "color") || name.starts_with("aria-")
 }
 
 fn parse_opacity(value: &str) -> Result<f32> {
@@ -1335,5 +1354,76 @@ fn outline_length(kind: Option<Kind>, outline: &Outline) -> f32 {
             }
             length
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn frames_html(svgs: &[String]) -> Vec<u8> {
+        let values: Vec<usize> = (1..=svgs.len()).collect();
+        let data = json!({
+            "label": "t",
+            "values": values,
+            "start": 0,
+            "svgs": svgs,
+        });
+        format!(r#"<!doctype html><script id="frames" type="application/json">{data}</script>"#)
+            .into_bytes()
+    }
+
+    #[test]
+    fn frames_with_named_colours_are_read() {
+        let frame = |x: u32| {
+            format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+<style>
+svg {{ --ink: #e4e3ec; --page: #121314; fill: none; stroke: var(--ink); }}
+@media (prefers-color-scheme: light) {{
+  svg {{ --ink: #1b1b2b; }}
+}}
+.paper {{ fill: var(--page); stroke: none; }}
+.axis {{ stroke: var(--ink); stroke-width: 2; }}
+.label {{ fill: currentColor; stroke: none; font-size: 14px; }}
+</style>
+<rect class="paper" width="200" height="100"/>
+<line class="axis" x1="10" y1="50" x2="{x}" y2="50"/>
+<text class="label" x="20" y="30">F</text>
+</svg>"##
+            )
+        };
+        let raw_svgs = vec![frame(80), frame(140), frame(180)];
+        let page = frames_html(&raw_svgs);
+
+        let diagram = read_diagram(&page).expect("named-colour frames should be read");
+        assert_eq!(diagram.setting_count(), 3);
+        assert_eq!(diagram.paper, Color(0xffffff));
+        for setting in 0..3 {
+            assert_eq!(diagram.shapes(setting).count(), 2);
+        }
+
+        // `drawing_as_written` still gives back the original unmodified text.
+        let original = drawing_as_written(&page, 1, "2").expect("drawing as written");
+        assert_eq!(original, raw_svgs[1]);
+        assert!(original.contains("var(--ink)"));
+    }
+
+    #[test]
+    fn resolved_size_limit_is_enforced() {
+        // Expand a large custom property value across many elements so the
+        // unresolved input is small but the resolved output exceeds MAX_BYTES.
+        let payload = "x".repeat(4_000);
+        let many_rects = r#"<rect class="a" width="1" height="1"/>"#.repeat(1_200);
+        let svg = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+<style>svg {{ --p: "{payload}"; }} .a {{ font-family: var(--p); fill: #111111; }}</style>
+{many_rects}
+</svg>"##
+        );
+        assert!(svg.len() < MAX_BYTES);
+        let page = frames_html(&[svg]);
+        assert!(matches!(read_diagram(&page), Err(Unusable::Refused(_))));
     }
 }

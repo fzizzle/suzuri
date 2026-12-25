@@ -744,7 +744,9 @@ fn visit_path(path: &Path, group_opacity: f32, state: &mut WalkState<'_>) {
     let mut new_opaque_fill: Option<OpaqueFill> = None;
     let mut new_fill_index: Option<usize> = None;
 
-    if let Some(fill) = path.fill() {
+    if let Some(fill) = path.fill()
+        && path_can_have_fill(path, abs_bbox)
+    {
         let eff_opacity = group_opacity * fill.opacity().get();
         if eff_opacity > 0.0 {
             let slot_idx = state.decode_slot(fill.paint());
@@ -892,6 +894,26 @@ fn visit_text(text: &usvg::Text, group_opacity: f32, state: &mut WalkState<'_>) 
             }
         }
     }
+}
+
+fn path_can_have_fill(path: &Path, abs_bbox: Rect) -> bool {
+    if abs_bbox.width() <= 0.0 || abs_bbox.height() <= 0.0 {
+        return false;
+    }
+    let mut line_segments = 0usize;
+    for seg in path.data().segments() {
+        match seg {
+            PathSegment::MoveTo(_) | PathSegment::Close => {}
+            PathSegment::QuadTo(..) | PathSegment::CubicTo(..) => return true,
+            PathSegment::LineTo(_) => {
+                line_segments += 1;
+                if line_segments >= 2 {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 fn box_five_points(r: Rect) -> [(f32, f32); 5] {

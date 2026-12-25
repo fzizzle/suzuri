@@ -24,3 +24,5 @@ usvg.workspace = true
 
 [dev-dependencies]
 assets.workspace = true
+gpui = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
