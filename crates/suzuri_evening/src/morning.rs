@@ -14,7 +14,7 @@ use gpui::{
     Task, Window, canvas, fill, point, px,
 };
 use markdown_live_preview::{
-    LayerElements, LayerOwner, PageLayer, Thing, evening_line_at, evening_line_bounds,
+    LayerElements, LayerOwner, PageLayer, Thing, book_step, evening_line_at, evening_line_bounds,
     set_page_layer, text_font, tinted_boxes,
 };
 use multi_buffer::{Anchor, ToPoint as _};
@@ -267,12 +267,10 @@ impl PageLayer for Morning {
             });
             self.life.hold.replace(Some(task));
         }
-        let Some(line) = self
-            .line
-            .borrow()
-            .as_ref()
-            .and_then(|line| evening_line_bounds(note, line, cx))
-        else {
+        let Some((line, step)) = self.line.borrow().as_ref().and_then(|line| {
+            let bounds = evening_line_bounds(note, line, cx)?;
+            Some((bounds, book_step(note, line, cx)))
+        }) else {
             return LayerElements::default();
         };
         let colors = cx.theme().colors();
@@ -283,35 +281,32 @@ impl PageLayer for Morning {
         let reduce_motion = cx.reduce_motion();
         let (font, size) = text_font(note, cx);
         let boxes = tinted_boxes(note, cx);
-        let mut place = placement(page, line, note, &boxes, &font, size, window, cx);
-        let words = if has_words {
-            Words::shape(
-                self.words.clone(),
-                &place,
-                font.clone(),
-                size,
-                ink.opacity(frame.words * 0.88),
-                window,
-            )
-        } else {
-            Words::default()
-        };
-        let date = if has_words {
-            self.when.as_ref().map(|date| {
-                Words::shape(
-                    date.clone(),
-                    &place,
-                    font,
-                    size * 0.72,
-                    ink.opacity(frame.words * 0.58),
+        let mut place = placement(page, line, step, note, &boxes, &font, size, window, cx);
+        let shown = has_words.then(|| {
+            place.set_words(|place| {
+                let words = Words::shape(
+                    self.words.clone(),
+                    place,
+                    font.clone(),
+                    size,
+                    ink.opacity(frame.words * 0.88),
                     window,
-                )
+                );
+                let date = self.when.as_ref().map(|date| {
+                    Words::shape(
+                        date.clone(),
+                        place,
+                        font.clone(),
+                        size * 0.72,
+                        ink.opacity(frame.words * 0.58),
+                        window,
+                    )
+                });
+                let height = words.height() + date.as_ref().map_or(px(0.), Words::height);
+                ((words, date), height)
             })
-        } else {
-            None
-        };
-        let date_height = date.as_ref().map_or(px(0.), Words::height);
-        place.field.size.height = words.height() + date_height;
+        });
+        let (words, date) = shown.flatten().unwrap_or_default();
         let state = self.life.clone();
 
         LayerElements {
@@ -335,7 +330,7 @@ impl PageLayer for Morning {
                                         px(10.) + place.page.size.height * (1. - frame.paper);
                                     paint_night(
                                         place.page,
-                                        place.line.dilate(spread),
+                                        place.hole(spread),
                                         px(76.),
                                         night,
                                         amount,

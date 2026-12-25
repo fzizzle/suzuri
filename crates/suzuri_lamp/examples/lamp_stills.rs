@@ -1,6 +1,7 @@
 //! Takes the light of the lamp from noon to deep night over an invented note and an invented
 //! sheet, in windows that are never shown, with the keys it has in the app, and saves what each
-//! place looks like. Give it a directory for the pictures.
+//! place looks like. Give it a directory for the pictures, and `book` after that to
+//! draw only a derivation that is set like a page of a book.
 
 use std::{
     cell::Cell,
@@ -83,6 +84,32 @@ const PICTURES: &str = r#"# Pictures among words
 > A quote with a picture
 > ![[ball.png|150]]
 "#;
+
+/// A derivation that is set like a page of a book, with numbers, and a formula that is cut there.
+const STEPS: &str = r"# Filling a tank
+
+Two pipes bring water in, and a little of it leaks away again.
+
+**Step 1.** Both pipes count:
+
+$$
+q = a + b \tag{1}
+$$
+
+**Step 2.** Put in what each of the two is:
+
+$$
+q = a + b = 1000 k + 2000 k + 3000 k + 4000 k = r + 5000 s + 6000 s + 7000 s + 8000 s \tag{2}
+$$
+
+**Step 3.** Only this is left:
+
+$$
+\boxed{q = 9 t}
+$$
+
+That is enough for the garden.
+";
 
 const WALL_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="760" height="190" viewBox="-40 0 760 190">
 <rect x="-40" y="0" width="760" height="190" fill="white"/>
@@ -206,6 +233,20 @@ fn main() -> Result<()> {
     image::imageops::thumbnail(&ball, 180, 110).save(notes.join("small.png"))?;
     std::fs::write(notes.join("Pictures.md"), PICTURES)?;
 
+    std::fs::write(notes.join("Tank.md"), STEPS)?;
+
+    let mut page = Page::open(&notes, "Tank.md", 1320., 820.)?;
+    page.open_lamp()?;
+    page.wait(600)?;
+    for _ in 0..5 {
+        page.press("down")?;
+        page.wait(1600)?;
+    }
+    page.save(&output, "16-set-like-a-book-at-night")?;
+    if std::env::args().nth(2).is_some_and(|only| only == "book") {
+        return Ok(());
+    }
+
     let mut page = Page::open(&notes, "Wall.md", 1280., 820.)?;
     page.open_sheet_beside()?;
     page.save(&output, "00-day-without-the-lamp")?;
@@ -315,6 +356,7 @@ impl Page {
                             "scrollbar": { "show": "never" },
                             "gutter": { "line_numbers": false, "folds": false },
                             "buffer_font_family": ".ZedSans",
+                            "markdown_live_preview": { "reading": { "font_family": "IBM Plex Sans" } },
                             "buffer_font_size": 19,
                             "markdown_preview": { "font_family": ".ZedSans" }
                         }"#,

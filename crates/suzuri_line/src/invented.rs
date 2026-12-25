@@ -265,3 +265,75 @@ pub fn large_course(notes: usize, formulas: usize) -> Vec<(String, String, Strin
     }
     all
 }
+
+/// A few files beside the notes, by folder and name.
+#[allow(dead_code)]
+pub fn files() -> Vec<(String, String)> {
+    let file = |folder: &str, name: String| (folder.to_string(), name);
+    let settings = (0..=120).map(|setting| format!("fin-{setting:03}.svg"));
+    let sheets = (1..=6).flat_map(|sheet| {
+        [
+            ("Structures", format!("Weld TD {sheet}.pdf")),
+            ("Heat", format!("Calorimeter TD {sheet}.pdf")),
+        ]
+    });
+    let loads = (0..=60).map(|load| format!("weld-{load}.svg"));
+    let photos = (1..=12).map(|photo| format!("calorimeter {photo}.jpg"));
+    [
+        file("Heat", "Fin efficiency.pdf".into()),
+        file("Heat", "Calorimeter readings.csv".into()),
+    ]
+    .into_iter()
+    .chain(sheets.map(|(folder, name)| file(folder, name)))
+    .chain(settings.map(|name| file("Heat/Fin temperature", name)))
+    .chain(loads.map(|name| file("Structures/Weld under load", name)))
+    .chain(photos.map(|name| file("Heat/Photos", name)))
+    .collect()
+}
+
+/// Files that are no notes, by folder and name: seven of ten are the pictures of a diagram, one for
+/// each setting of it.
+#[allow(dead_code)]
+pub fn many_files(count: usize) -> Vec<(String, String)> {
+    const SETTINGS: usize = 120;
+    const THINGS: [&str; 8] = [
+        "crane", "bridge", "kiln", "valve", "wing", "gear", "turbine", "mast",
+    ];
+    const KINDS: [(&str, &str); 4] = [
+        ("sheet", "pdf"),
+        ("photo", "jpg"),
+        ("table", "csv"),
+        ("answers", "txt"),
+    ];
+    (0..count)
+        .map(|file| {
+            if file % 10 < 7 {
+                let picture = file / 10 * 7 + file % 10;
+                let (diagram, setting) = (picture / SETTINGS, picture % SETTINGS);
+                let thing = THINGS[diagram % 8];
+                (
+                    format!("Cases/diagrams {diagram}"),
+                    format!("{thing}-{setting:03}.svg"),
+                )
+            } else {
+                let (kind, ending) = KINDS[file % 4];
+                let (one, other) = (THINGS[file % 8], THINGS[file / 8 % 8]);
+                (
+                    format!("Cases/{one}"),
+                    format!("{other} {kind} from {}{}.{ending}", letters(file), one),
+                )
+            }
+        })
+        .collect()
+}
+
+/// Not a number, by which files would be of one kind.
+#[allow(dead_code)]
+fn letters(mut number: usize) -> String {
+    let mut letters = String::new();
+    while number > 0 {
+        letters.push((b'a' + (number % 26) as u8) as char);
+        number /= 26;
+    }
+    letters
+}

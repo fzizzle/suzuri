@@ -11,7 +11,8 @@ use gpui::{
     relative, size,
 };
 use markdown_live_preview::{
-    FormulaText, LayerElements, TextColumn, bounds_of, formulas_on_page, text_column, text_font,
+    FormulaText, LayerElements, LayerOwner, TextColumn, bounds_of, drawn_beside, formulas_on_page,
+    text_column, text_font,
 };
 use theme::ActiveTheme as _;
 
@@ -142,6 +143,9 @@ impl NoteAsked {
             .question
             .as_ref()
             .or(self.going.as_ref().map(|(question, _)| question));
+        // What study carries waits in the same margin, and nothing is written over it.
+        let carried = drawn_beside(editor.read(cx), LayerOwner::Study, cx)
+            .map(|card| card.top() - room.top() - px(8.)..card.bottom() - room.top() + px(8.));
         if let Some(question) = question {
             let shows = question.show.at(now);
             let dim = question.dim.at(now);
@@ -254,7 +258,17 @@ impl NoteAsked {
                 let least = px(12.);
                 let lowest = (room.size.height - height - px(16.)).max(least);
                 let first_line = pen.size * 1.36;
-                let top = (question.y - room.top() - first_line / 2.).clamp(least, lowest);
+                let mut top = (question.y - room.top() - first_line / 2.).clamp(least, lowest);
+                if let Some(card) = carried
+                    .as_ref()
+                    .filter(|card| top < card.end && card.start < top + height)
+                {
+                    top = if card.end <= lowest {
+                        card.end
+                    } else {
+                        (card.start - height).max(least)
+                    };
+                }
                 let slide = px(-8.) * (1. - shows);
                 box_at = is_open.then_some(top - px(8.)..top + height + px(8.));
                 things.push(
@@ -284,10 +298,23 @@ impl NoteAsked {
         }
         if is_wide {
             things.extend(self.draw_kept(
-                &pen, editor, room, beside, width, box_at, now, &mut moves, window, cx,
+                &pen,
+                editor,
+                room,
+                beside,
+                width,
+                [box_at, carried],
+                now,
+                &mut moves,
+                window,
+                cx,
             ));
         }
         self.painted.extend(painted);
+        // Where the keys can still be sent back to, see `NoteAsked::returning`.
+        if !is_open && self.returning.is_some() {
+            things.push(div().track_focus(&self.focus).into_any_element());
+        }
         if moves {
             window.request_animation_frame();
         }
@@ -444,7 +471,7 @@ impl NoteAsked {
         room: Bounds<Pixels>,
         left: Pixels,
         width: Pixels,
-        question: Option<std::ops::Range<Pixels>>,
+        taken: [Option<std::ops::Range<Pixels>>; 2],
         now: Instant,
         moves: &mut bool,
         window: &mut Window,
@@ -486,9 +513,10 @@ impl NoteAsked {
             let beside = bounds.center().y.min(bounds.top() + self.line_height / 2.);
             let top = (beside - room.top() - first_line / 2.).max(floor);
             floor = top + height + px(10.);
-            let is_hidden = question
-                .as_ref()
-                .is_some_and(|open| top < open.end && open.start < top + height);
+            let is_hidden = taken
+                .iter()
+                .flatten()
+                .any(|taken| top < taken.end && taken.start < top + height);
             if is_hidden || is_away {
                 continue;
             }

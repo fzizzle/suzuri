@@ -24,10 +24,12 @@ pub(super) enum Stage {
     Leans,
     /// What its signs are called.
     Names,
+    /// What it needs from another place than the note's own file.
+    Elsewhere,
 }
 
 /// Which of them comes first at a line that has several. Nothing else says so.
-const ORDER: [Stage; 3] = [Stage::Step, Stage::Leans, Stage::Names];
+const ORDER: [Stage; 4] = [Stage::Step, Stage::Leans, Stage::Names, Stage::Elsewhere];
 
 impl Stage {
     fn is_at(self, stop: &Stop) -> bool {
@@ -35,6 +37,7 @@ impl Stage {
             Stage::Step => stop.step.is_some(),
             Stage::Leans => stop.leans,
             Stage::Names => stop.names,
+            Stage::Elsewhere => stop.elsewhere,
         }
     }
 
@@ -92,6 +95,7 @@ pub(super) fn leans_at(study: &Study, line: Line) -> Vec<usize> {
             .leans
             .get(first)
             .map_or_else(Vec::new, |lean| of(&lean.line).collect()),
+        Line::Elsewhere(_) => Vec::new(),
     }
 }
 
@@ -175,6 +179,7 @@ pub(super) fn text_in_sight(
             step: None,
             leans: true,
             names: false,
+            elsewhere: false,
         };
         lines.push((stop, bounds.intersect(&seen)));
     }
@@ -298,6 +303,14 @@ impl Leaning {
         (struck.fits() != Some(false) && !struck.is_left()).then_some(struck)
     }
 
+    /// The struck row by itself, on its way back to how it stands in the note.
+    pub(super) fn close(&mut self, now: Instant) -> Option<Struck> {
+        self.struck()?;
+        let mut struck = self.struck.take()?;
+        struck.leave(now);
+        Some(struck)
+    }
+
     pub(super) fn texts(&self) -> impl Iterator<Item = &FormulaText> {
         let struck = self.struck.iter().flat_map(Struck::texts);
         self.cards.iter().flat_map(Card::texts).chain(struck)
@@ -307,11 +320,13 @@ impl Leaning {
         self.cards.iter().flat_map(Card::formula).collect()
     }
 
-    /// A row of each formula in sight that is leant on.
+    /// A row of each formula in sight that is leant on, and the one that lights up with a
+    /// struck row.
     pub(super) fn rows(&self, study: &Study, page: &Page) -> Vec<RowAt> {
         self.things
             .iter()
             .filter_map(|thing| row_of(&study.leans.get(*thing)?.from, page))
+            .chain(self.struck.as_ref().and_then(Struck::next))
             .collect()
     }
 
@@ -375,7 +390,13 @@ impl Lit {
     }
 
     /// The words of the note once more in the accent colour, `strength` of the way there.
-    fn add_words(&mut self, rows: Vec<TextOnPage>, strength: f32, scale: f32, accent: Hsla) {
+    pub(super) fn add_words(
+        &mut self,
+        rows: Vec<TextOnPage>,
+        strength: f32,
+        scale: f32,
+        accent: Hsla,
+    ) {
         for row in rows {
             self.strokes.push(Stroke::Fill {
                 corners: Corners::default(),
@@ -383,6 +404,25 @@ impl Lit {
                 color: row.paper.opacity(strength),
             });
             self.words.push((row.words, accent.opacity(strength)));
+        }
+    }
+
+    /// What is left of a struck row, in the formula that follows it.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn add_rest(
+        &mut self,
+        at: RowAt,
+        pieces: &[Range<usize>],
+        strength: f32,
+        study: &Study,
+        cuts: &HashMap<usize, Cutting>,
+        layout: &Page,
+        scale: f32,
+        accent: Hsla,
+    ) {
+        if let Some((side, paper)) = side_of(cuts, layout, at, scale) {
+            let signs = signs_at(&side, study, layout, at, pieces);
+            self.add_signs(&side, &signs, paper, strength, accent);
         }
     }
 
@@ -518,7 +558,7 @@ impl NoteStudy {
                 .get(&row)
                 .and_then(|row| layout.formulas.get(row.formula))
         {
-            self.start_cut(row.formula, drawn.source.clone(), cx);
+            self.start_cut(row.formula, drawn, cx);
         }
         let mut lit = Lit::default();
         let scale = window.scale_factor();
@@ -602,6 +642,21 @@ impl NoteStudy {
         let there = in_sight(&lean.from, study, &layout, editor, cx).filter(|_| !is_struck);
 
         look.bands = bands(look.stop.line, line, there, &layout, scale);
+        // The formula that follows a struck row, where what is left of that lights up.
+        let next = leaning.struck.as_ref().and_then(|struck| {
+            let (at, pieces) = struck.next_in_sight(&layout)?;
+            let row = layout.rows.get(&at)?;
+            let clear = if look.stop.line.row()?.formula == at.formula {
+                row.bounds
+            } else {
+                layout.formulas.get(row.formula)?.picture
+            };
+            let (top, bottom, _) = band(clear, 0., scale);
+            let middle = (top + bottom) / 2.;
+            let dim = look.bands.at(middle) * (1. - struck.stays(now));
+            look.bands.0.push((top, bottom, dim));
+            Some((at, pieces.to_vec()))
+        });
         if look
             .former
             .as_ref()
@@ -622,7 +677,7 @@ impl NoteStudy {
             &boxes,
             scale,
             cx.theme().colors().editor_background,
-            None,
+            &[],
         );
         if let Some(former) = before
             && left_of(former.at) > 0.
@@ -639,6 +694,15 @@ impl NoteStudy {
             let is_leaving = self.leaving.is_some();
             opened_row = struck.draw(presence, is_leaving, seen, &boxes, &looks, window, cx);
             lit.strokes.append(&mut opened_row.strokes);
+            if opened_row.lit > 0.
+                && let Some((at, pieces)) = next
+            {
+                let accent = cx.theme().colors().text_accent;
+                let strength = opened_row.lit;
+                lit.add_rest(
+                    at, &pieces, strength, study, &self.cuts, &layout, scale, accent,
+                );
+            }
         }
         if let Some(former) = &leaning.former
             && let Some(thing) = leaning.things.get(former.thing)
@@ -811,7 +875,7 @@ impl NoteStudy {
 }
 
 /// The line that is looked at, as far as it is in sight.
-fn bounds_of_line(
+pub(super) fn bounds_of_line(
     line: Line,
     study: &Study,
     layout: &Page,
@@ -824,6 +888,7 @@ fn bounds_of_line(
             let range = study.leans.get(lean)?.line.range(&study.formulas);
             bounds_of_rows(&rows_of_text(editor, &range, cx))
         }
+        Line::Elsewhere(_) => None,
     }
 }
 
@@ -869,6 +934,11 @@ pub(super) fn row_of(place: &Place, layout: &Page) -> Option<RowAt> {
     }
 }
 
+fn band(bounds: Bounds<Pixels>, dim: f32, scale: f32) -> (f32, f32, f32) {
+    let at = |y: Pixels| (y.as_f32() * scale).round();
+    (at(bounds.top() - px(2.)), at(bounds.bottom() + px(2.)), dim)
+}
+
 /// The line and what is there already are clear, and the other rows of its formula a little
 /// dimmer.
 fn bands(
@@ -878,10 +948,6 @@ fn bands(
     layout: &Page,
     scale: f32,
 ) -> Bands {
-    let band = |bounds: Bounds<Pixels>, dim: f32| {
-        let at = |y: Pixels| (y.as_f32() * scale).round();
-        (at(bounds.top() - px(2.)), at(bounds.bottom() + px(2.)), dim)
-    };
     let others = layout
         .rows
         .iter()
@@ -906,12 +972,12 @@ fn bands(
     Bands(
         others
             .into_iter()
-            .map(|(_, row)| band(row.bounds, ROW_DIM))
+            .map(|(_, row)| band(row.bounds, ROW_DIM, scale))
             .chain(
                 [Some(bounds), there]
                     .into_iter()
                     .flatten()
-                    .map(|bounds| band(bounds, 0.)),
+                    .map(|bounds| band(bounds, 0., scale)),
             )
             .collect(),
     )
@@ -1031,11 +1097,7 @@ impl Lit {
                 .push(bracket(around, scale, quiet.opacity(strength)));
             self.add_signs(&side, &piece, paper, strength, accent);
         }
-        let formula = study.formulas.get(at.formula)?;
-        let drawn = &layout.formulas.get(layout.rows.get(&at)?.formula)?.source;
-        let place = place_in(formula, drawn)?;
-        let ranges = lean.cited.iter().filter_map(place).collect::<Vec<_>>();
-        let cited = signs_of(&side, |mark| ranges.contains(&mark.range));
+        let cited = signs_at(&side, study, layout, at, &lean.cited);
         self.add_signs(&side, &cited, paper, strength, accent);
         None
     }
@@ -1073,6 +1135,24 @@ pub(super) fn signs_of(side: &Side, is_meant: impl Fn(&Mark) -> bool) -> Vec<usi
     let mut signs = side.signs.clone();
     signs.retain(|&sign| side.marks_around(sign).any(|mark| is_meant(&marks[mark])));
     signs
+}
+
+/// The signs of a row that were cut out at these ranges of the note.
+fn signs_at(
+    side: &Side,
+    study: &Study,
+    layout: &Page,
+    at: RowAt,
+    ranges: &[Range<usize>],
+) -> Vec<usize> {
+    let drawn = layout.rows.get(&at);
+    let drawn = drawn.and_then(|row| layout.formulas.get(row.formula));
+    let places = study.formulas.get(at.formula).zip(drawn);
+    let Some(places) = places.and_then(|(formula, drawn)| places_in(formula, drawn)) else {
+        return Vec::new();
+    };
+    let ranges = ranges.iter().flat_map(places).collect::<Vec<_>>();
+    signs_of(side, |mark| ranges.contains(&mark.range))
 }
 
 /// The room there is for a thing to come to.

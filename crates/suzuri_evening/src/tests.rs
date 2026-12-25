@@ -2,9 +2,15 @@ use std::{path::PathBuf, sync::Arc};
 
 use editor::SelectionEffects;
 use fs::{FakeFs, Fs as _};
-use gpui::{KeyUpEvent, Keystroke, PlatformInput, TestAppContext, VisualTestContext, px, size};
+use gpui::{
+    Bounds, KeyUpEvent, Keystroke, Pixels, PlatformInput, TestAppContext, VisualTestContext, px,
+    size,
+};
 use language::Point;
-use markdown_live_preview::{ToggleLivePreview, ToggleSheet, reading::ToggleReadingMode};
+use markdown_live_preview::{
+    ToggleLivePreview, ToggleSheet, formulas_on_page, reading::ToggleReadingMode, text_on_page,
+};
+use multi_buffer::MultiBufferOffset;
 use project::Project;
 use serde_json::json;
 use settings::SettingsStore;
@@ -676,4 +682,95 @@ async fn a_sheet_of_ones_own_is_kept_and_a_lent_one_is_not(cx: &mut TestAppConte
     // An exam that goes on when the note is opened takes the page from it.
     keep_off(&note, cx);
     assert_eq!(covered(&note, cx), None);
+}
+
+const DERIVATION: &str = r"# Beam
+
+**Step 1.** Take the moment of the load about the wall:
+
+$$
+M = F L
+$$
+
+**Step 2.** The outer fibre is half the height of the section away from the axis:
+
+$$
+c = \frac{h}{2}
+$$
+
+**Step 3.** Insert both into the bending formula:
+
+$$
+\sigma = \frac{M c}{I}
+$$
+
+The end.
+";
+
+/// Good Night on the second step of a derivation that is read.
+async fn good_night_in_the_book(
+    width: f32,
+    cx: &mut TestAppContext,
+) -> (Vec<Bounds<Pixels>>, Bounds<Pixels>, Bounds<Pixels>) {
+    let (desk, cx) = Desk::with_note(DERIVATION, cx).await;
+    cx.simulate_resize(size(px(width), px(800.)));
+    cx.dispatch_action(ToggleReadingMode);
+    for _ in 0..6 {
+        draw(cx);
+    }
+    desk.note.update_in(cx, |note, window, cx| {
+        let text = note.buffer().read(cx).snapshot(cx);
+        let start = text.text().find("outer fibre").expect("it is in the note");
+        let range = MultiBufferOffset(start)..MultiBufferOffset(start + 5);
+        note.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+            selections.select_ranges([range])
+        });
+    });
+    draw(cx);
+    let on_page = cx.update(|_, cx| {
+        let text = desk.note.read(cx).buffer().read(cx).snapshot(cx);
+        let rows = |words: &str| {
+            let start = text.text().find(words).expect("it is in the note");
+            let range = text.anchor_after(MultiBufferOffset(start))
+                ..text.anchor_before(MultiBufferOffset(start + words.len()));
+            text_on_page(&desk.note, &range, cx)
+                .into_iter()
+                .map(|row| row.words.bounds)
+                .collect::<Vec<_>>()
+        };
+        let mut on_page =
+            rows("The outer fibre is half the height of the section away from the axis:");
+        assert!(on_page.len() > 1, "the reason has two rows: {on_page:?}");
+        on_page.extend(rows("Insert both into the bending formula:"));
+        let formulas = formulas_on_page(&desk.note, cx);
+        on_page.extend(formulas.iter().map(|formula| formula.picture));
+        on_page
+    });
+    cx.dispatch_action(GoodNight);
+    draw(cx);
+    let evening = desk.evening(cx).expect("the evening comes");
+    let (field, window) = cx.update(|window, cx| {
+        let input = &evening.read(cx).input;
+        let field = input.read(cx).drawn_text().expect("it is drawn").bounds();
+        (
+            field,
+            Bounds::new(Default::default(), window.viewport_size()),
+        )
+    });
+    (on_page, field, window)
+}
+
+#[gpui::test]
+async fn evening_words_cover_nothing_of_a_step(cx: &mut TestAppContext) {
+    let (on_page, field, window) = good_night_in_the_book(1600., cx).await;
+    assert!(field.intersects(&window), "{field:?}");
+    for bounds in &on_page {
+        assert!(!field.intersects(bounds), "{field:?} on {bounds:?}");
+    }
+}
+
+#[gpui::test]
+async fn evening_without_room_leaves_the_words_out(cx: &mut TestAppContext) {
+    let (_, field, window) = good_night_in_the_book(900., cx).await;
+    assert!(!field.intersects(&window), "{field:?} in {window:?}");
 }

@@ -6,12 +6,16 @@
 
 use std::{any::TypeId, ops::Range, sync::Arc};
 
+use collections::{HashMap, HashSet};
+
 use editor::{
     DisplayPoint, Editor, EditorEvent, SavedSheet, SelectionEffects, Spot,
     display_map::{Concealment, DisplayRow, DisplaySnapshot, ToDisplayPoint as _},
     scroll::{Autoscroll, AutoscrollStrategy},
 };
-use gpui::{App, Context, DispatchPhase, Entity, SharedString, Subscription, Window};
+use gpui::{
+    App, Context, DispatchPhase, Entity, EntityId, Global, SharedString, Subscription, Window,
+};
 use math_render::MathStyle;
 use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
 use text::{Bias, Point};
@@ -21,8 +25,8 @@ use zed_actions::editor::MoveDown;
 use crate::{
     BlockMarker, BlockRenderKind, InlineKind, LivePreviewAddon, MarkerSet, MathCache, MathEntry,
     MathKey, ToggleSheet, apply_decorations, apply_heading_line_styles, ask_again,
-    hidden_placeholder, math_rows::InlineMath, page_layer, question_strip, reading,
-    render_math_entry,
+    hidden_placeholder, is_live_preview_enabled, math_rows::InlineMath, page_layer, question_strip,
+    reading, render_math_entry,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -79,6 +83,19 @@ pub(crate) fn keeps_page_drawn(editor: &Editor) -> bool {
                 .as_ref()
                 .is_some_and(|last_piece| *last_piece == LastPiece::at_cursor(editor))
     })
+}
+
+/// Draws what the cursor is in like the rest of the page, instead of its source, for as long as
+/// this is the cursor.
+pub fn keep_drawn_at_cursor(editor: &mut Editor, cx: &mut Context<Editor>) {
+    if keeps_page_drawn(editor) || !is_live_preview_enabled(editor, cx) {
+        return;
+    }
+    let last_piece = LastPiece::at_cursor(editor);
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.last_piece = Some(last_piece);
+        apply_decorations(editor, cx);
+    }
 }
 
 impl Sheet {
@@ -186,22 +203,19 @@ pub(crate) fn register(
         window,
         |editor, _, event: &EditorEvent, window, cx| match event {
             EditorEvent::NotePlaceOpened => restore(editor, window, cx),
-            EditorEvent::BufferEdited => put_sheet_away(editor, cx),
+            EditorEvent::BufferEdited => {
+                if is_text_from_elsewhere(editor, cx) {
+                    carry_sheet(editor, window, cx);
+                } else {
+                    put_sheet_away(editor, cx);
+                    see_text(editor, cx);
+                }
+            }
             EditorEvent::SelectionsChanged { .. } => follow_selections(editor, window, cx),
             EditorEvent::ScrollPositionChanged { .. } => leave_piece_when_scrolled(editor, cx),
             _ => {}
         },
     ));
-    // Reloading a file that did not change edits nothing.
-    let buffer = editor.buffer().clone();
-    subscriptions.push(
-        cx.subscribe(&buffer, |editor, _, event: &multi_buffer::Event, cx| {
-            if matches!(event, multi_buffer::Event::Reloaded) {
-                put_sheet_away(editor, cx);
-            }
-        }),
-    );
-
     // The Document menu greys the entry out where no listener is found, so
     // there is one only while there is a rendered page to cover.
     let weak_editor = cx.weak_entity();
@@ -441,6 +455,48 @@ pub fn lift_sheet(editor: &mut Editor, window: &Window, cx: &mut Context<Editor>
     true
 }
 
+/// Takes the reader's sheet off the page while another covers the note, until
+/// [`lay_sheet_again`]. What is remembered with the note stays. A sheet that
+/// another has lent is only lifted.
+pub fn put_sheet_aside(editor: &mut Editor, window: &Window, cx: &mut Context<Editor>) {
+    let restoring = editor
+        .addon::<LivePreviewAddon>()
+        .and_then(|addon| addon.restoring_sheet.as_ref())
+        .map(|(_, sheet)| sheet.clone());
+    let Some(laid) = restoring.or_else(|| sheet(editor)) else {
+        return;
+    };
+    if laid.is_lent {
+        lift_sheet(editor, window, cx);
+        return;
+    }
+    set_sheet(editor, None, None, cx);
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.sheet_aside = Some(laid);
+    }
+    see_text(editor, cx);
+}
+
+/// Lays the sheet that [`put_sheet_aside`] took off the page where it was, once
+/// nothing else keeps a part of the note from view.
+pub fn lay_sheet_again(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    if page_layer::is_partly_off_page(editor) {
+        return;
+    }
+    let Some(aside) = editor
+        .addon_mut::<LivePreviewAddon>()
+        .and_then(|addon| addon.sheet_aside.take())
+    else {
+        return;
+    };
+    let from = aside
+        .from
+        .to_offset(&editor.buffer().read(cx).snapshot(cx))
+        .0;
+    set_sheet(editor, Some(aside), None, cx);
+    keep_selections_before(editor, from, window, cx);
+}
+
 /// Leaves neither a sheet nor a last piece that stays drawn.
 fn put_sheet_away(editor: &mut Editor, cx: &mut Context<Editor>) {
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
@@ -488,12 +544,179 @@ fn set_sheet(
     };
     addon.sheet = sheet;
     addon.restoring_sheet = None;
+    // Whoever lays or lifts one has the last word over what waits to come back.
+    addon.sheet_aside = None;
     addon.last_piece = last_piece;
     addon.uncovered_piece = None;
     let markers = addon.markers.clone();
     apply_heading_line_styles(editor, markers.as_deref(), cx);
     apply_decorations(editor, cx);
     ask_again::sheet_changed(editor, cx);
+    see_text(editor, cx);
+}
+
+/// The buffers, and their versions, that text from elsewhere was last joined into.
+#[derive(Default)]
+struct JoinedIn(HashMap<EntityId, clock::Global>);
+
+impl Global for JoinedIn {}
+
+/// Says that the edit which made `version` of `buffer` was of text from somewhere else, such as
+/// what another program wrote, joined into the page. A file that is read again needs no telling.
+pub fn came_from_elsewhere(buffer: EntityId, version: clock::Global, cx: &mut App) {
+    cx.default_global::<JoinedIn>().0.insert(buffer, version);
+}
+
+/// Whether the text of the note is as somewhere else made it, and not as the reader changed it
+/// last. Then nothing that was covered may come into sight.
+pub fn is_text_from_elsewhere(editor: &Editor, cx: &App) -> bool {
+    let Some(buffer) = editor.buffer().read(cx).as_singleton() else {
+        return false;
+    };
+    let id = buffer.entity_id();
+    let buffer = buffer.read(cx);
+    let version = buffer.version();
+    // A file that was read again is as it is on the disk.
+    version == *buffer.saved_version()
+        || cx
+            .try_global::<JoinedIn>()
+            .is_some_and(|joined| joined.0.get(&id) == Some(&version))
+}
+
+/// Keeps the text that the boundary of the sheet is found in once it has changed.
+fn see_text(editor: &mut Editor, cx: &mut Context<Editor>) {
+    let is_covering = editor
+        .addon::<LivePreviewAddon>()
+        .is_some_and(|addon| addon.sheet.is_some() || addon.sheet_aside.is_some());
+    let text = is_covering.then(|| editor.buffer().read(cx).snapshot(cx));
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.sheet_text = text;
+    }
+}
+
+/// Lays the sheet, or the one that is aside, on the same line of a text from elsewhere.
+fn carry_sheet(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    // An editor that was closed can live on. It is shown no more, and what it would remember or
+    // do to its cursor would be said of the note.
+    let this = cx.entity();
+    let is_closed = editor
+        .workspace()
+        .is_some_and(|workspace| workspace.read(cx).pane_for(&this).is_none());
+    if is_closed {
+        return;
+    }
+    let new = editor.buffer().read(cx).snapshot(cx);
+    let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
+        return;
+    };
+    addon.uncovered_piece = None;
+    let Some(old) = addon.sheet_text.clone() else {
+        return;
+    };
+    let (sheet, is_aside) = match (&addon.sheet, &addon.sheet_aside) {
+        (Some(sheet), _) => (sheet.clone(), false),
+        (None, Some(aside)) => (aside.clone(), true),
+        (None, None) => return,
+    };
+    let (old_text, new_text) = (old.text(), new.text());
+    if old_text == new_text {
+        return;
+    }
+    let from = sheet.from.to_offset(&old).0;
+    let (from, shown_rows) = boundary_in(&old_text, from, sheet.shown_rows, &new_text);
+    let sheet = Sheet {
+        from: new.anchor_after(MultiBufferOffset(from)),
+        shown_rows,
+        conservative: true,
+        is_lent: sheet.is_lent,
+    };
+    remember(editor, Some(&sheet), window, cx);
+    if is_aside {
+        if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+            addon.sheet_aside = Some(sheet);
+        }
+        see_text(editor, cx);
+    } else {
+        set_sheet(editor, Some(sheet), None, cx);
+        keep_selections_before(editor, from, window, cx);
+    }
+}
+
+/// Where the sheet that began at `from` of `old` begins in `new`, and how many rows show of the
+/// formula above it. Nothing that was covered is left above.
+fn boundary_in(
+    old: &str,
+    from: usize,
+    shown_rows: Option<usize>,
+    new: &str,
+) -> (usize, Option<usize>) {
+    let old_lines = old.split('\n').collect::<Vec<_>>();
+    let new_lines = new.split('\n').collect::<Vec<_>>();
+    let shown = match old.get(..from) {
+        Some(above) if from > 0 => above.matches('\n').count() + 1,
+        _ => 0,
+    };
+    // How many lines of the new text show.
+    let mut kept = shown as i64;
+    let mut moved = 0;
+    for (before, after) in language::line_diff(&format!("{old}\n"), &format!("{new}\n")) {
+        let (start, end) = (before.start as usize, before.end as usize);
+        if start >= shown {
+            break;
+        }
+        if end <= shown {
+            moved = after.end as i64 - end as i64;
+        } else {
+            // Across the boundary. Only lines that were changed each in its place are told apart.
+            let is_each = before.len() == after.len();
+            let shown_of_it = if is_each { shown - start } else { 0 };
+            kept = after.start as i64 + shown_of_it as i64;
+            moved = 0;
+            break;
+        }
+    }
+    let mut kept = ((kept + moved).max(0) as usize).min(new_lines.len());
+
+    // A line that was covered and now stands higher takes the sheet up with it.
+    let is_telling = |line: &&str| line.chars().filter(|sign| sign.is_alphanumeric()).count() > 1;
+    let showed = old_lines.iter().take(shown).map(|line| line.trim());
+    let showed = showed.collect::<HashSet<_>>();
+    let covered = old_lines
+        .iter()
+        .skip(shown)
+        .filter(|line| is_telling(line))
+        .map(|line| line.trim())
+        .filter(|line| !showed.contains(line))
+        .collect::<HashSet<_>>();
+    if let Some(first) = new_lines
+        .iter()
+        .take(kept)
+        .position(|line| covered.contains(line.trim()))
+    {
+        kept = first;
+    }
+    while kept > 0 && new_lines[kept - 1].trim().is_empty() {
+        kept -= 1;
+    }
+    let end_of = |lines: &[&str]| lines.join("\n").len();
+    let mut boundary = end_of(&new_lines[..kept]);
+
+    // Rows show of the formula only while it is the same one.
+    let formula = shown_rows.and_then(|_| {
+        let start = old.get(..from)?.strip_suffix("$$")?.rfind("$$")?;
+        old.get(start..from)
+    });
+    let is_same = formula.is_some_and(|formula| new[..boundary].ends_with(formula));
+    if shown_rows.is_some() && !is_same {
+        let start = new[..boundary]
+            .strip_suffix("$$")
+            .and_then(|above| above.rfind("$$"));
+        if let Some(start) = start {
+            let line = new[..start].rfind('\n').unwrap_or(0);
+            boundary = new[..line].trim_end().len();
+        }
+    }
+    (boundary, shown_rows.filter(|_| is_same))
 }
 
 fn remember(editor: &mut Editor, sheet: Option<&Sheet>, window: &Window, cx: &mut Context<Editor>) {
@@ -524,10 +747,6 @@ pub(crate) fn restore(editor: &mut Editor, window: &mut Window, cx: &mut Context
     let Some(saved) = editor.take_opened_sheet() else {
         return;
     };
-    // What a layer keeps off the page is covered already, and the keys are the layer's.
-    if page_layer::is_partly_off_page(editor) {
-        return;
-    }
     let text = editor.buffer().read(cx).snapshot(cx);
     let known = saved.from.find_cover_boundary(&text);
     let mut partial = None;
@@ -569,11 +788,22 @@ pub(crate) fn restore(editor: &mut Editor, window: &mut Window, cx: &mut Context
     }) else {
         return;
     };
+    // What a layer keeps off the page is covered already, and the keys are the
+    // layer's. The sheet waits for it to end.
+    if page_layer::is_partly_off_page(editor) {
+        if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+            let sheet = partial.map(|(_, sheet)| sheet);
+            addon.sheet_aside = sheet.or_else(|| Some(conservative_sheet(from, &text)));
+        }
+        see_text(editor, cx);
+        return;
+    }
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
         addon.sheet = Some(conservative_sheet(from, &text));
         addon.restoring_sheet = partial;
     }
     finish_restore(editor, cx);
+    see_text(editor, cx);
     apply_decorations(editor, cx);
     let through = sheet(editor).map_or(from, |sheet| sheet.first_covered(&text));
     if editor

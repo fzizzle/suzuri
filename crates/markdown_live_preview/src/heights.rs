@@ -21,6 +21,8 @@ use crate::{
     equation_numbers::room_for_formula,
     fit_display_math,
     reading::{
+        book::{self, BlockHeight},
+        is_reading,
         measures::Measures,
         page::{Look, room_above, stands_in},
     },
@@ -44,6 +46,13 @@ pub(crate) struct Setting {
     width: Pixels,
     beside_formula: (Pixels, Pixels),
     scale_factor: f32,
+}
+
+/// As the editor has it. The style of the window has the size of the text, but not its font.
+fn em_width(look: Look, cx: &App) -> Option<Pixels> {
+    let text_system = cx.text_system();
+    let font_id = text_system.resolve_font(&look.font(cx));
+    text_system.em_width(font_id, look.text_size(cx)).ok()
 }
 
 #[derive(Default)]
@@ -80,10 +89,7 @@ impl Setting {
     ) -> Option<Self> {
         let editor = editor.read(cx);
         let look = Look::of(editor);
-        let style = window.text_style();
-        let font_id = window.text_system().resolve_font(&style.font());
-        let font_size = style.font_size.to_pixels(window.rem_size());
-        let em = window.text_system().em_width(font_id, font_size).ok()?;
+        let em = em_width(look, cx)?;
         let width = match editor.page_column(cx).zip(editor.last_bounds()) {
             Some((column, bounds)) => column.text_width(bounds.size.width),
             // The editor wraps lines two characters short of its edge.
@@ -104,10 +110,42 @@ impl Setting {
         })
     }
 
+    /// What a page that is about to be read will be laid out in. Without it the first layout would
+    /// have the heights of the note as it is written, and all of it would be laid out again.
+    fn when_read(self, editor: &Editor, cx: &App) -> Option<Self> {
+        let look = Look::Reading;
+        let measures = Measures::new(cx);
+        let (column, bounds) = editor.page_column(cx).zip(editor.last_bounds())?;
+        Some(Self {
+            look,
+            text_size: measures.text_size(),
+            line_height: measures.line_height(),
+            formula_scale: look.formula_scale(cx),
+            em: em_width(look, cx)?,
+            width: column.text_width(bounds.size.width),
+            beside_formula: measures.beside_formula(),
+            scale_factor: self.scale_factor,
+        })
+    }
+
     /// The layout has every length in whole pixels of the screen.
     fn snap(&self, length: Pixels) -> Pixels {
         let pixels = f32::from(length) * self.scale_factor;
         px((pixels.abs() - 0.5).ceil().copysign(pixels) / self.scale_factor)
+    }
+
+    /// A formula that is set as a step of a derivation, in rows.
+    fn step(&self, height: BlockHeight, room_above: f32) -> f64 {
+        let (above, below) = self.beside_formula;
+        let room_above = self.line_height * room_above;
+        let parts = match height {
+            BlockHeight::Whole(height) => [room_above, height, px(0.), px(0.)],
+            BlockHeight::Formula(height) => [room_above, above, height, below],
+        };
+        let height = parts
+            .into_iter()
+            .fold(px(0.), |height, part| height + self.snap(part));
+        f64::from(height / self.line_height).max(0.001)
     }
 
     /// As `render_math_block` draws it, in rows.
@@ -190,7 +228,7 @@ fn set(editor: &mut Editor, setting: Option<Setting>, cx: &mut Context<Editor>) 
         setting,
         ..Heights::default()
     };
-    refresh(editor, cx);
+    refresh_page(editor, cx);
 }
 
 /// Some formulas of the note were typeset, all of them if `is_last`. The editor hears of it after
@@ -205,7 +243,18 @@ pub(crate) fn batch_was_typeset(editor: &mut Editor, is_last: bool, cx: &mut Con
     if is_last {
         *batches = 0;
     }
-    if is_last || is_time {
+    // A derivation is set when all its formulas are typeset. The page is laid out anew for that, so
+    // once for all of them.
+    if is_last {
+        refresh_page(editor, cx);
+    } else if is_time {
+        refresh(editor, cx);
+    }
+}
+
+fn refresh_page(editor: &mut Editor, cx: &mut Context<Editor>) {
+    // A pass over the note ends with the heights.
+    if !book::refresh(editor, cx) {
         refresh(editor, cx);
     }
 }
@@ -213,6 +262,19 @@ pub(crate) fn batch_was_typeset(editor: &mut Editor, is_last: bool, cx: &mut Con
 /// Tells the editor what is known of the heights and widths now. Runs when the note has other
 /// widgets, and when formulas were typeset.
 pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
+    if is_reading(editor)
+        && let Some(addon) = editor.addon::<LivePreviewAddon>()
+        && addon.callout.is_none()
+        && let Some(written) = addon.heights.setting
+        && written.look == Look::Writing
+        && let Some(setting) = written.when_read(editor, cx)
+        && let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
+    {
+        addon.heights = Heights {
+            setting: Some(setting),
+            ..Heights::default()
+        };
+    }
     set_widths(editor, cx);
 
     let Some(addon) = editor.addon::<LivePreviewAddon>() else {
@@ -250,8 +312,16 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
                 }) => {
                     let stands_in = stands_in(editor, block, setting.em, cx);
                     let room_above = room_above(editor, id);
-                    let height =
-                        setting.formula(*width_em, *height_em, *numbers, room_above, stands_in);
+                    let book = &addon.reading.book;
+                    let start = &block.range.start;
+                    let height = match book.block_height(start, &snapshot) {
+                        Some(height) => setting.step(height, room_above),
+                        None => {
+                            let scale = book.scale(start, &snapshot);
+                            let (width_em, height_em) = (width_em * scale, height_em * scale);
+                            setting.formula(width_em, height_em, *numbers, room_above, stands_in)
+                        }
+                    };
                     given.insert(id, height);
                     continue;
                 }

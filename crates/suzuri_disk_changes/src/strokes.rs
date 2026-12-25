@@ -44,13 +44,13 @@ const IN_SIGHT: Duration = Duration::from_millis(500);
 const TO_STROKE: Pixels = px(19.5);
 /// Where there is next to no margin.
 const NEAREST: Pixels = px(7.);
-const TO_WORDS: Pixels = px(34.);
+pub(super) const TO_WORDS: Pixels = px(34.);
 /// From the words to the edge of the page.
-const TO_EDGE: Pixels = px(12.);
+pub(super) const TO_EDGE: Pixels = px(12.);
 pub(super) const WIDTH: Pixels = px(1.);
 const FIRST_LENGTH: f32 = 0.16;
 /// Of the text of the note.
-const WORDS_SCALE: f32 = 0.79;
+pub(super) const WORDS_SCALE: f32 = 0.79;
 const WORDS_LINE_HEIGHT: f32 = 1.45;
 
 /// What was drawn last.
@@ -109,11 +109,12 @@ struct Drawn {
     bounds: Option<Bounds<Pixels>>,
 }
 
-struct Label {
-    lines: Vec<ShapedLine>,
-    line_height: Pixels,
-    right: Pixels,
-    top: Pixels,
+/// Words in the margin.
+pub(super) struct Label {
+    pub lines: Vec<ShapedLine>,
+    pub line_height: Pixels,
+    pub right: Pixels,
+    pub top: Pixels,
 }
 
 fn progress(since: Instant, now: Instant, time: Range<f32>) -> f32 {
@@ -332,7 +333,7 @@ pub(super) fn distance(bounds: &Bounds<Pixels>, y: Pixels) -> Pixels {
 }
 
 /// On one line, or on two of about the same length, or not at all.
-fn shape_words(
+pub(super) fn shape_words(
     text: &str,
     room: Pixels,
     editor: &Entity<Editor>,

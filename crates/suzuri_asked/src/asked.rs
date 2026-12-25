@@ -20,7 +20,7 @@ use gpui::{
 use language::TransactionId;
 use markdown_live_preview::{
     FormulaText, LayerElements, LayerOwner, PageLayer, TextPart, Thing, formulas_on_page,
-    has_page_layer, is_note_partly_off_page, light_formulas, reading::is_reading,
+    is_note_partly_off_page, layer_takes_click, light_formulas, reading::is_reading,
     set_layer_formulas, set_page_layer,
 };
 use math_render::MathStyle;
@@ -30,7 +30,7 @@ use util::ResultExt as _;
 use crate::{
     AskHere,
     footnote::{self, Spot},
-    light::{Cut, cut, marks},
+    light::{Cut, cut, marks, marks_on_page},
     motion::Tween,
     page::{Line, anchor, formula_in_text, line_at, lines_in_sight, thing_in},
     read::{Answer, Reading, Reply, Sign},
@@ -300,6 +300,9 @@ pub(crate) struct NoteAsked {
     pub is_at_foot: bool,
     _subscriptions: Vec<Subscription>,
     watching: Vec<Subscription>,
+    /// Set once a question was open: keys that come back to one that is closed
+    /// go on to the note.
+    pub(crate) returning: Option<Subscription>,
 }
 
 /// Words with their formulas told apart.
@@ -366,6 +369,7 @@ impl NoteAsked {
             is_at_foot: false,
             _subscriptions: subscriptions,
             watching: Vec::new(),
+            returning: None,
         }
     }
 
@@ -478,6 +482,17 @@ impl NoteAsked {
         self.window = Some(window.window_handle());
         let focus = self.focus.clone();
         window.focus(&focus, cx);
+        // The command palette and the like give the keys back to whatever had
+        // them, also when that is a question which has closed since.
+        if self.returning.is_none() {
+            self.returning = Some(cx.on_focus(&focus, window, |note, window, cx| {
+                if note.question.is_none()
+                    && let Some(editor) = note.editor.upgrade()
+                {
+                    window.focus(&editor.focus_handle(cx), cx);
+                }
+            }));
+        }
         self.watching = vec![
             // A press beside it, or another thing that takes the keys.
             cx.on_blur(&focus, window, |note, window, cx| {
@@ -999,7 +1014,7 @@ impl NoteAsked {
             lit
         });
         let shows_question = self.question.is_some() || self.going.is_some();
-        let is_wanted = shows_question || !self.kept.is_empty();
+        let is_wanted = shows_question || !self.kept.is_empty() || self.returning.is_some();
         let layer = (is_wanted && !self.is_hung)
             .then(|| Rc::new(AskedLayer(cx.weak_entity())) as Rc<dyn PageLayer>);
         let starts = lit
@@ -1083,20 +1098,22 @@ impl NoteAsked {
                 let range = drawn.range.start.to_offset(&snapshot).0
                     ..drawn.range.end.to_offset(&snapshot).0;
                 let formula = reading.formula_in(&range)?;
-                Some((formula, drawn.source))
+                Some((formula, drawn))
             })
             .collect::<Vec<_>>();
         if wanted.is_empty() {
             return;
         }
         self.cutting = Some(cx.spawn(async move |note, cx| {
-            for (formula, source) in wanted {
+            for (formula, drawn) in wanted {
                 let signs = reading.signs_of(formula);
-                let marks = marks(&reading.study.formulas[formula], &source, &signs);
+                let marks = marks_on_page(&reading.study.formulas[formula], &drawn, &signs);
+                let source = drawn.source;
                 let drawn = source.clone();
                 let cut = cx
                     .background_spawn(async move {
-                        cut(&drawn, MathStyle::Display, &marks?, signs).map(Arc::new)
+                        let (marks, signs) = marks?;
+                        cut(&drawn, MathStyle::Display, &marks, signs).map(Arc::new)
                     })
                     .await;
                 let is_there = note.update(cx, |note, cx| {
@@ -1119,8 +1136,8 @@ impl NoteAsked {
         let is_on_page = self
             .editor
             .read_with(cx, |editor, _| {
-                // With a look of study open, the click is the look's.
-                !has_page_layer(editor, LayerOwner::Study)
+                // An open look of study, or what it carries under the pointer, has the click.
+                !layer_takes_click(editor, LayerOwner::Study, event.position, cx)
                     && editor
                         .drawn_text()
                         .is_some_and(|drawn| drawn.is_hovered(window))
@@ -1171,13 +1188,15 @@ impl NoteAsked {
         let drawn = formulas_on_page(&editor, cx)
             .into_iter()
             .find(|formula| formula.picture.contains(&position));
-        let (formula, source, style, picture) = if let Some(drawn) = drawn {
+        let (marks, source, style, picture) = if let Some(drawn) = drawn {
             let range =
                 drawn.range.start.to_offset(&snapshot).0..drawn.range.end.to_offset(&snapshot).0;
             let Some(formula) = reading.formula_in(&range) else {
                 return;
             };
-            (formula, drawn.source, MathStyle::Display, drawn.picture)
+            let signs = reading.signs_of(formula);
+            let marks = marks_on_page(&reading.study.formulas[formula], &drawn, &signs);
+            (marks, drawn.source, MathStyle::Display, drawn.picture)
         } else {
             let lines = lines_in_sight(&reading, &editor, cx);
             let on_line = lines
@@ -1195,11 +1214,14 @@ impl NoteAsked {
                 return;
             };
             let source = SharedString::from(reading.study.formulas[formula].source.clone());
-            (formula, source, MathStyle::Inline, picture)
+            let signs = reading.signs_of(formula);
+            let marks = marks(&reading.study.formulas[formula], &source, &signs);
+            (marks.zip(Some(signs)), source, MathStyle::Inline, picture)
         };
-        let signs = reading.signs_of(formula);
-        let marks = marks(&reading.study.formulas[formula], &source, &signs);
-        let cutting = cx.background_spawn(async move { cut(&source, style, &marks?, signs) });
+        let cutting = cx.background_spawn(async move {
+            let (marks, signs) = marks?;
+            cut(&source, style, &marks, signs)
+        });
         self.asking = Some(cx.spawn_in(window, async move |note, cx| {
             let Some(cut) = cutting.await else {
                 return;

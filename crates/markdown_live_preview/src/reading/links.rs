@@ -34,7 +34,10 @@ pub(crate) fn link_at(
         (range.start.to_offset(snapshot)..range.end.to_offset(snapshot)).contains(&offset)
     };
     let footnote = markers.inline.iter().find_map(|marker| match &marker.kind {
-        InlineKind::Footnote { label } if holds(&marker.range) => Some(label.clone()),
+        InlineKind::Footnote {
+            label,
+            is_definition: false,
+        } if holds(&marker.range) => Some(label.clone()),
         _ => None,
     });
     if let Some(label) = footnote {

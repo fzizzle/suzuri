@@ -206,4 +206,10 @@
       "ctrl-alt-right": "pane::GoForward",
     },
   },
+  // SUZURI: this keymap keeps its own Ctrl+P, which the line has by default.
+  {
+    "bindings": {
+      "ctrl-p": ["zed::Unbind", "the_line::Open"],
+    },
+  },
 ]

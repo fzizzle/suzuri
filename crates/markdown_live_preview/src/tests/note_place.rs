@@ -413,3 +413,25 @@ async fn test_what_grows_late_does_not_move_the_text(cx: &mut TestAppContext) {
     frames(&mut vault);
     assert_at(&mut vault, &first, y);
 }
+
+/// The formulas are typeset after the note is on the screen, and only then its steps are set.
+#[gpui::test]
+async fn test_a_note_opens_where_its_steps_were(cx: &mut TestAppContext) {
+    let note = format!("{}\n{}", super::book::EXERCISE, long_note());
+    let mut vault = open(cx, &[("Note.md", &note)]).await;
+    switch(&mut vault);
+    for text in [
+        "The outer fibre",
+        "Insert all three",
+        "Start from the",
+        "Compare it",
+    ] {
+        show(&mut vault, text, 90.);
+        let y = y_of(&mut vault, text);
+        assert!((y - 90.).abs() < 20., "{text} is at {y}");
+        close(&mut vault).await;
+        vault.cx.update(|_, cx| cx.set_global(MathCache::default()));
+        open_file(&mut vault, "Note.md").await;
+        assert_at(&mut vault, text, y);
+    }
+}

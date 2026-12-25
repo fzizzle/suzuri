@@ -19,6 +19,9 @@ async fn course(cx: &mut TestAppContext) -> Arc<FakeFs> {
             path!("/course"),
             serde_json::json!({
                 ".trash": { "Old.md": "The zither.\n" },
+                ".git": {},
+                ".gitignore": "Built\n",
+                "Built": { "zither.pdf": "" },
                 "Heat": { "Walls.md": "The wall is warm.\n", "plan.txt": "The zither.\n" },
                 "Beams.md": "The beam is long.\n",
             }),
@@ -47,7 +50,7 @@ fn settle(cx: &mut TestAppContext) {
 /// The notes that a question finds.
 fn found(reader: &Entity<CourseReader>, typed: &str, cx: &mut TestAppContext) -> Vec<String> {
     let course = reader.read_with(cx, |reader, _| reader.course());
-    let answer = course.ask(typed, None, &OtherWords::default());
+    let answer = course.ask(typed, None, &[], &OtherWords::default());
     let notes = answer.found.iter().map(|found| found.note.name.clone());
     notes.collect()
 }
@@ -195,4 +198,41 @@ async fn test_the_text_that_was_kept_once_is_removed(cx: &mut TestAppContext) {
     assert_eq!(text_of(&of_another_kind), Some(other));
     let own = text_of(&own).expect("the places are written down again");
     assert!(own.contains("Walls.md") && !own.contains("warm"), "{own}");
+}
+
+#[gpui::test]
+async fn test_the_names_of_files_follow_the_folder(cx: &mut TestAppContext) {
+    let file_system = course(cx).await;
+    let (_project, reader) = read(&file_system, cx).await;
+    let named = |typed: &str, cx: &mut TestAppContext| {
+        reader.read_with(cx, |reader, _| {
+            let named = crate::files::Named::new(typed);
+            let found = reader.files().find(&named, false, &[]);
+            found.into_iter().map(|file| file.name).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(named("plan", cx), ["plan.txt"]);
+    // What the project leaves out, and what is hidden.
+    assert!(named("zither", cx).is_empty());
+    assert!(named("old", cx).is_empty());
+    let sum = reader.read_with(cx, |reader, _| reader.names);
+
+    let walls = PathBuf::from(path!("/course/Heat/Walls.md"));
+    file_system
+        .atomic_write(walls, "The chimney is warm.\n".into())
+        .await
+        .expect("it is written");
+    settle(cx);
+    assert_eq!(found(&reader, "chimney", cx), ["Walls"]);
+    assert_eq!(reader.read_with(cx, |reader, _| reader.names), sum);
+
+    let plan = Path::new(path!("/course/Heat/plan.txt"));
+    let sketch = Path::new(path!("/course/Heat/sketch.txt"));
+    file_system
+        .rename(plan, sketch, fs::RenameOptions::default())
+        .await
+        .expect("it is renamed");
+    settle(cx);
+    assert!(named("plan", cx).is_empty());
+    assert_eq!(named("sketch", cx), ["sketch.txt"]);
 }

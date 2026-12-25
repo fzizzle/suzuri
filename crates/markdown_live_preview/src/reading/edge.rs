@@ -77,10 +77,10 @@ const LEAST_SCREENS: f64 = 1.5;
 /// The edge of a note, and what moves its page.
 #[derive(Default)]
 pub(super) struct Edge {
-    /// What covered the top and the foot of the page when it was drawn last.
-    pub(super) covered: Option<[Bounds<Pixels>; 2]>,
     pub(super) screens: Option<Screens>,
     pub(super) travel: Travel,
+    /// What of the page belonged to other screens when it was drawn last.
+    covered: Option<Covered>,
     pub(super) light: Option<Light>,
     names: Option<Names>,
     shown: Shown,
@@ -188,6 +188,14 @@ fn state(editor: &mut Editor) -> Option<&mut Edge> {
         .addon_mut::<LivePreviewAddon>()
         .filter(|addon| addon.reading.on && is_note(addon))
         .map(|addon| &mut addon.reading.edge)
+}
+
+/// How much of the page is covered at its top and at its foot, because it belongs to other screens.
+pub(crate) fn covered(addon: &LivePreviewAddon) -> [Pixels; 2] {
+    let covered = addon.reading.edge.covered.as_ref();
+    covered
+        .filter(|covered| addon.reading.on && covered.hides())
+        .map_or([px(0.); 2], |covered| [covered.above, covered.below])
 }
 
 pub(super) fn show(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
@@ -772,6 +780,7 @@ pub(crate) fn draw(
         let covered = edge
             .travel
             .covered(y, bounds.size.height, line_height, &map);
+        edge.covered = covered;
         let is_long = end > height * LEAST_SCREENS;
         let share = if is_long { edge.shown.value(now) } else { 0. };
         let came_to = edge.came_to;
@@ -809,7 +818,6 @@ pub(crate) fn draw(
                 names: names.clone(),
             })
         });
-        edge.covered = covered.map(|covered| covered.areas(bounds));
         Some((covered, drawing.flatten(), is_long))
     });
     let (covered, drawing, is_long) = layout?;
@@ -840,7 +848,7 @@ pub(crate) fn draw(
         move |_, window, _| {
             // Nothing can be pressed or selected that is not seen.
             for area in covered
-                .filter(|covered| covered.share > 0.5)
+                .filter(Covered::hides)
                 .into_iter()
                 .flat_map(|covered| covered.areas(bounds))
             {

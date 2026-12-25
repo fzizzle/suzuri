@@ -12,6 +12,7 @@ use gpui::{
     App, Bounds, Hsla, Pixels, Point, SharedString, TransformationMatrix, Window, fill, point, px,
     size,
 };
+use markdown_live_preview::FormulaOnPage;
 use math_render::{Area, MathStyle, MathTheme, Pieces};
 use suzuri_study::Formula;
 use util::ResultExt as _;
@@ -24,12 +25,35 @@ pub(crate) struct Cut {
     signs: Vec<Sign>,
 }
 
-/// Where the signs of a formula are in the text the page drew it from.
+/// Where the signs of a formula in the text are in the source the page drew it from.
 pub(crate) fn marks(formula: &Formula, drawn: &str, signs: &[Sign]) -> Option<Vec<Range<usize>>> {
     signs
         .iter()
         .map(|sign| in_drawn(formula, drawn, &sign.range))
         .collect()
+}
+
+/// The same for a formula on lines of its own, which the page may have cut into rows. A sign that
+/// is there in several places is given with each of them.
+pub(crate) fn marks_on_page(
+    formula: &Formula,
+    drawn: &FormulaOnPage,
+    signs: &[Sign],
+) -> Option<(Vec<Range<usize>>, Vec<Sign>)> {
+    let places = suzuri_study::places_in(formula, drawn)?;
+    let mut marks = Vec::new();
+    let mut marked = Vec::new();
+    for sign in signs {
+        let places = places(&sign.range);
+        if places.is_empty() {
+            return None;
+        }
+        for place in places {
+            marks.push(place);
+            marked.push(sign.clone());
+        }
+    }
+    Some((marks, marked))
 }
 
 /// Cuts a formula, which was drawn from `drawn`, at its signs. `None` when they

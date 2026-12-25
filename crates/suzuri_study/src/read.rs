@@ -106,6 +106,8 @@ pub struct Step {
     pub to: RowAt,
     /// The reason. Empty: none, or it stands in the row.
     pub why: String,
+    /// Where its words stand in the note.
+    pub said: Option<Range<usize>>,
     /// Something in the row is not accounted for: it may only fade in.
     pub fades: bool,
     /// The row has its reason in itself.
@@ -532,13 +534,17 @@ fn read_steps(
             } else {
                 formula.floor..formula.start
             };
-            if !has_words(note.get(beside)?, why) {
-                return None;
-            }
+            let said = if why.trim().is_empty() {
+                None
+            } else {
+                let words = find_words(note.get(beside.clone())?, why, entry.under > 0)?;
+                Some(beside.start + words.start..beside.start + words.end)
+            };
             Some(Step {
                 from,
                 to,
                 why: why.to_string(),
+                said,
                 fades: entry.fade,
                 in_row: formulas.get(to.formula)?.rows.get(to.row)?.reason.is_some(),
             })
@@ -546,29 +552,45 @@ fn read_steps(
         .collect()
 }
 
-/// Whether the words stand in the text, one after the other, however the lines
-/// are broken and quoted.
-fn has_words(text: &str, words: &str) -> bool {
-    let mut words = words.split_whitespace();
-    let Some(first) = words.next() else {
-        return true;
+/// Where the words stand in the text, however the lines are broken and quoted. It does not matter
+/// whether a letter is a capital, nor which sign ends the sentence. Of several places the one
+/// nearest to the formula counts: the first one below it, and the last one above it.
+fn find_words(text: &str, words: &str, is_below: bool) -> Option<Range<usize>> {
+    let words = words.trim();
+    let words = words.strip_suffix(['.', ':']).unwrap_or(words).trim_end();
+    let words = words.split_whitespace().collect::<Vec<_>>();
+    let (first, rest) = words.split_first()?;
+    let word_at = |at: usize, word: &str| {
+        let mut end = at;
+        let mut there = text[at..].chars();
+        for letter in word.chars() {
+            let other = there.next()?;
+            if other != letter && !other.to_lowercase().eq(letter.to_lowercase()) {
+                return None;
+            }
+            end += other.len_utf8();
+        }
+        Some(end)
     };
-    let rest = words.collect::<Vec<_>>();
-    text.match_indices(first).any(|(at, _)| {
-        let mut after = &text[at + first.len()..];
-        rest.iter().all(|word| {
-            let gap = after.len()
-                - after
-                    .trim_start_matches(|character: char| {
-                        character.is_whitespace() || character == '>'
-                    })
-                    .len();
-            let next = (1..=gap)
+    let mut places = text.char_indices().filter_map(|(start, _)| {
+        let mut end = word_at(start, first)?;
+        for word in rest {
+            let gap = text[end..]
+                .find(|character: char| !character.is_whitespace() && character != '>')
+                .unwrap_or(text.len() - end);
+            // The word itself may begin with a `>`.
+            end = (1..=gap)
                 .rev()
-                .find_map(|skip| after.get(skip..)?.strip_prefix(word));
-            next.inspect(|next| after = next).is_some()
-        })
-    })
+                .filter(|skip| text.is_char_boundary(end + skip))
+                .find_map(|skip| word_at(end + skip, word))?;
+        }
+        Some(start..end)
+    });
+    if is_below {
+        places.next()
+    } else {
+        places.next_back()
+    }
 }
 
 /// A formula without the `>` at the start of its lines, and where those stood.

@@ -68,15 +68,16 @@ pub use frames_page::{ExportedPage, brackets_on_paper, words_on_paper};
 use note_files::OpenIn;
 pub use note_files::{LinkedFile, find_linked_file};
 pub use page::{
-    FigureOnPage, FormulaOnPage, TextOnPage, Thing, ThingKind, TintedBox, bounds_of, evening_line,
-    evening_line_at, evening_line_bounds, figures_on_page, formulas_on_page, page_in_sight,
-    text_on_page, thing_at, thing_containing, thing_nearest, thing_of_attention, tinted_boxes,
+    BookStep, FigureOnPage, FormulaOnPage, TextOnPage, Thing, ThingKind, TintedBox, book_step,
+    bounds_of, evening_line, evening_line_at, evening_line_bounds, figures_on_page,
+    formulas_on_page, page_in_sight, text_on_page, thing_at, thing_containing, thing_nearest,
+    thing_of_attention, tinted_boxes,
 };
 pub use page_layer::{
-    LayerElements, LayerOwner, PageLayer, TextColumn, dismiss_page_layer, drawn_column,
-    empty_column, formula_em, has_page_layer, hide_on_page, is_note_partly_off_page,
-    is_partly_off_page, light_formulas, note_editors, ranges_kept_from_view, set_page_layer,
-    text_column, text_font,
+    LayerElements, LayerOwner, PageLayer, TextColumn, dismiss_page_layer, drawn_beside,
+    drawn_column, empty_column, formula_em, has_page_layer, hide_on_page, is_note_partly_off_page,
+    is_partly_off_page, layer_takes_click, light_formulas, note_editors, ranges_kept_from_view,
+    set_page_layer, text_column, text_font,
 };
 pub use question_strip::{Question, questions as note_questions};
 pub use reading::{is_page_on_its_way, uncover};
@@ -85,8 +86,10 @@ use reading::{
     page::{Look, Typesetting},
 };
 pub use sheet::{
-    CoveredFormula, cover_below, covered_formula, covered_from, is_laid as sheet_is_laid,
-    lay_sheet, lift_sheet, show_and_cover_below, uncover_below, uncover_next,
+    CoveredFormula, came_from_elsewhere, cover_below, covered_formula, covered_from,
+    is_laid as sheet_is_laid, is_text_from_elsewhere, keep_drawn_at_cursor, lay_sheet,
+    lay_sheet_again, lift_sheet, put_sheet_aside, show_and_cover_below, uncover_below,
+    uncover_next,
 };
 
 actions!(
@@ -920,6 +923,8 @@ fn attach_live_preview(
         note_font_family: None,
         hidden_by_layer: Vec::new(),
         sheet: None,
+        sheet_aside: None,
+        sheet_text: None,
         restoring_sheet: None,
         last_piece: None,
         uncovered_piece: None,
@@ -1123,6 +1128,10 @@ struct LivePreviewAddon {
     /// What covers the end of the note while it is being studied piece by
     /// piece. See [`sheet::lay_sheet`].
     sheet: Option<Sheet>,
+    /// The reader's sheet while another covers the note. See [`sheet::put_sheet_aside`].
+    sheet_aside: Option<Sheet>,
+    /// The text that the boundary of the sheet, laid or aside, was last found in.
+    sheet_text: Option<MultiBufferSnapshot>,
     restoring_sheet: Option<(Anchor, Sheet)>,
     last_piece: Option<LastPiece>,
     uncovered_piece: Option<UncoveredPiece>,
@@ -1748,7 +1757,10 @@ enum InlineKind {
     },
     /// A footnote reference (`[^label]`), rendered as a raised chip carrying
     /// the label, the way a preview renders a superscript marker.
-    Footnote { label: SharedString },
+    Footnote {
+        label: SharedString,
+        is_definition: bool,
+    },
     /// A link rendered as its display text, opening its target on a plain
     /// click the way Obsidian's live preview does. The whole construct is
     /// concealed rather than just its syntax so the text can own the click;
@@ -2466,7 +2478,7 @@ impl HighlightColors {
         let (color, background) = match kind {
             PLAIN | ITALIC | BOLD | ORDERED_MARKER => (self.text, None),
             LINK => (self.accent, None),
-            DEFINITION | reading::page::DONE => (self.muted, None),
+            DEFINITION | reading::page::DONE | reading::book::REASON => (self.muted, None),
             CITATION => (self.accent, Some(self.citation_background)),
             CITATION_UNKNOWN => (self.error, Some(self.citation_background)),
             HIGHLIGHT => (self.text, Some(self.highlight_background)),
@@ -2880,9 +2892,11 @@ struct DesiredBlock<'a> {
     /// because `source` already stands in for it in the reuse check.
     embed: Option<EmbedState>,
     image_file: Option<note_files::Lookup>,
-    /// A formula the sheet hides the last rows of, as it is drawn this pass.
-    /// Part of `source` too, for the reuse check.
-    covered_math: Option<SharedString>,
+    /// What is drawn this pass for a formula that is not drawn as it is written: the sheet hides
+    /// its last rows, or it is a step of a derivation. Part of `source` too, for the reuse check.
+    drawn_math: Option<SharedString>,
+    /// Whether that is the sheet.
+    is_covered: bool,
     /// A formula with an open row. Its widget stays while it is edited, and only draws otherwise.
     is_open: bool,
 }
@@ -3014,10 +3028,16 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     // --- Inline concealments ---
 
     let weak_editor = cx.weak_entity();
+    reading::book::update(editor, &markers, cx);
+    let empty_book = reading::book::Book::default();
     let off_page = page_layer::OffPage::new(editor, &snapshot);
     let page_plan = is_reading.then(|| {
+        let book = editor
+            .addon::<LivePreviewAddon>()
+            .map_or(&empty_book, |addon| &addon.reading.book);
         reading::page::Plan::new(
             &markers,
+            book,
             sheet.as_ref(),
             &off_page,
             is_body,
@@ -3062,6 +3082,18 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 key,
                 shows_source: false,
             });
+        }
+        // Where a footnote starts, the file shows as it is while it is written.
+        if !is_reading
+            && matches!(
+                marker.kind,
+                InlineKind::Footnote {
+                    is_definition: true,
+                    ..
+                }
+            )
+        {
+            continue;
         }
         concealments.push(Concealment {
             range: marker.range.clone(),
@@ -3334,9 +3366,15 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         let covered_math = sheet
             .as_ref()
             .and_then(|sheet| sheet.covered_math(marker, &snapshot, cx));
-        if let Some(covered_math) = &covered_math {
+        let is_covered = covered_math.is_some();
+        let drawn_math = covered_math.or_else(|| {
+            let book = &editor.addon::<LivePreviewAddon>()?.reading.book;
+            let drawn = book.drawn(&marker.range.start, &snapshot)?;
+            Some(drawn.source.clone())
+        });
+        if let Some(drawn_math) = &drawn_math {
             source.push('\n');
-            source.push_str(covered_math);
+            source.push_str(drawn_math);
         }
         let embed = match &marker.kind {
             BlockRenderKind::Embed { target, section } if target.is_empty() => {
@@ -3406,7 +3444,8 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 collapsed,
                 embed,
                 image_file,
-                covered_math,
+                drawn_math,
+                is_covered,
                 is_open,
             },
         );
@@ -3432,8 +3471,16 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         let start = applied.range.start.to_offset(&snapshot).0;
         let end = applied.range.end.to_offset(&snapshot).0;
         let key = (start, end);
+        // A widget that was made for a sheet shows the first rows alone, and cannot stay once
+        // the sheet is gone, open row or not.
+        let shows_covered_rows = matches!(
+            &applied.kind,
+            BlockRenderKind::Math { source }
+                if applied.math_keys.iter().any(|key| key.source.as_ref() != source.as_str())
+        );
         let is_open = desired_blocks.get(&key).is_some_and(|desired| {
             desired.is_open
+                && !shows_covered_rows
                 && !applied.below
                 && matches!(
                     applied.kind,
@@ -3509,7 +3556,8 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         collapsed,
         embed,
         image_file,
-        covered_math,
+        drawn_math,
+        is_covered,
         is_open: _,
     } in desired_blocks.into_values()
     {
@@ -4013,8 +4061,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 )
             }
             BlockRenderKind::Math { source } => {
-                let is_covered = covered_math.is_some();
-                let source = covered_math.unwrap_or_else(|| SharedString::from(source.clone()));
+                let source = drawn_math.unwrap_or_else(|| SharedString::from(source.clone()));
                 // Only a held formula can be empty, and that is no error.
                 if !source.trim().is_empty() {
                     block_math.push(MathKey {
@@ -4203,6 +4250,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                         .question_strip
                         .math_keys()
                         .chain(addon.layer_formulas.iter().map(|(_, key)| key))
+                        .chain(addon.reading.book.math_keys())
                 }),
         )
         .cloned()
@@ -4233,6 +4281,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     if let Some(page_plan) = page_plan {
         page_plan.apply(editor, cx);
     }
+    reading::book::apply(editor, cx);
     apply_math_line_styles(editor, cx);
     heights::refresh(editor, cx);
 }
@@ -4873,6 +4922,8 @@ enum MathEntry {
         number_mismatch: Option<SharedString>,
         /// Where its rows are, if they can be told.
         rows: Arc<[RowPlace]>,
+        /// Where its first row has its baseline and its equals signs.
+        first_row: Arc<math_render::FirstRow>,
         /// Its numbers are in the picture too, but not in `width_em`.
         numbers: Option<NumbersPlace>,
     },
@@ -5054,6 +5105,7 @@ fn render_math_entry(key: &MathKey) -> MathEntry {
             width_em: rendered.width_em,
             height_em: rendered.height_em + rendered.depth_em,
             rows: rendered.rows.into(),
+            first_row: Arc::new(rendered.first_row),
             numbers: rendered.numbers,
             svg: Arc::from(rendered.svg.into_bytes()),
             number_mismatch: math_render::check_numbers(&key.source)
@@ -5078,7 +5130,7 @@ fn finish_math_batch(results: impl IntoIterator<Item = (MathKey, MathEntry)>, cx
     }
     let mut bodies = Vec::new();
     for reader in affected.iter().filter_map(WeakEntity::upgrade) {
-        reader.update(cx, |editor, cx| {
+        reading::hold_page(&reader, cx, |editor, cx| {
             apply_math_line_styles(editor, cx);
             cx.notify();
             let Some(addon) = editor.addon::<LivePreviewAddon>() else {
@@ -5336,6 +5388,15 @@ impl InlineMathLayout {
     }
 }
 
+/// An answer that was kept (`suzuri_asked`) has a long name for the file, and a short one on the
+/// page.
+fn footnote_name(label: &str) -> SharedString {
+    match label.strip_prefix("sz-ask-") {
+        Some(number) => format!("?{number}").into(),
+        None => label.to_string().into(),
+    }
+}
+
 fn fold_placeholder(
     marker: &InlineMarker,
     look: Look,
@@ -5453,12 +5514,8 @@ fn fold_placeholder(
                 .into_any_element()
             })
         }
-        InlineKind::Footnote { label } => {
-            // An answer that was kept (`suzuri_asked`) has a long name for the file, and
-            // a short one here.
-            let label = label
-                .strip_prefix("sz-ask-")
-                .map_or_else(|| label.clone(), |number| format!("?{number}").into());
+        InlineKind::Footnote { label, .. } => {
+            let label = footnote_name(label);
             Arc::new(move |_, _, _| {
                 let label = label.clone();
                 at_editor_font_size(move |font_size, cx| {
@@ -5486,7 +5543,8 @@ fn fold_placeholder(
                 let editor = editor.clone();
                 let range = range.clone();
                 let is_read = reading::is_read(&editor, cx);
-                let text_color = page_layer::formula_color(&editor, &range, cx);
+                let is_quiet = is_read && reading::book::is_quiet(&editor, &range.start, cx);
+                let text_color = page_layer::formula_color(&editor, &range, is_quiet, cx);
                 at_editor_font_size(move |font_size, cx| {
                     let key = MathKey {
                         source: source.clone(),
@@ -5604,7 +5662,7 @@ fn marker_content_key(kind: &InlineKind) -> u64 {
         InlineKind::Checkbox { checked, .. } => 2 + u64::from(*checked),
         // The label is what the placeholder draws, so a `[^1]` edited into
         // `[^2]` over an unchanged range must not reuse the old concealment.
-        InlineKind::Footnote { label } => {
+        InlineKind::Footnote { label, .. } => {
             use std::hash::{Hash as _, Hasher as _};
             let mut hasher = collections::FxHasher::default();
             label.hash(&mut hasher);
@@ -11177,7 +11235,17 @@ fn render_math_block(
                 .set(addon.math_blocks_rendered.get() + 1);
         }
         let look = Look::of_weak(&editor, cx);
-        let font_size = look.text_size(cx);
+        let (placed, scale) = if below {
+            (None, 1.)
+        } else {
+            reading::book::placed(&editor, &start, block_cx.line_height, cx)
+        };
+        let font_size = look.text_size(cx) * scale;
+        let available_width = if placed.is_some() {
+            text_width
+        } else {
+            available_width
+        };
         let text_color = cx.theme().colors().editor_foreground;
         let key = MathKey {
             source: source.clone(),
@@ -11206,10 +11274,19 @@ fn render_math_block(
                     numbers: *numbers,
                 };
                 let formula = DrawnFormula::new(key.clone(), *width_em, *height_em);
-                let available = drawing.available(text_width, available_width);
+                let available = equation_numbers::room_for_formula(
+                    *width_em * scale,
+                    *numbers,
+                    text_width,
+                    available_width,
+                );
                 let size = drawing.size(font_size, look, available, cx);
+                let stand = equation_numbers::Stand {
+                    left: placed.map(|placed| placed.left),
+                    scale,
+                };
                 let (element, numbers) =
-                    drawing.in_column(size, text_width, text_color, formula.selector());
+                    drawing.in_column(size, text_width, stand, text_color, formula.selector());
                 let formula = formula.with_numbers(numbers.as_ref());
                 numbers_at_edge = numbers;
                 // Typing lifts the sheet, and then all of it was drawn last.
@@ -11260,6 +11337,34 @@ fn render_math_block(
             None => content,
         };
         let cx = &*cx;
+        if let Some((top, height)) = placed.and_then(|placed| placed.beside) {
+            // Beside the text above, so it has the presses that are on it, and no others.
+            let left = room.left + placed.map_or(gpui::px(0.), |placed| placed.left);
+            return div()
+                .relative()
+                .w(room.left + text_width)
+                .h(height)
+                .child(
+                    div()
+                        .absolute()
+                        .left(left)
+                        .top(top)
+                        .on_mouse_down(MouseButton::Left, {
+                            let editor = editor.clone();
+                            move |event, _, cx| {
+                                editor
+                                    .update(cx, |editor, _| editor.aim_press(event.position, start))
+                                    .ok();
+                            }
+                        })
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            reveal_source_on_mouse_down(editor, start),
+                        )
+                        .child(content),
+                )
+                .into_any_element();
+        }
         div()
             .w(room.left + text_width)
             .pl(room.left + horizontal_padding)
@@ -11272,7 +11377,10 @@ fn render_math_block(
                 }
             })
             .flex()
-            .justify_center()
+            .map(|this| match placed {
+                Some(placed) => this.pl(room.left + placed.left).pr_0(),
+                None => this.justify_center(),
+            })
             .items_center()
             .when_some(drawn.clone(), |this, formula| {
                 let editor = editor.clone();
@@ -13821,6 +13929,17 @@ impl Extraction<'_> {
                     .all(char::is_whitespace)
                     && self.text[end..].starts_with(':');
                 if is_definition {
+                    // A kept answer is named for the file. A page says its short name here too.
+                    if label.starts_with("sz-ask-") {
+                        let range = self.anchor_range(start..end);
+                        self.inline.push(InlineMarker {
+                            range,
+                            kind: InlineKind::Footnote {
+                                label: SharedString::from(label.to_string()),
+                                is_definition: true,
+                            },
+                        });
+                    }
                     let range = self.anchor_range(start..end + 1);
                     self.definition_ranges.push(range);
                     continue;
@@ -13831,6 +13950,7 @@ impl Extraction<'_> {
                     range,
                     kind: InlineKind::Footnote {
                         label: SharedString::from(label.to_string()),
+                        is_definition: false,
                     },
                 });
             }

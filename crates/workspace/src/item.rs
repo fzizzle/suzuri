@@ -17,6 +17,7 @@ use gpui::{
 };
 pub use language::HighlightedText;
 use language::{Buffer, Capability};
+use parking_lot::Mutex;
 use project::{Project, ProjectEntryId, ProjectPath};
 pub use settings::{
     ActivateOnClose, ClosePosition, RegisterSetting, Settings, SettingsLocation, ShowCloseButton,
@@ -35,6 +36,18 @@ use ui::{Color, Icon, IntoElement, Label, LabelCommon};
 use util::ResultExt;
 
 pub const LEADER_UPDATE_THROTTLE: Duration = Duration::from_millis(200);
+
+/// Suzuri: how long a letter typed in a note can stay unwritten under autosave after a delay.
+const NOTE_UNSAVED_AT_MOST: Duration = Duration::from_secs(5);
+
+fn is_note(item: &dyn ItemHandle, cx: &App) -> bool {
+    item.project_path(cx)
+        .and_then(|path| {
+            let extension = path.path.extension()?;
+            Some(extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("study"))
+        })
+        .unwrap_or(false)
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct SaveOptions {
@@ -816,6 +829,8 @@ impl<T: Item> ItemHandle for Entity<T> {
 
         if old_item_pane.is_none() {
             let mut pending_autosave = DelayedDebouncedEditAction::new();
+            // Suzuri: when a note is to be written although typing goes on.
+            let note_due = Arc::new(Mutex::new(None));
             let (pending_update_tx, mut pending_update_rx) = mpsc::unbounded();
             let pending_update = Rc::new(RefCell::new(None));
 
@@ -972,13 +987,24 @@ impl<T: Item> ItemHandle for Entity<T> {
                             let autosave = item.workspace_settings(cx).autosave;
 
                             if let AutosaveSetting::AfterDelay { milliseconds } = autosave {
-                                let delay = Duration::from_millis(milliseconds.0);
+                                let mut delay = Duration::from_millis(milliseconds.0);
+                                // Suzuri: every key starts the wait anew, so a note
+                                // also has a time that no key moves.
+                                let note_due = is_note(item, cx).then(|| note_due.clone());
+                                if let Some(due) = &note_due {
+                                    let now = cx.background_executor().now();
+                                    let due = *due.lock().get_or_insert(now + NOTE_UNSAVED_AT_MOST);
+                                    delay = delay.min(due.saturating_duration_since(now));
+                                }
                                 let item = item.clone();
                                 pending_autosave.fire_new(
                                     delay,
                                     window,
                                     cx,
                                     move |workspace, window, cx| {
+                                        if let Some(due) = note_due {
+                                            *due.lock() = None;
+                                        }
                                         Pane::autosave_item(
                                             &item,
                                             workspace.project().clone(),

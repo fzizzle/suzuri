@@ -4,6 +4,9 @@
 //! The pieces of the row only move apart where the row has air already, so that no fraction and
 //! no bracket is torn, and only as far as the reasons need. When the reasons do not fit side by
 //! side they come one at a time, as they do for any other line.
+//!
+//! At last the term that is not struck lights up, here and in the formula that follows, if the
+//! file gives it the same name in both.
 
 use gpui::prelude::FluentBuilder as _;
 
@@ -28,6 +31,8 @@ const COMES: f32 = 300.;
 /// The two ropes of a reason, after it has begun to come.
 const UPPER: Range<f32> = 40.0..260.;
 const LOWER: Range<f32> = 90.0..270.;
+/// How long what is left takes to light up, once the last reason is there.
+const LIGHTS: f32 = 300.;
 
 /// How much of the ink is left of a term that is struck.
 const STRUCK: f32 = 0.62;
@@ -246,6 +251,81 @@ pub(super) fn cut_at(study: &Study, formula: usize) -> Vec<Range<usize>> {
     ranges
 }
 
+/// What is left of a row without its struck terms: the pieces that stand under the same name in
+/// what follows it, the next row or the next formula. Ranges in the note.
+#[derive(Debug, PartialEq)]
+struct Remainder {
+    here: Vec<Range<usize>>,
+    next: RowAt,
+    there: Vec<Range<usize>>,
+}
+
+/// The rows that follow a row: the next of its formula, or else those of the next one in `$$`.
+fn rows_after(study: &Study, at: RowAt) -> Vec<RowAt> {
+    let rows = |formula: usize, from: usize| {
+        let read = study.formulas.get(formula).into_iter();
+        read.flat_map(|read| read.rows.iter().enumerate())
+            .skip(from)
+            .filter(|(_, row)| !row.range.is_empty())
+            .map(move |(row, _)| RowAt { formula, row })
+    };
+    if let Some(next) = rows(at.formula, at.row + 1).next() {
+        return vec![next];
+    }
+    let next = (at.formula + 1..study.formulas.len()).find(|&next| study.formulas[next].display);
+    next.map_or_else(Vec::new, |next| rows(next, 0).collect())
+}
+
+impl Remainder {
+    fn new(study: &Study, at: RowAt, reasons: &[Reason]) -> Option<Self> {
+        // What came from outside is another thing in each row, and a number is only the tool's
+        // name for all that stays the same.
+        let is_written = |mark: &&crate::Mark| {
+            !mark.found
+                && mark.name != "new"
+                && !mark.name.starts_with(|sign: char| sign.is_ascii_digit())
+        };
+        let formula = study.formulas.get(at.formula)?;
+        let gone = cancels_of(formula, at.row)
+            .into_iter()
+            .map(|cancel| cancel.all)
+            .chain(
+                reasons
+                    .iter()
+                    .flat_map(|reason| reason.pieces.iter().map(|piece| piece.range.clone())),
+            )
+            .collect::<Vec<_>>();
+        let marks = formula.rows.get(at.row)?.marks.iter();
+        let left = marks
+            .filter(is_written)
+            .filter(|mark| {
+                let is_in = |gone: &Range<usize>| {
+                    gone.start <= mark.range.start && mark.range.end <= gone.end
+                };
+                !gone.iter().any(is_in)
+            })
+            .collect::<Vec<_>>();
+        rows_after(study, at).into_iter().find_map(|next| {
+            let marks = &study.formulas.get(next.formula)?.rows.get(next.row)?.marks;
+            let there = marks
+                .iter()
+                .filter(is_written)
+                .filter(|mark| left.iter().any(|left| left.name == mark.name))
+                .collect::<Vec<_>>();
+            let here = left
+                .iter()
+                .filter(|left| there.iter().any(|mark| left.name == mark.name))
+                .map(|mark| mark.range.clone())
+                .collect::<Vec<_>>();
+            (!here.is_empty()).then(|| Self {
+                here,
+                next,
+                there: there.into_iter().map(|mark| mark.range.clone()).collect(),
+            })
+        })
+    }
+}
+
 /// Why a term goes: the number, what it is called, and the short formula that says it.
 struct Reason {
     from: Place,
@@ -396,6 +476,8 @@ struct Hanging {
 struct Part {
     ink: Option<Sprite>,
     struck: Option<Sprite>,
+    /// What lights up at last.
+    remains: Option<Sprite>,
     by: f32,
 }
 
@@ -412,6 +494,13 @@ struct Laid {
     unit: f32,
 }
 
+impl Laid {
+    /// Whether something of the row lights up at last.
+    fn has_rest(&self) -> bool {
+        self.parts.iter().any(|part| part.remains.is_some())
+    }
+}
+
 #[derive(PartialEq)]
 struct LaidFor {
     picture: Bounds<Pixels>,
@@ -426,6 +515,7 @@ pub(super) struct Struck {
     /// In [`Study::leans`].
     leans: Vec<usize>,
     reasons: Vec<Reason>,
+    remainder: Option<Remainder>,
     laid: Option<(LaidFor, Option<Laid>)>,
     /// When it was drawn first.
     since: Option<Instant>,
@@ -438,6 +528,8 @@ pub(super) struct Struck {
 pub(super) struct Drawn {
     pub(super) strokes: Vec<Stroke>,
     pub(super) reasons: Vec<(Div, Bounds<Pixels>)>,
+    /// How far what is left is lit.
+    pub(super) lit: f32,
     pub(super) is_moving: bool,
 }
 
@@ -454,9 +546,10 @@ impl Struck {
                 None => reasons.push(Reason::new(lean, pieces, formula)),
             }
         }
-        (!leans.is_empty()).then_some(Self {
+        (!leans.is_empty()).then(|| Self {
             at,
             leans,
+            remainder: Remainder::new(study, at, &reasons),
             reasons,
             laid: None,
             since: None,
@@ -475,6 +568,26 @@ impl Struck {
     /// Whether the reasons fit side by side; `None` until that can be told.
     pub(super) fn fits(&self) -> Option<bool> {
         self.laid.as_ref().map(|(_, laid)| laid.is_some())
+    }
+
+    /// The row that follows, where what is left stands once more.
+    pub(super) fn next(&self) -> Option<RowAt> {
+        self.remainder.as_ref().map(|remainder| remainder.next)
+    }
+
+    /// The same with the pieces of it that light up, while it is in sight and not covered.
+    pub(super) fn next_in_sight(&self, layout: &Page) -> Option<(RowAt, &[Range<usize>])> {
+        let laid = self.laid.as_ref()?.1.as_ref()?;
+        let remainder = self.remainder.as_ref()?;
+        let is_seen = laid.is_above && laid.has_rest() && layout.is_in_sight(remainder.next);
+        is_seen.then_some((remainder.next, remainder.there.as_slice()))
+    }
+
+    /// How much of it is there still, after Tab went on.
+    pub(super) fn stays(&self, now: Instant) -> f32 {
+        self.left.map_or(1., |left| {
+            1. - ramp(milliseconds(now, left), 0.0..FORMER.as_secs_f32() * 1000.)
+        })
     }
 
     pub(super) fn leave(&mut self, now: Instant) {
@@ -533,7 +646,15 @@ impl Struck {
             // What is cut off at the side of its page cannot open.
             let is_whole = drawn.picture.left() >= drawn.seen.left() - px(1.)
                 && drawn.picture.right() <= drawn.seen.right() + px(1.);
-            let row = Row::new(&side, self.at.row, formula, &drawn.source, &self.reasons)?;
+            let remains = self.remainder.as_ref().map(|remainder| &*remainder.here);
+            let row = Row::new(
+                &side,
+                self.at.row,
+                formula,
+                drawn,
+                &self.reasons,
+                remains.unwrap_or_default(),
+            )?;
             let page = Around {
                 text: on_screen(text, scale),
                 seen: on_screen(layout.seen, scale),
@@ -736,13 +857,17 @@ impl Struck {
             )
         };
         let parts = row.parts.iter().zip(&shifts).map(|(part, &by)| {
-            let (struck, ink): (Vec<_>, Vec<_>) = part
+            let (struck, others): (Vec<_>, Vec<_>) = part
                 .iter()
                 .copied()
                 .partition(|sign| row.struck.contains(sign));
+            let (remains, ink): (Vec<_>, Vec<_>) = others
+                .into_iter()
+                .partition(|sign| row.remains.contains(sign));
             Part {
                 ink: Sprite::new(side, &ink),
                 struck: Sprite::new(side, &struck),
+                remains: Sprite::new(side, &remains),
                 by: by.round(),
             }
         });
@@ -775,10 +900,7 @@ impl Struck {
         let is_still = cx.reduce_motion();
         let scale = window.scale_factor();
         let t = milliseconds(now, *self.since.get_or_insert(now));
-        let left = self.left.map_or(1., |left| {
-            1. - ramp(milliseconds(now, left), 0.0..FORMER.as_secs_f32() * 1000.)
-        });
-        let presence = presence * left;
+        let presence = presence * self.stays(now);
         let coming = |during: Range<f32>| if is_still { 1. } else { ramp(t, during) };
         // It closes with the look, and is shut when that is gone.
         let open = match is_still {
@@ -786,7 +908,15 @@ impl Struck {
             true => 1.,
             false => quart_out(coming(OPENS)) * (1. - (1. - presence) * (1. - presence)),
         };
+        let all_there = FIRST + EACH * laid.hanging.len().saturating_sub(1) as f32 + COMES;
+        let (lit, end) = if laid.has_rest() {
+            let end = all_there + LIGHTS;
+            (coming(all_there..end) * presence, end)
+        } else {
+            (0., all_there)
+        };
         let ink = cx.theme().colors().editor_foreground;
+        let accent = cx.theme().colors().text_accent;
         let page = cx.theme().colors().editor_background;
         let covered = coming(COVERS) * presence;
         // The ground of a box around the row goes on over the reasons, or under them.
@@ -815,7 +945,11 @@ impl Struck {
         });
         for part in &laid.parts {
             let faint = mix(ink, laid.paper, (1. - STRUCK) * open);
-            for (sprite, color) in [(&part.ink, ink), (&part.struck, faint)] {
+            for (sprite, color) in [
+                (&part.ink, ink),
+                (&part.struck, faint),
+                (&part.remains, mix(ink, accent, lit)),
+            ] {
                 strokes.extend(sprite.clone().map(|sprite| Stroke::Sign {
                     sprite,
                     offset: point((part.by * open).round(), 0.),
@@ -861,10 +995,10 @@ impl Struck {
                 bounds,
             ));
         }
-        let end = FIRST + EACH * laid.hanging.len() as f32 + COMES;
         Drawn {
             strokes,
             reasons,
+            lit,
             is_moving: self.left.is_some() || (!is_still && t < end),
         }
     }
@@ -1041,23 +1175,30 @@ struct Row {
     /// Where each of them is, without the lines through it.
     spans: Vec<(f32, f32)>,
     struck: HashSet<usize>,
+    /// The signs of what is left.
+    remains: HashSet<usize>,
     /// From left to right.
     groups: Vec<Group>,
 }
 
 impl Row {
-    /// `None` when a piece of a reason is not to be found in it.
+    /// `None` when a piece of a reason is not to be found in it, or when the page has cut it: its
+    /// lines stand under each other, and a rope to a lower one would go through the first.
     fn new(
         side: &Side,
         row: usize,
         formula: &Formula,
-        drawn: &str,
+        drawn: &FormulaOnPage,
         reasons: &[Reason],
+        remains: &[Range<usize>],
     ) -> Option<Self> {
-        let place = place_in(formula, drawn)?;
+        if side.cut.lines.len() > 1 {
+            return None;
+        }
+        let places = places_in(formula, drawn)?;
         let signs_in = |range: &Range<usize>| {
-            let range = place(range)?;
-            let signs = signs_of(side, |mark| mark.range == range);
+            let ranges = places(range);
+            let signs = signs_of(side, |mark| ranges.contains(&mark.range));
             (!signs.is_empty()).then_some(signs)
         };
         let inner = |signs: &[usize]| {
@@ -1111,6 +1252,12 @@ impl Row {
                 .filter(|sign| !lines.contains(*sign))
                 .filter_map(|&sign| Some((inner(&[sign])?, Beside::Term))),
         );
+        let remains = remains
+            .iter()
+            .filter_map(signs_in)
+            .flatten()
+            .filter(|sign| !in_terms.contains(sign))
+            .collect();
         let others = side.signs.iter().filter(|sign| !in_terms.contains(*sign));
         spans.extend(others.filter_map(|&sign| {
             let around = side.sign_box(sign).size;
@@ -1172,6 +1319,7 @@ impl Row {
             parts,
             spans: joined,
             struck,
+            remains,
             groups,
         })
     }
@@ -1275,5 +1423,88 @@ mod tests {
             (Some("Steady flow"), Some("\\partial_t = 0"))
         );
         assert_eq!(of("The letter $t$ is time."), (None, None));
+    }
+    #[test]
+    fn what_is_left_stands_under_its_name_in_what_follows() {
+        let left = |rows: &[&str], reason: &str| {
+            let plain = |row: &str| {
+                let row = row.replace(['@', '}'], "");
+                ["a{", "b{", "c{", "new{", "1{"]
+                    .iter()
+                    .fold(row, |row, name| row.replace(name, ""))
+            };
+            // Struck terms are written `!x`, and each row is a formula of its own.
+            let note = rows
+                .iter()
+                .map(|row| {
+                    format!(
+                        "$${}$$\n\nWith $x$:\n\n",
+                        plain(row).replace('!', r"\cancel ")
+                    )
+                })
+                .collect::<String>();
+            let entries = rows
+                .iter()
+                .map(|row| serde_json::json!({"row": row.replace('!', r"\cancel ")}))
+                .collect::<Vec<_>>();
+            let file = serde_json::json!({"study": 1, "rows": entries}).to_string();
+            let study = crate::read(&note, &file);
+            let start = note.find(reason).expect("it is in the note");
+            let reasons = [Reason {
+                from: Place::Formula(0),
+                pieces: vec![Piece {
+                    range: start..start + reason.len(),
+                    end: End::Middle,
+                }],
+                number: None,
+                name: None,
+                says: None,
+                is_plain: false,
+            }];
+            let at = RowAt { formula: 0, row: 0 };
+            let texts = |ranges: &[Range<usize>]| {
+                let texts = ranges.iter().map(|range| note[range.clone()].to_string());
+                texts.collect::<Vec<_>>().join(" ")
+            };
+            Remainder::new(&study, at, &reasons)
+                .map(|left| (texts(&left.here), left.next.formula, texts(&left.there)))
+        };
+        let is = |here: &str, there: &str| Some((here.to_string(), 2, there.to_string()));
+        // The formula in the sentence between is passed over.
+        assert_eq!(left(&["r + @a{s} + !t", "@a{u} = 0"], "r"), is("s", "u"));
+        // All with the name light, but for one that is struck.
+        let row = "r + @a{s} + @a{v} + @a{!t}";
+        assert_eq!(left(&[row, "@a{u} = 0"], "r"), is("s v", "u"));
+        // One that has a reason goes.
+        assert_eq!(left(&["r + @a{s} + !t", "@a{u} = 0"], "s"), None);
+        // Another name, one of the tool, and what came from outside.
+        assert_eq!(left(&["r + @a{s} + !t", "@b{u} = 0"], "r"), None);
+        assert_eq!(left(&["r + @1{s} + !t", "@1{s} = 0"], "r"), None);
+        assert_eq!(left(&["r + @new{s} + !t", "@new{u} = 0"], "r"), None);
+        // Only what follows directly counts.
+        assert_eq!(left(&["r + @a{s} + !t", "p = q", "@a{u} = 0"], "r"), None);
+    }
+
+    #[test]
+    fn the_next_row_of_a_formula_follows_before_the_next_formula() {
+        let note = "$$\\begin{aligned} r + s &= 0 \\\\ u &= 0 \\end{aligned}$$\n\n$$w = 0$$\n";
+        let study = |second: &str, third: &str| {
+            let rows = serde_json::json!([
+                {"row": r"\begin{aligned} r + @a{s} &= 0"},
+                {"row": format!(r"{second} &= 0 \end{{aligned}}")},
+                {"row": format!("{third} = 0")},
+            ]);
+            crate::read(
+                note,
+                &serde_json::json!({"study": 1, "rows": rows}).to_string(),
+            )
+        };
+        let next = |study: &Study| {
+            let left = Remainder::new(study, RowAt { formula: 0, row: 0 }, &[]);
+            left.map(|left| left.next)
+        };
+        let row = RowAt { formula: 0, row: 1 };
+        assert_eq!(next(&study("@a{u}", "@a{w}")), Some(row));
+        assert_eq!(next(&study("u", "@a{w}")), None);
     }
 }

@@ -55,6 +55,7 @@ impl Desk {
             theme_settings::init(theme::LoadThemes::JustBase, cx);
             editor::init(cx);
             markdown_live_preview::init(cx);
+            image_viewer::init(cx);
             crate::init(cx);
             let keys = settings::KeymapFile::load_asset_allow_partial_failure(
                 settings::DEFAULT_KEYMAP_PATH,
@@ -134,7 +135,7 @@ impl Desk {
         let line = self.line(cx).expect("the line is open");
         line.read_with(cx, |line, _| {
             let names = line.rows.iter().map(|row| match &row.target {
-                Target::Place { path, .. } | Target::Note(path) => path
+                Target::Place { path, .. } | Target::File { path, .. } => path
                     .file_stem()
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_default(),
@@ -159,7 +160,7 @@ fn wait(milliseconds: u64, cx: &mut VisualTestContext) {
 }
 
 fn open_line(cx: &mut VisualTestContext) {
-    cx.dispatch_action(Open);
+    cx.dispatch_action(Open::default());
     wait(700, cx);
 }
 
@@ -498,7 +499,7 @@ async fn test_without_motion_all_is_there_at_once(cx: &mut TestAppContext) {
     let note = desk.open_note(cx).await;
     let was = before(&note, cx);
     cx.update(|_, cx| cx.set_reduce_motion(true));
-    cx.dispatch_action(Open);
+    cx.dispatch_action(Open::default());
     wait(60, cx);
     let question = cx.debug_bounds(QUESTION).expect("the line is open");
     wait(500, cx);
@@ -586,6 +587,66 @@ async fn test_a_note_kept_off_a_page_answers_nothing(cx: &mut TestAppContext) {
     assert_ne!(shown, pipes);
 }
 
+/// Its name is no part of what it says, so a note that is kept off is found by it, and opened.
+#[gpui::test]
+async fn test_a_note_kept_off_is_opened_by_its_name_alone(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let study = Path::new(path!("/course/Fluids/Pipes.study"));
+    desk.file_system.insert_file(study, "{}".into()).await;
+    wait(3000, cx);
+    let pipes = open_at(&desk, path!("/course/Fluids/Pipes.md"), cx).await;
+    desk.open_note(cx).await;
+    let pipes_name = "Pipes".to_string();
+    let ask = |typed: &str, cx: &mut VisualTestContext| {
+        open_line(cx);
+        cx.simulate_input(typed);
+        wait(1500, cx);
+        desk.found(cx)
+    };
+    let close = |cx: &mut VisualTestContext| {
+        press("escape", cx);
+        wait(700, cx);
+    };
+    // What stands beside the name of the first row.
+    let beside = |cx: &mut VisualTestContext| {
+        let line = desk.line(cx).expect("the line is open");
+        line.read_with(cx, |line, _| {
+            let file = line.rows.first().and_then(|row| row.file.as_ref());
+            file.expect("a file by its name").beside.clone()
+        })
+    };
+
+    assert_eq!(ask("pipes.study", cx), std::slice::from_ref(&pipes_name));
+    close(cx);
+    keep_off(&pipes, true, cx);
+    assert!(
+        !ask("pipes.study", cx).contains(&pipes_name),
+        "its study file quotes it"
+    );
+    close(cx);
+
+    assert_eq!(
+        ask("pipes", cx),
+        std::slice::from_ref(&pipes_name),
+        "the name is found"
+    );
+    assert_eq!(beside(cx), None);
+    close(cx);
+
+    assert_eq!(ask("pipes:5", cx), std::slice::from_ref(&pipes_name));
+    assert_eq!(beside(cx), None, "no line of it is offered");
+    let was = before(&pipes, cx);
+    press("enter", cx);
+    wait(1000, cx);
+    assert!(desk.line(cx).is_none(), "it is opened");
+    assert_eq!(before(&pipes, cx).cursor, was.cursor);
+
+    desk.open_note(cx).await;
+    keep_off(&pipes, false, cx);
+    ask("pipes:5", cx);
+    assert_eq!(beside(cx), Some("line 5".into()));
+}
+
 /// The preview of a find has no edge of a column to put a number at, so it draws it beside the
 /// formula, and the formula is not made smaller to have them in the room of one without.
 #[gpui::test]
@@ -621,4 +682,206 @@ async fn test_a_found_formula_is_shown_with_its_number(cx: &mut TestAppContext) 
         numbered.width > plain.width + plain.height,
         "{numbered:?} and {plain:?}"
     );
+}
+
+#[gpui::test]
+async fn test_a_file_that_is_no_note(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    for (name, text) in [
+        ("zeppelin list.txt", "one\ntwo\nthree\nfour\n".into()),
+        ("zeppelin old.dat", vec![0, 159, 146, 150]),
+    ] {
+        let path = Path::new(path!("/course/Heat")).join(name);
+        desk.file_system.insert_file(path, text).await;
+    }
+    wait(3000, cx);
+    let note = desk.open_note(cx).await;
+    let was = before(&note, cx);
+
+    open_line(cx);
+    cx.simulate_input("zeppelin");
+    wait(100, cx);
+    // A file is there at once, and a new note is offered only when the word seems to be whole.
+    let files = ["zeppelin list", "zeppelin old"];
+    assert_eq!(desk.found(cx), files);
+    press("down", cx);
+    wait(700, cx);
+    assert_eq!(desk.found(cx), [files[0], files[1], "new: zeppelin"]);
+    assert_eq!(desk.foot(cx), "");
+    let chosen = desk.line(cx).expect("the line is open");
+    assert_eq!(chosen.read_with(cx, |line, _| line.chosen), 1);
+
+    // To a line of it.
+    press("secondary-a backspace", cx);
+    cx.simulate_input("zep lis:3:2");
+    press("enter", cx);
+    wait(700, cx);
+    assert!(desk.line(cx).is_none());
+    let text = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.active_item_as::<Editor>(cx).expect("a text")
+    });
+    assert_ne!(text, note);
+    let there = before(&text, cx);
+    assert!(there.is_focused);
+    assert_eq!(there.cursor, TextPoint::new(2, 1));
+    assert_eq!(before(&note, cx).text, was.text);
+
+    // The way back leads to both, and not to where one is.
+    open_line(cx);
+    assert_eq!(desk.found(cx), ["Kiln"]);
+    press("enter", cx);
+    wait(700, cx);
+    assert_eq!(before(&note, cx), was);
+    open_line(cx);
+    assert_eq!(desk.found(cx), ["zeppelin list"]);
+
+    // What Suzuri cannot show is told in its place, as it always is.
+    cx.simulate_input("zeppelin");
+    wait(100, cx);
+    assert_eq!(desk.found(cx), ["zeppelin list", "zeppelin old"]);
+    press("down", cx);
+    press("enter", cx);
+    wait(1000, cx);
+    assert!(desk.line(cx).is_none());
+    let open = desk
+        .workspace
+        .read_with(cx, |workspace, cx| open_file(workspace, cx));
+    let open = open.expect("something is open");
+    assert!(open.ends_with("Heat/zeppelin old.dat"), "{open:?}");
+    assert_eq!(before(&note, cx).text, was.text);
+
+    // What was open comes first.
+    open_line(cx);
+    cx.simulate_input("zeppelin");
+    wait(100, cx);
+    assert_eq!(desk.found(cx), ["zeppelin old", "zeppelin list"]);
+}
+
+#[gpui::test]
+async fn test_a_picture_opens_as_it_does_elsewhere(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(4, 3, image::Rgba([200, 30, 30, 255]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .expect("it is a picture");
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="3"></svg>"#;
+    for (name, content) in [
+        ("zeppelin.png", png.into_inner()),
+        ("airship.svg", svg.into()),
+    ] {
+        let path = Path::new(path!("/course/Heat")).join(name);
+        desk.file_system.insert_file(path, content).await;
+    }
+    wait(3000, cx);
+    desk.open_note(cx).await;
+    // A drawing in letters opens as these, as it does from the finder and from the list of files.
+    for (typed, name, is_picture) in [
+        ("zeppelin", "Heat/zeppelin.png", true),
+        ("airship", "Heat/airship.svg", false),
+    ] {
+        open_line(cx);
+        cx.simulate_input(typed);
+        press("enter", cx);
+        wait(700, cx);
+        assert!(desk.line(cx).is_none());
+        cx.update(|window, cx| {
+            let workspace = desk.workspace.read(cx);
+            let open = open_file(workspace, cx).expect("something is open");
+            assert!(open.ends_with(name), "{open:?}");
+            let picture = workspace.active_item_as::<image_viewer::ImageView>(cx);
+            assert_eq!(picture.is_some(), is_picture, "{name}");
+            let item = workspace.active_item(cx).expect("something is open");
+            assert!(item.item_focus_handle(cx).contains_focused(window, cx));
+        });
+    }
+}
+
+#[gpui::test]
+async fn test_control_and_enter_open_it_beside(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let long = (1..200).map(|line| format!("Line {line}.\n\n"));
+    let long = long.collect::<String>() + "The zeppelin is light.\n\nThe end.\n";
+    for (name, text) in [
+        ("Long.md", long.as_str()),
+        ("masts.txt", "one\ntwo\nthree\n"),
+    ] {
+        let path = Path::new(path!("/course/Heat")).join(name);
+        desk.file_system.insert_file(path, text.into()).await;
+    }
+    wait(3000, cx);
+    let note = desk.open_note(cx).await;
+    let was = before(&note, cx);
+    let panes = |cx: &mut VisualTestContext| {
+        desk.workspace
+            .read_with(cx, |workspace, _| workspace.panes().len())
+    };
+    let open = |cx: &mut VisualTestContext| {
+        desk.workspace.read_with(cx, |workspace, cx| {
+            workspace.active_item_as::<Editor>(cx).expect("a text")
+        })
+    };
+
+    // A place in a note.
+    open_line(cx);
+    cx.simulate_input("zeppelin");
+    wait(700, cx);
+    press("secondary-enter", cx);
+    wait(3000, cx);
+    assert!(desk.line(cx).is_none());
+    assert_eq!(panes(cx), 2);
+    let there = open(cx);
+    assert_ne!(there, note);
+    cx.update(|window, cx| {
+        assert!(there.focus_handle(cx).is_focused(window));
+        let place = there.read(cx).selections.newest_anchor().head();
+        let snapshot = there.read(cx).buffer().read(cx).snapshot(cx);
+        let start = place.to_offset(&snapshot).0;
+        assert!(there.read(cx).text(cx)[start..].starts_with("The zeppelin"));
+        let line = markdown_live_preview::drawn_line(&there, place, window, cx);
+        let line = line.expect("it is in sight");
+        let page = there.read(cx).drawn_text().expect("it is drawn").bounds();
+        assert!(line.top() > page.top() && line.bottom() < page.bottom());
+        let left = note.read(cx).drawn_text().expect("it is drawn").bounds();
+        assert!(left.right() <= page.left(), "it is at the right");
+    });
+    let after = before(&note, cx);
+    assert_eq!((&after.text, after.cursor), (&was.text, was.cursor));
+    assert_eq!(after.scrolled, was.scrolled);
+    // The page is closed again.
+    let line_at = |row, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            let snapshot = note.read(cx).buffer().read(cx).snapshot(cx);
+            let place = snapshot.anchor_before(TextPoint::new(row, 0));
+            markdown_live_preview::drawn_line(&note, place, window, cx).expect("it is drawn")
+        })
+    };
+    let (above, below) = (line_at(0, cx), line_at(8, cx));
+    assert!(below.top() - above.top() < px(330.), "{above:?} {below:?}");
+
+    // A file, and a line of it, before there is an answer.
+    open_line(cx);
+    cx.simulate_input("masts:2");
+    cx.simulate_keystrokes("secondary-enter");
+    wait(1000, cx);
+    assert_eq!(panes(cx), 3);
+    let text = open(cx);
+    assert_eq!(before(&text, cx).text, "one\ntwo\nthree\n");
+    assert_eq!(before(&text, cx).cursor, TextPoint::new(1, 0));
+
+    // A wish is granted as it is by Enter.
+    desk.open_note(cx).await;
+    let note = open(cx);
+    let width = before(&note, cx).width;
+    let letters = before(&note, cx).letters;
+    open_line(cx);
+    cx.simulate_input("larger letters");
+    wait(300, cx);
+    press("secondary-enter", cx);
+    wait(300, cx);
+    assert!(before(&note, cx).letters > letters);
+    press("escape", cx);
+    wait(700, cx);
+    assert_eq!(before(&note, cx).letters, letters);
+    assert_eq!(before(&note, cx).width, width);
+    assert_eq!(panes(cx), 3);
 }

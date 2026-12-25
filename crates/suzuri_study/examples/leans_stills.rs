@@ -6,7 +6,7 @@
 //! `cargo run -p suzuri_study --example leans_stills -- FOLDER`, from inside the checkout, which
 //! it reads the assets from. `STILLS_WIDTH` is the width of the page, and `STILLS_THEME` is
 //! `night` or `day` for only one of them. With `STILLS_STRUCK` only the rows with struck terms are
-//! drawn.
+//! drawn, and one that the page cuts.
 
 #[cfg(target_os = "linux")]
 fn main() -> anyhow::Result<()> {
@@ -208,11 +208,11 @@ The bricks and what is between them are taken as one stuff, with one number for 
 
 What a small cube of the wall takes up has come in through its six sides, or was made in it. With all that we know, most of it goes:
 
-$$\rho c \left( @time{\cancel{\frac{\partial T}{\partial t}}} + @along{\cancel{u \frac{\partial T}{\partial x}}} + @solid{\cancel{v \frac{\partial T}{\partial y}}} + @solid{\cancel{w \frac{\partial T}{\partial z}}} \right) = \lambda \left( @long{\cancel{\frac{\partial^2 T}{\partial x^2}}} + \frac{\partial^2 T}{\partial y^2} + @high{\cancel{\frac{\partial^2 T}{\partial z^2}}} \right) + @source{\cancel{q}} + @rubs{\cancel{\Phi}}$$
+$$\rho c \left( @time{\cancel{\frac{\partial T}{\partial t}}} + @along{\cancel{u \frac{\partial T}{\partial x}}} + @solid{\cancel{v \frac{\partial T}{\partial y}}} + @solid{\cancel{w \frac{\partial T}{\partial z}}} \right) = \lambda \left( @long{\cancel{\frac{\partial^2 T}{\partial x^2}}} + @through{\frac{\partial^2 T}{\partial y^2}} + @high{\cancel{\frac{\partial^2 T}{\partial z^2}}} \right) + @source{\cancel{q}} + @rubs{\cancel{\Phi}}$$
 
 Only the way through the wall is left:
 
-$$\frac{\partial^2 T}{\partial y^2} = 0$$
+$$@through{\frac{d^2 T}{d y^2}} = 0$$
 
 So the temperature goes down evenly from the warm side to the cold one, whatever the wall is made of.
 
@@ -249,9 +249,11 @@ We only look at the outside.
 > [!note] At noon
 > The sun gives $s$ to each piece of it, and the air takes some away:
 >
-> $$@time2{\cancel{c \frac{dT}{dt}}} + @high2{\cancel{\lambda \frac{dT}{dz}}} + b (T - T_0) = s$$
+> $$@time2{\cancel{c \frac{dT}{dt}}} + @high2{\cancel{\lambda \frac{dT}{dz}}} + @air{b (T - T_0)} = s$$
 >
-> A white wall takes less than a dark one.
+> A white wall takes less than a dark one, but in both of them only the air is left:
+>
+> $$@air{b (T - T_0)} = s$$
 
 In the evening it is the other way round, and the wall gives its warmth back.
 
@@ -267,11 +269,13 @@ Only a window makes a difference that can be felt at once.
         };
         let (balance, drying, pipe) = (row(r"\rho c \left"), row(r"\cancel{c"), row("@time1"));
         let noon = row("@time2");
+        let (through, air) = (row(r"@through{\frac{d^2"), "@air{b (T - T_0)} = s");
         let short = plain(&drying);
         serde_json::json!({
             "study": 1,
             "list": [r"\lambda  how well the wall leads heat", r"\rho  how heavy it is"],
-            "rows": [{"row": balance}, {"row": drying}, {"row": pipe}, {"row": noon}],
+            "rows": [{"row": balance}, {"row": drying}, {"row": pipe}, {"row": noon},
+                {"row": through}, {"row": air}],
             "uses": [
                 {"from": "**Steady heat.**", "at": [
                     {"at": "@time"}, {"at": "@time1"}, {"at": "@time2"}, {"at": short, "by": "(1)"}]},
@@ -288,6 +292,49 @@ Only a window makes a difference that can be felt at once.
                     "at": [{"at": short}]},
                 {"from": "What a small cube of the wall", "at": [{"at": "@more1"}]},
                 {"from": "This is why a thick wall", "at": [{"at": "@most1"}]},
+            ]
+        })
+        .to_string()
+    }
+
+    /// A row with struck terms that is too wide to stand beside its reason, so the page cuts it.
+    const CUT_NOTE: &str = r"# A tank
+
+1. **Steady.** Nothing changes with time.
+2. **Closed.** Nothing leaks.
+
+LINES
+
+**Step 1.** What comes in goes out:
+
+$$
+x = y \tag{1}
+$$
+
+**Step 2.** Put in all of its parts:
+
+$$
+y = 1000 c + 2000 c + 3000 c + @time{\cancel{4000 a}} + 100 c = r + 6000 s + @leak{\cancel{5 b}} + 7000 s \tag{2}
+$$
+
+It holds for the whole day.
+
+LINES
+";
+
+    fn cut_note() -> String {
+        let lines = (1..30).map(|day| format!("On day {day} the level was read at noon.\n\n"));
+        CUT_NOTE.replace("LINES", &lines.collect::<String>())
+    }
+
+    fn cut_study() -> String {
+        let row = CUT_NOTE.split("$$").nth(3).unwrap_or_default().trim();
+        serde_json::json!({
+            "study": 1,
+            "rows": [{"row": row}],
+            "uses": [
+                {"from": "**Steady.**", "at": [{"at": "@time"}]},
+                {"from": "**Closed.**", "at": [{"at": "@leak"}]},
             ]
         })
         .to_string()
@@ -393,6 +440,9 @@ Only a window makes a difference that can be felt at once.
                     let still = desk.struck(name, words, down, has_tab, file)?;
                     still.save(folder.join(format!("{name}-{file}-{width}.png")))?;
                 }
+                let mut desk = Desk::open(theme, width, &plain(&cut_note()), &cut_study())?;
+                let still = desk.struck("cut", "Put in all of its", 0.42, true, file)?;
+                still.save(folder.join(format!("cut-{file}-{width}.png")))?;
                 continue;
             }
             let mut desk = Desk::open(theme, width, LONG_NOTE, LONG_STUDY)?;

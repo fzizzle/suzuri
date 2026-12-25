@@ -407,6 +407,10 @@ async fn in_reading_view_the_way_back_is_told(cx: &mut TestAppContext) {
     assert_eq!(desk.text(), with(THERE));
     let said = "What came from elsewhere stays. Out of reading mode, Undo brings the other back.";
     assert_eq!(desk.asks().said.as_deref(), Some(said));
+    // Out of it by now.
+    desk.read();
+    let said = "What came from elsewhere stays. Undo brings the other back.";
+    assert_eq!(desk.asks().said.as_deref(), Some(said));
     desk.settle();
     assert_eq!(file(&desk.fs).await, with(THERE));
     assert_eq!(desk.noted().await, []);
@@ -466,8 +470,6 @@ async fn a_question_under_the_sheet_waits_unseen(cx: &mut TestAppContext) {
 
 /// What is asked above the sheet can be answered there.
 #[gpui::test]
-#[ignore = "any edit takes the sheet away until markdown_live_preview leaves it at one that is not \
-            the reader's own"]
 async fn an_answer_leaves_the_sheet(cx: &mut TestAppContext) {
     let mut desk = Desk::asked(cx).await;
     desk.cover_after(HERE);
@@ -485,7 +487,6 @@ async fn an_answer_leaves_the_sheet(cx: &mut TestAppContext) {
 
 /// And one that comes in does not show what is under it.
 #[gpui::test]
-#[ignore = "a change from elsewhere takes the sheet away until markdown_live_preview leaves it"]
 async fn a_question_that_comes_in_leaves_the_sheet(cx: &mut TestAppContext) {
     let mut desk = Desk::new(START, cx).await;
     desk.bind_keys();

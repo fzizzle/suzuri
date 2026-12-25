@@ -135,6 +135,20 @@ impl From<f32> for SvgSize {
     }
 }
 
+// SUZURI: `usvg_options_without_files`. usvg's own default reads any file that an `<image>` or a
+// `<feImage>` names, so a figure could show another file's picture, or read a pipe for ever.
+/// The options for reading an SVG, which may have come from anywhere: no file is read for it, and
+/// only the pictures that are inside it are shown.
+pub fn usvg_options_without_files() -> usvg::Options<'static> {
+    usvg::Options {
+        image_href_resolver: usvg::ImageHrefResolver {
+            resolve_string: Box::new(|_, _| None),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
 impl SvgRenderer {
     /// Creates a new SVG renderer with the provided asset source.
     pub fn new(asset_source: Arc<dyn AssetSource>) -> Self {
@@ -215,7 +229,8 @@ impl SvgRenderer {
                 select_font: font_resolver,
                 select_fallback: fallback_selection,
             },
-            ..Default::default()
+            // SUZURI
+            ..usvg_options_without_files()
         };
         Self {
             asset_source,
@@ -642,6 +657,50 @@ mod tests {
     const IBM_PLEX_REGULAR: &[u8] =
         include_bytes!("../../../assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf");
     const LILEX_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/lilex/Lilex-Regular.ttf");
+
+    // SUZURI
+    #[test]
+    fn test_an_svg_reads_no_file() -> Result<()> {
+        fn encoded(bytes: &[u8]) -> String {
+            bytes.iter().map(|byte| format!("%{byte:02X}")).collect()
+        }
+        fn picture(href: &str) -> String {
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><image href="{href}" width="8" height="8"/></svg>"#
+            )
+        }
+        fn filtered(href: &str) -> String {
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><filter id="f" x="0" y="0" width="1" height="1"><feImage href="{href}"/></filter><rect width="8" height="8" filter="url(#f)"/></svg>"#
+            )
+        }
+        fn nested(href: &str) -> String {
+            let inner = encoded(picture(href).as_bytes());
+            picture(&format!("data:image/svg+xml,{inner}"))
+        }
+
+        let folder = std::env::temp_dir().join(format!("svg-reads-no-file-{}", std::process::id()));
+        std::fs::create_dir_all(&folder)?;
+        let file = folder.join("red.png");
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255])).save(&file)?;
+        let linked = file.display().to_string();
+        let inside = format!("data:image/png,{}", encoded(&std::fs::read(&file)?));
+
+        let renderer = SvgRenderer::new(Arc::new(()));
+        let draws = |svg: String| -> Result<bool> {
+            let pixmap = renderer.render_pixmap(svg.as_bytes(), SvgSize::ScaleFactor(1.))?;
+            Ok(pixmap.pixels().iter().any(|pixel| pixel.alpha() > 0))
+        };
+        for case in [picture, filtered, nested] {
+            assert!(draws(case(&inside))?, "{}", case("data:"));
+            assert!(!draws(case(&linked))?, "{}", case("a file"));
+        }
+        let options = usvg_options_without_files();
+        let tree = usvg::Tree::from_str(&picture(&linked), &options)?;
+        assert!(!tree.root().has_children());
+        std::fs::remove_dir_all(&folder)?;
+        Ok(())
+    }
 
     #[test]
     fn renders_parsed_svg_at_requested_size() -> Result<()> {

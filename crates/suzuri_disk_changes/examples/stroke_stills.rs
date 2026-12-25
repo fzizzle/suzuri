@@ -1,7 +1,9 @@
 //! Draws what came into an open note from somewhere else, in a workspace without a window: while it
 //! is written and while it is read, by day and by night, wide and narrow, and how it comes and goes.
-//! And a formula that was changed on both sides, until one of the two is kept.
-//! Give it a folder for the pictures. Everything in them is invented.
+//! And what was changed on both sides, until one of the two is kept.
+//!
+//! `strokes FOLDER [NAME]` draws the first, `versions FOLDER [NAME]` the second, only those with NAME
+//! in their name. Everything in the pictures is invented.
 
 use std::{
     path::{Path, PathBuf},
@@ -71,30 +73,88 @@ $$
 
 ";
 
+const FORMULA: Change = Change {
+    old: r"q = \frac{\lambda}{e}\,(T_1 - T_2)",
+    ours: r"q = \frac{\lambda}{e}\,(T_1 - T_2) = 1200",
+    theirs: r"\frac{Q}{S} = \frac{\lambda}{e}\,(T_1 - T_2) = 1450",
+};
+const PROSE: Change = Change {
+    old: "Heat goes through the wall of a kiln, from the fire to the yard. The bricks conduct badly, \
+          which is the point of them.",
+    ours: "Heat goes through the wall of a kiln, from the fire to the yard. The bricks conduct \
+           *badly*, about as badly as dry sand with $\\lambda = 0.8$, which is the point of them.",
+    theirs: "Heat goes through the wall of a kiln, from the fire to the yard. Bricks with **holes** \
+             conduct half as well as full ones, so the wall can be thinner for the same fire. What \
+             the holes cost is strength, and nobody leans on a kiln.",
+};
+/// A reason, which a book has beside its formula.
+const REASON: Change = Change {
+    old: "What goes in on one side comes out on the other:",
+    ours: "What goes in on one side comes out on the other, if nothing is burnt inside the wall:",
+    theirs: "The heat is the same in every layer, as none of it stays in the bricks:",
+};
+
+/// What was written in one place, here and elsewhere.
+struct Change {
+    old: &'static str,
+    ours: &'static str,
+    theirs: &'static str,
+}
+
+const LOOKS: [(&str, &str); 2] = [("night", "Suzuri Dark"), ("day", "Suzuri Light")];
+
 fn main() -> Result<()> {
     zlog::init();
-    let output: PathBuf = std::env::args_os()
-        .nth(1)
-        .context("give a folder for the pictures")?
-        .into();
-    let only = std::env::args().nth(2);
+    let mut arguments = std::env::args().skip(1);
+    let what = arguments.next().context("strokes or versions")?;
+    let output = arguments.next().context("give a folder for the pictures")?;
+    let output = PathBuf::from(output);
+    let only = arguments.next();
     std::fs::create_dir_all(&output)?;
     let data = tempfile::tempdir_in(&output)?;
     paths::set_custom_data_dir(&data.path().to_string_lossy());
-    for (look, theme) in [("night", "Suzuri Dark"), ("day", "Suzuri Light")] {
-        for width in [1320., 560.] {
-            for is_read in [false, true] {
-                let mode = if is_read { "read" } else { "written" };
-                let name = format!("{mode}-{look}-{width}");
-                if only.as_ref().is_some_and(|only| !name.contains(only)) {
-                    continue;
+    let is_wanted = |name: &str| only.as_ref().is_none_or(|only| name.contains(only));
+    let stage = |name: &str, theme: &str, width: f32, is_book: bool| {
+        let dimensions = size(px(width), px(860.));
+        Stage::new(name.into(), theme, dimensions, is_book, &output)
+    };
+    for (look, theme) in LOOKS {
+        match what.as_str() {
+            "strokes" => {
+                for width in [1320., 560.] {
+                    for is_read in [false, true] {
+                        let mode = if is_read { "read" } else { "written" };
+                        let name = format!("{mode}-{look}-{width}");
+                        if is_wanted(&name) {
+                            stage(&name, theme, width, true)?.play(is_read, width > 1000.)?;
+                        }
+                    }
                 }
-                let dimensions = size(px(width), px(860.));
-                let stage = Stage::new(name.clone(), theme, dimensions, &output)?;
-                stage.play(is_read, width > 1000.)?;
-                let stage = Stage::new(name, theme, dimensions, &output)?;
-                stage.play_two_versions(is_read)?;
             }
+            "versions" => {
+                for (kind, change) in [("formula", FORMULA), ("prose", PROSE)] {
+                    for (mode, is_read, width) in [
+                        ("written", false, 1320.),
+                        ("read", true, 1320.),
+                        ("narrow", false, 560.),
+                        ("narrow-read", true, 560.),
+                    ] {
+                        let name = format!("{kind}-{mode}-{look}");
+                        if is_wanted(&name) {
+                            let stage = stage(&name, theme, width, false)?;
+                            stage.play_two_versions(&change, is_read)?;
+                        }
+                    }
+                }
+                for (kind, change) in [("formula", FORMULA), ("reason", REASON)] {
+                    let name = format!("{kind}-book-{look}");
+                    if is_wanted(&name) {
+                        let stage = stage(&name, theme, 1320., true)?;
+                        stage.play_two_versions(&change, true)?;
+                    }
+                }
+            }
+            _ => anyhow::bail!("strokes or versions"),
         }
     }
     Ok(())
@@ -110,7 +170,13 @@ struct Stage {
 }
 
 impl Stage {
-    fn new(name: String, theme: &str, dimensions: Size<Pixels>, output: &Path) -> Result<Self> {
+    fn new(
+        name: String,
+        theme: &str,
+        dimensions: Size<Pixels>,
+        is_book: bool,
+        output: &Path,
+    ) -> Result<Self> {
         let mut cx = HeadlessAppContext::with_platform(
             gpui_platform::bench_text_system(),
             Arc::new(Assets),
@@ -133,12 +199,17 @@ impl Stage {
                         "bookmarks": false
                     },
                     "markdown_live_preview": {
-                        "reading": { "font_family": "Crimson", "font_size": 21, "column_width": 30 }
+                        "reading": {
+                            "font_family": "Crimson",
+                            "font_size": 21,
+                            "column_width": 30,
+                            "set_like_a_book": BOOK
+                        }
                     }
                 }"#;
-                store
-                    .set_user_settings(&settings.replace("THEME", theme), cx)
-                    .result()
+                let settings = settings.replace("THEME", theme);
+                let settings = settings.replace("BOOK", &is_book.to_string());
+                store.set_user_settings(&settings, cx).result()
             })?;
             theme_settings::init(theme::LoadThemes::All(Box::new(Assets)), cx);
             Assets.load_fonts(cx)?;
@@ -247,45 +318,61 @@ impl Stage {
         Ok(())
     }
 
-    fn play_two_versions(mut self, is_read: bool) -> Result<()> {
-        const OLD: &str = r"q = \frac{\lambda}{e}\,(T_1 - T_2)";
-        const OURS: &str = r"q = \frac{\lambda}{e}\,(T_1 - T_2) = 1200";
-        const THEIRS: &str = r"q = \frac{\lambda}{e}\,(T_1 - T_2) = 1450";
-        let note = self.open_note()?;
-        self.cx
-            .update_window(self.window.into(), |_, window, cx| {
-                note.update(cx, |note, cx| {
-                    let start = note.text(cx).find(OLD).context("not in the note")?;
-                    let place = MultiBufferOffset(start)..MultiBufferOffset(start + OLD.len());
-                    note.change_selections(Default::default(), window, cx, |selections| {
-                        selections.select_ranges([place])
-                    });
-                    note.insert(OURS, window, cx);
-                    anyhow::Ok(())
-                })
-            })??;
-        self.change_elsewhere(&NOTE.replace(OLD, THEIRS))?;
-        self.put_cursor(&note, "What goes in", 7)?;
-        self.wait(4000)?;
-        if is_read {
-            self.cx.update_window(self.window.into(), |_, window, cx| {
-                window.dispatch_action(Box::new(ToggleReadingMode), cx)
-            })?;
-            self.wait(800)?;
-        }
-        self.shot("7-asks")?;
-        self.press(suzuri_disk_changes::Show)?;
-        self.press(suzuri_disk_changes::Switch)?;
-        self.shot("8-both")?;
-        self.press(suzuri_disk_changes::Keep)?;
-        self.shot("9-stays")
+    /// Both sides have changed the same place, and it is asked which one stays.
+    fn change_both(&mut self, change: &Change, note: &Entity<Editor>) -> Result<()> {
+        let window = self.window.into();
+        self.cx.update_window(window, |_, window, cx| {
+            note.update(cx, |note, cx| {
+                let start = note.text(cx).find(change.old).context("not in the note")?;
+                let place = MultiBufferOffset(start)..MultiBufferOffset(start + change.old.len());
+                note.change_selections(Default::default(), window, cx, |selections| {
+                    selections.select_ranges([place])
+                });
+                note.insert(change.ours, window, cx);
+                anyhow::Ok(())
+            })
+        })??;
+        self.put_cursor(note, "The inner face", 7)?;
+        self.change_elsewhere(&NOTE.replace(change.old, change.theirs))
     }
 
-    fn press(&mut self, action: impl gpui::Action) -> Result<()> {
+    fn play_two_versions(mut self, change: &Change, is_read: bool) -> Result<()> {
+        let note = self.open_note()?;
+        if is_read {
+            self.press(ToggleReadingMode, 800)?;
+        }
+        self.shot("1-before")?;
+        // Nothing can be written on a page that is only read.
+        if is_read {
+            self.press(ToggleReadingMode, 800)?;
+        }
+        self.change_both(change, &note)?;
+        self.wait(4000)?;
+        if is_read {
+            self.press(ToggleReadingMode, 800)?;
+        }
+        self.shot("2-stroke")?;
+        self.press(suzuri_disk_changes::Show, 90)?;
+        self.shot("3-opens")?;
+        self.wait(600)?;
+        self.shot("4-both")?;
+        self.press(suzuri_disk_changes::Switch, 600)?;
+        self.shot("5-other")?;
+        self.press(suzuri_disk_changes::Keep, 60)?;
+        self.shot("6-goes")?;
+        self.wait(1000)?;
+        self.shot("7-kept")
+    }
+
+    fn dispatch(&mut self, action: impl gpui::Action) -> Result<()> {
         self.cx.update_window(self.window.into(), |_, window, cx| {
             window.dispatch_action(Box::new(action), cx)
-        })?;
-        self.wait(100)
+        })
+    }
+
+    fn press(&mut self, action: impl gpui::Action, milliseconds: u64) -> Result<()> {
+        self.dispatch(action)?;
+        self.wait(milliseconds)
     }
 
     /// Another computer wrote the note twenty minutes ago.
@@ -339,13 +426,18 @@ impl Stage {
     fn wait(&mut self, milliseconds: u64) -> Result<()> {
         const FRAME: u64 = 16;
         for _ in 0..=milliseconds / FRAME {
-            self.cx.run_until_parked();
-            self.cx.update_window(self.window.into(), |_, window, cx| {
-                window.simulate_next_frame(cx);
-                window.draw(cx).clear(cx);
-            })?;
-            self.cx.advance_clock(Duration::from_millis(FRAME));
+            self.frame(Duration::from_millis(FRAME))?;
         }
+        Ok(())
+    }
+
+    fn frame(&mut self, lasts: Duration) -> Result<()> {
+        self.cx.run_until_parked();
+        self.cx.update_window(self.window.into(), |_, window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        })?;
+        self.cx.advance_clock(lasts);
         Ok(())
     }
 

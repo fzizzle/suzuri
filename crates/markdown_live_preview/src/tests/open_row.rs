@@ -1037,3 +1037,24 @@ async fn test_the_numbers_of_an_open_row_stay_at_the_edge(cx: &mut TestAppContex
         "{open:?} and {number:?}"
     );
 }
+
+/// Lifting the sheet gives a formula all its rows again, also the one that was open.
+#[gpui::test]
+async fn test_all_rows_are_back_when_a_sheet_is_lifted(cx: &mut TestAppContext) {
+    let mut cx = open(&note(DERIVATION), cx).await;
+    go_behind("k y^2", 0, &mut cx);
+    settle(&mut cx);
+    let whole = rows_above_the_text_below(&mut cx);
+    go_behind("k H^3", 0, &mut cx);
+    settle(&mut cx);
+    assert_eq!(now(&mut cx).map(|open| open.row), Some(1));
+
+    act(crate::ToggleSheet, &mut cx);
+    settle(&mut cx);
+    assert!(now(&mut cx).is_none(), "the later rows are covered");
+    act(crate::ToggleSheet, &mut cx);
+    settle(&mut cx);
+    let open = now(&mut cx);
+    assert_eq!(open.map(|open| (open.row, open.is_drawn)), Some((1, true)));
+    assert_eq!(rows_above_the_text_below(&mut cx), whole);
+}

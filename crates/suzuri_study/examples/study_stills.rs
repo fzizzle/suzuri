@@ -3,7 +3,9 @@
 //! as before it.
 //!
 //! `cargo run -p suzuri_study --example study_stills -- FOLDER`, from inside the checkout, which
-//! it reads the assets from.
+//! it reads the assets from. With `STILLS_BOOK=1` it draws a derivation that is set like a page of
+//! a book instead, and a step whose reason is out of sight. `STILLS_WIDTH` is the width of the
+//! window, and `STILLS_THEME` is `night` or `day` for only one of them.
 
 #[cfg(target_os = "linux")]
 fn main() -> anyhow::Result<()> {
@@ -168,6 +170,113 @@ The ball falls faster until the two arrows are as long as each other.
         {"row": "m a = m g - @drag{\\tfrac{1}{2} \\rho C_d A v^2}"}
     ]}"#;
 
+    /// A derivation that is set like a page of a book: a reason beside its formula, one that the
+    /// page cuts, one under its reason, and an answer without its box.
+    const BOOK: &str = r"# Filling a tank
+
+Two pipes bring water in, and a little of it leaks away again.
+
+**Step 1.** Both pipes count:
+
+$$
+q = a + b \tag{1}
+$$
+
+**Step 2.** Put in what each of the two is:
+
+$$
+q = a + b = 1000 k + 2000 k + 3000 k + 4000 k = r + 5000 s + 6000 s + 7000 s + 8000 s \tag{2}
+$$
+
+**Step 3.** The four parts of the second pipe have the same pressure behind them, so they can be taken together, and what is left over is the leak that was there from the start:
+
+$$
+q = r + 26000 s \tag{3}
+$$
+
+**Step 4.** Only this is left:
+
+$$
+\boxed{q = 9 t}
+$$
+
+That is enough for the garden.
+";
+
+    const BOOK_STUDY: &str = r#"{"study": 1,
+    "list": [
+        "q  all the water of one hour",
+        "a  what the first pipe brings",
+        "b  what the second pipe brings",
+        "k  pressure in the first pipe",
+        "r  the leak",
+        "s  pressure in the second pipe",
+        "t  one hour"
+    ],
+    "rows": [
+        {"row": "@1{q} = @2{a} + @3{b} \\tag{1}"},
+        {"row": "@1{q} = @2{a} + @3{b} = 1000 k + 2000 k + 3000 k + 4000 k = @4{r} + @5{5000 s + 6000 s + 7000 s + 8000 s} \\tag{2}", "why": "Put in what each of the two is"},
+        {"row": "@1{q} = @4{r} + @5{26000 s} \\tag{3}", "why": "they can be taken together"}
+    ]}"#;
+
+    /// Two rows whose reason stands after `DAYS` more lines, which is below the window.
+    const FAR: &str = r"# A tank that leaks
+
+What stays in the tank is what came in without what went out.
+
+$$
+\begin{aligned}
+q - a &= \frac{b}{2} \\
+q &= \frac{b}{2} + a
+\end{aligned}
+$$
+
+";
+    const DAYS: usize = 60;
+    const FAR_END: &str = "Carry $a$ across to the other side.\n";
+
+    const FAR_STUDY: &str = r#"{"study": 1, "rows": [
+        {"row": "\\begin{aligned} @1{q} - @2{a} &= @3{\\frac{b}{2}}"},
+        {"row": "@1{q} &= @3{\\frac{b}{2}} + @2{a} \\end{aligned}", "why": "carry $a$ across to the other side", "under": 2}
+    ]}"#;
+
+    const FAR_LOOKS: [Look; 1] = [("far", 0, &[(700, false), (1900, false)])];
+
+    type Look = (&'static str, usize, &'static [(u64, bool)]);
+
+    /// Which formula of the note is looked at, and the milliseconds after the look opened. Tab is
+    /// pressed where it says so.
+    const BOOK_LOOKS: [Look; 3] = [
+        (
+            "to-cut",
+            1,
+            &[
+                (330, false),
+                (700, false),
+                (1060, false),
+                (1900, false),
+                (1950, true),
+                (2430, false),
+                (2450, true),
+                (2930, false),
+                (2950, true),
+                (3430, false),
+                (3450, true),
+                (3930, false),
+                (3950, true),
+                (4430, false),
+                (4450, true),
+                (4930, false),
+            ],
+        ),
+        (
+            "from-cut",
+            2,
+            &[(330, false), (700, false), (1060, false), (1900, false)],
+        ),
+        ("answer", 3, &[(900, false), (950, true), (1900, false)]),
+    ];
+
     /// What is looked at of the note of names.
     const NAMED_ROWS: [&str; 4] = ["forces", "heat", "boxed", "figure"];
     /// Milliseconds after the look opened; Tab is pressed where it says so.
@@ -203,7 +312,28 @@ The ball falls faster until the two arrows are as long as each other.
             .ok()
             .and_then(|width| width.parse().ok())
             .unwrap_or(1180.);
+        let is_book = std::env::var_os("STILLS_BOOK").is_some();
+        let only = std::env::var("STILLS_THEME").ok();
         for (theme, file) in [("Suzuri Dark", "night"), ("Suzuri Light", "day")] {
+            if only.as_ref().is_some_and(|only| only != file) {
+                continue;
+            }
+            if is_book {
+                let mut desk = Desk::open(theme, width, BOOK, BOOK_STUDY, &folder)?;
+                desk.shot()?.save(folder.join(format!("{file}-page.png")))?;
+                desk.book(&BOOK_LOOKS, &folder, file)?;
+                let days = (1..=DAYS)
+                    .map(|day| {
+                        format!(
+                            "On day {day} the level was read in the morning, at noon and in the evening, as on every other day of the month.\n\n"
+                        )
+                    })
+                    .collect::<String>();
+                let far = format!("{FAR}{days}{FAR_END}");
+                let mut desk = Desk::open(theme, width, &far, FAR_STUDY, &folder)?;
+                desk.book(&FAR_LOOKS, &folder, file)?;
+                continue;
+            }
             let mut desk = Desk::open(theme, width, NOTE, STUDY, &folder)?;
             let mut rows = Vec::new();
             for (formula, name) in MOVES.iter().enumerate() {
@@ -383,6 +513,70 @@ The ball falls faster until the two arrows are as long as each other.
             })
         }
 
+        /// The whole window with a look at some of its formulas.
+        fn book(&mut self, looks: &[Look], folder: &Path, theme: &str) -> Result<()> {
+            for &(name, formula, times) in looks {
+                let formulas = self.formulas();
+                let drawn = formulas
+                    .get(formula)
+                    .with_context(|| format!("{} formulas are in sight", formulas.len()))?;
+                // The last of its rows.
+                let height = drawn.picture.size.height;
+                self.send(
+                    MouseMoveEvent {
+                        position: drawn.picture.center() + point(px(0.), height / 4.),
+                        pressed_button: None,
+                        modifiers: Default::default(),
+                    }
+                    .to_platform_input(),
+                )?;
+                self.frame()?;
+                let before = self.shot()?;
+                self.space(true)?;
+                self.wait(180)?;
+                let mut at = 0;
+                for (time, is_tab) in times {
+                    while at < *time {
+                        let step = (time - at).min(16);
+                        self.wait(step)?;
+                        at += step;
+                    }
+                    if *is_tab {
+                        self.tab()?;
+                    } else {
+                        self.shot()?
+                            .save(folder.join(format!("{theme}-{name}-{time:04}.png")))?;
+                    }
+                }
+                self.space(false)?;
+                for _ in 0..30 {
+                    self.wait(16)?;
+                }
+                let after = self.shot()?;
+                let differs = after
+                    .pixels()
+                    .zip(before.pixels())
+                    .filter(|(a, b)| a != b)
+                    .count();
+                println!("{theme} {name}: after letting go the screen differs in {differs} pixels");
+            }
+            Ok(())
+        }
+
+        fn tab(&mut self) -> Result<()> {
+            let tab = Keystroke::parse("tab")?;
+            self.send(
+                KeyDownEvent {
+                    keystroke: tab.clone(),
+                    is_held: false,
+                    prefer_character_input: false,
+                }
+                .to_platform_input(),
+            )?;
+            self.send(KeyUpEvent { keystroke: tab }.to_platform_input())?;
+            self.frame()
+        }
+
         /// The names of one formula, moment by moment.
         fn named(
             &mut self,
@@ -445,17 +639,7 @@ The ball falls faster until the two arrows are as long as each other.
                     at += step;
                 }
                 if is_tab {
-                    let tab = Keystroke::parse("tab")?;
-                    self.send(
-                        KeyDownEvent {
-                            keystroke: tab.clone(),
-                            is_held: false,
-                            prefer_character_input: false,
-                        }
-                        .to_platform_input(),
-                    )?;
-                    self.send(KeyUpEvent { keystroke: tab }.to_platform_input())?;
-                    self.frame()?;
+                    self.tab()?;
                 } else {
                     stills.push(crop(&self.shot()?));
                 }

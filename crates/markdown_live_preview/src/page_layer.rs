@@ -87,6 +87,18 @@ pub trait PageLayer: 'static {
         cx: &mut App,
     ) -> LayerElements;
 
+    /// Whether a click at `position` is one for this layer, so that nothing under it answers it
+    /// too. No view of the note may be in an update.
+    fn takes_click(&self, _position: gpui::Point<Pixels>, _cx: &App) -> bool {
+        false
+    }
+
+    /// What it has drawn in the margin of the page, in the window, for a layer above to stand
+    /// clear of. See [`drawn_beside`].
+    fn drawn_beside(&self, _cx: &App) -> Option<gpui::Bounds<Pixels>> {
+        None
+    }
+
     /// Escape was pressed. Returns whether that put something away.
     fn dismiss(&self, window: &mut Window, cx: &mut App) -> bool;
 }
@@ -155,6 +167,24 @@ pub fn is_note_partly_off_page(editor: &Entity<Editor>, cx: &App) -> bool {
             })
 }
 
+/// Whether the layer of `owner` takes a click at `position`, see [`PageLayer::takes_click`].
+pub fn layer_takes_click(
+    editor: &Editor,
+    owner: LayerOwner,
+    position: gpui::Point<Pixels>,
+    cx: &App,
+) -> bool {
+    layers(editor).0[owner as usize]
+        .as_ref()
+        .is_some_and(|layer| layer.takes_click(position, cx))
+}
+
+/// Where the layer of `owner` stands in the margin, see [`PageLayer::drawn_beside`]. No view of
+/// the note may be in an update.
+pub fn drawn_beside(editor: &Editor, owner: LayerOwner, cx: &App) -> Option<gpui::Bounds<Pixels>> {
+    layers(editor).0[owner as usize].as_ref()?.drawn_beside(cx)
+}
+
 /// Whether the layer of `owner` has something on the note now.
 pub fn has_page_layer(editor: &Editor, owner: LayerOwner) -> bool {
     layers(editor).0[owner as usize].is_some()
@@ -195,8 +225,8 @@ pub fn dismiss_page_layer(
 }
 
 /// Keeps `ranges` off the page until the next call, for a layer that shows only a part of the
-/// note. The text, its folds and what is saved stay as they are. A sheet on the page is lifted,
-/// since it would cover the part that shows.
+/// note. The text, its folds and what is saved stay as they are. A sheet on the page is put
+/// aside, since it would cover the part that shows. See [`crate::lay_sheet_again`].
 pub fn hide_on_page(
     editor: &mut Editor,
     ranges: Vec<Range<Anchor>>,
@@ -211,7 +241,7 @@ pub fn hide_on_page(
     };
     addon.hidden_by_layer = ranges;
     let markers = addon.markers.clone();
-    sheet::lift_sheet(editor, window, cx);
+    sheet::put_sheet_aside(editor, window, cx);
     apply_heading_line_styles(editor, markers.as_deref(), cx);
     apply_decorations(editor, cx);
     cx.notify();
@@ -254,7 +284,7 @@ impl OffPage {
         self.overlaps(&(offset.saturating_sub(usize::from(is_end))..offset + 1))
     }
 
-    fn overlaps(&self, range: &Range<usize>) -> bool {
+    pub(crate) fn overlaps(&self, range: &Range<usize>) -> bool {
         let next = self
             .hidden
             .partition_point(|hidden| hidden.end <= range.start);
@@ -349,8 +379,14 @@ pub fn light_formulas(editor: &mut Editor, starts: Vec<Anchor>, cx: &mut Context
     }
 }
 
-/// The colour of a formula in the text of `editor`.
-pub(crate) fn formula_color(editor: &WeakEntity<Editor>, range: &Range<Anchor>, cx: &App) -> Hsla {
+/// The colour of a formula in the text of `editor`. It is quiet in the reason for a step of a
+/// derivation, as the words around it are.
+pub(crate) fn formula_color(
+    editor: &WeakEntity<Editor>,
+    range: &Range<Anchor>,
+    is_quiet: bool,
+    cx: &App,
+) -> Hsla {
     let is_lit = editor.upgrade().is_some_and(|editor| {
         let editor = editor.read(cx);
         let lit = editor
@@ -366,6 +402,8 @@ pub(crate) fn formula_color(editor: &WeakEntity<Editor>, range: &Range<Anchor>, 
     let colors = cx.theme().colors();
     if is_lit {
         colors.text_accent
+    } else if is_quiet {
+        colors.text_muted
     } else {
         colors.editor_foreground
     }
@@ -394,6 +432,18 @@ impl TextColumn {
     /// The height of a line of its text.
     pub fn line_height(&self, cx: &App) -> Pixels {
         (self.look.text_size(cx) * self.look.line_height(cx)).round()
+    }
+
+    /// An em of a formula on a line of its own. It is smaller than that of the text if the letters
+    /// of the text are smaller for their size.
+    pub fn formula_em(&self, cx: &App) -> Pixels {
+        self.look.text_size(cx) * self.look.formula_scale(cx)
+    }
+
+    /// The size of the letters of a heading, and the height of its lines.
+    pub fn heading_size(&self, level: u8, cx: &App) -> (Pixels, Pixels) {
+        let heading = self.look.heading(level, cx);
+        (heading.font_size, heading.content_line_height)
     }
 }
 

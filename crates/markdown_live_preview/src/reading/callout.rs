@@ -140,6 +140,28 @@ pub(crate) fn render(
         .into_any_element()
 }
 
+/// How a callout of a kind looks, for one that is drawn on another page than its note's.
+pub struct CalloutLook {
+    /// Laid over the page behind the whole callout.
+    pub fill: Hsla,
+    /// Of its title and its icon.
+    pub color: Hsla,
+    pub icon: Svg,
+    /// For one that has no title of its own.
+    pub title: &'static str,
+}
+
+/// `name` is the kind as the note has it, such as `abstract` in `[!abstract]`.
+pub fn callout_look(name: &str, cx: &App) -> CalloutLook {
+    let kind = CalloutKind::from_name(name);
+    CalloutLook {
+        fill: fill(kind, cx),
+        color: color(kind, cx),
+        icon: icon(kind),
+        title: kind.default_title(),
+    }
+}
+
 pub(crate) fn fill(kind: CalloutKind, cx: &App) -> Hsla {
     color(kind, cx).opacity(CALLOUT_FILL)
 }

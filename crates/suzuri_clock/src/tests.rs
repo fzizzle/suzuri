@@ -805,10 +805,12 @@ async fn test_a_long_question_can_be_read_to_its_end(cx: &mut TestAppContext) {
     }
     let foot = cx.debug_bounds(FOOT).expect("the thread lies there");
     let last = place_of("How high", cx);
+    let seen = cx.update(|_, cx| markdown_live_preview::page_in_sight(&note, cx));
+    let seen = seen.expect("the page is drawn");
     // A page is turned by whole screens, so the last line can stand high on the last one.
     assert!(
-        last.end <= foot.top() + px(1.) && last.start > px(60.),
-        "{last:?}"
+        last.end <= foot.top() + px(1.) && last.start > px(60.) && last.start >= seen.top(),
+        "{last:?} {seen:?} {foot:?}"
     );
     assert!(last.end - last.start > px(15.), "{last:?}");
 
@@ -879,7 +881,7 @@ async fn test_the_line_grants_an_exam_and_the_stand(cx: &mut TestAppContext) {
         }
     };
     let wish = |typed: &str, cx: &mut VisualTestContext| {
-        cx.dispatch_action(suzuri_line::Open);
+        cx.dispatch_action(suzuri_line::Open::default());
         settle(cx);
         cx.simulate_input(typed);
         settle(cx);
@@ -902,4 +904,85 @@ async fn test_the_line_grants_an_exam_and_the_stand(cx: &mut TestAppContext) {
     wish("stand", cx);
     assert!(cx.debug_bounds("stand").is_none(), "not during an exam");
     assert!(takes_exam(&note, cx));
+}
+
+fn sheet_from(note: &Entity<Editor>, cx: &mut VisualTestContext) -> Option<language::Point> {
+    note.update(cx, |note, cx| covered_from(note, cx))
+}
+
+#[gpui::test]
+async fn test_the_readers_sheet_lies_again_after_an_exam(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    cx.dispatch_action(markdown_live_preview::ToggleSheet);
+    draw(cx);
+    let laid = sheet_from(&note, cx);
+    assert!(laid.is_some());
+
+    begin(cx);
+    assert_eq!(sheet_from(&note, cx), None, "the exam shows its question");
+    tap("escape", cx);
+    tap("escape", cx);
+    assert!(!takes_exam(&note, cx));
+    assert_eq!(sheet_from(&note, cx), laid);
+
+    // It is the reader's sheet as before, and Escape lifts it for good.
+    desk.close(note, cx);
+    let note = desk.open("note.md", cx).await;
+    assert_eq!(sheet_from(&note, cx), laid);
+    tap("escape", cx);
+    desk.close(note, cx);
+    let note = desk.open("note.md", cx).await;
+    assert_eq!(sheet_from(&note, cx), None);
+}
+
+/// Closed, or the app killed, while the exam runs.
+#[gpui::test]
+async fn test_a_note_left_during_an_exam_keeps_the_readers_sheet(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    cx.dispatch_action(markdown_live_preview::ToggleSheet);
+    draw(cx);
+    let laid = sheet_from(&note, cx);
+    begin(cx);
+    desk.close(note, cx);
+
+    let note = desk.open("note.md", cx).await;
+    assert!(takes_exam(&note, cx));
+    assert_eq!(sheet_from(&note, cx), None);
+    tap("escape", cx);
+    tap("escape", cx);
+    assert_eq!(sheet_from(&note, cx), laid);
+
+    // And where the exam is of another day, the note opens with it at once.
+    begin(cx);
+    desk.close(note, cx);
+    set_clock(DAY, cx);
+    let note = desk.open("note.md", cx).await;
+    assert!(!takes_exam(&note, cx));
+    assert_eq!(sheet_from(&note, cx), laid);
+}
+
+#[gpui::test]
+async fn test_text_from_elsewhere_brings_no_answer(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    assert!(!page(&note, cx).contains("namely"));
+    let rewritten = |text: &str, cx: &mut VisualTestContext| {
+        note.update(cx, |note, cx| {
+            let buffer = note.buffer().read(cx).as_singleton().expect("one file");
+            buffer.update(cx, |buffer, cx| {
+                buffer.set_text(text, cx);
+                buffer.did_reload(buffer.version(), buffer.line_ending(), None, cx);
+            });
+        });
+        draw(cx);
+    };
+    rewritten(&HEADINGS.replace("namely", "namely the"), cx);
+    assert!(takes_exam(&note, cx));
+    assert!(!page(&note, cx).contains("namely"), "{}", page(&note, cx));
+    // Nothing says any more what is asked.
+    rewritten("namely all of it", cx);
+    assert!(!page(&note, cx).contains("namely"), "{}", page(&note, cx));
 }

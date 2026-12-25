@@ -15,6 +15,7 @@ mod all_kept;
 mod arrivals;
 mod double_strokes;
 mod kept;
+mod spread;
 mod strokes;
 mod two_versions;
 
@@ -1335,6 +1336,8 @@ impl Versions {
                 buffer.edit(self.edits.iter().cloned(), None, cx);
                 buffer.end_transaction(cx);
                 buffer.finalize_last_transaction();
+                let (id, version) = (cx.entity_id(), buffer.version());
+                markdown_live_preview::came_from_elsewhere(id, version, cx);
             }
             true
         })

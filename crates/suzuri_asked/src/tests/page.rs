@@ -10,7 +10,7 @@ use gpui::{
 };
 use indoc::indoc;
 use language::{Capability, Language, LanguageConfig};
-use markdown_live_preview::{formulas_on_page, reading::ToggleReadingMode};
+use markdown_live_preview::{covered_from, formulas_on_page, reading::ToggleReadingMode};
 use pretty_assertions::assert_eq;
 use project::Project;
 use serde_json::json;
@@ -64,6 +64,7 @@ impl<'a> Desk<'a> {
             markdown_live_preview::init(cx);
             cx.set_global(db::AppDatabase::test_new());
             command_palette_hooks::init(cx);
+            command_palette::init(cx);
             suzuri_study::init(cx);
             suzuri_clock::init(cx);
             suzuri_paper::init(cx);
@@ -475,6 +476,59 @@ async fn nothing_is_asked_while_covers_lie(cx: &mut TestAppContext) {
     .await;
 }
 
+const STEPS: &str = indoc! {r"
+    # Pipes
+
+    **Step 1.** Both pipes count:
+
+    $$
+    q = a + b
+    $$
+
+    **Step 2.** Put in what each of the two is:
+
+    $$
+    q = a + b = 1000 k + 2000 k + 3000 k + 4000 k = r + 5000 s + 6000 s + 7000 s + 8000 s
+    $$
+
+    That is enough for the garden.
+"};
+
+/// Set like a page of a book, such a formula has two rows on the page and is one of the note.
+#[gpui::test]
+async fn a_sign_in_the_second_row_of_a_cut_formula_is_asked(cx: &mut TestAppContext) {
+    let names = r#"{ "study": 1, "list": ["r  what leaks", "k  the first pipe"] }"#;
+    let mut desk = Desk::open_with(cx, STEPS, names).await;
+    let note = desk.note.clone();
+    let drawn = desk
+        .cx
+        .update(|_, cx| formulas_on_page(&note, cx).remove(1));
+    assert!(drawn.source.contains(r"\\"), "{}", drawn.source);
+    let em = drawn.picture.size.width / drawn.width_em;
+    let picture = drawn.picture;
+    let below = picture.bottom() - em * 0.6;
+    // It begins with the sign of the relation, and "r" follows on that.
+    let mut found = Vec::new();
+    for step in 0..12 {
+        desk.click(point(picture.left() + em * 0.3 * step as f32, below));
+        found.extend(desk.answer());
+        desk.keys("escape");
+        desk.keys("escape");
+    }
+    found.dedup();
+    assert_eq!(found.first(), answered("r", "what leaks").as_ref());
+    // And one in the first row is still the one of that row.
+    let mut found = Vec::new();
+    for step in 0..12 {
+        let x = picture.left() + em * (4. + 0.3 * step as f32);
+        desk.click(point(x, picture.top() + em * 0.5));
+        found.extend(desk.answer());
+        desk.keys("escape");
+        desk.keys("escape");
+    }
+    assert!(found.contains(&answered("k", "the first pipe").expect("an answer")));
+}
+
 const DERIVATION: &str = indoc! {r"
     # Plates
 
@@ -529,4 +583,246 @@ async fn a_click_with_a_look_open_is_the_looks(cx: &mut TestAppContext) {
     assert!(has_look(&mut desk), "the look is kept open");
     desk.click(sign);
     assert!(!is_asking(&mut desk), "only the look answers");
+}
+
+/// A result that is carried to a line is no look: a sign beside it still answers.
+#[gpui::test]
+async fn a_click_asks_while_a_result_is_carried(cx: &mut TestAppContext) {
+    let filler = |what: &str| {
+        (0..30)
+            .map(|line| format!("More about the {what}, line {line}.\n\n"))
+            .collect::<String>()
+    };
+    let note = format!(
+        "# Plates\n\n## 1. Arm\n\n$$M = b P \\tag{{1}}$$\n\n{}## 2. Push\n\n{}We use (1) here.\n\n{}",
+        filler("arm"),
+        filler("push").replace("line 8.\n\n", "line 8.\n\n$$\nb + P\n$$\n\n"),
+        filler("end"),
+    );
+    let study = json!({"study": 1, "list": ["b  arm of the push", "P  push of the hand"], "uses": [
+        {"from": r"M = b P \tag{1}", "at": [{"at": "We use (1)", "by": "(1)"}]}
+    ]})
+    .to_string();
+    let mut desk = Desk::open_with(cx, &note, &study).await;
+    desk.cx.simulate_resize(size(px(1300.), px(700.)));
+    desk.draw();
+    let note = desk.note.clone();
+    let is_carried = |desk: &mut Desk| {
+        note.read_with(desk.cx, |note, _| {
+            markdown_live_preview::has_page_layer(note, markdown_live_preview::LayerOwner::Study)
+        })
+    };
+    // On until the second part has begun, with its formula on the page.
+    let picture = 'found: {
+        for _ in 0..40 {
+            desk.space(true);
+            desk.space(false);
+            desk.wait(Duration::from_secs(2));
+            let drawn = desk.cx.update(|_, cx| {
+                formulas_on_page(&desk.note, cx)
+                    .first()
+                    .map(|it| it.picture)
+            });
+            if let Some(picture) = drawn
+                && picture.top() > px(0.)
+                && picture.bottom() < px(650.)
+                && is_carried(&mut desk)
+            {
+                break 'found picture;
+            }
+        }
+        panic!("no result was carried to a page with a formula");
+    };
+    // The line comes up beside what waits there.
+    let note = desk.note.clone();
+    let carried = |desk: &mut Desk| {
+        desk.cx.read(|cx| {
+            let owner = markdown_live_preview::LayerOwner::Study;
+            markdown_live_preview::drawn_beside(note.read(cx), owner, cx)
+        })
+    };
+    let card = carried(&mut desk).expect("a card");
+    assert!(
+        card.top() < picture.bottom() && picture.top() < card.bottom(),
+        "{card:?} beside {picture:?}"
+    );
+
+    desk.click(point(picture.left() + px(4.), picture.center().y));
+    let asked = desk.asked();
+    assert!(
+        desk.cx.read(|cx| asked.read(cx).question.is_some()),
+        "the sign is asked"
+    );
+    desk.wait(Duration::from_secs(1));
+    let card = carried(&mut desk).expect("the card stays");
+    for part in ["asked-question", "asked-answer"] {
+        let bounds = desk.cx.debug_bounds(part).expect(part);
+        assert!(!bounds.intersects(&card), "{part} {bounds:?} on {card:?}");
+    }
+}
+
+/// What has one thing for a line, and says that a click is on it when told so.
+#[derive(Default)]
+struct Beside {
+    line: std::ops::Range<usize>,
+    is_on_it: std::cell::Cell<bool>,
+    gone_to: std::cell::Cell<usize>,
+}
+
+struct BesideLine(std::rc::Rc<Beside>);
+
+impl suzuri_study::Elsewhere for BesideLine {
+    fn revision(&self, _: &gpui::App) -> usize {
+        0
+    }
+
+    fn line_near(&self, _: Pixels, _: Pixels, _: &gpui::App) -> Option<std::ops::Range<usize>> {
+        Some(self.0.line.clone())
+    }
+
+    fn prepare(&self, _: Option<usize>, _: &mut gpui::Window, _: &mut gpui::App) {}
+
+    fn hold(&self, _: usize, _: &mut gpui::App) -> usize {
+        1
+    }
+
+    fn show(&self, _: Option<usize>, _: &mut gpui::App) -> Duration {
+        Duration::ZERO
+    }
+
+    fn drop_all(&self, _: &mut gpui::App) {}
+
+    fn scroll(&self, _: f32, _: &mut gpui::App) {}
+
+    fn bounds(&self, _: &gpui::App) -> Option<Bounds<Pixels>> {
+        Some(Bounds::new(
+            point(px(300.), px(100.)),
+            size(px(400.), px(30.)),
+        ))
+    }
+
+    fn draw(
+        &self,
+        _: &editor::TextOverlayContext,
+        _: &mut gpui::Window,
+        _: &mut gpui::App,
+    ) -> Option<gpui::AnyElement> {
+        Some(gpui::IntoElement::into_any_element(gpui::div()))
+    }
+
+    fn is_at(&self, _: Point<Pixels>) -> bool {
+        self.0.is_on_it.get()
+    }
+
+    fn go(&self, _: &mut gpui::Window, _: &mut gpui::App) -> Option<std::ops::Range<usize>> {
+        self.0.gone_to.set(self.0.gone_to.get() + 1);
+        None
+    }
+}
+
+/// Only a click on the thing beside a line is its own. A sign elsewhere still answers.
+#[gpui::test]
+async fn a_click_beside_what_is_from_elsewhere_still_asks(cx: &mut TestAppContext) {
+    let start = NOTE.find("Now $b$").expect("the last line");
+    let beside = std::rc::Rc::new(Beside {
+        line: start..start + 3,
+        ..Beside::default()
+    });
+    cx.update(|cx| {
+        let beside = beside.clone();
+        suzuri_study::look_elsewhere(cx, move |_, _| {
+            Some(std::rc::Rc::new(BesideLine(beside.clone())))
+        });
+    });
+    // Without names, so that the key means what is from elsewhere at once.
+    let mut desk = Desk::open_with(cx, NOTE, r#"{"study": 1}"#).await;
+    let formula = desk.formula();
+    let sign = point(formula.left() + px(4.), formula.center().y);
+    let asked = desk.asked();
+    let is_asking = |desk: &mut Desk| {
+        let asked = asked.clone();
+        desk.cx.read(|cx| asked.read(cx).question.is_some())
+    };
+
+    desk.space(true);
+    desk.wait(Duration::from_secs(1));
+    beside.is_on_it.set(true);
+    desk.click(sign);
+    assert_eq!(beside.gone_to.get(), 1, "the thing is gone to");
+    assert!(!is_asking(&mut desk), "and nothing is asked");
+    desk.space(false);
+    desk.wait(Duration::from_secs(1));
+
+    desk.space(true);
+    desk.wait(Duration::from_secs(1));
+    beside.is_on_it.set(false);
+    desk.click(sign);
+    assert!(is_asking(&mut desk), "a sign elsewhere is asked");
+    assert_eq!(beside.gone_to.get(), 1);
+}
+
+/// Whatever takes the keys from an answer, the page has them afterwards: Space turns it.
+#[gpui::test]
+async fn the_note_has_its_keys_after_the_command_palette(cx: &mut TestAppContext) {
+    let long = format!("{NOTE}{}", "\nAnother paragraph.\n".repeat(80));
+    let mut desk = Desk::open(cx, &long).await;
+    let answer = |desk: &mut Desk| {
+        let formula = desk.formula();
+        desk.point_at(formula.center());
+        desk.keys("?");
+        desk.keys("enter");
+        assert!(desk.answer().is_some());
+    };
+    let turns = |desk: &mut Desk| {
+        let before = desk.scrolled();
+        desk.space(true);
+        desk.space(false);
+        desk.wait(Duration::from_secs(1));
+        assert!(desk.scrolled() > before, "Space turns the page");
+    };
+    let palette = |desk: &mut Desk, typed: &str| {
+        desk.cx
+            .dispatch_action(zed_actions::command_palette::Toggle);
+        desk.draw();
+        assert!(!desk.has_keys());
+        if typed.is_empty() {
+            desk.keys("escape");
+        } else {
+            desk.write(typed);
+            desk.keys("enter");
+        }
+        desk.draw();
+    };
+
+    // Opened and closed again.
+    answer(&mut desk);
+    palette(&mut desk, "");
+    desk.keys("escape");
+    assert!(desk.has_keys());
+    turns(&mut desk);
+
+    // What is chosen there is done.
+    desk.keys("ctrl-home");
+    answer(&mut desk);
+    let covered = |desk: &mut Desk| {
+        let note = desk.note.clone();
+        desk.cx
+            .update(|_, cx| note.update(cx, |note, cx| covered_from(note, cx)))
+    };
+    assert_eq!(covered(&mut desk), None);
+    palette(&mut desk, "toggle sheet");
+    assert!(covered(&mut desk).is_some());
+    assert!(desk.has_keys());
+    desk.keys("escape");
+
+    // Another window and back.
+    desk.keys("ctrl-home");
+    answer(&mut desk);
+    desk.cx.deactivate_window();
+    desk.draw();
+    desk.cx.update(|window, _| window.activate_window());
+    desk.draw();
+    desk.keys("escape");
+    assert!(desk.has_keys());
+    turns(&mut desk);
 }
