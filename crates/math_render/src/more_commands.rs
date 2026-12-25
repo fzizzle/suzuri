@@ -10,6 +10,9 @@ use ratex_parser::macro_expander::MacroDefinition;
 pub(crate) fn definition(name: &str) -> Option<MacroDefinition> {
     let word = name.strip_prefix('\\')?;
     match word {
+        "cancelto" => Some(MacroDefinition::Text(
+            r"{\htmlStyle{cancelto}{\cancel{#2}}^{#1}}".to_string(),
+        )),
         "require" | "label" => Some(MacroDefinition::Function(|expander| {
             expander.consume_arg(None)?;
             Ok(Vec::new())

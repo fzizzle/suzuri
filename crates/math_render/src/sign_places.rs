@@ -9,7 +9,7 @@
 use std::{cmp::Ordering, collections::HashMap, ops::Range};
 
 use ratex_font::{FontId, get_char_metrics};
-use ratex_layout::{LayoutOptions, layout, to_display_list};
+use ratex_layout::{LayoutOptions, to_display_list};
 use ratex_parser::{
     Mode, ParseNode as Node,
     parse_node::{ArrayTag, AtomFamily},
@@ -19,7 +19,7 @@ use ratex_types::{Color, DisplayItem, PathCommand, display_item::DisplayList};
 use crate::{
     MathStyle, RowPlace,
     cover_rows::{Token, Tokens},
-    equation_numbers, font_spacing, literal_text,
+    equation_numbers, font_spacing, lay_out_boxes, literal_text,
     row_places::row_places,
 };
 
@@ -158,7 +158,7 @@ pub(crate) fn draw_signs(source: &str, style: MathStyle) -> Option<DrawnSigns> {
         ..Default::default()
     };
     let mut read = read_apart(source)?;
-    let root = layout(&read.nodes, &options);
+    let root = lay_out_boxes(&read.nodes, &options);
     let drawn = to_display_list(&root);
     let rows = row_places(source, &root, &drawn);
 
@@ -166,7 +166,7 @@ pub(crate) fn draw_signs(source: &str, style: MathStyle) -> Option<DrawnSigns> {
     for node in &mut read.nodes {
         signs.visit(node);
     }
-    let colored = to_display_list(&layout(&read.nodes, &options));
+    let colored = to_display_list(&lay_out_boxes(&read.nodes, &options));
     // A letter in a font of its own loses the font with the colour, so what was measured with the
     // colours only counts when the two do not have the same parts.
     let is_same_drawing = drawn.items.len() == colored.items.len()
@@ -325,15 +325,21 @@ pub(crate) fn children(node: &mut Node) -> Vec<&mut Node> {
             .chain([&mut **body])
             .collect(),
         Node::SupSub { base, sup, sub, .. } => {
+            let base_start = base.as_deref_mut().and_then(first_symbol);
             let mut scripts = [sup, sub]
                 .into_iter()
                 .filter_map(|script| script.as_deref_mut())
                 .map(|script| (first_symbol(script), script))
                 .collect::<Vec<_>>();
             scripts.sort_by_key(|(start, _)| start.unwrap_or(usize::MAX));
-            base.as_deref_mut()
+            let (before, after): (Vec<_>, Vec<_>) = scripts
                 .into_iter()
-                .chain(scripts.into_iter().map(|(_, script)| script))
+                .partition(|(start, _)| start.zip(base_start).is_some_and(|(s, b)| s < b));
+            before
+                .into_iter()
+                .map(|(_, script)| script)
+                .chain(base.as_deref_mut())
+                .chain(after.into_iter().map(|(_, script)| script))
                 .collect()
         }
         Node::MathChoice {
@@ -1164,6 +1170,39 @@ mod tests {
     }
 
     #[test]
+    fn a_click_in_a_struck_term_and_on_its_reason() {
+        let source = r"\cancelto{(1)}{\frac{a}{b}} + c";
+        assert_eq!(
+            clicked(source, "1", 0),
+            [
+                r"\cancelto{(ˇ1)}{\frac{a}{b}} + c",
+                r"\cancelto{(1ˇ)}{\frac{a}{b}} + c",
+            ]
+        );
+        assert_eq!(
+            clicked(source, "a", 0),
+            [
+                r"\cancelto{(1)}{\frac{ˇa}{b}} + c",
+                r"\cancelto{(1)}{\frac{aˇ}{b}} + c",
+            ]
+        );
+        assert_eq!(
+            clicked(source, "b", 0),
+            [
+                r"\cancelto{(1)}{\frac{a}{ˇb}} + c",
+                r"\cancelto{(1)}{\frac{a}{bˇ}} + c",
+            ]
+        );
+        assert_eq!(
+            clicked(source, "c", 0),
+            [
+                r"\cancelto{(1)}{\frac{a}{b}} + ˇc",
+                r"\cancelto{(1)}{\frac{a}{b}} + cˇ",
+            ]
+        );
+    }
+
+    #[test]
     fn a_formula_that_is_not_drawn_has_no_places() {
         for source in [r"\frac{a}{", r"\foo \frac{1}", "", " ", r"\quad"] {
             assert_eq!(
@@ -1187,12 +1226,12 @@ mod tests {
         ] {
             let options = LayoutOptions::default();
             let mut nodes = parse_apart(source).expect("the formula is right");
-            let drawn = to_display_list(&layout(&nodes, &options)).items;
+            let drawn = to_display_list(&lay_out_boxes(&nodes, &options)).items;
             let mut signs = Signs::new(source, &mut nodes);
             for node in &mut nodes {
                 signs.visit(node);
             }
-            let colored = to_display_list(&layout(&nodes, &options)).items;
+            let colored = to_display_list(&lay_out_boxes(&nodes, &options)).items;
             assert_eq!(drawn.len(), colored.len(), "{source}");
             for (drawn, colored) in drawn.iter().zip(&colored) {
                 assert_eq!(

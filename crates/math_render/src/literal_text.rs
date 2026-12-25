@@ -7,7 +7,7 @@
 
 use ratex_parser::{Mode, ParseNode, ParseResult, Parser, macro_expander::MacroDefinition};
 
-use crate::more_commands;
+use crate::{more_commands, struck};
 
 const MAX_DEFINED_COMMANDS: usize = 32;
 const UNDEFINED_PREFIX: &str = "Undefined control sequence: ";
@@ -38,7 +38,8 @@ pub(crate) fn parse_in_place(source: &str) -> ParseResult<Vec<ParseNode>> {
 
 fn read_or_recover(source: &str, first: ParseResult<Vec<ParseNode>>) -> ParseResult<Read> {
     let first_error = match first {
-        Ok(nodes) => {
+        Ok(mut nodes) => {
+            struck::name_arrows(&mut nodes);
             return Ok(Read {
                 nodes,
                 unknown: Vec::new(),
@@ -51,7 +52,10 @@ fn read_or_recover(source: &str, first: ParseResult<Vec<ParseNode>>) -> ParseRes
     let mut remaining_error = None;
     for has_comments in [true, false] {
         match parse_refused_try(source, has_comments) {
-            Ok(read) => return Ok(read),
+            Ok(mut read) => {
+                struck::name_arrows(&mut read.nodes);
+                return Ok(read);
+            }
             Err(error) => {
                 if remaining_error.is_none() {
                     remaining_error = Some(error);
@@ -255,14 +259,16 @@ mod tests {
     #[test]
     fn what_drew_before_is_the_same() {
         let theme = MathTheme::default();
+        let mut checked = 0;
         for written in pieces::tests::FORMULAS {
             let source = written.replace(['⟨', '⟩'], "");
+            let Ok(direct) = ratex_parser::parse(&source) else {
+                continue;
+            };
+            checked += 1;
             let read = super::read(&source)
                 .unwrap_or_else(|error| panic!("{source} should parse: {}", error.message));
             assert!(read.unknown.is_empty(), "{source}: {:?}", read.unknown);
-            let direct = ratex_parser::parse(&source).unwrap_or_else(|error| {
-                panic!("{source} should parse directly: {}", error.message)
-            });
             let (_, read_list) = lay_out(&read.nodes, MathStyle::Display, &theme);
             let (_, direct_list) = lay_out(&direct, MathStyle::Display, &theme);
             assert_eq!(
@@ -271,6 +277,7 @@ mod tests {
                 "{source}"
             );
         }
+        assert!(checked >= 40, "only checked {checked} formulas");
     }
 
     #[test]

@@ -675,6 +675,7 @@ pub(crate) mod tests {
         r"\cancel{⟨N⟩} + dN - ⟨\cancel{N}⟩ = 0",
         r"\frac{p\,\cancel{⟨b⟩}}{⟨\cancel{b}⟩} = c\,⟨b⟩",
         r"\bcancel{⟨x + 1⟩} + \xcancel{y}",
+        r"⟨\cancelto{⟨(1)⟩}{⟨\frac{a}{b}⟩}⟩ + c",
         r"\begin{pmatrix} ⟨a⟩ & b \\ c & ⟨d⟩ \end{pmatrix}",
         r"⟨\begin{pmatrix} a & b \\ c & d \end{pmatrix}⟩ \vec{v}",
         r"\begin{bmatrix} ⟨k_1⟩ & -k_1 \\ -k_1 & ⟨k_1⟩ \end{bmatrix} \begin{bmatrix} u \\ v \end{bmatrix}",

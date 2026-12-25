@@ -42,6 +42,7 @@ mod pieces;
 mod relations;
 mod row_places;
 mod sign_places;
+mod struck;
 mod units;
 
 pub use cover_rows::{cover_rows, row_count, row_starts};
@@ -222,13 +223,19 @@ fn read_to_draw(source: &str) -> Result<literal_text::Read> {
     Ok(read)
 }
 
+pub(crate) fn lay_out_boxes(nodes: &[ParseNode], options: &LayoutOptions) -> LayoutBox {
+    let mut root = layout(nodes, options);
+    struck::draw_lines(&mut root);
+    root
+}
+
 fn lay_out(nodes: &[ParseNode], style: MathStyle, theme: &MathTheme) -> (LayoutBox, DisplayList) {
     let options = LayoutOptions {
         style: style.into(),
         color: hsla_to_ratex_color(theme.text_color),
         ..Default::default()
     };
-    let root = layout(nodes, &options);
+    let root = lay_out_boxes(nodes, &options);
     let display_list = to_display_list(&root);
     (root, display_list)
 }
@@ -244,6 +251,7 @@ fn svg_of(display_list: &DisplayList, theme: &MathTheme, weight_em: f64) -> Stri
             // The margin is part of the picture, and every metric says so,
             // which keeps the baseline where `depth_em` puts it.
             padding: EDGE_EM * theme.font_size as f64,
+            stroke_width: 0.024 * theme.font_size as f64,
             embed_glyphs: true,
             ..Default::default()
         },
