@@ -793,6 +793,36 @@ async fn a_file_is_never_half_written(cx: &mut TestAppContext) {
     assert!(!is_told_in_any_way(&workspace, &editor, cx));
 }
 
+/// A disk that is busy takes long over saving, and the page has gone on by then. In the second half
+/// another version comes at the last moment, and is kept before the note counts as saved.
+#[gpui::test]
+async fn a_slow_disk_is_not_taken_for_another_program(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let cx = &mut cx;
+    fs.set_flushing_takes(Duration::from_secs(8));
+    let mut mine = "First.".to_string();
+    for theirs in [None, Some("Theirs.")] {
+        let (word, more) = (format!("{mine} And."), format!("{mine} And more."));
+        write(&editor, &mine, &word, cx);
+        wait(AUTOSAVE_DELAY + Duration::from_millis(7950), cx);
+        if let Some(theirs) = theirs {
+            let text = NOTE.replace("First.", &mine).replace("Fourth.", theirs);
+            fs.write(Path::new(PATH), text.as_bytes()).await.unwrap();
+        }
+        write(&editor, &word, &more, cx);
+        mine = more;
+        for second in 0..60 {
+            wait(Duration::from_secs(1), cx);
+            let is_told = is_told(&workspace, &editor, cx);
+            assert!(!is_told, "{theirs:?} after {second} seconds");
+        }
+        let text = NOTE.replace("First.", &mine);
+        assert_eq!(page(&editor, cx), text);
+        assert_eq!(fs.load(PATH.as_ref()).await.unwrap(), text);
+    }
+    assert_eq!(versions(cx).await.len(), 1);
+}
+
 /// Real files do not wait for the clock of the test.
 async fn pass_time(cx: &VisualTestContext) {
     cx.background_executor
