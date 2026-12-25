@@ -9,8 +9,9 @@ use std::{
 };
 
 use gpui::{
-    App, AvailableSpace, Bounds, Div, Font, Hsla, IntoElement as _, ParentElement as _, Pixels,
-    Point, SharedString, Styled as _, Window, div, point, prelude::FluentBuilder as _, px, size,
+    App, AvailableSpace, Bounds, Corners, Div, Font, Hsla, IntoElement as _, ParentElement as _,
+    Pixels, Point, SharedString, Styled as _, Window, div, point, prelude::FluentBuilder as _, px,
+    size,
 };
 use markdown_live_preview::{FormulaText, TextColumn, TextPart, TintedBox};
 
@@ -286,7 +287,11 @@ pub(crate) fn arrange(anchors: &[f32], natural: &[f32], room: Room) -> Vec<Slot>
         let (start, end) = room.column;
         let column = end - start;
         let widest = widths.iter().copied().fold(0., f32::max);
-        let centers = if count > 2 && widest + room.gap < 0.79 * column / (count - 1) as f32 {
+        // The even columns have to end inside the edges too.
+        let fits = start + column * 0.105 - widest / 2. >= low - 0.5
+            && start + column * 0.895 + widest / 2. <= high + 0.5;
+        let is_spread = count > 2 && widest + room.gap < 0.79 * column / (count - 1) as f32;
+        let centers = if is_spread && fits {
             (0..count)
                 .map(|index| start + column * (0.105 + 0.79 * index as f32 / (count - 1) as f32))
                 .collect()
@@ -479,6 +484,8 @@ pub(crate) struct Setting<'a> {
     pub(crate) parts: Parts,
     pub(crate) words: &'a HashMap<usize, Words>,
     pub(crate) column: TextColumn,
+    /// The tinted boxes of the page, an outer one before those in it.
+    pub(crate) boxes: &'a [TintedBox],
     pub(crate) font: Font,
     /// Of the note's text.
     pub(crate) note_size: Pixels,
@@ -689,6 +696,7 @@ impl Laid {
             parts,
             words,
             column,
+            boxes,
             font,
             note_size,
             area,
@@ -726,15 +734,21 @@ impl Laid {
             .map(|label| label.places.first().map_or(0., |place| middle(place)))
             .collect::<Vec<_>>();
         let pad = 8. * unit;
+        // Names stay between the sides of a box that their row is in.
+        let (left, right) = paint::on_screen(boxes, scale)
+            .iter()
+            .rev()
+            .find(|(bounds, ..)| bounds.contains(&row.center()))
+            .map_or((area.left(), area.right()), |(bounds, ..)| {
+                (bounds.left(), bounds.right())
+            });
+        let start = area.left() + column.left.as_f32() * scale;
+        let end = area.left() + (column.left + column.width).as_f32() * scale;
         let room = Room {
-            column: (
-                area.left() + column.left.as_f32() * scale,
-                area.left() + (column.left + column.width).as_f32() * scale,
-            ),
+            column: (start.max(left), end.min(right)),
             edges: (
-                (area.left() + column.left.as_f32() * scale - 40. * unit).max(area.left() + pad),
-                (area.left() + (column.left + column.width).as_f32() * scale + 40. * unit)
-                    .min(area.right() - pad),
+                (start - 40. * unit).max(left + pad),
+                (end + 40. * unit).min(right - pad),
             ),
             widest: 8.5 * name_size.as_f32() * scale,
             narrowest: 5.5 * name_size.as_f32() * scale,
@@ -953,10 +967,29 @@ impl Laid {
         clear: Option<Hole>,
     ) -> Vec<Stroke> {
         let covered = ramp(t, if is_still { STILL } else { COVER });
-        let mut strokes = paint::cover(self.cover, boxes, self.scale, page, covered, clear);
+        // The ground of the boxes around the row goes on under the last name, or over it.
+        let ends = self.labels.iter().map(|label| label.bounds);
+        let foot = if self.is_above {
+            ends.map(|bounds| bounds.top())
+                .fold(self.row.top(), f32::min)
+                - 10. * self.unit
+        } else {
+            ends.map(|bounds| bounds.bottom())
+                .fold(self.row.bottom(), f32::max)
+                + 10. * self.unit
+        };
+        let growth = paint::Growth {
+            row: self.row.center(),
+            foot,
+            is_above: self.is_above,
+            grown: if is_still { 1. } else { covered },
+            margin: 16. * self.unit,
+        };
+        let mut strokes = paint::cover(self.cover, boxes, self.scale, page, covered, clear, growth);
         let meant = |lit: Option<usize>| lit.and_then(|lit| self.parts.things.get(lit));
         if let Some((rest, lit)) = light.lit.and_then(|lit| self.sprites.get(lit)) {
             strokes.push(Stroke::Fill {
+                corners: Corners::default(),
                 bounds: self.row.dilate(1.),
                 color: inks.paper,
             });

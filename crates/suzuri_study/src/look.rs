@@ -1608,6 +1608,7 @@ impl NoteStudy {
                             parts,
                             words: &words,
                             column,
+                            boxes: &boxes,
                             font: font.clone(),
                             note_size,
                             area: on_screen(text),
