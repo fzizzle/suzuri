@@ -5,8 +5,8 @@ use std::{cell::Cell, ops::Range};
 use editor::{DisplayPoint, Editor, SelectionEffects, display_map::ToDisplayPoint as _};
 use gpui::{App, Bounds, Entity, Focusable as _, Pixels, Window, px};
 use markdown_live_preview::{
-    TextColumn, bounds_of, drawn_column, drawn_line, reading::is_reading, thing_nearest,
-    thing_of_attention,
+    MeantBy, TextColumn, bounds_of, choose_row, chosen_row, drawn_column, drawn_line,
+    reading::is_reading, row_meant, thing_nearest, thing_of_attention,
 };
 use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
 use text::Bias;
@@ -21,6 +21,10 @@ pub struct OpenPage {
     pub note: Entity<Editor>,
     /// In the last row of the text that the line stands under.
     pub anchor: Anchor,
+    /// Where "cover" begins covering after: the start of the chosen row, else `anchor`.
+    pub cover_from: Anchor,
+    /// The row that was chosen when the line opened, given back on closing unless covered.
+    chosen: Option<Range<Anchor>>,
     scrolled: gpui::Point<f64>,
     /// Room that was open in the page already, as under a paragraph in two versions. Noted when
     /// the line first opens its own, as the other may still be on its way until then. None before.
@@ -37,25 +41,33 @@ pub struct OpenPage {
 }
 
 impl OpenPage {
-    /// Finds the place where one is: what is written, or what stands in the upper half of the
-    /// window.
+    /// Finds the place where one is: the chosen row, what is written, or what stands in the upper
+    /// half of the window.
     pub fn new(note: &Entity<Editor>, window: &Window, cx: &mut App) -> Option<Self> {
         let page = note.read(cx).drawn_text()?.bounds();
-        let attention = thing_of_attention(note, cx);
+        let chosen = row_meant(note, window, cx)
+            .filter(|meant| meant.by == MeantBy::Choice)
+            .map(|meant| meant.row);
         let thing = if is_reading(note.read(cx)) {
-            thing_nearest(note, page.top() + page.size.height * 0.4, cx)
+            chosen
+                .clone()
+                .or_else(|| thing_nearest(note, page.top() + page.size.height * 0.4, cx))
         } else {
-            attention.or_else(|| thing_nearest(note, page.top() + page.size.height * 0.4, cx))
+            thing_of_attention(note, cx)
+                .or_else(|| thing_nearest(note, page.top() + page.size.height * 0.4, cx))
         };
         let end = thing
             .filter(|thing| bounds_of(note, thing, cx).is_some())
             .map(|thing| thing.range.end)
             .unwrap_or_else(|| note.read(cx).selections.newest_anchor().head());
         let anchor = row_with_room(note, end, page, window, cx);
+        let cover_from = chosen.as_ref().map_or(anchor, |row| row.range.start);
         let line = drawn_line(note, anchor, window, cx)?;
         let y_open = (page.top() + ABOVE - line.size.height).min(line.top());
         Some(Self {
             anchor,
+            cover_from,
+            chosen: chosen.map(|row| row.range),
             scrolled: note.update(cx, |note, cx| note.scroll_position(cx)),
             lent: Cell::new(None),
             edits: edits_of(note, cx),
@@ -64,6 +76,10 @@ impl OpenPage {
             is_laid_out_anew: false,
             note: note.clone(),
         })
+    }
+
+    pub fn forget_choice(&mut self) {
+        self.chosen = None;
     }
 
     pub fn bounds(&self, cx: &App) -> Option<Bounds<Pixels>> {
@@ -111,6 +127,17 @@ impl OpenPage {
                 note.set_scroll_position(self.scrolled, window, cx);
             }
         });
+        if is_same_text
+            && let Some(range) = &self.chosen
+            && chosen_row(self.note.read(cx)).is_none()
+        {
+            choose_row(&self.note, range.clone(), window, cx);
+            if !self.is_laid_out_anew {
+                self.note.update(cx, |note, cx| {
+                    note.set_scroll_position(self.scrolled, window, cx);
+                });
+            }
+        }
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {

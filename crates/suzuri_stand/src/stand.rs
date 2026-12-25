@@ -18,10 +18,10 @@ use gpui::{
 };
 use language::Selection;
 use markdown_live_preview::{
-    LayerElements, LayerOwner, LinkedFile, PageLayer, Thing, bounds_of, covered_from,
-    find_linked_file, lay_sheet, leave_table_cell, lift_sheet,
+    LayerElements, LayerOwner, LinkedFile, MeantBy, PageLayer, RowLine, Thing, bounds_of,
+    covered_from, find_linked_file, lay_sheet, leave_table_cell, lift_sheet,
     reading::{is_reading, read, show_text},
-    set_layer_formulas, set_page_layer, thing_containing, thing_of_attention,
+    row_meant, set_layer_formulas, set_page_layer, thing_containing, thing_of_attention,
 };
 use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
 use util::ResultExt as _;
@@ -230,8 +230,9 @@ fn step_at_cursor(
     })
 }
 
-/// The first step the sheet lies on, or else the one with what is selected, or else the
-/// first that begins in the upper half of the window, or the one that fills it.
+/// The step of the chosen row, else the first step the sheet lies on, else the one with what is
+/// selected, else the row under the pointer, else the first that begins in the upper half of the
+/// window, or the one that fills it.
 fn step_being_read(
     note: &Entity<Editor>,
     exercises: &[Exercise],
@@ -246,22 +247,39 @@ fn step_being_read(
             steps.map(move |(step, read)| ((index, step), read))
         })
         .collect::<Vec<_>>();
+    // Which row is meant cannot be asked while the editor is in an update.
+    let meant = row_meant(note, window, cx);
     let selected = thing_of_attention(note, cx);
     note.update(cx, |editor, cx| {
         let map = editor.display_snapshot(cx);
         let snapshot = map.buffer_snapshot();
+        let step_of = |thing: &Thing| {
+            let start = thing.range.start.to_offset(snapshot).0;
+            steps
+                .iter()
+                .find(|(_, step)| step.range.contains(&start))
+                .map(|(which, _)| *which)
+        };
+        if let Some(meant) = meant.as_ref().filter(|meant| meant.by == MeantBy::Choice)
+            && let Some(step) = step_of(&meant.row)
+        {
+            return Some(step);
+        }
         let covered = covered_from(editor, cx).map(|point| point.to_offset(snapshot).0);
         if let Some(from) = covered
             && let Some(step) = steps.iter().find(|(_, step)| from <= step.worked_at)
         {
             return Some(step.0);
         }
-        if let Some(thing) = selected {
-            let start = thing.range.start.to_offset(snapshot).0;
-            let step = steps.iter().find(|(_, step)| step.range.contains(&start));
-            if let Some(step) = step {
-                return Some(step.0);
-            }
+        if let Some(thing) = selected
+            && let Some(step) = step_of(&thing)
+        {
+            return Some(step);
+        }
+        if let Some(meant) = meant.as_ref().filter(|meant| meant.by == MeantBy::Pointer)
+            && let Some(step) = step_of(&meant.row)
+        {
+            return Some(step);
         }
         let bounds = *editor.last_bounds()?;
         let mut top_of = |place: usize| {
@@ -1011,6 +1029,10 @@ impl PageLayer for StandLayer {
                 .update(cx, |stand, cx| stand.draw(page, editor, window, cx)),
             foot: None,
         }
+    }
+
+    fn row_line(&self, _cx: &App) -> RowLine {
+        RowLine::Hidden
     }
 
     fn dismiss(&self, window: &mut Window, cx: &mut App) -> bool {

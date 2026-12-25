@@ -6,7 +6,11 @@ use gpui::{
     prelude::FluentBuilder as _,
 };
 use language::{Language, LanguageConfig};
-use markdown_live_preview::{covered_from, hide_on_page, reading::is_reading, text_font};
+use markdown_live_preview::{
+    MeantBy, bounds_of, choose_row, chosen_row, covered_formula, covered_from, hide_on_page,
+    reading::{ToggleReadingMode, is_reading},
+    row_meant, text_font, thing_containing,
+};
 use project::Project;
 use settings::SettingsStore;
 use text::Point as TextPoint;
@@ -1188,4 +1192,197 @@ async fn test_help_fits_a_narrow_window(cx: &mut TestAppContext) {
         wait(100, cx);
         assert!(desk.line(cx).is_none());
     }
+}
+
+const DERIVATION: &str = "# Derivation\n\n\
+    Start with the beam.\n\n\
+    $$\n\
+    \\begin{aligned}\n\
+    a &= 1 \\\\\n\
+    b &= 2 \\\\\n\
+    c &= 3 \\\\\n\
+    d &= 4\n\
+    \\end{aligned}\n\
+    $$\n\n\
+    First paragraph after the formula.\n\n\
+    Second paragraph after the formula.\n\n\
+    Third paragraph after the formula.\n\n\
+    Fourth paragraph after the formula.\n\n\
+    Fifth paragraph after the formula.\n";
+
+fn first_covered_line(note: &Entity<Editor>, cx: &mut VisualTestContext) -> Option<String> {
+    note.update(cx, |note, cx| {
+        let row = covered_from(note, cx)?.row as usize;
+        note.text(cx).lines().nth(row).map(str::to_string)
+    })
+}
+
+fn chosen_text(note: &Entity<Editor>, cx: &mut VisualTestContext) -> Option<String> {
+    note.read_with(cx, |note, cx| {
+        let row = chosen_row(note)?;
+        let snapshot = note.buffer().read(cx).snapshot(cx);
+        Some(snapshot.text_for_range(row.range.clone()).collect())
+    })
+}
+
+fn choose_text(note: &Entity<Editor>, needle: &str, cx: &mut VisualTestContext) {
+    let range = note.read_with(cx, |note, cx| {
+        let snapshot = note.buffer().read(cx).snapshot(cx);
+        let start = snapshot.text().find(needle).expect("text in note");
+        let start = snapshot.anchor_after(MultiBufferOffset(start));
+        start..start
+    });
+    let chosen = cx.update(|window, cx| choose_row(note, range, window, cx));
+    assert!(chosen, "could not choose {needle}");
+    wait(200, cx);
+}
+
+#[gpui::test]
+async fn test_cover_covers_below_the_chosen_row(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let path = path!("/course/Derivation.md");
+    desk.file_system
+        .insert_file(Path::new(path), DERIVATION.into())
+        .await;
+    let note = open_at(&desk, path, cx).await;
+    cx.dispatch_action(ToggleReadingMode);
+    wait(300, cx);
+    assert!(note.read_with(cx, |note, _| is_reading(note)));
+
+    choose_text(&note, "b &= 2", cx);
+    assert!(chosen_text(&note, cx).is_some_and(|text| text.contains("b &= 2")));
+    let was = before(&note, cx);
+
+    // Opening the line and pressing Escape keeps the choice and gives the page back.
+    open_line(cx);
+    press("escape", cx);
+    wait(700, cx);
+    assert!(desk.line(cx).is_none());
+    assert_eq!(before(&note, cx), was);
+    assert!(chosen_text(&note, cx).is_some_and(|text| text.contains("b &= 2")));
+
+    // Typing "cover" previews covering rows 3 and 4; typing on takes it back and keeps the choice.
+    open_line(cx);
+    cx.simulate_input("cover");
+    wait(400, cx);
+    assert!(
+        first_covered_line(&note, cx).is_some_and(|line| line.contains("c &= 3")),
+        "{:?}",
+        first_covered_line(&note, cx)
+    );
+    assert_eq!(
+        note.update(cx, |note, cx| covered_formula(note, cx).and_then(|f| f.row)),
+        Some(2)
+    );
+    cx.simulate_input(" plate");
+    wait(400, cx);
+    assert_eq!(first_covered_line(&note, cx), None);
+    press("escape", cx);
+    wait(700, cx);
+    assert!(desk.line(cx).is_none());
+    assert_eq!(before(&note, cx), was);
+    assert!(chosen_text(&note, cx).is_some_and(|text| text.contains("b &= 2")));
+
+    // Escape directly while "cover" is shown uncovers and keeps the choice (also without motion).
+    for reduce_motion in [false, true] {
+        cx.update(|_, cx| cx.set_reduce_motion(reduce_motion));
+        open_line(cx);
+        cx.simulate_input("cover");
+        wait(400, cx);
+        assert!(
+            first_covered_line(&note, cx).is_some_and(|line| line.contains("c &= 3")),
+            "reduce_motion={reduce_motion}"
+        );
+        press("escape", cx);
+        wait(700, cx);
+        assert!(desk.line(cx).is_none());
+        assert_eq!(before(&note, cx), was, "reduce_motion={reduce_motion}");
+        assert!(
+            chosen_text(&note, cx).is_some_and(|text| text.contains("b &= 2")),
+            "reduce_motion={reduce_motion}"
+        );
+    }
+    cx.update(|_, cx| cx.set_reduce_motion(false));
+
+    // Confirming "cover" keeps rows 3 and 4 covered and lets go of the chosen row.
+    open_line(cx);
+    cx.simulate_input("cover");
+    wait(400, cx);
+    press("enter", cx);
+    wait(700, cx);
+    assert!(desk.line(cx).is_none());
+    assert!(first_covered_line(&note, cx).is_some_and(|line| line.contains("c &= 3")));
+    assert_eq!(
+        note.update(cx, |note, cx| covered_formula(note, cx).and_then(|f| f.row)),
+        Some(2)
+    );
+    assert_eq!(chosen_text(&note, cx), None);
+
+    // Down uncovers row 3.
+    press("down", cx);
+    assert!(first_covered_line(&note, cx).is_some_and(|line| line.contains("d &= 4")));
+
+    // Uncover, choose row 2 again, and confirm "cover" through `? cover`.
+    open_line(cx);
+    cx.simulate_input("uncover");
+    press("enter", cx);
+    wait(500, cx);
+    assert_eq!(first_covered_line(&note, cx), None);
+
+    choose_text(&note, "b &= 2", cx);
+    open_line(cx);
+    cx.simulate_input("? cover");
+    wait(60, cx);
+    press("enter", cx);
+    wait(700, cx);
+    assert!(desk.line(cx).is_none());
+    assert!(first_covered_line(&note, cx).is_some_and(|line| line.contains("c &= 3")));
+    assert_eq!(chosen_text(&note, cx), None);
+}
+
+#[gpui::test]
+async fn test_cover_without_a_choice_is_as_before(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let path = path!("/course/Derivation.md");
+    desk.file_system
+        .insert_file(Path::new(path), DERIVATION.into())
+        .await;
+    let note = open_at(&desk, path, cx).await;
+    cx.dispatch_action(ToggleReadingMode);
+    wait(300, cx);
+    assert_eq!(chosen_text(&note, cx), None);
+
+    // Without a choice, "cover" covers below what stands at 40% of the page height.
+    open_line(cx);
+    cx.simulate_input("cover");
+    wait(400, cx);
+    let without_choice = first_covered_line(&note, cx).expect("something is covered");
+    assert!(
+        !without_choice.contains("b &= 2"),
+        "not row 2: {without_choice}"
+    );
+    press("escape", cx);
+    wait(700, cx);
+    assert_eq!(first_covered_line(&note, cx), None);
+
+    // Pointing at row 1 without choosing it does not change where "cover" covers.
+    let row_1 = cx.update(|_, cx| {
+        let snapshot = note.read(cx).buffer().read(cx).snapshot(cx);
+        let start = snapshot.text().find("a &= 1").expect("row 1");
+        let start = snapshot.anchor_after(MultiBufferOffset(start));
+        let thing = thing_containing(&note, start..start, cx).expect("row 1 thing");
+        bounds_of(&note, &thing, cx).expect("row 1 drawn")
+    });
+    cx.simulate_mouse_move(row_1.center(), None, Modifiers::none());
+    wait(100, cx);
+    let meant = cx.update(|window, cx| row_meant(&note, window, cx));
+    assert_eq!(meant.map(|meant| meant.by), Some(MeantBy::Pointer));
+
+    open_line(cx);
+    cx.simulate_input("cover");
+    wait(400, cx);
+    assert_eq!(first_covered_line(&note, cx), Some(without_choice));
+    press("escape", cx);
+    wait(700, cx);
+    assert_eq!(first_covered_line(&note, cx), None);
 }
