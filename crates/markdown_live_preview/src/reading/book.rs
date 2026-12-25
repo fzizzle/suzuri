@@ -9,6 +9,8 @@
 //!
 //! - It is one paragraph of the note itself: not in a list, a callout, a quote or a table, without
 //!   a picture, a link to another note, a footnote, a citation, a comment or a forced line break.
+//!   It can be written over up to four lines. The page keeps such a soft line break, so each of
+//!   these lines stands in the column of the reasons, and the formula beside all of them.
 //! - It is short, no more than [`LONGEST_REASON`] letters, and says one thing: one sentence, after
 //!   a label in bold such as **Step 2.** or **Step 2, solve for the force.** if it has one, or the
 //!   same with "part" or "case", or in French "étape", "partie" or "cas". Nothing
@@ -173,6 +175,8 @@ struct Step {
     formula: Anchor,
     /// The lines of its reason, from the start of the first to the end of the last.
     reason: Option<Range<Anchor>>,
+    /// Where each line of the reason after the first one starts.
+    later_lines: Vec<Anchor>,
     /// Where the quiet ink of the reason begins: after a label that says what is done.
     quiet_from: Option<Anchor>,
     form: Form,
@@ -255,7 +259,8 @@ struct Candidate<'a> {
 struct Reason {
     rows: Range<u32>,
     quiet_from: usize,
-    pieces: Vec<Piece>,
+    /// What is seen of each line of the note.
+    lines: Vec<Vec<Piece>>,
     /// Whether a formula in it makes its line higher than others.
     is_high: bool,
     /// Whether all the formulas in it are typeset.
@@ -273,30 +278,24 @@ enum Piece {
 /// What a formula or a mark counts as among the bytes of a reason.
 const DRAWN_LEN: usize = 3;
 
-impl Reason {
-    /// The part that is in one row.
-    fn part(&self, range: Range<usize>) -> Self {
-        let mut start = 0;
-        let pieces = self.pieces.iter().filter_map(|piece| {
-            let len = match piece {
-                Piece::Text(text) => text.len(),
-                Piece::Drawn(_) | Piece::Mark(_) => DRAWN_LEN,
-            };
-            let from = range.start.clamp(start, start + len) - start;
-            let to = range.end.clamp(start, start + len) - start;
-            start += len;
-            match piece {
-                Piece::Text(text) => text.get(from..to).map(|text| Piece::Text(text.into())),
-                Piece::Drawn(width) => (from < to).then_some(Piece::Drawn(*width)),
-                Piece::Mark(width) => (from < to).then_some(Piece::Mark(*width)),
-            }
-        });
-        Self {
-            pieces: pieces.collect(),
-            rows: self.rows.clone(),
-            ..*self
+/// The part of a line that is in one row.
+fn part(line: &[Piece], range: Range<usize>) -> Vec<Piece> {
+    let mut start = 0;
+    let pieces = line.iter().filter_map(|piece| {
+        let len = match piece {
+            Piece::Text(text) => text.len(),
+            Piece::Drawn(_) | Piece::Mark(_) => DRAWN_LEN,
+        };
+        let from = range.start.clamp(start, start + len) - start;
+        let to = range.end.clamp(start, start + len) - start;
+        start += len;
+        match piece {
+            Piece::Text(text) => text.get(from..to).map(|text| Piece::Text(text.into())),
+            Piece::Drawn(width) => (from < to).then_some(Piece::Drawn(*width)),
+            Piece::Mark(width) => (from < to).then_some(Piece::Mark(*width)),
         }
-    }
+    });
+    pieces.collect()
 }
 
 /// Without the marks that stand alone, as the colon after a space in French.
@@ -403,20 +402,23 @@ impl Room {
 
     /// How many rows the text of a reason takes that stands in by so many spaces.
     fn rows(&self, reason: &Reason, spaces: u32, wrapper: &mut LineWrapperHandle) -> usize {
-        1 + self.breaks(reason, spaces, self.width, wrapper).len()
+        let lines = reason.lines.iter();
+        lines
+            .map(|line| 1 + self.breaks(line, spaces, self.width, wrapper).len())
+            .sum()
     }
 
-    /// Where the text of a reason goes on in a new row, counted with the spaces before it.
+    /// Where a line of a reason goes on in a new row, counted with the spaces before it.
     fn breaks(
         &self,
-        reason: &Reason,
+        line: &[Piece],
         spaces: u32,
         width: Pixels,
         wrapper: &mut LineWrapperHandle,
     ) -> Vec<usize> {
         let indentation = " ".repeat(spaces as usize);
         let fragments = std::iter::once(LineFragment::text(&indentation))
-            .chain(reason.pieces.iter().map(|piece| match piece {
+            .chain(line.iter().map(|piece| match piece {
                 Piece::Text(text) => LineFragment::text(text),
                 Piece::Drawn(width) => LineFragment::element(*width, DRAWN_LEN),
                 Piece::Mark(width) => {
@@ -442,20 +444,25 @@ impl Room {
         wrapper: &mut LineWrapperHandle,
     ) -> bool {
         let line_height = self.measures.line_height();
-        let breaks = self.breaks(reason, spaces, self.width, wrapper);
-        let starts = std::iter::once(spaces as usize).chain(breaks.iter().copied());
-        let ends = breaks.iter().copied().chain([usize::MAX]);
-        starts.zip(ends).enumerate().all(|(row, (start, end))| {
-            let apart = (self.baseline + line_height * row as f32 - line).abs();
-            apart >= line_height
-                || self
-                    .breaks(
-                        &reason.part(start - spaces as usize..end.saturating_sub(spaces as usize)),
-                        spaces,
-                        self.beside_number(Some(numbers)),
-                        wrapper,
-                    )
-                    .is_empty()
+        let mut row = 0;
+        reason.lines.iter().all(|text| {
+            let breaks = self.breaks(text, spaces, self.width, wrapper);
+            let starts = std::iter::once(spaces as usize).chain(breaks.iter().copied());
+            let ends = breaks.iter().copied().chain([usize::MAX]);
+            starts.zip(ends).all(|(start, end)| {
+                let apart = (self.baseline + line_height * row as f32 - line).abs();
+                row += 1;
+                let range = start - spaces as usize..end.saturating_sub(spaces as usize);
+                apart >= line_height
+                    || self
+                        .breaks(
+                            &part(text, range),
+                            spaces,
+                            self.beside_number(Some(numbers)),
+                            wrapper,
+                        )
+                        .is_empty()
+            })
         })
     }
 
@@ -848,6 +855,7 @@ impl Book {
         Some(Step {
             formula: candidate.marker.range.start,
             reason: None,
+            later_lines: Vec::new(),
             quiet_from: None,
             form: Form::Middle,
             drawn: math_render::without_box(source).map(Arc::new),
@@ -890,7 +898,7 @@ impl Book {
         let has_marks = derivation
             .iter()
             .filter_map(|candidate| candidate.reason.as_ref())
-            .flat_map(|reason| &reason.pieces)
+            .flat_map(|reason| reason.lines.iter().flatten())
             .any(|piece| matches!(piece, Piece::Mark(_)));
         let unmarked = Room {
             counts_marks: false,
@@ -1027,6 +1035,12 @@ impl Room {
                 let end = reason.rows.end - 1;
                 snapshot.anchor_before(Point::new(reason.rows.start, 0))
                     ..snapshot.anchor_after(Point::new(end, snapshot.line_len(MultiBufferRow(end))))
+            }),
+            later_lines: candidate.reason.as_ref().map_or_else(Vec::new, |reason| {
+                let later = reason.rows.start + 1..reason.rows.end;
+                later
+                    .map(|row| snapshot.anchor_before(Point::new(row, 0)))
+                    .collect()
             }),
             quiet_from: candidate.reason.as_ref().map(|reason| {
                 snapshot.anchor_before(multi_buffer::MultiBufferOffset(reason.quiet_from))
@@ -1335,7 +1349,10 @@ impl<'a> Paragraphs<'a> {
         let is_forced = |line: &str| line.ends_with("  ") || line.ends_with('\\');
         let mut lines = text.split('\n').collect::<Vec<_>>();
         lines.pop();
+        // A later line that is a part of its own, such as a heading, does not stand in.
+        let begins_a_part = |line: &str| line.trim_start().starts_with(['<', '|', '>', '#']);
         if lines.into_iter().any(is_forced)
+            || text.split('\n').skip(1).any(begins_a_part)
             || text.starts_with([' ', '\t', '<', '|', '>', '#'])
             || text.starts_with("[^")
             || text.contains("![")
@@ -1345,7 +1362,7 @@ impl<'a> Paragraphs<'a> {
             return None;
         }
 
-        let mut pieces = Vec::new();
+        let mut lines = vec![Vec::new()];
         let mut seen = String::new();
         let mut is_high = false;
         let mut is_ready = true;
@@ -1357,21 +1374,22 @@ impl<'a> Paragraphs<'a> {
             _ => return None,
         };
         let mut label = 0;
-        let push = |from: usize, to: usize, seen: &mut String, pieces: &mut Vec<Piece>| {
+        let push = |from: usize, to: usize, seen: &mut String, lines: &mut Vec<Vec<Piece>>| {
             let Some(written) = text.get(from - start..to.max(from) - start) else {
                 return;
             };
-            let mut words = String::new();
-            for (index, line) in written.split('\n').enumerate() {
+            for (index, mut words) in written.split('\n').enumerate() {
                 if index > 0 {
-                    words.push(' ');
-                    words.push_str(line.trim_start());
-                } else {
-                    words.push_str(line);
+                    // Read as one sentence, but drawn on a line of its own.
+                    seen.push(' ');
+                    words = words.trim_start();
+                    lines.push(Vec::new());
+                }
+                seen.push_str(words);
+                if let Some(line) = lines.last_mut() {
+                    line.push(Piece::Text(words.into()));
                 }
             }
-            seen.push_str(&words);
-            pieces.push(Piece::Text(words));
         };
         let mut position = start;
         let measures = Measures::new(cx);
@@ -1381,7 +1399,7 @@ impl<'a> Paragraphs<'a> {
                 position = position.max(marker.end);
                 continue;
             }
-            push(position, marker.start, &mut seen, &mut pieces);
+            push(position, marker.start, &mut seen, &mut lines);
             position = marker.end;
             match kind {
                 InlineKind::Hide { .. } => {}
@@ -1421,7 +1439,7 @@ impl<'a> Paragraphs<'a> {
                     // As many letters as it is wide.
                     let letters = (width_em * 2.).ceil().max(1.) as usize;
                     seen.extend(std::iter::repeat_n('x', letters));
-                    pieces.push(Piece::Drawn(layout.width));
+                    lines.last_mut()?.push(Piece::Drawn(layout.width));
                 }
                 InlineKind::Footnote {
                     label,
@@ -1438,7 +1456,7 @@ impl<'a> Paragraphs<'a> {
                                 .advance(font, size, sign)
                                 .map_or(size / 2., |advance| advance.width)
                     });
-                    pieces.push(Piece::Mark(width));
+                    lines.last_mut()?.push(Piece::Mark(width));
                 }
                 _ => return None,
             }
@@ -1446,7 +1464,7 @@ impl<'a> Paragraphs<'a> {
                 label = seen.len();
             }
         }
-        push(position, end, &mut seen, &mut pieces);
+        push(position, end, &mut seen, &mut lines);
         let mut quiet_from = start;
         if let Some(label_end) = label_end {
             let label = seen.get(..label).filter(|label| is_label(label))?;
@@ -1457,7 +1475,7 @@ impl<'a> Paragraphs<'a> {
         leads_on(&seen, label, is_right_above).then_some(Reason {
             rows,
             quiet_from,
-            pieces,
+            lines,
             is_high,
             is_ready,
         })
@@ -1585,7 +1603,8 @@ pub(crate) fn apply(editor: &mut Editor, cx: &mut Context<Editor>) {
         }
         reasons.extend(step.quiet());
         if let Form::Beside { spaces, rows, .. } = step.form {
-            indents.push((reason.start, spaces));
+            let starts = std::iter::once(&reason.start).chain(&step.later_lines);
+            indents.extend(starts.map(|start| (*start, spaces)));
             let end = reason.end.to_point(&snapshot).row;
             let blank = step.formula.to_point(&snapshot).row - end;
             rows_below = rows_below.max(rows as u32 + blank);

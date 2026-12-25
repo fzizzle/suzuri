@@ -1099,3 +1099,43 @@ async fn test_french_labels_are_labels(cx: &mut TestAppContext) {
         assert_eq!(forms(set_steps(&mut vault)), english, "{words:?}");
     }
 }
+
+/// The page keeps the lines of a paragraph, so each of them has to stand in the column of reasons.
+#[gpui::test]
+async fn test_no_line_of_a_reason_is_under_its_formula(cx: &mut TestAppContext) {
+    for reason in [
+        "**Step 2.** The slope of the moment vanishes\nwhere it is largest:",
+        "**Step 2.** The slope of the moment\nvanishes\nwhere it is largest:",
+        "**Step 2.** The slope of the moment vanishes\nwhere $x$ is largest:",
+        "**Step 2.** The slope of the moment vanishes\nwhere it is largest:[^sz-ask-1]",
+    ] {
+        let note = format!(
+            "# Beam\n\n**Step 1.** Take the moment:\n\n$$\nM = F x\n$$\n\n{reason}\n$$\n\
+             \\begin{{aligned}}\nM'(x) &= F - q x \\\\\nx &= \\frac{{L}}{{2}}\n\\end{{aligned}}\n$$\n\n\
+             [^sz-ask-1]: the slope\n"
+        );
+        let mut vault = open(cx, &note, 1400.).await;
+        let set = set_steps(&mut vault);
+        assert_eq!(set.len(), 2, "{reason:?}");
+        assert_eq!(set[1].form, "beside", "{reason:?}");
+        let editor = active(&mut vault);
+        let mut starts = Vec::new();
+        for (index, line) in reason.split('\n').enumerate() {
+            let word = if index == 0 {
+                "**Step 2."
+            } else {
+                line.split(' ').next().expect("a word")
+            };
+            let range = anchors(&mut vault, word);
+            let start = editor.update_in(vault.cx, |editor, window, cx| {
+                let snapshot = editor.snapshot(window, cx);
+                editor.to_pixel_point(range.start, &snapshot, window, cx)
+            });
+            starts.push(f32::from(start.expect("it is drawn").x));
+        }
+        assert!(
+            starts.iter().all(|start| (start - starts[0]).abs() < 1.),
+            "{reason:?}: {starts:?}"
+        );
+    }
+}
