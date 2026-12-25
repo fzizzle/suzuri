@@ -33,7 +33,9 @@ use ui::prelude::*;
 use util::ResultExt as _;
 
 use crate::{
-    paint::{self, BESIDE_TEXT, Thread, WORDS_BESIDE_TEXT, background, line_of_keys},
+    paint::{
+        self, BESIDE_TEXT, Thread, WORDS_BESIDE_TEXT, background, line_of_keys, window_y_below,
+    },
     questions::{self, ExamQuestion, all_but},
     storage::{ExamUnderWay, ExamsDb},
     time::{left_in_words, next_day, now, seconds},
@@ -235,7 +237,7 @@ fn exam_mut(editor: &mut Editor) -> Option<&mut Exam> {
     editor.addon_mut::<Exams>()?.exam.as_mut()
 }
 
-pub(crate) fn is_under_way(editor: &Editor) -> bool {
+pub fn is_under_way(editor: &Editor) -> bool {
     exam(editor).is_some()
 }
 
@@ -394,11 +396,11 @@ fn bring_answer(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edito
         return;
     };
     let top = editor.window_y_of_text(start, &map, window, cx);
-    let bottom = editor.window_y_of_text(end, &map, window, cx);
+    let bottom = window_y_below(editor, end, &map, window, cx);
     let Some((top, bottom)) = top.zip(bottom) else {
         return;
     };
-    let missing = bottom.end - (bounds.bottom() - ROOM_AT_FOOT);
+    let missing = bottom - (bounds.bottom() - ROOM_AT_FOOT);
     let highest = bounds.top() + bounds.size.height * 0.3;
     if missing > px(0.) && top.start > highest {
         editor.scroll_text_to_window_y(start, (top.start - missing).max(highest), cx);
@@ -984,7 +986,7 @@ fn paper(
     let start = snapshot.anchor_after(MultiBufferOffset(start));
     let end = snapshot.anchor_before(MultiBufferOffset(end));
     let top = editor.window_y_of_text(start, &map, window, cx)?.start;
-    let bottom = editor.window_y_of_text(end, &map, window, cx)?.end;
+    let bottom = window_y_below(editor, end, &map, window, cx)?;
     let above = page.text_bounds.top();
     Some(Paper {
         rows: top - above - AROUND_PAPER..bottom - above + AROUND_PAPER,
