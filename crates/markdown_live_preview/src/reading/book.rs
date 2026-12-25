@@ -28,6 +28,10 @@
 //! for that; the reason above the formula, as in a narrow window. A step that has no such way stays
 //! as it was. Nothing is set before all formulas of the derivation are typeset.
 //!
+//! The number of a formula, its `\tag`, is at the right edge of the column whatever the form is, and
+//! two em from the formula and from what stands beside that, or the form does not fit. That of a
+//! formula that is cut is on its last row.
+//!
 //! The reason stays text of the editor, which only stands in from the left. The formula is still
 //! the block that stands for its source, and is drawn up into the room beside that text.
 
@@ -42,7 +46,7 @@ use gpui::{
     App, Context, HighlightStyle, LineFragment, LineWrapperHandle, Pixels, SharedString,
     WeakEntity, Window, px,
 };
-use math_render::{FirstRow, MathStyle};
+use math_render::{FirstRow, MathStyle, NumbersPlace, Redrawn};
 use multi_buffer::{Anchor, MultiBufferRow, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
 use parking_lot::Mutex;
 use text::Point;
@@ -56,7 +60,8 @@ use super::{
 };
 use crate::{
     BlockMarker, BlockRenderKind, InlineKind, InlineMathLayout, LivePreviewAddon, MarkerSet,
-    MathCache, MathEntry, MathKey, apply_decorations, fit_display_math, render_math_entry,
+    MathCache, MathEntry, MathKey, apply_decorations, equation_numbers, fit_display_math,
+    render_math_entry,
 };
 
 /// The quiet ink of the reasons. See [`super::page::DONE`].
@@ -166,7 +171,7 @@ struct Step {
     quiet_from: Option<Anchor>,
     form: Form,
     /// What is drawn instead of the source: without its box, or cut into rows.
-    drawn: Option<SharedString>,
+    drawn: Option<Arc<Redrawn>>,
     /// Beside the size of other formulas.
     scale: f32,
 }
@@ -227,6 +232,7 @@ struct Drawing {
     width_em: f32,
     height_em: f32,
     first_row: Arc<FirstRow>,
+    numbers: Option<NumbersPlace>,
 }
 
 /// A formula with a paragraph that is its reason, or without one if it is a result.
@@ -252,6 +258,34 @@ enum Piece {
     Text(String),
     /// A formula.
     Drawn(Pixels),
+}
+
+/// What a formula counts as among the bytes of a reason.
+const DRAWN_LEN: usize = 3;
+
+impl Reason {
+    /// The part that is in one row.
+    fn part(&self, range: Range<usize>) -> Self {
+        let mut start = 0;
+        let pieces = self.pieces.iter().filter_map(|piece| {
+            let len = match piece {
+                Piece::Text(text) => text.len(),
+                Piece::Drawn(_) => DRAWN_LEN,
+            };
+            let from = range.start.clamp(start, start + len) - start;
+            let to = range.end.clamp(start, start + len) - start;
+            start += len;
+            match piece {
+                Piece::Text(text) => text.get(from..to).map(|text| Piece::Text(text.into())),
+                Piece::Drawn(width) => (from < to).then_some(Piece::Drawn(*width)),
+            }
+        });
+        Self {
+            pieces: pieces.collect(),
+            rows: self.rows.clone(),
+            ..*self
+        }
+    }
 }
 
 /// Whether the bold text at the start of a paragraph is the label of a step.
@@ -350,30 +384,80 @@ impl Room {
 
     /// How many rows the text of a reason takes that stands in by so many spaces.
     fn rows(&self, reason: &Reason, spaces: u32, wrapper: &mut LineWrapperHandle) -> usize {
+        1 + self.breaks(reason, spaces, self.width, wrapper).len()
+    }
+
+    /// Where the text of a reason goes on in a new row, counted with the spaces before it.
+    fn breaks(
+        &self,
+        reason: &Reason,
+        spaces: u32,
+        width: Pixels,
+        wrapper: &mut LineWrapperHandle,
+    ) -> Vec<usize> {
         let indentation = " ".repeat(spaces as usize);
         let fragments = std::iter::once(LineFragment::text(&indentation))
             .chain(reason.pieces.iter().map(|piece| match piece {
                 Piece::Text(text) => LineFragment::text(text),
-                Piece::Drawn(width) => LineFragment::element(*width, 3),
+                Piece::Drawn(width) => LineFragment::element(*width, DRAWN_LEN),
             }))
             .collect::<Vec<_>>();
-        1 + wrapper
-            .wrap_line(&fragments, self.width, gpui::IndentAdjustment::SameIndent)
-            .count()
+        wrapper
+            .wrap_line(&fragments, width, gpui::IndentAdjustment::SameIndent)
+            .map(|boundary| boundary.ix)
+            .collect()
+    }
+
+    /// Whether the number of a formula has room behind the reason that the formula stands beside.
+    /// `line` is how far the number stands below the top of that.
+    fn has_room_for_number(
+        &self,
+        numbers: NumbersPlace,
+        line: Pixels,
+        reason: &Reason,
+        spaces: u32,
+        wrapper: &mut LineWrapperHandle,
+    ) -> bool {
+        let line_height = self.measures.line_height();
+        let breaks = self.breaks(reason, spaces, self.width, wrapper);
+        let starts = std::iter::once(spaces as usize).chain(breaks.iter().copied());
+        let ends = breaks.iter().copied().chain([usize::MAX]);
+        starts.zip(ends).enumerate().all(|(row, (start, end))| {
+            let apart = (self.baseline + line_height * row as f32 - line).abs();
+            apart >= line_height
+                || self
+                    .breaks(
+                        &reason.part(start - spaces as usize..end.saturating_sub(spaces as usize)),
+                        spaces,
+                        self.beside_number(Some(numbers)),
+                        wrapper,
+                    )
+                    .is_empty()
+        })
     }
 
     /// Of a formula as any other is drawn.
     fn height_in_the_middle(&self, drawing: &Drawing, em: Pixels) -> Pixels {
         let size = gpui::size(em * drawing.width_em, em * drawing.height_em);
-        // A little less than there is.
-        let available = self.width - self.measures.text_size() * 2.;
+        let available = self.in_the_middle(drawing.numbers, drawing.width_em);
         fit_display_math(size, available).height
+    }
+
+    /// How wide a formula can be that is drawn as any other is. A little less than there is.
+    fn in_the_middle(&self, numbers: Option<NumbersPlace>, width_em: f32) -> Pixels {
+        let available = self.width - self.measures.text_size() * 2.;
+        equation_numbers::available(numbers, width_em, self.width, available)
+    }
+
+    /// What is left of the column beside the number of a formula and the space before that.
+    fn beside_number(&self, numbers: Option<NumbersPlace>) -> Pixels {
+        self.width - self.em * numbers.map_or(0., equation_numbers::room_em)
     }
 }
 
 /// A way to draw a formula of a derivation.
 struct Way {
-    drawn: Option<SharedString>,
+    drawn: Option<Arc<Redrawn>>,
     drawing: Drawing,
     scale: f32,
 }
@@ -393,13 +477,20 @@ impl Way {
     /// How far left it stands with its sign on the axis, if it has room there.
     fn left(&self, axis: Pixels, width: Pixels, room: &Room) -> Option<Pixels> {
         let left = axis - self.axis(room)?;
+        let width = width.min(room.beside_number(self.drawing.numbers));
         (left > px(-0.5) && left + self.size(room).width <= width + px(0.5))
             .then(|| left.max(px(0.)))
+    }
+
+    /// Then it is drawn no larger: each number has to be level with its row.
+    fn has_numbered_rows(&self) -> bool {
+        self.drawing.numbers.is_some() && self.drawing.first_row.is_of_several
     }
 }
 
 /// The formula with a new row at each sign that would not fit any more.
-fn cut(way: &Way, source: &str, axis: Pixels, width: Pixels, room: &Room) -> Option<String> {
+fn cut(way: &Way, source: &str, axis: Pixels, width: Pixels, room: &Room) -> Option<Redrawn> {
+    let width = width.min(room.beside_number(way.drawing.numbers));
     let em = room.em * way.scale;
     let relations = &way.drawing.first_row.relations;
     let mut row = *relations.first()?;
@@ -496,8 +587,8 @@ impl Book {
         &self,
         formula: &Anchor,
         snapshot: &MultiBufferSnapshot,
-    ) -> Option<SharedString> {
-        self.step(formula, snapshot)?.drawn.clone()
+    ) -> Option<&Arc<Redrawn>> {
+        self.step(formula, snapshot)?.drawn.as_ref()
     }
 
     pub(crate) fn scale(&self, formula: &Anchor, snapshot: &MultiBufferSnapshot) -> f32 {
@@ -606,7 +697,7 @@ impl Book {
             .filter_map(|marker| match &marker.kind {
                 BlockRenderKind::Math { source } if !marker.held => {
                     let source = SharedString::from(source.clone());
-                    let plain = math_render::without_box(&source).map(SharedString::from);
+                    let plain = math_render::without_box(&source).map(|plain| plain.source);
                     let boxed = plain.is_some().then(|| source.clone());
                     Some((plain.unwrap_or(source), boxed))
                 }
@@ -669,8 +760,8 @@ impl Book {
                 && let Some(drawn) = book.drawn(&marker.range.start, snapshot)
             {
                 let written = SharedString::from(source.clone());
-                book.both
-                    .extend([written, drawn].map(|source| display_key(&source)));
+                let keys = [&written, &drawn.source].map(display_key);
+                book.both.extend(keys);
             }
         }
         book.cuts = std::mem::take(&mut cuts.used);
@@ -684,11 +775,12 @@ impl Book {
         };
         let plain = candidate
             .is_result
-            .then(|| math_render::without_box(source).map(SharedString::from))
+            .then(|| math_render::without_box(source).map(Arc::new))
             .flatten();
-        let source = plain
-            .clone()
-            .unwrap_or_else(|| SharedString::from(source.clone()));
+        let source = plain.as_ref().map_or_else(
+            || SharedString::from(source.clone()),
+            |plain| plain.source.clone(),
+        );
         Some(Way {
             drawing: self.drawings.get(&source)?.clone(),
             drawn: plain,
@@ -707,12 +799,10 @@ impl Book {
             .and_then(|(room, way)| {
                 let before = room.height_in_the_middle(&boxed(&way.drawing), room.em);
                 RESULT_SCALES.into_iter().find(|scale| {
-                    let size = gpui::size(
-                        room.em * *scale * way.drawing.width_em,
-                        room.em * *scale * way.drawing.height_em,
-                    );
-                    size.height <= before
-                        && size.width <= room.width - room.measures.text_size() * 2.
+                    let width_em = way.drawing.width_em * *scale;
+                    room.em * *scale * way.drawing.height_em <= before
+                        && room.em * width_em <= room.in_the_middle(way.drawing.numbers, width_em)
+                        && (*scale == 1. || !way.has_numbered_rows())
                 })
             })
             .unwrap_or(1.);
@@ -721,7 +811,7 @@ impl Book {
             reason: None,
             quiet_from: None,
             form: Form::Middle,
-            drawn: math_render::without_box(source).map(SharedString::from),
+            drawn: math_render::without_box(source).map(Arc::new),
             scale,
         })
     }
@@ -776,7 +866,7 @@ fn boxed(drawing: &Drawing) -> Drawing {
     Drawing {
         width_em: drawing.width_em + 2. * math_render::BOX_EM,
         height_em: drawing.height_em + 2. * math_render::BOX_EM,
-        first_row: drawing.first_row.clone(),
+        ..drawing.clone()
     }
 }
 
@@ -890,12 +980,11 @@ impl Room {
             drawn: way.drawn.clone(),
             scale: way.scale,
         };
-        let source = way.drawn.clone().unwrap_or_else(|| {
-            let BlockRenderKind::Math { source } = &candidate.marker.kind else {
-                return SharedString::default();
-            };
-            SharedString::from(source.clone())
-        });
+        let source = match (&way.drawn, &candidate.marker.kind) {
+            (Some(drawn), _) => drawn.source.as_ref(),
+            (None, BlockRenderKind::Math { source }) => source,
+            _ => "",
+        };
         let scaled = scales
             .iter()
             .map(|scale| Way {
@@ -903,15 +992,20 @@ impl Room {
                 drawing: way.drawing.clone(),
                 scale: *scale,
             })
+            .filter(|way| way.scale == 1. || !way.has_numbered_rows())
             .collect::<Vec<_>>();
         let mut cut_ways = |width: Pixels| {
             scaled
                 .iter()
                 .filter_map(|way| {
-                    let cut = SharedString::from(cut(way, &source, axis, width, self)?);
+                    let cut = cut(way, source, axis, width, self)?;
+                    let cut = match &way.drawn {
+                        Some(plain) => plain.then(&cut),
+                        None => cut,
+                    };
                     Some(Way {
-                        drawing: cuts.drawing(&cut)?,
-                        drawn: Some(cut),
+                        drawing: cuts.drawing(&cut.source)?,
+                        drawn: Some(Arc::new(cut)),
                         scale: way.scale,
                     })
                 })
@@ -927,11 +1021,17 @@ impl Room {
             } else {
                 around_formula
             };
-            let beside = |way: &Way| {
+            let mut beside = |way: &Way| {
                 let left = way.left(axis, place, self)?;
                 let height = way.size(self).height;
                 let first_baseline = self.em * way.scale * way.drawing.first_row.baseline_em;
                 let top = self.baseline - first_baseline;
+                if let Some(numbers) = way.drawing.numbers {
+                    let line = top + self.em * way.scale * numbers.baseline_em;
+                    if !self.has_room_for_number(numbers, line, reason, spaces, wrapper) {
+                        return None;
+                    }
+                }
                 let text = line_height * rows as f32;
                 let below = (top + height - text).max(px(0.));
                 let form = Form::Beside {
@@ -946,7 +1046,7 @@ impl Room {
                 let height = gap + (-top).max(px(0.)) + text + below;
                 (height <= before).then_some((height, form))
             };
-            let form = |ways: &[Way]| {
+            let mut form = |ways: &[Way]| {
                 ways.iter()
                     .find_map(|way| beside(way).map(|(height, form)| (height, step(form, way))))
             };
@@ -1014,11 +1114,13 @@ fn drawing_of(entry: &MathEntry) -> Option<Drawing> {
             width_em,
             height_em,
             first_row,
+            numbers,
             ..
         } => Some(Drawing {
             width_em: *width_em,
             height_em: *height_em,
             first_row: first_row.clone(),
+            numbers: *numbers,
         }),
         _ => None,
     }
@@ -1588,9 +1690,9 @@ pub(crate) mod testing {
                         _ => None,
                     })
                     .expect("a step is a formula");
-                let drawn = step.drawn.clone();
+                let drawn = step.drawn.as_ref().map(|drawn| drawn.source.clone());
                 let axis = left.zip(book.room).and_then(|(left, room)| {
-                    let source = drawn.clone().unwrap_or_else(|| source.into());
+                    let source = drawn.clone().unwrap_or(source.into());
                     let cache = cx.global::<MathCache>();
                     let drawing = drawing_of(cache.entries.get(&display_key(&source))?)?;
                     let sign = drawing.first_row.relations.first()?;

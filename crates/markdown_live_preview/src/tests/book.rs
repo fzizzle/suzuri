@@ -8,7 +8,7 @@ use crate::reading::{
     book::testing::{TestStep, steps},
     test_screens,
 };
-use crate::{ThingKind, bounds_of, thing_at, thing_containing, thing_nearest};
+use crate::{ThingKind, bounds_of, formulas_on_page, thing_at, thing_containing, thing_nearest};
 use gpui::{Modifiers, point, px, size};
 
 /// Six steps, one of them with a formula that is too wide to stand beside its reason, and a result.
@@ -639,4 +639,188 @@ async fn test_switching_typesets_nothing(cx: &mut TestAppContext) {
     switch(&mut vault);
     assert_eq!(drawn(&mut vault), known);
     assert_eq!(set_steps(&mut vault), before);
+}
+
+/// Two em from the formula, level with its row, and never in the words of a reason.
+#[gpui::test]
+async fn test_a_number_is_at_the_edge_whatever_the_form_is(cx: &mut TestAppContext) {
+    let cut = r"+ 0.00020 + 0.00003";
+    // Short enough to leave room for a number on their line.
+    let exercise = [
+        (
+            "Take the moment of the load about the wall.",
+            "Take moments.",
+        ),
+        ("Insert all three into the bending formula.", "Insert them."),
+        ("This is the factor that is left:", "It is safe:"),
+    ]
+    .iter()
+    .fold(EXERCISE.to_string(), |note, (long, short)| {
+        assert!(note.contains(long));
+        note.replace(long, short)
+    });
+    let mut vault = open(cx, &exercise, 1400.).await;
+    for (width, step, last_words, form) in [
+        (1400., 0, "M = F L", "beside"),
+        (1400., 3, cut, "beside"),
+        (1400., 5, r"\boxed{n = 4.7}", "beside"),
+        (480., 0, "M = F L", "under"),
+    ] {
+        let what = format!("{last_words} at {width}");
+        vault.cx.simulate_resize(size(px(width), px(900.)));
+        let show = |note: &str, vault: &mut Vault| {
+            active(vault).update_in(vault.cx, |editor, window, cx| {
+                editor.set_text(note, window, cx);
+                editor.set_scroll_position(point(0., 0.), window, cx);
+            });
+            frames(vault);
+            set_steps(vault)
+        };
+        let before = show(&exercise, &mut vault);
+        let numbered = format!(r"{last_words} \tag{{7}}");
+        assert_eq!(exercise.matches(last_words).count(), 1);
+        let note = exercise.replace(last_words, &numbered);
+        let after = show(&note, &mut vault);
+        assert_eq!(after[step].form, form, "{what}");
+        for (before, after) in before.iter().zip(&after) {
+            assert_eq!(
+                (before.form, before.axis),
+                (after.form, after.axis),
+                "{what}"
+            );
+            assert_eq!(before.drawn.is_some(), after.drawn.is_some(), "{what}");
+        }
+
+        let range = anchors(&mut vault, &numbered);
+        let editor = active(&mut vault);
+        editor.update_in(vault.cx, |editor, window, cx| {
+            let map = editor.display_snapshot(cx);
+            let row = range.start.to_display_point(&map).row();
+            let top = (f64::from(row.0) - 6.).max(0.);
+            editor.set_scroll_position(point(0., top), window, cx);
+        });
+        frames(&mut vault);
+        let formula = formula_with(&mut vault, r"\tag{7}");
+        let number = vault.cx.debug_bounds("mdlp-math-number").expect(&what);
+        let em = formula.picture.size.width / formula.width_em;
+        let scale = after[step].scale;
+        // A cut formula has the number beside its last row only.
+        let pieces = {
+            let theme = math_render::MathTheme {
+                text_color: gpui::black(),
+                font_size: 64.,
+            };
+            math_render::cut(&formula.source, MathStyle::Display, &theme, &[]).expect(&what)
+        };
+        let last_row = pieces.rows.last().map_or(0., |row| row.top_em);
+        let right_em = pieces
+            .signs
+            .iter()
+            .filter(|sign| sign.area.bottom_em > last_row)
+            .fold(0., |right: f32, sign| right.max(sign.area.right_em));
+        let end = formula.picture.left() + em * right_em;
+        assert!(
+            number.left() - end > em * (1.8 / scale),
+            "{what}: {number:?} {formula:?}"
+        );
+        if let Some(drawn) = &formula.redrawn {
+            assert_eq!(drawn.source.matches(r"\tag{7}").count(), 1, "{what}");
+        }
+        let is_cut = last_words == cut;
+        assert_eq!(
+            formula.source.contains(r"\\"),
+            is_cut,
+            "{what}: {}",
+            formula.source
+        );
+        if is_cut {
+            let last_row = formula.source.rsplit(r"\\").next();
+            assert!(
+                last_row.is_some_and(|row| row.contains(r"\tag{7}")),
+                "{what}"
+            );
+        }
+        // As level as in the picture that has them side by side.
+        let baseline = vault.cx.update(|_, cx| {
+            let key = MathKey {
+                source: formula.source.clone(),
+                style: MathStyle::Display,
+            };
+            match cx.global::<MathCache>().entries.get(&key) {
+                Some(MathEntry::Ready { numbers, .. }) => numbers.expect(&what).baseline_em,
+                _ => panic!("{what} is not typeset"),
+            }
+        });
+        let of_formula = formula.picture.top() + em * baseline;
+        let of_number = number.top() + em * (baseline / scale);
+        assert!(
+            (of_formula - of_number).abs() < px(1.),
+            "{what}: {of_formula} {of_number}"
+        );
+
+        // The edge is where that of a formula is that is no step.
+        set(&mut vault, false);
+        let plain = vault.cx.debug_bounds("mdlp-math-number").expect(&what);
+        assert!(
+            (plain.right() - number.right()).abs() < px(1.),
+            "{what}: {plain:?} {number:?}"
+        );
+        set(&mut vault, true);
+    }
+
+    // Beside these words there is no room for it.
+    vault.cx.simulate_resize(size(px(1400.), px(900.)));
+    let numbered = EXERCISE.replace("M = F L", r"M = F L \tag{7}");
+    active(&mut vault).update_in(vault.cx, |editor, window, cx| {
+        editor.set_text(numbered, window, cx);
+    });
+    frames(&mut vault);
+    let set = set_steps(&mut vault);
+    assert_eq!([set[0].form, set[1].form], ["under", "beside"]);
+}
+
+fn formula_with(vault: &mut Vault, text: &str) -> crate::FormulaOnPage {
+    let editor = active(vault);
+    let formulas = vault.cx.update(|_, cx| formulas_on_page(&editor, cx));
+    let mut formulas = formulas.into_iter();
+    formulas
+        .find(|formula| formula.written.contains(text))
+        .unwrap_or_else(|| panic!("{text} is not drawn"))
+}
+
+/// However many rows are drawn: a sheet uncovers it at once, and whoever draws it again learns
+/// where the signs of the note are.
+#[gpui::test]
+async fn test_a_cut_formula_is_one_row_of_the_note(cx: &mut TestAppContext) {
+    let mut vault = open(cx, EXERCISE, 1400.).await;
+    let editor = active(&mut vault);
+    let cut = formula_with(&mut vault, r"\sigma = \frac{M c}");
+    assert!(cut.source.contains(r"\\"), "{}", cut.source);
+    assert!(cut.rows.is_empty() && cut.rows_shown == 0, "{cut:?}");
+    let drawn = cut.redrawn.expect("where its signs are");
+    let last = cut.written.rfind("0.00003").expect("it is in the note");
+    let places = drawn.places_of(&(last..last + "0.00003".len()));
+    let texts = places.iter().map(|place| &drawn.source[place.clone()]);
+    assert_eq!(texts.collect::<Vec<_>>(), ["0.00003"]);
+
+    let is_drawn = |text: &str, vault: &mut Vault| {
+        let range = anchors(vault, text);
+        vault.cx.update(|_, cx| {
+            thing_containing(&editor, range, cx)
+                .and_then(|thing| bounds_of(&editor, &thing, cx))
+                .map(|bounds| bounds.size)
+        })
+    };
+    press(&mut vault, "f7");
+    let mut seen = Vec::new();
+    for _ in 0..12 {
+        press(&mut vault, "down");
+        if is_drawn("Compare it with", &mut vault).is_some() {
+            break;
+        }
+        if is_drawn("Insert all three", &mut vault).is_some() {
+            seen.push(is_drawn(r"\sigma = \frac{M c}", &mut vault));
+        }
+    }
+    assert_eq!(seen, [None, Some(cut.picture.size)]);
 }

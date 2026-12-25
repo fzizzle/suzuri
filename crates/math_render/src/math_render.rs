@@ -46,7 +46,7 @@ pub use cover_rows::{cover_rows, row_count, row_starts};
 pub use equation_numbers::{NUMBER_GAP_EM, NumbersPlace};
 pub use number_check::{NumberMismatch, check_numbers, count_checked_pairs};
 pub use pieces::{Area, Pieces, Sign, cut};
-pub use relations::{BOX_EM, FirstRow, Relation, cut_at_relations, is_chain, without_box};
+pub use relations::{BOX_EM, FirstRow, Redrawn, Relation, cut_at_relations, is_chain, without_box};
 pub use row_places::RowPlace;
 pub use sign_places::source_position;
 
@@ -192,6 +192,7 @@ fn render_weighted(
         numbers: split.map(|(_, left)| NumbersPlace {
             left_em: left as f32,
             right_em: picture_width_em,
+            baseline_em: equation_numbers::first_baseline(&display_list, left) + edge,
         }),
         height_em: display_list.height as f32 + edge,
         depth_em: display_list.depth as f32 + edge,

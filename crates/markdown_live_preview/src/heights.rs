@@ -12,11 +12,12 @@ use collections::{HashMap, HashSet};
 use editor::{Editor, TextOverlayContext, display_map::CustomBlockId};
 use gpui::{App, Context, Entity, Pixels, Subscription, Task, WeakEntity, Window, px, size};
 use markdown::Markdown;
+use math_render::NumbersPlace;
 use multi_buffer::{Anchor, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
 
 use crate::{
     AppliedBlock, BlockRenderKind, InlineMathLayout, LivePreviewAddon, LivePreviewFoldTag,
-    MathCache, MathEntry, MathKey, diagram_tab, fit_display_math,
+    MathCache, MathEntry, MathKey, diagram_tab, equation_numbers, fit_display_math,
     reading::{
         book::{self, BlockHeight},
         is_reading,
@@ -146,9 +147,18 @@ impl Setting {
     }
 
     /// As `render_math_block` draws it, in rows.
-    fn formula(&self, width_em: f32, height_em: f32, room_above: f32, stands_in: Pixels) -> f64 {
+    fn formula(
+        &self,
+        width_em: f32,
+        height_em: f32,
+        numbers: Option<NumbersPlace>,
+        room_above: f32,
+        stands_in: Pixels,
+    ) -> f64 {
         let em = self.text_size * self.formula_scale;
-        let available = (self.width - stands_in).max(self.em) - self.em * 2.;
+        let column = (self.width - stands_in).max(self.em);
+        let available =
+            equation_numbers::available(numbers, width_em, column, column - self.em * 2.);
         let formula = fit_display_math(size(em * width_em, em * height_em), available);
         let (above, below) = self.beside_formula;
         let height = [self.line_height * room_above, above, formula.height, below]
@@ -296,6 +306,7 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
                 Some(MathEntry::Ready {
                     width_em,
                     height_em,
+                    numbers,
                     ..
                 }) => {
                     let stands_in = stands_in(editor, block, setting.em, cx);
@@ -307,7 +318,7 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
                         None => {
                             let scale = book.scale(start, &snapshot);
                             let (width_em, height_em) = (width_em * scale, height_em * scale);
-                            setting.formula(width_em, height_em, room_above, stands_in)
+                            setting.formula(width_em, height_em, *numbers, room_above, stands_in)
                         }
                     };
                     given.insert(id, height);

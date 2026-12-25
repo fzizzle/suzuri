@@ -3235,7 +3235,8 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         let is_covered = covered_math.is_some();
         let drawn_math = covered_math.or_else(|| {
             let book = &editor.addon::<LivePreviewAddon>()?.reading.book;
-            book.drawn(&marker.range.start, &snapshot)
+            let drawn = book.drawn(&marker.range.start, &snapshot)?;
+            Some(drawn.source.clone())
         });
         if let Some(drawn_math) = &drawn_math {
             source.push('\n');
@@ -11091,10 +11092,19 @@ fn render_math_block(
                     numbers: *numbers,
                 };
                 let formula = DrawnFormula::new(key.clone(), *width_em, *height_em);
-                let available = drawing.available(text_width, available_width);
+                let available = equation_numbers::available(
+                    *numbers,
+                    *width_em * scale,
+                    text_width,
+                    available_width,
+                );
                 let size = drawing.size(font_size, look, available, cx);
+                let stand = equation_numbers::Stand {
+                    left: placed.map(|placed| placed.left),
+                    scale,
+                };
                 let (element, numbers) =
-                    drawing.in_column(size, text_width, text_color, formula.selector());
+                    drawing.in_column(size, text_width, stand, text_color, formula.selector());
                 let formula = formula.with_numbers(numbers.as_ref());
                 numbers_at_edge = numbers;
                 // Typing lifts the sheet, and then all of it was drawn last.

@@ -6,6 +6,9 @@
 //! around are drawn on the baseline at full size, in the order in which they are written. So both
 //! are counted, and when the two do not agree nothing is said about any of them.
 
+use std::ops::Range;
+
+use gpui::SharedString;
 use ratex_layout::LayoutBox;
 use ratex_types::{DisplayItem, DisplayList};
 
@@ -37,6 +40,103 @@ pub struct FirstRow {
     pub baseline_em: f32,
     /// Empty too when it is not certain where they are.
     pub relations: Vec<Relation>,
+    /// Whether it is that of an environment, which can have others below it.
+    pub is_of_several: bool,
+}
+
+/// A formula that is drawn from another text than the one it is written as, and where in that text
+/// what is written went.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Redrawn {
+    pub source: SharedString,
+    /// Parts that are the same in both, in the order of the drawn text.
+    parts: Vec<SamePart>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct SamePart {
+    /// Where it starts in the drawn text.
+    drawn: usize,
+    written: Range<usize>,
+}
+
+impl Redrawn {
+    fn new(texts: &[Text], written: &str) -> Option<Self> {
+        let mut source = String::with_capacity(written.len() * 2);
+        let mut parts = Vec::new();
+        for text in texts {
+            match text {
+                Text::New(text) => source.push_str(text),
+                Text::Same(range) => {
+                    parts.push(SamePart {
+                        drawn: source.len(),
+                        written: range.clone(),
+                    });
+                    source.push_str(written.get(range.clone())?);
+                }
+            }
+        }
+        Some(Self {
+            source: source.into(),
+            parts,
+        })
+    }
+
+    /// Where a part of the written formula is in the text it is drawn from. It is in several
+    /// places when the formula was cut in the middle of it.
+    pub fn places_of(&self, written: &Range<usize>) -> Vec<Range<usize>> {
+        let mut places: Vec<Range<usize>> = Vec::new();
+        for part in &self.parts {
+            let start = written.start.max(part.written.start);
+            let end = written.end.min(part.written.end);
+            if start >= end {
+                continue;
+            }
+            let place =
+                part.drawn + start - part.written.start..part.drawn + end - part.written.start;
+            match places.last_mut() {
+                Some(last) if last.end == place.start => last.end = place.end,
+                _ => places.push(place),
+            }
+        }
+        places.retain_mut(|place| {
+            let text = &self.source[place.clone()];
+            let trimmed = text.trim();
+            place.start += text.len() - text.trim_start().len();
+            place.end = place.start + trimmed.len();
+            !trimmed.is_empty()
+        });
+        places
+    }
+
+    /// `next` was made from the text of this one. The result says where the parts of the written
+    /// formula are in that.
+    pub fn then(&self, next: &Self) -> Self {
+        let mut parts = Vec::new();
+        for part in &next.parts {
+            for before in &self.parts {
+                let start = part.written.start.max(before.drawn);
+                let end = part.written.end.min(before.drawn + before.written.len());
+                if start < end {
+                    let from = before.written.start + start - before.drawn;
+                    parts.push(SamePart {
+                        drawn: part.drawn + start - part.written.start,
+                        written: from..from + end - start,
+                    });
+                }
+            }
+        }
+        Self {
+            source: next.source.clone(),
+            parts,
+        }
+    }
+}
+
+/// A piece of a text that is made from another.
+enum Text<'a> {
+    New(&'a str),
+    Same(Range<usize>),
 }
 
 struct Written {
@@ -92,6 +192,7 @@ pub(crate) fn first_row(source: &str, root: &LayoutBox, drawn: &DisplayList) -> 
     FirstRow {
         baseline_em: baseline as f32 + edge,
         relations,
+        is_of_several: matches!(first_token(source), Some(Token::Begin(_))),
     }
 }
 
@@ -119,10 +220,13 @@ fn relation_of_command(command: &str) -> Option<char> {
 }
 
 fn starts_aligned(source: &str) -> bool {
-    let first = Tokens::new(source)
+    matches!(first_token(source), Some(Token::Begin(name)) if ALIGNED.contains(&name))
+}
+
+fn first_token(source: &str) -> Option<Token<'_>> {
+    Tokens::new(source)
         .find(|(range, token)| !is_space(source, range, token))
-        .map(|(_, token)| token);
-    matches!(first, Some(Token::Begin(name)) if ALIGNED.contains(&name))
+        .map(|(_, token)| token)
 }
 
 fn is_space(source: &str, range: &std::ops::Range<usize>, token: &Token) -> bool {
@@ -144,7 +248,12 @@ fn written(source: &str) -> Option<Vec<Written>> {
     let mut is_in_rows = false;
     let mut is_first_row = true;
     let mut is_closed = false;
-    for (range, token) in Tokens::new(source) {
+    let mut tokens = Tokens::new(source);
+    while let Some((range, token)) = tokens.next() {
+        if braces == 0 && matches!(token, Token::Command("tag")) {
+            tokens.argument()?;
+            continue;
+        }
         if is_closed && !is_space(source, &range, &token) {
             // A full stop after the rows, or anything else on the baseline of all of them.
             return None;
@@ -196,6 +305,7 @@ fn written(source: &str) -> Option<Vec<Written>> {
 /// relations. Not one with rows of its own, nor one that says several things in a line.
 pub fn is_chain(source: &str) -> bool {
     let mut braces = 0usize;
+    let mut is_numbered = false;
     let mut tokens = Tokens::new(source);
     while let Some((range, token)) = tokens.next() {
         match token {
@@ -204,11 +314,17 @@ pub fn is_chain(source: &str) -> bool {
             _ if braces > 0 => {}
             // One with several rows on the baseline would be cut in its middle.
             Token::Begin(_) | Token::End | Token::NextCell | Token::NextRow => return false,
+            Token::Command("tag") => {
+                if is_numbered || tokens.argument().is_none() {
+                    return false;
+                }
+                is_numbered = true;
+            }
             Token::Command(command) => {
                 let says_more = command.contains("arrow")
                     || matches!(
                         command,
-                        "quad" | "qquad" | "implies" | "iff" | "to" | "left" | "tag" | "boxed"
+                        "quad" | "qquad" | "implies" | "iff" | "to" | "left" | "boxed"
                     );
                 if says_more && !(command == "left" && is_left_closed(source, range.end)) {
                     return false;
@@ -254,38 +370,84 @@ fn is_left_closed(source: &str, start: usize) -> bool {
 }
 
 /// The same chain in several rows, with the first relation of each under the others. A row begins
-/// at each of `starts`, of which the first is the relation that the first row stands by.
-pub fn cut_at_relations(source: &str, starts: &[usize]) -> Option<String> {
+/// at each of `starts`, of which the first is the relation that the first row stands by. The
+/// number of the formula goes behind the last row, wherever it is written.
+pub fn cut_at_relations(source: &str, starts: &[usize]) -> Option<Redrawn> {
     let (first, further) = starts.split_first()?;
-    let mut cut = format!(r"\begin{{aligned}}{}", source.get(..*first)?);
+    let number = number_of(source);
+    let without_number = |range: Range<usize>| {
+        let number = number.clone().unwrap_or(range.end..range.end);
+        let before = range.start..range.end.min(number.start.max(range.start));
+        let after = range.start.max(number.end.min(range.end))..range.end;
+        [before, after]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .map(Text::Same)
+    };
+    let mut texts = vec![Text::New(r"\begin{aligned}")];
+    texts.extend(without_number(0..*first));
     let mut from = *first;
     for start in further {
-        cut.push_str(&format!(r" &{} \\", source.get(from..*start)?));
+        texts.push(Text::New(" &"));
+        texts.extend(without_number(from..*start));
+        texts.push(Text::New(r" \\"));
         from = *start;
     }
-    cut.push_str(&format!(r" &{} \end{{aligned}}", source.get(from..)?));
-    Some(cut)
+    texts.push(Text::New(" &"));
+    texts.extend(without_number(from..source.len()));
+    if let Some(number) = number.clone() {
+        texts.push(Text::New(" "));
+        texts.push(Text::Same(number));
+    }
+    texts.push(Text::New(r" \end{aligned}"));
+    Redrawn::new(&texts, source)
+}
+
+/// Where the `\tag{…}` of a formula is that is not in a row of its own.
+fn number_of(source: &str) -> Option<Range<usize>> {
+    let mut braces = 0usize;
+    let mut tokens = Tokens::new(source);
+    while let Some((range, token)) = tokens.next() {
+        match token {
+            Token::Open => braces += 1,
+            Token::Close => braces = braces.saturating_sub(1),
+            Token::Command("tag") if braces == 0 => {
+                tokens.argument()?;
+                return Some(range.start..tokens.position);
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The formula without the boxes that mark its result, or `None` when it has none.
-pub fn without_box(source: &str) -> Option<String> {
-    let mut plain = String::with_capacity(source.len());
-    let mut copied = 0;
-    let mut tokens = Tokens::new(source);
-    while let Some((range, token)) = tokens.next() {
+pub fn without_box(source: &str) -> Option<Redrawn> {
+    let mut texts = Vec::new();
+    let copied = unboxed(source, 0..source.len(), &mut texts);
+    if copied == 0 {
+        return None;
+    }
+    Redrawn::new(&texts, source)
+}
+
+/// Adds what is in `range` without its boxes to `texts`. Returns where the last of them ends, or
+/// where the range starts.
+fn unboxed(source: &str, range: Range<usize>, texts: &mut Vec<Text>) -> usize {
+    let mut copied = range.start;
+    let mut tokens = Tokens::new(&source[..range.end]);
+    tokens.position = range.start;
+    while let Some((token_range, token)) = tokens.next() {
         if matches!(token, Token::Command("boxed"))
             && let Some((_, group)) = tokens.argument()
         {
-            plain.push_str(&source[copied..range.start]);
-            let inside = &source[group];
-            plain.push_str(&without_box(inside).unwrap_or_else(|| inside.to_string()));
+            texts.push(Text::Same(copied..token_range.start));
+            unboxed(source, group, texts);
             copied = tokens.position;
         }
     }
-    (copied > 0).then(|| {
-        plain.push_str(&source[copied..]);
-        plain
-    })
+    texts.push(Text::Same(copied..range.end));
+    copied
 }
 
 #[cfg(test)]
@@ -361,7 +523,8 @@ mod tests {
         let starts = starts(source);
         assert_eq!(starts.len(), 3);
         let cut = cut_at_relations(source, &starts).expect("it has relations");
-        let rows = typeset(&cut);
+        let cut = &cut.source;
+        let rows = typeset(cut);
         assert_eq!(rows.rows.len(), 3, "{cut}");
         assert_eq!(
             rows.svg.matches("<path").count(),
@@ -383,10 +546,15 @@ mod tests {
 
     #[test]
     fn a_result_loses_its_box() {
-        assert_eq!(without_box(r"\boxed{x = 2}").as_deref(), Some("x = 2"));
+        let plain = |source| without_box(source).map(|plain| plain.source.to_string());
+        assert_eq!(plain(r"\boxed{x = 2}").as_deref(), Some("x = 2"));
         assert_eq!(
-            without_box(r"x = \boxed{\frac{a}{b}}.").as_deref(),
+            plain(r"x = \boxed{\frac{a}{b}}.").as_deref(),
             Some(r"x = \frac{a}{b}.")
+        );
+        assert_eq!(
+            plain(r"\boxed{x = \boxed{2}} \tag{3}").as_deref(),
+            Some(r"x = 2 \tag{3}")
         );
         assert_eq!(without_box("x = 2"), None);
 
@@ -396,5 +564,85 @@ mod tests {
         );
         let around = (boxed.height_em + boxed.depth_em - plain.height_em - plain.depth_em) / 2.;
         assert!((around - BOX_EM).abs() < 0.01, "{around}");
+    }
+
+    #[test]
+    fn a_cut_formula_has_its_number_behind_the_last_row() {
+        for (source, number) in [
+            (r"a = b + c = d = e \tag{7}", r"\tag{7}"),
+            (r"\tag*{B.1} a = b + c = d = e", r"\tag*{B.1}"),
+            (r"a = b + c \tag{7} = d = e", r"\tag{7}"),
+        ] {
+            assert!(is_chain(source), "{source}");
+            let formula = typeset(source);
+            let starts = starts(source);
+            assert_eq!(starts.len(), 3, "{source}");
+            let cut = cut_at_relations(source, &starts).expect("it has relations");
+            assert_eq!(cut.source.matches(r"\tag").count(), 1, "{}", cut.source);
+            assert!(
+                cut.source.ends_with(&format!(r"{number} \end{{aligned}}")),
+                "{}",
+                cut.source
+            );
+            assert!(cut.source.contains(r"&= d"), "{}", cut.source);
+            let rows = typeset(&cut.source);
+            assert_eq!(rows.rows.len(), 3, "{}", cut.source);
+            let numbers = rows.numbers.expect("a number");
+            let last = rows.rows[2];
+            assert!((last.top_em..last.bottom_em).contains(&numbers.baseline_em));
+            assert_eq!(
+                rows.svg.matches("<path").count(),
+                formula.svg.matches("<path").count(),
+                "no sign is lost, and none is there twice"
+            );
+        }
+        assert!(!is_chain(r"a = b \tag{1} = c \tag{2}"));
+        // Behind rows of its own it is level with their middle.
+        let source = r"\begin{aligned} a &= b \\ &= c \end{aligned} \tag{4}";
+        assert_eq!(starts(source).len(), 1);
+    }
+
+    #[test]
+    fn what_is_written_is_found_in_what_is_drawn() {
+        let texts = |redrawn: &Redrawn, source: &str, part: &str| {
+            let start = source.find(part).expect("it is written");
+            let places = redrawn.places_of(&(start..start + part.len()));
+            let texts = places
+                .into_iter()
+                .map(|place| redrawn.source[place].to_string());
+            texts.collect::<Vec<_>>()
+        };
+        let source = r"\tag{2} \boxed{\sigma = \frac{M}{W} = \frac{8}{2} = 4\,\text{MPa}}";
+        let plain = without_box(source).expect("a box");
+        let relations = starts(&plain.source);
+        assert_eq!(relations.len(), 3);
+        let cut = cut_at_relations(&plain.source, &relations).expect("rows");
+        let drawn = plain.then(&cut);
+        assert_eq!(drawn.source, cut.source);
+        for part in [
+            r"\sigma",
+            r"\frac{M}{W}",
+            "M",
+            "8",
+            "4",
+            r"\text{MPa}",
+            r"\tag{2}",
+        ] {
+            assert_eq!(texts(&drawn, source, part), [part]);
+        }
+        // Each place is the one that was written there, not one that looks like it.
+        let written = source.rfind('=').expect("a relation");
+        let place = &drawn.places_of(&(written..written + 1))[0];
+        assert!(drawn.source[place.start..].starts_with(r"= 4"), "{place:?}");
+        // What was cut in its middle is in both rows.
+        assert_eq!(
+            texts(&drawn, source, r"\frac{M}{W} = \frac{8}{2}"),
+            [r"\frac{M}{W}", r"= \frac{8}{2}"]
+        );
+        // And the box around it all is what was in it.
+        assert_eq!(
+            texts(&plain, source, &source[8..]),
+            [&source[15..source.len() - 1]]
+        );
     }
 }

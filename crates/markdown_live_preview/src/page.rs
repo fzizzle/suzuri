@@ -16,7 +16,7 @@ use gpui::{
     InspectorElementId, IntoElement, LayoutId, Pixels, Point, SharedString, Styled as _,
     WeakEntity, Window, canvas, point, px, size,
 };
-use math_render::RowPlace;
+use math_render::{Redrawn, RowPlace};
 use multi_buffer::{
     Anchor, MultiBufferOffset, MultiBufferRow, MultiBufferSnapshot, ToOffset as _, ToPoint as _,
 };
@@ -182,13 +182,19 @@ pub struct FormulaOnPage {
     pub range: Range<Anchor>,
     /// The LaTeX it was typeset from.
     pub source: SharedString,
+    /// The LaTeX of the note.
+    pub written: SharedString,
+    /// Where that is in `source`, when a derivation that is set like a page of a book has the
+    /// formula cut into rows or without its box.
+    pub redrawn: Option<Arc<Redrawn>>,
     /// Its picture, with what of it is out of sight. The picture is `width_em` by `height_em`,
     /// and was typeset at `typeset_em` units to the em.
     pub picture: Bounds<Pixels>,
     pub width_em: f32,
     pub height_em: f32,
     pub typeset_em: f32,
-    /// Where its rows are in the picture, when it has several that can be told apart.
+    /// Where its rows are in the picture, when it has several that can be told apart. They are the
+    /// rows of the note: one that was cut only on the page is still one.
     pub rows: Arc<[RowPlace]>,
     /// How many of those rows the sheet leaves showing.
     pub rows_shown: usize,
@@ -931,7 +937,7 @@ impl<'a> Page<'a> {
         let mut formulas = self
             .drawn_blocks()
             .filter_map(|(applied, place)| {
-                let BlockRenderKind::Math { .. } = &applied.kind else {
+                let BlockRenderKind::Math { source: written } = &applied.kind else {
                     return None;
                 };
                 if applied.held || self.is_covered(&applied.range.start) {
@@ -947,17 +953,32 @@ impl<'a> Page<'a> {
                 else {
                     return None;
                 };
+                let redrawn = self
+                    .addon
+                    .reading
+                    .book
+                    .drawn(&applied.range.start, &self.snapshot)
+                    .filter(|redrawn| redrawn.source == key.source)
+                    .cloned();
+                let is_one_row = math_render::row_count(written) < 2;
+                let rows = if redrawn.is_some() && is_one_row {
+                    Arc::default()
+                } else {
+                    rows.clone()
+                };
                 let rows_shown = self
                     .formula_rows(applied)
                     .map_or(rows.len(), |rows| rows.shown);
                 Some(FormulaOnPage {
                     range: applied.range.clone(),
                     source: key.source.clone(),
+                    written: written.clone().into(),
+                    redrawn,
                     picture: place.ink?,
                     width_em: *width_em,
                     height_em: *height_em,
                     typeset_em: MATH_LAYOUT_EM,
-                    rows: rows.clone(),
+                    rows,
                     rows_shown,
                     paper,
                     seen,
