@@ -320,8 +320,9 @@ pub trait Item: Focusable + EventEmitter<Self::Event> + Render + Sized {
     }
 
     // SUZURI: The student closes this and does not want what is unsaved in it. It is not to be
-    // brought back, nor kept.
-    fn give_up_unsaved(&mut self, _cx: &mut Context<Self>) {}
+    // brought back, nor kept. `is_thrown_away` says that a reload follows which takes it off the
+    // page, in no other tab to stay.
+    fn give_up_unsaved(&mut self, _is_thrown_away: bool, _cx: &mut Context<Self>) {}
 
     fn save(
         &mut self,
@@ -571,7 +572,7 @@ pub trait ItemHandle: 'static + Send {
     fn can_save(&self, cx: &App) -> bool;
     fn can_save_as(&self, cx: &App) -> bool;
     fn look_at_files(&self, cx: &mut App) -> Task<()>; // SUZURI
-    fn give_up_unsaved(&self, cx: &mut App); // SUZURI
+    fn give_up_unsaved(&self, is_thrown_away: bool, cx: &mut App); // SUZURI
     fn save(
         &self,
         options: SaveOptions,
@@ -1152,8 +1153,8 @@ impl<T: Item> ItemHandle for Entity<T> {
     }
 
     // SUZURI
-    fn give_up_unsaved(&self, cx: &mut App) {
-        self.update(cx, |item, cx| item.give_up_unsaved(cx))
+    fn give_up_unsaved(&self, is_thrown_away: bool, cx: &mut App) {
+        self.update(cx, |item, cx| item.give_up_unsaved(is_thrown_away, cx))
     }
 
     fn save(
