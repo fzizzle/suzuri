@@ -65,8 +65,9 @@ pub use frames_page::{ExportedPage, brackets_on_paper, words_on_paper};
 use note_files::OpenIn;
 pub use note_files::{LinkedFile, find_linked_file};
 pub use page::{
-    FigureOnPage, FormulaOnPage, Thing, ThingKind, TintedBox, bounds_of, figures_on_page,
-    formulas_on_page, thing_at, thing_containing, thing_nearest, thing_of_attention, tinted_boxes,
+    FigureOnPage, FormulaOnPage, TextOnPage, Thing, ThingKind, TintedBox, bounds_of,
+    figures_on_page, formulas_on_page, page_in_sight, text_on_page, thing_at, thing_containing,
+    thing_nearest, thing_of_attention, tinted_boxes,
 };
 pub use page_layer::{
     LayerElements, LayerOwner, PageLayer, TextColumn, set_page_layer, text_column, text_font,

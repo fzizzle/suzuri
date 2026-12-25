@@ -39,6 +39,13 @@ impl FormulaText {
         }
     }
 
+    /// A paragraph of a note, with its bold and italic words, its links and its formulas.
+    pub fn from_markdown(text: &str) -> Self {
+        Self {
+            words: question_strip::words(text),
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.words.is_empty()
     }
@@ -162,6 +169,13 @@ pub fn display_formula(latex: &SharedString, column: TextColumn, color: Hsla) ->
 /// is still LaTeX.
 #[derive(Debug, Default, PartialEq)]
 pub struct FormulaSizes(Vec<Option<[f32; 3]>>);
+
+impl FormulaSizes {
+    /// None of them is still LaTeX.
+    pub fn are_known(&self) -> bool {
+        self.0.iter().all(Option::is_some)
+    }
+}
 
 /// Compare it with what it was before: as long as it is the same, text with
 /// these formulas in it needs no other room.
