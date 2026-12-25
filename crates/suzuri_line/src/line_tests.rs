@@ -616,7 +616,7 @@ async fn test_a_note_kept_off_is_opened_by_its_name_alone(cx: &mut TestAppContex
         })
     };
 
-    assert_eq!(ask("pipes.study", cx), [pipes_name.clone()]);
+    assert_eq!(ask("pipes.study", cx), std::slice::from_ref(&pipes_name));
     close(cx);
     keep_off(&pipes, true, cx);
     assert!(
@@ -625,11 +625,15 @@ async fn test_a_note_kept_off_is_opened_by_its_name_alone(cx: &mut TestAppContex
     );
     close(cx);
 
-    assert_eq!(ask("pipes", cx), [pipes_name.clone()], "the name is found");
+    assert_eq!(
+        ask("pipes", cx),
+        std::slice::from_ref(&pipes_name),
+        "the name is found"
+    );
     assert_eq!(beside(cx), None);
     close(cx);
 
-    assert_eq!(ask("pipes:5", cx), [pipes_name.clone()]);
+    assert_eq!(ask("pipes:5", cx), std::slice::from_ref(&pipes_name));
     assert_eq!(beside(cx), None, "no line of it is offered");
     let was = before(&pipes, cx);
     press("enter", cx);
