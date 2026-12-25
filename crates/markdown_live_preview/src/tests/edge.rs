@@ -4,6 +4,7 @@ use super::heights::course;
 use super::note_files::Vault;
 use super::reading_behaviour::{active, frame, frames, press, read, switch, y_of};
 use super::*;
+use crate::page_layer::{LayerElements, LayerOwner, PageLayer, set_page_layer};
 use crate::reading::{TestScreen, test_screens};
 use editor::display_map::DisplayRow;
 use gpui::{Modifiers, ScrollDelta, ScrollEvent, TouchPhase, point, px, size};
@@ -472,4 +473,75 @@ async fn test_text_that_is_shown_without_the_cursor_is_uncovered(cx: &mut TestAp
     assert!(uncover(&mut vault, here, here));
     let above = known[0].line;
     assert!(!uncover(&mut vault, above, above));
+}
+
+/// Something that lies on the foot of the page, like a question in a narrow window.
+struct Foot;
+
+impl PageLayer for Foot {
+    fn draw(
+        &self,
+        _: &editor::TextOverlayContext,
+        _: &Entity<Editor>,
+        _: &mut Window,
+        _: &mut App,
+    ) -> LayerElements {
+        LayerElements {
+            over_page: None,
+            foot: Some(div().w_full().h(FOOT).into_any_element()),
+        }
+    }
+
+    fn dismiss(&self, _: &mut Window, _: &mut App) -> bool {
+        false
+    }
+}
+
+const FOOT: gpui::Pixels = px(220.);
+
+fn hang(vault: &mut Vault, layer: Option<std::rc::Rc<dyn PageLayer>>) {
+    active(vault).update(vault.cx, |editor, cx| {
+        set_page_layer(editor, LayerOwner::Asked, layer, cx)
+    });
+    rest(vault);
+}
+
+#[gpui::test]
+async fn test_a_question_at_the_foot_of_a_turned_page_moves_nothing(cx: &mut TestAppContext) {
+    let filler = "Words that only fill the page, and then some more of them.\n\n".repeat(8);
+    let note = format!(
+        "# Beam\n\n{filler}## Stress\n\nWe put (1) into the stress:\n\n\
+         $$\n\\sigma = \\frac{{qL^2}}{{8W}}\n$$\n\n{filler}{filler}{filler}"
+    );
+    let mut vault = open(cx, &note).await;
+    vault.cx.simulate_resize(size(px(900.), px(800.)));
+    rest(&mut vault);
+    press(&mut vault, "space");
+    rest(&mut vault);
+
+    // Where the page is, and how much of its top and foot belongs to other screens.
+    let seen = |vault: &mut Vault| {
+        let at = scrolled(vault);
+        let covered = active(vault).read_with(vault.cx, |editor, _| {
+            editor
+                .addon::<LivePreviewAddon>()
+                .map_or([px(0.); 2], crate::reading::covered)
+        });
+        (at, covered)
+    };
+    let before = seen(&mut vault);
+    assert!(before.0 > 1. && before.1[1] > px(0.), "{before:?}");
+
+    hang(&mut vault, Some(std::rc::Rc::new(Foot)));
+    let during = seen(&mut vault);
+    assert_eq!(during.0, before.0, "the page stays");
+    assert_eq!(during.1[0], before.1[0], "{before:?} {during:?}");
+    assert_eq!(
+        during.1[1],
+        (before.1[1] - FOOT).max(px(0.)),
+        "no more is covered above the question"
+    );
+
+    hang(&mut vault, None);
+    assert_eq!(seen(&mut vault), before);
 }

@@ -1017,6 +1017,47 @@ async fn test_a_formula_under_a_sheet_does_not_open(cx: &mut TestAppContext) {
     assert!(now(&mut cx).is_none(), "no row of it is open");
 }
 
+/// The same for a formula that a page sets like a book, while its row is open and after that.
+#[gpui::test]
+async fn test_a_formula_of_a_book_that_is_half_covered_does_not_open(cx: &mut TestAppContext) {
+    let book = format!(
+        "# Shelf\n\ntop ˇ\n\n**Step 1.** Take the sum:\n\n$$\nW = 4 k\n$$\n\n**Step 2.** Insert it:\n\n$${DERIVATION}$$\n\n**Step 3.** This is left:\n\n$$\n\\boxed{{W = 9}}\n$$\n\nbelow\n"
+    );
+    let mut cx = open(&book, cx).await;
+    act(crate::reading::ToggleReadingMode, &mut cx);
+    settle(&mut cx);
+    let steps = cx.update_editor(|editor, _, cx| crate::reading::book::testing::steps(editor, cx));
+    assert!(!steps.is_empty(), "it is set like a book");
+    act(crate::reading::ToggleReadingMode, &mut cx);
+
+    go_behind("k y^2", 0, &mut cx);
+    settle(&mut cx);
+    assert!(now(&mut cx).is_some_and(|open| open.is_drawn));
+    assert!(cx.cx.debug_bounds("open-row").is_some());
+    act(crate::ToggleSheet, &mut cx);
+    // The row that was open would show the later ones for as long as it closes.
+    assert!(cx.cx.debug_bounds("open-row").is_none());
+    let shown = |cx: &mut EditorTestContext| {
+        let editor = cx.editor.clone();
+        let formulas = cx.update(|_, cx| crate::formulas_on_page(&editor, cx));
+        let half = formulas.into_iter().find(|formula| formula.rows.len() == 3);
+        half.map(|formula| formula.rows_shown)
+    };
+    for _ in 0..2 {
+        settle(&mut cx);
+        assert_eq!(shown(&mut cx), Some(1), "the later rows are covered");
+        assert!(now(&mut cx).is_none(), "no row of it is open");
+        // Nor when the cursor goes to it once more.
+        go_behind("k y^2", 0, &mut cx);
+    }
+    act(crate::ToggleSheet, &mut cx);
+    settle(&mut cx);
+    assert_eq!(
+        now(&mut cx).map(|open| (open.row, open.is_drawn)),
+        Some((0, true))
+    );
+}
+
 /// `align` numbers its rows. The numbers stay at the edge of the column when a row is open.
 #[gpui::test]
 async fn test_the_numbers_of_an_open_row_stay_at_the_edge(cx: &mut TestAppContext) {

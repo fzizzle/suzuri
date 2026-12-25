@@ -4,7 +4,7 @@
 use std::{path::Path, sync::Arc, time::Duration};
 
 use editor::{Editor, display_map::ToDisplayPoint as _};
-use fs::FakeFs;
+use fs::{FakeFs, Fs as _};
 use gpui::{
     Entity, Focusable as _, KeyDownEvent, KeyUpEvent, Keystroke, Pixels, PlatformInput, Point,
     TestAppContext, VisualTestContext, px, size,
@@ -12,7 +12,8 @@ use gpui::{
 use indoc::indoc;
 use language::{Language, LanguageConfig};
 use markdown_live_preview::{
-    ToggleSheet, cached_display_formula, covered_from, reading::ToggleReadingMode,
+    ToggleSheet, cached_display_formula, covered_from,
+    reading::{ToggleReadingMode, is_reading},
 };
 use multi_buffer::{MultiBufferOffset, ToOffset as _};
 use pretty_assertions::assert_eq;
@@ -20,7 +21,7 @@ use project::Project;
 use serde_json::json;
 use settings::SettingsStore;
 use util::path;
-use workspace::{MultiWorkspace, Workspace};
+use workspace::{Item as _, MultiWorkspace, Workspace};
 
 use crate::{TheStand, stand::HOLD};
 
@@ -129,6 +130,14 @@ impl Desk {
 
     /// Opens the note in reading view.
     async fn read(&self, name: &str, cx: &mut VisualTestContext) -> Entity<Editor> {
+        let note = self.open(name, cx).await;
+        cx.dispatch_action(ToggleReadingMode);
+        draw(cx);
+        note
+    }
+
+    /// Opens the note to be written.
+    async fn open(&self, name: &str, cx: &mut VisualTestContext) -> Entity<Editor> {
         let path = Path::new(path!("/notes")).join(name);
         let item = self
             .workspace
@@ -137,8 +146,6 @@ impl Desk {
             })
             .await
             .expect("the note opens");
-        draw(cx);
-        cx.dispatch_action(ToggleReadingMode);
         draw(cx);
         item.downcast::<Editor>().expect("an editor")
     }
@@ -164,6 +171,29 @@ fn resize(width: f32, height: f32, cx: &mut VisualTestContext) {
     let window = cx.update(|window, _| window.window_handle());
     cx.simulate_window_resize(window, size(px(width), px(height)));
     draw(cx);
+}
+
+fn put_cursor(note: &Entity<Editor>, offset: usize, cx: &mut VisualTestContext) {
+    note.update_in(cx, |note, window, cx| {
+        note.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([MultiBufferOffset(offset)..MultiBufferOffset(offset)]);
+        });
+    });
+    draw(cx);
+}
+
+fn cursor(note: &Entity<Editor>, cx: &mut VisualTestContext) -> usize {
+    note.update_in(cx, |note, _, cx| {
+        let snapshot = note.display_snapshot(cx);
+        note.selections
+            .newest::<MultiBufferOffset>(&snapshot)
+            .head()
+            .0
+    })
+}
+
+fn is_read(note: &Entity<Editor>, cx: &mut VisualTestContext) -> bool {
+    note.read_with(cx, |note, _| is_reading(note))
 }
 
 fn open_stand(cx: &mut VisualTestContext) {
@@ -262,11 +292,122 @@ async fn test_a_note_without_steps_says_so_and_stays_as_it_is(cx: &mut TestAppCo
         .workspace
         .read_with(cx, |workspace, _| workspace.notification_ids().len());
     assert_eq!(said, 1);
+}
 
+#[gpui::test]
+async fn test_a_note_without_steps_that_is_written_says_so_and_stays_written(
+    cx: &mut TestAppContext,
+) {
+    let (desk, cx) = Desk::new(cx).await;
+    let note = desk.open("Lecture.md", cx).await;
+    put_cursor(&note, 3, cx);
+    open_stand(cx);
+    assert!(!is_open(cx));
+    assert!(!is_read(&note, cx));
+    assert_eq!(cursor(&note, cx), 3);
+    assert_eq!(note.read_with(cx, |note, cx| note.text(cx)), LECTURE);
+    let said = desk
+        .workspace
+        .read_with(cx, |workspace, _| workspace.notification_ids().len());
+    assert_eq!(said, 1);
+}
+
+#[gpui::test]
+async fn test_from_writing_the_stand_opens_on_the_step_with_the_cursor(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let note = desk.open("Rod.md", cx).await;
+    let second = ROD.find("Steel stretches").expect("the second step");
+    put_cursor(&note, second, cx);
+
+    open_stand(cx);
+    assert!(is_open(cx));
+    assert!(is_read(&note, cx), "the stand lies on a page");
+    assert_eq!(shown(cx), (vec![2], false, false));
+
+    key("escape", cx);
+    assert!(!is_open(cx));
+    assert!(is_read(&note, cx), "Escape gives the page, not the writing");
+    assert_eq!(covered(&note, cx), None);
+    assert!(cx.update(|window, cx| note.focus_handle(cx).is_focused(window)));
     cx.dispatch_action(ToggleReadingMode);
     draw(cx);
-    let is_offered = cx.update(|window, cx| window.is_action_available(&TheStand, cx));
-    assert!(!is_offered, "a note that is being written has no stand");
+    assert!(!is_read(&note, cx));
+    assert_eq!(cursor(&note, cx), second);
+    assert_eq!(note.read_with(cx, |note, cx| note.text(cx)), ROD);
+
+    // What was uncovered stays covered, and the cursor is above the sheet.
+    open_stand(cx);
+    tap(cx);
+    key("escape", cx);
+    let words = "of the whole rod}\n$$";
+    let end = ROD.find(words).expect("the words are in the note") + words.len();
+    let sheet = Some(ROD[end..].trim_start().to_string());
+    assert_eq!(covered(&note, cx), sheet);
+    cx.dispatch_action(ToggleReadingMode);
+    draw(cx);
+    assert_eq!(cursor(&note, cx), second);
+    assert_eq!(covered(&note, cx), sheet);
+}
+
+#[gpui::test]
+async fn test_from_writing_with_the_cursor_in_no_step_the_first_is_shown(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let note = desk.open("Rod.md", cx).await;
+    put_cursor(&note, 3, cx);
+    open_stand(cx);
+    assert_eq!(shown(cx), (vec![1], false, false));
+}
+
+#[gpui::test]
+async fn test_a_cursor_out_of_sight_is_where_it_was_after_the_stand(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let note = desk.open("Rod.md", cx).await;
+    resize(1252., 220., cx);
+    let third = ROD.find("Every millimetre").expect("the third step");
+    put_cursor(&note, third, cx);
+    note.update_in(cx, |editor, window, cx| {
+        editor.set_scroll_position(gpui::point(0., 0.), window, cx);
+    });
+    draw(cx);
+
+    open_stand(cx);
+    assert_eq!(shown(cx), (vec![3], false, false));
+    key("escape", cx);
+    // The page is brought to the place over the next frames.
+    for _ in 0..8 {
+        frame(cx);
+    }
+    assert_eq!(cursor(&note, cx), third);
+    cx.dispatch_action(ToggleReadingMode);
+    draw(cx);
+    assert_eq!(cursor(&note, cx), third);
+}
+
+#[gpui::test]
+async fn test_from_writing_unsaved_words_stay_as_they_are(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let note = desk.open("Rod.md", cx).await;
+    let second = ROD.find("Steel stretches").expect("the second step");
+    put_cursor(&note, second, cx);
+    cx.simulate_input("Now ");
+    draw(cx);
+    let written = note.read_with(cx, |note, cx| note.text(cx));
+    assert!(written.contains("Now Steel stretches"));
+
+    open_stand(cx);
+    assert_eq!(shown(cx), (vec![2], false, false));
+    key("escape", cx);
+    cx.dispatch_action(ToggleReadingMode);
+    draw(cx);
+    assert_eq!(note.read_with(cx, |note, cx| note.text(cx)), written);
+    assert!(
+        note.read_with(cx, |note, cx| note.buffer().read(cx).read(cx).len().0
+            > ROD.len())
+    );
+    assert!(note.read_with(cx, |note, cx| note.is_dirty(cx)));
+    assert_eq!(cursor(&note, cx), second + "Now ".len());
+    let saved = desk.fs.load(path!("/notes/Rod.md").as_ref()).await;
+    assert_eq!(saved.expect("the file is there"), ROD);
 }
 
 #[gpui::test]
@@ -610,4 +751,78 @@ fn frame(cx: &mut VisualTestContext) {
         window.simulate_next_frame(cx);
         window.draw(cx).clear(cx);
     });
+}
+
+/// A figure stands on the stand in the light of the lamp, as on the page: the one of a step, and
+/// the one of the question while Space is held.
+#[gpui::test]
+async fn test_the_lamp_lights_the_pictures_of_the_stand(cx: &mut TestAppContext) {
+    use gpui::{Hsla, rgb};
+    use pdf_viewer::lamp_pictures::{self, Lines, PictureLight};
+
+    const DRAWING: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="#fff"/></svg>"##;
+    const NOTE: &str = "# Beam\n\n## Question\n\nSee the drawing.\n\n![](q.svg)\n\n\
+                        ### Step 1\n\nThe loads:\n\n![](a.svg)\n\nThey balance.\n";
+
+    let (desk, cx) = Desk::new(cx).await;
+    // Pictures are read from the disk, the note from the project.
+    let folder = tempfile::tempdir().expect("a folder");
+    let folder = std::fs::canonicalize(folder.path()).expect("its own name");
+    desk.fs.create_dir(&folder).await.expect("a folder");
+    for (name, text) in [("Beam.md", NOTE), ("a.svg", DRAWING), ("q.svg", DRAWING)] {
+        std::fs::write(folder.join(name), text).expect("a file");
+        desk.fs
+            .insert_file(folder.join(name), text.as_bytes().to_vec())
+            .await;
+    }
+    desk.read(folder.join("Beam.md").to_str().expect("a path"), cx)
+        .await;
+
+    let card = Hsla::from(rgb(0x12ab34));
+    cx.update(|_, cx| {
+        let light = PictureLight {
+            lines: Lines::Light,
+            paper: gpui::white(),
+            rim: None,
+            card,
+            drawing_opacity: 0.9,
+            photo_opacity: 0.6,
+            both: false,
+        };
+        lamp_pictures::set_light(Some(light), cx);
+    });
+    // Whether a card is painted in the middle of the stand's picture.
+    let has_card = |cx: &mut VisualTestContext| {
+        draw(cx);
+        let picture = cx.debug_bounds("stand-picture").expect("a figure");
+        cx.update(|window, _| {
+            let scale = window.scale_factor();
+            window
+                .painted_quads()
+                .iter()
+                .filter(|quad| quad.background == card.into())
+                .any(|quad| {
+                    let middle = quad.bounds.center();
+                    let middle = gpui::point(px(middle.x.0 / scale), px(middle.y.0 / scale));
+                    let off = middle - picture.center();
+                    off.x.abs() < px(2.) && off.y.abs() < px(2.)
+                })
+        })
+    };
+
+    open_stand(cx);
+    assert!(is_open(cx), "the stand");
+    press(cx);
+    cx.executor().advance_clock(HOLD);
+    assert!(has_card(cx), "the figure that is looked at");
+    release(cx);
+
+    // On, until the step shows its own.
+    for _ in 0..3 {
+        if cx.debug_bounds("stand-picture").is_some() {
+            break;
+        }
+        tap(cx);
+    }
+    assert!(has_card(cx), "the figure of the step");
 }

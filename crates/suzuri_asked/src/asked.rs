@@ -2,6 +2,7 @@
 
 use std::{
     any::Any,
+    cell::Cell,
     collections::{HashMap, HashSet},
     ops::Range,
     path::PathBuf,
@@ -42,6 +43,8 @@ use crate::{
 pub const HOLD: Duration = Duration::from_millis(180);
 pub(crate) const COME: Duration = Duration::from_millis(260);
 pub(crate) const GO: Duration = Duration::from_millis(160);
+/// A kept answer makes way before what takes its place can be read.
+pub(crate) const GIVE_WAY: Duration = Duration::from_millis(100);
 /// How far the pointer may slip in a click.
 const SLIP: f32 = 4.;
 
@@ -234,6 +237,8 @@ pub(crate) struct Question {
     pub line: Option<Line>,
     /// The middle of the line in the window, as long as that is not known better.
     pub y: Pixels,
+    /// How far from there it stands since something else was in its place.
+    pub aside: Cell<Pixels>,
     pub typed: String,
     /// The signs of the line, each once.
     signs: Vec<Sign>,
@@ -269,6 +274,8 @@ pub(crate) struct KeptLine {
     pub thing: Option<Thing>,
     pub text: Rc<FormulaText>,
     pub show: Tween,
+    /// 0 while something else stands in its place.
+    pub clear: Tween,
 }
 
 /// What is asked in one note.
@@ -460,6 +467,7 @@ impl NoteAsked {
             reading: None,
             line: None,
             y,
+            aside: Cell::new(px(0.)),
             typed: String::new(),
             signs: Vec::new(),
             turned: None,
@@ -976,14 +984,14 @@ impl NoteAsked {
                         && line.kept.tex == kept.tex
                         && line.kept.words == kept.words
                 });
-                let (text, show) = match known.map(|known| before.swap_remove(known)) {
-                    Some(line) => (line.text, line.show),
+                let (text, show, clear) = match known.map(|known| before.swap_remove(known)) {
+                    Some(line) => (line.text, line.show, line.clear),
                     None => {
                         let sign = kept.tex.as_ref().map(|tex| format!("${tex}$\u{2002}"));
                         let text = sign.unwrap_or_default() + &kept.words;
                         let mut show = Tween::still(if is_first { 1. } else { 0. }, now);
                         show.go(1., now, come, now);
-                        (formula_text(&text), show)
+                        (formula_text(&text), show, Tween::still(1., now))
                     }
                 };
                 self.kept.push(KeptLine {
@@ -992,6 +1000,7 @@ impl NoteAsked {
                     kept,
                     text,
                     show,
+                    clear,
                 });
             }
         }

@@ -20,8 +20,8 @@ use std::any::TypeId;
 
 use command_palette_hooks::CommandPaletteFilter;
 use editor::Editor;
-use gpui::{App, Context, Div, Entity, InteractiveElement as _, Window, actions};
-use markdown_live_preview::{is_live_preview_enabled, is_partly_off_page, reading::is_reading};
+use gpui::{App, Context, Div, Entity, Global, InteractiveElement as _, Window, actions};
+use markdown_live_preview::{is_live_preview_enabled, is_partly_off_page};
 use workspace::Workspace;
 
 pub use stand::HOLD;
@@ -42,6 +42,16 @@ actions!(
     ]
 );
 
+struct KeptAway(fn(&Editor) -> bool);
+
+impl Global for KeptAway {}
+
+/// Has the stand stay away from a note that somebody has for themselves, also while nothing of
+/// theirs shows on it, as of an exam while the note is written.
+pub fn keep_away_while(is_taken: fn(&Editor) -> bool, cx: &mut App) {
+    cx.set_global(KeptAway(is_taken));
+}
+
 /// Call it after live preview and the command list are set up.
 pub fn init(cx: &mut App) {
     // The others are keys of the stand, and mean nothing away from it.
@@ -59,10 +69,12 @@ pub fn init(cx: &mut App) {
     .detach();
 }
 
-/// The command is there while a note is in front that is being read, and shows all of itself:
-/// the stand reads the whole note, also what is kept off the page, as the answers of an exam.
+/// The command is there while a note is in front that shows all of itself: the stand reads the
+/// whole note, also what is kept off the page, as the answers of an exam. A note that is being
+/// written is turned to reading view for it, but not one that is kept away from: an exam leaves
+/// the page while the note is written, and comes back with it.
 fn offer(div: Div, workspace: &Workspace, _: &mut Window, cx: &mut Context<Workspace>) -> Div {
-    let Some(note) = note_being_read(workspace, cx) else {
+    let Some(note) = note_in_front(workspace, cx) else {
         return div;
     };
     div.on_action(cx.listener(move |workspace, _: &TheStand, window, cx| {
@@ -70,12 +82,13 @@ fn offer(div: Div, workspace: &Workspace, _: &mut Window, cx: &mut Context<Works
     }))
 }
 
-fn note_being_read(workspace: &Workspace, cx: &App) -> Option<Entity<Editor>> {
+fn note_in_front(workspace: &Workspace, cx: &App) -> Option<Entity<Editor>> {
     let note = workspace.active_item_as::<Editor>(cx)?;
     let editor = note.read(cx);
     let buffer = editor.buffer().read(cx).as_singleton()?;
     let is_note = buffer.read(cx).language()?.name() == "Markdown";
     let is_whole = !is_partly_off_page(editor);
-    (is_note && is_whole && is_live_preview_enabled(editor, cx) && is_reading(editor))
-        .then_some(note)
+    let kept_away = cx.try_global::<KeptAway>();
+    let is_free = is_whole && !kept_away.is_some_and(|kept| (kept.0)(editor));
+    (is_note && is_free && is_live_preview_enabled(editor, cx)).then_some(note)
 }

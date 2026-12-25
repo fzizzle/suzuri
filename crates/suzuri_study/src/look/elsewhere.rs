@@ -618,6 +618,8 @@ impl NoteStudy {
         let Some(over) = source.draw(page, window, cx) else {
             return under;
         };
+        // The line and what is beside it take the whole page.
+        self.beside.push(page.text_bounds);
         let note = cx.weak_entity();
         let is_listening = self.is_elsewhere() && self.leaving.is_none();
         // A click on the thing goes there, and one beside it sends the look away.

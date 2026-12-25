@@ -443,6 +443,9 @@ pub(crate) struct NoteStudy {
     /// The pictures of pieces that the window may hold.
     painted: HashSet<SharedString>,
     window: Option<AnyWindowHandle>,
+    /// Where the last frame has something that reaches into the margin, or has a place for it. What
+    /// other layers have there keeps clear of that.
+    beside: Vec<Bounds<Pixels>>,
     _subscriptions: Vec<Subscription>,
     /// What was last drawn, and what has been thrown away.
     #[cfg(test)]
@@ -974,10 +977,10 @@ impl PageLayer for StudyLayer {
             .unwrap_or(false)
     }
 
-    fn drawn_beside(&self, cx: &App) -> Option<Bounds<Pixels>> {
+    fn drawn_beside(&self, cx: &App) -> Vec<Bounds<Pixels>> {
         self.0
-            .read_with(cx, |note, _| note.carrying.drawn_at())
-            .ok()?
+            .read_with(cx, |note, _| note.beside.clone())
+            .unwrap_or_default()
     }
 
     fn dismiss(&self, window: &mut Window, cx: &mut App) -> bool {
@@ -1051,6 +1054,7 @@ impl NoteStudy {
             watching_keys: Vec::new(),
             painted: HashSet::new(),
             window: None,
+            beside: Vec::new(),
             _subscriptions: subscriptions,
             #[cfg(test)]
             drawn: Vec::new(),
@@ -1753,6 +1757,7 @@ impl NoteStudy {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> LayerElements {
+        self.beside.clear();
         #[cfg(test)]
         {
             self.drawn.clear();
@@ -1776,6 +1781,7 @@ impl NoteStudy {
         let look = self.look.as_ref().filter(|look| look.opened.is_some());
         let presence = look.map_or(0., |look| look.presence.at(now));
         let under = self.draw_carried(page, presence, window, cx);
+        self.beside.extend(self.carrying.drawn_at());
         let over = self.draw_look(page, window, cx);
         let elements = LayerElements {
             over_page: match (under.over_page, over.over_page) {
@@ -2185,7 +2191,7 @@ impl NoteStudy {
             .why
             .clone()
             .zip(from)
-            .filter(|_| in_place.is_none() && why_opacity * presence > 0.)
+            .filter(|_| in_place.is_none())
             .and_then(|(why, from)| {
                 let reach = look.plan.as_ref().map(|(_, plan)| plan.reach());
                 let around = reason::Around {
@@ -2208,6 +2214,14 @@ impl NoteStudy {
             })
             // Where it stands under or over the row, the names take its place.
             .filter(|said| said.is_beside || look.naming.is_none());
+        // Its place is told before it comes, so that what stands there has gone by then.
+        self.beside.extend(
+            said.iter()
+                .filter(|said| said.is_beside)
+                .map(|said| said.bounds),
+        );
+        self.beside.extend(labels.iter().map(|(bounds, _)| *bounds));
+        let said = said.filter(|_| why_opacity * presence > 0.);
         let reason = said.map(|said| {
             strokes.extend(said.ground);
             (said.element, said.bounds)

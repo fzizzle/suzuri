@@ -168,6 +168,10 @@ pub(super) fn keep(
     cx: &mut Context<Editor>,
 ) {
     over_frames(editor, window, cx, move |editor, window, cx| {
+        // Text has come in meanwhile, and the editor sees to the page.
+        if editor.holds_line() {
+            return;
+        }
         let Some(bounds) = editor.last_bounds().copied() else {
             return;
         };

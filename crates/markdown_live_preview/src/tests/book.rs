@@ -900,6 +900,68 @@ async fn test_no_frame_jumps_when_formulas_are_typeset(cx: &mut TestAppContext) 
     }
 }
 
+/// Formulas are typeset, and before the page has settled text comes in above the line in the middle
+/// that nobody wrote here. That line stays, and not the one at the top.
+#[gpui::test]
+async fn test_text_that_comes_in_while_the_page_is_held_moves_no_line(cx: &mut TestAppContext) {
+    let lines = (0..80).map(|line| format!("The note has a line {line}.\n\n"));
+    let note = format!("# Pipes\n\n{}", lines.collect::<String>());
+    let mut vault = open(cx, &note, 1000.).await;
+    let editor = active(&mut vault);
+    editor.update_in(vault.cx, |editor, window, cx| {
+        editor.set_scroll_position(point(0., 40.), window, cx);
+    });
+    frames(&mut vault);
+    let y_of = |line: usize, vault: &mut Vault| {
+        let range = anchors(vault, &format!("The note has a line {line}."));
+        vault.cx.update(|_, cx| {
+            let thing = thing_containing(&editor, range, cx)?;
+            Some(bounds_of(&editor, &thing, cx)?.center().y)
+        })
+    };
+    let middle = editor.read_with(vault.cx, |editor, _| {
+        editor.last_bounds().expect("it is drawn").center().y
+    });
+    let drawn = (0..80).filter_map(|line| Some((line, y_of(line, &mut vault)?)));
+    let mut drawn = drawn.collect::<Vec<_>>();
+    drawn.sort_by_key(|(_, y)| (y.as_f32() - middle.as_f32()).abs() as u32);
+    let (line, before) = drawn[0];
+
+    let start = anchors(&mut vault, "The note has a line 3.").start;
+    TestAppContext::update(vault.cx, |cx| {
+        crate::reading::hold_page(&editor, cx, |editor, cx| {
+            let block = BlockProperties {
+                placement: BlockPlacement::Above(start),
+                height: Some(4),
+                style: BlockStyle::Fixed,
+                render: Arc::new(|_| gpui::Empty.into_any_element()),
+                priority: 0,
+            };
+            editor.insert_blocks([block], None, cx);
+        });
+    });
+    let above = anchors(&mut vault, &format!("The note has a line {}.", line - 2)).start;
+    editor.update(vault.cx, |editor, cx| {
+        editor.hold_line(false, cx);
+        editor.buffer().update(cx, |buffer, cx| {
+            buffer.edit([(above..above, "One.\n\nTwo.\n\nThree.\n\n")], None, cx);
+        });
+    });
+    for frame_number in 0..12 {
+        vault.cx.run_until_parked();
+        vault.cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let now = y_of(line, &mut vault).expect("the line is drawn");
+        assert!(
+            (now - before).abs() <= px(1.),
+            "frame {frame_number}: {now}, not {before}"
+        );
+        vault.cx.update(|window, cx| window.simulate_next_frame(cx));
+    }
+}
+
 fn keep_off_page(vault: &mut Vault, hidden: &[&str]) {
     let hidden = hidden.iter().map(|text| anchors(vault, text)).collect();
     let editor = active(vault);

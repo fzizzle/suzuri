@@ -845,6 +845,24 @@ async fn test_the_stand_is_not_there_with_an_exam(cx: &mut TestAppContext) {
     open_stand(cx);
     assert!(cx.debug_bounds("stand").is_none(), "it does not open");
 
+    // Nor while the note is written, when the exam has left the page and the note looks whole.
+    cx.dispatch_action(ToggleReadingMode);
+    draw(cx);
+    assert!(!note.read_with(cx, |note, _| is_reading(note)));
+    assert!(note.read_with(cx, |note, _| is_under_way(note)));
+    let is_offered =
+        cx.update(|window, cx| window.is_action_available(&suzuri_stand::TheStand, cx));
+    assert!(!is_offered);
+    open_stand(cx);
+    assert!(cx.debug_bounds("stand").is_none(), "nor from writing");
+    assert!(
+        !note.read_with(cx, |note, _| is_reading(note)),
+        "the view stays"
+    );
+    cx.dispatch_action(ToggleReadingMode);
+    draw(cx);
+    wait(Duration::from_secs(1), cx);
+
     // The keys are the exam's: after the last question Space brings the answers.
     let first = page(&note, cx);
     tap("down", cx);

@@ -1527,3 +1527,58 @@ async fn test_what_is_dropped_on_a_note_that_cannot_be_written_opens(cx: &mut Te
     assert!(takes_picture(&mut vault));
     assert!(text(&mut vault).contains("![](beam.png)"));
 }
+
+/// Two footnotes side by side are read by the grammar as one link with a name. Both have their
+/// mark, the kept answers and the others, and a click reaches each.
+#[gpui::test]
+async fn test_footnotes_beside_each_other_both_have_their_mark(cx: &mut TestAppContext) {
+    let note = "One claim:[^1][^2] here.\n\nThe face:[^sz-ask-1][^sz-ask-2]\n\n\
+                [^1]: the first\n[^2]: the second\n[^sz-ask-1]: the third\n\
+                [^sz-ask-2]: the fourth\n";
+    let mut vault = read(cx, &[("Note.md", note)], "Note.md").await;
+    let display =
+        |vault: &mut Vault| active(vault).update(vault.cx, |editor, cx| editor.display_text(cx));
+    let written = display(&mut vault);
+    assert!(written.contains("claim:⋯⋯ here"), "writing: {written}");
+    assert!(written.contains("face:⋯⋯"), "writing: {written}");
+
+    switch(&mut vault);
+    frames(&mut vault);
+    let shown = display(&mut vault);
+    assert!(shown.contains("claim:⋯⋯ here"), "reading: {shown}");
+    assert!(shown.contains("face:⋯⋯"), "reading: {shown}");
+
+    for (words, labels) in [
+        ("One claim", ["1", "2"]),
+        ("The face", ["sz-ask-1", "sz-ask-2"]),
+    ] {
+        let y = y_of(&mut vault, words) + 8.;
+        let mut reached = Vec::new();
+        for x in (0..400).step_by(3) {
+            active(&mut vault).update_in(vault.cx, |editor, window, cx| {
+                editor.change_selections(Default::default(), window, cx, |selections| {
+                    selections.select_ranges([MultiBufferOffset(0)..MultiBufferOffset(0)])
+                })
+            });
+            frames(&mut vault);
+            click(&mut vault, x as f32, y);
+            let at = active(&mut vault).update(vault.cx, |editor, cx| {
+                let snapshot = editor.display_snapshot(cx);
+                editor
+                    .selections
+                    .newest::<MultiBufferOffset>(&snapshot)
+                    .head()
+                    .0
+            });
+            if at > 0
+                && let Some(label) = labels
+                    .iter()
+                    .find(|label| note[at..].starts_with(&format!("[^{label}]:")))
+                && !reached.contains(label)
+            {
+                reached.push(label);
+            }
+        }
+        assert_eq!(reached, labels.to_vec(), "{words}");
+    }
+}

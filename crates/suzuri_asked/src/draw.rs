@@ -1,7 +1,7 @@
 //! Draws a question beside its line, or at the foot of a narrow page, and the
 //! answers that were kept.
 
-use std::time::Instant;
+use std::{ops::Range, time::Instant};
 
 use editor::{Editor, TextOverlayContext};
 use gpui::{
@@ -18,7 +18,7 @@ use theme::ActiveTheme as _;
 
 use crate::{
     AskHere, Confirm, Erase, LookThere, NextSign, PreviousSign, PutAway,
-    asked::{NoteAsked, Question, Stage, THREAD},
+    asked::{COME, GIVE_WAY, NoteAsked, Question, Stage, THREAD, lasting},
     light::Lit,
     motion::gently,
 };
@@ -143,9 +143,14 @@ impl NoteAsked {
             .question
             .as_ref()
             .or(self.going.as_ref().map(|(question, _)| question));
-        // What study carries waits in the same margin, and nothing is written over it.
-        let carried = drawn_beside(editor.read(cx), LayerOwner::Study, cx)
-            .map(|card| card.top() - room.top() - px(8.)..card.bottom() - room.top() + px(8.));
+        // Study has things in the same margin, and nothing is written over them. It has drawn
+        // this frame already.
+        let margin = room.left() + beside..room.left() + beside + width;
+        let mut taken = drawn_beside(editor.read(cx), LayerOwner::Study, cx)
+            .into_iter()
+            .filter(|thing| thing.left() < margin.end && margin.start < thing.right())
+            .map(|thing| thing.top() - room.top() - px(8.)..thing.bottom() - room.top() + px(8.))
+            .collect::<Vec<_>>();
         if let Some(question) = question {
             let shows = question.show.at(now);
             let dim = question.dim.at(now);
@@ -258,17 +263,12 @@ impl NoteAsked {
                 let least = px(12.);
                 let lowest = (room.size.height - height - px(16.)).max(least);
                 let first_line = pen.size * 1.36;
-                let mut top = (question.y - room.top() - first_line / 2.).clamp(least, lowest);
-                if let Some(card) = carried
-                    .as_ref()
-                    .filter(|card| top < card.end && card.start < top + height)
-                {
-                    top = if card.end <= lowest {
-                        card.end
-                    } else {
-                        (card.start - height).max(least)
-                    };
-                }
+                let home = (question.y - room.top() - first_line / 2.).clamp(least, lowest);
+                // Once it stands aside it stays there, also when its own place is free again.
+                let before = (home + question.aside.get()).clamp(least, lowest);
+                let clear = clear_place(before, home, height, least..lowest, &taken);
+                let top = clear.unwrap_or(before);
+                question.aside.set(top - home);
                 let slide = px(-8.) * (1. - shows);
                 box_at = is_open.then_some(top - px(8.)..top + height + px(8.));
                 things.push(
@@ -276,6 +276,8 @@ impl NoteAsked {
                         .absolute()
                         .left(beside + slide)
                         .top(top)
+                        // Nowhere is there room, and it has to be read.
+                        .when(clear.is_none(), |words| words.bg(page_color))
                         .opacity(shows)
                         .into_any_element(),
                 );
@@ -296,18 +298,10 @@ impl NoteAsked {
                 );
             }
         }
+        taken.extend(box_at);
         if is_wide {
             things.extend(self.draw_kept(
-                &pen,
-                editor,
-                room,
-                beside,
-                width,
-                [box_at, carried],
-                now,
-                &mut moves,
-                window,
-                cx,
+                &pen, editor, room, beside, width, &taken, now, &mut moves, window, cx,
             ));
         }
         self.painted.extend(painted);
@@ -464,14 +458,16 @@ impl NoteAsked {
 
     /// The answers that were kept, each at the line it was asked at, one under the
     /// other. They step aside for an open question.
+    /// Each stands by its line. Where something else stands it fades away for as long as that is
+    /// there, and it never moves.
     fn draw_kept(
-        &self,
+        &mut self,
         pen: &Pen,
         editor: &Entity<Editor>,
         room: Bounds<Pixels>,
         left: Pixels,
         width: Pixels,
-        taken: [Option<std::ops::Range<Pixels>>; 2],
+        taken: &[Range<Pixels>],
         now: Instant,
         moves: &mut bool,
         window: &mut Window,
@@ -484,7 +480,7 @@ impl NoteAsked {
             .as_ref()
             .is_some_and(|question| question.visit.is_some());
         let drawn = editor.read(cx).drawn_text();
-        for line in &self.kept {
+        for line in &mut self.kept {
             let bounds = match (&line.thing, &drawn) {
                 (Some(thing), _) => bounds_of(editor, thing, cx),
                 _ => None,
@@ -513,14 +509,17 @@ impl NoteAsked {
             let beside = bounds.center().y.min(bounds.top() + self.line_height / 2.);
             let top = (beside - room.top() - first_line / 2.).max(floor);
             floor = top + height + px(10.);
-            let is_hidden = taken
-                .iter()
-                .flatten()
-                .any(|taken| top < taken.end && taken.start < top + height);
-            if is_hidden || is_away {
+            let (clear, lasts) = if is_free(top, height, taken) {
+                (1., COME)
+            } else {
+                (0., GIVE_WAY)
+            };
+            line.clear.go(clear, now, lasting(lasts, cx), now);
+            *moves |= line.show.moves(now) || line.clear.moves(now);
+            let clear = line.clear.at(now);
+            if clear <= 0. || is_away {
                 continue;
             }
-            *moves |= line.show.moves(now);
             let shows = line.show.at(now);
             lines.push(
                 build(window, cx)
@@ -528,12 +527,44 @@ impl NoteAsked {
                     .absolute()
                     .left(left - px(5.) * (1. - shows))
                     .top(top)
-                    .opacity(shows)
+                    .opacity(shows * clear)
                     .into_any_element(),
             );
         }
         lines
     }
+}
+
+fn is_free(top: Pixels, height: Pixels, taken: &[Range<Pixels>]) -> bool {
+    // Room that is exactly as high is enough.
+    let slack = px(0.1);
+    taken
+        .iter()
+        .all(|taken| top + slack >= taken.end || taken.start + slack >= top + height)
+}
+
+/// Where something of this height stands clear of what is `taken`: where it was, or else in its own
+/// place, or the nearest below that, or the nearest above.
+fn clear_place(
+    before: Pixels,
+    home: Pixels,
+    height: Pixels,
+    room: Range<Pixels>,
+    taken: &[Range<Pixels>],
+) -> Option<Pixels> {
+    let below = taken.iter().map(|taken| taken.end);
+    let below = below.filter(|top| *top >= home && *top <= room.end);
+    let above = taken.iter().map(|taken| taken.start - height);
+    let above = above.filter(|top| *top <= home && *top >= room.start);
+    let mut below = below.collect::<Vec<_>>();
+    below.sort_by(|a, b| a.as_f32().total_cmp(&b.as_f32()));
+    let mut above = above.collect::<Vec<_>>();
+    above.sort_by(|a, b| b.as_f32().total_cmp(&a.as_f32()));
+    [before, home]
+        .into_iter()
+        .chain(below)
+        .chain(above)
+        .find(|top| is_free(*top, height, taken))
 }
 
 /// Out to the place, a moment there, and back.

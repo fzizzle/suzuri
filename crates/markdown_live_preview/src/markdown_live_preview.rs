@@ -79,6 +79,8 @@ pub use page_layer::{
     is_partly_off_page, layer_takes_click, light_formulas, note_editors, ranges_kept_from_view,
     set_page_layer, text_column, text_font,
 };
+/// For a picture of a note that another crate draws, so that the lamp lights it as on the page.
+pub use pdf_viewer::lamp_pictures::paint_figure;
 pub use question_strip::{Question, questions as note_questions};
 pub use reading::{is_page_on_its_way, uncover};
 use reading::{
@@ -13476,6 +13478,15 @@ impl Extraction<'_> {
                         let range = self.anchor_range(content);
                         self.code.push(range);
                     }
+                }
+                // Footnotes side by side, `[^1][^2]`, are a link with a name to the grammar.
+                // As a link, the brackets would be hidden with all that is between them.
+                "full_reference_link"
+                    if self.text.get(node.byte_range()).is_some_and(|source| {
+                        source.starts_with("[^") || source.contains("][^")
+                    }) =>
+                {
+                    push_children(node, &mut stack);
                 }
                 "inline_link" | "full_reference_link" | "collapsed_reference_link" => {
                     let mut open_bracket = None;

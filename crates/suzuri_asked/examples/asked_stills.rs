@@ -1,7 +1,9 @@
 //! Asks about signs of an invented note without a window on the desktop, and
 //! keeps the pictures: by night, by day and in a narrow window.
 //!
-//!     asked_stills <folder> [narrow]
+//!     asked_stills <folder> [narrow|margin]
+//!
+//! `margin` draws what a look of study has beside the page, with a kept answer and a question.
 
 use std::{
     cell::RefCell,
@@ -66,6 +68,40 @@ const NOTE: &str = indoc! {r"
     \tau = \frac{m c}{h A}, \qquad T(t) = T_a + \Delta T \, e^{-t / \tau}
     $$
 "};
+
+/// The reason for its second formula is far below, and an answer is kept to the words before that.
+fn tank() -> String {
+    let start = indoc! {r"
+        # Filling a tank
+
+        Two pipes bring water in, and a little of it leaks away again.
+
+        **Step 1.** Both pipes count:
+
+        $$
+        q = a + b
+        $$
+
+        **Step 2.** Put in what is known:[^sz-ask-1]
+
+        $$
+        q = a + b = 12 k + r
+        $$
+    "};
+    let filler = (1..30).map(|day| format!("\nOn day {day} the tank was full before noon.\n"));
+    let filler = filler.collect::<String>();
+    format!(
+        "{start}{filler}\nThe second pipe brings what the first one leaves.\n\n[^sz-ask-1]: $r$ is what runs in through the second pipe while the first one is open, and nobody has measured it again since the new valve was put in\n"
+    )
+}
+
+const TANK_STUDY: &str = r#"{"study": 1,
+    "list": ["q  all the water of one hour", "r  what runs in through the second pipe", "k  the pressure in the first pipe"],
+    "rows": [
+        {"row": "@1{q} = @2{a} + @3{b}"},
+        {"row": "@1{q} = @2{a} + @3{b} = 12 k + @new{r}", "why": "The second pipe brings what the first one leaves.", "under": 2}
+    ]
+}"#;
 
 fn markdown_inline_lang() -> Arc<Language> {
     Arc::new(Language::new(
@@ -265,7 +301,12 @@ fn main() -> Result<()> {
 
     let study = json!({ "study": 1, "list": [r"\tau  time for most of the way down"] });
     let fs = FakeFs::new(cx.background_executor().clone());
-    let files = json!({ "Plate.md": NOTE, "Plate.study": study.to_string() });
+    let files = json!({
+        "Plate.md": NOTE,
+        "Plate.study": study.to_string(),
+        "Tank.md": tank(),
+        "Tank.study": TANK_STUDY,
+    });
     let task = cx.background_executor().spawn({
         let (fs, notes) = (fs.clone(), notes.clone());
         async move { fs.insert_tree(notes, files).await }
@@ -299,9 +340,13 @@ fn main() -> Result<()> {
     });
     drive(&mut cx, worktree)?;
 
-    let is_narrow = std::env::args().nth(2).as_deref() == Some("narrow");
+    let part = std::env::args().nth(2);
+    let is_narrow = part.as_deref() == Some("narrow");
+    let is_margin = part.as_deref() == Some("margin");
     let size = if is_narrow {
         size(px(640.), px(720.))
+    } else if is_margin {
+        size(px(1320.), px(614.))
     } else {
         size(px(1252.), px(614.))
     };
@@ -316,8 +361,31 @@ fn main() -> Result<()> {
         note: None,
     };
     studio.wear("Suzuri Dark");
-    studio.read(&notes.join("Plate.md"))?;
     let hold = HOLD.as_millis() as u64;
+    if is_margin {
+        studio.read(&notes.join("Tank.md"))?;
+        studio.go_on(600);
+        studio.keep("m1-kept.png")?;
+        let formula = studio.formula(1);
+        studio.point_at(formula.center());
+        studio.key("space");
+        studio.go_on(hold + 1500);
+        studio.keep("m2-a-reason-comes.png")?;
+        studio.key("enter");
+        studio.let_go("space");
+        studio.key("?");
+        studio.key("r");
+        studio.key("enter");
+        studio.go_on(1200);
+        studio.keep("m3-asked-beside-the-look.png")?;
+        studio.key("escape");
+        studio.key("escape");
+        studio.key("escape");
+        studio.go_on(1200);
+        studio.keep("m4-the-page-again.png")?;
+        return Ok(());
+    }
+    studio.read(&notes.join("Plate.md"))?;
     if is_narrow {
         let formula = studio.formula(0);
         studio.point_at(formula.center());
