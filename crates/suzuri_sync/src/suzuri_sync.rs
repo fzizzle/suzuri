@@ -1480,6 +1480,30 @@ mod tests {
         assert!(!has_conflict_markers("plain text"));
     }
 
+    /// Pulling joins what two computers wrote line by line, and a derivation has many lines. Two
+    /// rows of one are joined without a conflict, to a formula that nobody wrote. When syncing no
+    /// longer does that, this test has to be turned round.
+    #[test]
+    fn today_git_joins_two_rows_of_one_derivation() {
+        let base = "$$\n\\begin{aligned}\nM &= q L^2 / 2 \\\\\n  &= 50 \\\\\nS &= M / W\n\\end{aligned}\n$$\n";
+        let here = base.replace("q L^2 / 2", "q L^2 / 8");
+        let there = base.replace("S &= M / W", "S &= 50 / W");
+        let folder = tempfile::tempdir().expect("temp dir");
+        for (name, text) in [("base", base), ("here", &here), ("there", &there)] {
+            std::fs::write(folder.path().join(name), text).expect("written");
+        }
+        #[allow(clippy::disallowed_methods)]
+        let output = std::process::Command::new("git")
+            .current_dir(folder.path())
+            .args(["merge-file", "-p", "here", "base", "there"])
+            .output()
+            .expect("git runs");
+        assert!(output.status.success(), "it is no conflict");
+        let joined = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(joined, here.replace("S &= M / W", "S &= 50 / W"));
+        assert!(!has_conflict_markers(&joined));
+    }
+
     #[test]
     fn commit_message_names_a_single_file() {
         assert_eq!(
