@@ -6,7 +6,7 @@
 use std::{ops::Range, sync::Arc};
 
 use collections::HashMap;
-use gpui::{Context, Pixels};
+use gpui::{App, Context, Pixels};
 use multi_buffer::{Anchor, ToPoint as _};
 use sum_tree::Bias;
 
@@ -91,6 +91,7 @@ impl RowLayout {
             &line_style_map,
             &spaces,
             self.block_heights.as_deref(),
+            self.opening,
         ));
         let maps = RowMaps {
             line_styles: Arc::new(line_style_map),
@@ -166,25 +167,40 @@ fn row_extents(
     line_styles: &LineStyleMap,
     spaces: &[(DisplayRow, RowSpace)],
     block_heights: Option<&HashMap<CustomBlockId, f64>>,
+    opening: Option<(Anchor, f32)>,
 ) -> Vec<(f64, f64, f64)> {
     // The sort is stable and an extent that starts inside another is dropped, so the blocks come
     // first.
     let mut extents = Vec::new();
-    if let Some(block_heights) = block_heights.filter(|heights| !heights.is_empty()) {
+    // The room under a block is part of the rows that it takes up.
+    let opening = opening.and_then(|(anchor, height)| {
+        let point = anchor.to_point(snapshot.buffer_snapshot());
+        let point = snapshot.wrap_snapshot.make_wrap_point(point, Bias::Right);
+        let row = snapshot.to_block_point(point).row();
+        let is_in_block = snapshot.is_block_line(row);
+        is_in_block.then_some((row, f64::from(height)))
+    });
+    let block_heights = block_heights.filter(|heights| !heights.is_empty());
+    if block_heights.is_some() || opening.is_some() {
         let end = snapshot.max_point().row() + BlockRow(1);
         extents.extend(
             snapshot
                 .blocks_in_range(BlockRow(0)..end)
                 .filter_map(|(row, block)| {
-                    let Block::Custom(custom) = block else {
-                        return None;
+                    let rows = block.height();
+                    let below = opening
+                        .filter(|(at, _)| (row.0..row.0 + rows).contains(&at.0))
+                        .map(|(_, height)| height);
+                    let own = match (block, block_heights) {
+                        (Block::Custom(custom), Some(heights)) => heights.get(&custom.id).copied(),
+                        _ => None,
                     };
-                    let height = *block_heights.get(&custom.id)?;
-                    (block.height() > 0 && height > 0.0).then_some((
-                        f64::from(row.0),
-                        f64::from(block.height()),
-                        height,
-                    ))
+                    let own = own.filter(|height| *height > 0.0);
+                    if rows == 0 || (own.is_none() && below.is_none()) {
+                        return None;
+                    }
+                    let height = own.unwrap_or(f64::from(rows)) + below.unwrap_or_default();
+                    Some((f64::from(row.0), f64::from(rows), height))
                 }),
         );
     }
@@ -331,7 +347,7 @@ impl Editor {
 
     /// Opens the page under the line at an anchor, by a height in rows, for something that is drawn
     /// there for a while. It comes on top of the room that the line has anyway, and there is one in
-    /// an editor. A row that a block takes the place of has none.
+    /// an editor. Where a block takes the place of the line, it opens under all of the block.
     pub fn set_opening(&mut self, opening: Option<(Anchor, f32)>, cx: &mut Context<Self>) {
         if self
             .display_map
@@ -339,6 +355,11 @@ impl Editor {
         {
             cx.notify();
         }
+    }
+
+    /// What [`Editor::set_opening`] was given last. It may be somebody else's by now.
+    pub fn opening(&self, cx: &App) -> Option<(Anchor, f32)> {
+        self.display_map.read(cx).row_layout.opening
     }
 
     /// Draws custom blocks at the height of what is in them, instead of rounding it up to whole
@@ -536,6 +557,47 @@ mod tests {
         assert_eq!(heights(cx), [px(1.), px(4.5), px(1.)]);
         editor.update(cx, |editor, cx| editor.set_opening(None, cx));
         assert_eq!(heights(cx), [px(1.); 3]);
+    }
+
+    /// Whether or not blocks are drawn at their own height.
+    #[gpui::test]
+    fn test_an_opening_under_a_block_is_below_all_of_it(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+        let (editor, cx) = cx.add_window_view(|window, cx| {
+            let buffer = MultiBuffer::build_simple("one\nblock\nof two\nlast", cx);
+            Editor::new(EditorMode::full(), buffer, None, window, cx)
+        });
+        let end = editor.update(cx, |editor, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let (first, last) = (line(1, &snapshot), line(2, &snapshot));
+            let block = BlockProperties {
+                placement: BlockPlacement::Replace(first.start..=last.end),
+                height: Some(3),
+                style: BlockStyle::Fixed,
+                render: std::sync::Arc::new(|_| div().h(px(30.)).into_any_element()),
+                priority: 0,
+            };
+            editor.insert_blocks([block], None, cx);
+            last.end
+        });
+        let last_line = |cx: &mut VisualTestContext| {
+            let map = drawn(&editor, cx);
+            let last = map.snapshot.max_point().row();
+            map.snapshot.visual_y_for_row(last.as_f64())
+        };
+        for is_exact in [false, true] {
+            editor.update(cx, |editor, cx| {
+                editor.set_exact_block_heights(is_exact, cx);
+                editor.set_opening(None, cx);
+            });
+            let closed = last_line(cx);
+            editor.update(cx, |editor, cx| editor.set_opening(Some((end, 2.5)), cx));
+            assert!((last_line(cx) - closed - 2.5).abs() < 0.01, "{is_exact}");
+            assert_eq!(
+                editor.read_with(cx, |editor, cx| editor.opening(cx)),
+                Some((end, 2.5))
+            );
+        }
     }
 
     #[gpui::test]
