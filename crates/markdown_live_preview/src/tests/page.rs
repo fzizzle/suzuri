@@ -2,7 +2,8 @@ use std::{cell::RefCell, time::Duration};
 
 use super::*;
 use crate::{
-    LayerElements, LayerOwner, PageLayer, Thing, ThingKind, bounds_of, formulas_on_page,
+    LayerElements, LayerOwner, PageLayer, Thing, ThingKind, bounds_of, figures_on_page,
+    formulas_on_page,
     reading::{ToggleReadingMode, measures::Measures, selected_on_page},
     set_page_layer, thing_at, thing_containing, thing_nearest, thing_of_attention, tinted_boxes,
 };
@@ -1303,4 +1304,35 @@ async fn test_the_formulas_of_a_page_are_told_with_the_paper_under_them(cx: &mut
         });
         assert!(text.contains(formula.source.trim().lines().next().unwrap_or_default()));
     }
+}
+
+#[gpui::test]
+async fn test_the_figures_of_a_page_are_the_svg_pictures(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("a folder");
+    let figure = directory.path().join("rod.svg");
+    std::fs::write(
+        &figure,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="80"><path d="M0 0H200V80z"/></svg>"#,
+    )
+    .expect("the figure can be written");
+    let note = format!(
+        "Beforeˇ\n\n![rod|300]({})\n\n{}\n\nAfter",
+        figure.display(),
+        picture(&directory)
+    );
+    let mut cx = open(&note, cx).await;
+    cx.cx.simulate_resize(size(px(1400.), px(1200.)));
+    press(&mut cx, ToggleReadingMode);
+    draw(&mut cx);
+    let editor = cx.editor.clone();
+    let figures = cx.cx.update(|_, cx| figures_on_page(&editor, cx));
+
+    // The photo beside it is none.
+    let [only] = figures.as_slice() else {
+        panic!("one figure, not {figures:?}");
+    };
+    assert_eq!(only.file.file_name(), figure.file_name());
+    assert_near(only.picture.size.width, px(300.));
+    assert_near(only.picture.size.height, px(120.));
+    assert!(only.seen.contains(&only.picture.center()));
 }

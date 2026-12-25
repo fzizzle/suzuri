@@ -4,7 +4,7 @@
 //! worked out when something is asked for: finding a thing reads the whole
 //! note, while [`bounds_of`] looks only at what is on screen.
 
-use std::{ops::Range, sync::Arc};
+use std::{ops::Range, path::Path, sync::Arc};
 
 use collections::HashMap;
 use editor::{
@@ -24,9 +24,9 @@ use parking_lot::Mutex;
 use text::Bias;
 
 use crate::{
-    AppliedBlock, BlockMarker, BlockRenderKind, CalloutParent, CalloutSyntax, LivePreviewAddon,
-    MATH_LAYOUT_EM, MathCache, MathEntry, callout_body, parse_frontmatter_properties,
-    plain_quote_body, quarto_callout_body, quote_line_prefix_len,
+    AppliedBlock, BlockMarker, BlockRenderKind, CalloutParent, CalloutSyntax, IMAGE_BORDER,
+    LivePreviewAddon, MATH_LAYOUT_EM, MathCache, MathEntry, callout_body, note_files,
+    parse_frontmatter_properties, plain_quote_body, quarto_callout_body, quote_line_prefix_len,
     reading::{is_reading, marks_result, page::background, selected_on_page},
     sheet::pieces,
 };
@@ -209,16 +209,34 @@ pub fn formulas_on_page(editor: &Entity<Editor>, cx: &App) -> Vec<FormulaOnPage>
     let Some(page) = Page::new(editor, cx) else {
         return Vec::new();
     };
-    let Some(mut seen) = page.drawn.as_ref().map(|drawn| drawn.bounds()) else {
+    let Some(seen) = page.seen() else {
         return Vec::new();
     };
-    let top = page.addon.question_strip.covered().min(seen.size.height);
-    seen.origin.y += top;
-    seen.size.height -= top;
-    seen.size.height -= page.addon.covered_foot.get().min(seen.size.height);
     let mut formulas = page.formulas(&editor.downgrade(), seen);
     formulas.sort_by(|a, b| a.range.start.cmp(&b.range.start, &page.snapshot));
     formulas
+}
+
+/// An SVG shown as a picture on lines of its own, where it was drawn last, for a layer that
+/// draws a part of it again on top.
+#[derive(Clone, Debug)]
+pub struct FigureOnPage {
+    pub file: Arc<Path>,
+    /// The picture itself, with what of it is out of sight.
+    pub picture: Bounds<Pixels>,
+    /// The part of the window in which the note is seen.
+    pub seen: Bounds<Pixels>,
+}
+
+/// The figures that were drawn last, those in callouts and quotes too. Photos are not among them.
+pub fn figures_on_page(editor: &Entity<Editor>, cx: &App) -> Vec<FigureOnPage> {
+    let Some(page) = Page::new(editor, cx) else {
+        return Vec::new();
+    };
+    let Some(seen) = page.seen() else {
+        return Vec::new();
+    };
+    page.figures(seen)
 }
 
 /// The tinted boxes that were drawn last, an outer one before those in it.
@@ -856,6 +874,50 @@ impl<'a> Page<'a> {
     }
 
     /// See [`formulas_on_page`]. `editor` draws this page.
+    /// The text area without what a question at its top and a bar at its foot cover.
+    fn seen(&self) -> Option<Bounds<Pixels>> {
+        let mut seen = self.drawn.as_ref()?.bounds();
+        let top = self.addon.question_strip.covered().min(seen.size.height);
+        seen.origin.y += top;
+        seen.size.height -= top;
+        seen.size.height -= self.addon.covered_foot.get().min(seen.size.height);
+        Some(seen)
+    }
+
+    fn figures(&self, seen: Bounds<Pixels>) -> Vec<FigureOnPage> {
+        let mut figures = self
+            .drawn_blocks()
+            .filter_map(|(applied, place)| {
+                let BlockRenderKind::Image { .. } = &applied.kind else {
+                    return None;
+                };
+                if applied.held || self.is_covered(&applied.range.start) {
+                    return None;
+                }
+                let Some(note_files::Lookup::Found(file)) = &applied.image_file else {
+                    return None;
+                };
+                let is_figure = file
+                    .extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"));
+                // Inside the frame that is there for a selected picture.
+                let around = place.ink?;
+                is_figure.then(|| FigureOnPage {
+                    file: file.as_path().into(),
+                    picture: Bounds::from_corners(
+                        around.origin + point(IMAGE_BORDER, IMAGE_BORDER),
+                        around.bottom_right() - point(IMAGE_BORDER, IMAGE_BORDER),
+                    ),
+                    seen,
+                })
+            })
+            .collect::<Vec<_>>();
+        for body in self.drawn_bodies() {
+            figures.extend(body.page.figures(seen));
+        }
+        figures
+    }
+
     fn formulas(&self, editor: &WeakEntity<Editor>, seen: Bounds<Pixels>) -> Vec<FormulaOnPage> {
         let paper = background(editor, self.cx);
         let mut formulas = self
