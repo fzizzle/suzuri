@@ -383,7 +383,7 @@ impl TheLine {
         };
         let deed = shown.wish.deed;
         let note = self.page.as_ref().map(|page| &page.note);
-        let below = self.page.as_ref().map(|page| page.anchor);
+        let below = self.page.as_ref().map(|page| page.cover_from);
         match wishes::grant(deed, note, below, window, cx) {
             Outcome::Granted(granted) => self.granted = Some((deed, granted)),
             Outcome::Nothing(why) => shown.nothing = Some(why),
@@ -693,6 +693,9 @@ impl TheLine {
             granted.keep(deed, self.fs.clone(), cx);
             if let Some(page) = &mut self.page {
                 page.is_laid_out_anew |= matches!(deed, Deed::Letters(_) | Deed::Width(_));
+                if deed == Deed::Cover {
+                    page.forget_choice();
+                }
             }
             self.leave(window, cx);
         } else if wishes::is_seen(deed) {
@@ -905,6 +908,9 @@ impl TheLine {
                 granted.keep(deed, self.fs.clone(), cx);
                 if let Some(page) = &mut self.page {
                     page.is_laid_out_anew |= matches!(deed, Deed::Letters(_) | Deed::Width(_));
+                    if deed == Deed::Cover {
+                        page.forget_choice();
+                    }
                 }
                 self.leave(window, cx);
             } else {

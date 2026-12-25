@@ -13,7 +13,8 @@ use gpui::{
 use indoc::indoc;
 use language::{Language, LanguageConfig};
 use markdown_live_preview::{
-    ToggleSheet, bounds_of, cached_display_formula, covered_from,
+    ToggleSheet, bounds_of, cached_display_formula, choose_row, chosen_row, covered_from,
+    lay_sheet,
     reading::{ToggleReadingMode, is_reading},
     thing_containing,
 };
@@ -946,4 +947,178 @@ async fn test_a_step_that_fits_has_no_mark(cx: &mut TestAppContext) {
         assert_eq!(cx.debug_bounds("stand-left-out"), None);
     }
     assert!(cx.debug_bounds("stand-result").is_some(), "the last result");
+}
+
+fn choose_text(note: &Entity<Editor>, needle: &str, cx: &mut VisualTestContext) {
+    let range = note.read_with(cx, |note, cx| {
+        let snapshot = note.buffer().read(cx).snapshot(cx);
+        let start = snapshot
+            .text()
+            .find(needle)
+            .expect("the text is in the note");
+        let start = snapshot.anchor_after(MultiBufferOffset(start));
+        start..start
+    });
+    let chosen = cx.update(|window, cx| choose_row(note, range, window, cx));
+    assert!(chosen, "could not choose {needle}");
+    draw(cx);
+}
+
+fn chosen_text(note: &Entity<Editor>, cx: &mut VisualTestContext) -> Option<String> {
+    note.read_with(cx, |note, cx| {
+        let row = chosen_row(note)?;
+        let snapshot = note.buffer().read(cx).snapshot(cx);
+        Some(snapshot.text_for_range(row.range.clone()).collect())
+    })
+}
+
+fn has_row_line(note: &Entity<Editor>, needle: &str, cx: &mut VisualTestContext) -> bool {
+    let range = note.read_with(cx, |note, cx| {
+        let snapshot = note.buffer().read(cx).snapshot(cx);
+        let start = snapshot
+            .text()
+            .find(needle)
+            .expect("the text is in the note");
+        let start = snapshot.anchor_after(MultiBufferOffset(start));
+        start..start
+    });
+    let row = cx
+        .update(|_, cx| {
+            let thing = thing_containing(note, range, cx)?;
+            bounds_of(note, &thing, cx)
+        })
+        .expect("the row is drawn");
+    cx.update(|window, cx| {
+        let accent = theme::ActiveTheme::theme(cx).colors().text_accent;
+        let scale = window.scale_factor();
+        window
+            .painted_quads()
+            .iter()
+            .filter(|quad| quad.background == accent.into())
+            .any(|quad| {
+                let left = px(quad.bounds.origin.x.0 / scale);
+                let top = px(quad.bounds.origin.y.0 / scale);
+                let width = px(quad.bounds.size.width.0 / scale);
+                let height = px(quad.bounds.size.height.0 / scale);
+                width <= px(3.)
+                    && left <= row.left()
+                    && row.left() - left <= px(20.)
+                    && (top - row.top()).abs() <= px(4.)
+                    && (height - row.size.height).abs() <= px(4.)
+            })
+    })
+}
+
+#[gpui::test]
+async fn test_f9_opens_at_the_step_with_the_chosen_row(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let note = desk.read("Rod.md", cx).await;
+
+    // Step 1 is in the upper half, but a chosen row in step 3 decides.
+    choose_text(&note, r"u = \varepsilon L", cx);
+    open_stand(cx);
+    assert_eq!(shown(cx), (vec![3], false, false));
+    key("escape", cx);
+
+    // Lay a sheet after step 1 (covering steps 2 and 3).
+    let after_step_1 = ROD.find("is a megapascal.").expect("end of step 1");
+    note.update_in(cx, |note, window, cx| {
+        let snapshot = note.buffer().read(cx).snapshot(cx);
+        let below = snapshot.anchor_after(MultiBufferOffset(after_step_1));
+        lay_sheet(note, below, window, cx);
+    });
+    draw(cx);
+    assert!(covered(&note, cx).is_some());
+
+    // Choosing a row in step 1 beats the sheet lying further down.
+    choose_text(&note, r"\sigma = \frac{F}{S}", cx);
+    open_stand(cx);
+    assert_eq!(shown(cx), (vec![1], false, false));
+    key("escape", cx);
+
+    // Without a chosen row the sheet still decides.
+    key("escape", cx);
+    assert_eq!(chosen_text(&note, cx), None);
+    assert!(covered(&note, cx).is_some());
+    open_stand(cx);
+    assert_eq!(shown(cx), (vec![2], false, false));
+    key("escape", cx);
+
+    // A pointer on step 1 does not beat the sheet.
+    let step_1_formula = cx.update(|_, cx| {
+        let snapshot = note.read(cx).buffer().read(cx).snapshot(cx);
+        let start = snapshot
+            .text()
+            .find(r"\sigma = \frac{F}{S}")
+            .expect("step 1 formula");
+        let start = snapshot.anchor_after(MultiBufferOffset(start));
+        let thing = thing_containing(&note, start..start, cx).expect("a formula");
+        bounds_of(&note, &thing, cx).expect("drawn")
+    });
+    cx.simulate_mouse_move(step_1_formula.center(), None, gpui::Modifiers::none());
+    draw(cx);
+    open_stand(cx);
+    assert_eq!(shown(cx), (vec![2], false, false));
+    key("escape", cx);
+
+    // Without a sheet or choice, the row under the pointer beats the upper half.
+    cx.dispatch_action(ToggleSheet);
+    draw(cx);
+    assert_eq!(covered(&note, cx), None);
+    open_stand(cx);
+    assert_eq!(shown(cx), (vec![1], false, false), "upper half is step 1");
+    key("escape", cx);
+    let step_2_formula = cx.update(|_, cx| {
+        let snapshot = note.read(cx).buffer().read(cx).snapshot(cx);
+        let start = snapshot
+            .text()
+            .find(r"\varepsilon = \frac{\sigma}{E}")
+            .expect("step 2 formula");
+        let start = snapshot.anchor_after(MultiBufferOffset(start));
+        let thing = thing_containing(&note, start..start, cx).expect("a formula");
+        bounds_of(&note, &thing, cx).expect("drawn")
+    });
+    cx.simulate_mouse_move(step_2_formula.center(), None, gpui::Modifiers::none());
+    draw(cx);
+    open_stand(cx);
+    assert_eq!(shown(cx), (vec![2], false, false));
+    key("escape", cx);
+}
+
+#[gpui::test]
+async fn test_the_choice_is_there_after_the_stand(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let note = desk.read("Rod.md", cx).await;
+
+    let step_2 = r"\varepsilon = \frac{\sigma}{E}";
+    choose_text(&note, step_2, cx);
+    assert!(chosen_text(&note, cx).is_some_and(|text| text.contains(step_2)));
+    assert!(has_row_line(&note, step_2, cx), "the line shows before F9");
+
+    // While the stand is open the line is hidden.
+    open_stand(cx);
+    assert_eq!(shown(cx), (vec![2], false, false));
+    assert!(
+        !has_row_line(&note, step_2, cx),
+        "the line is hidden on the stand"
+    );
+
+    // Closing without laying a sheet leaves the choice and brings the line back.
+    key("escape", cx);
+    assert!(!is_open(cx));
+    assert_eq!(covered(&note, cx), None);
+    assert!(chosen_text(&note, cx).is_some_and(|text| text.contains(step_2)));
+    assert!(
+        has_row_line(&note, step_2, cx),
+        "the line is back after Esc"
+    );
+
+    // Closing after uncovering lays a sheet, which lets go of the row.
+    open_stand(cx);
+    tap(cx);
+    key("escape", cx);
+    assert!(!is_open(cx));
+    assert!(covered(&note, cx).is_some());
+    assert_eq!(chosen_text(&note, cx), None);
+    assert!(!has_row_line(&note, step_2, cx));
 }
