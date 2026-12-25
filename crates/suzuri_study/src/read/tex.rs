@@ -305,6 +305,13 @@ impl<'a> Shapes<'a> {
     }
 }
 
+/// The tokens by which two formulas are the same.
+pub(super) fn plain(source: &str) -> Vec<&str> {
+    let mut key = Vec::new();
+    push_plain(source, 0, source.len(), &mut key);
+    key
+}
+
 /// The plain tokens of `source[from..to]`: commands and single characters,
 /// without spaces and without the `>` at the start of a line.
 fn push_plain<'a>(source: &'a str, from: usize, to: usize, key: &mut Vec<&'a str>) {
