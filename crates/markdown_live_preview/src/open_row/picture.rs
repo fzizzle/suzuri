@@ -450,7 +450,7 @@ pub(crate) fn draw(
             }
         })
         .on_mouse_move({
-            let (note, range) = (note.clone(), range.clone());
+            let range = range.clone();
             move |event, window, cx| {
                 if event.pressed_button == Some(MouseButton::Left) {
                     note.update(cx, |editor, cx| drag(editor, &range, event, window, cx))

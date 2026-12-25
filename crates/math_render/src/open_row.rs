@@ -795,7 +795,7 @@ fn groups(text: &str) -> Vec<Group> {
             }
             _ if is_after_script => groups.push(Group {
                 inner: word.clone(),
-                outer: word.clone(),
+                outer: word,
                 is_braced: false,
                 is_argument: true,
             }),

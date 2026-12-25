@@ -724,7 +724,7 @@ async fn test_the_text_is_that_of_an_ordinary_editor(cx: &mut TestAppContext, mu
     go_behind("4 k", 0, &mut cx);
     let (first_text, first_head) = (text(&mut cx), head(&mut cx));
     let mut keys = vec![Key::GoTo(first_head)];
-    let mut texts = vec![first_text.clone()];
+    let mut texts = vec![first_text];
     for _ in 0..300 {
         let Some(open) = now(&mut cx) else {
             // It went out into the text.
