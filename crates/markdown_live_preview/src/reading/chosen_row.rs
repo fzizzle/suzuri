@@ -437,12 +437,15 @@ fn has_mouse(editor: &Entity<Editor>, position: Point<Pixels>, cx: &App) -> bool
 fn press(editor: &Entity<Editor>, event: &MouseDownEvent, window: &mut Window, cx: &mut App) {
     let at = event.position;
     let is_on_page = is_on_page(editor.read(cx), window);
-    let is_ours = is_on_page
+    let is_click = is_on_page
         && event.button == MouseButton::Left
         && !event.modifiers.modified()
-        && has_mouse(editor, at, cx);
+        && !page_layer::any_takes_click(editor.read(cx), at, cx);
+    // While something that is open keeps the line where it is, a click chooses no row. It can
+    // still be one on the row that is chosen.
+    let is_ours = is_click && has_mouse(editor, at, cx);
     editor.update(cx, |editor, cx| {
-        let row = is_ours.then(|| row_at(editor, at, cx)).flatten();
+        let row = is_click.then(|| row_at(editor, at, cx)).flatten();
         let was_chosen = row
             .as_ref()
             .zip(chosen_row(editor))
