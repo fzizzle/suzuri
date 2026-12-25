@@ -121,6 +121,21 @@ pub(crate) fn blank_rows_of_only_environment(source: &str) -> Option<Vec<bool>> 
     is_only_environment.then(|| rows.iter().map(|row| row.blank).collect())
 }
 
+/// The rows of a formula that is one [`ROW_ENVIRONMENTS`] environment and
+/// nothing else, each as the places of its cells, empty ones included.
+pub(crate) fn rows_of_whole(source: &str) -> Option<(&str, Vec<Vec<Range<usize>>>)> {
+    let Rows {
+        environment,
+        rows,
+        is_only_environment,
+    } = parse_rows(source)?;
+    let end = rows.last()?.cells.last()?.end;
+    let is_whole = source.trim_start().starts_with(r"\begin")
+        && source[end..].trim_end() == format!(r"\end{{{environment}}}");
+    (is_only_environment && is_whole)
+        .then(|| (environment, rows.into_iter().map(|row| row.cells).collect()))
+}
+
 fn written_rows(rows: &[Row]) -> impl Iterator<Item = usize> {
     rows.iter()
         .enumerate()

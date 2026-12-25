@@ -35,6 +35,7 @@ mod cover_rows;
 mod font_spacing;
 mod literal_text;
 mod number_check;
+mod open_row;
 mod pieces;
 mod row_places;
 mod sign_places;
@@ -42,6 +43,7 @@ mod units;
 
 pub use cover_rows::{cover_rows, row_count, row_starts};
 pub use number_check::{NumberMismatch, check_numbers, count_checked_pairs};
+pub use open_row::{Caret, DrawnRow, OpenRows, RowKind, WrittenRow, draw_row, rows_to_open};
 pub use pieces::{Area, Pieces, Sign, cut};
 pub use row_places::RowPlace;
 pub use sign_places::source_position;
@@ -210,14 +212,10 @@ fn svg_of(display_list: &DisplayList, theme: &MathTheme, weight_em: f64) -> Stri
 
 /// The rows of a formula, measured from the top left of its picture.
 fn rows_in_picture(source: &str, root: &LayoutBox, display_list: &DisplayList) -> Vec<RowPlace> {
-    let edge = EDGE_EM as f32;
-    let mut rows = row_places::row_places(source, root, display_list);
-    for row in &mut rows {
-        row.top_em += edge;
-        row.bottom_em += edge;
-        row.left_em += edge;
-    }
-    rows
+    row_places::row_places(source, root, display_list)
+        .into_iter()
+        .map(|row| row.moved(EDGE_EM as f32))
+        .collect()
 }
 
 /// Margin around the typesetter's box on every side, in em, drawn as part of
