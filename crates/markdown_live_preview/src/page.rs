@@ -25,9 +25,13 @@ use text::Bias;
 
 use crate::{
     AppliedBlock, BlockMarker, BlockRenderKind, CalloutParent, CalloutSyntax, IMAGE_BORDER,
-    LivePreviewAddon, MATH_LAYOUT_EM, MathCache, MathEntry, callout_body, note_files,
-    parse_frontmatter_properties, plain_quote_body, quarto_callout_body, quote_line_prefix_len,
-    reading::{self, is_reading, marks_result, page::background, selected_on_page},
+    LivePreviewAddon, MATH_LAYOUT_EM, MathCache, MathEntry, callout_body, cell_math_ranges,
+    note_files, parse_frontmatter_properties, plain_quote_body, quarto_callout_body,
+    quote_line_prefix_len,
+    reading::{
+        self, chosen_row, is_reading, marks_result, measures::Measures, page::background,
+        selected_on_page,
+    },
     sheet::pieces,
 };
 
@@ -115,9 +119,14 @@ pub fn thing_nearest(editor: &Entity<Editor>, window_y: Pixels, cx: &App) -> Opt
 
 /// What the reader is at: the selected picture, else the table with the
 /// selected cell, else what the cursor is in or the selection covers. A note
-/// that is read shows no cursor, so there it is what is selected or was just
-/// found. `None` when that is not on screen.
+/// that is read shows no cursor, so there it is the chosen row, or what is selected
+/// or was just found. `None` when that is not on screen.
 pub fn thing_of_attention(editor: &Entity<Editor>, cx: &mut App) -> Option<Thing> {
+    if let Some(row) = chosen_row(editor.read(cx))
+        && bounds_of(editor, row, cx).is_some()
+    {
+        return Some(row.clone());
+    }
     let selected = editor.update(cx, |editor, cx| selected_on_page(editor, cx));
     let page = Page::new(editor, cx)?;
     if is_reading(editor.read(cx)) && selected.is_none() && !marks_result(editor.read(cx)) {
@@ -755,21 +764,47 @@ struct FormulaRows {
 
 impl FormulaRows {
     fn bounds(&self, index: usize, ink: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
-        let place = self.rows.get(..self.shown)?.get(index)?.place;
+        self.rows
+            .get(..self.shown)?
+            .get(index)
+            .map(|row| self.bounds_of(row, ink))
+    }
+
+    /// Also of one that the sheet covers.
+    fn bounds_of(&self, row: &FormulaRow, ink: Bounds<Pixels>) -> Bounds<Pixels> {
+        let place = row.place;
         let em = ink.size.width / self.width_em.max(0.01);
         let left = em * place.left_em;
-        Some(Bounds::new(
+        Bounds::new(
             ink.origin + point(left, em * place.top_em),
             size(
                 (ink.size.width - left).max(px(0.)),
                 em * (place.bottom_em - place.top_em),
             ),
-        ))
+        )
     }
 }
 
+/// A row of a formula, as something in the note.
+struct RowOfFormula {
+    row: Thing,
+    /// Unless the formula is out of sight.
+    bounds: Option<Bounds<Pixels>>,
+    /// Whether the sheet leaves it showing.
+    is_shown: bool,
+}
+
+/// Where the line beside a row that can be chosen has its place.
+pub(crate) struct RowLinePlace {
+    /// What is in sight of the row. A text begins where its column does.
+    pub row: Bounds<Pixels>,
+    pub page_left: Pixels,
+    /// Where the reason ends that stands before a formula.
+    pub reason_right: Option<Pixels>,
+}
+
 /// An editor's text with its widgets, as it is now and as it was drawn last.
-struct Page<'a> {
+pub(crate) struct Page<'a> {
     editor_id: EntityId,
     addon: &'a LivePreviewAddon,
     snapshot: MultiBufferSnapshot,
@@ -785,7 +820,7 @@ impl<'a> Page<'a> {
     }
 
     /// For an editor that is being updated, which cannot be read through its entity.
-    fn of(editor_id: EntityId, editor: &'a Editor, cx: &'a App) -> Option<Self> {
+    pub(crate) fn of(editor_id: EntityId, editor: &'a Editor, cx: &'a App) -> Option<Self> {
         Some(Self {
             editor_id,
             addon: editor.addon::<LivePreviewAddon>()?,
@@ -1452,6 +1487,177 @@ impl<'a> Page<'a> {
             })
             .filter(|thing| !self.is_covered(&thing.range.start))
             .collect()
+    }
+
+    /// The row that can be chosen at a position in the window: one of a formula, or a text with a
+    /// formula in it. `None` beside the column.
+    pub(crate) fn row_at(&self, position: Point<Pixels>) -> Option<Thing> {
+        let drawn = self.drawn.as_ref()?;
+        let left = drawn.text_left();
+        let width = Measures::new(self.cx)
+            .column()
+            .text_width(drawn.bounds().size.width);
+        if !(left..left + width).contains(&position.x) || !self.seen()?.contains(&position) {
+            return None;
+        }
+        let thing = self.thing_at(position)?;
+        if thing.kind != ThingKind::Formula {
+            return self.can_be_chosen(&thing).then_some(thing);
+        }
+        // Between two of its rows, or in the space around it.
+        let nearest = self
+            .rows_of(&thing)
+            .into_iter()
+            .filter_map(|row| {
+                let bounds = row.bounds?;
+                let distance = (bounds.top() - position.y).max(position.y - bounds.bottom());
+                Some((distance, row))
+            })
+            .min_by_key(|(distance, _)| *distance);
+        match nearest {
+            Some((_, nearest)) => nearest.is_shown.then_some(nearest.row),
+            None => Some(thing),
+        }
+    }
+
+    /// The row that can be chosen and holds this place of the note. It need not be on screen, but
+    /// see [`thing_containing`].
+    pub(crate) fn row_holding(&self, position: &Anchor) -> Option<Thing> {
+        let offset = position.to_offset(&self.snapshot).0;
+        let thing = self.containing(offset..offset)?;
+        if thing.kind != ThingKind::Formula {
+            return self.can_be_chosen(&thing).then_some(thing);
+        }
+        // Before the first of its rows.
+        let first = self.rows_of(&thing).into_iter().next();
+        Some(first.map_or(thing, |first| first.row))
+    }
+
+    fn can_be_chosen(&self, thing: &Thing) -> bool {
+        match thing.kind {
+            ThingKind::Formula | ThingKind::FormulaRow { .. } => true,
+            ThingKind::Text => !cell_math_ranges(&self.text_of(thing)).is_empty(),
+            _ => false,
+        }
+    }
+
+    /// What is written in it, without the space around that.
+    pub(crate) fn text_of(&self, thing: &Thing) -> String {
+        self.source(self.offsets(&thing.range)).trim().to_string()
+    }
+
+    /// The rows of a formula if they can be told apart, also those that the sheet covers.
+    fn rows_of(&self, formula: &Thing) -> Vec<RowOfFormula> {
+        if let Some((body, formula)) = self.in_body(formula) {
+            return body
+                .page
+                .rows_of(&formula)
+                .into_iter()
+                .filter_map(|row| {
+                    Some(RowOfFormula {
+                        row: body.thing_outside(row.row)?,
+                        ..row
+                    })
+                })
+                .collect();
+        }
+        let Some((applied, rows)) = self
+            .formula_around(&formula.range)
+            .and_then(|applied| Some((applied, self.formula_rows(applied)?)))
+        else {
+            return Vec::new();
+        };
+        let ink = self.place(applied).and_then(|place| place.ink);
+        rows.rows
+            .iter()
+            .enumerate()
+            .map(|(index, row)| RowOfFormula {
+                row: self.thing(row.range.clone(), row_kind(index)),
+                bounds: ink.map(|ink| rows.bounds_of(row, ink)),
+                is_shown: index < rows.shown,
+            })
+            .collect()
+    }
+
+    /// The drawn formula that holds all of `range`.
+    fn formula_around(&self, range: &Range<Anchor>) -> Option<&'a AppliedBlock> {
+        let range = self.offsets(range);
+        self.addon.applied_blocks.iter().find(|applied| {
+            let block = self.offsets(&applied.range);
+            matches!(applied.kind, BlockRenderKind::Math { .. })
+                && block.start <= range.start
+                && range.end <= block.end
+        })
+    }
+
+    /// The drawn callout or quote that `thing` is a part of, and what it is there.
+    fn in_body(&self, thing: &Thing) -> Option<(Body<'a>, Thing)> {
+        let range = self.offsets(&thing.range);
+        let body = self.drawn_bodies().find(|body| {
+            let block = self.offsets(&body.parent.range);
+            block.start <= range.start && range.end <= block.end && block != range
+        })?;
+        let inside = body.thing_inside(thing)?;
+        Some((body, inside))
+    }
+
+    /// `None` while nothing of the row is in sight.
+    pub(crate) fn row_line_place(&self, row: &Thing) -> Option<RowLinePlace> {
+        let seen = self.seen()?;
+        let mut bounds = self.visible_bounds(row)?.intersect(&seen);
+        if bounds.size.height <= px(0.5) {
+            return None;
+        }
+        if row.kind == ThingKind::Text {
+            let left = self.column_left(row)?;
+            bounds.size.width = (bounds.right() - left).max(px(0.));
+            bounds.origin.x = left;
+        }
+        Some(RowLinePlace {
+            row: bounds,
+            page_left: seen.left(),
+            reason_right: self.reason_before(row, bounds),
+        })
+    }
+
+    fn column_left(&self, text: &Thing) -> Option<Pixels> {
+        match self.in_body(text) {
+            Some((body, text)) => body.page.column_left(&text),
+            None => Some(self.drawn.as_ref()?.text_left()),
+        }
+    }
+
+    /// Where the reason at the left of a formula ends, at the height of `bounds`.
+    fn reason_before(&self, row: &Thing, bounds: Bounds<Pixels>) -> Option<Pixels> {
+        if row.kind == ThingKind::Text {
+            return None;
+        }
+        if let Some((body, row)) = self.in_body(row) {
+            return body.page.reason_before(&row, bounds);
+        }
+        let formula = self.formula_around(&row.range)?.range.start;
+        let reason = self.addon.reading.book.beside(&formula, &self.snapshot)?;
+        let reason = self.text_bounds(reason)?;
+        let is_beside = reason.top() < bounds.bottom()
+            && bounds.top() < reason.bottom()
+            && reason.right() <= bounds.left();
+        is_beside.then(|| reason.right())
+    }
+
+    /// From where to where a formula or a row of one is drawn, with what of it is out of sight.
+    /// `None` for a text.
+    pub(crate) fn height_of_formula(&self, row: &Thing) -> Option<Range<Pixels>> {
+        if row.kind == ThingKind::Text {
+            return None;
+        }
+        if let Some((body, row)) = self.in_body(row) {
+            return body.page.height_of_formula(&row);
+        }
+        let bounds = match row.kind {
+            ThingKind::FormulaRow { .. } => self.row_bounds(&row.range),
+            _ => self.whole_bounds(&row.range),
+        }?;
+        Some(bounds.top()..bounds.bottom())
     }
 
     fn last_line_before(&self, end: usize) -> Option<Thing> {

@@ -7,6 +7,7 @@
 mod behaviour;
 pub(crate) mod book;
 pub(crate) mod callout;
+mod chosen_row;
 mod edge;
 mod journey;
 mod light;
@@ -40,6 +41,10 @@ pub(crate) use behaviour::{
     register as register_keys, selected_for_search,
 };
 pub use callout::{CalloutLook, callout_look};
+pub use chosen_row::{
+    MeantBy, RowMeant, choose_row, chosen_row, let_go_of_row, row_meant, was_pressed_when_chosen,
+};
+pub(crate) use chosen_row::{init, register as register_row};
 pub(crate) use edge::{covered, draw as draw_edge, register as register_edge};
 #[cfg(test)]
 pub(crate) use journey::covers_lines;
@@ -160,6 +165,7 @@ pub(crate) struct NoteReading {
     page: page::PageState,
     pub(crate) book: book::Book,
     edge: edge::Edge,
+    pub(crate) chosen_row: chosen_row::ChosenRow,
 }
 
 impl NoteReading {
@@ -417,6 +423,7 @@ fn changed(editor: &mut Editor, reading: bool, cx: &mut Context<Editor>) {
     }
     page::changed(editor, reading, cx);
     edge::changed(editor, cx);
+    chosen_row::changed(editor, cx);
     tell_bodies(editor, reading, cx);
 }
 

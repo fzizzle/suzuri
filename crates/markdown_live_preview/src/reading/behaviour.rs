@@ -241,6 +241,22 @@ fn glide(editor: &mut Editor, lines: f64, window: &mut Window, cx: &mut Context<
     }
 }
 
+/// Glides by so many lines from where the page is now, wherever it was gliding to.
+pub(super) fn glide_only(
+    editor: &mut Editor,
+    lines: f64,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    if let Some(glide) = editor
+        .addon_mut::<LivePreviewAddon>()
+        .and_then(|addon| addon.reading.glide.as_mut())
+    {
+        glide.remaining = 0.;
+    }
+    glide(editor, lines, window, cx);
+}
+
 fn glide_on(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     let now = cx.background_executor().now();
     let Some(addon) = editor
