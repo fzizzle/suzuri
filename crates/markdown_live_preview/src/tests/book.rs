@@ -957,3 +957,49 @@ async fn test_what_is_kept_off_the_page_is_no_step(cx: &mut TestAppContext) {
     assert_eq!(set_steps(&mut vault).len(), steps.len());
     assert!(fourth > 0);
 }
+
+/// Where the reason that begins with these words begins.
+fn reason_left(vault: &mut Vault, words: &str) -> Pixels {
+    place_of(vault, words).left()
+}
+
+#[gpui::test]
+async fn test_a_kept_answer_leaves_the_page_set_as_it_was(cx: &mut TestAppContext) {
+    let reason = "**Step 3.** The outer fibre is half the height away:";
+    let with_mark = |mark: &str, definition: &str| {
+        let marked = format!("{reason}{mark}");
+        format!("{}\n{definition}\n", EXERCISE.replace(reason, &marked))
+    };
+    let set_of = |set: Vec<TestStep>| {
+        set.into_iter()
+            .map(|step| (step.line, step.form, step.axis, step.drawn))
+            .collect::<Vec<_>>()
+    };
+    let mut vault = open(cx, EXERCISE, 1400.).await;
+    let before = set_of(set_steps(&mut vault));
+    let left = reason_left(&mut vault, "The outer fibre");
+
+    let kept = with_mark(
+        "[^sz-ask-1]",
+        "[^sz-ask-1]: $c$ is the distance to the fibre",
+    );
+    let editor = active(&mut vault);
+    editor.update_in(vault.cx, |editor, window, cx| {
+        editor.set_text(kept, window, cx)
+    });
+    frames(&mut vault);
+    assert_eq!(set_of(set_steps(&mut vault)), before);
+    assert!((reason_left(&mut vault, "The outer fibre") - left).abs() < px(0.5));
+
+    let ordinary = with_mark("[^1]", "[^1]: from the neutral axis");
+    editor.update_in(vault.cx, |editor, window, cx| {
+        editor.set_text(ordinary, window, cx)
+    });
+    frames(&mut vault);
+    let third = EXERCISE[..EXERCISE.find(r"c = \frac{h}{2}").expect("it is there")]
+        .matches('\n')
+        .count() as u32
+        - 1;
+    let now = set_steps(&mut vault);
+    assert!(now.iter().all(|step| step.line != third), "{now:?}");
+}

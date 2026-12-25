@@ -12,6 +12,8 @@
 //! - It is short, no more than [`LONGEST_REASON`] letters, and says one thing: one sentence, after
 //!   a label in bold such as **Step 2.** or **Step 2, solve for the force.** if it has one. Nothing
 //!   else in it is bold, as a definition is.
+//! - The mark of an answer that was kept, a footnote whose name begins with `sz-ask-`, does not
+//!   count: not against it being a reason, nor for its length, its end or its label.
 //! - It leads on to the formula: it has such a label, or ends with a colon, a comma or no mark at
 //!   all. A whole sentence with its full stop leads on only when it stands on the line right above
 //!   the formula, or tells what is done, as "Divide both sides by two." does, in English or in
@@ -225,6 +227,8 @@ struct Room {
     /// From the top of a line to its baseline.
     baseline: Pixels,
     space: Pixels,
+    /// Whether the marks of kept answers take room in the reasons.
+    counts_marks: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -258,9 +262,11 @@ enum Piece {
     Text(String),
     /// A formula.
     Drawn(Pixels),
+    /// The mark of a kept answer. It takes room, but says nothing.
+    Mark(Pixels),
 }
 
-/// What a formula counts as among the bytes of a reason.
+/// What a formula or a mark counts as among the bytes of a reason.
 const DRAWN_LEN: usize = 3;
 
 impl Reason {
@@ -270,7 +276,7 @@ impl Reason {
         let pieces = self.pieces.iter().filter_map(|piece| {
             let len = match piece {
                 Piece::Text(text) => text.len(),
-                Piece::Drawn(_) => DRAWN_LEN,
+                Piece::Drawn(_) | Piece::Mark(_) => DRAWN_LEN,
             };
             let from = range.start.clamp(start, start + len) - start;
             let to = range.end.clamp(start, start + len) - start;
@@ -278,6 +284,7 @@ impl Reason {
             match piece {
                 Piece::Text(text) => text.get(from..to).map(|text| Piece::Text(text.into())),
                 Piece::Drawn(width) => (from < to).then_some(Piece::Drawn(*width)),
+                Piece::Mark(width) => (from < to).then_some(Piece::Mark(*width)),
             }
         });
         Self {
@@ -370,6 +377,7 @@ impl Room {
             em: text_size * look.formula_scale(cx),
             baseline: (measures.line_height() - ascent - descent) / 2. + ascent,
             space: space_width(text_size, cx).max(px(0.5)),
+            counts_marks: true,
         })
     }
 
@@ -400,6 +408,10 @@ impl Room {
             .chain(reason.pieces.iter().map(|piece| match piece {
                 Piece::Text(text) => LineFragment::text(text),
                 Piece::Drawn(width) => LineFragment::element(*width, DRAWN_LEN),
+                Piece::Mark(width) => {
+                    let width = if self.counts_marks { *width } else { px(0.) };
+                    LineFragment::element(width, DRAWN_LEN)
+                }
             }))
             .collect::<Vec<_>>();
         wrapper
@@ -847,18 +859,34 @@ impl Book {
         } else {
             columns
         };
-        let mut lowest: Option<(Pixels, Vec<Step>)> = None;
+        // Where the reasons begin is chosen as if no answer had been kept, so that keeping one
+        // does not move them.
+        let has_marks = derivation
+            .iter()
+            .filter_map(|candidate| candidate.reason.as_ref())
+            .flat_map(|reason| &reason.pieces)
+            .any(|piece| matches!(piece, Piece::Mark(_)));
+        let unmarked = Room {
+            counts_marks: false,
+            ..room
+        };
+        let mut lowest: Option<(Pixels, Option<(u32, Pixels)>, Vec<Step>)> = None;
         for columns in columns {
-            let set = room.set(derivation, &ways, columns, cuts, snapshot, cx);
+            let set = unmarked.set(derivation, &ways, columns, cuts, snapshot, cx);
             if let Some((height, steps)) = set
                 && lowest
                     .as_ref()
-                    .is_none_or(|(lowest, _)| height < *lowest - px(1.))
+                    .is_none_or(|(lowest, ..)| height < *lowest - px(1.))
             {
-                lowest = Some((height, steps));
+                lowest = Some((height, columns, steps));
             }
         }
-        lowest.map(|(_, steps)| steps)
+        let (_, columns, steps) = lowest?;
+        if has_marks {
+            let set = room.set(derivation, &ways, columns, cuts, snapshot, cx);
+            return set.map(|(_, steps)| steps);
+        }
+        Some(steps)
     }
 }
 
@@ -1369,6 +1397,23 @@ impl<'a> Paragraphs<'a> {
                     seen.extend(std::iter::repeat_n('x', letters));
                     pieces.push(Piece::Drawn(layout.width));
                 }
+                InlineKind::Footnote {
+                    label,
+                    is_definition: false,
+                } if label.starts_with("sz-ask-") => {
+                    let name = label.replacen("sz-ask-", "?", 1);
+                    let text_system = cx.text_system();
+                    let font = text_system.resolve_font(&Look::Reading.font(cx));
+                    // As it is drawn: the short name, smaller than the text.
+                    let size = measures.text_size() * 0.75;
+                    let width = name.chars().fold(px(0.), |width, sign| {
+                        width
+                            + text_system
+                                .advance(font, size, sign)
+                                .map_or(size / 2., |advance| advance.width)
+                    });
+                    pieces.push(Piece::Mark(width));
+                }
                 _ => return None,
             }
             if label_end.is_some_and(|end| marker.end >= end) && label == 0 {
@@ -1663,6 +1708,8 @@ pub(crate) mod testing {
         pub(crate) axis: Option<f32>,
         pub(crate) drawn: Option<SharedString>,
         pub(crate) scale: f32,
+        /// Whether only what follows the label is in quiet ink.
+        pub(crate) quiet_from: bool,
     }
 
     pub(crate) fn steps(editor: &Editor, cx: &App) -> Vec<TestStep> {
@@ -1703,6 +1750,11 @@ pub(crate) mod testing {
                     axis,
                     drawn,
                     scale: step.scale,
+                    quiet_from: step.quiet_from.zip(step.reason.as_ref()).is_some_and(
+                        |(quiet, reason)| {
+                            quiet.to_offset(&snapshot) > reason.start.to_offset(&snapshot)
+                        },
+                    ),
                 }
             })
             .collect()
