@@ -794,6 +794,7 @@ fn main() {
         markdown_export::init(cx);
         markdown_writing::init(cx);
         suzuri_disk_changes::init(cx);
+        suzuri_line::init(cx); // SUZURI
         suzuri_recent_files::init(cx);
         suzuri_recovery::init(cx);
         suzuri_sync::init(cx);
