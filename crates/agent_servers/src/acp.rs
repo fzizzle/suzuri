@@ -791,10 +791,14 @@ fn is_disconnect_error(error: &anyhow::Error) -> bool {
 
 /// Agents report `-32002` for a session that is already gone, which `session/close` and
 /// `session/delete` treat as success.
-fn is_resource_not_found(error: &anyhow::Error) -> bool {
-    error
-        .downcast_ref::<agent_client_protocol::Error>()
-        .is_some_and(|error| error.code == agent_client_protocol::ErrorCode::RESOURCE_NOT_FOUND)
+/// SUZURI: the conversation view asks this too, about the error of `load_session`. Everyone
+/// who loads one session shares the load, and gets its error in an `Arc`.
+pub fn is_resource_not_found(error: &anyhow::Error) -> bool {
+    let error = error
+        .downcast_ref::<Arc<anyhow::Error>>()
+        .map_or(error, |shared| shared.as_ref());
+    acp_thread::ProtocolErrorInfo::from_error(error)
+        .is_some_and(|error| error.code == i32::from(acp_v2::ErrorCode::ResourceNotFound))
 }
 
 fn map_acp_error(err: agent_client_protocol::Error) -> anyhow::Error {

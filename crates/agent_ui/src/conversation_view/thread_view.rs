@@ -959,20 +959,33 @@ pub fn open_markdown_in_workspace(
 }
 
 impl ThreadView {
-    pub(super) fn snapshot_recovery(&self, cx: &App) -> Option<ThreadRecovery> {
+    /// SUZURI: also when they have not arrived.
+    pub(super) fn has_messages(&self, cx: &App) -> bool {
         let thread = self.thread.read(cx);
-        if !thread.uses_reported_activity() || !thread.is_observation_closed() {
-            return None;
-        }
+        !thread.is_draft_thread()
+            || !self.message_queue.is_empty()
+            || thread.recoverable_submissions().next().is_some()
+    }
+
+    pub(super) fn unsent_content(&self, cx: &App) -> Vec<acp_v2::ContentBlock> {
         let editor = self.message_editor.read(cx);
-        let draft = if editor.editor().read(cx).read_only(cx) {
-            thread
+        if editor.editor().read(cx).read_only(cx) {
+            self.thread
+                .read(cx)
                 .draft_prompt()
                 .map(<[_]>::to_vec)
                 .unwrap_or_else(|| editor.draft_content_blocks_snapshot(cx))
         } else {
             editor.draft_content_blocks_snapshot(cx)
-        };
+        }
+    }
+
+    pub(super) fn snapshot_recovery(&self, cx: &App) -> Option<ThreadRecovery> {
+        let thread = self.thread.read(cx);
+        if !thread.uses_reported_activity() || !thread.is_observation_closed() {
+            return None;
+        }
+        let draft = self.unsent_content(cx);
         Some(ThreadRecovery {
             session_id: thread.session_id().clone(),
             work_dirs: thread.work_dirs().cloned(),

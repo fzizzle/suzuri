@@ -13,7 +13,7 @@ path = "src/suzuri_voice.rs"
 doctest = false
 
 [features]
-test-support = ["db/test-support"]
+test-support = ["db/test-support", "suzuri_claude/test-support"]
 
 [dependencies]
 anyhow.workspace = true
@@ -37,12 +37,10 @@ settings.workspace = true
 sha2.workspace = true
 similar.workspace = true
 smol.workspace = true
+suzuri_claude.workspace = true
 suzuri_voice_helper.workspace = true
-task.workspace = true
-tempfile.workspace = true
 util.workspace = true
 uuid.workspace = true
-which.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
@@ -62,4 +60,6 @@ indoc.workspace = true
 language_model = { workspace = true, features = ["test-support"] }
 pretty_assertions.workspace = true
 rand.workspace = true
+suzuri_claude = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
 util = { workspace = true, features = ["test-support"] }

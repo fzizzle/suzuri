@@ -18834,6 +18834,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "suzuri_claude"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "futures 0.3.34",
+ "gpui",
+ "indoc",
+ "libc",
+ "log",
+ "parking_lot",
+ "pretty_assertions",
+ "serde",
+ "serde_json",
+ "smol",
+ "task",
+ "tempfile",
+ "util",
+ "which",
+]
+
+[[package]]
 name = "suzuri_clock"
 version = "0.1.0"
 dependencies = [
@@ -19357,12 +19379,11 @@ dependencies = [
  "sha2 0.10.9",
  "similar",
  "smol",
+ "suzuri_claude",
  "suzuri_voice_helper",
- "task",
  "tempfile",
  "util",
  "uuid",
- "which",
 ]
 
 [[package]]

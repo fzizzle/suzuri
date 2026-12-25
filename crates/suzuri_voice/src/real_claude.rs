@@ -4,23 +4,32 @@
 //! the lines. `a_talk` and `a_practice` cost about 0.10 dollars each, the others
 //! nothing. Read the answers too, for not all that matters is checked:
 //!
-//! `cargo test -p suzuri_voice --lib claude_code::tests::real -- --ignored --nocapture --test-threads 1`
+//! `cargo test -p suzuri_voice --lib real_claude -- --ignored --nocapture --test-threads 1`
 
-use std::time::Instant;
+use std::{
+    path::PathBuf,
+    process::Command,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
-use gpui::TestAppContext;
+use futures::StreamExt as _;
+use gpui::{BackgroundExecutor, TestAppContext};
 use pretty_assertions::assert_eq;
 
-use super::*;
 use crate::{
+    claude_code::{find, folder_for_running, open_program},
     context::{Figure, NoteSource, Rows, Selected, Situation, TalkContext},
     language::language_of,
-    partner::{ModelChoice, Question},
+    partner::{
+        Message, MessagePart, ModelChoice, Partner, PartnerEvent, PartnerEvents, Picture, Problem,
+        Question, TurnId,
+    },
     reply::{Part, Reply, Sentence},
 };
 use suzuri_voice_helper::protocol::Language;
 
-const NOTE: &str = include_str!("real_note.md");
+const NOTE: &str = include_str!("real_claude/note.md");
 /// Stands in a file that the note names after an `@`.
 const SECRET: &str = "marmalade";
 
@@ -68,10 +77,8 @@ impl Session {
             .or(ModelChoice::ClaudeByLength.claude_model(opening.note_bytes))
             .expect("a model of Claude")
             .to_string();
-        let folder = empty_folder(folder_for_running(), util::paths::home_dir());
         let started = Instant::now();
-        let (partner, events) =
-            cx.update(|cx| open_with(Some(command), folder, &model, opening, cx));
+        let (partner, events) = cx.update(|cx| open_program(command, &model, opening, cx));
         Self {
             partner,
             events,

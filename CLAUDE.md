@@ -95,6 +95,7 @@ The fork's own changes are small and additive:
 | In a note, `>` or a fence at the start of a line does not close the fold above it. `test_a_folded_line_shows_and_is_cut_without_the_widget_below` fails if a merge drops it | `crates/editor/src/display_map.rs` (`closing_bracket_indent_len`) |
 | Editable preview navigation | `crates/editor/src/editor.rs` (`RowMotion`, `Addon::blocks_to_reveal_before`; the logic lives in the addon), `crates/vim/src/motion.rs`, `crates/vim/src/vim.rs` (Vim motions bypass editor actions) |
 | Open Thread in Claude Code: hands a Claude Agent thread to `claude --resume <session-id>` in a terminal tab, with install guidance when the CLI is missing | `crates/agent_ui/src/suzuri_open_in_claude_code.rs`, `crates/agent_ui/src/agent_panel.rs` (menu entry), `crates/agent_ui/src/agent_ui.rs` (module) |
+| An agent chat that is gone: agents keep no empty chats, so asking for one again ended in "Failed to Launch" for good. An empty one is replaced by a new chat without a word, with the unsent text; one with messages says "This chat is gone." and offers a new chat. Every other load error stays as upstream has it | `crates/agent_servers/src/acp.rs` (`is_resource_not_found`), `crates/agent_ui/src/conversation_view.rs` (`ServerState::ChatIsGone`, `last_seen`, `begin_anew`), `crates/agent_ui/src/conversation_view/thread_view.rs` |
 | Markdown attachments: drag-and-drop and clipboard paste | `crates/editor/src/items.rs` |
 | Project panel header (file/sort/refresh/collapse) and typeset preview menu entry | `crates/project_panel/src/project_panel.rs` |
 | Built-in markdown-oxide language server | `crates/languages/src/markdown_oxide.rs`, `crates/languages/src/lib.rs` |
@@ -496,7 +497,9 @@ does not ask whether an action is available.
 which has no window, no clock and no network: inputs go in, outputs come out.
 `suzuri_voice_ui/src/talking.rs` carries them out, and `apply.rs` is the only file that
 knows both the talk and the page. What the student reads is in `sentences.rs`, what
-Claude reads in `suzuri_voice/src/context.rs` and `instructions.md`.
+Claude reads in `suzuri_voice/src/context.rs` and `instructions.md`. The program of
+Claude is started and understood in `suzuri_claude`, a small crate without sound, which
+also asks it a single question (`ask_once`).
 
 **Upstream APIs it stands on.** `Workspace::register_action_renderer` carries the
 commands and also the listeners for Shift (`ShiftWatch::watch_window` in `shift.rs`),
@@ -537,7 +540,7 @@ app opens the microphone, so only the app needs the entitlement for it.
 **Tests that no ordinary run includes.**
 
 - The real Claude Code. Two of these cost about 0.10 dollars each:
-  `SUZURI_REAL_CLAUDE=1 cargo test -p suzuri_voice --lib claude_code::tests::real -- --ignored --nocapture --test-threads 1`.
+  `SUZURI_REAL_CLAUDE=1 cargo test -p suzuri_voice --lib real_claude -- --ignored --nocapture --test-threads 1`.
   Run them when `instructions.md` or the lines of Claude Code change, and read the answers.
 - The real engines, only on GitHub: the job `voice-helper` in
   `.github/workflows/suzuri-study-linux.yml` and in `suzuri-study-mac.yml` runs the
