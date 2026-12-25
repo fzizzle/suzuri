@@ -6113,6 +6113,17 @@ impl Window {
         self.reap_dropped_svgs();
     }
 
+    /// How many pictures of SVGs are held, for a test that old ones are thrown away.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn svgs_held(&self) -> usize {
+        let mut held = 0;
+        self.sprite_atlas.remove_where(&mut |key| {
+            held += usize::from(matches!(key, AtlasKey::Svg(_)));
+            false
+        });
+        held
+    }
+
     /// Removes the dropped pictures that neither the last frame nor the one being
     /// drawn shows. A view that is reused copies its sprites from the last frame,
     /// so the two scenes say all there is to know.
