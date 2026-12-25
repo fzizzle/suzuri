@@ -6,6 +6,7 @@
 
 use super::*;
 use std::sync::atomic::AtomicUsize;
+use workspace::{ItemId, WorkspaceId};
 
 const PATH: &str = path!("/notes/note.md");
 
@@ -663,24 +664,30 @@ async fn a_full_disk_leaves_the_old_note_and_is_told(cx: &mut TestAppContext) {
     assert!(names.count() <= 3, "nothing is left beside the note");
 }
 
-/// A file that cannot be read when the program starts, as after a power cut that left nothing but
-/// zeros in it, or one blamed for two crashes. The tab is left out, and the unsaved text that was
-/// kept for it is cleaned away.
-#[gpui::test]
-async fn today_unsaved_text_goes_with_a_file_that_cannot_be_read(cx: &mut TestAppContext) {
+/// A program that has started again, and a tab that was open with something unsaved.
+struct Started {
+    project: Entity<Project>,
+    workspace: Entity<Workspace>,
+    tab: (WorkspaceId, ItemId),
+    cx: VisualTestContext,
+}
+
+/// Closes a note with something unsaved, and the program with it. The file cannot be read at the next
+/// start.
+async fn start_with_a_broken_file(cx: &mut TestAppContext) -> (Arc<FakeFs>, String, Started) {
     cx.update(|cx| cx.set_global(db::AppDatabase::test_new()));
     let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
-    let cx = &mut cx;
-    write(&editor, "First.", "Mine.", cx);
-    workspace.update(cx, |workspace, _| workspace.set_random_database_id());
+    write(&editor, "First.", "Mine.", &mut cx);
+    let mine = page(&editor, &cx);
+    workspace.update(&mut cx, |workspace, _| workspace.set_random_database_id());
     workspace
-        .update_in(cx, |workspace, window, cx| {
+        .update_in(&mut cx, |workspace, window, cx| {
             workspace.flush_serialization(window, cx)
         })
         .await;
     let item_id = editor.entity_id().as_u64();
-    let workspace_id = workspace.read_with(cx, |workspace, _| workspace.database_id().unwrap());
-    let serialized = workspace.update(cx, |workspace, cx| {
+    let workspace_id = workspace.read_with(&cx, |workspace, _| workspace.database_id().unwrap());
+    let serialized = workspace.update(&mut cx, |workspace, cx| {
         editor.update(cx, |editor, cx| {
             editor.serialize(workspace, item_id, true, cx).unwrap()
         })
@@ -695,24 +702,63 @@ async fn today_unsaved_text_goes_with_a_file_that_cannot_be_read(cx: &mut TestAp
     let window = cx
         .cx
         .add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
-    let cx = &mut VisualTestContext::from_window(window.into(), &cx.cx);
+    let cx = VisualTestContext::from_window(window.into(), &cx.cx);
     let workspace = window
-        .read_with(cx, |workspace, _| workspace.workspace().clone())
+        .read_with(&cx, |workspace, _| workspace.workspace().clone())
         .unwrap();
-    for is_readable in [false, true] {
-        let restored = workspace.update_in(cx, |workspace, window, cx| {
-            let (project, workspace) = (project.clone(), workspace.weak_handle());
-            Editor::deserialize(project, workspace, workspace_id, item_id, window, cx)
-        });
-        assert!(restored.await.is_err());
-        if !is_readable {
-            // As it is done at the end of every start, with the tabs that came back.
-            let cleaned = cx.update(|window, cx| Editor::cleanup(workspace_id, vec![], window, cx));
-            cleaned.await.unwrap();
-            fs.write(Path::new(PATH), NOTE.as_bytes()).await.unwrap();
-            cx.run_until_parked();
-        }
+    let started = Started {
+        project,
+        workspace,
+        tab: (workspace_id, item_id),
+        cx,
+    };
+    (fs, mine, started)
+}
+
+impl Started {
+    async fn restore(&mut self) -> Result<Entity<Editor>> {
+        let (project, workspace) = (self.project.clone(), self.workspace.downgrade());
+        let (of, item) = self.tab;
+        let restored = self
+            .cx
+            .update(|window, cx| Editor::deserialize(project, workspace, of, item, window, cx));
+        restored.await
     }
+
+    /// As it is done at the end of every start, with the tabs that came back.
+    async fn clean_up(&mut self) {
+        let of = self.tab.0;
+        let cleaned = self
+            .cx
+            .update(|window, cx| Editor::cleanup(of, vec![], window, cx));
+        cleaned.await.unwrap();
+    }
+}
+
+/// A file that cannot be read when the program starts, as after a power cut that left nothing but
+/// zeros in it, or one blamed for two crashes. The tab is left out, and its unsaved text is kept.
+#[gpui::test]
+async fn unsaved_text_outlives_a_file_that_cannot_be_read(cx: &mut TestAppContext) {
+    let (fs, mine, mut started) = start_with_a_broken_file(cx).await;
+    assert!(started.restore().await.is_err());
+    started.clean_up().await;
+    wait(SETTLED, &started.cx);
+    assert!(is_kept(fs.as_ref(), &mine, &started.cx).await);
+    assert_eq!(kept_lines(&started.cx)[0].why(), Some(Why::NotOpened));
+}
+
+/// Nothing can be kept either. The unsaved text stays where it is, for the next start.
+#[gpui::test]
+async fn unsaved_text_that_cannot_be_kept_waits(cx: &mut TestAppContext) {
+    let (fs, mine, mut started) = start_with_a_broken_file(cx).await;
+    fs.set_full(true);
+    assert!(started.restore().await.is_err());
+    started.clean_up().await;
+    fs.set_full(false);
+    fs.write(Path::new(PATH), NOTE.as_bytes()).await.unwrap();
+    started.cx.run_until_parked();
+    let editor = started.restore().await.unwrap();
+    assert_eq!(page(&editor, &started.cx), mine);
 }
 
 /// The cursor stands on an empty line, and the other pen's new paragraph lands exactly there.

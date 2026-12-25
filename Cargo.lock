@@ -5678,6 +5678,7 @@ dependencies = [
  "smallvec",
  "snippet",
  "sum_tree",
+ "suzuri_kept",
  "suzuri_notes",
  "suzuri_recovery",
  "task",

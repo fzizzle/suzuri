@@ -1373,8 +1373,9 @@ impl SerializableItem for Editor {
         _window: &mut Window,
         cx: &mut App,
     ) -> Task<Result<()>> {
-        // SUZURI: `places`
+        // SUZURI: `places`, and what could not be kept
         let places = crate::note_place::forget_closed_tabs(alive_items.clone(), workspace_id, cx);
+        let alive_items = crate::unsaved::with_not_kept(alive_items, workspace_id, cx);
         let editors = workspace::delete_unloaded_items(
             alive_items,
             workspace_id,
@@ -1484,12 +1485,20 @@ impl SerializableItem for Editor {
                 ..
             } => {
                 // SUZURI: a file blamed for two consecutive crashes on launch is
-                // left out of the restored session; see `suzuri_recovery`.
+                // left out of the restored session; see `suzuri_recovery`. What was unsaved in it
+                // is kept, as it is when the file cannot be opened.
+                let unsaved = crate::unsaved::Unsaved::new(
+                    &abs_path,
+                    contents.as_deref(),
+                    item_id,
+                    workspace_id,
+                );
                 if suzuri_recovery::should_skip_restore(&abs_path, cx) {
-                    return Task::ready(Err(anyhow!(
+                    let error = anyhow!(
                         "not restoring {}: Suzuri crashed twice right after opening it",
                         abs_path.display()
-                    )));
+                    );
+                    return unsaved.keep_unless_opened(Task::ready(Err(error)), cx);
                 }
                 let opened_buffer = project.update(cx, |project, cx| {
                     let (worktree, path) = project.find_worktree(&abs_path, cx)?;
@@ -1500,7 +1509,7 @@ impl SerializableItem for Editor {
                     Some(project.open_path(project_path, cx))
                 });
 
-                match opened_buffer {
+                let editor = match opened_buffer {
                     Some(opened_buffer) => window.spawn(cx, async move |cx| {
                         let (_, buffer) = opened_buffer
                             .await
@@ -1552,7 +1561,8 @@ impl SerializableItem for Editor {
                             })
                         })
                     }
-                }
+                };
+                unsaved.keep_unless_opened(editor, cx) // SUZURI
             }
             SerializedEditor {
                 abs_path: None,
