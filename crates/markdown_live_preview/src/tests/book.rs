@@ -12,7 +12,7 @@ use crate::{ThingKind, bounds_of, thing_at, thing_containing, thing_nearest};
 use gpui::{Modifiers, point, px, size};
 
 /// Six steps, one of them with a formula that is too wide to stand beside its reason, and a result.
-const EXERCISE: &str = indoc::indoc! {r"
+pub(super) const EXERCISE: &str = indoc::indoc! {r"
     # A loaded shelf
 
     A shelf is held at the wall and carries a load at its free end.
@@ -111,7 +111,7 @@ async fn open<'a>(cx: &'a mut TestAppContext, note: &str, width: f32) -> Vault<'
     vault
 }
 
-fn set(vault: &mut Vault, is_book: bool) {
+pub(super) fn set(vault: &mut Vault, is_book: bool) {
     vault.cx.update(|_, cx| {
         SettingsStore::update_global(cx, |store, cx| {
             store.update_user_settings(cx, |content| {
@@ -529,4 +529,37 @@ async fn test_the_line_that_is_read_stays(cx: &mut TestAppContext) {
         });
         assert!((y.start - read.1).abs() < px(1.5), "{y:?} for {read:?}");
     }
+}
+
+/// Neither how a formula is written nor how it is drawn is typeset again when the note goes from
+/// one look to the other.
+#[gpui::test]
+async fn test_switching_typesets_nothing(cx: &mut TestAppContext) {
+    let mut vault = open(cx, EXERCISE, 1400.).await;
+    let before = set_steps(&mut vault);
+    let drawn = |vault: &mut Vault| {
+        vault.cx.update(|_, cx| {
+            let cache = cx.global::<MathCache>();
+            let entries = cache.entries.iter().filter_map(|(key, entry)| match entry {
+                MathEntry::Ready { svg, .. } if cache.readers.contains_key(key) => {
+                    Some((key.source.clone(), Arc::as_ptr(svg) as *const u8 as usize))
+                }
+                _ => None,
+            });
+            entries.collect::<HashMap<_, _>>()
+        })
+    };
+    // Once in each look, everything is there.
+    switch(&mut vault);
+    let written = drawn(&mut vault);
+    switch(&mut vault);
+    let known = drawn(&mut vault);
+    let cut = before[3].drawn.clone().expect("it is cut");
+    assert!(written.contains_key(&cut) && written.contains_key("\n\\boxed{n = 4.7}\n"));
+    assert_eq!(known, written);
+    switch(&mut vault);
+    assert_eq!(drawn(&mut vault), known);
+    switch(&mut vault);
+    assert_eq!(drawn(&mut vault), known);
+    assert_eq!(set_steps(&mut vault), before);
 }

@@ -127,13 +127,8 @@ impl Sheet {
 /// `None` when the formula cannot be drawn that way.
 fn typeset_covered(source: &str, shown_rows: usize, cx: &mut App) -> Option<SharedString> {
     let covered = SharedString::from(math_render::cover_rows(source, shown_rows)?);
-    typeset_at_once(&covered, cx).then_some(covered)
-}
-
-/// Whether the formula could be typeset.
-pub(crate) fn typeset_at_once(source: &SharedString, cx: &mut App) -> bool {
     let key = MathKey {
-        source: source.clone(),
+        source: covered.clone(),
         style: MathStyle::Display,
     };
     let cache = cx.default_global::<MathCache>();
@@ -144,7 +139,7 @@ pub(crate) fn typeset_at_once(source: &SharedString, cx: &mut App) -> bool {
             cache.retire(&key);
         }
     }
-    matches!(cache.entries.get(&key), Some(MathEntry::Ready { .. }))
+    matches!(cache.entries.get(&key), Some(MathEntry::Ready { .. })).then_some(covered)
 }
 
 pub(crate) fn register(

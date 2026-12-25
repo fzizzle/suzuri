@@ -4082,6 +4082,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                         .question_strip
                         .math_keys()
                         .chain(addon.layer_formulas.iter().map(|(_, key)| key))
+                        .chain(addon.reading.book.math_keys())
                 }),
         )
         .cloned()

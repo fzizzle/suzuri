@@ -55,7 +55,7 @@ use super::{
 };
 use crate::{
     BlockMarker, BlockRenderKind, InlineKind, InlineMathLayout, LivePreviewAddon, MarkerSet,
-    MathCache, MathEntry, MathKey, apply_decorations, fit_display_math, sheet::typeset_at_once,
+    MathCache, MathEntry, MathKey, apply_decorations, fit_display_math, render_math_entry,
 };
 
 /// The quiet ink of the reasons. See [`super::page::DONE`].
@@ -113,9 +113,15 @@ pub(crate) struct Book {
     /// In the order of the note.
     steps: Vec<Step>,
     room: Option<Room>,
-    /// What is known of the formulas of the note, by their source. One that is drawn from another
-    /// source is not kept by the cache.
+    /// What is known of the formulas of the note, by their source.
     drawings: HashMap<SharedString, Drawing>,
+    /// The same of the formulas that were cut into rows to see whether they fit. `None` for one
+    /// that could not be typeset.
+    cuts: HashMap<SharedString, Option<Drawing>>,
+    /// Each formula that is not drawn as it is written, as it is written and as it is drawn. The
+    /// cache is asked to keep both, so that neither has to be typeset when the note changes between
+    /// being read and being written.
+    both: Vec<MathKey>,
     /// What this was worked out for, if no pass has used it yet.
     is_new_for: Option<Arc<MarkerSet>>,
     /// How far each formula was below the first line of its reason in the page that was drawn last,
@@ -387,7 +393,37 @@ fn cut(way: &Way, source: &str, axis: Pixels, width: Pixels, room: &Room) -> Opt
         .flatten()
 }
 
+/// The formulas that are cut to see whether they fit.
+struct Cuts {
+    known: HashMap<SharedString, Option<Drawing>>,
+    used: HashMap<SharedString, Option<Drawing>>,
+    /// Those that were typeset for it.
+    typeset: HashMap<SharedString, MathEntry>,
+}
+
+impl Cuts {
+    /// Typesets it at once if it is not known. Else a page would be set, and set anew.
+    fn drawing(&mut self, source: &SharedString) -> Option<Drawing> {
+        if let Some(drawing) = self.used.get(source) {
+            return drawing.clone();
+        }
+        let drawing = self.known.remove(source).unwrap_or_else(|| {
+            let entry = render_math_entry(&display_key(source));
+            let drawing = drawing_of(&entry);
+            self.typeset.insert(source.clone(), entry);
+            drawing
+        });
+        self.used.insert(source.clone(), drawing.clone());
+        drawing
+    }
+}
+
 impl Book {
+    /// What the cache is to keep besides the formulas that are drawn.
+    pub(crate) fn math_keys(&self) -> impl Iterator<Item = &MathKey> {
+        self.both.iter()
+    }
+
     fn step(&self, formula: &Anchor, snapshot: &MultiBufferSnapshot) -> Option<&Step> {
         let index = self
             .steps
@@ -527,6 +563,7 @@ impl Book {
         editor: &Editor,
         markers: &MarkerSet,
         mut drawings: HashMap<SharedString, Drawing>,
+        cuts: &mut Cuts,
         snapshot: &MultiBufferSnapshot,
         cx: &mut App,
     ) -> Self {
@@ -537,19 +574,28 @@ impl Book {
                 BlockRenderKind::Math { source } if !marker.held => {
                     let source = SharedString::from(source.clone());
                     let plain = math_render::without_box(&source).map(SharedString::from);
-                    Some((plain.clone().unwrap_or(source), plain.is_some()))
+                    let boxed = plain.is_some().then(|| source.clone());
+                    Some((plain.unwrap_or(source), boxed))
                 }
                 _ => None,
             })
             .collect::<HashMap<_, _>>();
         drawings.retain(|source, _| sources.contains_key(source));
         if let Some(cache) = cx.try_global::<MathCache>() {
-            for source in sources.into_keys() {
-                if !drawings.contains_key(&source)
-                    && let Some(drawing) = drawing_of(cache, &source)
-                {
-                    drawings.insert(source, drawing);
+            let typeset = |source: &SharedString| {
+                let entry = cache.entries.get(&display_key(source))?;
+                drawing_of(entry)
+            };
+            for (source, boxed) in sources {
+                if drawings.contains_key(&source) {
+                    continue;
                 }
+                let drawing = typeset(&source).or_else(|| {
+                    // It was written until now, or it would be typeset without the box.
+                    typeset(&boxed?)?;
+                    cuts.drawing(&source)
+                });
+                drawings.extend(drawing.map(|drawing| (source, drawing)));
             }
         }
         let mut book = Self {
@@ -568,7 +614,7 @@ impl Book {
             let (derivation, after) = rest.split_at(len);
             rest = after;
             let set = (derivation.len() > 1)
-                .then(|| book.set(derivation, snapshot, cx))
+                .then(|| book.set(derivation, cuts, snapshot, cx))
                 .flatten();
             let set = set.unwrap_or_default();
             // A result loses its box wherever it stands.
@@ -585,6 +631,16 @@ impl Book {
             book.steps
                 .sort_by(|left, right| left.formula.cmp(&right.formula, snapshot));
         }
+        for marker in &markers.blocks {
+            if let BlockRenderKind::Math { source } = &marker.kind
+                && let Some(drawn) = book.drawn(&marker.range.start, snapshot)
+            {
+                let written = SharedString::from(source.clone());
+                book.both
+                    .extend([written, drawn].map(|source| display_key(&source)));
+            }
+        }
+        book.cuts = std::mem::take(&mut cuts.used);
         book
     }
 
@@ -641,8 +697,9 @@ impl Book {
     fn set(
         &self,
         derivation: &[Candidate],
+        cuts: &mut Cuts,
         snapshot: &MultiBufferSnapshot,
-        cx: &mut App,
+        cx: &App,
     ) -> Option<Vec<Step>> {
         let room = self.room?;
         let is_ready = |candidate: &Candidate| {
@@ -668,7 +725,7 @@ impl Book {
         };
         let mut lowest: Option<(Pixels, Vec<Step>)> = None;
         for columns in columns {
-            let set = room.set(derivation, &ways, columns, snapshot, cx);
+            let set = room.set(derivation, &ways, columns, cuts, snapshot, cx);
             if let Some((height, steps)) = set
                 && lowest
                     .as_ref()
@@ -697,8 +754,9 @@ impl Room {
         derivation: &[Candidate],
         ways: &[Way],
         columns: Option<(u32, Pixels)>,
+        cuts: &mut Cuts,
         snapshot: &MultiBufferSnapshot,
-        cx: &mut App,
+        cx: &App,
     ) -> Option<(Pixels, Vec<Step>)> {
         let place = columns.map_or(self.width, |(_, place)| place);
         // Largest first, for a result.
@@ -739,9 +797,9 @@ impl Room {
                 axis,
                 columns,
                 follows_beside,
+                cuts,
                 snapshot,
                 &mut wrapper,
-                cx,
             );
             height += step_height;
             steps.extend(step);
@@ -760,9 +818,9 @@ impl Room {
         axis: Pixels,
         columns: Option<(u32, Pixels)>,
         follows_beside: bool,
+        cuts: &mut Cuts,
         snapshot: &MultiBufferSnapshot,
         wrapper: &mut LineWrapperHandle,
-        cx: &mut App,
     ) -> (Pixels, Option<Step>) {
         let line_height = self.measures.line_height();
         let (above, below) = self.measures.beside_formula();
@@ -813,16 +871,13 @@ impl Room {
                 scale: *scale,
             })
             .collect::<Vec<_>>();
-        let cut_ways = |width: Pixels, cx: &mut App| {
+        let mut cut_ways = |width: Pixels| {
             scaled
                 .iter()
                 .filter_map(|way| {
                     let cut = SharedString::from(cut(way, &source, axis, width, self)?);
-                    if !typeset_at_once(&cut, cx) {
-                        return None;
-                    }
                     Some(Way {
-                        drawing: drawing_of(cx.try_global::<MathCache>()?, &cut)?,
+                        drawing: cuts.drawing(&cut)?,
                         drawn: Some(cut),
                         scale: way.scale,
                     })
@@ -862,7 +917,7 @@ impl Room {
                 ways.iter()
                     .find_map(|way| beside(way).map(|(height, form)| (height, step(form, way))))
             };
-            let set = form(&scaled).or_else(|| form(&cut_ways(place, cx)));
+            let set = form(&scaled).or_else(|| form(&cut_ways(place)));
             if let Some((height, step)) = set {
                 return (height, Some(step));
             }
@@ -884,7 +939,7 @@ impl Room {
             })
         };
         under(&scaled)
-            .or_else(|| under(&cut_ways(self.width, cx)))
+            .or_else(|| under(&cut_ways(self.width)))
             .unwrap_or((before, None))
     }
 }
@@ -913,12 +968,15 @@ impl StepRoom {
     };
 }
 
-fn drawing_of(cache: &MathCache, source: &SharedString) -> Option<Drawing> {
-    let key = MathKey {
+fn display_key(source: &SharedString) -> MathKey {
+    MathKey {
         source: source.clone(),
         style: MathStyle::Display,
-    };
-    match cache.entries.get(&key)? {
+    }
+}
+
+fn drawing_of(entry: &MathEntry) -> Option<Drawing> {
+    match entry {
         MathEntry::Ready {
             width_em,
             height_em,
@@ -1209,12 +1267,55 @@ fn work_out(editor: &mut Editor, markers: &MarkerSet, cx: &mut Context<Editor>) 
         return Book::default();
     };
     // The body of a callout is laid out before its width is known.
-    if !addon.reading.on || addon.callout.is_some() || !super::settings(cx).set_like_a_book {
+    if addon.callout.is_some() || !super::settings(cx).set_like_a_book {
         return Book::default();
     }
-    let drawings = addon.reading.book.drawings.clone();
+    let known = &addon.reading.book;
+    let (drawings, known_cuts) = (known.drawings.clone(), known.cuts.clone());
+    if !addon.reading.on {
+        // For the next time it is read.
+        return Book {
+            drawings,
+            cuts: known_cuts,
+            both: known.both.clone(),
+            ..Book::default()
+        };
+    }
+    let mut cuts = Cuts {
+        known: known_cuts,
+        used: HashMap::default(),
+        typeset: HashMap::default(),
+    };
     let snapshot = editor.buffer().read(cx).snapshot(cx);
-    Book::new(editor, markers, drawings, &snapshot, cx)
+    let book = Book::new(editor, markers, drawings, &mut cuts, &snapshot, cx);
+    keep_typeset(editor, &book, cuts.typeset, cx);
+    book
+}
+
+/// Hands on to the cache what was typeset and is drawn. It is asked to keep it right away, because
+/// what nobody asks for soon makes room for others.
+fn keep_typeset(
+    editor: &mut Editor,
+    book: &Book,
+    mut typeset: HashMap<SharedString, MathEntry>,
+    cx: &mut Context<Editor>,
+) {
+    let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
+        return;
+    };
+    let owner = cx.weak_entity();
+    for key in &book.both {
+        let Some(entry) = typeset.remove(&key.source) else {
+            continue;
+        };
+        let cache = cx.default_global::<MathCache>();
+        if !matches!(cache.entries.get(key), Some(MathEntry::Ready { .. })) {
+            cache.entries.insert(key.clone(), entry);
+        }
+        if addon.math_keys.insert(key.clone()) {
+            cache.subscribe(key, &owner);
+        }
+    }
 }
 
 /// Runs when formulas were typeset, or the page has another width. Returns whether the note was
@@ -1444,7 +1545,8 @@ pub(crate) mod testing {
                 let drawn = step.drawn.clone();
                 let axis = left.zip(book.room).and_then(|(left, room)| {
                     let source = drawn.clone().unwrap_or_else(|| source.into());
-                    let drawing = drawing_of(cx.global::<MathCache>(), &source)?;
+                    let cache = cx.global::<MathCache>();
+                    let drawing = drawing_of(cache.entries.get(&display_key(&source))?)?;
                     let sign = drawing.first_row.relations.first()?;
                     Some(f32::from(left + room.em * step.scale * sign.left_em))
                 });

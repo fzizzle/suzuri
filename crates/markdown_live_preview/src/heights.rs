@@ -19,6 +19,7 @@ use crate::{
     MathCache, MathEntry, MathKey, diagram_tab, fit_display_math,
     reading::{
         book::{self, BlockHeight},
+        is_reading,
         measures::Measures,
         page::{Look, room_above, stands_in},
     },
@@ -42,6 +43,13 @@ pub(crate) struct Setting {
     width: Pixels,
     beside_formula: (Pixels, Pixels),
     scale_factor: f32,
+}
+
+/// As the editor has it. The style of the window has the size of the text, but not its font.
+fn em_width(look: Look, cx: &App) -> Option<Pixels> {
+    let text_system = cx.text_system();
+    let font_id = text_system.resolve_font(&look.font(cx));
+    text_system.em_width(font_id, look.text_size(cx)).ok()
 }
 
 #[derive(Default)]
@@ -78,10 +86,7 @@ impl Setting {
     ) -> Option<Self> {
         let editor = editor.read(cx);
         let look = Look::of(editor);
-        let style = window.text_style();
-        let font_id = window.text_system().resolve_font(&style.font());
-        let font_size = style.font_size.to_pixels(window.rem_size());
-        let em = window.text_system().em_width(font_id, font_size).ok()?;
+        let em = em_width(look, cx)?;
         let width = match editor.page_column(cx).zip(editor.last_bounds()) {
             Some((column, bounds)) => column.text_width(bounds.size.width),
             // The editor wraps lines two characters short of its edge.
@@ -99,6 +104,24 @@ impl Setting {
                 Look::Reading => Measures::new(cx).beside_formula(),
             },
             scale_factor: window.scale_factor(),
+        })
+    }
+
+    /// What a page that is about to be read will be laid out in. Without it the first layout would
+    /// have the heights of the note as it is written, and all of it would be laid out again.
+    fn when_read(self, editor: &Editor, cx: &App) -> Option<Self> {
+        let look = Look::Reading;
+        let measures = Measures::new(cx);
+        let (column, bounds) = editor.page_column(cx).zip(editor.last_bounds())?;
+        Some(Self {
+            look,
+            text_size: measures.text_size(),
+            line_height: measures.line_height(),
+            formula_scale: look.formula_scale(cx),
+            em: em_width(look, cx)?,
+            width: column.text_width(bounds.size.width),
+            beside_formula: measures.beside_formula(),
+            scale_factor: self.scale_factor,
         })
     }
 
@@ -228,6 +251,19 @@ fn refresh_page(editor: &mut Editor, cx: &mut Context<Editor>) {
 /// Tells the editor what is known of the heights and widths now. Runs when the note has other
 /// widgets, and when formulas were typeset.
 pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
+    if is_reading(editor)
+        && let Some(addon) = editor.addon::<LivePreviewAddon>()
+        && addon.callout.is_none()
+        && let Some(written) = addon.heights.setting
+        && written.look == Look::Writing
+        && let Some(setting) = written.when_read(editor, cx)
+        && let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
+    {
+        addon.heights = Heights {
+            setting: Some(setting),
+            ..Heights::default()
+        };
+    }
     set_widths(editor, cx);
 
     let Some(addon) = editor.addon::<LivePreviewAddon>() else {
