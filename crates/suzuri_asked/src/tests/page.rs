@@ -586,3 +586,103 @@ async fn a_click_asks_while_a_result_is_carried(cx: &mut TestAppContext) {
         "the sign is asked"
     );
 }
+
+/// What has one thing for a line, and says that a click is on it when told so.
+#[derive(Default)]
+struct Beside {
+    line: std::ops::Range<usize>,
+    is_on_it: std::cell::Cell<bool>,
+    gone_to: std::cell::Cell<usize>,
+}
+
+struct BesideLine(std::rc::Rc<Beside>);
+
+impl suzuri_study::Elsewhere for BesideLine {
+    fn revision(&self, _: &gpui::App) -> usize {
+        0
+    }
+
+    fn line_near(&self, _: Pixels, _: Pixels, _: &gpui::App) -> Option<std::ops::Range<usize>> {
+        Some(self.0.line.clone())
+    }
+
+    fn prepare(&self, _: Option<usize>, _: &mut gpui::Window, _: &mut gpui::App) {}
+
+    fn hold(&self, _: usize, _: &mut gpui::App) -> usize {
+        1
+    }
+
+    fn show(&self, _: Option<usize>, _: &mut gpui::App) -> Duration {
+        Duration::ZERO
+    }
+
+    fn drop_all(&self, _: &mut gpui::App) {}
+
+    fn scroll(&self, _: f32, _: &mut gpui::App) {}
+
+    fn bounds(&self, _: &gpui::App) -> Option<Bounds<Pixels>> {
+        Some(Bounds::new(
+            point(px(300.), px(100.)),
+            size(px(400.), px(30.)),
+        ))
+    }
+
+    fn draw(
+        &self,
+        _: &editor::TextOverlayContext,
+        _: &mut gpui::Window,
+        _: &mut gpui::App,
+    ) -> Option<gpui::AnyElement> {
+        Some(gpui::IntoElement::into_any_element(gpui::div()))
+    }
+
+    fn is_at(&self, _: Point<Pixels>) -> bool {
+        self.0.is_on_it.get()
+    }
+
+    fn go(&self, _: &mut gpui::Window, _: &mut gpui::App) -> Option<std::ops::Range<usize>> {
+        self.0.gone_to.set(self.0.gone_to.get() + 1);
+        None
+    }
+}
+
+/// Only a click on the thing beside a line is its own. A sign elsewhere still answers.
+#[gpui::test]
+async fn a_click_beside_what_is_from_elsewhere_still_asks(cx: &mut TestAppContext) {
+    let start = NOTE.find("Now $b$").expect("the last line");
+    let beside = std::rc::Rc::new(Beside {
+        line: start..start + 3,
+        ..Beside::default()
+    });
+    cx.update(|cx| {
+        let beside = beside.clone();
+        suzuri_study::look_elsewhere(cx, move |_, _| {
+            Some(std::rc::Rc::new(BesideLine(beside.clone())))
+        });
+    });
+    // Without names, so that the key means what is from elsewhere at once.
+    let mut desk = Desk::open_with(cx, NOTE, r#"{"study": 1}"#).await;
+    let formula = desk.formula();
+    let sign = point(formula.left() + px(4.), formula.center().y);
+    let asked = desk.asked();
+    let is_asking = |desk: &mut Desk| {
+        let asked = asked.clone();
+        desk.cx.read(|cx| asked.read(cx).question.is_some())
+    };
+
+    desk.space(true);
+    desk.wait(Duration::from_secs(1));
+    beside.is_on_it.set(true);
+    desk.click(sign);
+    assert_eq!(beside.gone_to.get(), 1, "the thing is gone to");
+    assert!(!is_asking(&mut desk), "and nothing is asked");
+    desk.space(false);
+    desk.wait(Duration::from_secs(1));
+
+    desk.space(true);
+    desk.wait(Duration::from_secs(1));
+    beside.is_on_it.set(false);
+    desk.click(sign);
+    assert!(is_asking(&mut desk), "a sign elsewhere is asked");
+    assert_eq!(beside.gone_to.get(), 1);
+}

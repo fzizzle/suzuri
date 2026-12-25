@@ -18,6 +18,7 @@ pub(super) struct Source {
     pub(super) shown: Vec<Option<usize>>,
     scrolled: Vec<f32>,
     draws: usize,
+    drops: usize,
 }
 
 struct Other(Rc<RefCell<Source>>);
@@ -46,7 +47,9 @@ impl Elsewhere for Other {
         LASTS
     }
 
-    fn drop_all(&self, _: &mut App) {}
+    fn drop_all(&self, _: &mut App) {
+        self.0.borrow_mut().drops += 1;
+    }
 
     fn scroll(&self, direction: f32, _: &mut App) {
         self.0.borrow_mut().scrolled.push(direction);
@@ -200,4 +203,36 @@ async fn a_click_goes_to_the_thing_or_sends_it_away(cx: &mut TestAppContext) {
     desk.look();
     desk.press("enter");
     assert_eq!(source.borrow().shown.last(), Some(&Some(99)));
+}
+
+async fn nothing_comes_from_elsewhere_of_what_is_kept(cx: &mut TestAppContext, by: Keeping) {
+    let source = source(1, "The first line.", cx);
+    let mut desk = Desk::open(cx, &long(NOTE), None).await;
+    desk.wait(200);
+    desk.look();
+    assert_eq!(source.borrow().shown, [Some(0)]);
+
+    desk.keep_from_view(by);
+    assert!(source.borrow().drops > 0, "what is there goes");
+    let draws = source.borrow().draws;
+    desk.wait(300);
+    assert_eq!(source.borrow().draws, draws, "and is not drawn again");
+    desk.up("space");
+    desk.wait(600);
+
+    let scrolled = desk.scrolled();
+    desk.down("space", false);
+    desk.wait(600);
+    assert_eq!(source.borrow().shown, [Some(0)], "nothing comes");
+    assert!(desk.scrolled() > scrolled, "the key turns the page");
+}
+
+#[gpui::test]
+async fn nothing_comes_from_elsewhere_during_an_exam(cx: &mut TestAppContext) {
+    nothing_comes_from_elsewhere_of_what_is_kept(cx, Keeping::Exam).await;
+}
+
+#[gpui::test]
+async fn nothing_comes_from_elsewhere_while_covers_lie(cx: &mut TestAppContext) {
+    nothing_comes_from_elsewhere_of_what_is_kept(cx, Keeping::Covers).await;
 }

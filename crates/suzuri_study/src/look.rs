@@ -1601,10 +1601,13 @@ impl NoteStudy {
     }
 
     /// Whether a click there is one for what study has on the page: any click while a look is
-    /// open, and one on what is carried to a line.
+    /// open, and one on what is carried to a line. Of what is from elsewhere only the thing
+    /// itself takes one.
     fn takes_click(&self, position: Point<Pixels>) -> bool {
-        self.look.as_ref().is_some_and(|look| look.opened.is_some())
-            || self.carrying.takes_click(position)
+        self.look.as_ref().is_some_and(|look| {
+            look.opened.is_some()
+                && (look.stage != Stage::Elsewhere || self.from_elsewhere.is_at(position))
+        }) || self.carrying.takes_click(position)
     }
 
     /// Escape.

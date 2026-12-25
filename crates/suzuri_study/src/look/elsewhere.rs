@@ -156,6 +156,13 @@ impl FromElsewhere {
     pub(crate) fn is_there(&self) -> bool {
         self.source.is_some()
     }
+
+    /// Whether the thing that is shown was drawn at a point of the window.
+    pub(super) fn is_at(&self, position: Point<Pixels>) -> bool {
+        self.source
+            .as_ref()
+            .is_some_and(|source| source.is_at(position))
+    }
 }
 
 /// A line that only something from elsewhere is for.
