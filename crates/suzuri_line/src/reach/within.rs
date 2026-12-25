@@ -530,8 +530,8 @@ impl WithinReach {
             width: width as u32,
             ink,
         };
-        if let Some(sheet) = cx.update(|_, cx| cx.default_global::<Pictures>().get(&key))? {
-            return Ok(Some(sheet));
+        if let Some(known) = cx.update(|_, cx| cx.default_global::<Pictures>().get(&key))? {
+            return Ok(known);
         }
         let drawing = cx.update(|window, cx| {
             this.update(cx, |this, cx| {
@@ -542,15 +542,18 @@ impl WithinReach {
                 {
                     return drawing.clone();
                 }
+                #[cfg(test)]
+                {
+                    cx.default_global::<Pictures>().read += 1;
+                }
                 let work = Self::draw(key.clone(), path, fs);
                 let of = key.clone();
                 let drawing = cx.spawn_in(window, async move |_, cx| {
                     let sheet = beside(cx.background_executor(), work).await;
                     let sheet = sheet.log_err().flatten().map(Rc::new);
-                    cx.update(|window, cx| {
-                        if let Some(sheet) = sheet.clone() {
-                            Pictures::keep(key, sheet, window, cx);
-                        }
+                    cx.update(|window, cx| match sheet.clone() {
+                        Some(sheet) => Pictures::keep(key, sheet, window, cx),
+                        None => cx.default_global::<Pictures>().miss(key),
                     })
                     .log_err();
                     sheet
@@ -670,24 +673,56 @@ struct SheetKey {
     ink: Ink,
 }
 
-/// The pictures of sheets that were drawn, the last one that was used at the end.
+impl SheetKey {
+    /// Whether what is on the sheet is the same, in whatever size and colours it is drawn.
+    fn is_same_place(&self, other: &Self) -> bool {
+        self.path == other.path && self.changed == other.changed && self.wish == other.wish
+    }
+}
+
 #[derive(Default)]
-struct Pictures(VecDeque<(SheetKey, Rc<Sheet>)>);
+struct Pictures {
+    /// The pictures of sheets that were drawn, the last one that was used at the end.
+    drawn: VecDeque<(SheetKey, Rc<Sheet>)>,
+    /// What is not on its sheet, or on a sheet that cannot be read. To find that out again, all of
+    /// the PDF would be read for every line at which the page rests.
+    missing: Vec<SheetKey>,
+    /// How often a PDF was read.
+    #[cfg(test)]
+    read: usize,
+}
 
 impl Global for Pictures {}
 
 impl Pictures {
-    fn get(&mut self, key: &SheetKey) -> Option<Rc<Sheet>> {
-        let index = self.0.iter().position(|(kept, _)| kept == key)?;
-        let kept = self.0.remove(index)?;
+    /// None if it was not looked for yet, and none in it if it is not there.
+    fn get(&mut self, key: &SheetKey) -> Option<Option<Rc<Sheet>>> {
+        if self
+            .missing
+            .iter()
+            .any(|missing| missing.is_same_place(key))
+        {
+            return Some(None);
+        }
+        let index = self.drawn.iter().position(|(kept, _)| kept == key)?;
+        let kept = self.drawn.remove(index)?;
         let sheet = kept.1.clone();
-        self.0.push_back(kept);
-        Some(sheet)
+        self.drawn.push_back(kept);
+        Some(Some(sheet))
+    }
+
+    fn miss(&mut self, key: SheetKey) {
+        // What the file was like before it changed is of no use any more.
+        self.missing.retain(|missing| {
+            (missing.path != key.path || missing.changed == key.changed)
+                && !missing.is_same_place(&key)
+        });
+        self.missing.push(key);
     }
 
     /// The oldest ones go when there is no room, but never the one that is needed now.
     fn keep(key: SheetKey, sheet: Rc<Sheet>, window: &mut Window, cx: &mut App) {
-        let pictures = &mut cx.default_global::<Self>().0;
+        let pictures = &mut cx.default_global::<Self>().drawn;
         pictures.push_back((key, sheet));
         let mut gone = Vec::new();
         let size = |pictures: &VecDeque<(SheetKey, Rc<Sheet>)>| {

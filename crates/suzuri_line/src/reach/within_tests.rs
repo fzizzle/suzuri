@@ -265,7 +265,7 @@ fn all_files() -> Vec<(&'static str, Vec<u8>)> {
 }
 
 fn kept(cx: &mut VisualTestContext) -> usize {
-    cx.update(|_, cx| cx.default_global::<Pictures>().0.len())
+    cx.update(|_, cx| cx.default_global::<Pictures>().drawn.len())
 }
 
 #[gpui::test]
@@ -402,6 +402,43 @@ async fn test_what_is_not_there_is_left_out(cx: &mut TestAppContext) {
     desk.wait(50);
     assert!(desk.ready().is_empty());
     assert_eq!(desk.drawn(), [""; 0]);
+}
+
+/// `content` is a sheet without the exercise of the note.
+async fn read_once(content: Vec<u8>, cx: &mut TestAppContext) {
+    let read = |desk: &mut Desk| desk.cx.update(|_, cx| cx.default_global::<Pictures>().read);
+    let mut desk = Desk::new(NOTE, &[("Kilns.pdf", content)], 1280., cx).await;
+    for line in [BALANCE, WORDS, "Integrating twice", BALANCE] {
+        desk.rest_at(line);
+        assert_eq!(desk.ready(), [Thing::Question]);
+        assert_eq!(read(&mut desk), 1);
+    }
+    // Nor in a window of another size, where it would be drawn anew.
+    desk.cx.simulate_resize(size(px(1100.), px(800.)));
+    desk.rest_at(WORDS);
+    assert_eq!(read(&mut desk), 1);
+
+    // A file that was saved since may have it.
+    let file_system = desk.workspace.read_with(desk.cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    file_system
+        .write(Path::new(path!("/course/Kilns.pdf")), &sheet())
+        .await
+        .expect("it is written");
+    desk.rest_at(BALANCE);
+    assert!(desk.ready().contains(&Thing::Sheet));
+    assert_eq!(read(&mut desk), 2);
+}
+
+#[gpui::test]
+async fn test_a_sheet_is_not_read_again_for_what_is_not_on_it(cx: &mut TestAppContext) {
+    read_once(long_sheet(), cx).await;
+}
+
+#[gpui::test]
+async fn test_what_is_no_pdf_is_not_read_again(cx: &mut TestAppContext) {
+    read_once(b"Nothing that is a PDF".to_vec(), cx).await;
 }
 
 #[gpui::test]
@@ -567,7 +604,7 @@ fn test_the_pictures_keep_within_their_limit(cx: &mut TestAppContext) {
         // One that is too large alone is kept as long as it is the last one.
         Pictures::keep(key(5), sheet(MOST_PICTURES * 2), window, cx);
         let pictures = cx.global_mut::<Pictures>();
-        assert_eq!(pictures.0.len(), 1);
+        assert_eq!(pictures.drawn.len(), 1);
         assert!(pictures.get(&key(5)).is_some());
     });
 }
