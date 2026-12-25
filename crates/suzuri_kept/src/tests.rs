@@ -218,6 +218,26 @@ async fn what_a_file_lost_while_closed_is_kept(cx: &mut TestAppContext) {
 
 /// Whether the student is told of it when an agent changes a note.
 #[gpui::test]
+async fn what_was_not_read_goes_along_with_the_note(cx: &mut TestAppContext) {
+    let fs = disk(cx, OLD).await;
+    let store = Store::new(STORE.into());
+    let (old, new) = (Path::new(NOTE), Path::new("/notes/other.md"));
+    let written = SystemTime::UNIX_EPOCH + Duration::from_secs(5000);
+    let unread = vec![
+        Unread::new("First.", written),
+        Unread::new("Second.", written),
+    ];
+    store.set_unread(fs.as_ref(), old, &unread).await.unwrap();
+    store.note_moved(fs.as_ref(), old, new).await.unwrap();
+    assert_eq!(store.unread(fs.as_ref(), old).await.unwrap(), []);
+    let found = store.unread(fs.as_ref(), new).await.unwrap();
+    assert_eq!(found, unread);
+    assert!(found[0].is("First.") && !found[0].is("Second."));
+    store.set_unread(fs.as_ref(), new, &[]).await.unwrap();
+    assert_eq!(store.unread(fs.as_ref(), new).await.unwrap(), []);
+}
+
+#[gpui::test]
 async fn it_is_known_who_wrote_a_paragraph(cx: &mut TestAppContext) {
     const THE_OTHER_NAME: &str = "/notes/other name.md";
     let fs = disk(cx, OLD).await;

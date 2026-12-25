@@ -88,6 +88,22 @@ pub fn with_marks(ours: &str, theirs: &str) -> String {
     text
 }
 
+/// Where the blocks of `text` are that a reader sees on the page, so without its properties and
+/// comments.
+pub fn places_on_page(text: &str) -> Vec<Range<usize>> {
+    let blocks = Blocks::of(text);
+    let mut end = blocks.lead.len();
+    let places = blocks.blocks.iter().filter_map(|block| {
+        let place = end..end + block.text.len();
+        end = place.end + block.gap.len();
+        let is_comment = ["<!--", "%%"]
+            .iter()
+            .any(|mark| block.text.trim_start().starts_with(mark));
+        (!block.is_properties && !is_comment).then_some(place)
+    });
+    places.collect()
+}
+
 pub fn blocks(text: &str) -> HashSet<String> {
     new_blocks("", text).into_iter().collect()
 }
@@ -711,6 +727,19 @@ mod tests {
         for whole in ["$$x$$", "`$$`", r"\$$", "<!-- a -->", "```a```", "a\n---"] {
             assert_eq!(blocks(&format!("{whole}\n\nafter")), [whole, "after"]);
         }
+    }
+
+    #[test]
+    fn places_are_where_the_blocks_are() {
+        let note = "\n---\nof: Beam\n---\n\nNot properties.\n";
+        assert_eq!(super::places_on_page(note).len(), 2);
+        let note = "---\nof: Beam\n---\n\n# Beam\n\n%% later %%\n\n\n$$\na\n\nb\n$$\n\nEnd.\n";
+        let places = super::places_on_page(note);
+        let texts = places.into_iter().map(|place| &note[place]);
+        assert_eq!(
+            texts.collect::<Vec<_>>(),
+            ["# Beam", "$$\na\n\nb\n$$", "End."]
+        );
     }
 
     #[test]
