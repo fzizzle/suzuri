@@ -31,3 +31,32 @@ async fn the_chosen_row_has_the_question_and_the_only_mark(cx: &mut TestAppConte
         desk.keys("escape");
     }
 }
+
+#[gpui::test]
+async fn a_formula_stays_drawn_when_one_goes_on_writing(cx: &mut TestAppContext) {
+    let mut desk = Desk::open_with(cx, LEVERS, LEVER_NAMES).await;
+    let written = |desk: &mut Desk| {
+        let note = desk.note.clone();
+        let text = note.update(desk.cx, |note, cx| note.display_text(cx));
+        text.contains("aligned")
+    };
+    let second = lever(&mut desk, 1);
+    desk.click(second);
+    desk.cx.dispatch_action(ToggleReadingMode);
+    desk.draw();
+    assert!(!written(&mut desk), "after a click");
+    desk.cx.dispatch_action(ToggleReadingMode);
+    desk.draw();
+    let second = lever(&mut desk, 1);
+    desk.click(second);
+    desk.keys("? enter enter");
+    desk.wait(Duration::from_secs(2));
+    assert!(
+        desk.text().contains("way of the second lever"),
+        "it is kept"
+    );
+    desk.keys("escape");
+    desk.cx.dispatch_action(ToggleReadingMode);
+    desk.draw();
+    assert!(!written(&mut desk), "after an answer was kept");
+}

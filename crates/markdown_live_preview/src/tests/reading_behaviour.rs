@@ -477,6 +477,26 @@ async fn test_no_source_opens_when_the_reader_goes_on_writing(cx: &mut TestAppCo
     assert!(line.starts_with("tail000"), "{line}");
 }
 
+/// Only somebody who was writing in a formula finds its source open again.
+#[gpui::test]
+async fn test_a_click_on_the_page_opens_no_source(cx: &mut TestAppContext) {
+    let note = "one\n\n$$\nx = 1\n$$\n\n> [!note] Box\n> inside\n\ntwo\n";
+    let mut vault = read(cx, &[("Note.md", note)], "Note.md").await;
+    switch(&mut vault);
+    for (clicked, beside) in [(3, 5), (7, 8)] {
+        put_cursor(&mut vault, clicked);
+        switch(&mut vault);
+        assert_eq!(cursor_row(&mut vault), beside);
+
+        put_cursor(&mut vault, clicked);
+        switch(&mut vault);
+        switch(&mut vault);
+        assert_eq!(cursor_row(&mut vault), clicked, "it was written in");
+        put_cursor(&mut vault, 0);
+        switch(&mut vault);
+    }
+}
+
 /// A pinned question lies on the first lines of the page.
 #[gpui::test]
 async fn test_nothing_is_missed_under_a_pinned_question(cx: &mut TestAppContext) {
