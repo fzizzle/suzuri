@@ -1,6 +1,6 @@
 //! Reads the notes of the folders that are open, and reads again what changes. All of it runs
-//! beside the window at the lowest priority, a few notes at a time. What was read is kept in a file
-//! in Suzuri's own data folder, so that the next start opens only the notes that are newer.
+//! beside the window at the lowest priority, a few notes at a time, and anew at each start: only
+//! which notes were open is kept in Suzuri's own data folder, and nothing of what stands in them.
 
 use std::{
     path::{Path, PathBuf},
@@ -10,13 +10,14 @@ use std::{
 
 use collections::{HashMap, HashSet};
 use editor::Editor;
-use fs::{Fs, MTime};
+use fs::{Fs, MTime, RemoveOptions};
+use futures::StreamExt as _;
 use gpui::{
     App, AppContext as _, AsyncApp, BackgroundExecutor, Context, Entity, Global, Priority,
     Subscription, Task, WeakEntity,
 };
 use project::Project;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::IgnoredAny};
 use util::ResultExt as _;
 use workspace::Workspace;
 use worktree::Snapshot;
@@ -32,43 +33,31 @@ const AT_ONCE: usize = 16;
 /// No note is longer than this. What is, is a table or a book.
 const LONGEST: u64 = 2 << 20;
 const FOLDER: &str = "line";
-const FORMAT: u32 = 1;
+/// In the first format the text of every note was kept too.
+const FORMAT: u32 = 2;
 const MOST_PLACES: usize = 24;
 
 /// How new a file is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Stamp {
-    seconds: u64,
-    nanos: u32,
+    modified: Option<MTime>,
     length: u64,
-}
-
-impl Stamp {
-    fn new(modified: Option<MTime>, length: u64) -> Self {
-        let (seconds, nanos) = modified
-            .and_then(MTime::to_seconds_and_nanos_for_persistence)
-            .unwrap_or_default();
-        Self {
-            seconds,
-            nanos,
-            length,
-        }
-    }
 }
 
 #[derive(Serialize, Deserialize)]
 struct Kept {
     format: u32,
-    notes: Vec<KeptNote>,
     #[serde(default)]
     places: Vec<Visited>,
+    /// Only in the first format.
+    #[serde(default, skip_serializing)]
+    notes: Option<Vec<IgnoredAny>>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
-struct KeptNote {
-    path: Arc<Path>,
-    stamp: Stamp,
-    text: Arc<str>,
+impl Kept {
+    fn has_notes(&self) -> bool {
+        self.format == 1 && self.notes.is_some()
+    }
 }
 
 /// A note that was open.
@@ -95,15 +84,12 @@ pub struct CourseReader {
     stamps: HashMap<Arc<Path>, Stamp>,
     /// The last first.
     visited: Vec<Visited>,
-    /// What was read when Suzuri ran last, until it was compared with the files.
-    kept: HashMap<Arc<Path>, KeptNote>,
+    /// Whether a note was open since the places were written down.
+    has_new_place: bool,
     kept_in: Option<PathBuf>,
     is_reading: bool,
     reading: Option<Task<()>>,
     keeping: Option<Task<()>>,
-    /// How many files were opened.
-    #[cfg(test)]
-    opened: usize,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -182,13 +168,11 @@ impl CourseReader {
             others: Arc::default(),
             stamps: HashMap::default(),
             visited: Vec::new(),
-            kept: HashMap::default(),
+            has_new_place: false,
             kept_in: None,
             is_reading: true,
             reading: None,
             keeping: None,
-            #[cfg(test)]
-            opened: 0,
             _subscriptions: vec![subscription],
         };
         this.read_after(BEFORE_FIRST, cx);
@@ -229,6 +213,7 @@ impl CourseReader {
         self.visited.retain(|visited| visited.path != path);
         self.visited.insert(0, Visited { path, seconds });
         self.visited.truncate(MOST_PLACES);
+        self.has_new_place = true;
         if !self.is_reading {
             self.keep_later(cx);
         }
@@ -295,44 +280,30 @@ impl CourseReader {
             let to_read = files
                 .into_iter()
                 .filter(|file| this.stamps.get(&file.path) != Some(&file.stamp))
-                .map(|file| {
-                    let kept = this.kept.remove(&file.path);
-                    let text = kept.filter(|kept| kept.stamp == file.stamp);
-                    (file, text.map(|kept| kept.text))
-                })
                 .collect::<Vec<_>>();
             if !gone.is_empty() {
-                this.changed(cx);
+                cx.notify();
             }
             to_read
         })?;
 
-        let mut has_new = false;
         for files in to_read.chunks(AT_ONCE) {
             let files = files.to_vec();
             let fs = fs.clone();
             let notes = low(&executor, async move {
                 let mut notes = Vec::new();
-                for (file, kept) in files {
-                    let is_kept = kept.is_some();
-                    let text = match kept {
-                        Some(text) => Some(text),
-                        // It may be gone again, or not be text.
-                        None => fs.load(&file.path).await.ok().map(Arc::from),
-                    };
-                    let note = text.map(|text| Note::read(file.path.clone(), file.folder, text));
-                    notes.push((file.path, file.stamp, note, is_kept));
+                for file in files {
+                    // It may be gone again, or not be text.
+                    let text = fs.load(&file.path).await.ok();
+                    let note =
+                        text.map(|text| Note::read(file.path.clone(), file.folder, text.into()));
+                    notes.push((file.path, file.stamp, note));
                 }
                 notes
             })
             .await;
             this.update(cx, |this, cx| {
-                for (path, stamp, note, is_kept) in notes {
-                    has_new |= !is_kept;
-                    #[cfg(test)]
-                    {
-                        this.opened += usize::from(!is_kept);
-                    }
+                for (path, stamp, note) in notes {
                     match note {
                         Some(note) => this.course.put(note),
                         None => {
@@ -346,10 +317,8 @@ impl CourseReader {
         }
         this.update(cx, |this, cx| {
             this.is_reading = false;
-            // What is left of it is not there any more.
-            this.kept = HashMap::default();
-            if has_new {
-                this.changed(cx);
+            if this.has_new_place {
+                this.keep_later(cx);
             }
             cx.notify();
         })
@@ -368,9 +337,8 @@ impl CourseReader {
                 Some(path) => fs.load(path).await.ok(),
                 None => None,
             };
-            let kept = kept
-                .and_then(|kept| serde_json::from_str::<Kept>(&kept).log_err())
-                .filter(|kept| kept.format == FORMAT);
+            let kept = kept.and_then(|kept| serde_json::from_str::<Kept>(&kept).log_err());
+            remove_kept_notes(fs.as_ref()).await.log_err();
             let others = fs.load(&folder().join(OtherWords::FILE)).await.ok();
             let others = others.and_then(|others| OtherWords::parse(&others).log_err());
             (kept, others.unwrap_or_default())
@@ -379,9 +347,8 @@ impl CourseReader {
         this.update(cx, |this, _| {
             this.kept_in = kept_in;
             this.others = Arc::new(others);
-            if let Some(kept) = kept {
-                let notes = kept.notes.into_iter();
-                this.kept = notes.map(|note| (note.path.clone(), note)).collect();
+            if let Some(kept) = kept.filter(|kept| kept.format == FORMAT || kept.has_notes()) {
+                this.has_new_place |= kept.has_notes();
                 let known = this
                     .visited
                     .iter()
@@ -392,11 +359,6 @@ impl CourseReader {
                     .extend(before.filter(|visited| !known.contains(&visited.path)));
             }
         })
-    }
-
-    fn changed(&mut self, cx: &mut Context<Self>) {
-        cx.notify();
-        self.keep_later(cx);
     }
 
     fn keep_later(&mut self, cx: &mut Context<Self>) {
@@ -415,22 +377,16 @@ impl CourseReader {
         }));
     }
 
-    /// Writes down what was read, in a file of Suzuri's own.
-    fn keep(&self, cx: &App) -> Task<()> {
+    /// Writes down which notes were open, in a file of Suzuri's own.
+    fn keep(&mut self, cx: &App) -> Task<()> {
         let Some(path) = self.kept_in.clone() else {
             return Task::ready(());
         };
-        let notes = self.course.notes().filter_map(|note| {
-            Some(KeptNote {
-                path: note.path.clone(),
-                stamp: *self.stamps.get(&note.path)?,
-                text: note.text.clone(),
-            })
-        });
+        self.has_new_place = false;
         let kept = Kept {
             format: FORMAT,
-            notes: notes.collect(),
             places: self.visited.clone(),
+            notes: None,
         };
         let fs = self.fs.clone();
         low(cx.background_executor(), async move {
@@ -453,6 +409,36 @@ fn low<T: Send + 'static>(
 /// The place for what this crate keeps.
 fn folder() -> PathBuf {
     paths::data_dir().join(FOLDER)
+}
+
+/// The first format held the text of every note, also of notes that are deleted by now. Only a file
+/// that this crate wrote is removed: its name and what stands in it both say so.
+async fn remove_kept_notes(fs: &dyn Fs) -> anyhow::Result<()> {
+    let folder = folder();
+    if !fs.is_dir(&folder).await {
+        return Ok(());
+    }
+    let mut files = fs.read_dir(&folder).await?;
+    while let Some(path) = files.next().await {
+        let path = path?;
+        let is_name_of_ours = path.extension().is_some_and(|ending| ending == "json")
+            && path
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| {
+                    name.len() == 16 && name.chars().all(|digit| digit.is_ascii_hexdigit())
+                });
+        if !is_name_of_ours || !fs.is_file(&path).await {
+            continue;
+        }
+        let Ok(text) = fs.load(&path).await else {
+            continue;
+        };
+        if serde_json::from_str::<Kept>(&text).is_ok_and(|kept| kept.has_notes()) {
+            fs.remove_file(&path, RemoveOptions::default()).await?;
+        }
+    }
+    Ok(())
 }
 
 /// One file for the folders that are open together.
@@ -490,7 +476,10 @@ fn notes_in(snapshots: &[Snapshot]) -> Vec<File> {
             files.push(File {
                 path: path.into(),
                 folder,
-                stamp: Stamp::new(entry.mtime, entry.size),
+                stamp: Stamp {
+                    modified: entry.mtime,
+                    length: entry.size,
+                },
             });
         }
     }

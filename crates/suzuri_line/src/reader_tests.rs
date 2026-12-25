@@ -85,45 +85,114 @@ async fn test_notes_that_change_move_and_go(cx: &mut TestAppContext) {
     assert_eq!(found(&reader, "beam", cx), ["Beams", "Beams"]);
 }
 
+/// What stands in Suzuri's own folder, by the names of the files.
+async fn kept(file_system: &Arc<FakeFs>) -> Vec<(PathBuf, String)> {
+    let mut kept = Vec::new();
+    for path in file_system.files() {
+        if path.starts_with(folder()) {
+            let text = file_system.load(&path).await.expect("it is there");
+            kept.push((path, text));
+        }
+    }
+    kept
+}
+
+fn start_anew(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_global(Readers::default()));
+    cx.run_until_parked();
+}
+
+fn places(reader: &Entity<CourseReader>, cx: &mut TestAppContext) -> Vec<Arc<Path>> {
+    reader.read_with(cx, |reader, _| {
+        let places = reader.visited().iter();
+        places.map(|visited| visited.path.clone()).collect()
+    })
+}
+
 #[gpui::test]
-async fn test_the_next_start_opens_only_what_is_newer(cx: &mut TestAppContext) {
+async fn test_only_the_places_are_kept(cx: &mut TestAppContext) {
     let file_system = course(cx).await;
     let before = file_system.paths(false);
     let (project, reader) = read(&file_system, cx).await;
-    assert_eq!(reader.read_with(cx, |reader, _| reader.opened), 2);
     cx.executor().advance_clock(BEFORE_KEEPING);
     cx.run_until_parked();
-    let made = file_system
-        .paths(false)
-        .into_iter()
-        .filter(|path| !before.contains(path))
-        .collect::<Vec<_>>();
-    assert!(!made.is_empty());
+    assert!(kept(&file_system).await.is_empty(), "nothing was open");
+
+    let walls: Arc<Path> = Path::new(path!("/course/Heat/Walls.md")).into();
+    reader.update(cx, |reader, cx| reader.visit(walls.clone(), cx));
+    cx.executor().advance_clock(BEFORE_KEEPING);
+    cx.run_until_parked();
+    let written = kept(&file_system).await;
+    assert_eq!(written.len(), 1);
+    assert!(!written[0].1.contains("warm"), "{}", written[0].1);
+    let made = file_system.paths(false);
+    let mut made = made.iter().filter(|path| !before.contains(path));
     assert!(
-        made.iter().all(|path| !path.starts_with(path!("/course"))),
-        "nothing is written among the notes: {made:?}"
+        made.all(|path| !path.starts_with(path!("/course"))),
+        "nothing is written among the notes"
     );
 
     drop((project, reader));
-    cx.update(|cx| cx.set_global(Readers::default()));
-    cx.run_until_parked();
-    file_system
-        .insert_file(path!("/course/Beams.md"), "The beam is short now.\n".into())
-        .await;
-    let (_project, reader) = read(&file_system, cx).await;
-    assert_eq!(reader.read_with(cx, |reader, _| reader.opened), 1);
-    assert_eq!(found(&reader, "short", cx), ["Beams"]);
+    start_anew(cx);
+    let (project, reader) = read(&file_system, cx).await;
+    assert_eq!(places(&reader, cx), std::slice::from_ref(&walls));
     assert_eq!(found(&reader, "warm wall", cx), ["Walls"]);
 
-    // What cannot be read is made anew.
-    drop((_project, reader));
-    cx.update(|cx| cx.set_global(Readers::default()));
-    for path in &made {
-        if path.extension().is_some_and(|ending| ending == "json") {
-            file_system.insert_file(path, "{".into()).await;
-        }
-    }
+    // What cannot be read does no harm.
+    drop((project, reader));
+    start_anew(cx);
+    file_system.insert_file(&written[0].0, "{".into()).await;
     let (_project, reader) = read(&file_system, cx).await;
-    assert_eq!(reader.read_with(cx, |reader, _| reader.opened), 2);
+    assert!(places(&reader, cx).is_empty());
     assert_eq!(found(&reader, "warm wall", cx), ["Walls"]);
+}
+
+#[gpui::test]
+async fn test_the_text_that_was_kept_once_is_removed(cx: &mut TestAppContext) {
+    let file_system = course(cx).await;
+    let (project, reader) = read(&file_system, cx).await;
+    let own = reader.read_with(cx, |reader, _| reader.kept_in.clone());
+    let own = own.expect("a folder is open");
+    drop((project, reader));
+    start_anew(cx);
+
+    let walls = path!("/course/Heat/Walls.md");
+    let old = serde_json::json!({
+        "format": 1,
+        "notes": [{
+            "path": walls,
+            "stamp": { "seconds": 1, "nanos": 0, "length": 18 },
+            "text": "The wall is warm.\n",
+        }],
+        "places": [{ "path": walls, "seconds": 1 }],
+    })
+    .to_string();
+    file_system.create_dir(&folder()).await.expect("it is made");
+    let of_other_folders = folder().join("0123456789abcdef.json");
+    let of_somebody = folder().join("my notes.json");
+    let of_another_kind = folder().join("fedcba9876543210.json");
+    let other = r#"{ "format": 1, "title": "The wall is warm." }"#;
+    for (path, text) in [
+        (&own, old.as_str()),
+        (&of_other_folders, &old),
+        (&of_somebody, &old),
+        (&of_another_kind, other),
+    ] {
+        file_system.insert_file(path, text.into()).await;
+    }
+
+    let (_project, reader) = read(&file_system, cx).await;
+    assert_eq!(places(&reader, cx), [Path::new(walls).into()]);
+    cx.executor().advance_clock(BEFORE_KEEPING);
+    cx.run_until_parked();
+    let left = kept(&file_system).await;
+    let text_of = |path: &Path| {
+        let mut files = left.iter();
+        Some(files.find(|(file, _)| file == path)?.1.as_str())
+    };
+    assert_eq!(text_of(&of_other_folders), None);
+    assert_eq!(text_of(&of_somebody), Some(old.as_str()));
+    assert_eq!(text_of(&of_another_kind), Some(other));
+    let own = text_of(&own).expect("the places are written down again");
+    assert!(own.contains("Walls.md") && !own.contains("warm"), "{own}");
 }
