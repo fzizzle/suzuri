@@ -913,3 +913,31 @@ async fn test_enter_does_no_command_for_another_form_of_its_word(cx: &mut TestAp
         "# closed\n\nA valve.\n"
     );
 }
+
+/// A paragraph in two versions has room opened under it, which the line takes for itself.
+#[gpui::test]
+async fn test_escape_gives_back_the_room_that_was_open(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let note = desk.open_note(cx).await;
+    let room = note.update(cx, |note, cx| {
+        let text = note.buffer().read(cx).snapshot(cx);
+        let room = Some((text.anchor_before(MultiBufferOffset(text.len().0)), 60.));
+        note.set_opening(room, cx);
+        room
+    });
+    wait(100, cx);
+    // Far down, where there is nothing but the room.
+    note.update_in(cx, |note, window, cx| {
+        note.set_scroll_position(point(0., 30.), window, cx)
+    });
+    wait(100, cx);
+    let was = before(&note, cx);
+    assert!(was.scrolled.y > 8., "{was:?}");
+    for _ in 0..2 {
+        open_line(cx);
+        press("escape", cx);
+        wait(600, cx);
+        assert_eq!(note.update(cx, |note, cx| note.opening(cx)), room);
+        assert_eq!(before(&note, cx).scrolled, was.scrolled);
+    }
+}

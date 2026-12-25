@@ -19,6 +19,10 @@ pub struct OpenPage {
     /// In the last row of the text that the line stands under.
     pub anchor: Anchor,
     scrolled: gpui::Point<f64>,
+    /// Room that was open in the page already, as under a paragraph in two versions, and the text
+    /// as it was then.
+    opening: Option<(Anchor, f32)>,
+    edits: usize,
     /// Where the row was, from the top of the window.
     pub y_before: Pixels,
     /// Where it goes to.
@@ -49,6 +53,8 @@ impl OpenPage {
         Some(Self {
             anchor,
             scrolled: note.update(cx, |note, cx| note.scroll_position(cx)),
+            opening: note.update(cx, |note, cx| note.opening(cx)),
+            edits: edits_of(note, cx),
             y_before: line.top(),
             y_open,
             is_laid_out_anew: false,
@@ -85,8 +91,12 @@ impl OpenPage {
 
     /// As it was when the line was opened.
     pub fn put_back(&self, window: &mut Window, cx: &mut App) {
+        // Whoever had the room has no use for it once the text is another one.
+        let opening = self
+            .opening
+            .filter(|_| edits_of(&self.note, cx) == self.edits);
         self.note.update(cx, |note, cx| {
-            note.set_opening(None, cx);
+            note.set_opening(opening, cx);
             if self.is_laid_out_anew {
                 note.scroll_text_to_window_y(self.anchor, self.y_before, cx);
             } else {
@@ -99,6 +109,10 @@ impl OpenPage {
         let focus = self.note.focus_handle(cx);
         window.focus(&focus, cx);
     }
+}
+
+fn edits_of(note: &Entity<Editor>, cx: &App) -> usize {
+    note.read(cx).buffer().read(cx).read(cx).edit_count()
 }
 
 /// The row at `end`, or the nearest one that no widget takes up, where the page can open: under
