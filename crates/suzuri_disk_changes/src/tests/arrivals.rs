@@ -394,6 +394,42 @@ async fn a_note_that_is_written_anew_has_no_strokes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn after_a_rewrite_a_later_line_has_a_stroke(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(&long_note(), cx).await;
+    let mut text = long_note();
+    for number in 10..30 {
+        text = text.replace(&format!("Paragraph {number}"), &format!("Now {number}"));
+    }
+    desk.comes_in(&text).await;
+    desk.frames(1200);
+    assert_eq!(desk.drawn(), DrawnStrokes::default());
+
+    desk.cx
+        .executor()
+        .advance_clock(Duration::from_secs(10 * 60));
+    let text = text.replace("Paragraph 35", "A plain line.\n\nParagraph 35");
+    desk.put_cursor("Paragraph 35");
+    desk.comes_in(&text).await;
+    desk.frames(1200);
+    assert_eq!(desk.drawn().strokes.len(), 1);
+}
+
+#[gpui::test]
+async fn a_note_written_anew_bit_by_bit_has_no_strokes(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(&long_note(), cx).await;
+    let mut text = long_note();
+    for numbers in [10..24, 24..38, 38..52] {
+        for number in numbers {
+            text = text.replace(&format!("Paragraph {number}"), &format!("Now {number}"));
+        }
+        desk.comes_in(&text).await;
+        desk.frames(300);
+    }
+    desk.frames(1200);
+    assert_eq!(desk.drawn(), DrawnStrokes::default());
+}
+
+#[gpui::test]
 async fn there_are_words_beside_one_of_them_only(cx: &mut TestAppContext) {
     let mut desk = Desk::new(&long_note(), cx).await;
     desk.put_cursor("Paragraph 24");

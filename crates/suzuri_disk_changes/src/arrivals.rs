@@ -118,7 +118,12 @@ impl Arrivals {
             return;
         };
         let now = cx.background_executor().now();
-        self.marks.retain(|mark| mark.read.is_none());
+        // What came with a note written anew says nothing. The savings right after it belong to
+        // it. Later it is forgotten, and what comes then is judged without it.
+        self.marks.retain(|mark| {
+            let came = mark.came.map(|came| now.saturating_duration_since(came));
+            mark.read.is_none() && (!mark.is_quiet || came.is_some_and(|ago| ago < TOGETHER))
+        });
         let content = text.text();
         let places = join::places_on_page(&content);
         let new = coming.paragraphs.iter().collect::<HashSet<_>>();
