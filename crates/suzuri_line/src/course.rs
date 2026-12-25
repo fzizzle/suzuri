@@ -141,6 +141,11 @@ const MOST_HEADINGS: usize = 4;
 const MOST_PIECES: usize = 14;
 
 impl Course {
+    /// Whether nothing was read since.
+    pub fn is_same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.notes, &other.notes)
+    }
+
     pub fn put(&mut self, note: Note) {
         Arc::make_mut(&mut self.notes).insert(note.path.clone(), Arc::new(note));
     }

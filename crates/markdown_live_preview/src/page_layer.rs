@@ -409,6 +409,18 @@ impl TextColumn {
     pub fn line_height(&self, cx: &App) -> Pixels {
         (self.look.text_size(cx) * self.look.line_height(cx)).round()
     }
+
+    /// An em of a formula on a line of its own. It is smaller than that of the text if the letters
+    /// of the text are smaller for their size.
+    pub fn formula_em(&self, cx: &App) -> Pixels {
+        self.look.text_size(cx) * self.look.formula_scale(cx)
+    }
+
+    /// The size of the letters of a heading, and the height of its lines.
+    pub fn heading_size(&self, level: u8, cx: &App) -> (Pixels, Pixels) {
+        let heading = self.look.heading(level, cx);
+        (heading.font_size, heading.content_line_height)
+    }
 }
 
 /// The size of a formula's em on a note as it is now, where the formula has room.

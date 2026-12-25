@@ -568,7 +568,7 @@ fn is_list_item(line: &str) -> bool {
 }
 
 /// `**a.** Show that …`, `3) Calculer …`, `Is the flow turbulent?`
-fn asks_something(source: &str) -> bool {
+pub fn asks_something(source: &str) -> bool {
     let words = parts(source)
         .into_iter()
         .map_while(|part| match part {

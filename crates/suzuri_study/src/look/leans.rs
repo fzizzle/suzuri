@@ -24,10 +24,12 @@ pub(super) enum Stage {
     Leans,
     /// What its signs are called.
     Names,
+    /// What it needs from another place than the note's own file.
+    Elsewhere,
 }
 
 /// Which of them comes first at a line that has several. Nothing else says so.
-const ORDER: [Stage; 3] = [Stage::Step, Stage::Leans, Stage::Names];
+const ORDER: [Stage; 4] = [Stage::Step, Stage::Leans, Stage::Names, Stage::Elsewhere];
 
 impl Stage {
     fn is_at(self, stop: &Stop) -> bool {
@@ -35,6 +37,7 @@ impl Stage {
             Stage::Step => stop.step.is_some(),
             Stage::Leans => stop.leans,
             Stage::Names => stop.names,
+            Stage::Elsewhere => stop.elsewhere,
         }
     }
 
@@ -92,6 +95,7 @@ pub(super) fn leans_at(study: &Study, line: Line) -> Vec<usize> {
             .leans
             .get(first)
             .map_or_else(Vec::new, |lean| of(&lean.line).collect()),
+        Line::Elsewhere(_) => Vec::new(),
     }
 }
 
@@ -175,6 +179,7 @@ pub(super) fn text_in_sight(
             step: None,
             leans: true,
             names: false,
+            elsewhere: false,
         };
         lines.push((stop, bounds.intersect(&seen)));
     }
@@ -298,6 +303,14 @@ impl Leaning {
         (struck.fits() != Some(false) && !struck.is_left()).then_some(struck)
     }
 
+    /// The struck row by itself, on its way back to how it stands in the note.
+    pub(super) fn close(&mut self, now: Instant) -> Option<Struck> {
+        self.struck()?;
+        let mut struck = self.struck.take()?;
+        struck.leave(now);
+        Some(struck)
+    }
+
     pub(super) fn texts(&self) -> impl Iterator<Item = &FormulaText> {
         let struck = self.struck.iter().flat_map(Struck::texts);
         self.cards.iter().flat_map(Card::texts).chain(struck)
@@ -385,6 +398,25 @@ impl Lit {
                 color: row.paper.opacity(strength),
             });
             self.words.push((row.words, accent.opacity(strength)));
+        }
+    }
+
+    /// What is left of a struck row, in the formula that follows it.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn add_rest(
+        &mut self,
+        at: RowAt,
+        pieces: &[Range<usize>],
+        strength: f32,
+        study: &Study,
+        cuts: &HashMap<usize, Cutting>,
+        layout: &Page,
+        scale: f32,
+        accent: Hsla,
+    ) {
+        if let Some((side, paper)) = side_of(cuts, layout, at, scale) {
+            let signs = signs_at(&side, study, layout, at, pieces);
+            self.add_signs(&side, &signs, paper, strength, accent);
         }
     }
 
@@ -658,11 +690,12 @@ impl NoteStudy {
             lit.strokes.append(&mut opened_row.strokes);
             if opened_row.lit > 0.
                 && let Some((at, pieces)) = next
-                && let Some((side, paper)) = side_of(&self.cuts, &layout, at, scale)
             {
-                let signs = signs_at(&side, study, &layout, at, &pieces);
                 let accent = cx.theme().colors().text_accent;
-                lit.add_signs(&side, &signs, paper, opened_row.lit, accent);
+                let strength = opened_row.lit;
+                lit.add_rest(
+                    at, &pieces, strength, study, &self.cuts, &layout, scale, accent,
+                );
             }
         }
         if let Some(former) = &leaning.former
@@ -836,7 +869,7 @@ impl NoteStudy {
 }
 
 /// The line that is looked at, as far as it is in sight.
-fn bounds_of_line(
+pub(super) fn bounds_of_line(
     line: Line,
     study: &Study,
     layout: &Page,
@@ -849,6 +882,7 @@ fn bounds_of_line(
             let range = study.leans.get(lean)?.line.range(&study.formulas);
             bounds_of_rows(&rows_of_text(editor, &range, cx))
         }
+        Line::Elsewhere(_) => None,
     }
 }
 

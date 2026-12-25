@@ -10,6 +10,7 @@ mod invented;
 mod line;
 mod note;
 mod page;
+mod reach;
 mod reader;
 mod row;
 mod signs;
@@ -28,6 +29,7 @@ actions!(
 );
 
 pub fn init(cx: &mut App) {
+    reach::init(cx);
     cx.observe_new(|workspace: &mut Workspace, _, cx| {
         reader::follow(workspace, cx);
         workspace

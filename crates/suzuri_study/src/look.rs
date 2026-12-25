@@ -6,6 +6,7 @@
 //! page turns at once. Nothing of the note moves: all is drawn over it, in a layer of its own.
 
 mod carried;
+pub(crate) mod elsewhere;
 mod leans;
 mod struck;
 
@@ -42,6 +43,7 @@ use util::ResultExt as _;
 
 use self::{
     carried::Carrying,
+    elsewhere::{FromElsewhere, looked_at},
     leans::{Leaning, Stage},
 };
 use crate::{
@@ -86,6 +88,7 @@ pub(crate) fn init(cx: &mut App) {
         keys.has_pointer_moved = keys.pointers.insert(window, pointer) != Some(pointer);
     })
     .detach();
+    elsewhere::init(cx);
     cx.observe_new(register).detach();
 }
 
@@ -125,7 +128,8 @@ fn register(editor: &mut Editor, window: Option<&mut Window>, cx: &mut Context<E
         })
         .detach();
     editor
-        .register_action_renderer(move |_, window, _| {
+        .register_action_renderer(move |_, window, cx| {
+            elsewhere::follow_page(&weak, window, cx);
             let weak = weak.clone();
             window.on_key_event(move |event: &KeyUpEvent, phase, window, cx| {
                 if phase == DispatchPhase::Bubble {
@@ -374,6 +378,9 @@ struct Former {
     strokes: Vec<Stroke>,
     at: Instant,
     bands: Bands,
+    /// A struck row that closes before what is from elsewhere comes. It is drawn instead of the
+    /// strokes.
+    closing: Option<struck::Struck>,
 }
 
 /// A figure that is read when first it is in sight of a look, and kept while the note stays as it
@@ -425,6 +432,8 @@ pub(crate) struct NoteStudy {
     arrived: Option<(crate::Place, Instant)>,
     /// What one part of the note hands to the next.
     carrying: Carrying,
+    /// What its lines need from another place.
+    pub(crate) from_elsewhere: FromElsewhere,
     /// Watches the window while a key is down or a look is open.
     watching_keys: Vec<Subscription>,
     /// The pictures of pieces that the window may hold.
@@ -462,13 +471,15 @@ enum Line {
     Row(RowAt),
     /// A line of text: that of this place in [`Study::leans`], the first one of it.
     Text(usize),
+    /// A line that begins at this byte of the note, of which its own file says nothing.
+    Elsewhere(usize),
 }
 
 impl Line {
     fn row(self) -> Option<RowAt> {
         match self {
             Line::Row(at) => Some(at),
-            Line::Text(_) => None,
+            Line::Text(_) | Line::Elsewhere(_) => None,
         }
     }
 
@@ -480,6 +491,7 @@ impl Line {
                 Some(lean) => lean.line.clone(),
                 None => return 0,
             },
+            Line::Elsewhere(start) => return start,
         };
         place.range(&study.formulas).start
     }
@@ -495,6 +507,8 @@ struct Stop {
     leans: bool,
     /// It has signs with names.
     names: bool,
+    /// It needs something from another place, which is ready.
+    elsewhere: bool,
 }
 
 /// Whether a line of the list has anything to say about its sign.
@@ -696,6 +710,7 @@ impl Page {
                     step,
                     leans: leans::is_leaning(study, at),
                     names: !entries_of(study, at).is_empty(),
+                    elsewhere: false,
                 };
                 (step.is_some() || stop.leans || stop.names).then_some((at, stop))
             })
@@ -1000,6 +1015,7 @@ impl NoteStudy {
             ways_back: Vec::new(),
             arrived: None,
             carrying: Carrying::default(),
+            from_elsewhere: FromElsewhere::default(),
             watching_keys: Vec::new(),
             painted: HashSet::new(),
             window: None,
@@ -1027,10 +1043,14 @@ impl NoteStudy {
 
     fn set_reading(&mut self, is_reading: bool, cx: &mut Context<Self>) {
         self.is_reading = is_reading;
+        if is_reading {
+            self.open_elsewhere(cx);
+        }
         if !is_reading {
             self.stay_here(cx);
             self.carry_nothing(cx);
             self.drop_look(cx);
+            self.close_elsewhere();
             self.cuts.clear();
         } else if self.study.is_none() {
             self.read_file(None, cx);
@@ -1055,6 +1075,8 @@ impl NoteStudy {
         self.cuts.clear();
         self.figures.clear();
         self.study = study;
+        self.look_around_again();
+        self.redraw(cx);
     }
 
     /// What the looks show is taken from all over the note, so while a part of it is kept from
@@ -1102,8 +1124,14 @@ impl NoteStudy {
             .as_ref()
             .filter(|look| look.opened.is_some() && !cx.global::<Keys>().has_pointer_moved)
             .map(|look| look.stop);
-        let stop = fading.or_else(|| self.choose(window, cx));
-        if self.means_carried(stop.as_ref(), window, cx) {
+        let (own, stop) = match fading {
+            Some(stop) => (Some(stop), Some(stop)),
+            None => {
+                let meant = self.choose_with_elsewhere(window, cx);
+                (meant.own, meant.stop)
+            }
+        };
+        if self.means_carried(own.as_ref(), window, cx) {
             self.drop_look(cx);
             self.prepare_visit();
             self.wait_for_hold(window, cx);
@@ -1123,6 +1151,7 @@ impl NoteStudy {
                 look.presence.turn(true, now);
                 look.stays = false;
                 self.leaving = None;
+                self.come_from_elsewhere(cx);
             }
             _ => {
                 self.drop_look(cx);
@@ -1165,17 +1194,11 @@ impl NoteStudy {
         self.hang(cx);
     }
 
-    fn choose(&self, window: &Window, cx: &App) -> Option<Stop> {
+    fn choose(&self, has_pointer_moved: bool, window: &Window, cx: &App) -> Option<Stop> {
         let study = self.study.as_ref().filter(|_| self.is_reading)?;
         let editor = self.editor.upgrade()?;
         let page = Page::new(study, &editor, cx);
-        let pointer = window.mouse_position();
-        let is_pointed = cx.global::<Keys>().has_pointer_moved && page.seen.contains(&pointer);
-        let y = if is_pointed {
-            pointer.y
-        } else {
-            page.seen.center().y
-        };
+        let (y, _) = looked_at(page.seen, has_pointer_moved, window);
         let reach = Measures::new(cx).line_height() * REACH;
         page.stop_near(study, &editor, y, reach, cx)
     }
@@ -1238,6 +1261,7 @@ impl NoteStudy {
         let layer = Rc::new(StudyLayer(cx.weak_entity())) as Rc<dyn PageLayer>;
         let look = self.look.as_ref();
         let leaning = look.and_then(|look| look.leaning.as_ref());
+        let closing = look.and_then(|look| look.former.as_ref()?.closing.as_ref());
         let texts = look
             .into_iter()
             .flat_map(|look| {
@@ -1245,6 +1269,7 @@ impl NoteStudy {
                 look.why.iter().map(|why| why.as_ref()).chain(words)
             })
             .chain(leaning.into_iter().flat_map(Leaning::texts))
+            .chain(closing.into_iter().flat_map(struck::Struck::texts))
             .chain(self.carrying.texts())
             .collect::<Vec<_>>();
         let mut display = leaning.map_or_else(Vec::new, Leaning::formulas);
@@ -1372,6 +1397,7 @@ impl NoteStudy {
                 is_rising: true,
             };
         }
+        self.come_from_elsewhere(cx);
         self.redraw(cx);
     }
 
@@ -1413,7 +1439,7 @@ impl NoteStudy {
                 }
                 return true;
             }
-            if self.go_there(window, cx) {
+            if self.go_there(window, cx) || self.go_elsewhere(window, cx) {
                 return true;
             }
         }
@@ -1432,6 +1458,9 @@ impl NoteStudy {
         let is_held = matches!(self.key, Key::Looking);
         if is_held && self.carrying.is_visiting() {
             self.visit_others(cx);
+            return true;
+        }
+        if self.next_from_elsewhere(cx) {
             return true;
         }
         let (Some(study), Some(editor), Some(look)) = (
@@ -1489,18 +1518,24 @@ impl NoteStudy {
                 .into_iter()
                 .find(|stop| stop.line.start(&study) > here);
             let Some(stop) = next else {
+                self.first_from_elsewhere(cx);
                 return true;
             };
             (stop, Stage::first(&stop))
         };
         // Names that come after something else are gone through at once.
         let first_name = after.map(|_| 0);
+        let leaning = look.leaning.as_mut();
         look.former = Some(Former {
             strokes: std::mem::take(&mut look.last),
             at: now,
             bands: look.bands.clone(),
+            closing: leaning
+                .filter(|_| stage == Stage::Elsewhere)
+                .and_then(|leaning| leaning.close(now)),
         });
         look.stop = stop;
+        let was_elsewhere = look.stage == Stage::Elsewhere;
         look.stage = stage;
         look.step = stop.step.filter(|_| stage == Stage::Step);
         look.opened = Some(now + SWITCH);
@@ -1509,6 +1544,7 @@ impl NoteStudy {
         look.naming = (stage == Stage::Names).then(|| Naming::new(None, first_name, now));
         look.leaning = (stage == Stage::Leans).then(|| Leaning::new(&study, stop.line));
         self.hang(cx);
+        self.turn_elsewhere(was_elsewhere, now, cx);
         window.refresh();
         self.redraw(cx);
         true
@@ -1591,12 +1627,13 @@ impl NoteStudy {
     /// The look fades away.
     fn leave(&mut self, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
+        let lasts = self.leave_elsewhere(cx).max(FADING);
         match &mut self.look {
             Some(look) if look.opened.is_some() => {
                 look.stays = false;
                 look.presence.turn(false, now);
                 self.leaving = Some(cx.spawn(async move |note, cx| {
-                    cx.background_executor().timer(FADING).await;
+                    cx.background_executor().timer(lasts).await;
                     note.update(cx, |note, cx| note.drop_look(cx)).ok();
                 }));
                 self.redraw(cx);
@@ -1611,6 +1648,7 @@ impl NoteStudy {
         if matches!(self.key, Key::Waiting { .. } | Key::Looking) {
             self.key = Key::Spent;
         }
+        self.drop_from_elsewhere(cx);
         if self.look.take().is_none() {
             return;
         }
@@ -1700,7 +1738,7 @@ impl NoteStudy {
         let presence = look.map_or(0., |look| look.presence.at(now));
         let under = self.draw_carried(page, presence, window, cx);
         let over = self.draw_look(page, window, cx);
-        LayerElements {
+        let elements = LayerElements {
             over_page: match (under.over_page, over.over_page) {
                 (Some(under), Some(over)) => Some(
                     div()
@@ -1714,7 +1752,8 @@ impl NoteStudy {
                 (under, over) => under.or(over),
             },
             foot: over.foot.or(under.foot),
-        }
+        };
+        self.with_elsewhere(elements, page, window, cx)
     }
 
     fn draw_look(
@@ -1737,6 +1776,9 @@ impl NoteStudy {
         let Some(opened) = look.opened else {
             return nothing;
         };
+        if look.stage == Stage::Elsewhere {
+            return self.draw_around(page, &editor, window, cx);
+        }
         if look.leaning.is_some() {
             return self.draw_leans(page, &study, &editor, opened, window, cx);
         }

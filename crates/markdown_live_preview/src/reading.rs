@@ -44,6 +44,7 @@ pub(crate) use edge::{draw as draw_edge, register as register_edge};
 pub(crate) fn covered_by_edge(addon: &LivePreviewAddon) -> Option<[gpui::Bounds<gpui::Pixels>; 2]> {
     addon.reading.edge.covered.filter(|_| addon.reading.on)
 }
+pub use callout::{CalloutLook, callout_look};
 #[cfg(test)]
 pub(crate) use journey::covers_lines;
 pub use journey::{is_page_on_its_way, uncover};
