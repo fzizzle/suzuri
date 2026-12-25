@@ -1067,3 +1067,81 @@ async fn test_text_from_elsewhere_keeps_the_question_that_is_asked(cx: &mut Test
         page(&note, cx)
     );
 }
+
+#[gpui::test]
+async fn test_a_list_keeps_the_question_that_is_asked(cx: &mut TestAppContext) {
+    const ASKED: [&str; 4] = [
+        "What is the area of the bar?",
+        "What is the stress in the bar?",
+        "What is the strain of the bar?",
+        "What is the stretch of the bar?",
+    ];
+    let list = |intro: &str, items: &[(usize, &str)]| {
+        let items = items
+            .iter()
+            .map(|(number, words)| format!("{number}. {words}\n"))
+            .collect::<String>();
+        format!("## Exercise 1\n\nA bar.\n\n{intro}{items}")
+    };
+    let numbered = (1..).zip(ASKED).collect::<Vec<_>>();
+    let with_new = |first: usize| {
+        let new = [(1, "What is the force on the bar?")];
+        let rest = (first..).zip(ASKED);
+        new.into_iter().chain(rest).collect::<Vec<_>>()
+    };
+    let note_text = list("", &numbered);
+    let (desk, cx) = Desk::new(&[("note.md", &note_text)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    let rewritten = |text: &str, cx: &mut VisualTestContext| {
+        note.update(cx, |note, cx| {
+            let buffer = note.buffer().read(cx).as_singleton().expect("one file");
+            buffer.update(cx, |buffer, cx| {
+                buffer.set_text(text, cx);
+                buffer.did_reload(buffer.version(), buffer.line_ending(), None, cx);
+            });
+        });
+        draw(cx);
+        draw(cx);
+    };
+    let others = |shown: &str| {
+        ["area", "strain", "stretch", "force", "namely"]
+            .into_iter()
+            .filter(|word| shown.contains(word))
+            .collect::<Vec<_>>()
+    };
+    begin(cx);
+    tap("down", cx);
+    let shown = page(&note, cx);
+    assert!(
+        shown.contains("stress") && others(&shown).is_empty(),
+        "{shown}"
+    );
+
+    // A new one in front, and the others numbered anew.
+    rewritten(&list("Answer each.\n\n", &with_new(2)), cx);
+    let shown = page(&note, cx);
+    assert!(
+        shown.contains("stress") && others(&shown).is_empty(),
+        "{shown}"
+    );
+    rewritten(&note_text, cx);
+
+    // Two that are called 1, so that the list is none any more.
+    rewritten(&list("", &with_new(1)), cx);
+    let shown = page(&note, cx);
+    assert!(takes_exam(&note, cx));
+    assert!(
+        !shown.contains("stress") && others(&shown).is_empty(),
+        "{shown}"
+    );
+    tap("down", cx);
+    let shown = page(&note, cx);
+    assert!(others(&shown).is_empty(), "{shown}");
+
+    rewritten(&note_text, cx);
+    let shown = page(&note, cx);
+    assert!(
+        takes_exam(&note, cx) && others(&shown).len() <= 1,
+        "{shown}"
+    );
+}
