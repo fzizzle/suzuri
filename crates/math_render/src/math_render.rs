@@ -31,6 +31,7 @@
 //! is the only place that names RaTeX, so swapping engines does not reach into
 //! the editor.
 
+mod colors;
 mod cover_rows;
 mod equation_numbers;
 mod font_spacing;
@@ -45,6 +46,7 @@ mod sign_places;
 mod struck;
 mod units;
 
+pub use colors::{ColorLayer, Ink};
 pub use cover_rows::{cover_rows, row_count, row_starts};
 pub use equation_numbers::{NUMBER_GAP_EM, NumbersPlace};
 pub use number_check::{NumberMismatch, check_numbers, count_checked_pairs};
@@ -115,6 +117,8 @@ impl Default for MathTheme {
 pub struct RenderedMath {
     /// A standalone SVG document with glyphs as `<path>` outlines.
     pub svg: String,
+    /// The same apart by its colours, if some of it does not have the colour of the text.
+    pub colored: Option<Ink>,
     /// Width of the picture, in em, which includes a small margin on both
     /// sides (see [`EDGE_EM`]). Callers size the element with this rather
     /// than rasterizing first to read the image's aspect ratio. Of a formula
@@ -195,6 +199,7 @@ fn render_weighted(
     let picture_width_em = display_list.width as f32 + 2.0 * edge;
     Ok(RenderedMath {
         svg: svg_of(&display_list, theme, weight_em),
+        colored: colors::colored(&display_list, theme, weight_em),
         width_em: split.map_or(picture_width_em, |(width, _)| width as f32 + 2.0 * edge),
         numbers: split.map(|(_, left)| NumbersPlace {
             left_em: left as f32,

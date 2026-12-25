@@ -92,8 +92,10 @@ fn cell_widths(
     let mut line = px(0.);
     let mut widest = px(0.);
     let mut word = px(0.);
+    // What a line cannot break in, such as a formula and its bracket.
+    let mut run = px(0.);
     let space = space_width(Look::Reading.text_size(cx), cx);
-    for piece in pieces {
+    for (index, piece) in pieces.iter().enumerate() {
         let source = match piece {
             // Each line counts by itself.
             CellPiece::Break => {
@@ -101,19 +103,22 @@ fn cell_widths(
                 line = px(0.);
                 continue;
             }
-            CellPiece::Text {
-                markdown,
-                space_before,
-                space_after,
-            } => {
-                line += space * f32::from(u8::from(*space_before) + u8::from(*space_after));
-                markdown.read(cx).source().clone()
-            }
+            CellPiece::Text { markdown, .. } => markdown.read(cx).source().clone(),
             CellPiece::Math { key, .. } => format!("${}$", key.source).into(),
         };
         let (piece_line, piece_word) = text_widths(&source, is_header, window, cx);
-        line += piece_line;
-        word = word.max(piece_word);
+        // The space behind it stays where the next piece has a line to itself.
+        let space_after = match CellPiece::is_space_after(pieces, index) {
+            true => space,
+            false => px(0.),
+        };
+        line += piece_line + space_after;
+        let before = index.checked_sub(1).and_then(|before| pieces.get(before));
+        run = match before {
+            Some(before) if piece.holds_to(before) => run + piece_word + space_after,
+            _ => piece_word + space_after,
+        };
+        word = word.max(run);
     }
     (widest.max(line), word)
 }

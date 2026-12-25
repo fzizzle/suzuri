@@ -33,7 +33,7 @@ use gpui::{
     Action, App, AppContext as _, ClipboardItem, Context, Edges, ElementId, Empty, Entity,
     Focusable as _, Font, FontWeight, HighlightStyle, Hsla, ImageSource, IntoElement, MouseButton,
     MouseDownEvent, Resource, RetainAllImageCache, SharedString, SharedUri, StrikethroughStyle,
-    Subscription, TextStyleRefinement, UnderlineStyle, WeakEntity, Window, actions, rems, svg,
+    Subscription, TextStyleRefinement, UnderlineStyle, WeakEntity, Window, actions, rems,
 };
 use language::{
     Buffer, Capability, Language, LanguageName, LanguageRegistry, Selection, SelectionGoal,
@@ -61,6 +61,7 @@ pub use book_picture::only_picture;
 use callout_title::CalloutTitle;
 use cell_text::{CellSegment, split_cell_math};
 use column::TextRoom;
+use formula_ink::FormulaInk;
 pub use formula_text::{
     CachedFormula, FormulaSizes, FormulaText, TextPart, cached_display_formula, display_formula,
     formula_sizes, set_layer_formulas,
@@ -1903,6 +1904,8 @@ enum BlockRenderKind {
         destination: Option<String>,
         alt: String,
     },
+    /// A drawing that is written in the note, `<svg>…</svg>`.
+    Svg,
     /// A page of a PDF, counted from 0 (`![[sheet.pdf#page=3|400]]`).
     PdfPage {
         target: String,
@@ -1954,7 +1957,7 @@ impl BlockRenderKind {
     fn stays_drawn_when_selected(&self) -> bool {
         matches!(
             self,
-            Self::Table(_) | Self::Image { .. } | Self::Frontmatter
+            Self::Table(_) | Self::Image { .. } | Self::Svg | Self::Frontmatter
         )
     }
 }
@@ -3900,6 +3903,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                                     space_before,
                                     space_after,
                                 } => CellPiece::Text {
+                                    is_only_signs: cell_text::is_only_signs(&text),
                                     markdown: cell_markdown(&text, (row, column, index), cx),
                                     space_before,
                                     space_after,
@@ -3953,6 +3957,20 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     drawing_cache.clone(),
                 )
             }
+            BlockRenderKind::Svg => render_image_block(
+                cx.new(|cx| Markdown::new(SharedString::default(), None, None, cx)),
+                weak_editor.clone(),
+                marker.range.clone(),
+                None,
+                marker.indent_columns,
+                None,
+                Some("Drawing".to_string()),
+                "A drawing that cannot be read".into(),
+                Some(svg_block::written_drawing(&source)),
+                false,
+                image_cache.clone(),
+                drawing_cache.clone(),
+            ),
             BlockRenderKind::Image {
                 wish,
                 destination,
@@ -3980,6 +3998,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     wish.width,
                     image_destination(destination.as_deref(), &source).map(Cow::into_owned),
                     SharedString::from(alt.clone()),
+                    None,
                     // Its line is moved with it.
                     place.is_none(),
                     image_cache.clone(),
@@ -5010,9 +5029,9 @@ enum MathEntry {
     /// A background render is in flight; callers show the LaTeX source.
     Pending,
     Ready {
-        /// The formula as an SVG document, handed to `svg()` so that gpui
-        /// rasterizes it at the size it is actually drawn.
-        svg: Arc<[u8]>,
+        /// The formula as SVG documents, which gpui rasterizes at the size it is
+        /// actually drawn.
+        ink: FormulaInk,
         /// Fraction of the formula's height that sits below the text baseline.
         baseline_fraction: f32,
         /// Width of the formula in ems, used to size the element so it takes
@@ -5077,7 +5096,7 @@ impl MathCache {
     fn retire(&mut self, key: &MathKey) {
         let bytes = key.source.len()
             + match self.entries.get(key) {
-                Some(MathEntry::Ready { svg, .. }) => svg.len(),
+                Some(MathEntry::Ready { ink, .. }) => ink.len(),
                 Some(MathEntry::Failed { message }) => message.len(),
                 // The queue and the completion path discard abandoned jobs.
                 Some(MathEntry::Pending) | None => return,
@@ -5214,7 +5233,7 @@ fn render_math_entry(key: &MathKey) -> MathEntry {
             rows: rendered.rows.into(),
             first_row: Arc::new(rendered.first_row),
             numbers: rendered.numbers,
-            svg: Arc::from(rendered.svg.into_bytes()),
+            ink: FormulaInk::new(rendered.svg, rendered.colored),
             number_mismatch: math_render::check_numbers(&key.source)
                 .map(|mismatch| mismatch.description().into()),
         },
@@ -5669,7 +5688,7 @@ fn fold_placeholder(
                         .and_then(|cache| cache.entries.get(&key))
                     {
                         Some(MathEntry::Ready {
-                            svg: document,
+                            ink,
                             baseline_fraction,
                             width_em,
                             height_em,
@@ -5698,10 +5717,8 @@ fn fold_placeholder(
                                     formula.aim(&editor, &range, event, window, cx)
                                 })
                                 .child(
-                                    svg()
+                                    ink.element(text_color, cx)
                                         .debug_selector(selector)
-                                        .data(document)
-                                        .text_color(text_color)
                                         .h(layout.height)
                                         .w(layout.width),
                                 )
@@ -7748,6 +7765,8 @@ enum CellPiece {
         markdown: Entity<Markdown>,
         space_before: bool,
         space_after: bool,
+        /// Such as the bracket before a formula.
+        is_only_signs: bool,
     },
     Math {
         key: MathKey,
@@ -7758,6 +7777,53 @@ enum CellPiece {
     },
     /// What follows begins a new line.
     Break,
+}
+
+impl CellPiece {
+    /// Whether no line may begin with this piece, as it is a formula and the bracket before it is
+    /// `before`, or the other way round.
+    fn holds_to(&self, before: &CellPiece) -> bool {
+        match (before, self) {
+            (
+                Self::Text {
+                    space_after,
+                    is_only_signs,
+                    ..
+                },
+                Self::Math { .. },
+            ) => *is_only_signs && !space_after,
+            (
+                Self::Math { .. },
+                Self::Text {
+                    space_before,
+                    is_only_signs,
+                    ..
+                },
+            ) => *is_only_signs && !space_before,
+            _ => false,
+        }
+    }
+
+    /// Whether there is a space between the piece at `index` and the next one. It goes with this
+    /// piece, so that a line which the next one begins does not stand in.
+    fn is_space_after(pieces: &[Self], index: usize) -> bool {
+        let Some(next) = pieces.get(index + 1) else {
+            return false;
+        };
+        matches!(
+            pieces.get(index),
+            Some(Self::Text {
+                space_after: true,
+                ..
+            })
+        ) || matches!(
+            next,
+            Self::Text {
+                space_before: true,
+                ..
+            }
+        )
+    }
 }
 
 fn render_cell_pieces(
@@ -7783,141 +7849,125 @@ fn render_cell_pieces(
             .into_any_element();
     }
     let has_breaks = pieces.iter().any(|piece| matches!(piece, CellPiece::Break));
-    h_flex()
-        .min_w_0()
-        .flex_wrap()
-        // The rows of pieces that wrap stand where the cell's text does.
-        .map(|this| match alignment {
-            CellAlignment::Center => this.justify_center(),
-            CellAlignment::Right => this.justify_end(),
-            _ => this,
-        })
-        .children(pieces.iter().enumerate().map(|(index, piece)| {
-            let begins_line = index
-                .checked_sub(1)
-                .and_then(|before| pieces.get(before))
-                .is_none_or(|before| matches!(before, CellPiece::Break));
-            let element = match piece {
-                // As wide as the cell, it takes a row of the pieces to itself, and what follows
-                // goes below. One at the start or after another one is an empty line.
-                CellPiece::Break => div()
-                    .w_full()
-                    .when(begins_line, |this| this.child(" "))
-                    .into_any_element(),
-                CellPiece::Text {
-                    markdown,
-                    space_before,
-                    space_after,
-                } => div()
-                    .debug_selector({
-                        let cell_id = cell_id.clone();
-                        move || format!("{cell_id}-piece-{index}")
-                    })
-                    .min_w_0()
-                    .when(*space_before && index > 0, |this| this.ml(space))
-                    .when(*space_after && index + 1 < pieces.len(), |this| {
-                        this.mr(space)
-                    })
-                    .child(markdown_element(markdown))
-                    .into_any_element(),
-                CellPiece::Math { key, link, marked } => {
-                    let key = key.clone();
-                    let piece_id = SharedString::from(format!("{cell_id}-piece-{index}"));
-                    let on_formula_press = on_formula_press.clone();
-                    let index_among_same = pieces
+    let mut items: Vec<Vec<AnyElement>> = Vec::new();
+    for (index, piece) in pieces.iter().enumerate() {
+        let begins_line = index
+            .checked_sub(1)
+            .and_then(|before| pieces.get(before))
+            .is_none_or(|before| matches!(before, CellPiece::Break));
+        let has_space = CellPiece::is_space_after(pieces, index);
+        let element = match piece {
+            // As wide as the cell, it takes a row of the pieces to itself, and what follows
+            // goes below. One at the start or after another one is an empty line.
+            CellPiece::Break => div()
+                .w_full()
+                .when(begins_line, |this| this.child(" "))
+                .into_any_element(),
+            CellPiece::Text { markdown, .. } => div()
+                .debug_selector({
+                    let cell_id = cell_id.clone();
+                    move || format!("{cell_id}-piece-{index}")
+                })
+                .min_w_0()
+                .when(has_space, |this| this.mr(space))
+                .child(markdown_element(markdown))
+                .into_any_element(),
+            CellPiece::Math { key, link, marked } => {
+                let key = key.clone();
+                let piece_id = SharedString::from(format!("{cell_id}-piece-{index}"));
+                let on_formula_press = on_formula_press.clone();
+                let index_among_same = pieces
                         .iter()
                         .take(index)
                         .filter(|piece| matches!(piece, CellPiece::Math { key: other, .. } if *other == key))
                         .count();
-                    let around_id = piece_id.clone();
-                    let formula = at_editor_font_size(move |font_size, cx| {
-                        match cx
-                            .try_global::<MathCache>()
-                            .and_then(|cache| cache.entries.get(&key))
-                        {
-                            Some(MathEntry::Ready {
-                                svg: document,
-                                baseline_fraction,
-                                width_em,
-                                height_em,
-                                number_mismatch,
-                                unknown,
-                                ..
-                            }) => {
-                                let line_id = ElementId::Name(piece_id.clone());
-                                // The row centers its pieces, as the editor
-                                // centers inline elements in a line, so the
-                                // placeholder's padding puts the formula's
-                                // baseline on the text's here too.
-                                let layout = InlineMathLayout::new(
-                                    *baseline_fraction,
-                                    *width_em,
-                                    *height_em,
-                                    font_size,
-                                    look,
-                                    cx,
-                                );
-                                let formula = DrawnFormula::new(key.clone(), *width_em, *height_em);
-                                let selector = formula.selector();
-                                div()
-                                    .debug_selector(move || piece_id.to_string())
-                                    .relative()
-                                    .flex_none()
-                                    .h(layout.element_height())
-                                    .w(layout.width)
-                                    .pt(layout.pad_top)
-                                    .pb(layout.pad_bottom)
-                                    .on_children_prepainted(formula.follow())
-                                    .on_any_mouse_down(move |event, window, cx| {
-                                        on_formula_press(
-                                            &formula,
-                                            index_among_same,
-                                            event,
-                                            window,
-                                            cx,
-                                        )
-                                    })
-                                    .child(
-                                        svg()
-                                            .debug_selector(selector)
-                                            .data(document)
-                                            .text_color(math_color)
-                                            .h(layout.height)
-                                            .w(layout.width),
-                                    )
-                                    .children(number_check::unknown_word(
-                                        line_id.clone(),
-                                        unknown.as_ref().filter(|_| !look.is_reading()),
-                                        layout.pad_top + layout.height,
-                                    ))
-                                    .children(number_check::mismatch_line(
-                                        line_id,
-                                        number_mismatch.as_ref(),
-                                        layout.pad_top + layout.height,
-                                        cx,
-                                    ))
-                                    .into_any_element()
-                            }
-                            entry => math_source_fallback(
-                                ElementId::Name(piece_id),
-                                format!("${}$", key.source).into(),
-                                entry,
+                let around_id = piece_id.clone();
+                let formula = at_editor_font_size(move |font_size, cx| {
+                    match cx
+                        .try_global::<MathCache>()
+                        .and_then(|cache| cache.entries.get(&key))
+                    {
+                        Some(MathEntry::Ready {
+                            ink,
+                            baseline_fraction,
+                            width_em,
+                            height_em,
+                            number_mismatch,
+                            unknown,
+                            ..
+                        }) => {
+                            let line_id = ElementId::Name(piece_id.clone());
+                            // The row centers its pieces, as the editor
+                            // centers inline elements in a line, so the
+                            // placeholder's padding puts the formula's
+                            // baseline on the text's here too.
+                            let layout = InlineMathLayout::new(
+                                *baseline_fraction,
+                                *width_em,
+                                *height_em,
                                 font_size,
                                 look,
                                 cx,
-                            ),
+                            );
+                            let formula = DrawnFormula::new(key.clone(), *width_em, *height_em);
+                            let selector = formula.selector();
+                            div()
+                                .debug_selector(move || piece_id.to_string())
+                                .relative()
+                                .flex_none()
+                                .h(layout.element_height())
+                                .w(layout.width)
+                                .pt(layout.pad_top)
+                                .pb(layout.pad_bottom)
+                                .on_children_prepainted(formula.follow())
+                                .on_any_mouse_down(move |event, window, cx| {
+                                    on_formula_press(&formula, index_among_same, event, window, cx)
+                                })
+                                .child(
+                                    ink.element(math_color, cx)
+                                        .debug_selector(selector)
+                                        .h(layout.height)
+                                        .w(layout.width),
+                                )
+                                .children(number_check::unknown_word(
+                                    line_id.clone(),
+                                    unknown.as_ref().filter(|_| !look.is_reading()),
+                                    layout.pad_top + layout.height,
+                                ))
+                                .children(number_check::mismatch_line(
+                                    line_id,
+                                    number_mismatch.as_ref(),
+                                    layout.pad_top + layout.height,
+                                    cx,
+                                ))
+                                .into_any_element()
                         }
-                    })
-                    .into_any_element();
-                    cell_text::formula_in_text(formula, around_id, link.clone(), *marked, editor)
-                }
-            };
-            // A formula is less tall than a line of text. Where a cell has more lines than one,
-            // what begins a line goes with a sign that takes no width, as one item, so that
-            // the line is as tall as one of text.
-            if !has_breaks || !begins_line || matches!(piece, CellPiece::Break) {
-                return element;
+                        entry => math_source_fallback(
+                            ElementId::Name(piece_id),
+                            format!("${}$", key.source).into(),
+                            entry,
+                            font_size,
+                            look,
+                            cx,
+                        ),
+                    }
+                })
+                .into_any_element();
+                let formula =
+                    cell_text::formula_in_text(formula, around_id, link.clone(), *marked, editor);
+                div()
+                    .flex_none()
+                    .when(has_space, |this| this.mr(space))
+                    .child(formula)
+                    .into_any_element()
             }
+        };
+        // A formula is less tall than a line of text. Where a cell has more lines than one,
+        // what begins a line goes with a sign that takes no width, as one item, so that
+        // the line is as tall as one of text.
+        let element = if !has_breaks || !begins_line || matches!(piece, CellPiece::Break) {
+            element
+        } else {
             h_flex()
                 .min_w_0()
                 .child(
@@ -7930,6 +7980,25 @@ fn render_cell_pieces(
                 )
                 .child(element)
                 .into_any_element()
+        };
+        let before = index.checked_sub(1).and_then(|before| pieces.get(before));
+        match items.last_mut() {
+            Some(item) if before.is_some_and(|before| piece.holds_to(before)) => item.push(element),
+            _ => items.push(vec![element]),
+        }
+    }
+    h_flex()
+        .min_w_0()
+        .flex_wrap()
+        // The rows of pieces that wrap stand where the cell's text does.
+        .map(|this| match alignment {
+            CellAlignment::Center => this.justify_center(),
+            CellAlignment::Right => this.justify_end(),
+            _ => this,
+        })
+        .children(items.into_iter().map(|mut item| match item.len() {
+            1 => item.remove(0),
+            _ => h_flex().flex_none().children(item).into_any_element(),
         }))
         .into_any_element()
 }
@@ -9260,6 +9329,8 @@ fn render_image_block(
     display_width: Option<f32>,
     destination: Option<String>,
     alt: SharedString,
+    // What the picture is, where that is not in a file.
+    written: Option<suzuri_ink::WrittenDrawing>,
     can_be_moved: bool,
     image_cache: Entity<RetainAllImageCache>,
     drawing_cache: Entity<suzuri_ink::DrawingCache>,
@@ -9332,10 +9403,11 @@ fn render_image_block(
         // A direct image element lets the selection border hug the image
         // exactly; a reference-style image whose label nothing defines falls
         // back to the markdown renderer.
-        let resolved = match &image_path {
-            Some(path) => Some(cached_image_source(path, &image_cache, &drawing_cache)),
-            None if file.is_some() => None,
-            None => destination.as_deref().and_then(|destination| {
+        let resolved = match (&written, &image_path) {
+            (Some(drawing), _) => Some(svg_block::drawing_source(drawing, &drawing_cache)),
+            (None, Some(path)) => Some(cached_image_source(path, &image_cache, &drawing_cache)),
+            (None, None) if file.is_some() => None,
+            (None, None) => destination.as_deref().and_then(|destination| {
                 resolve_image_source(destination, None, &image_cache, &drawing_cache)
             }),
         };
@@ -9489,7 +9561,7 @@ fn render_image_block(
                             }),
                     ),
                 )
-                .when(editable, |this| {
+                .when(editable && written.is_none(), |this| {
                     this.child(
                         // Resize handle, bottom right.
                         div()
@@ -11432,7 +11504,7 @@ fn render_math_block(
             .and_then(|cache| cache.entries.get(&key))
         {
             Some(MathEntry::Ready {
-                svg: document,
+                ink,
                 width_em,
                 height_em,
                 number_mismatch,
@@ -11441,7 +11513,7 @@ fn render_math_block(
                 ..
             }) if !held => {
                 let drawing = FormulaDrawing {
-                    svg: document.clone(),
+                    ink: ink.clone(),
                     width_em: *width_em,
                     height_em: *height_em,
                     numbers: *numbers,
@@ -11459,7 +11531,7 @@ fn render_math_block(
                     scale,
                 };
                 let (element, numbers) =
-                    drawing.in_column(size, text_width, stand, text_color, formula.selector());
+                    drawing.in_column(size, text_width, stand, text_color, formula.selector(), cx);
                 let formula = formula.with_numbers(numbers.as_ref());
                 numbers_at_edge = numbers;
                 // Typing lifts the sheet, and then all of it was drawn last.
@@ -12718,6 +12790,7 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
         .and_then(|addon| addon.callout.as_ref())
         .is_some_and(|callout| callout.starts_in_comment);
     extraction.scan_comments(starts_in_comment);
+    extraction.scan_drawings();
     extraction.scan_wikilinks();
     extraction.scan_citations();
     extraction.scan_footnotes();
@@ -15368,6 +15441,7 @@ mod column;
 mod comments;
 mod diagram_tab;
 mod equation_numbers;
+mod formula_ink;
 mod formula_text;
 mod found_piece;
 mod frames_page;
@@ -15397,6 +15471,7 @@ mod sections;
 mod sheet;
 mod spaces;
 mod still_page;
+mod svg_block;
 mod title_press;
 
 #[cfg(test)]

@@ -7,7 +7,7 @@
 
 use ratex_parser::{Mode, ParseNode, ParseResult, Parser, macro_expander::MacroDefinition};
 
-use crate::{more_commands, struck};
+use crate::{colors, more_commands, struck};
 
 const MAX_DEFINED_COMMANDS: usize = 32;
 const UNDEFINED_PREFIX: &str = "Undefined control sequence: ";
@@ -19,7 +19,7 @@ pub(crate) struct Read {
 
 /// Only a source that RaTeX refuses is read again, so every other formula stays as it was.
 pub(crate) fn read(source: &str) -> ParseResult<Read> {
-    read_or_recover(source, ratex_parser::parse(source))
+    read_or_recover(source, source.trim(), ratex_parser::parse(source))
 }
 
 pub(crate) fn parse(source: &str) -> ParseResult<Vec<ParseNode>> {
@@ -29,16 +29,22 @@ pub(crate) fn parse(source: &str) -> ParseResult<Vec<ParseNode>> {
 /// The same, with the places of the signs counted from the start of `source`, whose spaces the
 /// engine otherwise takes off.
 pub(crate) fn read_in_place(source: &str) -> ParseResult<Read> {
-    read_or_recover(source, Parser::new(source).parse())
+    read_or_recover(source, source, Parser::new(source).parse())
 }
 
 pub(crate) fn parse_in_place(source: &str) -> ParseResult<Vec<ParseNode>> {
     read_in_place(source).map(|read| read.nodes)
 }
 
-fn read_or_recover(source: &str, first: ParseResult<Vec<ParseNode>>) -> ParseResult<Read> {
+/// `lexed` is the text of which `first` has the places.
+fn read_or_recover(
+    source: &str,
+    lexed: &str,
+    first: ParseResult<Vec<ParseNode>>,
+) -> ParseResult<Read> {
     let first_error = match first {
         Ok(mut nodes) => {
+            colors::end_with_group(&mut nodes, lexed);
             struck::name_arrows(&mut nodes);
             return Ok(Read {
                 nodes,
@@ -53,6 +59,7 @@ fn read_or_recover(source: &str, first: ParseResult<Vec<ParseNode>>) -> ParseRes
     for has_comments in [true, false] {
         match parse_refused_try(source, has_comments) {
             Ok(mut read) => {
+                colors::end_with_group(&mut read.nodes, source);
                 struck::name_arrows(&mut read.nodes);
                 return Ok(read);
             }

@@ -14,6 +14,9 @@ use editor::Editor;
 
 const OPEN_MARK: &str = "<mark>";
 const CLOSE_MARK: &str = "</mark>";
+/// What stays with the formula behind it, and with the one before it.
+const OPENING: &str = "([{«“‘";
+const CLOSING: &str = ")]},.;:!?»”’";
 
 /// A run of a cell's text: Markdown, or a formula.
 pub(crate) enum CellSegment<'a> {
@@ -216,7 +219,48 @@ fn push_text<'a>(
     push_run(segments, text, from..range.end, spans);
 }
 
+/// Whether nothing but brackets and signs is in `text`, which stay with the formula they touch.
+pub(crate) fn is_only_signs(text: &str) -> bool {
+    text.chars()
+        .all(|sign| OPENING.contains(sign) || CLOSING.contains(sign))
+}
+
+/// A run of text, with the signs that touch a formula at either end apart from the words, so that
+/// a line can break between the two.
 fn push_run<'a>(
+    segments: &mut Vec<CellSegment<'a>>,
+    text: &'a str,
+    range: Range<usize>,
+    spans: &[Span],
+) {
+    let Range { mut start, end } = range.clone();
+    let run = text.get(range).unwrap_or_default();
+    // Words that begin with a sign could begin a list.
+    if matches!(segments.last(), Some(CellSegment::Math { .. }))
+        && let Some((signs, words)) = run.split_once(char::is_whitespace)
+        && !signs.is_empty()
+        && signs.chars().all(|sign| CLOSING.contains(sign))
+        && words.starts_with(char::is_alphabetic)
+    {
+        let cut = start + run.len() - words.len();
+        push_piece(segments, text, start..cut, spans);
+        start = cut;
+    }
+    let run = text.get(start..end).unwrap_or_default();
+    if end < text.len()
+        && let Some((words, signs)) = run.rsplit_once(char::is_whitespace)
+        && !signs.is_empty()
+        && signs.chars().all(|sign| OPENING.contains(sign))
+        && !words.trim().is_empty()
+    {
+        let cut = end - signs.len();
+        push_piece(segments, text, start..cut, spans);
+        start = cut;
+    }
+    push_piece(segments, text, start..end, spans);
+}
+
+fn push_piece<'a>(
     segments: &mut Vec<CellSegment<'a>>,
     text: &'a str,
     range: Range<usize>,

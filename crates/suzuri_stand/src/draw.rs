@@ -15,7 +15,7 @@ use gpui::{
     ImageSource, Img, InteractiveElement as _, IntoElement as _, ObjectFit, ParentElement as _,
     Pixels, Point, Rgba, SharedString, Size, StatefulInteractiveElement as _, Styled as _,
     StyledImage as _, Transformation, Window, canvas, div, img, point, prelude::FluentBuilder as _,
-    px, relative, size, svg,
+    px, relative, size,
 };
 use markdown_live_preview::{
     FormulaText, TextColumn, bounds_of, cached_display_formula, display_formula, paint_figure,
@@ -1029,9 +1029,9 @@ impl Stand {
                     .into_any_element(),
             );
             things.push(
-                svg()
-                    .data(&formula.svg)
-                    .text_color(mixed(colors.text, colors.text_accent, lit))
+                formula
+                    .ink
+                    .element(mixed(colors.text, colors.text_accent, lit), cx)
                     .with_transformation(Transformation::scale(size(scale, scale)))
                     .absolute()
                     .left(center.x - from.size.width / 2.)

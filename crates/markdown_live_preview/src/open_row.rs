@@ -17,7 +17,6 @@ use std::{
     cell::RefCell,
     ops::Range,
     rc::Rc,
-    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -41,7 +40,7 @@ use vim_mode_setting::{HelixModeSetting, VimModeSetting};
 use crate::{
     BlockMarker, BlockRenderKind, BodyMapping, CalloutParent, LivePreviewAddon, MATH_LAYOUT_EM,
     MarkdownLivePreviewSettings, MarkerSet, MathCache, MathEntry, MathKey, aim, callout_parent,
-    question_strip, selection_offset_ranges, still_page,
+    formula_ink::FormulaInk, question_strip, selection_offset_ranges, still_page,
 };
 
 pub(crate) use keys::{register, type_in_row};
@@ -130,7 +129,7 @@ struct OpenFormula {
 /// The picture of the whole formula from before it was opened. The rows that are not touched are
 /// strips of it.
 struct Base {
-    svg: Arc<[u8]>,
+    ink: FormulaInk,
     width_em: f32,
     height_em: f32,
     /// Behind the formula in the picture, and not in `width_em`.
@@ -297,7 +296,7 @@ impl OpenFormula {
             style: MathStyle::Display,
         };
         let MathEntry::Ready {
-            svg,
+            ink,
             width_em,
             height_em,
             baseline_fraction,
@@ -349,7 +348,7 @@ impl OpenFormula {
             kind,
             axis_em: places.first()?.axis_em,
             base: Base {
-                svg: svg.clone(),
+                ink: ink.clone(),
                 width_em: *width_em,
                 height_em: *height_em,
                 numbers: *numbers,
@@ -1048,7 +1047,7 @@ impl OpenFormula {
     /// Every picture that was made for it alone.
     fn take_pictures(&mut self) -> Vec<SharedString> {
         let mut pictures = self.motion.get_mut().take_thrown_away();
-        pictures.push(picture::path_of(&self.base.svg));
+        pictures.extend(self.base.ink.paths());
         for row in &self.rows {
             pictures.extend(
                 row.pictures

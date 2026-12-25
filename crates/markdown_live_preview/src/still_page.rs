@@ -8,7 +8,7 @@ use std::{
 
 use collections::HashMap;
 use editor::{Editor, display_map::BlockId};
-use gpui::{Empty, Hsla, Size, Svg, svg};
+use gpui::{Empty, Hsla, Size, Svg};
 use math_render::NumbersPlace;
 use multi_buffer::{Anchor, MultiBufferRow, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
 use text::Point;
@@ -18,6 +18,7 @@ use crate::{
     BlockMarker, BlockRenderKind, EmbedState, LivePreviewAddon, MarkerSet, MathEntry,
     equation_numbers::{self, Stand},
     fit_display_math,
+    formula_ink::FormulaInk,
     note_files::{Lookup, RESCAN_INTERVAL},
     note_font, open_row,
     reading::{is_reading, page::Look},
@@ -187,7 +188,7 @@ pub(crate) fn selections_need_a_pass(editor: &Editor, cx: &mut Context<Editor>) 
 
 /// A typeset formula, as [`MathEntry::Ready`] holds it.
 pub(crate) struct FormulaDrawing {
-    pub(crate) svg: Arc<[u8]>,
+    pub(crate) ink: FormulaInk,
     pub(crate) width_em: f32,
     pub(crate) height_em: f32,
     /// Where they are in the picture, which goes on behind the formula.
@@ -218,11 +219,7 @@ impl FormulaDrawing {
         cx: &App,
     ) -> Svg {
         let size = self.size(font_size, look, available, cx);
-        svg()
-            .data(&self.svg)
-            .text_color(color)
-            .h(size.height)
-            .w(size.width)
+        self.ink.element(color, cx).h(size.height).w(size.width)
     }
 }
 
@@ -380,7 +377,8 @@ pub(crate) fn unfinished_formula(
     let size = last_drawing.size(font_size, Look::Writing, room, cx);
     let selector = || "mdlp-math-last".into();
     let color = colors.editor_foreground;
-    let (drawing, numbers) = last_drawing.in_column(size, column, Stand::MIDDLE, color, selector);
+    let (drawing, numbers) =
+        last_drawing.in_column(size, column, Stand::MIDDLE, color, selector, cx);
     v_flex()
         .items_center()
         .max_w_full()

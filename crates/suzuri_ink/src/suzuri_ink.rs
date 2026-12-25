@@ -9,7 +9,7 @@ mod style;
 use gpui::{Hsla, Rgba, rgb};
 use theme::hsla_to_oklch;
 
-pub use cache::{DrawingCache, made_for, set_keep_both};
+pub use cache::{DrawingCache, WrittenDrawing, made_for, set_keep_both};
 pub use color::{contrast, readable, turned};
 pub use fit::{Fitted, Ground, fit};
 pub use resolve::resolve;

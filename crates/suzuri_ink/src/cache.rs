@@ -2,9 +2,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::io::{self, Read as _};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 #[cfg(test)]
@@ -87,6 +88,8 @@ struct Pending {
 }
 
 struct Entry {
+    /// Of a drawing that is in no file: gone when nothing draws it any more.
+    written: Option<Weak<Written>>,
     bytes: Option<Arc<[u8]>>,
     stale: bool,
     current: Option<Rendered>,
@@ -98,6 +101,7 @@ struct Entry {
 impl Entry {
     fn new() -> Self {
         Self {
+            written: None,
             bytes: None,
             stale: false,
             current: None,
@@ -105,6 +109,29 @@ impl Entry {
             pending: None,
             next_generation: 0,
         }
+    }
+}
+
+/// A drawing that is in no file. Its pictures are kept for as long as this is.
+#[derive(Clone)]
+pub struct WrittenDrawing(Arc<Written>);
+
+struct Written {
+    /// Stands for a path among the files, which are all named from the root.
+    key: Arc<Path>,
+    svg: Arc<[u8]>,
+}
+
+impl WrittenDrawing {
+    /// `svg` is what the file would hold.
+    pub fn new(svg: &[u8]) -> Self {
+        let mut hasher = DefaultHasher::new();
+        svg.hash(&mut hasher);
+        let key = format!("written-{:016x}.svg", hasher.finish());
+        Self(Arc::new(Written {
+            key: Arc::from(Path::new(&key)),
+            svg: Arc::from(svg),
+        }))
     }
 }
 
@@ -232,6 +259,47 @@ impl DrawingCache {
             return result;
         }
         None
+    }
+
+    /// [`Self::load`] for a drawing that is in no file.
+    pub fn load_written(
+        &mut self,
+        drawing: &WrittenDrawing,
+        page: PageColors,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
+        let WrittenDrawing(written) = drawing;
+        if !self.entries.contains_key(&written.key) {
+            self.retire_unwritten();
+        }
+        let entry = self.entries.entry(Arc::clone(&written.key));
+        let entry = entry.or_insert_with(|| {
+            let mut entry = Entry::new();
+            entry.bytes = Some(Arc::clone(&written.svg));
+            entry
+        });
+        let is_kept = |written: &Weak<Written>| written.strong_count() > 0;
+        if !entry.written.as_ref().is_some_and(is_kept) {
+            entry.written = Some(Arc::downgrade(written));
+        }
+        self.load(&written.key, page, window, cx)
+    }
+
+    /// Lets go of the written drawings that nothing draws any more.
+    fn retire_unwritten(&mut self) {
+        let retired = &mut self.retired;
+        self.entries.retain(|_, entry| {
+            let is_kept = entry
+                .written
+                .as_ref()
+                .is_none_or(|written| written.strong_count() > 0);
+            if !is_kept {
+                retired.extend(entry.current.take());
+                retired.extend(entry.other_side.take());
+            }
+            is_kept
+        });
     }
 
     /// Marks `file` as stale so the next [`Self::load`] re-reads its bytes from
@@ -871,5 +939,77 @@ mod tests {
             assert_eq!(made_for(dark_img.id, cx), Some(dark));
             assert_eq!(made_for(light_img.id, cx), None);
         });
+    }
+
+    struct WrittenView {
+        cache: Entity<DrawingCache>,
+        drawing: WrittenDrawing,
+        result: Rc<RefCell<Option<Result<Arc<RenderImage>, ImageCacheError>>>>,
+    }
+
+    impl Render for WrittenView {
+        #[allow(
+            clippy::arc_with_non_send_sync,
+            reason = "`ImageSource` asks for an `Arc`"
+        )]
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let (cache, drawing) = (self.cache.clone(), self.drawing.clone());
+            let result = Rc::clone(&self.result);
+            img(ImageSource::Custom(Arc::new(move |window, cx| {
+                let page = dark_page(0x121314);
+                let loaded = cache.update(cx, |cache, cx| {
+                    cache.load_written(&drawing, page, window, cx)
+                });
+                *result.borrow_mut() = loaded.clone();
+                loaded
+            })))
+        }
+    }
+
+    #[gpui::test]
+    async fn a_written_drawing_runs_nothing_and_reads_nothing(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let outside = dir.path().join("outside.svg");
+        fs::write(&outside, SAMPLE_SVG).expect("write svg");
+        let more = format!(
+            r#"<script>document.write("x")</script>
+               <image href="{0}" width="120" height="80"/>
+               <image href="file://{0}" width="120" height="80"/>
+               <image href="https://example.invalid/a.png" width="120" height="80"/></svg>"#,
+            outside.display()
+        );
+        let plain = WrittenDrawing::new(UPDATED_SVG.as_bytes());
+        let other = WrittenDrawing::new(UPDATED_SVG.replace("</svg>", &more).as_bytes());
+
+        let cache = cx.update(DrawingCache::new);
+        let result = Rc::new(RefCell::new(None));
+        let (view, vcx) = cx.add_window_view({
+            let (cache, result) = (cache.clone(), Rc::clone(&result));
+            move |_, _| WrittenView {
+                cache,
+                drawing: plain,
+                result,
+            }
+        });
+        let drawn = |vcx: &mut VisualTestContext| {
+            for _ in 0..2 {
+                vcx.refresh().expect("refresh");
+                vcx.run_until_parked();
+            }
+            let result = result.borrow().clone();
+            result.expect("it is drawn").expect("it can be read")
+        };
+        let first = drawn(vcx);
+        assert!(vcx.read(|cx| made_for(first.id, cx)).is_some());
+
+        // The first one is let go with what drew it.
+        view.update(vcx, |view, cx| {
+            view.drawing = other;
+            cx.notify();
+        });
+        let second = drawn(vcx);
+        assert_eq!(first.as_bytes(0), second.as_bytes(0));
+        assert_eq!(vcx.read(|cx| cache.read(cx).entries.len()), 1);
+        assert!(vcx.read(|cx| made_for(first.id, cx)).is_none());
     }
 }

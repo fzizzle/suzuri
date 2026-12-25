@@ -19,12 +19,14 @@ mod beside;
 mod book;
 mod callout_room;
 mod callout_title;
+mod cell_words;
 mod chosen_row;
 mod column;
 mod comments;
 mod drawings;
 mod edge;
 mod equation_numbers;
+mod formula_ink;
 mod frames_page;
 mod heights;
 mod lamp_cost;
@@ -54,6 +56,7 @@ mod slider_page;
 mod spaces;
 mod speed_page;
 mod still_page;
+mod svg_block;
 mod table_keys;
 
 fn init_test(cx: &mut TestAppContext) {
@@ -5203,7 +5206,10 @@ async fn test_repeated_callouts_with_long_display_math_settle_in_one_frame(
                 baseline_fraction: 0.5,
                 width_em: 2.,
                 height_em: 1.,
-                svg: Arc::from(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec()),
+                ink: FormulaInk::new(
+                    "<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_string(),
+                    None,
+                ),
                 number_mismatch: None,
                 unknown: None,
                 rows: Arc::from([]),
@@ -5302,7 +5308,10 @@ async fn test_callout_grows_for_a_tall_inline_formula(cx: &mut TestAppContext) {
             baseline_fraction: 0.5,
             width_em: 1.,
             height_em: 4.,
-            svg: Arc::from(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec()),
+            ink: FormulaInk::new(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_string(),
+                None,
+            ),
             number_mismatch: None,
             unknown: None,
             rows: Arc::from([]),
@@ -9421,8 +9430,21 @@ fn test_split_cell_math() {
         [
             "text(cost, false, true)",
             "math(x)",
-            "text(, then, false, true)",
+            "text(,, false, true)",
+            "text(then, false, true)",
             "math(y)",
+        ]
+    );
+    // A bracket stays with its formula, and the words around the two are apart from it.
+    assert_eq!(
+        describe("a rate ($k$ now), or $m$) (kg"),
+        [
+            "text(a rate, false, true)",
+            "text((, false, false)",
+            "math(k)",
+            "text(now), or, true, true)",
+            "math(m)",
+            "text() (kg, false, false)",
         ]
     );
     // Code spans, escaped dollars and loose delimiters stay text.
@@ -10935,7 +10957,7 @@ fn test_math_eviction_preserves_shared_results_until_the_last_reader_leaves() {
     cache.entries.insert(
         key.clone(),
         MathEntry::Ready {
-            svg: Arc::from(vec![0u8; INACTIVE_MATH_BYTES]),
+            ink: FormulaInk::new(" ".repeat(INACTIVE_MATH_BYTES), None),
             width_em: 1.,
             height_em: 1.,
             baseline_fraction: 0.,

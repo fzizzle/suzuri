@@ -8,10 +8,10 @@ use std::{
 };
 
 use crate::{
-    App, Asset, Bounds, Element, GlobalElementId, Hitbox, InspectorElementId, InteractiveElement,
-    Interactivity, LayoutId, Pixels, Point, Radians, SharedString, Size, SpriteAnimation,
-    StyleRefinement, Styled, TransformationMatrix, Window, ease_in_out, ease_out_quint, heartbeat,
-    linear, point, px, quadratic, radians, size,
+    App, Asset, Bounds, Element, GlobalElementId, Hitbox, Hsla, InspectorElementId,
+    InteractiveElement, Interactivity, LayoutId, Pixels, Point, Radians, SharedString, Size,
+    SpriteAnimation, StyleRefinement, Styled, TransformationMatrix, Window, ease_in_out,
+    ease_out_quint, heartbeat, linear, point, px, quadratic, radians, size,
 };
 use gpui_util::ResultExt;
 
@@ -23,6 +23,15 @@ pub struct Svg {
     external_path: Option<SharedString>,
     data: Option<Arc<[u8]>>,
     data_path: Option<SharedString>,
+    // SUZURI: more pictures in the same place, each in a colour of its own.
+    layers: Vec<SvgLayer>,
+}
+
+struct SvgLayer {
+    data: Arc<[u8]>,
+    path: SharedString,
+    color: Hsla,
+    is_behind: bool,
 }
 
 /// Create a new SVG element.
@@ -35,6 +44,7 @@ pub fn svg() -> Svg {
         external_path: None,
         data: None,
         data_path: None,
+        layers: Vec::new(),
     }
 }
 
@@ -54,13 +64,20 @@ impl Svg {
     /// Set the raw SVG data for this element.
     /// The SVG will be rendered directly from the provided bytes.
     pub fn data(mut self, data: &[u8]) -> Self {
-        // Generate a unique deterministic path based on the data hash for caching
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        data.hash(&mut hasher);
-        let hash = hasher.finish();
-        let path = SharedString::from(format!("__binary_svg__{}", hash));
         self.data = Some(Arc::from(data));
-        self.data_path = Some(path);
+        self.data_path = Some(path_of_data(data));
+        self
+    }
+
+    /// Paints another SVG of the same size with the one of [`Self::data`], in a color of its
+    /// own, either behind it or in front of it. It takes the same transformation.
+    pub fn layer(mut self, data: &[u8], color: Hsla, is_behind: bool) -> Self {
+        self.layers.push(SvgLayer {
+            data: Arc::from(data),
+            path: path_of_data(data),
+            color,
+            is_behind,
+        });
         self
     }
 
@@ -84,6 +101,13 @@ impl Svg {
         self.transformation = Some(transformation);
         self
     }
+}
+
+/// A unique deterministic path based on the data hash, for caching.
+fn path_of_data(data: &[u8]) -> SharedString {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    data.hash(&mut hasher);
+    format!("__binary_svg__{}", hasher.finish()).into()
 }
 
 impl Element for Svg {
@@ -175,7 +199,14 @@ impl Element for Svg {
                 };
 
                 if let Some((data, path)) = self.data.as_ref().zip(self.data_path.as_ref()) {
-                    if let Some(color) = style.text.color {
+                    let layers = |is_behind: bool| {
+                        let layers = self.layers.iter();
+                        layers
+                            .filter(move |layer| layer.is_behind == is_behind)
+                            .map(|layer| (&layer.data, &layer.path, layer.color))
+                    };
+                    let own = style.text.color.map(|color| (data, path, color));
+                    for (data, path, color) in layers(true).chain(own).chain(layers(false)) {
                         window
                             .paint_animated_svg(
                                 bounds,

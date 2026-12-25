@@ -618,9 +618,10 @@ async fn test_switching_typesets_nothing(cx: &mut TestAppContext) {
         vault.cx.update(|_, cx| {
             let cache = cx.global::<MathCache>();
             let entries = cache.entries.iter().filter_map(|(key, entry)| match entry {
-                MathEntry::Ready { svg, .. } if cache.readers.contains_key(key) => {
-                    Some((key.source.clone(), Arc::as_ptr(svg) as *const u8 as usize))
-                }
+                MathEntry::Ready { ink, .. } if cache.readers.contains_key(key) => Some((
+                    key.source.clone(),
+                    Arc::as_ptr(ink.text_svg()) as *const u8 as usize,
+                )),
                 _ => None,
             });
             entries.collect::<HashMap<_, _>>()
