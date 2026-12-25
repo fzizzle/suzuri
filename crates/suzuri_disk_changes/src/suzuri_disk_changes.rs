@@ -136,8 +136,9 @@ struct Note {
     read: Arc<HashSet<String>>,
     /// The text that was last loaded or saved.
     saved_version: clock::Global,
-    /// The step that put another version on the page, for as long as it was not undone.
-    joined_in: Option<TransactionId>,
+    /// The steps that put something of another version on the page, but for those whose undoing
+    /// was told.
+    joined_in: Vec<TransactionId>,
     /// What is said about it below the page.
     notice: Option<Notice>,
     /// Runs until the trouble is told, mended or gone.
@@ -266,7 +267,7 @@ impl Keeper {
             saved_version: buffer.as_ref().map_or_else(clock::Global::new, |buffer| {
                 buffer.read(cx).saved_version().clone()
             }),
-            joined_in: None,
+            joined_in: Vec::new(),
             notice: None,
             watch: None,
             is_busy: false,
@@ -333,10 +334,11 @@ impl Keeper {
         let Some(note) = self.notes.get_mut(&key) else {
             return;
         };
-        if note.joined_in.is_none() || note.joined_in != undone {
+        let joined_in = &mut note.joined_in;
+        let Some(place) = joined_in.iter().position(|step| Some(*step) == undone) else {
             return;
-        }
-        note.joined_in = None;
+        };
+        joined_in.remove(place);
         if let Some(item) = note.item.upgrade() {
             let name = note_name(item.as_ref(), cx);
             let message = format!("The other version of “{name}” is out again. Redo puts it back.");
@@ -353,6 +355,14 @@ impl Keeper {
         };
         let after = buffer.saved_version().clone();
         let before = std::mem::replace(&mut note.saved_version, after.clone());
+        // One Undo for a word of one's own takes this out instead, if it came after it.
+        if !note.is_busy
+            && is_in_step(buffer)
+            && buffer.has_edits_since(&before)
+            && let Some(step) = buffer.peek_undo_stack()
+        {
+            note.joined_in.push(step.transaction_id());
+        }
         if !can_be_joined(buffer) || !is_in_step(buffer) {
             return;
         }
@@ -601,11 +611,9 @@ impl Keeper {
         if let Some(note) = self.notes.get_mut(&key) {
             Arc::make_mut(&mut note.read).extend(versions.new_in_other.iter().cloned());
             if !versions.edits.is_empty() {
-                note.joined_in = versions
-                    .buffer
-                    .read(cx)
-                    .peek_undo_stack()
-                    .map(|step| step.transaction_id());
+                let step = versions.buffer.read(cx).peek_undo_stack();
+                note.joined_in
+                    .extend(step.map(|step| step.transaction_id()));
             }
         }
         true

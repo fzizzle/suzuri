@@ -30,35 +30,42 @@ fn redo(editor: &Entity<Editor>, cx: &mut VisualTestContext) {
 }
 
 /// The student takes back a last word, and the page takes back what came from the other computer
-/// after it. The next save writes that over the file.
+/// after it. It says so.
 #[gpui::test]
-async fn today_undo_takes_out_what_the_other_pen_wrote(cx: &mut TestAppContext) {
+async fn undo_of_what_the_other_pen_wrote_is_told(cx: &mut TestAppContext) {
     let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
     let cx = &mut cx;
     write(&editor, "First.", "Mine.", cx);
     wait(SETTLED, cx);
-    let theirs = page(&editor, cx).replace("Fourth.", "Theirs.");
-    write_elsewhere(&fs, &theirs, cx).await;
-    wait(SETTLED, cx);
-    assert_eq!(page(&editor, cx), theirs);
+    let mine = page(&editor, cx);
+    let first = mine.replace("Third.", "Theirs.");
+    let second = first.replace("Fourth.", "Theirs too.");
+    for theirs in [&first, &second] {
+        write_elsewhere(&fs, theirs, cx).await;
+        wait(SETTLED, cx);
+        assert_eq!(&page(&editor, cx), theirs);
+        assert!(!is_told_in_any_way(&workspace, &editor, cx));
+    }
+
+    for left in [&first, &mine] {
+        undo(&editor, cx);
+        assert_eq!(&page(&editor, cx), left);
+        assert!(is_said_to_be_mended(&workspace, &editor, cx));
+        forget_what_was_said(cx);
+        assert!(!is_told_in_any_way(&workspace, &editor, cx));
+    }
+    redo(&editor, cx);
+    assert_eq!(page(&editor, cx), first);
     assert!(!is_told_in_any_way(&workspace, &editor, cx));
 
-    undo(&editor, cx);
-    assert!(page(&editor, cx).contains("Mine."), "not the last word");
-    assert!(!page(&editor, cx).contains("Theirs."));
-    assert!(
-        !is_told_in_any_way(&workspace, &editor, cx),
-        "nobody says so"
-    );
+    // One's own word needs no message.
     write(&editor, "Second.", "More.", cx);
-    redo(&editor, cx);
-    wait(SETTLED, cx);
-    assert!(!page(&editor, cx).contains("Theirs."));
-    assert!(!file(&fs).await.contains("Theirs."), "and it is saved");
+    undo(&editor, cx);
+    assert_eq!(page(&editor, cx), first);
     assert!(!is_told_in_any_way(&workspace, &editor, cx));
 }
 
-/// After a join it is said, but Redo has it only until the next letter.
+/// It is said, but Redo has it only until the next letter.
 #[gpui::test]
 async fn today_what_undo_takes_out_of_a_join_is_gone_with_the_next_letter(cx: &mut TestAppContext) {
     let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
