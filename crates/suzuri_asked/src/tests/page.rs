@@ -27,6 +27,7 @@ use crate::{
 };
 
 mod agent;
+mod chat;
 mod keep;
 mod margin;
 

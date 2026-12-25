@@ -65,7 +65,9 @@ pub(crate) const SILENT: &str = "The note does not plainly say what this is.";
 const ENTER_ASKS: &str = " Enter: ask the agent.";
 const ASKING: &str = "Not in the note. Asking the agent…";
 const UNSURE: &str = "The agent cannot tell either.";
-const OLD_NOTE: &str = "The note has changed. Press ? to ask again.";
+/// Where a chat can be opened.
+const UNSURE_OR_CHAT: &str = "The agent cannot tell either. A opens the chat.";
+pub(crate) const OLD_NOTE: &str = "The note has changed. Press ? to ask again.";
 
 /// The pointer at the last key, by window.
 #[derive(Default)]
@@ -905,7 +907,7 @@ impl NoteAsked {
     }
 
     fn show_agent(&mut self, answer: AgentAnswer, cx: &mut Context<Self>) {
-        let (words, line) = (answer.text.clone(), answer.line());
+        let (words, line) = (answer.text.clone(), answer.line(self.has_chat(cx)));
         self.show(Stage::Agent(answer), words, Some(line), cx);
     }
 
@@ -1002,7 +1004,11 @@ impl NoteAsked {
                 };
                 self.show_agent(answer, cx);
             }
-            Ok(AgentReply::Unsure) => self.show(Stage::Unsure, UNSURE.into(), None, cx),
+            Ok(AgentReply::Unsure) => {
+                let has_chat = self.has_chat(cx);
+                let words = if has_chat { UNSURE_OR_CHAT } else { UNSURE };
+                self.show(Stage::Unsure, words.into(), None, cx);
+            }
             Err(problem) => {
                 let line = trouble_now(&problem);
                 self.show(Stage::Trouble(problem), line, None, cx);
@@ -1011,7 +1017,7 @@ impl NoteAsked {
     }
 
     /// Where the note is on the disk, or nothing.
-    fn path_of_note(&self, cx: &App) -> String {
+    pub(crate) fn path_of_note(&self, cx: &App) -> String {
         let path = self.editor.upgrade().and_then(|editor| {
             let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
             Some(buffer.read(cx).file()?.as_local()?.abs_path(cx))
@@ -1021,7 +1027,7 @@ impl NoteAsked {
     }
 
     /// What of the note is covered in this view of it.
-    fn covered(&self, cx: &mut App) -> Vec<Range<usize>> {
+    pub(crate) fn covered(&self, cx: &mut App) -> Vec<Range<usize>> {
         let Some(editor) = self.editor.upgrade() else {
             return Vec::new();
         };
@@ -1695,7 +1701,7 @@ impl Question {
     }
 
     /// The sign that was asked, or what was typed.
-    fn tex(&self) -> String {
+    pub(crate) fn tex(&self) -> String {
         match &self.asked {
             Some(sign) => one_line(&sign.tex),
             None => self.typed.trim().to_string(),
@@ -1712,7 +1718,7 @@ impl Question {
         own.filter(is_on_line).or(Some(line.at))
     }
 
-    fn question_for_agent(&self, covered: &[Range<usize>]) -> Option<AgentQuestion> {
+    pub(crate) fn question_for_agent(&self, covered: &[Range<usize>]) -> Option<AgentQuestion> {
         let reading = self.reading.as_ref()?;
         Some(sent::question(
             reading,

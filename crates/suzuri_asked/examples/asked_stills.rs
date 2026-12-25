@@ -36,7 +36,7 @@ use markdown_live_preview::{
 use project::{LocalProjectFlags, Project};
 use serde_json::json;
 use settings::SettingsStore;
-use suzuri_asked::{AgentQuestion, AgentReply, Answerer, HOLD, set_answerer};
+use suzuri_asked::{AgentQuestion, AgentReply, Answerer, HOLD, on_open_chat, set_answerer};
 use suzuri_claude::Problem;
 use workspace::{AppState, MultiWorkspace};
 
@@ -487,7 +487,11 @@ fn main() -> Result<()> {
     if is_agent || is_agent_narrow {
         let next = Rc::new(RefCell::new(Ok(AgentReply::Unsure)));
         let stand_in = Rc::new(StandIn(next.clone()));
-        studio.cx.update(|cx| set_answerer(stand_in, cx));
+        studio.cx.update(|cx| {
+            set_answerer(stand_in, cx);
+            // Only its line is drawn here.
+            on_open_chat(cx, Rc::new(|_, _, _| {}));
+        });
         studio.read(&notes.join("Springs.md"))?;
         let says = AgentReply::Says {
             name: Some("displacement of node 2".into()),
@@ -501,6 +505,8 @@ fn main() -> Result<()> {
         let limit = Problem::Limit {
             until: Some(tomorrow),
         };
+        // What the agent said is remembered for as long as this runs, so each answer comes after
+        // the errors, and in both themes at once.
         let replies = [
             ("not-installed", Err(Problem::NotInstalled)),
             ("not-signed-in", Err(Problem::SignedOut)),
@@ -508,46 +514,49 @@ fn main() -> Result<()> {
             ("limit", Err(limit)),
             ("no-answer", Err(Problem::Busy)),
             ("answer", Ok(says)),
-            // About the first sign: the answer about the second one is remembered.
+            // About the first sign.
             ("unsure", Ok(AgentReply::Unsure)),
         ];
         let wide = if is_agent { "" } else { "narrow-" };
-        for theme in ["dark", "light"] {
-            if theme == "light" {
-                studio.wear("Suzuri Light");
+        let both = |studio: &mut Studio, name: &str| -> Result<()> {
+            for (theme, title) in [("light", "Suzuri Light"), ("dark", "Suzuri Dark")] {
+                studio.wear(title);
+                studio.go_on(200);
+                studio.keep(&format!("{wide}{name}-{theme}.png"))?;
             }
-            let formula = studio.formula(1);
-            for (index, (name, reply)) in replies.iter().enumerate() {
-                *next.borrow_mut() = reply.clone();
-                studio.point_at(formula.center() + point(px(3.), px(0.)));
-                studio.point_at(formula.center());
-                studio.key("?");
-                if *name != "unsure" {
-                    studio.key("tab");
-                }
+            Ok(())
+        };
+        let formula = studio.formula(1);
+        for (index, (name, reply)) in replies.iter().enumerate() {
+            *next.borrow_mut() = reply.clone();
+            studio.point_at(formula.center() + point(px(3.), px(0.)));
+            studio.point_at(formula.center());
+            studio.key("?");
+            if *name != "unsure" {
+                studio.key("tab");
+            }
+            studio.key("enter");
+            if index == 0 {
+                studio.go_on(700);
+                both(&mut studio, "a0-asks")?;
+            }
+            studio.go_on(2600);
+            both(&mut studio, &format!("a{}-{name}", index + 1))?;
+            if *name == "answer" {
                 studio.key("enter");
-                if index == 0 {
-                    studio.go_on(900);
-                    studio.keep(&format!("{wide}a0-asks-{theme}.png"))?;
-                }
-                studio.go_on(2600);
-                studio.keep(&format!("{wide}a{}-{name}-{theme}.png", index + 1))?;
-                if *name == "answer" {
-                    studio.key("enter");
-                    studio.go_on(600);
-                    studio.keep(&format!("{wide}k1-just-kept-{theme}.png"))?;
-                    studio.key("escape");
-                    studio.key("?");
-                    studio.key("tab");
-                    studio.key("enter");
-                    studio.go_on(600);
-                    studio.keep(&format!("{wide}k2-kept-before-{theme}.png"))?;
-                    studio.key("escape");
-                    studio.act(editor::actions::Undo);
-                }
-                studio.key("escape");
                 studio.go_on(600);
+                both(&mut studio, "k1-just-kept")?;
+                studio.key("escape");
+                studio.key("?");
+                studio.key("tab");
+                studio.key("enter");
+                studio.go_on(600);
+                both(&mut studio, "k2-kept-before")?;
+                studio.key("escape");
+                studio.act(editor::actions::Undo);
             }
+            studio.key("escape");
+            studio.go_on(600);
         }
         return Ok(());
     }

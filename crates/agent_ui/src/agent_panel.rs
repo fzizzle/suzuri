@@ -4559,6 +4559,32 @@ impl AgentPanel {
         );
     }
 
+    /// SUZURI: a new chat with Claude that is filled in, and sent only by the reader.
+    pub fn open_chat_about_note(
+        &mut self,
+        blocks: Vec<acp_v2::ContentBlock>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let content = AgentInitialContent::ContentBlock {
+            blocks,
+            auto_submit: false,
+        };
+        self.external_thread(
+            Some(Agent::Custom {
+                id: agent_servers::CLAUDE_AGENT_ID.into(),
+            }),
+            None,
+            None,
+            None,
+            Some(content),
+            true,
+            AgentThreadSource::AgentPanel,
+            window,
+            cx,
+        );
+    }
+
     pub fn load_agent_thread(
         &mut self,
         agent: Agent,
@@ -14354,6 +14380,52 @@ mod tests {
         });
 
         (workspace, panel, cx)
+    }
+
+    // SUZURI
+    #[gpui::test]
+    async fn a_chat_about_a_note_is_filled_in_and_not_sent(cx: &mut TestAppContext) {
+        let (_workspace, panel, mut cx) = setup_workspace_panel(cx).await;
+        let claude = Agent::Custom {
+            id: agent_servers::CLAUDE_AGENT_ID.into(),
+        };
+        // It answers in place of the real one, which is never started.
+        panel.update(&mut cx, |panel, cx| {
+            panel.connection_store.update(cx, |store, cx| {
+                let server = Rc::new(StubAgentServer::new(SessionTrackingConnection::new()));
+                store.restart_connection(claude.clone(), server, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        let words = "The row: $$k u_2 = F$$\nThe sign: $u_2$\n\n";
+        cx.update(|window, cx| {
+            let note = Path::new("/project/A note.md");
+            crate::open_chat_about_note(note, words.into(), window, cx);
+        });
+        cx.run_until_parked();
+
+        let thread = panel.read_with(&cx, |panel, cx| {
+            assert_eq!(panel.selected_agent(cx), claude);
+            let thread = panel.active_agent_thread(cx).expect("a chat is open");
+            assert!(thread.read(cx).entries().is_empty(), "nothing was sent");
+            thread
+        });
+        let view = panel.read_with(&cx, |panel, cx| panel.active_thread_view(cx));
+        let view = view.expect("a chat is shown");
+        let editor = view.read_with(&cx, |view, _| view.message_editor.clone());
+        let link = "[@A note.md](file:///project/A%20note.md)";
+        let filled_in = format!("{link}\n\n{words}");
+        cx.update(|window, cx| {
+            assert_eq!(editor.read(cx).text(cx), filled_in);
+            assert!(editor.focus_handle(cx).is_focused(window));
+        });
+        // The reader's own words go behind it.
+        cx.simulate_input("Why?");
+        cx.run_until_parked();
+        let text = editor.read_with(&cx, |editor, cx| editor.text(cx));
+        assert_eq!(text, format!("{filled_in}Why?"));
+        thread.read_with(&cx, |thread, _| assert!(thread.entries().is_empty()));
     }
 
     /// Reproduces the retained-thread reset race:

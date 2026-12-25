@@ -34,6 +34,8 @@ const FILE_CANNOT: &str = "The second file cannot be written. Nothing was kept."
 const NO_ROW: &str = "This line has no formula to keep it with.";
 
 const BY_AGENT: &str = "From the agent, not from the note. Enter keeps it.";
+/// Where a chat can be opened. Short, so that it stays at two lines beside the page.
+const BY_AGENT_OR_CHAT: &str = "From the agent, not the note. Enter keeps it, A opens the chat.";
 const JUST_KEPT: &str = "Kept with the note, from the agent.";
 
 /// An answer in the list. One without a sign is about its row, and not read here.
@@ -172,10 +174,11 @@ pub(crate) struct FileStep {
 }
 
 impl AgentAnswer {
-    pub fn line(&self) -> String {
+    pub fn line(&self, has_chat: bool) -> String {
         match &self.kept_on {
             Some(day) => kept_on(day, Local::now().date_naive()),
             None if self.is_just_kept => JUST_KEPT.into(),
+            None if has_chat => BY_AGENT_OR_CHAT.into(),
             None => BY_AGENT.into(),
         }
     }
@@ -326,6 +329,7 @@ fn is_written(
         } else {
             note.kept_files.push(step);
         }
+        let has_chat = note.has_chat(cx);
         let Some(question) = &mut note.question else {
             return;
         };
@@ -341,7 +345,7 @@ fn is_written(
             let is_kept = sign.is_some_and(|sign| reading.kept(&sign).is_some());
             answer.is_just_kept = is_kept;
             answer.kept_on = None;
-            let line = answer.line();
+            let line = answer.line(has_chat);
             question.set_line(&line);
         }
         question.reading = Some(reading.into());

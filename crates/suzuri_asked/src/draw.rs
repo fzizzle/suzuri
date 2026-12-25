@@ -17,13 +17,15 @@ use markdown_live_preview::{
 use theme::ActiveTheme as _;
 
 use crate::{
-    AskHere, Confirm, Erase, LookThere, NextSign, PreviousSign, PutAway,
+    AskHere, Confirm, Erase, LookThere, NextSign, OpenChat, PreviousSign, PutAway,
     asked::{COME, GIVE_WAY, NoteAsked, Question, Stage, THREAD, lasting},
     light::Lit,
     motion::gently,
 };
 
 pub(crate) const KEY_CONTEXT: &str = "SuzuriAsked";
+/// With an answer there, where a chat about it can be opened.
+const ANSWERED_CONTEXT: &str = "SuzuriAsked asked_answered";
 
 /// From the column to what stands beside it.
 const BESIDE: Pixels = px(34.);
@@ -444,8 +446,13 @@ impl NoteAsked {
             return this;
         }
         let (focus, note) = (self.focus.clone(), cx.entity());
+        let context = if self.is_chat_near(cx) {
+            ANSWERED_CONTEXT
+        } else {
+            KEY_CONTEXT
+        };
         this.debug_selector(|| "asked".into())
-            .key_context(KEY_CONTEXT)
+            .key_context(context)
             .track_focus(&self.focus)
             .on_action(cx.listener(|note, _: &NextSign, _, cx| note.turn(1, cx)))
             .on_action(cx.listener(|note, _: &PreviousSign, _, cx| note.turn(-1, cx)))
@@ -454,6 +461,7 @@ impl NoteAsked {
             .on_action(cx.listener(|note, _: &LookThere, window, cx| {
                 note.look_there(window, cx);
             }))
+            .on_action(cx.listener(|note, _: &OpenChat, window, cx| note.open_chat(window, cx)))
             .on_action(cx.listener(|note, _: &PutAway, window, cx| {
                 note.put_away(window, cx);
             }))

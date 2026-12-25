@@ -1,0 +1,126 @@
+//! The agent panel as the last step: a chat about what was asked, filled in and not sent.
+//!
+//! The page does not know the panel. The app says with [`on_open_chat`] how it is opened.
+
+use std::{path::PathBuf, rc::Rc};
+
+use editor::Editor;
+use gpui::{App, Context, Global, Window};
+use project::DisableAiSettings;
+
+use crate::{
+    agent::About,
+    asked::{NoteAsked, OLD_NOTE, Stage},
+};
+
+pub(crate) const NO_FOLDER: &str = "The chat needs an open folder.";
+
+/// What was asked, for a chat that goes on from there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChatAbout {
+    /// Where the note is on the disk. Empty for one that is not there yet.
+    pub note: PathBuf,
+    /// Without dollars.
+    pub sign: Option<String>,
+    /// The row of a formula, or the line of text.
+    pub row: String,
+    /// What the agent said, if it did.
+    pub answer: Option<String>,
+}
+
+impl ChatAbout {
+    /// The start of the message. The reader's own words go behind it.
+    pub fn message(&self) -> String {
+        let mut message = String::new();
+        if !self.row.is_empty() {
+            message += &format!("The row: {}\n", self.row);
+        }
+        if let Some(sign) = &self.sign {
+            message += &format!("The sign: ${sign}$\n");
+        }
+        if let Some(answer) = &self.answer {
+            message += &format!("What an agent said about it: {answer}\n");
+        }
+        message + "\n"
+    }
+}
+
+type OpenChat = Rc<dyn Fn(ChatAbout, &mut Window, &mut App)>;
+
+struct OpensChat(OpenChat);
+
+impl Global for OpensChat {}
+
+/// What opens a chat from now on, in every note. Without it the key types an a, as always.
+pub fn on_open_chat(cx: &mut App, open: OpenChat) {
+    cx.set_global(OpensChat(open));
+}
+
+fn opens_chat(note: &Editor, cx: &App) -> Option<OpenChat> {
+    let open = cx.try_global::<OpensChat>()?.0.clone();
+    let buffer = note.buffer().read(cx).as_singleton();
+    let is_off = DisableAiSettings::is_ai_disabled_for_buffer(buffer.as_ref(), cx);
+    (!is_off).then_some(open)
+}
+
+impl NoteAsked {
+    /// Whether a chat about this note can be opened at all.
+    pub(crate) fn has_chat(&self, cx: &App) -> bool {
+        let editor = self.editor.upgrade();
+        editor.is_some_and(|editor| opens_chat(editor.read(cx), cx).is_some())
+    }
+
+    /// Whether the key opens the chat now. Before there is an answer it types an a.
+    pub(crate) fn is_chat_near(&self, cx: &App) -> bool {
+        self.question.as_ref().is_some_and(|question| {
+            question.visit.is_none() && !matches!(question.stage, Stage::Asking | Stage::Waiting)
+        }) && self.has_chat(cx)
+    }
+
+    /// A, once there is an answer.
+    pub(crate) fn open_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_chat_near(cx) {
+            return;
+        }
+        if self.is_kept_from_view(cx) {
+            return self.go_home(window, cx);
+        }
+        let covered = self.covered(cx);
+        let (Some(editor), Some(question)) = (self.editor.upgrade(), &self.question) else {
+            return;
+        };
+        let editor = editor.read(cx);
+        let Some(open) = opens_chat(editor, cx) else {
+            return;
+        };
+        // The panel opens no chat without one, and says nothing about it.
+        let has_folder = editor
+            .project()
+            .is_some_and(|project| project.read(cx).visible_worktrees(cx).next().is_some());
+        if !has_folder {
+            return self.say(NO_FOLDER, cx);
+        }
+        if question.is_stale {
+            return self.say(OLD_NOTE, cx);
+        }
+        let asked = question.question_for_agent(&covered);
+        let (sign, row) = match asked.map(|asked| (asked.about, asked.row)) {
+            Some((About::Sign { tex }, row)) => (Some(tex), row),
+            Some((About::Row, row)) => (None, row),
+            // What was typed belongs to no line.
+            None => (Some(question.tex()), String::new()),
+        };
+        let answer = match &question.stage {
+            Stage::Agent(answer) => Some(answer.text.clone()),
+            _ => None,
+        };
+        let about = ChatAbout {
+            note: self.path_of_note(cx).into(),
+            sign,
+            row,
+            answer,
+        };
+        self.go_home(window, cx);
+        window.defer(cx, move |window, cx| open(about, window, cx));
+    }
+}

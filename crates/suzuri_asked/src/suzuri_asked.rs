@@ -10,7 +10,8 @@
 //! Enter keeps an answer of the note as a footnote. That is the only thing here that
 //! writes into the note, and it is one step that can be taken back: see [`write`].
 //! One of the agent goes into the second file instead: see [`keep`]. What the agent
-//! said once is [`remembered`] on this computer.
+//! said once is [`remembered`] on this computer. With an answer there, A opens a [`chat`]
+//! about it.
 //!
 //! What is drawn lies over the page as a [`PageLayer`], and the keys of an open
 //! question are in the default keymaps under a context of their own.
@@ -19,6 +20,7 @@
 
 mod agent;
 mod asked;
+mod chat;
 mod draw;
 mod footnote;
 mod keep;
@@ -40,6 +42,7 @@ use gpui::{App, actions};
 
 pub use agent::{About, AgentQuestion, AgentReply, Answerer, AskClaude, set_answerer};
 pub use asked::HOLD;
+pub use chat::{ChatAbout, on_open_chat};
 
 actions!(
     asked,
@@ -56,6 +59,8 @@ actions!(
         Erase,
         /// Held, shows the place that says so.
         LookThere,
+        /// Opens a chat about the sign, once there is an answer.
+        OpenChat,
         /// Closes what was opened last.
         PutAway,
     ]
@@ -71,6 +76,7 @@ pub fn init(cx: &mut App) {
             TypeId::of::<Confirm>(),
             TypeId::of::<Erase>(),
             TypeId::of::<LookThere>(),
+            TypeId::of::<OpenChat>(),
             TypeId::of::<PutAway>(),
         ]);
     });
