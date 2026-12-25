@@ -1,0 +1,729 @@
+//! What the keys do in the open row. All that is not here goes on to the editor.
+
+use editor::{
+    Editor, SelectionEffects,
+    actions::{
+        Backspace, Cancel, Delete, MoveLeft, MoveRight, MoveToBeginningOfLine, MoveToEndOfLine,
+        MoveToNextWordEnd, MoveToPreviousWordStart, Newline, SelectLeft, SelectRight,
+        SelectToBeginningOfLine, SelectToEndOfLine, SelectToNextWordEnd, SelectToPreviousWordStart,
+    },
+    display_map::ToDisplayPoint as _,
+    movement,
+};
+use gpui::{Action, Context, Subscription, Window};
+use math_render::RowKind;
+use multi_buffer::{MultiBufferOffset, MultiBufferRow, ToOffset as _, ToPoint as _};
+use text::{Point, SelectionGoal};
+use zed_actions::editor::{MoveDown, MoveUp};
+
+use super::{Carried, OpenFormula, PlaceInNote, Selected, is_on, selected};
+use crate::{BlockRenderKind, LivePreviewAddon};
+
+/// The listeners that come before all others of the note.
+pub(crate) fn register(editor: &mut Editor, cx: &mut Context<Editor>) -> Vec<Subscription> {
+    vec![
+        on::<MoveLeft>(editor, cx, |editor, window, cx| {
+            step(editor, Step::Sign, false, false, window, cx)
+        }),
+        on::<MoveRight>(editor, cx, |editor, window, cx| {
+            step(editor, Step::Sign, true, false, window, cx)
+        }),
+        on::<SelectLeft>(editor, cx, |editor, window, cx| {
+            step(editor, Step::Sign, false, true, window, cx)
+        }),
+        on::<SelectRight>(editor, cx, |editor, window, cx| {
+            step(editor, Step::Sign, true, true, window, cx)
+        }),
+        on::<MoveToPreviousWordStart>(editor, cx, |editor, window, cx| {
+            step(editor, Step::Term, false, false, window, cx)
+        }),
+        on::<MoveToNextWordEnd>(editor, cx, |editor, window, cx| {
+            step(editor, Step::Term, true, false, window, cx)
+        }),
+        on::<SelectToPreviousWordStart>(editor, cx, |editor, window, cx| {
+            step(editor, Step::Term, false, true, window, cx)
+        }),
+        on::<SelectToNextWordEnd>(editor, cx, |editor, window, cx| {
+            step(editor, Step::Term, true, true, window, cx)
+        }),
+        on::<MoveToBeginningOfLine>(editor, cx, |editor, window, cx| {
+            step(editor, Step::Row, false, false, window, cx)
+        }),
+        on::<MoveToEndOfLine>(editor, cx, |editor, window, cx| {
+            step(editor, Step::Row, true, false, window, cx)
+        }),
+        on::<SelectToBeginningOfLine>(editor, cx, |editor, window, cx| {
+            step(editor, Step::Row, false, true, window, cx)
+        }),
+        on::<SelectToEndOfLine>(editor, cx, |editor, window, cx| {
+            step(editor, Step::Row, true, true, window, cx)
+        }),
+        on::<MoveUp>(editor, cx, |editor, window, cx| {
+            go_to_row_beside(editor, false, window, cx)
+                || enter_from_text(editor, false, window, cx)
+        }),
+        on::<MoveDown>(editor, cx, |editor, window, cx| {
+            go_to_row_beside(editor, true, window, cx) || enter_from_text(editor, true, window, cx)
+        }),
+        on::<Newline>(editor, cx, start_next_row),
+        on::<Backspace>(editor, cx, delete_back),
+        on::<Delete>(editor, cx, delete_onward),
+        on::<Cancel>(editor, cx, |editor, window, cx| {
+            // A list of completions is over the row, and closed first.
+            !editor.context_menu_visible() && leave(editor, window, cx)
+        }),
+    ]
+}
+
+/// Whether the handler took the key.
+type Handler = fn(&mut Editor, &mut Window, &mut Context<Editor>) -> bool;
+
+fn on<A: Action>(editor: &mut Editor, cx: &mut Context<Editor>, handler: Handler) -> Subscription {
+    let weak_editor = cx.weak_entity();
+    editor.register_action::<A>(move |_, window, cx| {
+        let is_done = weak_editor
+            .update(cx, |editor, cx| handler(editor, window, cx))
+            .unwrap_or(false);
+        if !is_done {
+            cx.propagate();
+        }
+    })
+}
+
+fn open(editor: &Editor) -> Option<&OpenFormula> {
+    editor.addon::<LivePreviewAddon>()?.open_row.open()
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Step {
+    Sign,
+    Term,
+    Row,
+}
+
+/// Puts the cursor in a row, and keeps what was selected if `extends`.
+fn go_to(
+    editor: &mut Editor,
+    row: usize,
+    offset: usize,
+    extends: bool,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let Some(formula) = open(editor) else {
+        return;
+    };
+    let head = MultiBufferOffset(formula.offset_in_note(row, offset, &snapshot));
+    let tail = if extends {
+        MultiBufferOffset(formula.offset_in_note(formula.open, formula.tail, &snapshot))
+    } else {
+        head
+    };
+    // It is known only once it is drawn where on the page the cursor is.
+    formula.motion.borrow_mut().scrolls_to_cursor = true;
+    editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+        selections.select_ranges([tail..head]);
+    });
+}
+
+fn step(
+    editor: &mut Editor,
+    step: Step,
+    is_onward: bool,
+    extends: bool,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> bool {
+    let Some(formula) = open(editor) else {
+        return false;
+    };
+    let Some(row) = formula.rows.get(formula.open) else {
+        return false;
+    };
+    let (head, tail) = (formula.head, formula.tail);
+    if step == Step::Sign && !extends && head != tail {
+        let edge = if is_onward {
+            head.max(tail)
+        } else {
+            head.min(tail)
+        };
+        go_to(editor, formula.open, edge, false, window, cx);
+        return true;
+    }
+    let stops = match (step, row.certain_drawing()) {
+        (Step::Row, _) => vec![0, row.text.trim_end().len()],
+        (Step::Sign, Some(drawing)) => drawing.stops(),
+        (Step::Term, Some(drawing)) => {
+            let mut stops = vec![0];
+            stops.extend(drawing.relation().map(|(sign, _)| sign.end));
+            stops.extend(drawing.term_signs().into_iter().map(|sign| sign.end));
+            stops.push(row.text.trim_end().len());
+            stops.sort_unstable();
+            stops.dedup();
+            stops
+        }
+        // Letter by letter through what is not drawn.
+        (_, None) => row
+            .text
+            .char_indices()
+            .map(|(offset, _)| offset)
+            .chain([row.text.len()])
+            .collect(),
+    };
+    let next = if is_onward {
+        stops.into_iter().find(|stop| *stop > head)
+    } else {
+        stops.into_iter().rfind(|stop| *stop < head)
+    };
+    let open = formula.open;
+    let last = formula.rows.len().saturating_sub(1);
+    let end_above = open
+        .checked_sub(1)
+        .and_then(|above| formula.rows.get(above))
+        .map(|row| row.text.len());
+    match next {
+        Some(offset) => go_to(editor, open, offset, extends, window, cx),
+        // Beyond the end of a row is the next one, as in any text.
+        None if extends || step == Step::Row => {}
+        None if is_onward && open < last => go_to(editor, open + 1, 0, false, window, cx),
+        None if is_onward => return leave_to(editor, true, window, cx),
+        None => match end_above {
+            Some(end) => go_to(editor, open - 1, end, false, window, cx),
+            None => return leave_to(editor, false, window, cx),
+        },
+    }
+    true
+}
+
+fn go_to_row_beside(
+    editor: &mut Editor,
+    is_down: bool,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> bool {
+    let Some(formula) = open(editor) else {
+        return false;
+    };
+    let target = if is_down {
+        Some(formula.open + 1).filter(|row| *row < formula.rows.len())
+    } else {
+        formula.open.checked_sub(1)
+    };
+    let Some(target) = target else {
+        return leave_by_line(editor, is_down, window, cx);
+    };
+    let offset = formula.offset_beside(target);
+    go_to(editor, target, offset, false, window, cx);
+    true
+}
+
+impl OpenFormula {
+    /// Where in the row `target` the cursor comes to stand when it goes there from the open one.
+    fn offset_beside(&self, target: usize) -> usize {
+        let (Some(from), Some(to)) = (self.rows.get(self.open), self.rows.get(target)) else {
+            return 0;
+        };
+        let Some(above) = from.drawing.as_deref() else {
+            return to.text.len();
+        };
+        let x = above
+            .caret(self.head)
+            .map(|caret| caret.x_em)
+            .unwrap_or(above.right_em)
+            + from.x_em;
+        match self.drawing_of(target) {
+            Some((drawing, left)) => drawing.place_beside(above, self.head, x - left),
+            None => to.text.len(),
+        }
+    }
+}
+
+/// Up from the first row or down from the last: into the text, straight above or below.
+fn leave_by_line(
+    editor: &mut Editor,
+    is_down: bool,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> bool {
+    let Some(formula) = open(editor) else {
+        return false;
+    };
+    let range = formula.widget.clone();
+    let cursor_x = formula.motion.borrow().cursor_in_text;
+    let scroll = formula.scroll_before_unwritten(editor, cx);
+    let map = editor.display_snapshot(cx);
+    let snapshot = map.buffer_snapshot();
+    let details = editor.text_layout_details(window, cx);
+    let goal = cursor_x.map_or(SelectionGoal::None, |x| {
+        SelectionGoal::HorizontalPosition(f64::from(x).max(0.))
+    });
+    let (to, goal) = if is_down {
+        let end = range.end.to_display_point(&map);
+        movement::down(&map, end, goal, false, &details)
+    } else {
+        let start = range.start.to_display_point(&map);
+        movement::up(&map, start, goal, false, &details)
+    };
+    let place = to.to_offset(&map, text::Bias::Left);
+    let is_inside =
+        range.start.to_offset(snapshot) <= place && place <= range.end.to_offset(snapshot);
+    if is_inside {
+        return leave_to(editor, is_down, window, cx);
+    }
+    editor.change_selections(Default::default(), window, cx, |selections| {
+        selections.move_with(&mut |_, selection| selection.collapse_to(to, goal));
+    });
+    restore_scroll(editor, scroll, window, cx);
+    true
+}
+
+/// Escape: the row closes, and the cursor is in the text behind the formula.
+fn leave(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) -> bool {
+    open(editor).is_some() && leave_to(editor, true, window, cx)
+}
+
+/// Puts the cursor on the line behind the formula, or before it. If there is none on that side it
+/// is the other one, and if there is none at all it is behind the closing dollars.
+fn leave_to(
+    editor: &mut Editor,
+    is_onward: bool,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> bool {
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let Some(formula) = open(editor) else {
+        return false;
+    };
+    let scroll = formula.scroll_before_unwritten(editor, cx);
+    let first = formula.widget.start.to_point(&snapshot).row;
+    let last = formula.widget.end.to_point(&snapshot).row;
+    let behind = (last < snapshot.max_point().row).then(|| Point::new(last + 1, 0));
+    let before = first
+        .checked_sub(1)
+        .map(|row| Point::new(row, snapshot.line_len(MultiBufferRow(row))));
+    let place = if is_onward {
+        behind.or(before)
+    } else {
+        before.or(behind)
+    };
+    let place = place.unwrap_or_else(|| formula.range.end.to_point(&snapshot));
+    let effects = if scroll.is_some() {
+        SelectionEffects::no_scroll()
+    } else {
+        SelectionEffects::default()
+    };
+    editor.change_selections(effects, window, cx, |selections| {
+        selections.select_ranges([place..place]);
+    });
+    restore_scroll(editor, scroll, window, cx);
+    true
+}
+
+impl OpenFormula {
+    /// Where the page was before Enter, if the row it made goes again.
+    fn scroll_before_unwritten(&self, editor: &Editor, cx: &gpui::App) -> Option<gpui::Point<f64>> {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        self.unwritten_row(&snapshot)?;
+        self.carried.as_ref().map(|carried| carried.scroll)
+    }
+}
+
+fn restore_scroll(
+    editor: &mut Editor,
+    scroll: Option<gpui::Point<f64>>,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    if let Some(scroll) = scroll
+        && scroll != editor.scroll_position(cx)
+    {
+        editor.set_scroll_position(scroll, window, cx);
+    }
+}
+
+/// Down from the line above a formula opens its first row, and up from the line below its last.
+fn enter_from_text(
+    editor: &mut Editor,
+    is_down: bool,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> bool {
+    if !is_on(editor, cx) {
+        return false;
+    }
+    let map = editor.display_snapshot(cx);
+    let snapshot = map.buffer_snapshot();
+    let Some(Selected { tail, head }) = selected(editor, snapshot, cx) else {
+        return false;
+    };
+    if tail != head {
+        return false;
+    }
+    let cursor = MultiBufferOffset(head);
+    let row = cursor.to_point(snapshot).row;
+    let beside = if is_down {
+        row.checked_add(1)
+    } else {
+        row.checked_sub(1)
+    };
+    let Some(beside) = beside else {
+        return false;
+    };
+    let Some(addon) = editor.addon::<LivePreviewAddon>() else {
+        return false;
+    };
+    let found = addon.applied_blocks.iter().find_map(|block| {
+        let BlockRenderKind::Math { source } = &block.kind else {
+            return None;
+        };
+        let edge = if is_down {
+            block.range.start.to_point(snapshot).row
+        } else {
+            block.range.end.to_point(snapshot).row
+        };
+        (!block.below && !block.held && edge == beside)
+            .then(|| (block.range.clone(), source.clone()))
+    });
+    let Some((range, source)) = found else {
+        return false;
+    };
+    // On another line of a long paragraph the step stays in it.
+    let line_edge = if is_down {
+        Point::new(row, snapshot.line_len(MultiBufferRow(row)))
+    } else {
+        Point::new(row, 0)
+    };
+    if cursor.to_display_point(&map).row() != line_edge.to_display_point(&map).row() {
+        return false;
+    }
+    let place = PlaceInNote::of(&range);
+    let formula = OpenFormula::read(&place, &source.into(), snapshot, cx, |rows, _, _| {
+        Some(if is_down { 0 } else { rows.len() - 1 })
+    });
+    let Some(formula) = formula else {
+        return false;
+    };
+    let end = formula.rows[formula.open].text.len();
+    let place = MultiBufferOffset(formula.offset_in_note(formula.open, end, snapshot));
+    formula.motion.borrow_mut().scrolls_to_cursor = true;
+    let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
+        return false;
+    };
+    addon.open_row.add(formula, snapshot);
+    editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+        selections.select_ranges([place..place]);
+    });
+    true
+}
+
+/// Enter: a new row under this one that begins with what this one comes to, ready to be written
+/// over.
+fn start_next_row(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) -> bool {
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let Some(formula) = open(editor) else {
+        return false;
+    };
+    let is_unwritten = formula.unwritten_row(&snapshot) == Some(formula.open);
+    let Some(row) = formula.rows.get(formula.open) else {
+        return false;
+    };
+    // Nothing can be carried on from a row that is empty or does not read.
+    let Some(drawing) = row
+        .certain_drawing()
+        .filter(|_| !is_unwritten && !row.text.trim().is_empty())
+    else {
+        return true;
+    };
+    let text = row.text.trim_end();
+    let relation = drawing.relation().map(|(sign, _)| sign);
+    let after = |sign: usize| {
+        let rest = text.get(sign..).unwrap_or_default();
+        sign + rest.len() - rest.trim_start().len()
+    };
+    let ampersand = first_ampersand(text).filter(|_| formula.kind == RowKind::Aligned);
+    // What the new row says, and from where it is to be written over.
+    let (carried, written_over) = match (formula.kind, ampersand, &relation) {
+        (RowKind::Gathered, _, Some(sign)) => {
+            (text[sign.start..].to_string(), after(sign.end) - sign.start)
+        }
+        (RowKind::Gathered, _, None) => (format!("= {text}"), "= ".len()),
+        (_, Some(ampersand), Some(sign)) if sign.start >= ampersand => {
+            (text[ampersand..].to_string(), after(sign.end) - ampersand)
+        }
+        (_, Some(ampersand), _) => (
+            format!("&= {}", text[ampersand + 1..].trim_start()),
+            "&= ".len(),
+        ),
+        (_, None, Some(sign)) => (
+            format!("&{}", &text[sign.start..]),
+            after(sign.end) - sign.start + 1,
+        ),
+        (_, None, None) => (format!("&= {text}"), "&= ".len()),
+    };
+
+    let start = formula.offset_in_note(formula.open, 0, &snapshot);
+    let line = snapshot.offset_to_point(MultiBufferOffset(start)).row;
+    let prefix = snapshot
+        .text_for_range(
+            Point::new(line, 0)..Point::new(line, snapshot.line_len(MultiBufferRow(line))),
+        )
+        .collect::<String>();
+    let prefix = &prefix[..prefix.len() - prefix.trim_start_matches([' ', '\t', '>']).len()];
+
+    let (replaced, inserted, carried_at) = if formula.kind == RowKind::Single {
+        let first = match &relation {
+            Some(sign) => format!("{}&{}", &text[..sign.start], &text[sign.start..]),
+            None => text.to_string(),
+        };
+        let before = format!("\\begin{{aligned}}\n{prefix}{first} \\\\\n{prefix}");
+        let whole = format!("{before}{carried}\n{prefix}\\end{{aligned}}");
+        (start..start + row.text.len(), whole, before.len())
+    } else if row.line_break.is_empty() {
+        let before = format!(" \\\\\n{prefix}");
+        let end = start + text.len();
+        (
+            end..start + row.text.len(),
+            format!("{before}{carried}"),
+            before.len(),
+        )
+    } else {
+        let before = format!("\n{prefix}");
+        let end = row.cell.end.to_offset(&snapshot).0 + row.line_break.len();
+        (end..end, format!("{before}{carried} \\\\"), before.len())
+    };
+    let scroll = editor.scroll_position(cx);
+    let inserted_at = replaced.start;
+    let replaced = MultiBufferOffset(replaced.start)..MultiBufferOffset(replaced.end);
+    let replaced_text = snapshot.text_for_range(replaced.clone()).collect();
+
+    // Undo takes the row away in a step of its own, and not what was typed before it along.
+    editor.finalize_last_transaction(cx);
+    let transaction = editor.transact(window, cx, |editor, window, cx| {
+        editor.edit([(replaced, inserted.clone())], cx);
+        let from = inserted_at + carried_at;
+        let selected =
+            MultiBufferOffset(from + written_over)..MultiBufferOffset(from + carried.len());
+        editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+            selections.select_ranges([selected]);
+        });
+    });
+    editor.finalize_last_transaction(cx);
+    // A next row often starts with a bracket, which would otherwise be put around the text
+    // instead of replacing it.
+    editor.suspend_auto_surround();
+
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let Some(note) = editor.buffer().read(cx).as_singleton() else {
+        return true;
+    };
+    let version = note.read(cx).version();
+    let from = inserted_at + carried_at;
+    let Some(formula) = editor
+        .addon_mut::<LivePreviewAddon>()
+        .and_then(|addon| addon.open_row.open_mut())
+    else {
+        return true;
+    };
+    formula.motion.get_mut().scrolls_to_cursor = true;
+    formula.carried = Some(Carried {
+        range: snapshot.anchor_after(MultiBufferOffset(inserted_at))
+            ..snapshot.anchor_before(MultiBufferOffset(inserted_at + inserted.len())),
+        written: inserted,
+        replaced: replaced_text,
+        version,
+        text_start: snapshot.anchor_before(MultiBufferOffset(from)),
+        text: carried,
+        transaction,
+        scroll,
+    });
+    true
+}
+
+fn first_ampersand(text: &str) -> Option<usize> {
+    text.match_indices('&')
+        .map(|(index, _)| index)
+        .find(|index| !is_escaped(text, *index))
+}
+
+/// Whether an odd number of backslashes is before `index`.
+fn is_escaped(text: &str, index: usize) -> bool {
+    let before = &text[..index];
+    (before.len() - before.trim_end_matches('\\').len()) % 2 == 1
+}
+
+fn delete_back(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) -> bool {
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let Some(formula) = open(editor) else {
+        return false;
+    };
+    let Some(row) = formula.rows.get(formula.open) else {
+        return false;
+    };
+    let head = formula.head;
+    if head != formula.tail {
+        editor.backspace(&Backspace, window, cx);
+        return true;
+    }
+    let is_nearly_empty = matches!(row.text.trim(), "" | "=" | "&=" | "&");
+    if is_nearly_empty && head == row.text.len() {
+        // The row goes with the row break before it.
+        let above = formula
+            .open
+            .checked_sub(1)
+            .and_then(|above| formula.rows.get(above));
+        if let Some(above) = above {
+            let from = above.text_start.to_offset(&snapshot).0 + above.text.len();
+            let to = formula.offset_in_note(formula.open, row.text.len(), &snapshot);
+            delete_range(editor, from..to, window, cx);
+        } else if !row.text.is_empty() {
+            editor.backspace(&Backspace, window, cx);
+        }
+        return true;
+    }
+    // Before the row is the break to the one above it.
+    if head == 0 {
+        return true;
+    }
+    if row.text[..head].ends_with('{')
+        && row.text[head..].starts_with('}')
+        && !is_escaped(&row.text, head - 1)
+    {
+        let at = formula.offset_in_note(formula.open, head, &snapshot);
+        delete_range(editor, at - 1..at + 1, window, cx);
+        return true;
+    }
+    editor.backspace(&Backspace, window, cx);
+    true
+}
+
+fn delete_onward(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) -> bool {
+    let Some(formula) = open(editor) else {
+        return false;
+    };
+    let Some(row) = formula.rows.get(formula.open) else {
+        return false;
+    };
+    // Behind the row is the break to the next one.
+    if formula.head != formula.tail || formula.head < row.text.len() {
+        editor.delete(&Delete, window, cx);
+    }
+    true
+}
+
+fn delete_range(
+    editor: &mut Editor,
+    range: std::ops::Range<usize>,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    replace_range(editor, range, "", 0, window, cx);
+}
+
+/// Writes `text` there, with the cursor so far into it.
+fn replace_range(
+    editor: &mut Editor,
+    range: std::ops::Range<usize>,
+    text: &str,
+    cursor: usize,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    let place = MultiBufferOffset(range.start + cursor);
+    editor.transact(window, cx, |editor, window, cx| {
+        editor.edit(
+            [(
+                MultiBufferOffset(range.start)..MultiBufferOffset(range.end),
+                text,
+            )],
+            cx,
+        );
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([place..place]);
+        });
+    });
+}
+
+/// See [`editor::Addon::typed_text`]. A few keys do in a formula what one means by them there. Any
+/// other is typed as it always is.
+pub(crate) fn type_in_row(
+    editor: &mut Editor,
+    text: Option<&str>,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> bool {
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let Some((formula, typed)) = open(editor).zip(text) else {
+        return false;
+    };
+    let Some(row) = formula.rows.get(formula.open) else {
+        return false;
+    };
+    let (start, end) = (
+        formula.tail.min(formula.head),
+        formula.tail.max(formula.head),
+    );
+    let (before, after) = (&row.text[..start], &row.text[end..]);
+    let at = formula.offset_in_note(formula.open, start, &snapshot);
+    let selected = end - start;
+    if is_in_text_command(before) {
+        return false;
+    }
+    match typed {
+        // On a plus or a minus, another one takes its place.
+        "+" | "-"
+            if selected == 0
+                && before.ends_with(['+', '-'])
+                && !is_escaped(&row.text, start - 1) =>
+        {
+            replace_range(editor, at - 1..at, typed, typed.len(), window, cx);
+        }
+        // The row begins with one already.
+        "=" if matches!(before.trim(), "=" | "&=") => {
+            replace_range(editor, at..at + selected, "", 0, window, cx);
+        }
+        "{" if selected == 0
+            && [r"\frac", r"\dfrac", r"\tfrac"]
+                .iter()
+                .any(|command| before.ends_with(command))
+            && !after.trim_start().starts_with('{') =>
+        {
+            replace_range(editor, at..at, "{}{}", 1, window, cx);
+        }
+        // From the first argument, which is closed, into the second.
+        "{" if selected == 0 && before.ends_with('}') && after.starts_with("{}") => {
+            replace_range(editor, at..at, "", 1, window, cx);
+        }
+        "(" if selected == 0 && before.ends_with(r"\left") => {
+            replace_range(editor, at..at, r"(\right)", 1, window, cx);
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// Whether what is written next is words, as in `\text{…}`.
+fn is_in_text_command(before: &str) -> bool {
+    let mut depth = 0usize;
+    for (index, character) in before.char_indices().rev() {
+        if is_escaped(before, index) {
+            continue;
+        }
+        match character {
+            '}' => depth += 1,
+            '{' if depth > 0 => depth -= 1,
+            '{' => {
+                let command = before[..index].trim_end();
+                let name = command.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+                if name.ends_with('\\')
+                    && (command[name.len()..].starts_with("text")
+                        || matches!(&command[name.len()..], "mbox" | "hbox" | "operatorname"))
+                {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}

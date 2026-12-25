@@ -4297,6 +4297,28 @@ impl EditorElement {
                     ),
                 ),
             };
+        // SUZURI: Below the cursor that is drawn in a block, and not at the top of the block.
+        let cursor_in_block = {
+            let editor = self.editor.read(cx);
+            editor.cursor_in_block().zip(editor.last_bounds().copied())
+        };
+        let target_position = match cursor_in_block {
+            Some((cursor_in_block, bounds)) => {
+                let block_top = visual_viewport_y(
+                    snapshot,
+                    cursor.row().as_f64(),
+                    snapshot.row_for_visual_y(
+                        scroll_pixel_position.y / ScrollPixelOffset::from(line_height),
+                    ),
+                    line_height,
+                );
+                gpui::point(
+                    bounds.left() - Pixels::from(scroll_pixel_position.x) + cursor_in_block.left(),
+                    content_origin.y + block_top + cursor_in_block.bottom(),
+                )
+            }
+            None => target_position,
+        };
 
         let viewport_bounds =
             Bounds::new(Default::default(), window.viewport_size()).extend(Edges {
@@ -4306,9 +4328,15 @@ impl EditorElement {
 
         let min_height = height_above_menu + min_menu_height + height_below_menu;
         let max_height = height_above_menu + max_menu_height + height_below_menu;
+        // SUZURI: What is above such a cursor belongs to what is being written, so the list goes
+        // there only when not even a short one has room below.
+        let has_room_below = text_hitbox.bottom() - target_position.y >= min_height;
+        let context_menu_placement = context_menu_placement.or_else(|| {
+            (cursor_in_block.is_some() && has_room_below).then_some(ContextMenuPlacement::Below)
+        });
         let (laid_out_popovers, y_flipped) = self.layout_popovers_above_or_below_line(
             target_position,
-            line_height,
+            cursor_in_block.map_or(line_height, |(cursor, _)| cursor.size.height),
             min_height,
             max_height,
             context_menu_placement,

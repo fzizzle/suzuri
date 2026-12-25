@@ -10,8 +10,11 @@ use std::{cmp::Ordering, collections::HashMap, ops::Range};
 
 use ratex_font::{FontId, get_char_metrics};
 use ratex_layout::{LayoutOptions, layout, to_display_list};
-use ratex_parser::{Mode, ParseNode as Node, parse_node::ArrayTag};
-use ratex_types::{Color, DisplayItem, PathCommand};
+use ratex_parser::{
+    Mode, ParseNode as Node,
+    parse_node::{ArrayTag, AtomFamily},
+};
+use ratex_types::{Color, DisplayItem, PathCommand, display_item::DisplayList};
 
 use crate::{
     MathStyle, RowPlace,
@@ -110,19 +113,23 @@ pub fn source_position(source: &str, style: MathStyle, x_em: f32, y_em: f32) -> 
 
 /// Where a sign is drawn, in em from the top left of the formula.
 #[derive(Clone, Debug, PartialEq)]
-struct SignPlace {
-    left: f64,
-    right: f64,
-    top: f64,
-    bottom: f64,
+pub(crate) struct SignPlace {
+    pub left: f64,
+    pub right: f64,
+    pub top: f64,
+    pub bottom: f64,
     /// The baseline of a glyph and its scale.
-    letter: Option<(f64, f64)>,
+    pub letter: Option<(f64, f64)>,
     /// From where its left half leads to where its right half leads.
-    source: Range<usize>,
+    pub source: Range<usize>,
+    /// Which parts of the drawing it is.
+    pub items: Vec<usize>,
+    /// Whether it stands between two others, as `+` and `=` do.
+    pub is_operator: bool,
 }
 
 impl SignPlace {
-    fn distance(&self, x: f64, y: f64) -> f64 {
+    pub fn distance(&self, x: f64, y: f64) -> f64 {
         let beside = (self.left - x).max(x - self.right).max(0.);
         let above = (self.top - y).max(y - self.bottom).max(0.);
         beside.hypot(above)
@@ -130,6 +137,20 @@ impl SignPlace {
 }
 
 fn drawn_signs(source: &str, style: MathStyle) -> Option<(Vec<SignPlace>, Vec<RowPlace>)> {
+    draw_signs(source, style).map(|drawn| (drawn.signs, drawn.rows))
+}
+
+/// A formula as it is drawn, with the place of each of its signs.
+pub(crate) struct DrawnSigns {
+    pub list: DisplayList,
+    pub signs: Vec<SignPlace>,
+    /// Measured from the typesetter's box, as the signs are.
+    pub rows: Vec<RowPlace>,
+    /// Whether it is known of everything in the drawing what in the source draws it.
+    pub is_all_known: bool,
+}
+
+pub(crate) fn draw_signs(source: &str, style: MathStyle) -> Option<DrawnSigns> {
     let options = LayoutOptions {
         style: style.into(),
         ..Default::default()
@@ -158,7 +179,13 @@ fn drawn_signs(source: &str, style: MathStyle) -> Option<(Vec<SignPlace>, Vec<Ro
         &colored.items
     };
     let places = places(items, colored.items.iter().map(sign_index), signs.signs);
-    Some((places, rows))
+    let known = places.iter().map(|sign| sign.items.len()).sum::<usize>();
+    Some(DrawnSigns {
+        is_all_known: is_same_drawing && known == drawn.items.len(),
+        list: drawn,
+        signs: places,
+        rows,
+    })
 }
 
 fn parse_apart(source: &str) -> Option<Vec<Node>> {
@@ -179,6 +206,7 @@ struct Sign {
     /// The other delimiters of a pair, in the order in which they are drawn.
     further: Vec<Option<Range<usize>>>,
     is_accent: bool,
+    is_operator: bool,
 }
 
 /// What a node of the formula draws itself, besides what is in it. A place is only given if it is
@@ -529,6 +557,13 @@ impl<'a> Signs<'a> {
         let has_scripts = matches!(node, Node::SupSub { .. });
         let is_fraction = matches!(node, Node::GenFrac { .. });
         let is_accent = matches!(node, Node::Accent { .. });
+        let is_operator = matches!(
+            node,
+            Node::Atom {
+                family: AtomFamily::Bin | AtomFamily::Rel,
+                ..
+            }
+        );
         let root_start = match node {
             Node::Sqrt { body, .. } => content_start(body),
             _ => None,
@@ -552,6 +587,7 @@ impl<'a> Signs<'a> {
 
         let mut sign = Sign {
             is_accent,
+            is_operator,
             ..Default::default()
         };
         match ink {
@@ -691,7 +727,7 @@ fn places(
     let mut turns = vec![0; signs.len()];
     let mut furthest = 0;
     let mut last = None;
-    for (item, index) in items.iter().zip(indices) {
+    for (position, (item, index)) in items.iter().zip(indices).enumerate() {
         let previous = last.take();
         let Some((index, sign)) = index.and_then(|index| Some((index, signs.get(index)?))) else {
             continue;
@@ -716,8 +752,22 @@ fn places(
         if let DisplayItem::Line { .. } = item {
             source.end = sign.bar_end.unwrap_or(source.end);
         }
-        let Some(place) = extent(item, sign.is_accent, source) else {
+        let Some((left, right, top, bottom)) = extent(item, sign.is_accent) else {
             continue;
+        };
+        let letter = match item {
+            DisplayItem::GlyphPath { y, scale, .. } if !sign.is_accent => Some((*y, *scale)),
+            _ => None,
+        };
+        let place = SignPlace {
+            letter,
+            left,
+            right,
+            top,
+            bottom,
+            source,
+            items: vec![position],
+            is_operator: sign.is_operator,
         };
         // The letters of `\lim` are one sign, and so are the two glyphs of `\ne`.
         let follows_glyph = is_glyph && previous.is_some_and(|(_, is_glyph)| is_glyph);
@@ -727,6 +777,7 @@ fn places(
                 word.right = word.right.max(place.right);
                 word.top = word.top.min(place.top);
                 word.bottom = word.bottom.max(place.bottom);
+                word.items.extend(place.items);
             }
             _ => places.push(place),
         }
@@ -734,8 +785,9 @@ fn places(
     places
 }
 
-fn extent(item: &DisplayItem, is_accent: bool, source: Range<usize>) -> Option<SignPlace> {
-    let (left, right, top, bottom) = match item {
+/// The left, right, top and bottom of the ink of a sign.
+pub(crate) fn extent(item: &DisplayItem, is_accent: bool) -> Option<(f64, f64, f64, f64)> {
+    Some(match item {
         DisplayItem::GlyphPath {
             x,
             y,
@@ -781,18 +833,6 @@ fn extent(item: &DisplayItem, is_accent: bool, source: Range<usize>) -> Option<S
         }
         // Only backgrounds and the lines of a table.
         DisplayItem::Rect { .. } => return None,
-    };
-    let letter = match item {
-        DisplayItem::GlyphPath { y, scale, .. } if !is_accent => Some((*y, *scale)),
-        _ => None,
-    };
-    Some(SignPlace {
-        left,
-        right,
-        top,
-        bottom,
-        letter,
-        source,
     })
 }
 

@@ -29,6 +29,7 @@ mod note_menu;
 mod note_place;
 mod number_check;
 mod on_one_line;
+mod open_row;
 mod page;
 mod page_layer;
 mod pdf_page;
@@ -50,7 +51,14 @@ mod table_keys;
 fn init_test(cx: &mut TestAppContext) {
     cx.update(|cx| {
         zlog::init_test();
-        let settings = SettingsStore::test(cx);
+        let mut settings = SettingsStore::test(cx);
+        // What a formula shows without it. `tests/open_row.rs` turns it on.
+        settings.update_user_settings(cx, |settings| {
+            settings
+                .markdown_live_preview
+                .get_or_insert_default()
+                .open_row = Some(false);
+        });
         cx.set_global(settings);
         theme_settings::init(theme::LoadThemes::JustBase, cx);
         editor::init(cx);

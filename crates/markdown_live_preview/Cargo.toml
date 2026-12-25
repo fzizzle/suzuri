@@ -50,10 +50,14 @@ unicode-normalization = "0.1"
 urlencoding.workspace = true
 usvg.workspace = true
 util.workspace = true
+vim_mode_setting.workspace = true
 workspace.workspace = true
 zed_actions.workspace = true
 
 [dev-dependencies]
+assets.workspace = true
+grammars.workspace = true
+gpui_platform = { workspace = true, features = ["test-support", "bench-support"] }
 db = { workspace = true, features = ["test-support"] }
 markdown = { workspace = true, features = ["test-support"] }
 markdown_writing.workspace = true
@@ -64,6 +68,7 @@ language = { workspace = true, features = ["test-support"] }
 lsp.workspace = true
 pretty_assertions.workspace = true
 project = { workspace = true, features = ["test-support"] }
+rand.workspace = true
 settings = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 theme = { workspace = true, features = ["test-support"] }

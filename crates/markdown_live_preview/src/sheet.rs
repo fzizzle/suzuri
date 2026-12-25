@@ -123,6 +123,15 @@ impl Sheet {
         });
     }
 
+    /// Whether only the first rows show of the formula at `range`.
+    pub(crate) fn shows_part_of(
+        &self,
+        range: &Range<Anchor>,
+        snapshot: &MultiBufferSnapshot,
+    ) -> bool {
+        self.shown_rows.is_some() && range.end.to_offset(snapshot) == self.from.to_offset(snapshot)
+    }
+
     /// The LaTeX to draw instead of the formula's own when the sheet hides
     /// its last rows.
     pub(crate) fn covered_math(

@@ -17,7 +17,7 @@ use crate::{
     BlockMarker, BlockRenderKind, EmbedState, LivePreviewAddon, MarkerSet, MathEntry,
     fit_display_math,
     note_files::{Lookup, RESCAN_INTERVAL},
-    note_font,
+    note_font, open_row,
     reading::{is_reading, page::Look},
     rows_intersect, selection_offset_ranges, selection_row_ranges,
     sheet::{Sheet, keeps_page_drawn},
@@ -41,11 +41,17 @@ pub(crate) struct RevealSignature {
     /// The block opened by its `</>` button, and whether the selections are
     /// still in it. A pass closes it once they are not.
     source_revealed: Option<(Range<Anchor>, bool)>,
+    /// Index into `MarkerSet::blocks` of the formula with an open row, which stays drawn.
+    open_block: Option<usize>,
 }
 
 impl RevealSignature {
     pub(crate) fn reveals_inline(&self, index: usize) -> bool {
         self.inline.binary_search(&index).is_ok()
+    }
+
+    pub(crate) fn open_block(&self) -> Option<usize> {
+        self.open_block
     }
 
     pub(crate) fn reveals_block(&self, index: usize) -> bool {
@@ -131,6 +137,7 @@ pub(crate) fn reveal_signature(
                 let selected = on_selected_row(&range);
                 (range, selected)
             }),
+        open_block: open_row::open_block(editor, markers, snapshot),
     }
 }
 

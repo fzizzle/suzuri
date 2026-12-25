@@ -3120,6 +3120,15 @@ impl EntityInputHandler for Editor {
             ) - scroll_left,
         );
         let y = line_height * (start.row().as_f64() - scroll_position.y) as f32;
+        // SUZURI: The window of an input method belongs at the cursor, not at the top of the block.
+        if let Some(cursor) = self.cursor_in_block() {
+            return Some(Bounds {
+                origin: element_bounds.origin
+                    + point(-Pixels::from(scroll_left), y)
+                    + cursor.origin,
+                size: size(em_width, cursor.size.height),
+            });
+        }
 
         Some(Bounds {
             origin: element_bounds.origin + point(x, y),

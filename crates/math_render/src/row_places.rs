@@ -4,7 +4,7 @@
 use ratex_layout::{LayoutBox, layout_box::BoxContent};
 use ratex_types::display_item::{DisplayItem, DisplayList};
 
-use crate::cover_rows::blank_rows_of_only_environment;
+use crate::{cover_rows::blank_rows_of_only_environment, sign_places::extent};
 
 /// Where a row of a formula is drawn, in em from the top left of the picture
 /// (margin included). `row_places` itself measures from the typesetter's box;
@@ -15,11 +15,38 @@ pub struct RowPlace {
     pub bottom_em: f32,
     /// Where its first sign starts.
     pub left_em: f32,
+    pub baseline_em: f32,
+    /// Where its first `&` is: the end of the first column.
+    pub axis_em: f32,
+    /// Where the columns end. An equation number stands behind that.
+    pub right_em: f32,
+    /// From the top to the bottom of what is drawn in it.
+    pub ink_top_em: f32,
+    pub ink_bottom_em: f32,
+}
+
+impl RowPlace {
+    /// The same row, measured from a point that is `by` further up and to the left.
+    pub(crate) fn moved(self, by: f32) -> Self {
+        Self {
+            top_em: self.top_em + by,
+            bottom_em: self.bottom_em + by,
+            left_em: self.left_em + by,
+            baseline_em: self.baseline_em + by,
+            axis_em: self.axis_em + by,
+            right_em: self.right_em + by,
+            ink_top_em: self.ink_top_em + by,
+            ink_bottom_em: self.ink_bottom_em + by,
+        }
+    }
 }
 
 struct Array<'a> {
     left: f64,
     width: f64,
+    /// Without the equation numbers.
+    inner_width: f64,
+    first_column: f64,
     row_heights: &'a [f64],
     row_depths: &'a [f64],
     /// From its top down to the formula's baseline.
@@ -59,21 +86,30 @@ fn places(source: &str, root: &LayoutBox, display_list: &DisplayList) -> Option<
     for ((height, depth), blank) in array.row_heights.iter().zip(array.row_depths).zip(blank) {
         let bottom = top + height + depth;
         if !blank {
-            let left = display_list
-                .items
-                .iter()
-                .map(origin)
-                .filter(|(x, y)| {
-                    (array.left..array.left + array.width).contains(x) && (top..bottom).contains(y)
-                })
-                .map(|(x, _)| x)
+            let items = display_list.items.iter().filter(|item| {
+                let (x, y) = origin(item);
+                (array.left..array.left + array.width).contains(&x) && (top..bottom).contains(&y)
+            });
+            let left = items
+                .clone()
+                .map(|item| origin(item).0)
                 .reduce(f64::min)
                 // A row can be there without any ink.
                 .unwrap_or(array.left);
+            let baseline = top + height;
+            let (ink_top, ink_bottom) = items.filter_map(|item| extent(item, false)).fold(
+                (baseline, baseline),
+                |(top, bottom), (_, _, upper, lower)| (top.min(upper), bottom.max(lower)),
+            );
             places.push(RowPlace {
                 top_em: top as f32,
                 bottom_em: bottom as f32,
                 left_em: left as f32,
+                baseline_em: baseline as f32,
+                axis_em: (array.left + array.first_column) as f32,
+                right_em: (array.left + array.inner_width) as f32,
+                ink_top_em: ink_top as f32,
+                ink_bottom_em: ink_bottom as f32,
             });
         }
         top = bottom;
@@ -100,10 +136,15 @@ fn find_arrays<'a>(layout_box: &'a LayoutBox, left: f64, arrays: &mut Vec<Array<
             row_heights,
             row_depths,
             offset,
+            col_widths,
+            content_x_offset,
+            array_inner_width,
             ..
         } => arrays.push(Array {
             left,
             width: layout_box.width,
+            inner_width: *array_inner_width,
+            first_column: content_x_offset + col_widths.first().copied().unwrap_or(0.),
             row_heights,
             row_depths,
             offset: *offset,

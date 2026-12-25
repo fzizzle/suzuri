@@ -211,6 +211,12 @@ impl Editor {
                 target_bottom =
                     display_map.visual_y_for_row(target_point.row().next_row().as_f64());
             }
+            // SUZURI: A block with the cursor in it can be higher than the window.
+            if let Some(cursor) = self.cursor_in_block() {
+                target_top += ScrollOffset::from(cursor.top() / line_height);
+                target_bottom =
+                    target_top + ScrollOffset::from(cursor.size.height / line_height).max(1.);
+            }
         }
 
         let margin = if matches!(self.mode, EditorMode::AutoHeight { .. }) {
