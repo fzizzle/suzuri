@@ -49,6 +49,11 @@ impl DrawnText {
         self.0.text_hitbox.bounds
     }
 
+    /// Whether the pointer is on the text, with no menu or window in front of it.
+    pub fn is_hovered(&self, window: &Window) -> bool {
+        self.0.text_hitbox.is_hovered(window)
+    }
+
     /// Where a line of text starts.
     pub fn text_left(&self) -> Pixels {
         self.0.content_origin.x - Pixels::from(self.0.scroll_pixel_position.x)
