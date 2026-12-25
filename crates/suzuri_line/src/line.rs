@@ -1517,6 +1517,10 @@ impl TheLine {
         } else {
             colors.text_placeholder
         };
+        // Under the name of its note, the heading that a piece of a page stands under.
+        let under = (!row.is_way && row.whence.place.len() > 1)
+            .then(|| row.whence.place.last())
+            .flatten();
         let whence = |lines: Vec<SharedString>| {
             div()
                 .debug_selector(move || format!("{WHENCE}-{index}"))
@@ -1525,13 +1529,15 @@ impl TheLine {
                 .text_size(small)
                 .line_height(small_line)
                 .text_color(whence_color)
-                // Where there is no room for a long name, its middle goes, and not its ends.
                 .children(lines.into_iter().map(|line| {
-                    div()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis_middle()
-                        .child(line)
+                    let shown = div().overflow_hidden().whitespace_nowrap();
+                    // Where there is no room, a heading loses its end. A name loses its middle,
+                    // and not its ends.
+                    if under == Some(&line) {
+                        shown.text_ellipsis().child(line)
+                    } else {
+                        shown.text_ellipsis_middle().child(line)
+                    }
                 }))
         };
         // Of the width of the margin, so that a long name is shortened and does not leave it.
