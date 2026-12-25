@@ -52,7 +52,9 @@ use crate::{
     Formula, KeepLook, LookAtRow, NextRow, RowAt, Study,
     figure::{self, Anchor, Figure},
     file::{AFTER_AN_EDIT, follow_folder, second_file_of},
-    moves::{Colors, Cut, Mark, Plan, Side, Sprite, Stroke, Tie, WHY, logical, quart_out, ramp},
+    moves::{
+        Colors, Cut, Mark, Plan, Side, Sprite, Stroke, Tie, WHY, logical, mix, quart_out, ramp,
+    },
     names::{self, Inks, Laid, Light, Next, Setting, Words},
     paint::{self, Bands, Hole, ROW_DIM},
 };
@@ -455,6 +457,9 @@ pub(crate) struct NoteStudy {
     /// Where the names were last put, and what the figure says.
     #[cfg(test)]
     pub(crate) named_at: Vec<Bounds<Pixels>>,
+    /// The colours of what the names mean.
+    #[cfg(test)]
+    pub(crate) named_in: Vec<Hsla>,
     #[cfg(test)]
     pub(crate) said_at: Option<Bounds<Pixels>>,
     #[cfg(test)]
@@ -1062,6 +1067,8 @@ impl NoteStudy {
             reason_at: None,
             #[cfg(test)]
             named_at: Vec::new(),
+            #[cfg(test)]
+            named_in: Vec::new(),
             #[cfg(test)]
             said_at: None,
             #[cfg(test)]
@@ -2053,11 +2060,10 @@ impl NoteStudy {
         let inks = Inks {
             ink: theme.editor_foreground,
             lit: theme.text_accent,
-            words: theme.text,
-            quiet_words: theme.text_muted,
             paper: target.paper,
         };
         let mut naming_until = 0.;
+        let (mut named_row, mut named) = (Vec::new(), Vec::new());
         let mut labels = Vec::new();
         let mut label_places = Vec::new();
         if let (Some(naming), Some(since)) = (&mut look.naming, naming_since) {
@@ -2121,21 +2127,30 @@ impl NoteStudy {
                     before: naming.before,
                     turned: (gone / names::TURNS.as_secs_f32()).min(1.),
                 };
-                content.extend(laid.strokes(t, is_still, light, inks, &boxes, page_paper, clear));
+                // Signs that a move leaves are still in its colour, and a row that was looked past
+                // is still dimmed: there it comes softly.
+                let strength = if step.is_some() { 1. - move_left } else { 1. };
+                named_row = laid.row(t, is_still, light, inks, presence, strength * turned);
+                named = laid.strokes(t, is_still, light, inks, &boxes, page_paper, clear);
                 naming.targets.clone_from(&laid.targets);
                 if let Some(shown) = &figure {
                     naming
                         .targets
                         .extend(figure_targets(shown, laid, &part_ids, 4. * scale));
                 }
-                labels = laid.words(t, is_still, light, inks, presence, &words, window, cx);
+                let said = laid.words(t, is_still, light, inks, presence, &words, window, cx);
+                #[cfg(test)]
+                {
+                    self.named_in = said.iter().map(|(.., color)| *color).collect();
+                }
+                labels.extend(said.into_iter().map(|(bounds, label, _)| (bounds, label)));
                 label_places = laid.places().collect();
                 if let Some(shown) = &figure {
                     let (strokes, said) = light_figure(
-                        shown, laid, light, &part_ids, &words, inks.lit, column, &font, note_size,
+                        shown, laid, light, &part_ids, &words, inks, column, &font, note_size,
                         presence, scale, window, cx,
                     );
-                    content.extend(strokes);
+                    named.extend(strokes);
                     #[cfg(test)]
                     {
                         self.said_at = said.as_ref().map(|(bounds, _)| *bounds);
@@ -2148,8 +2163,11 @@ impl NoteStudy {
                 }
             }
         }
-        look.last.clone_from(&content);
+        look.last = [&*content, &*named_row, &*named].concat();
         strokes.extend(faded(content, presence));
+        // The signs go back to the ink of the page by themselves.
+        strokes.extend(named_row);
+        strokes.extend(faded(named, presence));
 
         // The pictures of a row that was left are not needed any more.
         let mut needed = HashSet::new();
@@ -2326,7 +2344,7 @@ fn light_figure(
     light: Light,
     part_ids: &HashMap<usize, String>,
     words: &HashMap<usize, Words>,
-    color: Hsla,
+    inks: Inks,
     column: TextColumn,
     font: &Font,
     size: Pixels,
@@ -2338,14 +2356,20 @@ fn light_figure(
     let lit = ids_of(laid, part_ids, light.lit);
     let before = ids_of(laid, part_ids, light.before);
     let going = before.iter().filter(|id| !lit.contains(id));
+    // A part that goes out keeps the colour it had.
+    let color = laid.colour_of(light.lit, inks);
+    let had = laid.colour_of(light.before, inks);
     let strokes = lit
         .iter()
         .map(|id| {
-            let stays = before.contains(id);
-            (id, if stays { 1. } else { light.turned })
+            if before.contains(id) {
+                (id, mix(had, color, light.turned), 1.)
+            } else {
+                (id, color, light.turned)
+            }
         })
-        .chain(going.map(|id| (id, 1. - light.turned)))
-        .filter_map(|(id, strength)| {
+        .chain(going.map(|id| (id, had, 1. - light.turned)))
+        .filter_map(|(id, color, strength)| {
             let part = shown.figure.parts.get(*id)?;
             (strength > 0.).then(|| Stroke::Sign {
                 sprite: Sprite {

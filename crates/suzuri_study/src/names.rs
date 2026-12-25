@@ -2,6 +2,7 @@
 //! stands under the row or over it, and the hairline that leads to it. All places are in pixels of
 //! the screen.
 
+pub(crate) mod colours;
 pub(crate) mod ways;
 
 use std::{
@@ -22,6 +23,7 @@ use crate::{
     moves::{Side, Sprite, Stroke, logical, mix, part_of, quart_out, ramp, rounded},
     paint::{self, Hole},
 };
+use colours::Colour;
 use ways::{Way, straight, ways};
 
 /// A name as it stands under the row or over it.
@@ -467,6 +469,8 @@ const APPEARS: f32 = 260.;
 pub(crate) const TURNS: Duration = Duration::from_millis(260);
 /// How much is left of a name that is not meant.
 const QUIET: f32 = 0.42;
+/// And of a sign that is not meant.
+const ASIDE: f32 = 0.6;
 /// With the system asking for less motion, all of it comes in this time.
 const STILL: Range<f32> = 0.0..200.;
 
@@ -540,6 +544,15 @@ struct LaidSide {
     covers: Vec<Bounds<f32>>,
 }
 
+/// Signs of the row that are always drawn alike.
+struct Piece {
+    sprite: Sprite,
+    /// The name whose colour they have.
+    label: Option<usize>,
+    /// The things that they belong to.
+    things: Vec<usize>,
+}
+
 /// Names that are laid out, for as long as the page does not move.
 pub(crate) struct Laid {
     pub(crate) parts: Parts,
@@ -550,8 +563,10 @@ pub(crate) struct Laid {
     /// Where a thing can be meant with the mouse: its signs, the smallest first, then the whole of
     /// a term, then the names.
     pub(crate) targets: Vec<(Bounds<f32>, usize)>,
-    /// Of each thing: the rest of the row, and its own signs.
-    sprites: Vec<(Option<Sprite>, Option<Sprite>)>,
+    /// All signs of the row.
+    pieces: Vec<Piece>,
+    /// For each label its place in the eight colours.
+    places: Vec<usize>,
     name_size: Pixels,
     column: TextColumn,
     font: Font,
@@ -567,12 +582,20 @@ pub(crate) struct Light {
     pub(crate) turned: f32,
 }
 
+impl Light {
+    /// Goes from what `at` says of the thing that was meant to what it says of the one that is.
+    fn goes(self, at: impl Fn(Option<usize>) -> f32) -> f32 {
+        let before = at(self.before);
+        before + (at(self.lit) - before) * self.turned
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Inks {
     pub(crate) ink: Hsla,
+    /// Of a term in a figure, which has no colour of its own.
     pub(crate) lit: Hsla,
-    pub(crate) words: Hsla,
-    pub(crate) quiet_words: Hsla,
+    /// Behind the row, which the colours of the names are made for.
     pub(crate) paper: Hsla,
 }
 
@@ -687,6 +710,40 @@ pub(crate) fn measure(
 
 fn area(bounds: &Bounds<f32>) -> f32 {
     bounds.size.width * bounds.size.height
+}
+
+/// See [`Laid::pieces`]. A sign inside two names belongs to the smaller one.
+fn pieces(side: &Side, parts: &Parts) -> Vec<Piece> {
+    let label_of = |sign: usize| {
+        let labels = parts.labels.iter().enumerate();
+        labels
+            .flat_map(|(label, one)| one.places.iter().map(move |place| (label, place)))
+            .filter(|(_, place)| place.contains(&sign))
+            .min_by_key(|(_, place)| place.len())
+            .map(|(label, _)| label)
+    };
+    let mut alike: BTreeMap<_, Vec<usize>> = BTreeMap::new();
+    for &sign in &side.signs {
+        let things = parts.things.iter().enumerate();
+        let things = things
+            .filter(|(_, thing)| thing.signs.contains(&sign))
+            .map(|(thing, _)| thing)
+            .collect::<Vec<_>>();
+        alike
+            .entry((label_of(sign), things))
+            .or_default()
+            .push(sign);
+    }
+    alike
+        .into_iter()
+        .filter_map(|((label, things), signs)| {
+            Some(Piece {
+                sprite: Sprite::new(side, &signs)?,
+                label,
+                things,
+            })
+        })
+        .collect()
 }
 
 /// See [`Laid::targets`]. `margin` is how near is near enough.
@@ -1163,26 +1220,17 @@ impl Laid {
         }
         let labels = laid.into_iter().flatten().collect::<Vec<_>>();
         let targets = targets(side, &parts, &labels, 4. * unit);
-        let sprites = parts
-            .things
-            .iter()
-            .map(|thing| {
-                let rest = side
-                    .signs
-                    .iter()
-                    .copied()
-                    .filter(|sign| !thing.signs.contains(sign))
-                    .collect::<Vec<_>>();
-                (Sprite::new(side, &rest), Sprite::new(side, &thing.signs))
-            })
-            .collect();
+        let pieces = pieces(side, &parts);
+        let entries = parts.labels.iter().map(|label| label.entry);
+        let places = colours::places(&entries.collect::<Vec<_>>());
         Self {
             parts,
             labels,
             sides,
             row,
             targets,
-            sprites,
+            pieces,
+            places,
             name_size,
             column,
             font,
@@ -1192,26 +1240,72 @@ impl Laid {
     }
 
     pub(crate) fn sprite_names(&self) -> impl Iterator<Item = &SharedString> {
-        self.sprites
-            .iter()
-            .flat_map(|(rest, lit)| [rest, lit])
-            .flatten()
-            .map(|sprite| &sprite.name)
+        self.pieces.iter().map(|piece| &piece.sprite.name)
+    }
+
+    /// The colour of each name on this paper.
+    fn colours(&self, paper: Hsla) -> Vec<Colour> {
+        let places = self.places.iter();
+        places.map(|&place| colours::on(place, paper)).collect()
+    }
+
+    /// The colour in which a figure shows a thing: that of its name, and a term has none.
+    pub(crate) fn colour_of(&self, thing: Option<usize>, inks: Inks) -> Hsla {
+        let thing = thing.and_then(|thing| self.parts.things.get(thing));
+        thing
+            .filter(|thing| !thing.is_term)
+            .and_then(|thing| self.places.get(*thing.labels.first()?))
+            .map_or(inks.lit, |&place| colours::on(place, inks.paper).full)
     }
 
     /// How much of a name is left, going from the thing that was meant to the one that is.
     fn share_of(&self, label: usize, light: Light, left_of_quiet: f32) -> f32 {
-        let at = |lit: Option<usize>| {
+        light.goes(|lit| {
             let is_meant = lit
                 .and_then(|lit| self.parts.things.get(lit))
                 .is_none_or(|thing| thing.labels.contains(&label));
             if is_meant { 1. } else { left_of_quiet }
-        };
-        let before = at(light.before);
-        before + (at(light.lit) - before) * light.turned
+        })
     }
 
-    /// The paper over what stands aside, the lit signs and the hairlines, `t` milliseconds after
+    /// The signs of the row in the colours of their names, on paper that covers those of the page.
+    /// The dots are the same, so at a `presence` of nought it looks as if nothing were there.
+    /// `strength` is how much of all this has come.
+    pub(crate) fn row(
+        &self,
+        t: f32,
+        is_still: bool,
+        light: Light,
+        inks: Inks,
+        presence: f32,
+        strength: f32,
+    ) -> Vec<Stroke> {
+        let come = ramp(t, if is_still { STILL } else { COVER }) * presence;
+        let colours = self.colours(inks.paper);
+        let ground = Stroke::Fill {
+            corners: Corners::default(),
+            bounds: self.row.dilate(1.),
+            color: inks.paper.opacity(strength),
+        };
+        let signs = self.pieces.iter().map(|piece| {
+            let share = light.goes(|lit| match lit {
+                Some(lit) if !piece.things.contains(&lit) => ASIDE,
+                _ => 1.,
+            });
+            let share = 1. - (1. - share) * presence;
+            let colour = piece.label.and_then(|label| colours.get(label));
+            let color = colour.map_or(inks.ink, |colour| mix(inks.ink, colour.full, come));
+            Stroke::Sign {
+                sprite: piece.sprite.clone(),
+                offset: point(0., 0.),
+                scale: 1.,
+                color: color.opacity(share * strength),
+            }
+        });
+        std::iter::once(ground).chain(signs).collect()
+    }
+
+    /// The paper over what stands aside and the hairlines, `t` milliseconds after
     /// the names were asked for.
     pub(crate) fn strokes(
         &self,
@@ -1259,24 +1353,7 @@ impl Laid {
             ));
         }
         let meant = |lit: Option<usize>| lit.and_then(|lit| self.parts.things.get(lit));
-        if let Some((rest, lit)) = light.lit.and_then(|lit| self.sprites.get(lit)) {
-            strokes.push(Stroke::Fill {
-                corners: Corners::default(),
-                bounds: self.row.dilate(1.),
-                color: inks.paper,
-            });
-            let color = mix(inks.ink, inks.lit, light.turned);
-            for (sprite, color) in [(rest, inks.ink), (lit, color)] {
-                if let Some(sprite) = sprite {
-                    strokes.push(Stroke::Sign {
-                        sprite: sprite.clone(),
-                        offset: point(0., 0.),
-                        scale: 1.,
-                        color,
-                    });
-                }
-            }
-        }
+        let colours = self.colours(inks.paper);
         for (index, label) in self.labels.iter().enumerate() {
             let shown = self.share_of(index, light, 0.);
             // To the place that is meant, where the sign stands more than once.
@@ -1287,7 +1364,7 @@ impl Laid {
                 }),
                 None => label.wires.first(),
             };
-            let Some((_, wire)) = wire else {
+            let (Some((_, wire)), Some(colour)) = (wire, colours.get(index)) else {
                 continue;
             };
             let start = WIRE + EACH * index.min(6) as f32;
@@ -1297,21 +1374,16 @@ impl Laid {
                 (cubic_in_out(ramp(t, start..start + GROWS)), shown)
             };
             if grown > 0. && shown > 0. {
-                let color = if light.lit.is_some() {
-                    mix(inks.quiet_words, inks.lit, light.turned)
-                } else {
-                    inks.quiet_words
-                };
                 strokes.push(Stroke::Line {
                     points: part_of(wire, grown),
-                    color: color.opacity(shown),
+                    color: colour.full.opacity(shown),
                 });
             }
         }
         strokes
     }
 
-    /// The labels, each with where it goes, in pixels of the layout.
+    /// The labels, each with where it goes, in pixels of the layout, and its colour.
     pub(crate) fn words(
         &self,
         t: f32,
@@ -1322,7 +1394,8 @@ impl Laid {
         words: &HashMap<usize, Words>,
         window: &Window,
         cx: &App,
-    ) -> Vec<(Bounds<Pixels>, Div)> {
+    ) -> Vec<(Bounds<Pixels>, Div, Hsla)> {
+        let colours = self.colours(inks.paper);
         self.labels
             .iter()
             .zip(&self.parts.labels)
@@ -1341,18 +1414,19 @@ impl Laid {
                     return None;
                 }
                 let words = words.get(&label_of.entry)?;
+                let colour = colours.get(index)?;
                 let mut bounds = logical(laid.bounds, self.scale);
                 bounds.origin.y += px(slide * self.unit / self.scale);
                 let look = Look {
                     font: &self.font,
                     size: self.name_size,
                     column: self.column,
-                    ink: inks.words.opacity(opacity),
-                    quiet: inks.quiet_words.opacity(opacity),
+                    ink: colour.full.opacity(opacity),
+                    quiet: colour.quieter.opacity(opacity),
                 };
                 let value_at = Some(laid.means_height);
                 let element = label(words, look, Some(bounds.size.width), value_at, window, cx);
-                Some((bounds, element))
+                Some((bounds, element, look.ink))
             })
             .collect()
     }
