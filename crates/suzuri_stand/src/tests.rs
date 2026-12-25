@@ -4,7 +4,7 @@
 use std::{path::Path, sync::Arc, time::Duration};
 
 use editor::{Editor, display_map::ToDisplayPoint as _};
-use fs::FakeFs;
+use fs::{FakeFs, Fs as _};
 use gpui::{
     Entity, Focusable as _, KeyDownEvent, KeyUpEvent, Keystroke, Pixels, PlatformInput, Point,
     TestAppContext, VisualTestContext, px, size,
@@ -610,4 +610,78 @@ fn frame(cx: &mut VisualTestContext) {
         window.simulate_next_frame(cx);
         window.draw(cx).clear(cx);
     });
+}
+
+/// A figure stands on the stand in the light of the lamp, as on the page: the one of a step, and
+/// the one of the question while Space is held.
+#[gpui::test]
+async fn test_the_lamp_lights_the_pictures_of_the_stand(cx: &mut TestAppContext) {
+    use gpui::{Hsla, rgb};
+    use pdf_viewer::lamp_pictures::{self, Lines, PictureLight};
+
+    const DRAWING: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="#fff"/></svg>"##;
+    const NOTE: &str = "# Beam\n\n## Question\n\nSee the drawing.\n\n![](q.svg)\n\n\
+                        ### Step 1\n\nThe loads:\n\n![](a.svg)\n\nThey balance.\n";
+
+    let (desk, cx) = Desk::new(cx).await;
+    // Pictures are read from the disk, the note from the project.
+    let folder = tempfile::tempdir().expect("a folder");
+    let folder = std::fs::canonicalize(folder.path()).expect("its own name");
+    desk.fs.create_dir(&folder).await.expect("a folder");
+    for (name, text) in [("Beam.md", NOTE), ("a.svg", DRAWING), ("q.svg", DRAWING)] {
+        std::fs::write(folder.join(name), text).expect("a file");
+        desk.fs
+            .insert_file(folder.join(name), text.as_bytes().to_vec())
+            .await;
+    }
+    desk.read(folder.join("Beam.md").to_str().expect("a path"), cx)
+        .await;
+
+    let card = Hsla::from(rgb(0x12ab34));
+    cx.update(|_, cx| {
+        let light = PictureLight {
+            lines: Lines::Light,
+            paper: gpui::white(),
+            rim: None,
+            card,
+            drawing_opacity: 0.9,
+            photo_opacity: 0.6,
+            both: false,
+        };
+        lamp_pictures::set_light(Some(light), cx);
+    });
+    // Whether a card is painted in the middle of the stand's picture.
+    let has_card = |cx: &mut VisualTestContext| {
+        draw(cx);
+        let picture = cx.debug_bounds("stand-picture").expect("a figure");
+        cx.update(|window, _| {
+            let scale = window.scale_factor();
+            window
+                .painted_quads()
+                .iter()
+                .filter(|quad| quad.background == card.into())
+                .any(|quad| {
+                    let middle = quad.bounds.center();
+                    let middle = gpui::point(px(middle.x.0 / scale), px(middle.y.0 / scale));
+                    let off = middle - picture.center();
+                    off.x.abs() < px(2.) && off.y.abs() < px(2.)
+                })
+        })
+    };
+
+    open_stand(cx);
+    assert!(is_open(cx), "the stand");
+    press(cx);
+    cx.executor().advance_clock(HOLD);
+    assert!(has_card(cx), "the figure that is looked at");
+    release(cx);
+
+    // On, until the step shows its own.
+    for _ in 0..3 {
+        if cx.debug_bounds("stand-picture").is_some() {
+            break;
+        }
+        tap(cx);
+    }
+    assert!(has_card(cx), "the figure of the step");
 }

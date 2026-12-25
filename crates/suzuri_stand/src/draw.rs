@@ -17,7 +17,7 @@ use gpui::{
     point, prelude::FluentBuilder as _, px, relative, size, svg,
 };
 use markdown_live_preview::{
-    FormulaText, TextColumn, bounds_of, cached_display_formula, display_formula,
+    FormulaText, TextColumn, bounds_of, cached_display_formula, display_formula, paint_figure,
     reading::is_reading, text_column,
 };
 use theme::ActiveTheme as _;
@@ -485,10 +485,13 @@ impl<'a> Pen<'a> {
 /// it at the foot.
 fn whole_picture(path: &Path, room: Size<Pixels>) -> Img {
     img(path.to_path_buf())
+        .debug_selector(|| "stand-picture".into())
         .w(room.width)
         .h(room.height)
         .aspect_ratio(room.width / room.height)
         .object_fit(ObjectFit::Contain)
+        // As on the page, in the light of the lamp.
+        .paint_as(Rc::new(paint_figure))
 }
 
 /// Keeps where `element` is drawn.
