@@ -1,6 +1,7 @@
 //! The stand over real notes in a window. The motions are switched off but for
 //! the tests that are about them.
 
+use markdown_live_preview::reading::measures::Measures;
 use std::{path::Path, sync::Arc, time::Duration};
 
 use editor::{Editor, display_map::ToDisplayPoint as _};
@@ -825,4 +826,31 @@ async fn test_the_lamp_lights_the_pictures_of_the_stand(cx: &mut TestAppContext)
         tap(cx);
     }
     assert!(has_card(cx), "the figure of the step");
+}
+
+/// What stands after the last formula of a step is left out before the letters get small.
+#[gpui::test]
+async fn test_a_long_step_keeps_letters_that_can_be_read(cx: &mut TestAppContext) {
+    let paragraphs = (0..40)
+        .map(|index| format!("Paragraph {index} says more about the load than anybody asked.\n\n"))
+        .collect::<String>();
+    let note = format!(
+        "# Girder\n\n## Question\n\nFind the reaction.\n\n### Step 1\n\nThe girder:\n\n\
+         $$\nR = q\n$$\n\n{paragraphs}"
+    );
+    let (desk, cx) = Desk::new(cx).await;
+    desk.write("Long.md", &note, cx).await;
+    desk.read("Long.md", cx).await;
+    let page = cx.update(|_, cx| Measures::new(cx).text_size());
+    open_stand(cx);
+    tap(cx);
+
+    let say = cx.debug_bounds("stand-say").expect("what is said");
+    let result = cx.debug_bounds("stand-result").expect("a result");
+    let window = cx.update(|window, _| window.viewport_size());
+    assert!(say.size.height >= page * 1.2, "{say:?} for {page:?}");
+    assert!(
+        result.top() >= say.bottom() && result.bottom() <= window.height,
+        "{say:?} {result:?}"
+    );
 }

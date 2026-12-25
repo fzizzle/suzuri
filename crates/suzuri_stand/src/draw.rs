@@ -18,7 +18,8 @@ use gpui::{
 };
 use markdown_live_preview::{
     FormulaText, TextColumn, bounds_of, cached_display_formula, display_formula, paint_figure,
-    reading::is_reading, text_column,
+    reading::{is_reading, measures::Measures},
+    text_column,
 };
 use theme::ActiveTheme as _;
 use ui::{h_flex, v_flex};
@@ -95,7 +96,7 @@ pub(crate) struct DrawnNeed {
 pub(crate) struct StepTexts {
     pub ask: FormulaText,
     title: FormulaText,
-    say: Vec<Drawn>,
+    pub say: Vec<Drawn>,
     pub clue: Option<DrawnClue>,
     pub worked: Vec<Drawn>,
     pub needs: Vec<DrawnNeed>,
@@ -169,6 +170,8 @@ pub(crate) struct Pen<'a> {
     space: f32,
     pictures: &'a HashMap<String, PathBuf>,
     pub unit: Pixels,
+    /// The size of the text of the page. Nothing to be read on the stand is smaller.
+    pub smallest: Pixels,
     ink: Hsla,
     quiet: Hsla,
     line: Hsla,
@@ -195,6 +198,7 @@ impl<'a> Pen<'a> {
             space,
             pictures,
             unit,
+            smallest: Measures::new(cx).text_size(),
             ink: colors.text,
             quiet: colors.text_muted,
             line: colors.border,
@@ -259,11 +263,11 @@ impl<'a> Pen<'a> {
                 };
                 let natural = measure(table.into_any_element(), None, window, cx).width;
                 let scale = (width / natural.max(px(1.))).min(1.);
-                self.table(rows, text_size * scale, window, cx)
+                self.table(rows, (text_size * scale).max(self.smallest), window, cx)
             }
             Drawn::Code(code) => div()
                 .font_family(theme::theme_settings(cx).buffer_font(cx).family.clone())
-                .text_size(text_size * 0.8)
+                .text_size((text_size * 0.8).max(self.smallest))
                 .line_height(relative(1.4))
                 .text_color(self.ink)
                 .child(code.clone()),
@@ -315,6 +319,7 @@ impl<'a> Pen<'a> {
         texts: &StepTexts,
         title_size: Pixels,
         text_size: Pixels,
+        say_shown: usize,
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
@@ -326,11 +331,17 @@ impl<'a> Pen<'a> {
         let say = texts
             .say
             .iter()
+            .take(say_shown)
             .map(|piece| self.piece(piece, text_size, text_size, None, window, cx))
             .collect::<Vec<_>>();
         v_flex()
             .child(title)
-            .child(v_flex().gap(text_size * 0.4).children(say))
+            .child(
+                v_flex()
+                    .debug_selector(|| "stand-say".into())
+                    .gap(text_size * 0.4)
+                    .children(say),
+            )
             .into_any_element()
     }
 
@@ -424,7 +435,7 @@ impl<'a> Pen<'a> {
             .iter()
             .map(|piece| self.piece(piece, font_size, font_size * 0.88, width, window, cx))
             .collect::<Vec<_>>();
-        let caption_size = (font_size * 0.69).max(px(12.5));
+        let caption_size = (font_size * 0.69).max(self.smallest);
         let caption = self.text(
             &need.caption,
             caption_size,
@@ -622,7 +633,7 @@ impl Stand {
     ) -> [AnyElement; 2] {
         let step = &fit.steps[self.at.step];
         let (top, font_size) = if fit.is_wide { (42., 21.) } else { (26., 18.) };
-        let (top, font_size) = (fit.unit * top, fit.unit * font_size);
+        let (top, font_size) = (fit.unit * top, (fit.unit * font_size).max(pen.smallest));
         let quiet =
             part(self.motion.page.at(now), 0.3, 1.) * (1. - 0.58 * self.motion.look.at(now)) * rest;
         let count = format!("Step {} of {}", self.at.step + 1, self.texts.len());
@@ -685,7 +696,14 @@ impl Stand {
                     point(way.x.clamp(-most, right), way.y.clamp(-most, most))
                 });
                 let place = own + from * (1. - shows);
-                let head = pen.head(texts, sizes.title_size, sizes.text_size, window, cx);
+                let head = pen.head(
+                    texts,
+                    sizes.title_size,
+                    sizes.text_size,
+                    sizes.say_shown,
+                    window,
+                    cx,
+                );
                 things.push(
                     div()
                         .debug_selector(|| format!("stand-step-{}", index + 1))
@@ -705,7 +723,7 @@ impl Stand {
                 let away = self.motion.walks.iter().any(is_away);
                 let result = pen.result(
                     index,
-                    &texts.worked,
+                    &texts.worked[..sizes.worked_shown],
                     sizes.letters,
                     sizes.text_size,
                     sizes.result_width,
