@@ -624,7 +624,6 @@ async fn test_a_covered_step_keeps_its_room_whatever_it_ends_with(cx: &mut TestA
             for _ in 0..6 {
                 draw(cx);
             }
-            let name = text.find("## Step 1").expect("the first step");
             let below = text.find("## Step 2").unwrap_or(text.len());
             // The line under what the step ends with.
             let after = text.find(ending).expect("the ending") + ending.len() + 1;
