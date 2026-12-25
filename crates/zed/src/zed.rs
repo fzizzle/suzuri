@@ -6425,6 +6425,7 @@ mod tests {
                 "terminal",
                 "terminal_panel",
                 "text_finder",
+                "the_line",
                 "theme",
                 "theme_selector",
                 "toast",
