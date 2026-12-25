@@ -5,7 +5,8 @@
 //!
 //! `cargo run -p suzuri_study --example leans_stills -- FOLDER`, from inside the checkout, which
 //! it reads the assets from. `STILLS_WIDTH` is the width of the page, and `STILLS_THEME` is
-//! `night` or `day` for only one of them.
+//! `night` or `day` for only one of them. With `STILLS_STRUCK` only the rows with struck terms are
+//! drawn.
 
 #[cfg(target_os = "linux")]
 fn main() -> anyhow::Result<()> {
@@ -184,6 +185,151 @@ For a barrel of the height of a man and a hole as wide as a thumb it comes to so
             {"at": "With the speed (1)", "by": "(1)"}]}
     ]}"#;
 
+    /// Rows with struck terms, the first with eight of them. The marks `@name{…}` are only for the
+    /// second file.
+    const STRUCK_NOTE: &str = r"# Heat through a wall
+
+A wall keeps the warmth of a room in. We look for the temperature $T$ inside of it.
+
+## 1. What we take for granted
+
+1. **Steady heat.** Nothing changes with time, so $\partial T/\partial t = 0$.
+2. **A long wall.** Along the wall nothing changes: $\partial T/\partial x = 0$.
+3. **A solid.** The stuff of the wall stays where it is, $v = w = 0$.
+4. **A high wall.** From the floor to the roof all is the same, $\partial T/\partial z = 0$.
+5. **No source of heat.** No wire and no pipe runs through it: $q = 0$.
+6. **Nothing rubs.** So friction gives no warmth, $\Phi = 0$.
+
+A real wall has corners and windows. Near them it is not as simple as this, but a step away from them it is.
+
+The bricks and what is between them are taken as one stuff, with one number for how well it leads heat.
+
+## 2. The whole balance
+
+What a small cube of the wall takes up has come in through its six sides, or was made in it. With all that we know, most of it goes:
+
+$$\rho c \left( @time{\cancel{\frac{\partial T}{\partial t}}} + @along{\cancel{u \frac{\partial T}{\partial x}}} + @solid{\cancel{v \frac{\partial T}{\partial y}}} + @solid{\cancel{w \frac{\partial T}{\partial z}}} \right) = \lambda \left( @long{\cancel{\frac{\partial^2 T}{\partial x^2}}} + @through{\frac{\partial^2 T}{\partial y^2}} + @high{\cancel{\frac{\partial^2 T}{\partial z^2}}} \right) + @source{\cancel{q}} + @rubs{\cancel{\Phi}}$$
+
+Only the way through the wall is left:
+
+$$@through{\frac{d^2 T}{d y^2}} = 0$$
+
+So the temperature goes down evenly from the warm side to the cold one, whatever the wall is made of.
+
+This is why a thick wall feels no colder in its middle than one would guess from its two sides.
+
+## 3. A wall that is drying
+
+While it dries, the water in it takes warmth away. For a thin layer the balance is short:
+
+$$\cancel{c \frac{dT}{dt}}^{(1)} + @out{\cancel{k T_1}} + @out{\cancel{k T_2}} = \lambda T'' - r m$$
+
+The water leaves at the rate $m$, and each gram of it takes the warmth $r$.
+
+After some weeks nothing is left of this, and the wall is warmer by a degree or two.
+
+## 4. A wall with a pipe in it
+
+Here some of the reasons need many words, and there are eight terms in a row.
+
+$$@time1{\cancel{\alpha_1 T_1}} + @long1{\cancel{\alpha_2 T_2}} + @solid1{\cancel{\alpha_3 T_3}} + @high1{\cancel{\alpha_4 T_4}} + @source1{\cancel{\alpha_5 T_5}} + @rubs1{\cancel{\alpha_6 T_6}} + @more1{\cancel{\alpha_7 T_7}} + @most1{\cancel{\alpha_8 T_8}} = 0$$
+
+It is the same for a floor that is heated, only that the pipe is longer there.
+
+What the pipe gives goes to both sides, and more of it to the cold one.
+
+The room feels this only after some hours, because the bricks have to be warmed first.
+
+A wooden wall would be quicker, but it would also be cold again sooner.
+
+## 5. A wall in the sun
+
+We only look at the outside.
+
+> [!note] At noon
+> The sun gives $s$ to each piece of it, and the air takes some away:
+>
+> $$@time2{\cancel{c \frac{dT}{dt}}} + @high2{\cancel{\lambda \frac{dT}{dz}}} + @air{b (T - T_0)} = s$$
+>
+> A white wall takes less than a dark one, but in both of them only the air is left:
+>
+> $$@air{b (T - T_0)} = s$$
+
+In the evening it is the other way round, and the wall gives its warmth back.
+
+In the end the room does not know much of all this.
+
+Only a window makes a difference that can be felt at once.
+";
+
+    fn struck_study() -> String {
+        let row = |start: &str| {
+            let rest = STRUCK_NOTE.split_once(start).map_or("", |(_, rest)| rest);
+            format!("{start}{}", rest.split("$$").next().unwrap_or_default())
+        };
+        let (balance, drying, pipe) = (row(r"\rho c \left"), row(r"\cancel{c"), row("@time1"));
+        let noon = row("@time2");
+        let (through, air) = (row(r"@through{\frac{d^2"), "@air{b (T - T_0)} = s");
+        let short = plain(&drying);
+        serde_json::json!({
+            "study": 1,
+            "list": [r"\lambda  how well the wall leads heat", r"\rho  how heavy it is"],
+            "rows": [{"row": balance}, {"row": drying}, {"row": pipe}, {"row": noon},
+                {"row": through}, {"row": air}],
+            "uses": [
+                {"from": "**Steady heat.**", "at": [
+                    {"at": "@time"}, {"at": "@time1"}, {"at": "@time2"}, {"at": short, "by": "(1)"}]},
+                {"from": "**A long wall.**", "at": [
+                    {"at": "@along"}, {"at": "@long"}, {"at": "@long1"}]},
+                {"from": "**A solid.**", "name": "Nothing flows", "at": [
+                    {"at": "@solid"}, {"at": "@solid1"}]},
+                {"from": "**A high wall.**", "at": [{"at": "@high"}, {"at": "@high1"}, {"at": "@high2"}]},
+                {"from": "**No source of heat.**", "at": [{"at": "@source"}, {"at": "@source1"}]},
+                {"from": "**Nothing rubs.**", "at": [{"at": "@rubs"}, {"at": "@rubs1"}]},
+                {"from": "A real wall has corners and windows.", "name": "the same on both sides",
+                    "at": [{"at": "@out"}]},
+                {"from": "The bricks and what is", "name": "one stuff",
+                    "at": [{"at": short}]},
+                {"from": "What a small cube of the wall", "at": [{"at": "@more1"}]},
+                {"from": "This is why a thick wall", "at": [{"at": "@most1"}]},
+            ]
+        })
+        .to_string()
+    }
+
+    /// The text without the marks `@name{…}`.
+    fn plain(marked: &str) -> String {
+        let mut text = String::new();
+        // For each brace that is open, whether it is that of a mark.
+        let mut open = Vec::new();
+        let mut signs = marked.chars();
+        while let Some(sign) = signs.next() {
+            match sign {
+                '@' => {
+                    signs.by_ref().find(|sign| *sign == '{');
+                    open.push(true);
+                }
+                '{' => {
+                    open.push(false);
+                    text.push(sign);
+                }
+                '}' if open.pop() == Some(true) => {}
+                _ => text.push(sign),
+            }
+        }
+        text
+    }
+
+    /// The words above a row, how far down the page they are brought, and whether Tab is pressed
+    /// when all is there.
+    const STRUCK_SCENES: [(&str, &str, f32, bool); 5] = [
+        ("eight", "What a small cube", 0.42, false),
+        ("shared", "While it dries", 0.45, true),
+        ("below", "While it dries", 0.0, false),
+        ("too-much", "Here some of the", 0.42, true),
+        ("callout", "The sun gives", 0.4, false),
+    ];
+
     const HEIGHT: f32 = 760.;
 
     enum At {
@@ -225,6 +371,7 @@ For a barrel of the height of a man and a hole as wide as a thumb it comes to so
         cx: HeadlessAppContext,
         window: WindowHandle<MultiWorkspace>,
         editor: gpui::Entity<editor::Editor>,
+        note: String,
     }
 
     pub(super) fn make() -> Result<()> {
@@ -243,6 +390,15 @@ For a barrel of the height of a man and a hole as wide as a thumb it comes to so
             if only.as_ref().is_some_and(|only| only != file) {
                 continue;
             }
+            if std::env::var_os("STILLS_STRUCK").is_some() {
+                let note = plain(STRUCK_NOTE);
+                let mut desk = Desk::open(theme, width, &note, &struck_study())?;
+                for (name, words, down, has_tab) in STRUCK_SCENES {
+                    let still = desk.struck(name, words, down, has_tab, file)?;
+                    still.save(folder.join(format!("{name}-{file}-{width}.png")))?;
+                }
+                continue;
+            }
             let mut desk = Desk::open(theme, width, LONG_NOTE, LONG_STUDY)?;
             let handed = sheet(&desk.handed(file)?);
             handed.save(folder.join(format!("carried-{file}-{width}.png")))?;
@@ -253,7 +409,9 @@ For a barrel of the height of a man and a hole as wide as a thumb it comes to so
             }
             sheet(&rows).save(folder.join(format!("leans-{file}-{width}.png")))?;
         }
-        read_many();
+        if std::env::var_os("STILLS_STRUCK").is_none() {
+            read_many();
+        }
         Ok(())
     }
 
@@ -368,7 +526,12 @@ For a barrel of the height of a man and a hole as wide as a thumb it comes to so
                 .context("the note opens")??
                 .downcast::<editor::Editor>()
                 .context("in an editor")?;
-            let mut desk = Self { cx, window, editor };
+            let mut desk = Self {
+                cx,
+                window,
+                editor,
+                note: note.to_string(),
+            };
             desk.frame()?;
             desk.cx.update_window(desk.any(), |_, window, cx| {
                 window.dispatch_action(Box::new(ToggleReadingMode), cx)
@@ -428,16 +591,16 @@ For a barrel of the height of a man and a hole as wide as a thumb it comes to so
             self.cx.capture_screenshot(self.any())
         }
 
-        /// Scrolls until the words are two fifths down the page.
-        fn go_to(&mut self, words: &str) -> Result<()> {
-            let start = NOTE.find(words).context("the words are in the note")?;
+        /// Scrolls until the words are this far down the page.
+        fn go_to(&mut self, words: &str, down: f32) -> Result<()> {
+            let start = self.note.find(words).context("the words are in the note")?;
             let editor = self.editor.clone();
             for _ in 0..5 {
                 self.cx.update(|cx| {
                     editor.update(cx, |editor, cx| {
                         let snapshot = editor.buffer().read(cx).snapshot(cx);
                         let start = snapshot.anchor_after(MultiBufferOffset(start));
-                        editor.scroll_text_to_window_y(start, px(HEIGHT * 0.4), cx);
+                        editor.scroll_text_to_window_y(start, px(HEIGHT * down), cx);
                     });
                 });
                 self.frame()?;
@@ -512,6 +675,68 @@ For a barrel of the height of a man and a hole as wide as a thumb it comes to so
                 .collect())
         }
 
+        /// A row with struck terms: before, on the way, all of it, what Tab brings, and closing.
+        fn struck(
+            &mut self,
+            name: &str,
+            words: &str,
+            down: f32,
+            has_tab: bool,
+            theme: &str,
+        ) -> Result<RgbaImage> {
+            self.go_to(words, down)?;
+            let start = self.note.find(words).context("the words are in the note")?;
+            let editor = self.editor.clone();
+            let position = self.cx.update(|cx| {
+                let snapshot = editor.read(cx).buffer().read(cx).snapshot(cx);
+                let formulas = formulas_on_page(&editor, cx);
+                let below = formulas.iter().find(|formula| {
+                    use multi_buffer::ToOffset as _;
+                    formula.range.start.to_offset(&snapshot).0 > start
+                });
+                below.map(|formula| formula.picture.center())
+            });
+            self.send(
+                MouseMoveEvent {
+                    position: position.context("the row is in sight")?,
+                    pressed_button: None,
+                    modifiers: Default::default(),
+                }
+                .to_platform_input(),
+            )?;
+            self.frame()?;
+            let page = self.shot()?;
+            let mut stills = vec![page.clone()];
+            self.key("space", true)?;
+            self.wait(180)?;
+            for time in [128, 128, 160, 1200] {
+                self.run(time)?;
+                stills.push(self.shot()?);
+            }
+            if has_tab {
+                self.key("tab", true)?;
+                self.key("tab", false)?;
+                for time in [64, 800] {
+                    self.run(time)?;
+                    stills.push(self.shot()?);
+                }
+            }
+            self.key("space", false)?;
+            self.run(64)?;
+            stills.push(self.shot()?);
+            self.run(400)?;
+            let after = self.shot()?;
+            let differs = after.pixels().zip(page.pixels()).filter(|(a, b)| a != b);
+            println!(
+                "{theme} {name}: after letting go the page differs in {} pixels",
+                differs.count()
+            );
+            let stills = stills.iter().map(half).collect::<Vec<_>>();
+            Ok(sheet(
+                &stills.chunks(2).map(side_by_side).collect::<Vec<_>>(),
+            ))
+        }
+
         fn scene(
             &mut self,
             name: &str,
@@ -522,7 +747,7 @@ For a barrel of the height of a man and a hole as wide as a thumb it comes to so
             let editor = self.editor.clone();
             let position = match at {
                 At::Words(words) => {
-                    self.go_to(words)?;
+                    self.go_to(words, 0.4)?;
                     let start = NOTE.find(words).context("the words are in the note")?;
                     let rows = self.cx.update(|cx| {
                         let snapshot = editor.read(cx).buffer().read(cx).snapshot(cx);
@@ -537,7 +762,7 @@ For a barrel of the height of a man and a hole as wide as a thumb it comes to so
                         .center()
                 }
                 At::Row => {
-                    self.go_to("We put the lift")?;
+                    self.go_to("We put the lift", 0.4)?;
                     let formulas = self.cx.update(|cx| formulas_on_page(&editor, cx));
                     let drawn = formulas.last().context("a formula is in sight")?;
                     let em = drawn.picture.size.width / drawn.width_em;

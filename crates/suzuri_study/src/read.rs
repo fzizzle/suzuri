@@ -126,6 +126,22 @@ impl Formula {
         };
         at(place.start)..at(place.end)
     }
+
+    /// Where a place of [`Formula::source`] is in the note.
+    pub(crate) fn in_note(&self, place: &Range<usize>) -> Range<usize> {
+        let at = |place: usize| {
+            let mut there = self.range.start + place;
+            for skipped in &self.skipped {
+                if skipped.start > there {
+                    break;
+                }
+                there += skipped.len();
+            }
+            there
+        };
+        // The end is that of the last sign, not the start of what follows it.
+        at(place.start)..at(place.end.saturating_sub(1)) + 1
+    }
 }
 
 #[derive(Deserialize)]

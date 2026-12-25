@@ -222,13 +222,28 @@ fn a_formula_is_a_line_and_a_name_belongs_to_a_piece_of_it() {
         panic!("three lines lean on something: {:?}", read.leans);
     };
     assert_eq!(on_row.line, Place::Row(RowAt { formula: 3, row: 0 }));
-    assert_eq!(on_row.piece.as_deref(), Some("power"));
+    assert_eq!(on_row.pieces, ["power"]);
     assert_eq!(on_row.number.as_deref(), Some("2"));
     assert_eq!(on_row.shown, Shown::Formula(r"P = \rho g Q H".into()));
     assert!(matches!(&on_heading.line, Place::Text(_)));
     assert_eq!(on_heading.from, on_row.line);
     assert!(matches!(&on_formula.line, Place::Formula(_)));
     assert_eq!(&NOTE[on_formula.cited[0].clone()], "(2)");
+}
+
+#[test]
+fn one_thing_can_be_the_reason_for_two_pieces_of_a_row() {
+    let rows = json!([
+        {"row": r"\begin{aligned} T &= \frac{@power{P}}{@speed{\omega}} && \text{by definition}"}
+    ]);
+    let uses = json!([
+        {"from": "**Steady flow.**", "at": [{"at": "@power"}, {"at": "@speed"}, {"at": "@power"}]}
+    ]);
+    let leans = study(NOTE, rows, uses).leans;
+    let [lean] = leans.as_slice() else {
+        panic!("it comes once: {leans:?}");
+    };
+    assert_eq!(lean.pieces, ["power", "speed"]);
 }
 
 #[test]

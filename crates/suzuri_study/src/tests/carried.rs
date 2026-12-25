@@ -262,3 +262,45 @@ async fn when_its_line_is_there_already_it_comes_right_beside_it(cx: &mut TestAp
     }
     assert!(desk.carried().is_some());
 }
+
+#[gpui::test]
+async fn nothing_waits_for_a_line_that_a_tall_callout_has_scrolled_past(cx: &mut TestAppContext) {
+    let lines = |what: &str, count: usize, before: &str| {
+        (0..count)
+            .map(|line| format!("{before}More about the {what}, line {line}.\n{before}\n"))
+            .collect::<String>()
+    };
+    // Its first line uses the result, and it is several pages tall.
+    let note = format!(
+        "# Lifting water\n\n## 1. Height\n\n$$H = h + k Q^2 \\tag{{1}}$$\n\n{}## 2. The answer\n\n> [!note] Mind\n> We put (1) into it.\n>\n{}\n{}",
+        lines("lift", 30, ""),
+        lines("box", 60, "> "),
+        lines("rest", 30, ""),
+    );
+    let study = json!({"study": 1, "uses": [
+        {"from": r"H = h + k Q^2 \tag{1}", "name": "the lift", "at": [
+            {"at": "We put (1) into", "by": "(1)"}]},
+    ]});
+    let mut desk = Desk::open(cx, &note, Some(&study.to_string())).await;
+    desk.cx.simulate_resize(size(px(1300.), px(700.)));
+    desk.draw();
+    desk.read_to("We put (1) into it.");
+    assert!(desk.carried().is_some(), "it is by its line");
+    let mut turns = 0;
+    while desk.words("More about the rest, line 0.").is_empty() {
+        desk.turn();
+        turns += 1;
+        assert!(desk.words("We put (1) into it.").is_empty());
+        assert_eq!(desk.carried(), None, "after {turns} turns");
+    }
+    assert!(turns > 2);
+
+    // Nor does it for a reader who comes back into it from below, and reads on.
+    for _ in 0..2 {
+        desk.press("shift-space");
+        desk.wait(1000);
+    }
+    assert!(desk.words("More about the rest, line 0.").is_empty());
+    desk.turn();
+    assert_eq!(desk.carried(), None);
+}

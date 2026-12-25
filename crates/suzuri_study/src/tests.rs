@@ -1,6 +1,7 @@
 mod carried;
 mod elsewhere;
 mod leans;
+mod struck;
 
 use std::{path::Path, sync::Arc, time::Duration};
 
@@ -12,7 +13,7 @@ use gpui::{
 };
 use language::{Language, LanguageConfig};
 use markdown_live_preview::{
-    figures_on_page, formulas_on_page, reading::ToggleReadingMode, text_on_page,
+    figures_on_page, formulas_on_page, reading::ToggleReadingMode, text_on_page, tinted_boxes,
 };
 use multi_buffer::MultiBufferOffset;
 use project::Project;
@@ -268,7 +269,7 @@ impl<'a> Desk<'a> {
         let scale = self.cx.update(|window, _| window.scale_factor());
         let inside = row.map(|value| value.as_f32() * scale).dilate(-2.);
         self.drawn().iter().any(|stroke| match stroke {
-            Stroke::Fill { bounds, color } => color.a > 0. && bounds.intersects(&inside),
+            Stroke::Fill { bounds, color, .. } => color.a > 0. && bounds.intersects(&inside),
             Stroke::Sign { sprite, offset, .. } => {
                 Bounds::new(sprite.place.origin + *offset, sprite.place.size).intersects(&inside)
             }
@@ -791,6 +792,14 @@ async fn names_stand_side_by_side_also_in_a_narrow_window(cx: &mut TestAppContex
             assert_in_order(&names, desk.formula(formula).bottom());
             let inside = |name: &Bounds<Pixels>| name.left() >= px(0.) && name.right() <= px(width);
             assert!(names.iter().all(inside), "{width}: {names:?}");
+            assert_eq!(desk.grounds().len(), formula, "only the one in a box");
+            if formula == 1 {
+                let tinted = desk.boxes()[0];
+                let within = |name: &Bounds<Pixels>| {
+                    name.left() >= tinted.left() && name.right() <= tinted.right()
+                };
+                assert!(names.iter().all(within), "{width}: {names:?} {tinted:?}");
+            }
             desk.up("space");
             desk.wait(200);
         }
@@ -871,6 +880,82 @@ async fn after_the_move_come_the_names_of_the_row(cx: &mut TestAppContext) {
     desk.press("tab");
     desk.wait(1000);
     assert_eq!(desk.names(), Some((0, Some(1), 2)), "there is no more");
+}
+
+impl Desk<'_> {
+    /// The grounds with round corners that a look lays, as places of the page.
+    fn grounds(&mut self) -> Vec<Bounds<Pixels>> {
+        let scale = self.cx.update(|window, _| window.scale_factor());
+        self.drawn()
+            .into_iter()
+            .filter_map(|stroke| match stroke {
+                Stroke::Fill {
+                    bounds, corners, ..
+                } if corners != Default::default() => Some(bounds.map(|value| px(value / scale))),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn boxes(&mut self) -> Vec<Bounds<Pixels>> {
+        let editor = self.editor.clone();
+        self.cx.update(|_, cx| {
+            tinted_boxes(&editor, cx)
+                .iter()
+                .map(|tinted| tinted.bounds)
+                .collect()
+        })
+    }
+}
+
+#[gpui::test]
+async fn a_box_reaches_on_under_the_names_in_it(cx: &mut TestAppContext) {
+    let note = r"# Falling
+
+> [!note] In a box
+> > [!tip] And in that one
+> > $$
+> > E = \tfrac{1}{2} m v^2
+> > $$
+";
+    let mut desk = Desk::open(cx, note, Some(FALLING_NAMES)).await;
+    let boxes = desk.boxes();
+    assert_eq!(boxes.len(), 2);
+    let (outer, inner) = (boxes[0], boxes[1]);
+
+    desk.point_at_formula(0);
+    desk.down("space", false);
+    desk.wait(200);
+    desk.wait(80);
+    let half_way = desk.grounds();
+    desk.wait(3000);
+    let foot = desk
+        .named_at()
+        .iter()
+        .map(|name| name.bottom())
+        .fold(px(0.), Pixels::max);
+    let grounds = desk.grounds();
+    assert_eq!(grounds.len(), 2, "one for each box: {grounds:?}");
+    assert!(foot > inner.bottom(), "the names do not fit in the box");
+    assert!(grounds[1].bottom() > foot, "{grounds:?} {foot}");
+    assert!(grounds[0].bottom() > grounds[1].bottom(), "{grounds:?}");
+    for (ground, tinted) in grounds.iter().zip([outer, inner]) {
+        assert!((ground.left() - tinted.left()).abs() < px(1.), "{ground:?}");
+        assert!(
+            (ground.right() - tinted.right()).abs() < px(1.),
+            "{ground:?}"
+        );
+    }
+    assert_eq!(half_way.len(), 2);
+    assert!(
+        half_way[1].bottom() > inner.bottom() && half_way[1].bottom() < grounds[1].bottom(),
+        "it grows with the cover: {half_way:?} {grounds:?}"
+    );
+
+    desk.up("space");
+    desk.wait(200);
+    assert!(desk.drawn().is_empty());
+    assert_eq!(desk.boxes(), boxes, "nothing of the note has moved");
 }
 
 /// The list speaks of signs wherever they stand; a term is only in the copy of its own row.
@@ -1000,6 +1085,41 @@ async fn the_part_of_the_figure_that_a_sign_speaks_of_is_lit(cx: &mut TestAppCon
                 .any(|name| name.starts_with("study-figure:"))
         );
     });
+}
+
+#[gpui::test]
+async fn a_figure_that_was_saved_anew_is_read_again(cx: &mut TestAppContext) {
+    let (mut desk, folder, figure) = open_block(cx).await;
+    // The first name is picked, and then the look ends.
+    let look = |desk: &mut Desk| {
+        desk.point_at_formula(0);
+        desk.look();
+        desk.press("tab");
+        desk.wait(600);
+        let lit = desk.drawn().into_iter().find_map(|stroke| match stroke {
+            Stroke::Sign { sprite, .. } if sprite.name.starts_with("study-figure:") => {
+                Some(sprite.name)
+            }
+            _ => None,
+        });
+        let note = desk.note();
+        let said = desk.cx.read(|cx| note.read(cx).said_at);
+        desk.up("space");
+        desk.wait(200);
+        let said = said.expect("the figure says it").center() - figure.origin;
+        (lit.expect("the part is lit"), said.x)
+    };
+    let first = look(&mut desk);
+    assert!((first.1 - px(90.)).abs() < px(2.), "{first:?}");
+    assert_eq!(look(&mut desk), first, "the file is as it was");
+
+    let moved = FIGURE.replace(r#"x="90""#, r#"x="210""#);
+    desk.file_system
+        .insert_file(folder.path().join("block.svg"), moved.into_bytes())
+        .await;
+    let after = look(&mut desk);
+    assert!((after.1 - px(210.)).abs() < px(2.), "{after:?}");
+    assert_ne!(after.0, first.0);
 }
 
 #[test]
