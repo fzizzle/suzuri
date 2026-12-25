@@ -5,11 +5,11 @@
 use gpui::Context;
 use multi_buffer::Anchor;
 use project::InlayId;
-use text::Rope;
+use text::{Bias, Point, Rope};
 use util::post_inc;
 
 use crate::{
-    Editor,
+    DisplayPoint, DisplaySnapshot, Editor,
     inlays::{Inlay, InlayContent},
 };
 
@@ -18,6 +18,21 @@ pub(crate) struct LineIndents {
     lines: Vec<(InlayId, Anchor, u32)>,
     /// See [`Editor::set_rows_drawn_below`].
     pub(crate) rows_below: u32,
+}
+
+impl DisplaySnapshot {
+    /// The text the page is at when this is at its top. To the left of a line that stands in is the
+    /// end of the line above, which is another row.
+    pub(crate) fn text_at_top(&self, top: DisplayPoint) -> Point {
+        let mut text = self.clip_point(top, Bias::Left);
+        if text.row() < top.row() {
+            let after_room = self.clip_point(top, Bias::Right);
+            if after_room.row() == top.row() {
+                text = after_room;
+            }
+        }
+        text.to_point(self)
+    }
 }
 
 impl Editor {
@@ -66,7 +81,7 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use gpui::TestAppContext;
-    use multi_buffer::MultiBufferOffset;
+    use multi_buffer::{MultiBufferOffset, ToPoint as _};
     use text::Point;
 
     use crate::{
@@ -112,6 +127,15 @@ mod tests {
             MultiBufferOffset(4).to_display_point(&map).column()
         });
         assert!(column == 0 || column == 6, "{column}");
+
+        // A page with the line at its top is at that line, not at the one above.
+        cx.update_editor(|editor, window, cx| {
+            editor.set_scroll_position(gpui::point(0., 1.5), window, cx);
+            let map = editor.display_snapshot(cx);
+            let top = editor.scroll_manager.native_anchor(&map, cx);
+            let line = top.anchor.to_point(map.buffer_snapshot());
+            assert_eq!((line, top.offset.y), (Point::new(1, 0), 0.5));
+        });
 
         cx.update_editor(|editor, _, cx| editor.set_line_indents(Vec::new(), cx));
         cx.run_until_parked();
