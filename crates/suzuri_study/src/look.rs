@@ -1992,8 +1992,7 @@ impl NoteStudy {
         });
 
         let beside = look.naming.as_ref().map_or_else(Vec::new, |_| {
-            let beside = reason::beside(&editor, &layout, to, cx);
-            beside.into_iter().map(on_screen).collect()
+            reason::beside(&editor, &layout, to, scale, cx)
         });
 
         let naming_since = look
@@ -2028,7 +2027,7 @@ impl NoteStudy {
             .chain(reason::clear_beside(
                 &beside,
                 on_screen(to.bounds),
-                still_dimmed,
+                still_dimmed.max(1. - turned),
             ))
             .collect::<Vec<_>>();
 
