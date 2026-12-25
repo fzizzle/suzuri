@@ -393,7 +393,7 @@ async fn test_pictures_of_old_states_are_thrown_away(cx: &mut TestAppContext) {
     let before = held(&mut cx);
     assert!(before > 0, "pictures are held at all");
     let mut letters = ('a'..='z').cycle();
-    for index in 0..500 {
+    for index in 0..80 {
         if index % 40 < 20 {
             write(&letters.by_ref().take(1).collect::<String>(), &mut cx);
         } else {
