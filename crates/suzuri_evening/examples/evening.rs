@@ -1,5 +1,5 @@
 //! Draw the real Good Night action in a headless workspace backed by an invented note.
-//! Give the program an output directory. It saves the same steps in Night, Day, and a narrow view.
+//! Give the program an output directory. It saves the steps with a sheet and on a full page.
 
 use std::{
     path::{Path, PathBuf},
@@ -47,8 +47,52 @@ The sign of the acceleration is opposite to the displacement.
 
 Now lower the length and measure the period again.
 ";
+const FULL_PAGE: &str = "# The second measurement
+
+Clamp the support to the edge of the bench before setting the pendulum in motion.
+
+Start the stopwatch after the first swing.
+
+At a small angle the motion repeats at regular intervals. Count ten complete swings, beginning at the mark nearest the window. Repeat the count from the far mark and compare the two times before moving the support again. Keep the report with the measurements so the next reading starts in the same place.
+
+- Measure the length from the pivot to the centre.
+- Set the pointer level with the mark on the stand.
+- Count the swings aloud to check the stopwatch.
+
+The second set of readings goes in the same table.
+";
+const CALLOUT_PAGE: &str = "# Bench notes
+
+The first reading is only a check.
+
+> [!tip] Before the next measurement
+> The cord should hang free of the stand.
+>
+> Mark the resting point with a pencil.
+>
+> Keep the clamp tight for the next measurement.
+
+The second set of readings goes in the same table.
+
+Start the stopwatch after the first swing.
+";
 const NOTE_PATH: &str = path!("/notes/Pendulum.md");
 const WORDS: &str = "Check the sign at the turning point.";
+const NARROW_WORDS: &str = "Check the sign at the turning point, then count the swings from the window again and compare the readings.";
+
+enum At {
+    Sheet(u32),
+    Line { row: u32, column: u32 },
+}
+
+struct Sample {
+    name: &'static str,
+    theme: &'static str,
+    size: Size<Pixels>,
+    note: &'static str,
+    words: &'static str,
+    at: At,
+}
 
 fn main() -> Result<()> {
     zlog::init();
@@ -60,23 +104,75 @@ fn main() -> Result<()> {
     let data = tempfile::tempdir_in(&output)?;
     paths::set_custom_data_dir(&data.path().to_string_lossy());
 
-    for (name, theme, dimensions, sheet_row) in [
-        ("night", "Suzuri Dark", size(px(1050.), px(680.)), 6),
-        ("day", "Suzuri Light", size(px(1050.), px(680.)), 13),
-        ("narrow", "Suzuri Dark", size(px(470.), px(670.)), 11),
+    let wide = size(px(1050.), px(680.));
+    let dark = "Suzuri Dark";
+    for sample in [
+        Sample {
+            name: "night",
+            theme: dark,
+            size: wide,
+            note: NOTE,
+            words: WORDS,
+            at: At::Sheet(6),
+        },
+        Sample {
+            name: "day",
+            theme: "Suzuri Light",
+            size: wide,
+            note: NOTE,
+            words: WORDS,
+            at: At::Sheet(13),
+        },
+        Sample {
+            name: "narrow",
+            theme: dark,
+            size: size(px(470.), px(670.)),
+            note: NOTE,
+            words: NARROW_WORDS,
+            at: At::Sheet(11),
+        },
+        Sample {
+            name: "paragraph",
+            theme: dark,
+            size: wide,
+            note: FULL_PAGE,
+            words: "Check the two times against each other before repeating the measurement.",
+            at: At::Line {
+                row: 6,
+                column: 130,
+            },
+        },
+        Sample {
+            name: "list",
+            theme: dark,
+            size: wide,
+            note: FULL_PAGE,
+            words: "See whether the pointer shifts.",
+            at: At::Line { row: 9, column: 9 },
+        },
+        Sample {
+            name: "callout",
+            theme: dark,
+            size: wide,
+            note: CALLOUT_PAGE,
+            words: "Find a sharper pencil.",
+            at: At::Line { row: 7, column: 9 },
+        },
     ] {
-        row(name, theme, dimensions, sheet_row, &output)?;
+        row(sample, &output)?;
     }
     Ok(())
 }
 
-fn row(
-    name: &str,
-    theme: &str,
-    dimensions: Size<Pixels>,
-    sheet_row: u32,
-    output: &Path,
-) -> Result<()> {
+fn row(sample: Sample, output: &Path) -> Result<()> {
+    let Sample {
+        name,
+        theme,
+        size,
+        note: source,
+        words,
+        at,
+    } = sample;
     let mut cx = HeadlessAppContext::with_platform(
         gpui_platform::bench_text_system(),
         Arc::new(Assets),
@@ -135,9 +231,9 @@ fn row(
         state
             .fs
             .as_fake()
-            .insert_tree(path!("/notes"), json!({ "Pendulum.md": NOTE })),
+            .insert_tree(path!("/notes"), json!({ "Pendulum.md": source })),
     );
-    let window = cx.open_window(dimensions, |window, cx| {
+    let window = cx.open_window(size, |window, cx| {
         window.activate_window();
         let workspace = cx.new(|cx| Workspace::new(None, project, state, window, cx));
         cx.new(|cx| MultiWorkspace::new(workspace, window, cx))
@@ -152,28 +248,39 @@ fn row(
         .block_test(opened)?
         .downcast::<Editor>()
         .context("open an editor")?;
-    cx.update_window(window.into(), |_, window, cx| {
-        note.update(cx, |note, cx| {
-            let at = Point::new(sheet_row, 2);
-            note.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
-                selections.select_ranges([at..at]);
+    let select = |at, through, cx: &mut HeadlessAppContext| -> Result<()> {
+        cx.update_window(window.into(), |_, window, cx| {
+            note.update(cx, |note, cx| {
+                note.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+                    selections.select_ranges([at..through]);
+                });
+                note.focus_handle(cx).focus(window, cx);
             });
-            note.focus_handle(cx).focus(window, cx);
-        });
-    })?;
+        })?;
+        Ok(())
+    };
+    if let At::Sheet(row) = at {
+        let start = Point::new(row, 2);
+        select(start, start, &mut cx)?;
+    }
     draw(window, &mut cx)?;
     cx.update_window(window.into(), |_, window, cx| {
         window.dispatch_action(Box::new(ToggleReadingMode), cx)
     })?;
     draw(window, &mut cx)?;
-    cx.update_window(window.into(), |_, window, cx| {
-        window.dispatch_action(Box::new(ToggleSheet), cx)
-    })?;
+    if matches!(at, At::Sheet(_)) {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.dispatch_action(Box::new(ToggleSheet), cx)
+        })?;
+    }
 
     let shot = |number, cx: &mut HeadlessAppContext| -> Result<()> {
         draw(window, cx)?;
         cx.update(|cx| {
-            anyhow::ensure!(cx.theme().name.as_str() == theme, "expected the {theme} theme");
+            anyhow::ensure!(
+                cx.theme().name.as_str() == theme,
+                "expected the {theme} theme"
+            );
             anyhow::Ok(())
         })?;
         cx.capture_screenshot(window.into())?
@@ -181,12 +288,27 @@ fn row(
         Ok(())
     };
     shot(1, &mut cx)?;
+    if let At::Line { row, column } = at {
+        let start = Point::new(row, column);
+        select(start, Point::new(row, column + 1), &mut cx)?;
+        draw(window, &mut cx)?;
+    }
     cx.update_window(window.into(), |_, window, cx| {
         window.dispatch_action(Box::new(GoodNight), cx)
     })?;
+    if let At::Line { row, column } = at {
+        let point = Point::new(row, column);
+        cx.update_window(window.into(), |_, window, cx| {
+            note.update(cx, |note, cx| {
+                note.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+                    selections.select_ranges([point..point]);
+                });
+            });
+        })?;
+    }
     shot(2, &mut cx)?;
     cx.update_window(window.into(), |_, window, cx| -> Result<()> {
-        for character in WORDS.chars() {
+        for character in words.chars() {
             let key = if character == ' ' {
                 "space".into()
             } else {
@@ -203,10 +325,14 @@ fn row(
     })??;
     cx.advance_clock(Duration::from_millis(410));
     shot(4, &mut cx)?;
-    cx.advance_clock(Duration::from_millis(800));
+    cx.advance_clock(Duration::from_millis(480));
     shot(5, &mut cx)?;
-    cx.advance_clock(Duration::from_millis(560));
+    cx.advance_clock(Duration::from_millis(245));
     shot(6, &mut cx)?;
+    cx.advance_clock(Duration::from_millis(245));
+    shot(7, &mut cx)?;
+    cx.advance_clock(Duration::from_millis(360));
+    shot(8, &mut cx)?;
     cx.update_window(window.into(), |_, window, cx| -> Result<()> {
         let key = Keystroke::parse("x")?;
         window.dispatch_keystroke(key.clone(), cx);
@@ -214,13 +340,21 @@ fn row(
         Ok(())
     })??;
     cx.advance_clock(Duration::from_millis(250));
-    shot(7, &mut cx)?;
+    shot(9, &mut cx)?;
     note.read_with(&cx, |note, cx| {
-        anyhow::ensure!(note.text(cx) == NOTE, "the note was edited");
-        anyhow::ensure!(
-            note.evening_place(cx).1.as_deref() == Some(WORDS),
-            "the words were not kept"
-        );
+        anyhow::ensure!(note.text(cx) == source, "the note was edited");
+        let (line, saved) = note.evening_place(cx);
+        if let At::Line { row, .. } = at {
+            let text = note.buffer().read(cx).snapshot(cx);
+            let actual = line
+                .and_then(|line| line.find(&text))
+                .map(|point| point.row);
+            anyhow::ensure!(
+                actual == Some(row),
+                "expected row {row} in {name}, found {actual:?}"
+            );
+        }
+        anyhow::ensure!(saved.as_deref() == Some(words), "the words were not kept");
         Ok(())
     })
 }
