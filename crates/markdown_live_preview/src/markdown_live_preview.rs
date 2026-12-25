@@ -13475,6 +13475,15 @@ impl Extraction<'_> {
                         self.code.push(range);
                     }
                 }
+                // Footnotes side by side, `[^1][^2]`, are a link with a name to the grammar.
+                // As a link, the brackets would be hidden with all that is between them.
+                "full_reference_link"
+                    if self.text.get(node.byte_range()).is_some_and(|source| {
+                        source.starts_with("[^") || source.contains("][^")
+                    }) =>
+                {
+                    push_children(node, &mut stack);
+                }
                 "inline_link" | "full_reference_link" | "collapsed_reference_link" => {
                     let mut open_bracket = None;
                     let mut close_bracket = None;
