@@ -3,8 +3,8 @@
 use super::*;
 use crate::open_row::{OpenNow, open_now};
 use editor::actions::{
-    Backspace, Cancel, Copy, Delete, MoveLeft, MoveRight, MoveToBeginningOfLine, MoveToEndOfLine,
-    Newline, Paste, Redo, SelectLeft, Undo,
+    Backspace, Backtab, Cancel, Copy, Delete, MoveLeft, MoveRight, MoveToBeginningOfLine,
+    MoveToEndOfLine, Newline, Paste, Redo, SelectLeft, Tab, Undo,
 };
 use gpui::{Action, Bounds, MouseButton};
 use rand::{Rng as _, rngs::StdRng};
@@ -512,6 +512,38 @@ async fn test_signs_are_put_right(cx: &mut TestAppContext) {
     act(MoveLeft, &mut cx);
     write("=", &mut cx);
     assert_eq!(now(&mut cx).expect("open").text, "&= 4 k + 7 c - 5");
+}
+
+/// Tab goes to the next row, and from the last one out into the text, as from the last cell of a
+/// table. Shift+Tab goes back. Neither writes anything.
+#[gpui::test]
+async fn test_tab_goes_from_row_to_row_and_writes_nothing(cx: &mut TestAppContext) {
+    let mut cx = open(&note(DERIVATION), cx).await;
+    let before = text(&mut cx);
+    let at_end_of = |cx: &mut EditorTestContext| {
+        let open = now(cx).expect("a row is open");
+        assert_eq!(open.head, open.text.len(), "{}", open.text);
+        open.row
+    };
+    go_behind("W &=", 0, &mut cx);
+    act(Tab, &mut cx);
+    assert_eq!(at_end_of(&mut cx), 1);
+    act(Tab, &mut cx);
+    assert_eq!(at_end_of(&mut cx), 2);
+    act(Tab, &mut cx);
+    assert!(now(&mut cx).is_none());
+    assert_eq!(head(&mut cx), before.find("\nbelow").expect("it is there"));
+    assert_eq!(text(&mut cx), before);
+
+    go_behind("4 k", 0, &mut cx);
+    act(Backtab, &mut cx);
+    assert_eq!(at_end_of(&mut cx), 1);
+    act(Backtab, &mut cx);
+    assert_eq!(at_end_of(&mut cx), 0);
+    act(Backtab, &mut cx);
+    assert!(now(&mut cx).is_none());
+    assert_eq!(head(&mut cx), before.find("\n$$").expect("it is there"));
+    assert_eq!(text(&mut cx), before);
 }
 
 #[gpui::test]
