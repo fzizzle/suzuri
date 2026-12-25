@@ -155,7 +155,7 @@ Compare the wall with the one of last year.
 
 const OLD: &str = r"q = \frac{\lambda}{e}\,(T_1 - T_2)";
 const OURS: &str = r"q = \frac{\lambda}{e}\,(T_1 - T_2) = 1200";
-const THEIRS: &str = r"q = \frac{\lambda}{e}\,(T_1 - T_2) = 1450";
+const THEIRS: &str = r"\frac{Q}{S} = \frac{\lambda}{e}\,(T_1 - T_2) = 1450";
 
 fn main() -> Result<()> {
     zlog::init();
