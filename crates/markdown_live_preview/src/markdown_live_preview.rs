@@ -8986,8 +8986,12 @@ fn render_image_block(
                 } else {
                     alt.clone()
                 };
+                let lamp_opacity = pdf_viewer::lamp_pictures::figure_opacity(block_cx.app);
+                let lamp_card = pdf_viewer::lamp_pictures::figure_card(block_cx.app);
                 gpui::img(source)
                     .id(("mdlp-image", f32::from(max_width) as u64))
+                    .opacity(lamp_opacity)
+                    .when_some(lamp_card, |this, card| this.bg(card))
                     // Not `max_w_full`: a share of its container makes a picture
                     // narrower and leaves its box as tall as the file, with the
                     // difference as empty room under it.
@@ -11966,9 +11970,16 @@ fn cached_image_source(path: &Path, image_cache: &Entity<RetainAllImageCache>) -
     let resource = Resource::Path(Arc::from(path));
     let image_cache = image_cache.clone();
     ImageSource::Custom(Arc::new(move |window, cx| {
-        image_cache.update(cx, |image_cache, cx| {
+        let loaded = image_cache.update(cx, |image_cache, cx| {
             image_cache.load(&resource, window, cx)
-        })
+        })?;
+        match loaded {
+            Ok(image) => {
+                let resolved = pdf_viewer::lamp_pictures::resolve(&image, cx);
+                resolved.image.map(Ok)
+            }
+            Err(error) => Some(Err(error)),
+        }
     }))
 }
 

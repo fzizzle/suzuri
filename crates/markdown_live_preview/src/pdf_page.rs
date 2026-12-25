@@ -656,25 +656,30 @@ fn render_page(
 
     let open_editor = editor.clone();
     let page = block.page.clone();
+    let paper = pdf_viewer::lamp_pictures::sheet_paper(block_cx.app);
+    let rim = pdf_viewer::lamp_pictures::sheet_rim(block_cx.app).unwrap_or(colors.border_variant);
+    let resolved = image.map(|image| pdf_viewer::lamp_pictures::resolve(&image, block_cx.app));
     div()
         .id(block_cx.block_id)
         .debug_selector(|| format!("mdlp-pdf-page-{}", page.index + 1))
         .relative()
         .w(size.width)
         .h(size.height)
-        .bg(gpui::white())
+        .bg(paper)
         .cursor_pointer()
-        .when_some(image, |this, image| {
-            this.child(gpui::img(image).w(size.width).h(size.height))
-        })
-        // Over the page, so that the page keeps the size it was drawn for.
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .border_1()
-                .border_color(colors.border_variant),
+        .when_some(
+            resolved.and_then(|resolved| resolved.image.map(|image| (image, resolved.opacity))),
+            |this, (image, opacity)| {
+                this.child(
+                    gpui::img(image)
+                        .w(size.width)
+                        .h(size.height)
+                        .opacity(opacity),
+                )
+            },
         )
+        // Over the page, so that the page keeps the size it was drawn for.
+        .child(div().absolute().inset_0().border_1().border_color(rim))
         // A click opens the page, so it must not move the cursor here as well.
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .on_click(move |_, window, cx| {
