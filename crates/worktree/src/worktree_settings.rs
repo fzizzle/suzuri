@@ -29,6 +29,13 @@ impl WorktreeSettings {
     }
 
     pub fn is_path_excluded(&self, path: &RelPath) -> bool {
+        // SUZURI: One that is there for the moment in which a note is saved.
+        if path
+            .file_name()
+            .is_some_and(|name| fs::label_beside(name).is_some())
+        {
+            return true;
+        }
         path.ancestors()
             .any(|ancestor| self.file_scan_exclusions.is_match(ancestor))
     }
