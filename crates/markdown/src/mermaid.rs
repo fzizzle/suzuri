@@ -65,6 +65,36 @@ impl MermaidState {
         self.order.clear();
     }
 
+    // SUZURI: The theme may change with every frame, when the light of the page glides.
+    /// Renders the diagrams again, for another theme. The old pictures are shown until then, so
+    /// that nothing on the page moves.
+    pub(crate) fn render_again(
+        &mut self,
+        parsed: &ParsedMarkdown,
+        zoom_for_offset: impl Fn(usize) -> f32,
+        cx: &mut Context<Markdown>,
+    ) {
+        for (source_offset, diagram) in &parsed.mermaid_diagrams {
+            let Some(cached) = self.cache.get_mut(&diagram.contents) else {
+                continue;
+            };
+            let shown = cached.render_image.get();
+            let shown = shown.and_then(|result| result.as_ref().ok());
+            let fallback = match shown {
+                Some(image) => {
+                    if let Some((older, _)) = cached.fallback_image.clone() {
+                        cx.drop_image(older, None);
+                    }
+                    Some((image.clone(), cached.rasterized_scale))
+                }
+                None => cached.fallback_image.clone(),
+            };
+            let zoom = zoom_for_offset(*source_offset);
+            let contents = diagram.contents.clone();
+            *cached = Arc::new(CachedMermaidDiagram::new(contents, zoom, fallback, cx));
+        }
+    }
+
     fn get_fallback_image(
         idx: usize,
         old_order: &[ParsedMarkdownMermaidDiagramContents],
@@ -1245,6 +1275,50 @@ mod tests {
         let fallback = mermaid_fallback("graph A edited", &new_full_order, &old_full_order, &cache);
 
         assert_eq!(fallback.as_ref().map(|image| image.id), Some(svg_a.id));
+    }
+
+    #[gpui::test]
+    fn test_mermaid_keeps_its_picture_while_the_theme_changes(cx: &mut TestAppContext) {
+        ensure_theme_initialized(cx);
+        let options = MarkdownOptions {
+            render_mermaid_diagrams: true,
+            ..Default::default()
+        };
+        let source = "```mermaid\ngraph TD\n  A --> B\n```";
+        let markdown =
+            cx.new(|cx| Markdown::new_with_options(source.into(), None, None, options, cx));
+        cx.run_until_parked();
+        // The picture that is painted, and whether it is the right one by now.
+        let painted = |cx: &mut TestAppContext| {
+            markdown.read_with(cx, |markdown, _| {
+                let cached = markdown.mermaid_state.cache.values().next();
+                let cached = cached.expect("a diagram");
+                match cached.render_image.get() {
+                    Some(image) => (image.as_ref().expect("rendered").id, true),
+                    None => (
+                        cached.fallback_image.as_ref().expect("a picture").0.id,
+                        false,
+                    ),
+                }
+            })
+        };
+        let first = painted(cx);
+        assert!(first.1);
+        for _ in 0..5 {
+            cx.update(|cx| {
+                let theme = theme::GlobalTheme::theme(cx).clone();
+                theme::GlobalTheme::update_theme(cx, theme);
+            });
+            cx.run_until_parked();
+            assert_eq!(painted(cx), first);
+            cx.executor().advance_clock(Duration::from_millis(16));
+        }
+
+        markdown.update(cx, |markdown, cx| markdown.invalidate_mermaid_cache(cx));
+        assert_eq!(painted(cx), (first.0, false));
+        cx.run_until_parked();
+        assert_ne!(painted(cx).0, first.0);
+        assert!(painted(cx).1);
     }
 
     #[gpui::test]
