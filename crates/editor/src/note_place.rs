@@ -59,8 +59,10 @@ struct NotePlace {
     /// The other end of what is selected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     selected_from: Option<Spot>,
+    /// The line left lit when the reader said good night.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     worked_on: Option<Spot>,
+    /// The words the reader left for their return.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     words: Option<String>,
 }
