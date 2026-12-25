@@ -1877,7 +1877,7 @@ async fn test_wikilinks_conceal(cx: &mut TestAppContext) {
     cx.set_state(indoc::indoc! {"
         ˇplain line
         see [[CLAUDE]] and [[notes/plan|the plan]] here
-        embed stays raw: ![[image.png]]
+        embed stays raw: ![[Other note]]
         code stays raw: `[[not a link]]`
     "});
     cx.executor().run_until_parked();
@@ -1887,7 +1887,7 @@ async fn test_wikilinks_conceal(cx: &mut TestAppContext) {
         "{display}"
     );
     assert!(
-        display.contains("embed stays raw: ![[image.png]]"),
+        display.contains("embed stays raw: ![[Other note]]"),
         "{display}"
     );
     assert!(
