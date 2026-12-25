@@ -952,13 +952,7 @@ fn find_ways(travellers: &mut [Traveller], obstacles: &[Bounds<f32>], per_em: f3
             .iter()
             .map(|&sign| shrunk(sign))
             .filter(|sign| !ends.iter().any(|end| end.intersects(sign)))
-            // And some air, above and below, between the piece and what it passes.
-            .map(|sign| {
-                Bounds::new(
-                    sign.origin - point(0., 0.12 * per_em),
-                    size(sign.size.width, sign.size.height + 0.24 * per_em),
-                )
-            })
+            .map(|sign| with_air(sign, per_em))
             .collect::<Vec<_>>();
         let way = ways.into_iter().find(|&way| {
             (1..48).all(|step| {
@@ -967,7 +961,7 @@ fn find_ways(travellers: &mut [Traveller], obstacles: &[Bounds<f32>], per_em: f3
                 !in_the_way.iter().any(|sign| mine.intersects(sign))
                     && settled.iter().all(|&other| {
                         travellers[other].way == Way::Fade
-                            || !mine.intersects(&shrunk(travellers[other].at(e)))
+                            || !mine.intersects(&with_air(shrunk(travellers[other].at(e)), per_em))
                     })
             })
         });
@@ -989,6 +983,14 @@ fn at_with(traveller: &Traveller, way: Way, e: f32) -> Bounds<f32> {
             start.y + (end.y - start.y) * down + lift - height / 2.,
         ),
         size(width, height),
+    )
+}
+
+/// Some air, above and below, between a travelling piece and what it passes.
+fn with_air(bounds: Bounds<f32>, per_em: f32) -> Bounds<f32> {
+    Bounds::new(
+        bounds.origin - point(0., 0.16 * per_em),
+        size(bounds.size.width, bounds.size.height + 0.32 * per_em),
     )
 }
 
