@@ -1525,6 +1525,7 @@ pub struct Window {
     /// The pictures of [`Window::paint_svg`] that [`Window::drop_svgs`] is still
     /// to throw away because a frame shows them, each with its place in the atlas.
     dropped_svgs: FxHashMap<RenderSvgParams, AtlasTile>,
+    pub(crate) last_held_page: crate::scene::LastHeldPage,
     last_atlas_scale_factor: f32,
     text_system: Rc<WindowTextSystem>,
     glyph_cache: WindowGlyphCache,
@@ -2739,6 +2740,7 @@ impl Window {
             sprite_atlas,
             image_atlas_cache: WindowImageAtlasCache::new(MAX_INACTIVE_IMAGE_ATLAS_BYTES),
             dropped_svgs: FxHashMap::default(),
+            last_held_page: Default::default(),
             last_atlas_scale_factor: scale_factor,
             text_system,
             glyph_cache: WindowGlyphCache::new(),
@@ -6113,18 +6115,20 @@ impl Window {
         self.reap_dropped_svgs();
     }
 
-    /// Removes the dropped pictures that neither the last frame nor the one being
-    /// drawn shows. A view that is reused copies its sprites from the last frame,
-    /// so the two scenes say all there is to know.
+    /// Removes the dropped pictures that neither the last frame, nor the one being
+    /// drawn, nor a held page shows. A view that is reused copies its sprites from
+    /// the last frame, so the two scenes say all there is to know of the page itself.
     fn reap_dropped_svgs(&mut self) {
         if self.dropped_svgs.is_empty() {
             return;
         }
+        let held = self.last_held_page.monochrome_tiles();
         let shown = self
             .rendered_frame
             .scene
             .monochrome_tiles()
             .chain(self.next_frame.scene.monochrome_tiles())
+            .chain(&held)
             .map(|tile| (tile.texture_id, tile.tile_id.0))
             .collect::<FxHashSet<_>>();
         let sprite_atlas = &self.sprite_atlas;
@@ -12370,7 +12374,7 @@ mod tests {
 
     /// An element for each picture, as wide as it says.
     fn test_pictures(pictures: &[(SharedString, f32)]) -> impl Iterator<Item = impl IntoElement> {
-        pictures.to_vec().into_iter().map(|(path, width)| {
+        pictures.iter().cloned().map(|(path, width)| {
             crate::canvas(
                 |_, _, _| {},
                 move |bounds, _, window, cx| paint_test_picture(path, bounds, window, cx),
@@ -12460,6 +12464,29 @@ mod tests {
             });
             held
         })
+    }
+
+    #[gpui::test]
+    fn test_dropped_svg_stays_while_a_page_that_shows_it_is_held(cx: &mut TestAppContext) {
+        let (view, cx) = svg_test_view(&[], cx);
+        let held = Rc::new(RefCell::new(None));
+        cx.draw(Default::default(), size(px(32.), px(32.)), |_, _| {
+            let held = held.clone();
+            let hold = move |_, _, window: &mut Window, _: &mut App| {
+                held.replace(Some(window.hold_page()));
+            };
+            div()
+                .children(test_pictures(&[("a".into(), 8.)]))
+                .child(canvas(|_, _, _| {}, hold))
+        });
+        show_pictures(&view, &[], cx);
+        drop_pictures(&["a"], cx);
+        show_pictures(&view, &[], cx);
+        assert_eq!(pictures_held("a", cx), 1);
+
+        held.take();
+        show_pictures(&view, &[], cx);
+        assert_eq!(pictures_held("a", cx), 0);
     }
 
     #[gpui::test]
