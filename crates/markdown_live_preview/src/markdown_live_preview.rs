@@ -73,9 +73,9 @@ pub use page::{
     text_on_page, thing_at, thing_containing, thing_nearest, thing_of_attention, tinted_boxes,
 };
 pub use page_layer::{
-    LayerElements, LayerOwner, PageLayer, TextColumn, dismiss_page_layer, drawn_column,
-    empty_column, formula_em, has_page_layer, hide_on_page, is_note_partly_off_page,
-    drawn_beside, is_partly_off_page, layer_takes_click, light_formulas, note_editors, ranges_kept_from_view,
+    LayerElements, LayerOwner, PageLayer, TextColumn, dismiss_page_layer, drawn_beside,
+    drawn_column, empty_column, formula_em, has_page_layer, hide_on_page, is_note_partly_off_page,
+    is_partly_off_page, layer_takes_click, light_formulas, note_editors, ranges_kept_from_view,
     set_page_layer, text_column, text_font,
 };
 pub use question_strip::{Question, questions as note_questions};

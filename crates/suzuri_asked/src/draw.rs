@@ -11,7 +11,8 @@ use gpui::{
     relative, size,
 };
 use markdown_live_preview::{
-    FormulaText, LayerElements, LayerOwner, TextColumn, bounds_of, drawn_beside, formulas_on_page, text_column, text_font,
+    FormulaText, LayerElements, LayerOwner, TextColumn, bounds_of, drawn_beside, formulas_on_page,
+    text_column, text_font,
 };
 use theme::ActiveTheme as _;
 

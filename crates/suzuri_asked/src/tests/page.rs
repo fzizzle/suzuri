@@ -728,7 +728,8 @@ async fn the_note_has_its_keys_after_the_command_palette(cx: &mut TestAppContext
         assert!(desk.scrolled() > before, "Space turns the page");
     };
     let palette = |desk: &mut Desk, typed: &str| {
-        desk.cx.dispatch_action(zed_actions::command_palette::Toggle);
+        desk.cx
+            .dispatch_action(zed_actions::command_palette::Toggle);
         desk.draw();
         assert!(!desk.has_keys());
         if typed.is_empty() {

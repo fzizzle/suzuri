@@ -177,11 +177,7 @@ pub fn layer_takes_click(
 
 /// Where the layer of `owner` stands in the margin, see [`PageLayer::drawn_beside`]. No view of
 /// the note may be in an update.
-pub fn drawn_beside(
-    editor: &Editor,
-    owner: LayerOwner,
-    cx: &App,
-) -> Option<gpui::Bounds<Pixels>> {
+pub fn drawn_beside(editor: &Editor, owner: LayerOwner, cx: &App) -> Option<gpui::Bounds<Pixels>> {
     layers(editor).0[owner as usize].as_ref()?.drawn_beside(cx)
 }
 
