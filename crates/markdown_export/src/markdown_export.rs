@@ -28,9 +28,11 @@ use workspace::{Toast, Workspace};
 
 mod note;
 mod output;
+mod page;
 mod pandoc;
 mod preprocess;
 
+pub use page::{Page, PageFile, PageText, page_needs, typeset_page};
 pub use pandoc::Format;
 
 use output::Place;
