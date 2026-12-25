@@ -1386,3 +1386,284 @@ async fn test_cover_without_a_choice_is_as_before(cx: &mut TestAppContext) {
     wait(700, cx);
     assert_eq!(first_covered_line(&note, cx), None);
 }
+
+const EXCHANGER: &str = "# Heat exchanger\n\n\
+    ## Step 1: Inlet\n\n\
+    The fluid enters at temperature $T_0$.\n\n\
+    ## Step 2: Thermal balance\n\n\
+    Balance the enthalpy along the shell.\n\n\
+    ## Step 3: Wombat derivation\n\n\
+    The hidden word is quasar.\n\n\
+    ## Step 4: Final check\n\n\
+    Verify the outlet temperature.\n";
+const EXCHANGER_PATH: &str = path!("/course/Exchanger.md");
+
+/// A sheet of paper on the body of a step, which leaves the text where it is.
+struct LaidPaper(Range<Anchor>);
+
+impl markdown_live_preview::PageLayer for LaidPaper {
+    fn draw(
+        &self,
+        _: &editor::TextOverlayContext,
+        _: &Entity<Editor>,
+        _: &mut Window,
+        _: &mut App,
+    ) -> markdown_live_preview::LayerElements {
+        Default::default()
+    }
+
+    fn keeps_from_view(&self, _: &Editor) -> bool {
+        true
+    }
+
+    fn covered_ranges(&self, _: &Editor) -> Vec<Range<Anchor>> {
+        vec![self.0.clone()]
+    }
+
+    fn dismiss(&self, _: &mut Window, _: &mut App) -> bool {
+        false
+    }
+}
+
+/// The range of `note` from `from` up to `to`.
+fn between(
+    note: &Entity<Editor>,
+    from: &str,
+    to: &str,
+    cx: &mut VisualTestContext,
+) -> Range<Anchor> {
+    note.read_with(cx, |note, cx| {
+        let snapshot = note.buffer().read(cx).snapshot(cx);
+        let text = snapshot.text();
+        let start = text.find(from).expect("from");
+        let end = text.find(to).expect("to");
+        snapshot.anchor_after(MultiBufferOffset(start))
+            ..snapshot.anchor_before(MultiBufferOffset(end))
+    })
+}
+
+fn ask(desk: &Desk, typed: &str, cx: &mut VisualTestContext) -> Vec<String> {
+    open_line(cx);
+    cx.simulate_input(typed);
+    wait(1500, cx);
+    desk.found(cx)
+}
+
+fn close(cx: &mut VisualTestContext) {
+    press("escape", cx);
+    wait(700, cx);
+}
+
+async fn is_made(desk: &Desk, name: &str) -> bool {
+    let path = Path::new(path!("/course")).join(format!("{name}.md"));
+    desk.file_system.is_file(&path).await
+}
+
+/// The text of `note` from the cursor on.
+fn from_cursor(note: &Entity<Editor>, cx: &mut VisualTestContext) -> String {
+    note.read_with(cx, |note, cx| {
+        let snapshot = note.buffer().read(cx).snapshot(cx);
+        let cursor = note.selections.newest_anchor().head().to_offset(&snapshot);
+        note.text(cx)[cursor.0..].to_string()
+    })
+}
+
+async fn covered_exchanger<'a>(
+    cx: &'a mut TestAppContext,
+) -> (Desk, Entity<Editor>, &'a mut VisualTestContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let file_system = &desk.file_system;
+    file_system
+        .insert_file(Path::new(EXCHANGER_PATH), EXCHANGER.into())
+        .await;
+    // Another note has the same words in a shorter heading: the open note still comes first.
+    let other = "# Other\n\n## Step 2\n\nSomething else.\n";
+    file_system
+        .insert_file(Path::new(path!("/course/Other.md")), other.into())
+        .await;
+    wait(3000, cx);
+    let note = open_at(&desk, EXCHANGER_PATH, cx).await;
+    cx.dispatch_action(ToggleReadingMode);
+    wait(300, cx);
+    (desk, note, cx)
+}
+
+#[gpui::test]
+async fn test_a_covered_note_is_searched_by_the_headings_that_show(cx: &mut TestAppContext) {
+    let (desk, note, cx) = covered_exchanger(cx).await;
+    // As in an exam: a part is off the page, its heading with it.
+    let off = between(&note, "## Step 3", "## Step 4", cx);
+    note.update_in(cx, |note, window, cx| {
+        hide_on_page(note, vec![off], window, cx)
+    });
+    wait(100, cx);
+
+    let found = ask(&desk, "step 2", cx);
+    assert_eq!(
+        found.first().map(String::as_str),
+        Some("Exchanger"),
+        "{found:?}"
+    );
+    press("enter", cx);
+    wait(2000, cx);
+    assert!(desk.line(cx).is_none());
+    assert!(from_cursor(&note, cx).starts_with("## Step 2: Thermal balance"));
+
+    // Neither a word under the cover nor a heading there is found, or said to be anywhere.
+    for typed in ["quasar", "wombat"] {
+        assert_eq!(ask(&desk, typed, cx), [format!("new: {typed}")]);
+        assert_eq!(
+            desk.foot(cx),
+            "A part of this note is covered. ↓ to begin a new note."
+        );
+        press("enter", cx);
+        wait(400, cx);
+        press("enter", cx);
+        wait(400, cx);
+        assert!(desk.line(cx).is_some() && !is_made(&desk, typed).await);
+        close(cx);
+    }
+    assert!(!ask(&desk, "step 3", cx).contains(&"Exchanger".to_string()));
+    assert!(desk.foot(cx).starts_with("A part of this note is covered."));
+    close(cx);
+
+    // Down chooses the offer, and a letter more takes the choice back.
+    ask(&desk, "quasa", cx);
+    press("down", cx);
+    cx.simulate_input("r");
+    wait(1500, cx);
+    press("enter", cx);
+    wait(400, cx);
+    assert!(desk.line(cx).is_some() && !is_made(&desk, "quasar").await);
+    press("down", cx);
+    press("enter", cx);
+    wait(2000, cx);
+    assert!(desk.line(cx).is_none() && is_made(&desk, "quasar").await);
+}
+
+/// The same where the offer stands under a file, so that typing on has a row to go back to.
+#[gpui::test]
+async fn test_a_letter_more_leaves_the_offer_of_a_new_note(cx: &mut TestAppContext) {
+    let (desk, note, cx) = covered_exchanger(cx).await;
+    desk.file_system
+        .insert_file(Path::new(path!("/course/quasar list.txt")), "one\n".into())
+        .await;
+    wait(3000, cx);
+    let off = between(&note, "## Step 3", "## Step 4", cx);
+    note.update_in(cx, |note, window, cx| {
+        hide_on_page(note, vec![off], window, cx)
+    });
+    wait(100, cx);
+
+    assert_eq!(ask(&desk, "quasa", cx), ["quasar list", "new: quasa"]);
+    press("down", cx);
+    // A space ends the word, and so the answer comes at once, with the offer in it.
+    cx.simulate_input(" ");
+    wait(1500, cx);
+    assert_eq!(desk.found(cx), ["quasar list", "new: quasa"]);
+    // Enter goes to the first row again, and not to the offer, nor nowhere.
+    press("enter", cx);
+    wait(2000, cx);
+    assert!(desk.line(cx).is_none() && !is_made(&desk, "quasa").await);
+}
+
+#[gpui::test]
+async fn test_a_covered_step_keeps_its_heading_in_the_line(cx: &mut TestAppContext) {
+    let (desk, note, cx) = covered_exchanger(cx).await;
+    let body = between(&note, "Balance the", "## Step 3", cx);
+    note.update(cx, |note, cx| {
+        let layer = std::rc::Rc::new(LaidPaper(body));
+        let owner = markdown_live_preview::LayerOwner::Paper;
+        markdown_live_preview::set_page_layer(note, owner, Some(layer), cx);
+    });
+    wait(100, cx);
+
+    assert_eq!(ask(&desk, "enthalpy", cx), ["new: enthalpy"]);
+    close(cx);
+    let found = ask(&desk, "thermal balance", cx);
+    assert_eq!(
+        found.first().map(String::as_str),
+        Some("Exchanger"),
+        "{found:?}"
+    );
+    press("enter", cx);
+    wait(2000, cx);
+    assert!(from_cursor(&note, cx).starts_with("## Step 2: Thermal balance"));
+}
+
+#[gpui::test]
+async fn test_one_enter_makes_no_note_of_a_wish_or_a_heading(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.open_note(cx).await;
+
+    // In the writing view an exam and a sheet cannot be had. Other notes may answer.
+    for typed in ["exam", "exa", "ex", "sh", "uncov", "good night"] {
+        ask(&desk, typed, cx);
+        press("enter", cx);
+        wait(1000, cx);
+        assert!(!is_made(&desk, typed).await, "a note called {typed}");
+        if desk.line(cx).is_some() {
+            close(cx);
+        }
+        desk.open_note(cx).await;
+    }
+
+    // A note from outside the folder is not among what was read, and neither are its headings.
+    let outside = path!("/elsewhere/Loose.md");
+    desk.file_system
+        .create_dir(Path::new(path!("/elsewhere")))
+        .await
+        .expect("it is made");
+    let text = "# Loose\n\n## Zanzibar kettle\n\nBoils.\n";
+    desk.file_system
+        .insert_file(Path::new(outside), text.into())
+        .await;
+    open_at(&desk, outside, cx).await;
+    for typed in ["zanzibar", "zanzibar ket"] {
+        assert_eq!(ask(&desk, typed, cx), [format!("new: {typed}")]);
+        assert!(desk.foot(cx).ends_with("↓ to begin a new note."));
+        press("enter", cx);
+        wait(1000, cx);
+        assert!(desk.line(cx).is_some() && !is_made(&desk, typed).await);
+        close(cx);
+    }
+
+    // What is no wish and no heading is begun by one Enter, as before.
+    desk.open_note(cx).await;
+    ask(&desk, "xylophone", cx);
+    press("enter", cx);
+    wait(2000, cx);
+    assert!(is_made(&desk, "xylophone").await);
+}
+
+#[gpui::test]
+async fn test_a_wish_comes_before_a_note_of_its_name(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.file_system
+        .insert_file(Path::new(path!("/course/exam.md")), "# exam\n".into())
+        .await;
+    wait(3000, cx);
+    let note = desk.open_note(cx).await;
+    let exam_calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    desk.workspace.update(cx, |workspace, _| {
+        let (note, exam_calls) = (note.clone(), exam_calls.clone());
+        workspace.register_action_renderer(move |div, _, _, cx| {
+            let exam_calls = exam_calls.clone();
+            div.when(is_reading(note.read(cx)), |div| {
+                div.on_action(move |_: &AnExam, _, _| exam_calls.set(exam_calls.get() + 1))
+            })
+        });
+    });
+    cx.dispatch_action(ToggleReadingMode);
+    wait(300, cx);
+    let off = between(&note, "The flux", "The layers", cx);
+    note.update_in(cx, |note, window, cx| {
+        hide_on_page(note, vec![off], window, cx)
+    });
+    wait(100, cx);
+    ask(&desk, "exam", cx);
+    press("enter", cx);
+    wait(1000, cx);
+    assert!(desk.line(cx).is_none());
+    assert_eq!(exam_calls.get(), 1);
+}

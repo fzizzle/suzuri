@@ -482,6 +482,36 @@ pub fn read(
     Some(Read { wish, rest })
 }
 
+/// Whether `typed` is a known wish (even if it cannot be granted right now) or the beginning of
+/// one. Used so one Enter on a wish or its beginning never creates a new note.
+pub fn is_wish_or_prefix(typed: &str) -> bool {
+    let words = telling(typed);
+    let Some((last, before)) = words.split_last() else {
+        return false;
+    };
+    let ends_space = typed.ends_with(char::is_whitespace);
+    WISHES.iter().any(|wish| {
+        wish.all_phrases().any(|phrase| {
+            let phrase = telling(phrase);
+            if phrase.len() < words.len() || !phrase.starts_with(before) {
+                return false;
+            }
+            let Some(word) = phrase.get(before.len()) else {
+                return false;
+            };
+            if ends_space {
+                match wish.deed {
+                    Deed::Command(_) => word == last,
+                    _ => root_key(word) == root_key(last),
+                }
+            } else {
+                word.starts_with(last.as_str())
+                    || (!matches!(wish.deed, Deed::Command(_)) && root_key(word) == root_key(last))
+            }
+        })
+    })
+}
+
 /// The words without the fillers, unless there is nothing else.
 fn telling(typed: &str) -> Vec<String> {
     let words = words_of(typed);
