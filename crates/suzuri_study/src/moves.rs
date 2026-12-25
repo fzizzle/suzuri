@@ -49,7 +49,7 @@ pub(crate) fn quart_out(x: f32) -> f32 {
     1. - (1. - x).powi(4)
 }
 
-fn cubic_in_out(x: f32) -> f32 {
+pub(crate) fn cubic_in_out(x: f32) -> f32 {
     if x < 0.5 {
         4. * x * x * x
     } else {

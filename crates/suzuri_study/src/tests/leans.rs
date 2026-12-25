@@ -72,7 +72,7 @@ fn study() -> String {
 
 impl Desk<'_> {
     /// Scrolls until the text is a third down the page, and has the pointer on it.
-    fn go_to(&mut self, text: &str) {
+    pub(super) fn go_to(&mut self, text: &str) {
         let editor = self.editor.clone();
         for _ in 0..4 {
             self.cx.update(|window, cx| {
@@ -93,7 +93,7 @@ impl Desk<'_> {
     }
 
     /// Where these words of the note are drawn.
-    fn words(&mut self, text: &str) -> Vec<Bounds<Pixels>> {
+    pub(super) fn words(&mut self, text: &str) -> Vec<Bounds<Pixels>> {
         let editor = self.editor.clone();
         self.cx.update(|_, cx| {
             let snapshot = editor.read(cx).buffer().read(cx).snapshot(cx);
@@ -107,17 +107,17 @@ impl Desk<'_> {
         })
     }
 
-    fn card(&mut self) -> Option<Bounds<Pixels>> {
+    pub(super) fn card(&mut self) -> Option<Bounds<Pixels>> {
         let note = self.note();
         self.cx.read(|cx| note.read(cx).card_at)
     }
 
-    fn lit(&mut self) -> Vec<Bounds<Pixels>> {
+    pub(super) fn lit(&mut self) -> Vec<Bounds<Pixels>> {
         let note = self.note();
         self.cx.read(|cx| note.read(cx).lit_words.clone())
     }
 
-    fn is_clear(&mut self) -> bool {
+    pub(super) fn is_clear(&mut self) -> bool {
         let note = self.note();
         self.cx.read(|cx| note.read(cx).holds_nothing()) && self.drawn().is_empty()
     }

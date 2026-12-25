@@ -1,9 +1,11 @@
-//! Stills of what a line leans on coming to it, in an invented note, by day and by night, drawn
-//! without any window on the screen: what only the eye can judge. It also says whether the page is
+//! Stills of what a line leans on coming to it, and of a result that one part of a note hands to
+//! the next, in invented notes, by day and by night, drawn without any window on the screen: what
+//! only the eye can judge. It also says whether the page is
 //! the same after the look as before it, and how long a note with many formulas takes to be read.
 //!
 //! `cargo run -p suzuri_study --example leans_stills -- FOLDER`, from inside the checkout, which
-//! it reads the assets from. `STILLS_WIDTH` is the width of the page.
+//! it reads the assets from. `STILLS_WIDTH` is the width of the page, and `STILLS_THEME` is
+//! `night` or `day` for only one of them.
 
 #[cfg(target_os = "linux")]
 fn main() -> anyhow::Result<()> {
@@ -107,6 +109,81 @@ The same holds for a fan in a long duct, with air in place of water, as long as 
         {"from": "the share that arrives", "at": [{"at": "At rest the pump"}]}
     ]}"#;
 
+    /// Its second part begins a page before the line that uses the result of the first one.
+    const LONG_NOTE: &str = r"# A tank that runs empty
+
+A round tank stands on a hill and has a small hole near its foot. We look for the time until it is empty.
+
+## 1. Speed of the jet
+
+The water at the top hardly moves, and at the hole it has no weight above it any more. What it had in height it has in speed:
+
+$$v = \sqrt{2 g z} \tag{1}$$
+
+The speed does not depend on how wide the hole is, nor on what is in the tank. Oil would leave as fast as water does, as long as it is not too thick to run.
+
+A little less than this is measured, because the jet draws together behind the hole. For a round hole with a sharp edge about six tenths of its area are filled.
+
+We leave that aside until the end, where one number takes care of it.
+
+It is worth a look at the units: a height times the pull of the earth is the square of a speed, and the root of that is a speed again.
+
+## 2. Time until it is empty
+
+The level sinks, and with it the speed. So the jet is strong at first and thin at the end, and the last hand of water takes longer than all the others.
+
+We could wait for it with a watch. It is easier to ask how much the level sinks in a short while, and to add that up from the full tank to the empty one.
+
+The first litre is gone in a moment. When the level is a hand above the hole, the same litre takes many times as long, and one begins to think that nothing moves any more.
+
+A pump would keep its pace, and with it the sum would be a plain division. Here the water has to push itself out, and it pushes less and less.
+
+We therefore cannot take the speed at the start for the whole time, and not that at the end either. What lies between them will come out of the sum by itself.
+
+Nor is half the speed right without a reason. It happens to be so for a tank with upright walls, as will be seen, and for no other.
+
+It helps to think of the tank as a pile of thin sheets of water. Each of them goes out in its own time, and the times are added up.
+
+The sheets are thin enough when the speed hardly changes while one of them goes out.
+
+Two areas count here. That of the tank is large, and we call it $A$. That of the hole is small, and we call it $a$. Only how many times the one goes into the other will matter.
+
+The tank is round, and its walls stand upright. For a tank that is wider at the top the same thought holds, but then the area belongs to the level and has to stay with it while we add up.
+
+Nothing flows in from above. If it did, there would be a level at which as much comes in as goes out, and the tank would never be empty.
+
+In a real tank the water turns before it leaves, as in a bath. That slows it a little, and a cross of two thin plates over the hole is enough to stop it.
+
+The hole is taken to be sharp and thin. With a short pipe in its place more water comes through, because the jet has room to spread again before it leaves.
+
+The level is always measured from the middle of the hole. For a small hole it does not matter whether one means its middle or its edge, except at the very end.
+
+Heat plays no part. Warm water runs a little more easily, but the difference is lost among all that we have left out.
+
+With that said, the tank can be written down in one line, and the rest is adding up.
+
+What the tank loses goes through the hole:
+
+$$A \, \frac{dz}{dt} = - a \, v$$
+
+With the speed (1) only the level is left in it, and it can be added up:
+
+$$T = \frac{A}{a} \sqrt{\frac{2 h}{g}} \tag{2}$$
+
+A tank that is four times as high takes only twice as long.
+
+The time goes with the area of the tank, as one would think, and against that of the hole.
+
+If the jet draws together, the hole counts for less than it is, and the time is longer by as much.
+
+For a barrel of the height of a man and a hole as wide as a thumb it comes to some minutes.
+";
+
+    const LONG_STUDY: &str = r#"{"study": 1, "uses": [
+        {"from": "v = \\sqrt{2 g z} \\tag{1}", "name": "the speed of the jet, from question 1", "at": [
+            {"at": "With the speed (1)", "by": "(1)"}]}
+    ]}"#;
+
     const HEIGHT: f32 = 760.;
 
     enum At {
@@ -161,8 +238,15 @@ The same holds for a fan in a long duct, with air in place of water, as long as 
             .ok()
             .and_then(|width| width.parse().ok())
             .unwrap_or(1320.);
+        let only = std::env::var("STILLS_THEME").ok();
         for (theme, file) in [("Suzuri Dark", "night"), ("Suzuri Light", "day")] {
-            let mut desk = Desk::open(theme, width)?;
+            if only.as_ref().is_some_and(|only| only != file) {
+                continue;
+            }
+            let mut desk = Desk::open(theme, width, LONG_NOTE, LONG_STUDY)?;
+            let handed = sheet(&desk.handed(file)?);
+            handed.save(folder.join(format!("carried-{file}-{width}.png")))?;
+            let mut desk = Desk::open(theme, width, NOTE, STUDY)?;
             let mut rows = Vec::new();
             for (name, at, times) in &SCENES {
                 rows.push(desk.scene(name, at, times, file)?);
@@ -202,7 +286,7 @@ The same holds for a fan in a long duct, with air in place of water, as long as 
     }
 
     impl Desk {
-        fn open(theme: &'static str, width: f32) -> Result<Self> {
+        fn open(theme: &'static str, width: f32, note: &str, study: &str) -> Result<Self> {
             let mut cx = HeadlessAppContext::with_platform(
                 Arc::new(gpui_wgpu::CosmicTextSystem::new("IBM Plex Sans")),
                 Arc::new(Assets),
@@ -256,7 +340,7 @@ The same holds for a fan in a long duct, with air in place of water, as long as 
                 );
                 Ok((project, fs))
             })?;
-            let files = serde_json::json!({ "pump.md": NOTE, "pump.study": STUDY });
+            let files = serde_json::json!({ "pump.md": note, "pump.study": study });
             let task = cx
                 .foreground_executor()
                 .spawn(async move { fs.insert_tree("/notes", files).await });
@@ -361,6 +445,73 @@ The same holds for a fan in a long duct, with air in place of water, as long as 
             Ok(())
         }
 
+        /// Goes on as in the app, a frame at a time.
+        fn run(&mut self, milliseconds: u64) -> Result<()> {
+            for _ in 0..milliseconds / 16 {
+                self.wait(16)?;
+            }
+            Ok(())
+        }
+
+        /// A result that waits, that goes to its line, and the place where it was found.
+        fn handed(&mut self, theme: &str) -> Result<Vec<RgbaImage>> {
+            let has_line = |desk: &mut Self| {
+                let editor = desk.editor.clone();
+                let start = LONG_NOTE.find("With the speed (1)").unwrap_or(0);
+                desk.cx.update(|cx| {
+                    let snapshot = editor.read(cx).buffer().read(cx).snapshot(cx);
+                    let range = snapshot.anchor_after(MultiBufferOffset(start))
+                        ..snapshot.anchor_before(MultiBufferOffset(start + 9));
+                    !text_on_page(&editor, &range, cx).is_empty()
+                })
+            };
+            let mut waits = Vec::new();
+            let mut lands = Vec::new();
+            for _ in 0..12 {
+                self.key("space", true)?;
+                self.key("space", false)?;
+                self.frame()?;
+                if has_line(self) {
+                    for time in [16, 240, 320, 1500] {
+                        self.run(time)?;
+                        lands.push(self.shot()?);
+                    }
+                    break;
+                }
+                waits.clear();
+                self.wait(230)?;
+                self.run(96)?;
+                waits.push(self.shot()?);
+                self.run(400)?;
+                waits.push(self.shot()?);
+                self.run(1500)?;
+                waits.push(self.shot()?);
+            }
+            let page = self.shot()?;
+            let mut found = Vec::new();
+            self.key("space", true)?;
+            self.wait(180)?;
+            for time in [48, 80, 600] {
+                self.run(time)?;
+                found.push(self.shot()?);
+            }
+            self.key("space", false)?;
+            self.run(600)?;
+            let back = self.shot()?;
+            let differs = back.pixels().zip(page.pixels()).filter(|(a, b)| a != b);
+            println!(
+                "{theme} handed on: after letting go the page differs in {} pixels",
+                differs.count()
+            );
+            Ok([waits, lands, found]
+                .iter()
+                .map(|row| {
+                    let row = row.iter().map(half).collect::<Vec<_>>();
+                    side_by_side(&row)
+                })
+                .collect())
+        }
+
         fn scene(
             &mut self,
             name: &str,
@@ -434,17 +585,16 @@ The same holds for a fan in a long duct, with air in place of water, as long as 
                 .filter(|(a, b)| a != b)
                 .count();
             println!("{theme} {name}: after letting go the page differs in {differs} pixels");
-            let stills = stills
-                .iter()
-                .map(|still| {
-                    let (width, height) = (still.width() / 2, still.height() / 2);
-                    imageops::resize(still, width, height, imageops::FilterType::Lanczos3)
-                })
-                .collect::<Vec<_>>();
+            let stills = stills.iter().map(half).collect::<Vec<_>>();
             Ok(sheet(
                 &stills.chunks(3).map(side_by_side).collect::<Vec<_>>(),
             ))
         }
+    }
+
+    fn half(still: &RgbaImage) -> RgbaImage {
+        let (width, height) = (still.width() / 2, still.height() / 2);
+        imageops::resize(still, width, height, imageops::FilterType::Lanczos3)
     }
 
     const GAP: u32 = 12;

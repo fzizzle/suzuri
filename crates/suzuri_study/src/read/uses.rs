@@ -28,6 +28,9 @@ pub struct Lean {
     pub number: Option<String>,
     /// What it is called; may hold `$…$`. A formula without a name has the heading above it.
     pub name: Option<String>,
+    /// Where the part of the note begins that the line is in, at its heading, when the thing is a
+    /// formula of a part before it.
+    pub handed: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -679,8 +682,23 @@ pub(super) fn read(
                 shown: shown.clone(),
                 number: number.clone(),
                 name: name.clone(),
+                handed: None,
             });
         }
+    }
+    let headings = places.blocks.iter();
+    let headings = headings
+        .filter(|block| block.kind == Kind::Heading)
+        .map(|block| block.range().start)
+        .collect::<Vec<_>>();
+    for lean in &mut leans {
+        if matches!(lean.from, Place::Text(_) | Place::Words(_)) {
+            continue;
+        }
+        let (from, line) = (lean.from.range(formulas), lean.line.range(formulas));
+        let above = headings.partition_point(|heading| *heading <= line.start);
+        let part = above.checked_sub(1).and_then(|part| headings.get(part));
+        lean.handed = part.copied().filter(|part| from.end <= *part);
     }
     leans.sort_by_key(|lean| {
         let line = lean.line.range(formulas);
