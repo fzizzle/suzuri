@@ -119,7 +119,7 @@ fn place_of_reference(note: &str, spot: &Spot) -> Option<(usize, String)> {
         break;
     }
     let line = line_around(note, formula.start);
-    let quote = &note[line.start..line.start + quote_length(&note[line.clone()])];
+    let quote = &note[line.start..][..quote_length(&note[line])];
     let end = formula.end..line_around(note, formula.end).end;
     Some((end_of_words(note, end), format!("\n{quote}\n{quote}")))
 }

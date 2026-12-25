@@ -403,9 +403,9 @@ impl NoteAsked {
             .map(|(at, _)| at);
         let scroll = editor.update(cx, |editor, cx| editor.scroll_position(cx));
         let last = self.last.filter(|(_, before)| *before == scroll);
-        let last = last.and_then(|(anchor, _)| {
+        let last = last.map(|(anchor, _)| {
             let snapshot = editor.read(cx).buffer().read(cx).snapshot(cx);
-            Some(anchor.to_offset(&snapshot).0)
+            anchor.to_offset(&snapshot).0
         });
         self.read_note(window, cx, move |note, reading, window, cx| {
             let Some(editor) = note.editor.upgrade() else {
