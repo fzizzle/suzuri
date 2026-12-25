@@ -51,6 +51,10 @@ struct Desk<'a> {
 
 impl<'a> Desk<'a> {
     async fn open(cx: &'a mut TestAppContext, note: &str) -> Self {
+        Self::open_with(cx, note, NAMES).await
+    }
+
+    async fn open_with(cx: &'a mut TestAppContext, note: &str, study: &str) -> Self {
         cx.update(|cx| {
             zlog::init_test();
             let settings = SettingsStore::test(cx);
@@ -67,7 +71,7 @@ impl<'a> Desk<'a> {
             cx.set_reduce_motion(true);
         });
         let fs = FakeFs::new(cx.executor());
-        let files = json!({ "Swing.md": note, "Swing.study": NAMES });
+        let files = json!({ "Swing.md": note, "Swing.study": study });
         fs.insert_tree(path!("/notes"), files).await;
         let project = Project::test(fs.clone(), [path!("/notes").as_ref()], cx).await;
         project.read_with(cx, |project, _| {
@@ -469,4 +473,60 @@ async fn nothing_is_asked_while_covers_lie(cx: &mut TestAppContext) {
         desk.draw();
     })
     .await;
+}
+
+const DERIVATION: &str = indoc! {r"
+    # Plates
+
+    $$
+    \begin{aligned}
+    u + a &= b \\
+    u &= b - a \\
+    u c &= (b - a) c
+    \end{aligned}
+    $$
+
+    Take $a$ across. Then multiply by $c$.
+"};
+
+const ROWS: &str = r#"{"study": 1, "list": ["u  height of the plate", "a  its lift"], "rows": [
+    {"row": "\\begin{aligned} @1{u} + @2{a} &= @3{b}"},
+    {"row": "@1{u} &= @3{b} - @2{a}", "why": "Take $a$ across.", "under": 2},
+    {"row": "@1{u} @4{c} &= (@3{b} - @2{a}) @4{c} \\end{aligned}", "why": "Then multiply by $c$.", "under": 3}
+]}"#;
+
+/// The look lies over the formula, and a click there is one of the look's.
+#[gpui::test]
+async fn a_click_with_a_look_open_is_the_looks(cx: &mut TestAppContext) {
+    let mut desk = Desk::open_with(cx, DERIVATION, ROWS).await;
+    let formula = desk.formula();
+    // The first letter of the first of its three rows.
+    let sign = point(
+        formula.left() + px(4.),
+        formula.top() + formula.size.height / 6.,
+    );
+    desk.click(sign);
+    let asked = desk.asked();
+    let is_asking = |desk: &mut Desk| {
+        let asked = asked.clone();
+        desk.cx.read(|cx| asked.read(cx).question.is_some())
+    };
+    assert!(is_asking(&mut desk), "without a look the click asks");
+    desk.keys("escape");
+
+    desk.point_at(sign + point(px(9.), px(0.)));
+    desk.point_at(sign);
+    desk.space(true);
+    desk.wait(Duration::from_secs(3));
+    desk.keys("enter");
+    desk.space(false);
+    let note = desk.note.clone();
+    let has_look = |desk: &mut Desk| {
+        note.read_with(desk.cx, |note, _| {
+            markdown_live_preview::has_page_layer(note, markdown_live_preview::LayerOwner::Study)
+        })
+    };
+    assert!(has_look(&mut desk), "the look is kept open");
+    desk.click(sign);
+    assert!(!is_asking(&mut desk), "only the look answers");
 }

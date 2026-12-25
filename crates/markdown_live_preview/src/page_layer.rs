@@ -151,6 +151,11 @@ pub fn is_note_partly_off_page(editor: &Entity<Editor>, cx: &App) -> bool {
             })
 }
 
+/// Whether the layer of `owner` has something on the note now.
+pub fn has_page_layer(editor: &Editor, owner: LayerOwner) -> bool {
+    layers(editor).0[owner as usize].is_some()
+}
+
 /// The editors of notes, open or gone, for [`note_editors`].
 #[derive(Default)]
 pub(crate) struct NoteEditors(Vec<WeakEntity<Editor>>);

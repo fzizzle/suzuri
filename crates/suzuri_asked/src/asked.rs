@@ -20,8 +20,8 @@ use gpui::{
 use language::TransactionId;
 use markdown_live_preview::{
     FormulaText, LayerElements, LayerOwner, PageLayer, TextPart, Thing, formulas_on_page,
-    is_note_partly_off_page, light_formulas, reading::is_reading, set_layer_formulas,
-    set_page_layer,
+    has_page_layer, is_note_partly_off_page, light_formulas, reading::is_reading,
+    set_layer_formulas, set_page_layer,
 };
 use math_render::MathStyle;
 use multi_buffer::{Anchor, ToOffset as _};
@@ -1119,9 +1119,11 @@ impl NoteAsked {
         let is_on_page = self
             .editor
             .read_with(cx, |editor, _| {
-                editor
-                    .drawn_text()
-                    .is_some_and(|drawn| drawn.is_hovered(window))
+                // With a look of study open, the click is the look's.
+                !has_page_layer(editor, LayerOwner::Study)
+                    && editor
+                        .drawn_text()
+                        .is_some_and(|drawn| drawn.is_hovered(window))
             })
             .unwrap_or(false);
         self.pressed_at = (is_plain && is_on_page).then_some(event.position);
