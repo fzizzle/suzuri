@@ -20,7 +20,8 @@ pub(crate) fn save(
     path: Arc<RelPath>,
     cx: &mut App,
 ) -> Option<Task<Result<(Arc<File>, Option<MTime>)>>> {
-    let store = KeptVersions::store(cx).filter(|_| suzuri_kept::is_note(path.as_std_path()))?;
+    let (store, _) =
+        KeptVersions::store(cx).filter(|_| suzuri_kept::is_note(path.as_std_path()))?;
     let page = buffer.entity_id().as_u64();
     let buffer = buffer.read(cx);
     let text = buffer.text_snapshot();

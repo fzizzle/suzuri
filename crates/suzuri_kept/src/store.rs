@@ -1,13 +1,15 @@
 //! The folder of kept versions. Each note has a folder in it, and each version is a file whose name
 //! says when and why it was kept.
 
+use crate::{join, save::where_it_leads};
 use anyhow::{Context as _, Result};
-use chrono::{DateTime, Local, NaiveDateTime};
+use chrono::{DateTime, Local, NaiveDateTime, TimeDelta};
 use collections::{HashMap, HashSet};
-use fs::{Fs, RemoveOptions};
+use fs::{Fs, RemoveOptions, RenameOptions};
 use futures::{StreamExt as _, lock::Mutex};
 use sha2::{Digest as _, Sha256};
 use std::{
+    collections::VecDeque,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -19,8 +21,15 @@ const OF_NOTE: &str = ".note";
 const UNTOLD: &str = ".untold ";
 /// Stands before the name of a text that is being written over in its file at this moment.
 const WRITTEN_OVER: &str = ".written over ";
+const KEPT_FOR: TimeDelta = TimeDelta::days(90);
+/// In bytes, all notes together.
+const KEPT_AT_MOST: u64 = 200 * 1024 * 1024;
+/// After so long without its page, it is not known any more what a note had.
+const SEEN_FOR: TimeDelta = TimeDelta::days(365);
 /// Has the folders in which a file can be left behind, a line each.
 const FOLDERS: &str = ".folders";
+/// Has the text of each note that was in its file last, for the next start.
+const SEEN: &str = ".seen";
 /// So many of the last versions are looked through for what is to be kept.
 const LOOKED_THROUGH: usize = 20;
 
@@ -31,17 +40,44 @@ pub enum Why {
     CameWhileSaving,
     /// It was on the disk beside the note after the program ended in the middle of saving.
     LeftBehind,
+    /// The page followed its file, or was joined with it, and this was on it.
+    GaveWay,
+    /// Undo took it off the page, and somebody else had written it.
+    Undone,
+    /// The note was deleted somewhere else, with the page still open.
+    Deleted,
+    /// It was asked about, and then the file had yet another version.
+    Replaced,
+    /// It was in the file when Suzuri saw it last, and the file was changed since.
+    WhileClosed,
+    /// It was not saved, and its page could not be opened again.
+    NotOpened,
 }
 
 impl Why {
-    fn words(self) -> &'static str {
+    pub fn words(self) -> &'static str {
         match self {
             Self::CameWhileSaving => "came while saving",
             Self::LeftBehind => "left when Suzuri ended",
+            Self::GaveWay => "before a change from elsewhere",
+            Self::Undone => "taken out by undo",
+            Self::Deleted => "deleted elsewhere",
+            Self::Replaced => "not answered",
+            Self::WhileClosed => "changed while closed",
+            Self::NotOpened => "unsaved",
         }
     }
 
-    const ALL: [Self; 2] = [Self::CameWhileSaving, Self::LeftBehind];
+    const ALL: [Self; 8] = [
+        Self::CameWhileSaving,
+        Self::LeftBehind,
+        Self::GaveWay,
+        Self::Undone,
+        Self::Deleted,
+        Self::Replaced,
+        Self::WhileClosed,
+        Self::NotOpened,
+    ];
 
     fn of(path: &Path) -> Option<Self> {
         let name = path.file_stem()?.to_string_lossy();
@@ -81,16 +117,32 @@ pub struct Store {
 
 /// What was put into the file of a note last, and by which page.
 #[derive(Default)]
-pub(crate) struct LastSaved(Option<(u64, String)>);
+pub(crate) struct LastSaved {
+    page: u64,
+    text: String,
+    /// The texts from which that one was made here, one after the other.
+    before: VecDeque<String>,
+}
 
 impl LastSaved {
-    pub(crate) fn set(&mut self, page: u64, text: &[u8]) {
-        self.0 = Some((page, hash(text)));
+    /// `expected` is what the page took to be in the file before.
+    pub(crate) fn set(&mut self, page: u64, text: &str, expected: &str) {
+        const AT_MOST: usize = 100;
+
+        let expected = hash(expected.as_bytes());
+        if expected != self.text {
+            self.before.clear();
+        }
+        self.before.push_back(expected);
+        if self.before.len() > AT_MOST {
+            self.before.pop_front();
+        }
+        self.page = page;
+        self.text = hash(text.as_bytes());
     }
 
-    pub(crate) fn is(&self, page: u64, text: &[u8]) -> bool {
-        let last = self.0.as_ref();
-        last.is_some_and(|(by, last)| *by == page && *last == hash(text))
+    pub(crate) fn is(&self, page: u64, text: &str) -> bool {
+        self.page == page && self.text == hash(text.as_bytes())
     }
 }
 
@@ -244,6 +296,196 @@ impl Store {
             marks.iter().any(|name| mark.ends_with(name))
         });
         Ok(kept)
+    }
+
+    /// Whether `new` was written in another window of this program, by somebody who had `old` before
+    /// them. What it lacks was taken away on purpose.
+    async fn is_from_here(&self, fs: &dyn Fs, note: &Path, old: &str, new: &str) -> bool {
+        let Ok(file) = where_it_leads(fs, note).await else {
+            return false;
+        };
+        let last_saved = self.last_saved(&file).await;
+        let last_saved = last_saved.lock().await;
+        last_saved.text == hash(new.as_bytes()) && last_saved.before.contains(&hash(old.as_bytes()))
+    }
+
+    /// Keeps `old` if something of it is not in `new`, which is to take its place.
+    pub async fn keep_before(
+        &self,
+        fs: &dyn Fs,
+        note: &Path,
+        old: &str,
+        new: &str,
+        why: Why,
+    ) -> Result<Option<Kept>> {
+        let missing = join::gives_way(old, new);
+        if missing.is_empty() || self.is_from_here(fs, note, old, new).await {
+            return Ok(None);
+        }
+        let kept = self.keep(fs, note, old.as_bytes(), Some(&missing), why);
+        kept.await.map(Some)
+    }
+
+    fn seen_path(&self, note: &Path, extension: &str) -> PathBuf {
+        let name = format!("{}.{extension}", hash_of_path(note));
+        self.folder.join(SEEN).join(name)
+    }
+
+    /// Notes down what the file has. Not flushed, as it is done with every saving.
+    pub async fn remember(&self, fs: &dyn Fs, note: &Path, text: &str) -> Result<()> {
+        fs.create_dir(&self.folder.join(SEEN)).await?;
+        let path = self.seen_path(note, "file");
+        fs.atomic_write(path, text.to_string()).await
+    }
+
+    async fn seen(&self, fs: &dyn Fs, note: &Path, extension: &str) -> Result<Option<String>> {
+        let path = self.seen_path(note, extension);
+        if !fs.is_file(&path).await {
+            return Ok(None);
+        }
+        fs.load(&path).await.map(Some)
+    }
+
+    /// The student was asked about `theirs`, or answered (None). Another version that was asked
+    /// about before is kept, if something of it is neither there nor on the `page`.
+    pub async fn ask_about(
+        &self,
+        fs: &dyn Fs,
+        note: &Path,
+        theirs: Option<&str>,
+        page: &str,
+    ) -> Result<Option<Kept>> {
+        let mut kept = None;
+        if let Some(before) = self.seen(fs, note, "asked").await? {
+            let mut missing = join::gives_way(&before, page);
+            // What was in the file from the beginning was taken away here.
+            for known in [theirs, self.seen(fs, note, "file").await?.as_deref()] {
+                let not_known = join::gives_way(&before, known.unwrap_or_default());
+                missing.retain(|paragraph| not_known.contains(paragraph));
+            }
+            if !missing.is_empty() {
+                let text = before.as_bytes();
+                let keep = self.keep(fs, note, text, Some(&missing), Why::Replaced);
+                kept = Some(keep.await?);
+            }
+            if theirs.is_none() {
+                remove(fs, &self.seen_path(note, "asked")).await?;
+            }
+        }
+        if let Some(theirs) = theirs {
+            fs.create_dir(&self.folder.join(SEEN)).await?;
+            let path = self.seen_path(note, "asked");
+            fs.atomic_write(path, theirs.to_string()).await?;
+        }
+        Ok(kept)
+    }
+
+    /// A page of the note was opened. What the file had when it was seen last can be gone from it.
+    /// Resolves to all that nobody was told of.
+    pub async fn opened(
+        &self,
+        fs: &dyn Fs,
+        note: &Path,
+        file: &str,
+        page: &str,
+    ) -> Result<Vec<Kept>> {
+        for (extension, why) in [("asked", Why::Replaced), ("file", Why::WhileClosed)] {
+            let Some(seen) = self.seen(fs, note, extension).await? else {
+                continue;
+            };
+            let mut missing = join::gives_way(&seen, file);
+            let not_on_page = join::gives_way(&seen, page);
+            missing.retain(|paragraph| not_on_page.contains(paragraph));
+            if !missing.is_empty() && !self.is_from_here(fs, note, &seen, file).await {
+                let keep = self.keep(fs, note, seen.as_bytes(), Some(&missing), why);
+                keep.await?;
+            }
+        }
+        self.remember(fs, note, file).await?;
+        remove(fs, &self.seen_path(note, "asked")).await?;
+        self.untold(fs, note).await
+    }
+
+    /// The versions of a note go along with it to its new name.
+    /// Resolves to whether there were any.
+    pub async fn note_moved(&self, fs: &dyn Fs, old: &Path, new: &Path) -> Result<bool> {
+        let _change = self.changes.lock().await;
+        for extension in ["asked", "file"] {
+            let path = self.seen_path(old, extension);
+            if fs.is_file(&path).await {
+                let options = RenameOptions {
+                    overwrite: true,
+                    ..Default::default()
+                };
+                let new = self.seen_path(new, extension);
+                fs.rename(&path, &new, options).await?;
+            }
+        }
+        let (old_folder, new_folder) = (self.folder_of(old), self.folder_of(new));
+        if fs.is_dir(&old_folder).await && !fs.is_dir(&new_folder).await {
+            fs.rename(&old_folder, &new_folder, Default::default())
+                .await?;
+            let new = new.to_string_lossy().into_owned();
+            fs.atomic_write(new_folder.join(OF_NOTE), new).await?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Such a file is not a note of its own.
+    pub fn is_kept(&self, path: &Path) -> bool {
+        path.starts_with(&self.folder)
+    }
+
+    /// Where a version is after its note has moved.
+    pub fn moved(&self, kept: &Kept, new: &Path) -> Kept {
+        let name = kept.path.file_name().unwrap_or_default();
+        Kept {
+            note: new.to_path_buf(),
+            path: self.folder_of(new).join(name),
+        }
+    }
+
+    /// Removes the oldest versions when they are older than a season or take too much room. Never
+    /// the last one of a note, and never one that nobody was told of.
+    pub(crate) async fn tidy(&self, fs: &dyn Fs, now: DateTime<Local>) -> Result<()> {
+        let _change = self.changes.lock().await;
+        let mut all = Vec::new();
+        let mut size = 0;
+        for note in self.notes(fs).await? {
+            let untold = self.untold(fs, &note).await?;
+            for (index, kept) in self.versions(fs, &note).await?.into_iter().enumerate() {
+                let length = fs.metadata(&kept.path).await?.map_or(0, |file| file.len);
+                size += length;
+                if index > 0 && !untold.contains(&kept) {
+                    all.push((kept.when(), length, kept));
+                }
+            }
+        }
+        all.sort_by_key(|(when, ..)| *when);
+        for (when, length, kept) in all {
+            // One with a name that somebody changed has no time, and stays.
+            let Some(when) = when else {
+                continue;
+            };
+            let is_old = now.signed_duration_since(when) > KEPT_FOR;
+            if !is_old && size <= KEPT_AT_MOST {
+                break;
+            }
+            remove(fs, &kept.path).await?;
+            size -= length;
+        }
+
+        let seen = self.folder.join(SEEN);
+        for name in names_in(fs, &seen).await? {
+            let path = seen.join(name);
+            let written = fs.metadata(&path).await?.map(|file| file.mtime);
+            let written = written.map(|time| DateTime::<Local>::from(time.timestamp_for_user()));
+            if written.is_some_and(|written| now.signed_duration_since(written) > SEEN_FOR) {
+                remove(fs, &path).await?;
+            }
+        }
+        Ok(())
     }
 
     /// Of all notes, for the start of the program.

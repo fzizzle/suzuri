@@ -60,10 +60,7 @@ fn kept_texts(fs: &FakeFs) -> Vec<String> {
     let files = fs.files().into_iter();
     files
         .filter(|path| path.starts_with(STORE))
-        .filter(|path| {
-            let name = path.file_name().unwrap().to_str().unwrap();
-            !name.starts_with('.')
-        })
+        .filter(|path| !path.to_string_lossy().contains("/."))
         .map(|path| text_of(fs, &path))
         .collect()
 }
@@ -105,7 +102,7 @@ async fn what_no_page_has_seen_is_kept(cx: &mut TestAppContext) {
             assert_eq!(kept.why(), Some(Why::CameWhileSaving));
             assert!(kept.when().is_some());
             let untold = store.all_untold(fs.as_ref()).await.unwrap();
-            assert_eq!(untold, [kept.clone()]);
+            assert_eq!(untold, std::slice::from_ref(&kept));
             store.mark_told(fs.as_ref(), &kept).await.unwrap();
             assert_eq!(store.all_untold(fs.as_ref()).await.unwrap(), []);
         }
@@ -162,6 +159,61 @@ async fn a_full_disk_changes_nothing(cx: &mut TestAppContext) {
         assert_eq!(text_of(&fs, NOTE.as_ref()), THEIRS);
         assert_eq!(files_beside(&fs), 0);
     }
+}
+
+/// Old versions go, but never the last one of a note, and never one that nobody was told of.
+#[gpui::test]
+async fn old_versions_are_tidied_away(cx: &mut TestAppContext) {
+    let fs = disk(cx, OLD).await;
+    let store = Store::new(STORE.into());
+    let mut kept = Vec::new();
+    for (note, text) in [
+        (NOTE, "one"),
+        (NOTE, "two"),
+        (NOTE, "three"),
+        ("/notes/other.md", "four"),
+    ] {
+        let keep = store.keep(
+            fs.as_ref(),
+            note.as_ref(),
+            text.as_bytes(),
+            None,
+            Why::GaveWay,
+        );
+        kept.push(keep.await.unwrap());
+    }
+    for kept in &kept[1..] {
+        store.mark_told(fs.as_ref(), kept).await.unwrap();
+    }
+    let now = Local::now();
+    store
+        .tidy(fs.as_ref(), now + chrono::TimeDelta::days(89))
+        .await
+        .unwrap();
+    assert_eq!(kept_texts(&fs).len(), 4);
+    store
+        .tidy(fs.as_ref(), now + chrono::TimeDelta::days(91))
+        .await
+        .unwrap();
+    assert_eq!(kept_texts(&fs), ["one", "three", "four"]);
+}
+
+/// What was in the file when Suzuri saw it last, and what it has now.
+#[gpui::test]
+async fn what_a_file_lost_while_closed_is_kept(cx: &mut TestAppContext) {
+    let fs = disk(cx, OLD).await;
+    let (fs, note) = (fs.as_ref(), Path::new(NOTE));
+    save_page(fs, &cx.executor(), Some(OLD)).await.unwrap();
+    let store = Store::new(STORE.into());
+    assert_eq!(store.opened(fs, note, OURS, OURS).await.unwrap(), []);
+    // The page came back with its own text, and has everything.
+    assert_eq!(store.opened(fs, note, THEIRS, OURS).await.unwrap(), []);
+    let kept = store.opened(fs, note, OLD, OLD).await.unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].why(), Some(Why::WhileClosed));
+    assert_eq!(text_of(fs, &kept[0].path), THEIRS);
+    store.mark_told(fs, &kept[0]).await.unwrap();
+    assert_eq!(store.opened(fs, note, OLD, OLD).await.unwrap(), []);
 }
 
 /// The program may stop between any two steps. Before the next start there is an old version in the

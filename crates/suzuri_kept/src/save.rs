@@ -146,13 +146,29 @@ pub async fn save(
         new: &new,
         last_saved: &last_saved,
     };
-    let saved = saving.run().await?;
-    last_saved.set(new.page, &bytes);
+    let mut saved = saving.run().await?;
+    last_saved.set(new.page, &new.text, new.expected_text());
+    drop(last_saved);
+    note_down(fs, store, note, &new.text, &mut saved).await;
     Ok(saved)
 }
 
+/// The note is saved, whatever comes of this.
+async fn note_down(fs: &dyn Fs, store: &Store, note: &Path, text: &str, saved: &mut Saved) {
+    match store.ask_about(fs, note, None, text).await {
+        Ok(Some(kept)) => {
+            saved.kept.get_or_insert(kept);
+        }
+        Ok(None) => {}
+        Err(error) => log::error!("a version that was asked about is still to be kept: {error:#}"),
+    }
+    if let Err(error) = store.remember(fs, note, text).await {
+        log::error!("the text of {note:?} will not be known after a restart: {error:#}");
+    }
+}
+
 /// A link stays, and the file it leads to is written.
-async fn where_it_leads(fs: &dyn Fs, note: &Path) -> Result<PathBuf> {
+pub(crate) async fn where_it_leads(fs: &dyn Fs, note: &Path) -> Result<PathBuf> {
     let mut path = note.to_path_buf();
     // As many as the system follows.
     for _ in 0..40 {
@@ -181,7 +197,8 @@ struct Saving<'a> {
 
 impl Saving<'_> {
     fn unseen_in(&self, old: &[u8]) -> Unseen {
-        if self.last_saved.is(self.new.page, old) {
+        let old_text = self.new.format.read(old);
+        if old_text.is_some_and(|old| self.last_saved.is(self.new.page, &old)) {
             Unseen::AsExpected
         } else {
             self.new.unseen_in(old)
