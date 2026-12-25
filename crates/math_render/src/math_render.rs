@@ -38,6 +38,7 @@ mod literal_text;
 mod number_check;
 mod open_row;
 mod pieces;
+mod relations;
 mod row_places;
 mod sign_places;
 mod units;
@@ -47,6 +48,7 @@ pub use equation_numbers::{NUMBER_GAP_EM, NumbersPlace};
 pub use number_check::{NumberMismatch, check_numbers, count_checked_pairs};
 pub use open_row::{Caret, DrawnRow, OpenRows, RowKind, WrittenRow, draw_row, rows_to_open};
 pub use pieces::{Area, Pieces, Sign, cut};
+pub use relations::{BOX_EM, FirstRow, Redrawn, Relation, cut_at_relations, is_chain, without_box};
 pub use row_places::RowPlace;
 pub use sign_places::{DrawnSign, Letter, sign_places, source_position};
 
@@ -129,6 +131,7 @@ pub struct RenderedMath {
     /// bottom. Empty when the formula has no rows, or they cannot be told
     /// apart in the drawing.
     pub rows: Vec<RowPlace>,
+    pub first_row: FirstRow,
     /// The part of the picture behind the formula with its numbers. Only a
     /// display formula has an edge of the page to put them at.
     pub numbers: Option<NumbersPlace>,
@@ -191,10 +194,12 @@ fn render_weighted(
         numbers: split.map(|(_, left)| NumbersPlace {
             left_em: left as f32,
             right_em: picture_width_em,
+            baseline_em: equation_numbers::first_baseline(&display_list, left) + edge,
         }),
         height_em: display_list.height as f32 + edge,
         depth_em: display_list.depth as f32 + edge,
         rows: rows_in_picture(source, &root, &display_list),
+        first_row: relations::first_row(source, &root, &display_list),
     })
 }
 

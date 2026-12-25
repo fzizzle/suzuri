@@ -174,6 +174,36 @@ fn a_reason_in_the_text_makes_a_step() {
 }
 
 #[test]
+fn a_reason_is_found_where_it_stands() {
+    let said = |text: &str, why: &str, is_below: bool| {
+        let copies = ["\\begin{aligned} a &= b ", " &= c \\end{aligned}"];
+        let formula = "$$\\begin{aligned} a &= b \\\\ &= c \\end{aligned}$$";
+        let (note, under) = if is_below {
+            (format!("{formula}\n{text}\n"), r#", "under": 2"#)
+        } else {
+            (format!("{text}\n{formula}\n"), "")
+        };
+        let more = format!(r#", "why": {}{under}"#, serde_json::json!(why));
+        let study = read(&note, &entries(&[(copies[0], ""), (copies[1], &more)]));
+        let step = study.steps.first()?;
+        Some(note[step.said.clone()?].to_string())
+    };
+    let told = |text: &str| Some(text.to_string());
+    // Capitals, spaces and the end of the sentence do not matter.
+    let text = "First PUT it\n> in: then go on.";
+    for why in ["put it in.", "Put  it in:", "put it in"] {
+        assert_eq!(said(text, why, true), told("PUT it\n> in"), "{why}");
+        assert_eq!(said(text, why, false), told("PUT it\n> in"), "{why}");
+    }
+    assert_eq!(said(text, "put it on", true), None);
+    assert_eq!(said(text, "Go on.", true), told("go on"));
+    // The nearest of two.
+    let twice = "Add Ä. Then add ä.";
+    assert_eq!(said(twice, "add ä", true), told("Add Ä"));
+    assert_eq!(said(twice, "add ä", false), told("add ä"));
+}
+
+#[test]
 fn a_reason_that_was_changed_or_cut_off_by_a_heading_shows_nothing() {
     let rows = [("a + b = 0", ""), ("a = -b", r#", "why": "Move it.""#)];
     let file = entries(&rows);

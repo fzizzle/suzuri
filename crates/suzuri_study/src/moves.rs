@@ -8,6 +8,7 @@
 //! in the page's own picture of the formula.
 
 use std::{
+    cmp::Ordering,
     collections::{BTreeMap, BTreeSet},
     hash::{DefaultHasher, Hash as _, Hasher as _},
     ops::Range,
@@ -15,7 +16,7 @@ use std::{
 };
 
 use gpui::{Bounds, Corners, Hsla, Pixels, Point, SharedString, point, px, size};
-use math_render::{Area, Pieces};
+use math_render::{Area, Pieces, RowPlace};
 
 /// Times in milliseconds from when the look opened, or turned to another row.
 const COVER: Range<f32> = 0.0..120.;
@@ -84,6 +85,8 @@ pub(crate) struct Mark {
 pub(crate) struct Cut {
     pub(crate) pieces: Pieces,
     pub(crate) marks: Vec<Mark>,
+    /// Where the lines are that the page has cut one row of the note into.
+    pub(crate) lines: Vec<RowPlace>,
 }
 
 /// One of the two rows of a step, where the page has it.
@@ -159,6 +162,26 @@ impl Side {
             at(area.left_em, area.top_em),
             at(area.right_em, area.bottom_em),
         )
+    }
+
+    /// In which of the lines of its row a sign is.
+    pub(crate) fn line_of(&self, sign: usize) -> usize {
+        let area = self.cut.pieces.signs[sign].area;
+        let middle = (area.top_em + area.bottom_em) / 2.;
+        let lines = &self.cut.lines;
+        lines
+            .iter()
+            .position(|line| middle < line.bottom_em)
+            .unwrap_or(lines.len().saturating_sub(1))
+    }
+
+    /// The relation that a line after the first begins with.
+    fn start_of(&self, line: usize) -> Option<Bounds<f32>> {
+        self.signs
+            .iter()
+            .filter(|&&sign| self.line_of(sign) == line)
+            .map(|&sign| self.sign_box(sign))
+            .min_by(|a, b| a.left().total_cmp(&b.left()))
     }
 
     pub(crate) fn box_of(&self, signs: &[usize]) -> Option<Bounds<f32>> {
@@ -403,7 +426,7 @@ pub(crate) fn mix(from: Hsla, to: Hsla, how_much: f32) -> Hsla {
 impl Plan {
     /// `leaves_left_unsaid`: the row begins with its equals sign, so what stands left of it in
     /// the row above stays there. `fades`: nothing may travel. `has_text_between`: something of
-    /// the note stands between the two rows.
+    /// the note stands between the two rows. `room`: from where to where the row above may reach.
     pub(crate) fn new(
         above: &Side,
         target: &Side,
@@ -411,6 +434,7 @@ impl Plan {
         fades: bool,
         has_text_between: bool,
         line_height: f32,
+        room: Range<f32>,
     ) -> Self {
         let equals_of = |side: &Side| {
             side.signs
@@ -503,7 +527,15 @@ impl Plan {
                 .flatten(),
         );
 
-        let down = how_far_down(above, target, above_axis, target_axis, &copied, &pairs);
+        let down = how_far_down(
+            above,
+            target,
+            above_axis,
+            target_axis,
+            &copied,
+            &pairs,
+            room,
+        );
         let are_moves = moved(above, target, above_axis, target_axis, &pairs);
 
         let looks = |side: &Side, signs: &[usize]| {
@@ -526,8 +558,8 @@ impl Plan {
                 continue;
             };
             let start = start + down;
-            let is_same =
-                looks(above, a) == looks(target, b) && (above.per_em - target.per_em).abs() < 0.01;
+            let looks_same = looks(above, a) == looks(target, b);
+            let is_same = looks_same && (above.per_em - target.per_em).abs() < 0.01;
             let to = if is_same {
                 None
             } else {
@@ -539,8 +571,9 @@ impl Plan {
                 1.
             };
             let by = end.center() - start.center();
-            // What is only carried along with the row is not lit.
-            let is_lit = is_move || !is_same;
+            // What is only carried along with the row is not lit, nor what is a little larger there:
+            // no two formulas are of quite the same size once they are on the dots of the screen.
+            let is_lit = is_move || !looks_same;
             let traveller = Traveller {
                 is_lit,
                 from,
@@ -627,6 +660,11 @@ impl Plan {
             trails,
             fades,
         }
+    }
+
+    /// What is covered until then.
+    pub(crate) fn reach(&self) -> Bounds<f32> {
+        self.target_cover
     }
 
     /// When the shapes are those of the row itself.
@@ -850,7 +888,8 @@ impl Plan {
 }
 
 /// How far the row above comes down: so that its equals sign comes to stand where that of the
-/// row is, or else what both have, or else its middle.
+/// row is, or else what both have, or else its middle. Where that would put a part of it out of
+/// `room`, it comes straight down.
 fn how_far_down(
     above: &Side,
     target: &Side,
@@ -858,6 +897,7 @@ fn how_far_down(
     target_axis: Option<Bounds<f32>>,
     copied: &[usize],
     pairs: &[(String, Vec<usize>, Vec<usize>, bool)],
+    room: Range<f32>,
 ) -> Point<f32> {
     let by = match (above_axis, target_axis) {
         (Some(above), Some(target)) => target.center() - above.center(),
@@ -875,6 +915,12 @@ fn how_far_down(
         }
     };
     let mut by = point(by.x.round(), by.y.round());
+    let is_out = above
+        .box_of(copied)
+        .is_some_and(|copy| copy.left() + by.x < room.start || copy.right() + by.x > room.end);
+    if is_out {
+        by.x = 0.;
+    }
     // Under a tall neighbour it stands a hair lower, so that the two do not touch: a fraction
     // under a fraction, or a row taller than the one it came down to.
     let clear = 0.15 * above.per_em;
@@ -896,8 +942,12 @@ fn how_far_down(
     by
 }
 
+/// How far on in its row a piece is, whether that is right of the relation, and its level.
+type Standing = ((usize, f32), Option<bool>, Option<i32>);
+
 /// Which pieces moved, and were not only carried along as the row closed up or made room: those
-/// that crossed the equals sign, went into or out of a power or a fraction, or changed places.
+/// that crossed the equals sign, went into or out of a power or a fraction, or changed places. Where
+/// the page has cut a row, a piece is where it would be in one line.
 fn moved(
     above: &Side,
     target: &Side,
@@ -907,8 +957,13 @@ fn moved(
 ) -> Vec<bool> {
     let place = |side: &Side, axis: Option<Bounds<f32>>, signs: &[usize]| {
         let around = side.box_of(signs)?.center();
-        let axis = axis.map(|axis| axis.center());
-        let is_right = axis.map(|axis| around.x > axis.x);
+        let line = signs.first().map_or(0, |&sign| side.line_of(sign));
+        let is_further = line > 0;
+        let axis = axis.map(|axis| {
+            let start = side.start_of(line).filter(|_| is_further);
+            start.unwrap_or(axis).center()
+        });
+        let is_right = axis.map(|axis| is_further || around.x > axis.x);
         // Above the line of the row, on it or below it.
         let level = axis.map(|axis| {
             let off = (around.y - axis.y) / side.per_em;
@@ -920,23 +975,24 @@ fn moved(
                 0
             }
         });
-        Some((around.x, is_right, level))
+        Some(((line, around.x), is_right, level))
     };
     let places = pairs
         .iter()
         .map(|(_, a, b, _)| Some((place(above, above_axis, a)?, place(target, target_axis, b)?)))
         .collect::<Vec<_>>();
-    let changed = |(from, to): &(
-        (f32, Option<bool>, Option<i32>),
-        (f32, Option<bool>, Option<i32>),
-    )| { from.1 != to.1 || from.2 != to.2 };
+    let changed = |(from, to): &(Standing, Standing)| from.1 != to.1 || from.2 != to.2;
     places
         .iter()
         .map(|mine| {
             mine.is_some_and(|mine| {
                 changed(&mine)
                     || places.iter().flatten().any(|other| {
-                        !changed(other) && (mine.0.0 - other.0.0) * (mine.1.0 - other.1.0) < 0.
+                        let before = mine.0.0.partial_cmp(&other.0.0);
+                        let after = mine.1.0.partial_cmp(&other.1.0);
+                        !changed(other)
+                            && before.is_some_and(|order| after == Some(order.reverse()))
+                            && before != after
                     })
             })
         })
@@ -1049,6 +1105,20 @@ fn trails(
             continue;
         };
         // Pieces that went together have one line.
+        // Where the page has cut a row, a line would go through the other part of it.
+        let is_behind = |side: &Side, signs: &[usize], around: Bounds<f32>, order: Ordering| {
+            let line = signs.first().map_or(0, |&sign| side.line_of(sign));
+            side.signs.iter().any(|&sign| {
+                let other = side.sign_box(sign);
+                side.line_of(sign).cmp(&line) == order
+                    && other.left() < around.right()
+                    && other.right() > around.left()
+            })
+        };
+        if is_behind(above, a, from, Ordering::Greater) || is_behind(target, b, to, Ordering::Less)
+        {
+            continue;
+        }
         let is_told = taken
             .iter()
             .any(|other| other.intersects(&to) || (other.center().x - to.center().x).abs() < 4.);

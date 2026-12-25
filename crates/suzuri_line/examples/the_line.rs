@@ -3,6 +3,7 @@
 //! pictures.
 
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
@@ -65,7 +66,23 @@ fn main() -> Result<()> {
     paths::set_custom_data_dir(&data.path().to_string_lossy());
     let wide = size(px(1280.), px(800.));
     if only.as_deref() == Some("cost") {
-        return Stage::new("cost", "Suzuri Dark", wide, &output, 600)?.measure();
+        // The files that are no notes should cost next to nothing.
+        for files in [0, 10_000] {
+            println!("{files} files that are no notes");
+            Stage::new("cost", "Suzuri Dark", wide, &output, 600, files)?.measure()?;
+        }
+        return Ok(());
+    }
+    for (name, theme, width) in [
+        ("files-night", "Suzuri Dark", 1320.),
+        ("files-day", "Suzuri Light", 1320.),
+        ("files-narrow", "Suzuri Dark", 560.),
+    ] {
+        if only.as_ref().is_none_or(|only| only == name) {
+            let notes = invented::NOTES.len();
+            let dimensions = size(px(width), px(800.));
+            Stage::new(name, theme, dimensions, &output, notes, 0)?.play_files()?;
+        }
     }
     for (name, theme, dimensions) in [
         ("night", "Suzuri Dark", wide),
@@ -76,7 +93,7 @@ fn main() -> Result<()> {
         if only.as_ref().is_some_and(|only| only != name) {
             continue;
         }
-        Stage::new(name, theme, dimensions, &output, invented::NOTES.len())?.play()?;
+        Stage::new(name, theme, dimensions, &output, invented::NOTES.len(), 0)?.play()?;
     }
     Ok(())
 }
@@ -97,6 +114,7 @@ impl Stage {
         dimensions: Size<Pixels>,
         output: &Path,
         notes: usize,
+        files: usize,
     ) -> Result<Self> {
         let mut cx = HeadlessAppContext::with_platform(
             gpui_platform::bench_text_system(),
@@ -179,6 +197,17 @@ impl Stage {
             }
             fs.insert_file(path!("/course/Heat/Exercise 4.md"), OPEN.into())
                 .await;
+            let mut folders = HashSet::new();
+            for (folder, name) in invented::files()
+                .into_iter()
+                .chain(invented::many_files(files))
+            {
+                let path = Path::new(path!("/course")).join(folder);
+                if folders.insert(path.clone()) {
+                    fs.create_dir(&path).await?;
+                }
+                fs.insert_file(path.join(name), Vec::new()).await;
+            }
             anyhow::Ok(())
         })?;
         let scanned = project.update(&mut cx, |project, cx| {
@@ -204,7 +233,7 @@ impl Stage {
 
     fn play(mut self) -> Result<()> {
         // An empty window first.
-        self.dispatch(suzuri_line::Open)?;
+        self.dispatch(suzuri_line::Open::default())?;
         self.wait(700)?;
         self.shot("empty")?;
         self.type_text("hoop stress")?;
@@ -224,7 +253,7 @@ impl Stage {
         }
         self.wait(600)?;
         self.shot("page")?;
-        self.dispatch(suzuri_line::Open)?;
+        self.dispatch(suzuri_line::Open::default())?;
         self.wait(100)?;
         self.shot("opening")?;
         self.wait(700)?;
@@ -259,7 +288,7 @@ impl Stage {
         self.press("escape")?;
         self.wait(700)?;
         self.shot("back")?;
-        self.dispatch(suzuri_line::Open)?;
+        self.dispatch(suzuri_line::Open::default())?;
         self.wait(500)?;
         self.type_text("how stiff is the rod")?;
         self.wait(700)?;
@@ -271,9 +300,40 @@ impl Stage {
         self.shot("arrived")?;
         self.wait(2500)?;
         self.shot("light-gone")?;
-        self.dispatch(suzuri_line::Open)?;
+        self.dispatch(suzuri_line::Open::default())?;
         self.wait(700)?;
         self.shot("way-back")?;
+        Ok(())
+    }
+
+    /// Files that are no notes, by their names.
+    fn play_files(mut self) -> Result<()> {
+        self.open_note()?;
+        self.dispatch(ToggleReadingMode)?;
+        self.wait(600)?;
+        for (typed, step) in [
+            ("weld", "note-and-files"),
+            ("calorimeter", "only-files"),
+            ("fin 40", "a-number"),
+            ("heat/fin", "a-way"),
+            ("fins:12", "a-line"),
+            ("fin", "many-pages"),
+        ] {
+            self.dispatch(suzuri_line::Open::default())?;
+            self.wait(500)?;
+            self.type_text(typed)?;
+            self.wait(900)?;
+            self.shot(step)?;
+            self.press("escape")?;
+            self.wait(600)?;
+        }
+        self.dispatch(suzuri_line::Open::default())?;
+        self.wait(500)?;
+        self.type_text("how stiff is the rod")?;
+        self.wait(700)?;
+        self.press("ctrl-enter")?;
+        self.wait(1200)?;
+        self.shot("beside")?;
         Ok(())
     }
 
@@ -297,7 +357,7 @@ impl Stage {
     /// beside the window, and is measured by itself.
     fn measure(mut self) -> Result<()> {
         self.open_note()?;
-        self.dispatch(suzuri_line::Open)?;
+        self.dispatch(suzuri_line::Open::default())?;
         self.wait(1500)?;
         let (mut keys, mut answers, mut pictures) = (Vec::new(), Vec::new(), Vec::new());
         for question in [
@@ -305,6 +365,8 @@ impl Stage {
             "PL^3/3EI",
             "the wall of the turbine",
             "wider",
+            "kiln",
+            "sheet from",
         ] {
             for letter in question.chars() {
                 let start = Instant::now();

@@ -2,8 +2,10 @@
 //! drawn without any window on the screen: what only the eye can judge. The sheet itself is written
 //! beside them.
 //!
-//! `cargo run -p suzuri_paper --example sheet_stills -- FOLDER [night|day|narrow]`, from inside the
-//! checkout, which it reads the assets from. It needs Pandoc and Typst on the PATH.
+//! `cargo run -p suzuri_paper --example sheet_stills -- FOLDER [night|day|narrow|book]`, from inside
+//! the checkout, which it reads the assets from. It needs Pandoc and Typst on the PATH, but not for
+//! `book`: covers over a derivation that is set like a page of a book, with a formula in it that
+//! the page has cut.
 
 #[cfg(target_os = "linux")]
 fn main() -> anyhow::Result<()> {
@@ -45,6 +47,31 @@ mod stills {
         ("beam.svg", include_str!("shelf/beam.svg")),
     ];
 
+    const TANK: &str = r"# Filling a tank
+
+Two pipes bring water in, and a little of it leaks away again.
+
+**Step 1.** Both pipes count:
+
+$$
+q = a + b \tag{1}
+$$
+
+**Step 2.** Put in what each of the two is:
+
+$$
+q = a + b = 1000 k + 2000 k + 3000 k + 4000 k = r + 5000 s + 6000 s + 7000 s + 8000 s \tag{2}
+$$
+
+**Step 3.** Only this is left:
+
+$$
+\boxed{q = 9 t}
+$$
+
+That is enough for the garden.
+";
+
     struct Desk {
         cx: HeadlessAppContext,
         window: WindowHandle<MultiWorkspace>,
@@ -59,6 +86,11 @@ mod stills {
                 .context("say which folder the stills go in")?,
         );
         let only = std::env::args().nth(2);
+        if only.as_deref().is_none_or(|only| only == "book") {
+            for (theme, name) in [("Suzuri Dark", "night"), ("Suzuri Light", "day")] {
+                book(theme, name, &folder)?;
+            }
+        }
         for (theme, name, window) in [
             ("Suzuri Dark", "night", size(px(1252.), px(800.))),
             ("Suzuri Light", "day", size(px(1252.), px(800.))),
@@ -114,6 +146,26 @@ mod stills {
             shot(&mut desk, "page-is-back")?;
             std::fs::remove_dir_all(made_up)?;
         }
+        Ok(())
+    }
+
+    fn book(theme: &'static str, name: &str, folder: &Path) -> Result<()> {
+        let made_up = folder.join(format!("book-{name}"));
+        std::fs::create_dir_all(&made_up)?;
+        let note = made_up.canonicalize()?.join("Tank.md");
+        std::fs::write(&note, TANK)?;
+        let window = size(px(1280.), px(560.));
+        let mut desk = Desk::open(theme, window, &made_up.join("sheets"))?;
+        desk.open_note(&note)?;
+        for covered in 0..4 {
+            if covered > 0 {
+                desk.dispatch(CoverThisStep)?;
+                desk.wait(500)?;
+            }
+            let image = desk.cx.capture_screenshot(desk.window.into())?;
+            image.save(folder.join(format!("book-{name}-{covered}-covered.png")))?;
+        }
+        std::fs::remove_dir_all(made_up)?;
         Ok(())
     }
 

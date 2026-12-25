@@ -243,4 +243,10 @@
       "cmd-k": null,
     },
   },
+  // SUZURI: this keymap keeps its own Cmd+P, which the line has by default.
+  {
+    "bindings": {
+      "cmd-p": ["zed::Unbind", "the_line::Open"],
+    },
+  },
 ]

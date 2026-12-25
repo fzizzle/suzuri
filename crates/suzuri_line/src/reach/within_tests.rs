@@ -1,0 +1,713 @@
+use fs::FakeFs;
+use gpui::{
+    Bounds, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, Pixels, ScrollDelta, ScrollEvent,
+    TestAppContext, VisualTestContext, point, px, size,
+};
+use language::{Language, LanguageConfig};
+use markdown_live_preview::{formulas_on_page, reading::ToggleReadingMode, text_on_page};
+use pdf_viewer::PdfViewer;
+use project::Project;
+use settings::SettingsStore;
+use util::path;
+use workspace::{AppState, MultiWorkspace, OpenOptions, Workspace};
+
+use super::*;
+use crate::reach::{
+    find::SheetExercise,
+    hold::Last,
+    invented::{
+        BOOK, BOOK_STUDY, LONG_NOTE, NOTE, NOTE_STUDY, PIPES, PIPES_STUDY, STEPS, STEPS_STUDY,
+        long_sheet, sheet,
+    },
+};
+
+const BALANCE: &str = "$$\\rho c";
+const WORDS: &str = "So the temperature falls";
+const NAMES: [&str; 3] = [
+    "within-reach-question",
+    "within-reach-book",
+    "within-reach-sheet",
+];
+
+struct Desk<'a> {
+    text: &'static str,
+    note: Entity<Editor>,
+    workspace: Entity<Workspace>,
+    reach: Entity<WithinReach>,
+    pointings: usize,
+    cx: &'a mut VisualTestContext,
+}
+
+impl<'a> Desk<'a> {
+    async fn new(
+        text: &'static str,
+        files: &[(&str, Vec<u8>)],
+        width: f32,
+        cx: &'a mut TestAppContext,
+    ) -> Self {
+        Self::new_in(Path::new(path!("/course")), text, files, width, cx).await
+    }
+
+    async fn new_in(
+        folder: &Path,
+        text: &'static str,
+        files: &[(&str, Vec<u8>)],
+        width: f32,
+        cx: &'a mut TestAppContext,
+    ) -> Self {
+        let state = cx.update(|cx| {
+            zlog::init_test();
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            let state = AppState::test(cx);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            command_palette_hooks::init(cx);
+            editor::init(cx);
+            markdown_live_preview::init(cx);
+            pdf_viewer::init(cx);
+            crate::init(cx);
+            suzuri_study::init(cx);
+            state
+        });
+        let file_system: Arc<FakeFs> = state.fs.as_fake();
+        file_system.create_dir(folder).await.expect("it is made");
+        for (name, content) in files {
+            file_system
+                .insert_file(folder.join(name), content.clone())
+                .await;
+        }
+        file_system
+            .insert_file(folder.join("Note.md"), text.into())
+            .await;
+        let project = Project::test(file_system, [folder], cx).await;
+        project.read_with(cx, |project, _| {
+            project.languages().add(language::markdown_lang());
+            project.languages().add(Arc::new(Language::new(
+                LanguageConfig {
+                    name: "Markdown-Inline".into(),
+                    hidden: true,
+                    ..LanguageConfig::default()
+                },
+                Some(tree_sitter_md::INLINE_LANGUAGE.into()),
+            )));
+        });
+        let (root, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        cx.update(|_, cx| {
+            let keys = settings::KeymapFile::load_asset_allow_partial_failure(
+                settings::DEFAULT_KEYMAP_PATH,
+                cx,
+            );
+            cx.bind_keys(keys.expect("the default keymap"));
+        });
+        let workspace = root.read_with(cx, |root, _| root.workspace().clone());
+        cx.simulate_resize(size(px(width), px(800.)));
+        wait(3000, cx);
+        let opened = workspace.update_in(cx, |workspace, window, cx| {
+            let path = folder.join("Note.md");
+            workspace.open_abs_path(path, OpenOptions::default(), window, cx)
+        });
+        let note = opened
+            .await
+            .expect("the note opens")
+            .downcast::<Editor>()
+            .expect("in an editor");
+        cx.dispatch_action(ToggleReadingMode);
+        wait(100, cx);
+        let reach = cx.read(|cx| cx.global::<Last>().0.clone());
+        Self {
+            text,
+            note,
+            workspace,
+            reach,
+            pointings: 0,
+            cx,
+        }
+    }
+
+    fn wait(&mut self, milliseconds: u64) {
+        wait(milliseconds, self.cx);
+    }
+
+    /// Rests with the pointer on a line, for as long as it takes to have its things ready.
+    fn rest_at(&mut self, begins: &str) {
+        self.point_at(begins);
+        self.wait(700);
+    }
+
+    fn point_at(&mut self, begins: &str) {
+        let offset = self.text.find(begins).expect("the note has this line");
+        self.note.update(self.cx, |note, cx| {
+            let snapshot = note.buffer().read(cx).snapshot(cx);
+            let place = snapshot.anchor_after(MultiBufferOffset(offset));
+            note.scroll_text_to_window_y(place, px(300.), cx);
+        });
+        self.wait(50);
+        // Near the end of the note it does not come up so far.
+        let bounds = self.cx.read(|cx| {
+            let snapshot = self.note.read(cx).buffer().read(cx).snapshot(cx);
+            let at = |offset: usize| snapshot.anchor_after(MultiBufferOffset(offset));
+            let range = at(offset)..at(offset + begins.len());
+            let formulas = formulas_on_page(&self.note, cx);
+            let formula = formulas
+                .iter()
+                .find(|formula| formula.range.start.to_offset(&snapshot).0 == offset);
+            formula.map(|formula| formula.picture).or_else(|| {
+                let rows = text_on_page(&self.note, &range, cx);
+                Some(rows.first()?.words.bounds)
+            })
+        });
+        // Never twice in the same spot, which would not count as having moved.
+        self.pointings += 1;
+        let middle = bounds.expect("the line is in sight").center();
+        let at = middle + point(px(self.pointings as f32), px(0.));
+        self.cx.simulate_mouse_move(at, None, Modifiers::none());
+    }
+
+    fn key(&mut self, key: &'static str, is_down: bool) {
+        let keystroke = Keystroke::parse(key).expect("a key");
+        if is_down {
+            self.cx.simulate_event(KeyDownEvent {
+                keystroke,
+                is_held: false,
+                prefer_character_input: false,
+            });
+        } else {
+            self.cx.simulate_event(KeyUpEvent { keystroke });
+        }
+    }
+
+    fn press(&mut self, key: &'static str) {
+        self.key(key, true);
+        self.key(key, false);
+    }
+
+    fn hold(&mut self) {
+        self.key("space", true);
+        self.wait(250);
+        self.wait(700);
+    }
+
+    /// Tab, until it is this one's turn. The names that the note has for its own signs come before.
+    fn turn_to(&mut self, thing: Thing) {
+        for _ in 0..8 {
+            if self.shown() == Some(thing) {
+                return;
+            }
+            self.press("tab");
+            self.wait(700);
+        }
+        panic!("{thing:?} does not come");
+    }
+
+    fn let_go(&mut self) {
+        self.key("space", false);
+        self.wait(700);
+    }
+
+    fn ready(&self) -> Vec<Thing> {
+        self.reach.read_with(self.cx, |reach, cx| reach.ready(cx))
+    }
+
+    fn shown(&self) -> Option<Thing> {
+        self.reach.read_with(self.cx, |reach, _| reach.shown)
+    }
+
+    fn drawn(&mut self) -> Vec<&'static str> {
+        let mut names = NAMES.to_vec();
+        names.retain(|name| self.cx.debug_bounds(name).is_some());
+        names
+    }
+
+    fn bounds(&mut self, name: &'static str) -> Bounds<Pixels> {
+        self.cx.debug_bounds(name).expect("it is drawn")
+    }
+
+    /// Where the line is drawn in the note itself.
+    fn line(&mut self) -> Bounds<Pixels> {
+        let line = self.reach.read_with(self.cx, |reach, cx| reach.on_page(cx));
+        line.expect("it is in sight").bounds
+    }
+
+    fn scrolled(&mut self) -> (f32, f32) {
+        self.reach.read_with(self.cx, |reach, cx| {
+            let scrolled = reach.scrolled(Thing::Sheet);
+            let now = cx.background_executor().now();
+            (scrolled.at(now), scrolled.limits.1)
+        })
+    }
+}
+
+fn wait(milliseconds: u64, cx: &mut VisualTestContext) {
+    for _ in 0..milliseconds.div_ceil(50) {
+        cx.executor().advance_clock(Duration::from_millis(50));
+        frame(cx);
+    }
+}
+
+fn frame(cx: &mut VisualTestContext) {
+    for _ in 0..2 {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx);
+        });
+    }
+    cx.run_until_parked();
+}
+
+fn all_files() -> Vec<(&'static str, Vec<u8>)> {
+    vec![
+        ("Note.study", NOTE_STUDY.into()),
+        ("Formula Book.md", BOOK.into()),
+        ("Formula Book.study", BOOK_STUDY.into()),
+        ("Kilns.pdf", sheet()),
+    ]
+}
+
+fn kept(cx: &mut VisualTestContext) -> usize {
+    cx.update(|_, cx| cx.default_global::<Pictures>().drawn.len())
+}
+
+#[gpui::test]
+async fn test_a_held_space_shows_each_thing_beside_its_line(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(NOTE, &all_files(), 1280., cx).await;
+    desk.rest_at(BALANCE);
+    assert_eq!(desk.ready(), THINGS);
+    assert_eq!(desk.drawn(), [""; 0]);
+    let line = desk.line();
+    desk.hold();
+    assert_eq!(desk.shown(), None, "the names of the note itself are first");
+    desk.turn_to(Thing::Question);
+    let mut shown = Vec::new();
+    for _ in 0..THINGS.len() {
+        assert_eq!(desk.drawn().len(), 1);
+        shown.extend(desk.shown());
+        let mark = desk.bounds("within-reach-mark");
+        assert!(
+            mark.top() >= line.top() - px(1.) && mark.bottom() <= line.bottom() + px(1.),
+            "{mark:?} beside {line:?}"
+        );
+        assert_eq!(desk.line(), line, "the note does not move");
+        desk.press("tab");
+        desk.wait(700);
+    }
+    assert_eq!(shown, THINGS);
+    assert_eq!(desk.shown(), Some(Thing::Question), "and round again");
+    desk.let_go();
+    assert_eq!(desk.drawn(), [""; 0]);
+    let text = desk.note.read_with(desk.cx, |note, cx| {
+        note.buffer().read(cx).snapshot(cx).text()
+    });
+    assert_eq!(text, NOTE);
+
+    // A line of words has no place in the book.
+    desk.rest_at(WORDS);
+    assert_eq!(desk.ready(), [Thing::Question, Thing::Sheet]);
+    // The same picture is not drawn a second time.
+    assert_eq!(kept(desk.cx), 1);
+}
+
+/// The line goes aside from where the page has it, which may have cut it into rows.
+#[gpui::test]
+async fn test_a_formula_that_the_page_has_cut_goes_aside_in_its_rows(cx: &mut TestAppContext) {
+    let files = [
+        ("Note.study", STEPS_STUDY.into()),
+        ("Formula Book.md", PIPES.into()),
+        ("Formula Book.study", PIPES_STUDY.into()),
+    ];
+    let mut desk = Desk::new(STEPS, &files, 1280., cx).await;
+    let line = "$$\nq = a + b = 1000";
+    desk.rest_at(line);
+    let drawn = desk.cx.read(|cx| formulas_on_page(&desk.note, cx));
+    let drawn = drawn.into_iter().find(|formula| formula.redrawn.is_some());
+    let drawn = drawn.expect("the page has cut it");
+    assert!(drawn.source.contains(r"\\"), "{}", drawn.source);
+    assert_eq!(desk.ready(), [Thing::Book]);
+
+    let typeset = desk.reach.read_with(desk.cx, |reach, _| {
+        let book = reach.book.as_ref().expect("a place in the book");
+        book.line.clone().expect("the line in its parts")
+    });
+    assert!(typeset.broken.is_none());
+    assert!(
+        (typeset.page_width - drawn.width_em).abs() < 0.02,
+        "{} {}",
+        typeset.page_width,
+        drawn.width_em
+    );
+    // Both parts are in the second row, which begins at the left again.
+    let parts = typeset.whole.spans.iter().map(|span| span.part);
+    assert_eq!(parts.collect::<Vec<_>>(), [0, 1]);
+    assert!(typeset.whole.spans[0].left < typeset.page_width * 0.3);
+    assert!(typeset.whole.height > 1.8, "{}", typeset.whole.height);
+
+    // Another width of the page has it in one row, and it is made ready anew.
+    desk.hold();
+    desk.turn_to(Thing::Book);
+    assert_eq!(desk.drawn(), [NAMES[1]]);
+    desk.let_go();
+    desk.cx.simulate_resize(size(px(560.), px(800.)));
+    desk.rest_at(line);
+    let line = desk.reach.read_with(desk.cx, |reach, _| {
+        let book = reach.book.as_ref().expect("a place in the book");
+        book.line.clone().expect("the line in its parts")
+    });
+    assert!(line.page_width > typeset.page_width * 1.3);
+}
+
+#[gpui::test]
+async fn test_a_struck_row_closes_before_its_things_come(cx: &mut TestAppContext) {
+    let uses = r#"{"study": 1,
+        "rows": [{"row": "\\rho c \\left( @time{\\cancel{\\frac{\\partial T}{\\partial t}}} + \\cancel{u \\frac{\\partial T}{\\partial x}} + \\cancel{v \\frac{\\partial T}{\\partial y}} + \\cancel{w \\frac{\\partial T}{\\partial z}} \\right) = \\lambda \\left( \\frac{\\partial^2 T}{\\partial x^2} + \\cancel{\\frac{\\partial^2 T}{\\partial y^2}} + \\cancel{\\frac{\\partial^2 T}{\\partial z^2}} \\right) + @made{\\cancel{p}}"}],
+        "uses": [
+            {"from": "Nothing changes with time.", "name": "steady", "at": [{"at": "@time"}]},
+            {"from": "The brick makes no heat of its own.", "name": "no source", "at": [{"at": "@made"}]}
+        ]}"#;
+    let mut files = all_files();
+    files[0].1 = uses.into();
+    let mut desk = Desk::new(NOTE, &files, 1280., cx).await;
+    desk.rest_at(BALANCE);
+    assert_eq!(desk.ready(), THINGS);
+    let line = desk.line();
+    desk.hold();
+    assert_eq!(desk.shown(), None, "the reasons of the note come first");
+    assert_eq!(desk.drawn(), [""; 0]);
+    desk.press("tab");
+    desk.wait(50);
+    assert_eq!(desk.shown(), None, "the row has not closed yet");
+    desk.wait(700);
+    for thing in THINGS {
+        assert_eq!(desk.shown(), Some(thing));
+        assert_eq!(desk.line(), line);
+        desk.press("tab");
+        desk.wait(700);
+    }
+    desk.let_go();
+    assert_eq!(desk.drawn(), [""; 0]);
+}
+
+#[gpui::test]
+async fn test_the_page_comes_while_the_line_keeps_its_height(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(NOTE, &all_files(), 1280., cx).await;
+    desk.rest_at(BALANCE);
+    desk.hold();
+    desk.turn_to(Thing::Question);
+    let middle = |desk: &mut Desk| desk.bounds("within-reach-mark").center();
+    let start = middle(&mut desk);
+    desk.press("tab");
+    let mut lefts = Vec::new();
+    let mut marks = Vec::new();
+    for _ in 0..12 {
+        desk.wait(50);
+        let mark = middle(&mut desk);
+        assert!(
+            (mark.y - start.y).abs() < px(1.5),
+            "{mark:?} from {start:?}"
+        );
+        marks.push(mark.x);
+        if desk.drawn().contains(&NAMES[1]) {
+            lefts.push(desk.bounds(NAMES[1]).left());
+        }
+    }
+    assert!(lefts.len() > 5, "{lefts:?}");
+    assert!(lefts.is_sorted_by(|one, other| one >= other), "{lefts:?}");
+    assert!(marks.is_sorted_by(|one, other| one >= other), "{marks:?}");
+    let last = lefts.last().copied().expect("it came");
+    assert!(lefts[0] > last + px(100.), "{lefts:?}");
+    assert!(marks[0] == start.x && marks[11] < start.x);
+    let (left, mark) = (desk.bounds(NAMES[1]).left(), middle(&mut desk));
+
+    // Only the page is another one after this.
+    desk.press("tab");
+    for _ in 0..12 {
+        assert_eq!(middle(&mut desk), mark);
+        desk.wait(50);
+    }
+    assert_eq!(desk.drawn(), [NAMES[2]]);
+    assert_eq!(desk.bounds(NAMES[2]).left(), left);
+
+    // It turns round where it is.
+    desk.key("space", false);
+    desk.wait(150);
+    let on_its_way = desk.bounds(NAMES[2]).left();
+    assert!(on_its_way > left);
+    desk.wait(500);
+    assert_eq!(desk.drawn(), [""; 0]);
+
+    // Without motion all of it is there with the first frame.
+    desk.cx.update(|_, cx| cx.set_reduce_motion(true));
+    desk.rest_at(BALANCE);
+    desk.hold();
+    desk.turn_to(Thing::Question);
+    desk.press("tab");
+    frame(desk.cx);
+    assert_eq!(desk.drawn(), [NAMES[1]]);
+    assert_eq!(desk.bounds(NAMES[1]).left(), left);
+    assert_eq!(middle(&mut desk).x, mark.x);
+}
+
+#[gpui::test]
+async fn test_what_is_not_ready_with_the_key_does_not_come(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(NOTE, &all_files(), 1280., cx).await;
+    desk.rest_at(WORDS);
+    desk.point_at("Integrating twice");
+    desk.hold();
+    assert_eq!(desk.drawn(), [""; 0]);
+    desk.wait(1000);
+    desk.press("tab");
+    desk.wait(500);
+    assert_eq!(desk.drawn(), [""; 0]);
+    desk.let_go();
+}
+
+#[gpui::test]
+async fn test_what_is_not_there_is_left_out(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(NOTE, &[], 1280., cx).await;
+    desk.rest_at(BALANCE);
+    assert_eq!(desk.ready(), [Thing::Question]);
+    desk.hold();
+    assert_eq!(desk.drawn(), [NAMES[0]]);
+    desk.press("tab");
+    desk.wait(600);
+    assert_eq!(desk.drawn(), [NAMES[0]]);
+
+    // After an edit it may be another line.
+    desk.note.update(desk.cx, |note, cx| {
+        note.buffer().update(cx, |buffer, cx| {
+            let start = MultiBufferOffset(0);
+            buffer.edit([(start..start, "x")], None, cx);
+        })
+    });
+    desk.wait(50);
+    assert!(desk.ready().is_empty());
+    assert_eq!(desk.drawn(), [""; 0]);
+}
+
+/// `content` is a sheet without the exercise of the note.
+async fn read_once(content: Vec<u8>, cx: &mut TestAppContext) {
+    let read = |desk: &mut Desk| desk.cx.update(|_, cx| cx.default_global::<Pictures>().read);
+    let mut desk = Desk::new(NOTE, &[("Kilns.pdf", content)], 1280., cx).await;
+    for line in [BALANCE, WORDS, "Integrating twice", BALANCE] {
+        desk.rest_at(line);
+        assert_eq!(desk.ready(), [Thing::Question]);
+        assert_eq!(read(&mut desk), 1);
+    }
+    // Nor in a window of another size, where it would be drawn anew.
+    desk.cx.simulate_resize(size(px(1100.), px(800.)));
+    desk.rest_at(WORDS);
+    assert_eq!(read(&mut desk), 1);
+
+    // A file that was saved since may have it.
+    let file_system = desk.workspace.read_with(desk.cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    file_system
+        .write(Path::new(path!("/course/Kilns.pdf")), &sheet())
+        .await
+        .expect("it is written");
+    desk.rest_at(BALANCE);
+    assert!(desk.ready().contains(&Thing::Sheet));
+    assert_eq!(read(&mut desk), 2);
+}
+
+#[gpui::test]
+async fn test_a_sheet_is_not_read_again_for_what_is_not_on_it(cx: &mut TestAppContext) {
+    read_once(long_sheet(), cx).await;
+}
+
+#[gpui::test]
+async fn test_what_is_no_pdf_is_not_read_again(cx: &mut TestAppContext) {
+    read_once(b"Nothing that is a PDF".to_vec(), cx).await;
+}
+
+#[gpui::test]
+async fn test_in_a_narrow_window_the_line_stands_over_the_page(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(NOTE, &all_files(), 560., cx).await;
+    desk.rest_at(BALANCE);
+    assert_eq!(desk.ready(), THINGS);
+    desk.hold();
+    desk.turn_to(Thing::Sheet);
+    let sheet = desk.bounds(NAMES[2]);
+    let mark = desk.bounds("within-reach-mark");
+    assert!(mark.bottom() < sheet.top(), "{mark:?} over {sheet:?}");
+    assert!(sheet.top() < px(250.), "{sheet:?}");
+}
+
+#[gpui::test]
+async fn test_a_long_exercise_opens_at_the_question_and_moves_alone(cx: &mut TestAppContext) {
+    let files = [("Sauna.pdf", long_sheet())];
+    let mut desk = Desk::new(LONG_NOTE, &files, 1280., cx).await;
+    // Nobody has looked at a line with a sheet yet.
+    desk.wait(700);
+    assert_eq!(kept(desk.cx), 1);
+    desk.rest_at("$$m c \\, \\frac{dT}{dt} = P$$");
+    assert_eq!(desk.ready(), [Thing::Question, Thing::Sheet]);
+    assert_eq!(kept(desk.cx), 1);
+    desk.hold();
+    desk.press("tab");
+    desk.wait(700);
+    let line = desk.line();
+    let (start, last) = desk.scrolled();
+    assert!(start > 400. && start < last, "{start} of {last}");
+
+    desk.press("down");
+    desk.wait(300);
+    let (down, _) = desk.scrolled();
+    assert!(down > start + 40.);
+    desk.press("up");
+    desk.wait(300);
+    assert_eq!(desk.scrolled().0, start);
+    let at = desk.bounds(NAMES[2]).center();
+    let wheel = |desk: &mut Desk, distance: f32| {
+        desk.cx.simulate_event(ScrollEvent {
+            position: at,
+            delta: ScrollDelta::Pixels(point(px(0.), px(distance))),
+            ..ScrollEvent::default()
+        });
+        desk.wait(50);
+    };
+    wheel(&mut desk, -30.);
+    assert_eq!(desk.scrolled().0, start + 30.);
+    wheel(&mut desk, -9000.);
+    assert_eq!(desk.scrolled(), (last, last));
+    wheel(&mut desk, 9000.);
+    assert_eq!(desk.scrolled().0, 0.);
+    assert_eq!(desk.line(), line, "the note stays");
+    assert_eq!(desk.drawn(), [NAMES[2]]);
+
+    // The next time it is at the question again.
+    desk.let_go();
+    desk.rest_at("$$m c \\, \\frac{dT}{dt} = P$$");
+    desk.hold();
+    desk.press("tab");
+    desk.wait(700);
+    assert_eq!(desk.scrolled().0, start);
+}
+
+#[gpui::test]
+async fn test_enter_goes_there_and_escape_comes_back(cx: &mut TestAppContext) {
+    // The viewer reads a PDF from the disk itself, and draws it on a thread of its own.
+    cx.executor().allow_parking();
+    let on_disk = tempfile::tempdir().expect("a folder");
+    let folder = on_disk.path().canonicalize().expect("it is there");
+    std::fs::write(folder.join("Kilns.pdf"), sheet()).expect("it is written");
+    let mut desk = Desk::new_in(&folder, NOTE, &all_files(), 1280., cx).await;
+    let title = |desk: &mut Desk| {
+        desk.workspace.read_with(desk.cx, |workspace, cx| {
+            let item = workspace.active_item(cx).expect("something is open");
+            item.tab_content_text(0, cx).to_string()
+        })
+    };
+    for (thing, name) in [
+        (Thing::Book, "Formula Book.md"),
+        (Thing::Sheet, "Kilns.pdf"),
+    ] {
+        desk.rest_at(BALANCE);
+        desk.hold();
+        desk.turn_to(thing);
+        desk.press("enter");
+        desk.key("space", false);
+        desk.wait(500);
+        assert_eq!(title(&mut desk), name);
+        let is_pdf = desk.workspace.read_with(desk.cx, |workspace, cx| {
+            workspace.active_item_as::<PdfViewer>(cx).is_some()
+        });
+        assert_eq!(is_pdf, thing == Thing::Sheet);
+        // To look around there is not to go on.
+        desk.press("down");
+        desk.press("escape");
+        desk.wait(200);
+        assert_eq!(title(&mut desk), "Note.md");
+        assert_eq!(desk.drawn(), [""; 0]);
+    }
+
+    // The question is in the note itself.
+    desk.rest_at(BALANCE);
+    let line = desk.line();
+    desk.hold();
+    desk.turn_to(Thing::Question);
+    desk.press("enter");
+    desk.key("space", false);
+    desk.wait(500);
+    assert_eq!(title(&mut desk), "Note.md");
+    desk.press("escape");
+    desk.wait(500);
+    // A row that was cut by the top of the page is seen as a whole again.
+    let moved = desk.line().top() - line.top();
+    assert!(moved.abs() < px(30.), "{moved:?}");
+}
+
+#[gpui::test]
+async fn test_a_pdf_that_is_found_by_its_name(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let on_disk = tempfile::tempdir().expect("a folder");
+    let folder = on_disk.path().canonicalize().expect("it is there");
+    std::fs::write(folder.join("Kilns.pdf"), sheet()).expect("it is written");
+    let mut desk = Desk::new_in(&folder, NOTE, &all_files(), 1280., cx).await;
+    desk.cx.dispatch_action(crate::Open::default());
+    desk.wait(700);
+    // The note names it too.
+    desk.cx.simulate_input("kilns.pdf");
+    desk.wait(100);
+    desk.press("enter");
+    desk.wait(700);
+    desk.workspace.update_in(desk.cx, |workspace, window, cx| {
+        let viewer = workspace.active_item_as::<PdfViewer>(cx);
+        let viewer = viewer.expect("it is open in the viewer");
+        assert!(gpui::Focusable::focus_handle(&viewer, cx).contains_focused(window, cx));
+        assert!(!workspace.has_active_modal(window, cx));
+    });
+}
+
+#[gpui::test]
+fn test_the_pictures_keep_within_their_limit(cx: &mut TestAppContext) {
+    let cx = cx.add_empty_window();
+    let ink = Ink {
+        text: gpui::rgb(0xffffff),
+        is_dark: true,
+    };
+    let key = |width| SheetKey {
+        path: Path::new("/sheet.pdf").into(),
+        changed: MTime::from_seconds_and_nanos(1, 0),
+        wish: SheetWish {
+            file: "sheet.pdf".into(),
+            page: Some(2),
+            exercise: SheetExercise::Unknown,
+        },
+        width,
+        ink,
+    };
+    let wish = key(0).wish;
+    let pdf = sheet();
+    let place = find_on_sheet(&pdf, &wish)
+        .expect("the sheet is read")
+        .expect("it has this page");
+    let sheet = |bytes| {
+        let picture = draw_sheet(&pdf, &place, 40., ink).expect("it is drawn");
+        Rc::new(Sheet {
+            path: Path::new("/sheet.pdf").into(),
+            picture: SheetPicture { bytes, ..picture },
+            place: place.clone(),
+            ink,
+        })
+    };
+    cx.update(|window, cx| {
+        let third = MOST_PICTURES / 3;
+        for width in 1..=3 {
+            Pictures::keep(key(width), sheet(third), window, cx);
+        }
+        // The first one was used last, so the second one goes.
+        assert!(cx.global_mut::<Pictures>().get(&key(1)).is_some());
+        Pictures::keep(key(4), sheet(third), window, cx);
+        let pictures = cx.global_mut::<Pictures>();
+        assert!(pictures.get(&key(2)).is_none());
+        assert!(pictures.get(&key(1)).is_some());
+        // One that is too large alone is kept as long as it is the last one.
+        Pictures::keep(key(5), sheet(MOST_PICTURES * 2), window, cx);
+        let pictures = cx.global_mut::<Pictures>();
+        assert_eq!(pictures.drawn.len(), 1);
+        assert!(pictures.get(&key(5)).is_some());
+    });
+}

@@ -6,7 +6,48 @@
 pub enum Reading {
     Note,
     Typed,
+    /// With what the others leave out although it can make another formula: the limits of a sum,
+    /// the bar on a letter, a command that nobody here knows.
+    Exact,
 }
+
+/// Commands that say how a formula looks and not what it says.
+const LOOKS: [&str; 34] = [
+    "vec",
+    "mathbf",
+    "boldsymbol",
+    "bm",
+    "mathrm",
+    "mathit",
+    "mathsf",
+    "operatorname",
+    "cancel",
+    "bcancel",
+    "xcancel",
+    "boxed",
+    "displaystyle",
+    "textstyle",
+    "scriptstyle",
+    "scriptscriptstyle",
+    "limits",
+    "nolimits",
+    "middle",
+    "big",
+    "bigl",
+    "bigr",
+    "Big",
+    "Bigl",
+    "Bigr",
+    "bigg",
+    "Bigg",
+    "biggl",
+    "biggr",
+    "Biggl",
+    "Biggr",
+    "nonumber",
+    "notag",
+    "strut",
+];
 
 #[derive(Clone, Copy, Debug)]
 struct Sign {
@@ -101,6 +142,14 @@ fn named(name: &str) -> Option<char> {
         .or_else(function)
 }
 
+/// A sign of its own for a command that is not in the lists.
+fn unknown(name: &str) -> char {
+    let place = name.bytes().fold(5381u32, |place, letter| {
+        place.wrapping_mul(33) ^ u32::from(letter)
+    });
+    char::from_u32(0xf_0000 + place % 0xfff0).unwrap_or('?')
+}
+
 struct Reader<'a> {
     rest: &'a str,
     reading: Reading,
@@ -163,7 +212,10 @@ impl Reader<'_> {
             '*' | '·' => {}
             '<' if self.take("=") => self.put('≤'),
             '>' if self.take("=") => self.put('≥'),
-            '&' | '$' | '}' => {}
+            '&' | '$' | '}' | '~' => {}
+            // The end of the sentence.
+            '.' if self.reading == Reading::Exact
+                && !self.rest.starts_with(|next: char| next.is_ascii_digit()) => {}
             _ if next.is_whitespace() => {}
             _ => self.put(next),
         }
@@ -197,6 +249,9 @@ impl Reader<'_> {
             // Written by one hand and left out by another.
             Some('×') => {}
             Some(sign) => self.put(sign),
+            None if self.reading == Reading::Exact && !LOOKS.contains(&name) => {
+                self.put(unknown(name))
+            }
             // An accent, or a font: what stands in it is read as it is.
             None => {}
         }
@@ -223,6 +278,11 @@ impl Reader<'_> {
                 self.rest = rest.as_str();
             }
             "begin" | "end" => self.skip_group(),
+            // The number of a formula, the reason over a stroke, a colour.
+            "tag" | "label" | "cancelto" | "color" | "textcolor" | "class" | "htmlClass" => {
+                self.take("*");
+                self.skip_group();
+            }
             "text" => {
                 self.skip_group();
                 self.put(BREAK);
@@ -248,6 +308,16 @@ impl Reader<'_> {
 
     /// A row that begins with an equals sign goes on with the one above it.
     fn new_row(&mut self) {
+        // Room between two rows, as in `\\\\[4pt]`.
+        if let Some((room, rest)) = self
+            .rest
+            .strip_prefix('[')
+            .and_then(|rest| rest.split_once(']'))
+            && room.starts_with(|first: char| first.is_ascii_digit() || first == '.')
+            && room.ends_with(['t', 'm', 'x'])
+        {
+            self.rest = rest;
+        }
         let rest = self
             .rest
             .trim_start_matches(|next: char| next == '&' || next.is_whitespace());
@@ -257,10 +327,26 @@ impl Reader<'_> {
     }
 
     fn skip_group(&mut self) {
-        if self.rest.starts_with('{') {
-            let end = self.rest.find('}').map_or(self.rest.len(), |end| end + 1);
-            self.rest = &self.rest[end..];
+        let group = self.rest.trim_start();
+        if !group.starts_with('{') {
+            return;
         }
+        let mut depth = 0usize;
+        let mut is_escaped = false;
+        let end = group.char_indices().find_map(|(at, letter)| {
+            match letter {
+                _ if is_escaped => {
+                    is_escaped = false;
+                    return None;
+                }
+                '\\' => is_escaped = true,
+                '{' => depth += 1,
+                '}' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            (depth == 0).then_some(at + 1)
+        });
+        self.rest = end.and_then(|end| group.get(end..)).unwrap_or_default();
     }
 
     fn until(&mut self, end: char) {
@@ -326,7 +412,7 @@ impl Reader<'_> {
             .last()
             .is_some_and(|sign| matches!(sign.sign, '∑' | '∫' | '∏'));
         self.argument(false);
-        if has_limits {
+        if has_limits && self.reading != Reading::Exact {
             self.signs.truncate(start);
         } else if let Some(first) = self.signs.get_mut(start) {
             first.hung = Some(mark);
@@ -427,6 +513,10 @@ impl Sides {
         &self.signs[usize::from(start)..usize::from(end)]
     }
 
+    fn read(&self, chain: &[(u16, u16, u16)]) -> Vec<&[Sign]> {
+        chain.iter().map(|side| self.side(*side)).collect()
+    }
+
     fn chains(&self) -> impl Iterator<Item = &[(u16, u16, u16)]> {
         self.sides.chunk_by(|(chain, ..), (next, ..)| chain == next)
     }
@@ -474,6 +564,17 @@ impl Sides {
 const SAME: f32 = 5.;
 const IN_OTHER_LETTERS: f32 = 3.5;
 const UNFINISHED: f32 = 2.5;
+
+/// Fewer signs, as in `u = 0`, are the same by chance.
+const TELLING: usize = 5;
+
+fn is_same_side(side: &[Sign], other: &[Sign]) -> bool {
+    side.len() == other.len()
+        && side
+            .iter()
+            .zip(other)
+            .all(|(one, other)| one.sign == other.sign && one.hung == other.hung)
+}
 
 fn same(signs: &[Sign], asked: &[Sign]) -> Option<f32> {
     let mut found = SAME;
@@ -555,6 +656,27 @@ impl Formula {
         self.sides.meets(&typed.sides).or_else(|| {
             let found = self.bare.as_ref()?.meets(&typed.sides)?;
             Some((found - 1.).max(UNFINISHED.min(found)))
+        })
+    }
+
+    /// Whether one of them says what the other says: all sides of one stand in the other in the
+    /// same order, sign for sign. Both have to be read exactly.
+    pub fn is_same_as(&self, other: &Formula) -> bool {
+        self.sides.chains().any(|chain| {
+            other.sides.chains().any(|others| {
+                let (chain, others) = (self.sides.read(chain), other.sides.read(others));
+                let (short, long) = if chain.len() <= others.len() {
+                    (chain, others)
+                } else {
+                    (others, chain)
+                };
+                let mut rest = long.iter();
+                short.len() > 1
+                    && short.iter().map(|side| side.len()).sum::<usize>() >= TELLING
+                    && short
+                        .iter()
+                        .all(|side| rest.any(|other| is_same_side(side, other)))
+            })
         })
     }
 

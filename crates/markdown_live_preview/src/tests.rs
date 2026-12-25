@@ -16,6 +16,7 @@ mod ask_again;
 mod autoplay;
 mod before_edit;
 mod beside;
+mod book;
 mod callout_title;
 mod column;
 mod comments;
@@ -4221,6 +4222,28 @@ async fn test_footnotes_conceal_references_and_mute_definitions(cx: &mut TestApp
     );
 }
 
+/// An answer that was kept has a long name for the file. The page says the short one, also where
+/// the footnote starts.
+#[gpui::test]
+async fn test_a_kept_answer_has_its_short_name_at_its_footnote(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state(indoc::indoc! {"
+        ˇa reaction[^sz-ask-1] and a claim[^1]
+
+        [^sz-ask-1]: the reaction at the support
+        [^1]: The first note.
+    "});
+    cx.executor().run_until_parked();
+    assert!(cx.display_text().contains("[^sz-ask-1]: the reaction"));
+
+    cx.dispatch_action(crate::reading::ToggleReadingMode);
+    cx.executor().run_until_parked();
+    let display = cx.display_text();
+    assert!(!display.contains("sz-ask-"), "{display}");
+    assert!(display.contains("⋯: the reaction"), "{display}");
+    assert!(display.contains("[^1]: The first note."), "{display}");
+}
+
 #[gpui::test]
 async fn test_callouts_render_as_callout_blocks(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;
@@ -5155,6 +5178,7 @@ async fn test_repeated_callouts_with_long_display_math_settle_in_one_frame(
                 svg: Arc::from(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec()),
                 number_mismatch: None,
                 rows: Arc::from([]),
+                first_row: Arc::default(),
                 numbers: None,
             },
         );
@@ -5252,6 +5276,7 @@ async fn test_callout_grows_for_a_tall_inline_formula(cx: &mut TestAppContext) {
             svg: Arc::from(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec()),
             number_mismatch: None,
             rows: Arc::from([]),
+            first_row: Arc::default(),
             numbers: None,
         },
         &mut cx,
@@ -10805,6 +10830,7 @@ fn test_math_eviction_preserves_shared_results_until_the_last_reader_leaves() {
             baseline_fraction: 0.,
             number_mismatch: None,
             rows: Arc::from([]),
+            first_row: Arc::default(),
             numbers: None,
         },
     );

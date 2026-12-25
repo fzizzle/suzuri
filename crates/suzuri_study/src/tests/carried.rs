@@ -130,6 +130,28 @@ async fn a_result_waits_when_the_part_begins_and_goes_to_its_line(cx: &mut TestA
     assert!(desk.carried().is_some());
 }
 
+/// The card takes a click on itself, and leaves the rest of the page to whoever else listens.
+#[gpui::test]
+async fn what_is_carried_takes_only_the_clicks_on_it(cx: &mut TestAppContext) {
+    let mut desk = wide(cx, 24).await;
+    desk.read_to("More about the answer, line 5.");
+    let card = desk.carried().expect("it waits");
+    let beside = desk.words("More about the answer, line 5.")[0].center();
+    let editor = desk.editor.clone();
+    let takes = |desk: &mut Desk, at| {
+        editor.read_with(desk.cx, |editor, cx| {
+            markdown_live_preview::layer_takes_click(
+                editor,
+                markdown_live_preview::LayerOwner::Study,
+                at,
+                cx,
+            )
+        })
+    };
+    assert!(takes(&mut desk, card.center()));
+    assert!(!takes(&mut desk, beside));
+}
+
 #[gpui::test]
 async fn nothing_comes_by_scrolling(cx: &mut TestAppContext) {
     let mut desk = wide(cx, 24).await;

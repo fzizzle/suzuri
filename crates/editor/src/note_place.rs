@@ -807,7 +807,7 @@ impl Editor {
                 // Not the line the page was scrolled to: when that was in a widget, a click there
                 // has put the source in its place since, whose lines are found on their own.
                 let top_row = DisplayPoint::new(DisplayRow(scrolled as u32), 0);
-                let line = map.clip_point(top_row, Bias::Left).to_point(&map);
+                let line = map.text_at_top(top_row);
                 Some(TopOfScreen {
                     line: Spot::new(line, text),
                     below_line: scrolled - line.to_display_point(&map).row().as_f64(),

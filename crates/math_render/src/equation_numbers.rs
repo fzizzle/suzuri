@@ -7,6 +7,7 @@
 
 use ratex_layout::{LayoutBox, layout_box::BoxContent};
 use ratex_parser::{Mode, ParseNode as Node, parse_node::Measurement};
+use ratex_types::display_item::{DisplayItem, DisplayList};
 
 /// The least space between a formula and its number, in em.
 pub const NUMBER_GAP_EM: f64 = 2.;
@@ -18,6 +19,8 @@ pub struct NumbersPlace {
     pub left_em: f32,
     /// This is where the picture ends.
     pub right_em: f32,
+    /// Of the first of them, from the top of the picture.
+    pub baseline_em: f32,
 }
 
 /// Puts the number of a formula behind all of it, and a space between the two.
@@ -72,6 +75,15 @@ pub(crate) fn split(nodes: &[Node], root: &LayoutBox) -> Option<(f64, f64)> {
     };
     let left = root.width - numbers;
     (numbers > 0.).then_some((left - gap, left))
+}
+
+/// Where the signs that begin at `left` stand, from the top of the drawing.
+pub(crate) fn first_baseline(drawn: &DisplayList, left: f64) -> f32 {
+    let numbers = drawn.items.iter().filter_map(|item| match item {
+        DisplayItem::GlyphPath { x, y, .. } if *x > left - 0.01 => Some(*y),
+        _ => None,
+    });
+    numbers.reduce(f64::min).unwrap_or(drawn.height) as f32
 }
 
 #[cfg(test)]

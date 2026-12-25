@@ -45,7 +45,7 @@ pub(crate) struct Thing {
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Parts {
     pub(crate) labels: Vec<Label>,
-    /// From left to right.
+    /// From left to right, line by line.
     pub(crate) things: Vec<Thing>,
 }
 
@@ -142,7 +142,12 @@ pub(crate) fn parts(side: &Side, is_given: impl Fn(usize) -> bool) -> Parts {
             labels: vec![index],
         });
     }
-    things.sort_by(|a, b| left(&a.signs).total_cmp(&left(&b.signs)));
+    // In the order in which the row is read, also where the page has cut it.
+    let line = |signs: &[usize]| signs.iter().map(|&sign| side.line_of(sign)).min();
+    things.sort_by(|a, b| {
+        let lines = line(&a.signs).cmp(&line(&b.signs));
+        lines.then(left(&a.signs).total_cmp(&left(&b.signs)))
+    });
     Parts { labels, things }
 }
 
@@ -892,15 +897,19 @@ impl Laid {
             })
             .collect::<Vec<_>>();
 
-        // All that stands on that side of the row steps aside, and whole lines of it.
+        // All that stands on that side of the row steps aside, and whole lines of it. The number
+        // of the row is none of its signs, but it is in the box of the row.
         let cover = if is_above {
             Bounds::from_corners(
                 point(area.left(), seen.top().min(far - 6. * unit)),
-                point(area.right(), (row.top() - unit).floor()),
+                point(area.right(), (row.top() - unit).min(side.row.top()).floor()),
             )
         } else {
             Bounds::from_corners(
-                point(area.left(), (row.bottom() + unit).ceil()),
+                point(
+                    area.left(),
+                    (row.bottom() + unit).max(side.row.bottom()).ceil(),
+                ),
                 point(area.right(), seen.bottom().max(far + 6. * unit)),
             )
         };

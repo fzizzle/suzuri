@@ -1,0 +1,47 @@
+# The tests of saving on a Mac. How two files change places, and what a file
+# passes on to the one that takes its place, is written for each system by itself.
+name: Suzuri saving tests on a Mac
+on:
+  push:
+    branches: [study-tools, "try/*-mac"]
+    paths:
+      - crates/fs/**
+      - crates/suzuri_kept/**
+      - crates/suzuri_disk_changes/**
+      - .github/workflows/suzuri-save-tests-mac.yml
+permissions:
+  contents: read
+jobs:
+  save-tests:
+    if: github.repository == 'fzizzle/suzuri'
+    # Apple Silicon, as in the app.
+    runs-on: macos-15
+    timeout-minutes: 90
+    concurrency:
+      group: suzuri-save-tests-mac-${{ github.ref_name }}
+      cancel-in-progress: true
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Select Xcode 26
+        run: |
+          xcode="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)"
+          [ -n "$xcode" ] || { echo "no Xcode 26 on this runner image"; exit 1; }
+          sudo xcode-select -s "$xcode"
+          echo "using $xcode, macOS SDK $(xcrun --sdk macosx --show-sdk-version)"
+      - uses: taiki-e/install-action@a6b2e2dcd845ddd7f509ce4f3ed3d922b80cc5d9
+        with:
+          tool: nextest
+      - run: cargo nextest run --locked --no-run -p suzuri_kept -p fs -p suzuri_disk_changes
+      - run: cargo nextest run --locked --no-fail-fast -p suzuri_kept
+      - if: ${{ !cancelled() }}
+        run: cargo nextest run --locked --no-fail-fast -p fs
+      - if: ${{ !cancelled() }}
+        run: cargo nextest run --locked --no-fail-fast -p suzuri_disk_changes
+      # Parts of it are compiled for the Mac only.
+      - if: ${{ !cancelled() }}
+        run: cargo clippy --locked -p suzuri_kept -p fs --all-targets -- -D warnings

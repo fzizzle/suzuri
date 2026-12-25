@@ -8,6 +8,7 @@ use markdown_live_preview::{FoundPiece, Lights};
 
 use crate::{
     course::{Answer, Asked, Found, FoundPlace, Said},
+    files::{FoundFile, Named, TypedPlace},
     reader::Visited,
 };
 
@@ -18,11 +19,21 @@ pub struct Row {
     pub whence: Whence,
     /// A name or a heading, and not a piece of a page.
     pub is_way: bool,
+    /// Of a file that was found by its name.
+    pub file: Option<FileName>,
+}
+
+/// It has one line, so it is known how much room there is beside it.
+pub struct FileName {
+    pub name: SharedString,
+    /// The line that was asked for, or how many files are of its kind.
+    pub beside: Option<SharedString>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum RowKey {
     Found(Arc<Path>, FoundPlace, usize),
+    File(Arc<Path>),
     Visited(Arc<Path>),
     NewNote,
 }
@@ -35,7 +46,10 @@ pub enum Target {
         start: usize,
         source: String,
     },
-    Note(Arc<Path>),
+    File {
+        path: Arc<Path>,
+        place: Option<TypedPlace>,
+    },
     NewNote(String),
 }
 
@@ -66,18 +80,17 @@ fn found_row(found: &Found, asked: &Asked) -> Row {
         formula: &formula,
     };
     let note = &found.note;
-    let course = note
-        .folder
-        .rsplit('/')
-        .find(|folder| !folder.is_empty())
-        .map(|folder| SharedString::from(folder.to_string()));
+    let course = last_folder(&note.folder);
     let (path, place, start) = found.key();
     let name = SharedString::from(note.name.clone());
     let (piece, places, target) = match found.place {
         FoundPlace::Note => (
             FoundPiece::plain(&note.name, &lights),
             Vec::new(),
-            Target::Note(path.clone()),
+            Target::File {
+                path: path.clone(),
+                place: None,
+            },
         ),
         FoundPlace::Heading(heading) => {
             let range = note
@@ -123,7 +136,59 @@ fn found_row(found: &Found, asked: &Asked) -> Row {
             place: places,
         },
         is_way: !matches!(found.place, FoundPlace::Piece(_)),
+        file: None,
     }
+}
+
+fn last_folder(way: &str) -> Option<SharedString> {
+    let folder = way.rsplit('/').find(|folder| !folder.is_empty());
+    folder.map(|folder| SharedString::from(folder.to_string()))
+}
+
+/// The name of a file. Where many are of one kind, it is the one that Enter opens.
+pub fn file_row(found: &FoundFile, named: &Named) -> Row {
+    let word = |text: &str| {
+        let words = crate::words::words_of(text);
+        words.iter().any(|(_, word)| named.lights_word(word))
+    };
+    let lights = Lights {
+        word: &word,
+        ..Lights::NONE
+    };
+    let line = named.place.map(|place| format!("line {}", place.line));
+    let others = (found.more > 0).then(|| format!("and {} more", found.more));
+    let beside = line.or(others).map(SharedString::from);
+    let name = shortened(&found.name);
+    Row {
+        key: RowKey::File(found.path.clone()),
+        target: Target::File {
+            path: found.path.clone(),
+            place: named.place,
+        },
+        piece: FoundPiece::plain(&name, &lights),
+        whence: Whence {
+            course: last_folder(&found.folder),
+            place: Vec::new(),
+        },
+        is_way: true,
+        file: Some(FileName {
+            name: name.into(),
+            beside,
+        }),
+    }
+}
+
+/// On one line. The beginning says what it is, and the end which one.
+fn shortened(name: &str) -> String {
+    const LONGEST: usize = 44;
+    const END: usize = 16;
+    let count = name.chars().count();
+    if count <= LONGEST {
+        return name.to_string();
+    }
+    let start = name.chars().take(LONGEST - END - 1);
+    let end = name.chars().skip(count - END);
+    start.chain(['…']).chain(end).collect()
 }
 
 /// Without the marks of bold and of formulas.
@@ -138,6 +203,7 @@ pub fn new_note_row(name: &str) -> Row {
         piece: FoundPiece::plain(&format!("Begin a note called “{name}”"), &Lights::NONE),
         whence: Whence::default(),
         is_way: true,
+        file: None,
     }
 }
 
@@ -145,13 +211,17 @@ pub fn visited_row(visited: &Visited, name: &str, now: u64) -> Row {
     let ago = Duration::from_secs(now.saturating_sub(visited.seconds));
     Row {
         key: RowKey::Visited(visited.path.clone()),
-        target: Target::Note(visited.path.clone()),
+        target: Target::File {
+            path: visited.path.clone(),
+            place: None,
+        },
         piece: FoundPiece::plain(name, &Lights::NONE),
         whence: Whence {
             course: None,
             place: vec![when(ago).into()],
         },
         is_way: true,
+        file: None,
     }
 }
 
@@ -228,6 +298,9 @@ mod tests {
             plain(said(&missing(&["entropy", "gas"]), true)),
             "“entropy” and “gas” are not in your notes. This has the rest."
         );
+        let long = format!("{} 2025 b.pdf", "report ".repeat(12));
+        assert_eq!(shortened(&long).chars().count(), 44);
+        assert!(shortened(&long).ends_with("2025 b.pdf"));
         let keys = with_keys("**Enter** keeps it.");
         assert_eq!(keys[0], ("Enter".into(), true));
         assert_eq!(when(Duration::from_secs(200)), "3 minutes ago");

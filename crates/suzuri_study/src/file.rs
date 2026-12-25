@@ -87,7 +87,10 @@ impl NoteStudy {
                 .await;
             let has_file = read.is_some();
             note.update(cx, |note, cx| {
-                note.study_read(read.flatten().map(Rc::new), cx)
+                // A note whose file says nothing may still have something from elsewhere.
+                let nothing = || note.from_elsewhere.is_there().then(crate::Study::default);
+                let study = read.flatten().or_else(nothing);
+                note.study_read(study.map(Rc::new), cx)
             })
             .ok();
             if !has_file {

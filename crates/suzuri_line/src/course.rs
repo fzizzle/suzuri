@@ -1,7 +1,11 @@
 //! All the notes of the folders that are open, and what in them answers a question. Each note has
 //! a small table of its own words, so that a note that changes costs no more than itself.
 
-use std::{collections::BTreeMap, path::Path, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    sync::Arc,
+};
 
 use collections::HashSet;
 
@@ -88,11 +92,24 @@ struct Word {
     is_begun: bool,
     /// The sign that it names in a formula.
     sign: Option<char>,
+    /// A number that was typed by itself, and not as the end of a name such as `TD6`.
+    is_number: bool,
 }
 
 impl Word {
     fn meets(&self, word: &str) -> bool {
         self.is_begun && word.starts_with(&self.word) || self.roots.contains(&root_key(word))
+    }
+
+    /// Whether it stands in `text` by itself: of a number, `3` does and the one in `B3` does not.
+    fn stands_in(&self, text: &str) -> bool {
+        text.split(|letter: char| !letter.is_alphanumeric())
+            .any(|token| {
+                token == self.word
+                    || self.is_begun
+                        && token.starts_with(&self.word)
+                        && token.chars().all(char::is_numeric)
+            })
     }
 
     fn places(&self, note: &Note, places: &mut Vec<Place>) {
@@ -141,6 +158,11 @@ const MOST_HEADINGS: usize = 4;
 const MOST_PIECES: usize = 14;
 
 impl Course {
+    /// Whether nothing was read since.
+    pub fn is_same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.notes, &other.notes)
+    }
+
     pub fn put(&mut self, note: Note) {
         Arc::make_mut(&mut self.notes).insert(note.path.clone(), Arc::new(note));
     }
@@ -155,10 +177,6 @@ impl Course {
             self.remove(path);
         }
         self
-    }
-
-    pub fn get(&self, path: &Path) -> Option<&Arc<Note>> {
-        self.notes.get(path)
     }
 
     pub fn notes(&self) -> impl Iterator<Item = &Arc<Note>> {
@@ -182,8 +200,14 @@ impl Course {
     }
 
     /// What answers `typed`, the best first. `here` is the note that is open: among equals its own
-    /// places come first.
-    pub fn ask(&self, typed: &str, here: Option<&Path>, others: &OtherWords) -> Answer {
+    /// places come first, and then the notes of `recent`, which were open lately.
+    pub fn ask(
+        &self,
+        typed: &str,
+        here: Option<&Path>,
+        recent: &[Arc<Path>],
+        others: &OtherWords,
+    ) -> Answer {
         let mut asked = Asked::new(typed, others);
         if asked.is_nothing() {
             return Answer {
@@ -227,6 +251,7 @@ impl Course {
             counts: &counts,
             formula: asked.formula.as_ref().filter(|_| has_formula),
             here,
+            recent,
         };
         let mut found = Vec::new();
         for need in [Need::EveryWord, Need::EveryTellingWord] {
@@ -301,6 +326,8 @@ struct Search<'a> {
     counts: &'a [usize],
     formula: Option<&'a Formula>,
     here: Option<&'a Path>,
+    /// The last first.
+    recent: &'a [Arc<Path>],
 }
 
 /// A word that is looked for.
@@ -364,6 +391,15 @@ impl Search<'_> {
             // Equals stay in the order of the course.
             list.sort_by(|one, other| other.score.total_cmp(&one.score));
         }
+        // Among notes of one folder the second comes before the tenth.
+        notes.sort_by(|one, other| {
+            let (one_note, other_note) = (&one.found.note, &other.found.note);
+            other
+                .score
+                .total_cmp(&one.score)
+                .then_with(|| one_note.folder.cmp(&other_note.folder))
+                .then_with(|| util::paths::natural_sort(&one_note.name, &other_note.name))
+        });
         notes.truncate(MOST_NOTES);
         pieces.truncate(MOST_PIECES);
         // A piece that stands under a heading shows the way there already.
@@ -438,9 +474,13 @@ impl Search<'_> {
             // The shorter a name is, the more of it was asked for.
             let share = |text: &str| wanted.len() as f32 / words_of(text).len().max(1) as f32;
             if is_by_own_name && has_every(&|index| in_name[index]) {
+                // It decides only between notes that are as good.
+                let mut recent = self.recent.iter();
+                let recent = recent.position(|path| *path == note.path);
+                let recent = recent.map_or(0., |place| 0.05 / (place + 1) as f32);
                 lists.notes.push(Scored {
                     found: found(FoundPlace::Note),
-                    score: share(&note.name) + is_here * 0.1,
+                    score: share(&note.name) + is_here * 0.1 + recent,
                 });
             }
             for (heading, has) in in_headings.iter().enumerate() {
@@ -458,7 +498,7 @@ impl Search<'_> {
             }
         }
 
-        let candidates = if self.formula.is_some() {
+        let mut candidates = if self.formula.is_some() {
             formulas
                 .into_iter()
                 .map(|(piece, score)| (piece, in_pieces.remove(&piece).unwrap_or_else(none), score))
@@ -467,9 +507,33 @@ impl Search<'_> {
             let pieces = in_pieces.into_iter();
             pieces.map(|(piece, has)| (piece, has, 0.)).collect()
         };
+        // A heading that says all of what was typed stands for its exercise, which may have
+        // none of the words itself.
+        let mut said_by_heading = BTreeSet::new();
+        if self.formula.is_none() && wanted.iter().any(|wanted| !wanted.word.is_everyday) {
+            for (heading, has) in in_headings.iter().enumerate() {
+                let heading = heading as u32;
+                let title = note.title(heading);
+                let says_all = wanted.iter().zip(has).all(|(wanted, has)| {
+                    *has && (!wanted.word.is_number || wanted.word.stands_in(title))
+                });
+                if !says_all || plain_text(title) == plain_text(&note.name) {
+                    continue;
+                }
+                let first = (0..note.pieces.len() as u32)
+                    .find(|piece| note.headings_over(*piece).any(|over| over == heading));
+                if let Some(first) = first {
+                    said_by_heading.insert(first);
+                    if !candidates.iter().any(|(piece, ..)| *piece == first) {
+                        candidates.push((first, none(), 0.));
+                    }
+                }
+            }
+        }
         let is_all_everyday = wanted.iter().all(|wanted| wanted.word.is_everyday);
         'pieces: for (piece, has, mut score) in candidates {
-            let mut has_own = self.formula.is_some();
+            let is_said = said_by_heading.contains(&piece);
+            let mut has_own = self.formula.is_some() || is_said;
             for (index, wanted) in wanted.iter().enumerate() {
                 let is_over = || {
                     let mut headings = note.headings_over(piece);
@@ -481,7 +545,9 @@ impl Search<'_> {
                         })
                 };
                 if has[index] {
-                    score += wanted.worth;
+                    let is_part_of_a_name =
+                        wanted.word.is_number && !wanted.word.stands_in(note.source(piece));
+                    score += wanted.worth * if is_part_of_a_name { 0.3 } else { 1. };
                     has_own |= is_all_everyday || !wanted.word.is_everyday;
                 } else if is_over() {
                     score += wanted.worth * 0.6;
@@ -497,6 +563,10 @@ impl Search<'_> {
                 .get(piece as usize)
                 .is_some_and(|piece| piece.asks);
             score += f32::from(asks) * 0.8 + is_here * 0.2 + self.side_by_side(note, piece);
+            if is_said {
+                // Above a piece that has every word, twice over.
+                score += wanted.iter().map(|wanted| wanted.worth).sum::<f32>() + 1.5;
+            }
             lists.pieces.push(Scored {
                 found: found(FoundPlace::Piece(piece)),
                 score,
@@ -547,6 +617,7 @@ impl Asked {
                 let mut roots = vec![root_key(&word)];
                 roots.extend(others.of(&word).iter().map(|other| root_key(other)));
                 words.push(Word {
+                    is_number: count == 1 && word.chars().all(char::is_numeric),
                     typed: part.get(range).unwrap_or_default().to_string(),
                     roots,
                     is_everyday: is_everyday(&word),
@@ -579,6 +650,10 @@ impl Asked {
 
     pub fn is_nothing(&self) -> bool {
         self.words.is_empty() && self.formula.is_none()
+    }
+
+    pub fn has_formula(&self) -> bool {
+        self.formula.is_some()
     }
 
     /// Whether a word that stands in a note was asked for.

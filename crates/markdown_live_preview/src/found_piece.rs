@@ -1,6 +1,6 @@
 //! A stretch of a note drawn on another page as it stands on its own: words, bold ones and
-//! formulas in the text, formulas on lines of their own, code, items of a list, a row of a table.
-//! The words and formulas that were asked for have a colour of their own.
+//! formulas in the text, formulas on lines of their own, code, items of a list, a row of a table,
+//! headings. The words and formulas that were asked for have a colour of their own.
 
 use gpui::{Bounds, FontStyle, TextRun};
 
@@ -39,6 +39,10 @@ pub struct FoundPiece {
 type LitWord = Vec<(Piece, bool)>;
 
 enum FoundBlock {
+    Heading {
+        level: u8,
+        words: Vec<LitWord>,
+    },
     Text {
         /// The number or the bullet of an item.
         mark: Option<SharedString>,
@@ -81,6 +85,14 @@ impl FoundPiece {
                         .collect(),
                 ));
                 lines = after.get(1..).unwrap_or_default();
+                continue;
+            }
+            if let Some((level, title)) = heading(trimmed) {
+                blocks.push(FoundBlock::Heading {
+                    level,
+                    words: lit(words(title), lights),
+                });
+                lines = rest;
                 continue;
             }
             if let Some(formula) = trimmed.strip_prefix("$$") {
@@ -133,6 +145,7 @@ impl FoundPiece {
                             .iter()
                             .any(|start| line.starts_with(start))
                         && list_mark(line).0.is_none()
+                        && heading(line).is_none()
                 })
                 .count();
             let (text, after) = rest.split_at(count);
@@ -185,6 +198,7 @@ impl FoundPiece {
     fn math_keys(&self) -> impl Iterator<Item = &MathKey> {
         self.blocks.iter().flat_map(|block| {
             let (in_text, own) = match block {
+                FoundBlock::Heading { words, .. } => (std::slice::from_ref(words), None),
                 FoundBlock::Text { cells, .. } => (cells.as_slice(), None),
                 FoundBlock::Formula { key, .. } => (&[][..], Some(key)),
                 FoundBlock::Code(_) => (&[][..], None),
@@ -220,11 +234,11 @@ impl FoundPiece {
         let measures = Measures::at_size(font_size, cx);
         let font_id = window.text_system().resolve_font(&font);
         let space = window.text_system().layout_width(font_id, font_size, ' ');
-        let draw = |cell: &Vec<LitWord>| {
+        let draw_in = |cell: &Vec<LitWord>, font: &Font, font_size: Pixels, ink: PieceInk| {
             h_flex()
                 .flex_wrap()
                 .min_w_0()
-                .gap_x(space)
+                .gap_x(space * (font_size / column.text_size(cx)))
                 .children(cell.iter().map(|word| {
                     h_flex()
                         .flex_none()
@@ -234,15 +248,33 @@ impl FoundPiece {
                             let color = if *is_lit { ink.light } else { ink.text };
                             // An element of text is as wide as the next whole pixel, and a line of
                             // words would grow by that.
-                            let width = text_width(piece, look, &font, font_size, window, cx);
+                            let width = text_width(piece, look, font, font_size, window, cx);
                             div()
                                 .text_color(color)
                                 .when_some(width, |this, width| this.w(width))
-                                .child(draw_piece(piece, look, &font, font_size, color, window, cx))
+                                .child(draw_piece(piece, look, font, font_size, color, window, cx))
                         }))
                 }))
         };
+        let draw = |cell| draw_in(cell, &font, font_size, ink);
         let blocks = self.blocks.iter().map(|block| match block {
+            FoundBlock::Heading { level, words } => {
+                let heading = look.heading(*level, cx);
+                let font = Font {
+                    weight: heading.text.font_weight,
+                    ..font.clone()
+                };
+                let ink = PieceInk {
+                    text: look.heading_color(*level, cx),
+                    ..ink
+                };
+                div()
+                    .font(font.clone())
+                    .text_size(heading.font_size)
+                    .line_height(heading.content_line_height)
+                    .child(draw_in(words, &font, heading.font_size, ink))
+                    .into_any_element()
+            }
             FoundBlock::Text { mark, cells } => {
                 let indent = measures.list_indent(1);
                 div()
@@ -401,6 +433,13 @@ fn lit(words: Vec<Word>, lights: &Lights) -> Vec<LitWord> {
         .collect()
 }
 
+fn heading(line: &str) -> Option<(u8, &str)> {
+    let title = line.trim_start_matches('#');
+    let level = line.len() - title.len();
+    let title = title.strip_prefix([' ', '\t'])?.trim();
+    (1..=6).contains(&level).then_some((level as u8, title))
+}
+
 /// The bullet or the number of an item, and what follows it.
 fn list_mark(line: &str) -> (Option<SharedString>, &str) {
     for bullet in ["- ", "* ", "+ "] {
@@ -522,6 +561,7 @@ mod tests {
         };
         let piece = FoundPiece::new(markdown, &lights);
         let blocks = piece.blocks.iter().map(|block| match block {
+            FoundBlock::Heading { level, words } => format!("h{level}: {}", cell(words)),
             FoundBlock::Text { mark, cells } => {
                 let cells = cells.iter().map(cell).collect::<Vec<_>>().join(" | ");
                 match mark {
@@ -550,6 +590,10 @@ mod tests {
             ["1. first", "2. second", "• third"]
         );
         assert_eq!(blocks("> | $x$ | load |"), ["$x$ | <load>"]);
+        assert_eq!(
+            blocks("The text\n## 2a. The load $x$\nmore\n#hashtag"),
+            ["The text", "h2: 2a. The <load> $x$", "more #hashtag"]
+        );
         assert_eq!(blocks("> ```\n> a\n> b\n> ```"), ["code: a/b"]);
         // A formula or code that is not closed ends with the text.
         assert_eq!(blocks("$$x"), ["$$x$$"]);

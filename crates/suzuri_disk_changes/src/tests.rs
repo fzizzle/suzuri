@@ -552,6 +552,56 @@ async fn autosave_before_the_change_is_reported(
     assert!(is_told(workspace, editor, cx));
 }
 
+/// Types a letter twice a second, so that no pause is as long as autosave waits.
+fn type_without_a_pause(letters: usize, cx: &mut VisualTestContext) {
+    for _ in 0..letters {
+        cx.simulate_input("x");
+        wait(Duration::from_millis(500), cx);
+    }
+}
+
+#[gpui::test]
+async fn a_note_is_written_while_typing_goes_on(cx: &mut TestAppContext) {
+    let (fs, _workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let cx = &mut cx;
+    type_without_a_pause(9, cx);
+    assert_eq!(file(&fs).await, NOTE);
+    type_without_a_pause(1, cx);
+    let written = file(&fs).await;
+    assert!(written.contains("xxxxxxxxx"), "{written:?}");
+
+    // What is typed after that has five seconds of its own.
+    type_without_a_pause(9, cx);
+    assert!(!file(&fs).await.contains("xxxxxxxxxxxxxxxxxxx"));
+    type_without_a_pause(2, cx);
+    assert!(file(&fs).await.contains("xxxxxxxxxxxxxxxxxxx"));
+    assert!(page(&editor, cx).contains("xxxxxxxxxxxxxxxxxxxxx"));
+}
+
+#[gpui::test]
+async fn another_file_waits_for_a_pause_as_before(cx: &mut TestAppContext) {
+    let fs = notes(cx, NOTE).await;
+    let (_workspace, _editor, mut cx) =
+        open_window(fs.clone(), path!("/notes").as_ref(), "data.txt", cx).await;
+    let cx = &mut cx;
+    type_without_a_pause(14, cx);
+    let data = fs.load(path!("/notes/data.txt").as_ref()).await.unwrap();
+    assert_eq!(data, NOTE);
+}
+
+#[gpui::test]
+async fn typing_on_writes_nothing_while_saving_waits(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let cx = &mut cx;
+    write(&editor, "Second.", "Mine.", cx);
+    let elsewhere = NOTE.replace("Second.", "Theirs.");
+    write_elsewhere(&fs, &elsewhere, cx).await;
+    wait(SETTLED, cx);
+    assert!(is_told(&workspace, &editor, cx));
+    type_without_a_pause(14, cx);
+    assert_eq!(file(&fs).await, elsewhere);
+}
+
 /// As if what is written next had been written long ago.
 fn set_earlier_time(fs: &FakeFs) {
     fs.set_next_mtime(SystemTime::UNIX_EPOCH + Duration::from_secs(1));

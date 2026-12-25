@@ -207,6 +207,11 @@
       "line_height": 1.5,
       // The width of the text, as a multiple of the font size.
       "column_width": 43.75,
+      // Whether the steps of a derivation are set as in a book: their equals
+      // signs under each other, the reasons beside them, and a boxed result
+      // larger and without its box. A step that would be higher that way stays
+      // a paragraph with its formula below it.
+      "set_like_a_book": true,
     },
   },
   // Citation settings

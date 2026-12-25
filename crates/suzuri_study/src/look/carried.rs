@@ -60,6 +60,8 @@ struct Carried {
     card: Card,
     /// When it was drawn first.
     came: Option<Instant>,
+    /// Where that was: it stays there, whatever is covered above it later.
+    top: Option<Pixels>,
     landed: Option<Landed>,
     /// Since Escape was pressed.
     leaves: Option<(Instant, Task<()>)>,
@@ -98,8 +100,25 @@ impl Carrying {
         self.thing.is_none() && self.visit.is_none()
     }
 
+    /// Where what is carried stands.
+    pub(super) fn drawn_at(&self) -> Option<Bounds<Pixels>> {
+        self.thing.as_ref()?.drawn_at
+    }
+
     pub(super) fn is_visiting(&self) -> bool {
         self.visit.is_some()
+    }
+
+    /// The place of a visit is a look over the page; the card only takes what is on it.
+    pub(super) fn takes_click(&self, position: Point<Pixels>) -> bool {
+        self.visit
+            .as_ref()
+            .is_some_and(|visit| visit.opened.is_some())
+            || self
+                .thing
+                .as_ref()
+                .and_then(|thing| thing.drawn_at)
+                .is_some_and(|card| card.contains(&position))
     }
 
     pub(super) fn texts(&self) -> impl Iterator<Item = &FormulaText> {
@@ -307,6 +326,7 @@ impl NoteStudy {
                 lean,
                 card: Card::new(study.leans.get(lean)?),
                 came: None,
+                top: None,
                 landed: None,
                 leaves: None,
                 fits: None,
@@ -488,6 +508,7 @@ impl NoteStudy {
                 Line::Text(first) => {
                     study.leans.get(first).map(|other| &other.line) == Some(&lean.line)
                 }
+                Line::Elsewhere(_) => false,
             });
             if let Some(stop) = stop {
                 self.look_at_others(stop, visit.lean, cx);
@@ -580,7 +601,7 @@ impl NoteStudy {
                     && let Some(place) = layout.rows.get(&row)
                     && let Some(drawn) = layout.formulas.get(place.formula)
                 {
-                    self.start_cut(row.formula, drawn.source.clone(), cx);
+                    self.start_cut(row.formula, drawn, cx);
                 }
                 lit.add_place(&lean.from, shown, &self.cuts, &layout, &editor, scale, cx);
             }
@@ -600,7 +621,7 @@ impl NoteStudy {
             &tinted_boxes(&editor, cx),
             scale,
             cx.theme().colors().editor_background,
-            None,
+            &[],
         );
         strokes.append(&mut lit.strokes);
         lit.strokes = strokes;
@@ -680,7 +701,7 @@ impl NoteStudy {
             return nothing;
         };
 
-        let waits_at = seen.top() + TOP;
+        let waits_at = *thing.top.get_or_insert(seen.top() + TOP);
         let pointing = pointing_to(thing.lean, &study, &layout, &editor, cx);
         if pointing.is_some_and(|pointing| is_within(pointing, seen)) && thing.landed.is_none() {
             thing.landed = Some(Landed {
@@ -692,8 +713,7 @@ impl NoteStudy {
                 && let Some(place) = layout.rows.get(&row)
                 && let Some(drawn) = layout.formulas.get(place.formula)
             {
-                let source = drawn.source.clone();
-                self.start_cut(row.formula, source, cx);
+                self.start_cut(row.formula, drawn, cx);
             }
         }
         let Some(thing) = self.carrying.thing.as_mut() else {

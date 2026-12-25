@@ -16,6 +16,7 @@ use multi_buffer::{Anchor, MultiBufferSnapshot, ToPoint as _};
 use text::Point;
 
 use super::{
+    book,
     journey::Spot,
     page::room_above,
     place::{is_blank, line_height},
@@ -423,6 +424,37 @@ fn rows(
         .map(|block| (block.block_id, block))
         .collect::<HashMap<_, _>>();
 
+    // A step of a derivation is one thing with the reason beside it, whose lines are above it.
+    let beside_reason = |widget: Row, at: Point, rows: &mut Vec<Row>| {
+        let formula = snapshot.anchor_before(at);
+        let Some((reason, higher)) = book::above_reason(&addon.reading.book, &formula, snapshot)
+        else {
+            return widget;
+        };
+        let first = rows
+            .iter()
+            .rposition(|row| row.at == Some(reason))
+            .filter(|first| {
+                let lines = &rows[*first..];
+                lines.iter().all(|row| matches!(row.kind, Kind::Text(_)))
+            });
+        let Some(first) = first else {
+            return widget;
+        };
+        let lines = rows.split_off(first);
+        Row {
+            row: lines[0].row,
+            line: lines[0].line,
+            at: lines[0].at,
+            top: lines[0].top - f64::from(higher / line_height),
+            bottom: lines
+                .iter()
+                .map(|row| row.bottom)
+                .fold(widget.bottom, f64::max),
+            ..widget
+        }
+    };
+
     let mut rows: Vec<Row> = Vec::new();
     let mut infos = map.row_infos(DisplayRow(0));
     let mut infos_from = 0;
@@ -461,6 +493,7 @@ fn rows(
                 },
                 ..Row::default()
             };
+            let widget = beside_reason(widget, at, &mut rows);
             push_widget(&mut rows, widget, room);
             continue;
         }
