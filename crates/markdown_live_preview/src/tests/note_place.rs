@@ -435,3 +435,46 @@ async fn test_a_note_opens_where_its_steps_were(cx: &mut TestAppContext) {
         assert_at(&mut vault, text, y);
     }
 }
+
+/// Another program empties a note and writes it again a moment later.
+#[gpui::test]
+async fn test_a_note_emptied_for_a_moment_stays_at_its_place(cx: &mut TestAppContext) {
+    let note = long_note();
+    let mut vault = open(cx, &[("Note.md", &note)]).await;
+    for reading in [false, true] {
+        if reading {
+            switch(&mut vault);
+        }
+        show(&mut vault, "para030", 90.);
+        // On a line with nothing to tell it by, and the next one down.
+        put_cursor(&mut vault, 64);
+        let cursor = cursor_row(&mut vault);
+        let top = first_visible(&mut vault);
+        assert!(top > "para020".to_string(), "{top}");
+
+        for (again, lines_more) in [
+            (note.clone(), 0),
+            (note.replace("para010", "one more\n\npara010"), 2),
+        ] {
+            vault.write("Note.md", "").await;
+            frames(&mut vault);
+            vault.write("Note.md", &again).await;
+            settle(&mut vault);
+            assert_eq!(first_visible(&mut vault), top, "reading: {reading}");
+            if !reading {
+                assert_eq!(cursor_row(&mut vault), cursor + lines_more);
+            }
+            vault.write("Note.md", &note).await;
+            settle(&mut vault);
+        }
+    }
+
+    // And the place that is kept is not that of the empty note.
+    let top = first_visible(&mut vault);
+    vault.write("Note.md", "").await;
+    frames(&mut vault);
+    close(&mut vault).await;
+    vault.write("Note.md", &note).await;
+    open_file(&mut vault, "Note.md").await;
+    assert_eq!(first_visible(&mut vault), top);
+}

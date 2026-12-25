@@ -382,6 +382,10 @@ pub(crate) struct PlaceMemory {
     has_moved: bool,
     save_soon: Option<Task<()>>,
     opened: Option<PageMarks>,
+    /// The text as it was last, so that the place can be told in it once it is gone.
+    text_before: Option<MultiBufferSnapshot>,
+    /// Where the student was when a program emptied the file, until there is text in it again.
+    emptied: Option<NotePlace>,
 }
 
 impl Editor {
@@ -441,6 +445,18 @@ impl Editor {
     }
 
     fn open_at(&mut self, place: NotePlace, window: &mut Window, cx: &mut Context<Self>) {
+        self.go_to_place(&place, window, cx);
+        // It can be opened in the very moment in which its file is empty.
+        if self.buffer.read(cx).snapshot(cx).len().0 == 0 {
+            self.place.emptied = Some(place.clone());
+        }
+        self.place.opened = Some(place.marks.clone());
+        self.place.known = Some(place);
+        cx.emit(EditorEvent::NotePlaceOpened);
+    }
+
+    /// Puts the cursor and the page where `place` says, as far as its lines can still be found.
+    fn go_to_place(&mut self, place: &NotePlace, window: &mut Window, cx: &mut Context<Self>) {
         let map = self.display_snapshot(cx);
         let text = map.buffer_snapshot();
         let head = place.cursor.find(text).unwrap_or_default();
@@ -478,9 +494,69 @@ impl Editor {
         let scroll = opened_at.map_or_else(ScrollAnchor::new, |opened_at| opened_at.scroll);
         self.set_scroll_anchor(scroll, window, cx);
         self.scroll_manager.opened_at = opened_at;
-        self.place.opened = Some(place.marks.clone());
-        self.place.known = Some(place);
-        cx.emit(EditorEvent::NotePlaceOpened);
+    }
+
+    /// From now on the place can be told in the text as it is now, whatever a program does to it.
+    pub(crate) fn remember_text(&mut self, cx: &App) {
+        if self.mode.is_full() && self.buffer.read(cx).is_singleton() {
+            self.place.text_before = Some(self.buffer.read(cx).snapshot(cx));
+        }
+    }
+
+    /// A program that writes a file anew can leave it empty for a moment. The place from before is
+    /// held, as text, and gone back to when there is text again. What the student takes out leaves
+    /// the file unsaved, and is not held.
+    pub(crate) fn hold_place_while_emptied(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(before) = self.place.text_before.take() else {
+            return;
+        };
+        self.remember_text(cx);
+        let is_from_the_file = self
+            .buffer
+            .read(cx)
+            .as_singleton()
+            .is_some_and(|buffer| !buffer.read(cx).is_dirty());
+        if !is_from_the_file {
+            self.place.emptied = None;
+            return;
+        }
+        let is_blank = |text: &MultiBufferSnapshot| {
+            text.text_for_range(Point::zero()..text.max_point())
+                .all(|chunk| chunk.trim().is_empty())
+        };
+        let Some(text) = &self.place.text_before else {
+            return;
+        };
+        if is_blank(text) {
+            if self.place.emptied.is_none() && !is_blank(&before) {
+                self.place.emptied = Some(self.place_in(&before, cx));
+            }
+        } else if let Some(place) = self.place.emptied.take() {
+            self.go_to_place(&place, window, cx);
+            self.place.known = Some(place);
+        }
+    }
+
+    /// Where the student was in `text`, which is no longer what the editor shows.
+    fn place_in(&self, text: &MultiBufferSnapshot, cx: &App) -> NotePlace {
+        let scroll = self.scroll_manager.shared_scroll_anchor(cx).scroll_anchor;
+        let line = scroll.anchor.to_point(text);
+        let selection = self.selections.newest_anchor();
+        let (head, tail) = (
+            selection.head().to_point(text),
+            selection.tail().to_point(text),
+        );
+        NotePlace {
+            top: (line.row > 0 || scroll.offset.y > 0.).then(|| TopOfScreen {
+                line: Spot::new(line, text),
+                below_line: scroll.offset.y,
+                right: scroll.offset.x,
+                text: None,
+            }),
+            cursor: Spot::new(head, text),
+            selected_from: (head != tail).then(|| Spot::new(tail, text)),
+            marks: self.page_marks(cx).unwrap_or_default(),
+        }
     }
 
     /// The text the note was opened at, or `None` once somebody has moved the page. A widget is
@@ -796,6 +872,13 @@ impl Editor {
     }
 
     fn current_place(&self, first_text: Option<(Anchor, f64)>, cx: &mut App) -> NotePlace {
+        // What is seen of an emptied file is no place in the note.
+        if let Some(emptied) = &self.place.emptied {
+            return NotePlace {
+                marks: self.page_marks(cx).unwrap_or_default(),
+                ..emptied.clone()
+            };
+        }
         let map = self.display_snapshot(cx);
         let text = map.buffer_snapshot();
         let scrolled = self.scroll_manager.scroll_position(&map, cx).y;
