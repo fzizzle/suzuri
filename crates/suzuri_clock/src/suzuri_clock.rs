@@ -34,6 +34,8 @@ actions!(
 
 /// Call it after `markdown_live_preview::init`.
 pub fn init(cx: &mut App) {
+    // The stand would show the answers.
+    suzuri_stand::keep_away_while(exam::is_under_way, cx);
     cx.observe_new(|editor: &mut Editor, window, cx| {
         if let Some(window) = window
             && editor.mode().is_full()
