@@ -47,6 +47,44 @@ pub(crate) fn ends_with_line_break(line: &str) -> bool {
             .is_some_and(is_line_break)
 }
 
+/// Where the marks are in a line of Markdown, leaving out those in code.
+pub(crate) fn marks_in(text: &str) -> Vec<Range<usize>> {
+    if !text.contains('<') {
+        return Vec::new();
+    }
+    let code = pulldown_cmark::Parser::new(text)
+        .into_offset_iter()
+        .filter(|(event, _)| matches!(event, pulldown_cmark::Event::Code(_)))
+        .map(|(_, range)| range)
+        .collect::<Vec<_>>();
+    let mut marks: Vec<Range<usize>> = Vec::new();
+    for (start, _) in text.match_indices('<') {
+        let is_escaped = text.get(..start).is_some_and(|before| {
+            before
+                .bytes()
+                .rev()
+                .take_while(|byte| *byte == b'\\')
+                .count()
+                % 2
+                == 1
+        });
+        if is_escaped || code.iter().any(|code| code.contains(&start)) {
+            continue;
+        }
+        let Some(end) = text
+            .get(start..)
+            .and_then(|rest| rest.find('>'))
+            .map(|end| start + end + 1)
+        else {
+            break;
+        };
+        if text.get(start..end).is_some_and(is_line_break) {
+            marks.push(start..end);
+        }
+    }
+    marks
+}
+
 impl Extraction<'_> {
     /// Claims an `html_tag` that is a break. Code, formulas and comments never get here, because
     /// they are other nodes, and a row of a table stays one row where its source shows.

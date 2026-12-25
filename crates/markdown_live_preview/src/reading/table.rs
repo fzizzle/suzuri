@@ -90,10 +90,17 @@ fn cell_widths(
     cx: &App,
 ) -> (Pixels, Pixels) {
     let mut line = px(0.);
+    let mut widest = px(0.);
     let mut word = px(0.);
     let space = space_width(Look::Reading.text_size(cx), cx);
     for piece in pieces {
         let source = match piece {
+            // Each line counts by itself.
+            CellPiece::Break => {
+                widest = widest.max(line);
+                line = px(0.);
+                continue;
+            }
             CellPiece::Text {
                 markdown,
                 space_before,
@@ -108,5 +115,5 @@ fn cell_widths(
         line += piece_line;
         word = word.max(piece_word);
     }
-    (line, word)
+    (widest.max(line), word)
 }

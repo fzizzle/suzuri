@@ -9327,6 +9327,7 @@ fn test_split_cell_math() {
                     space_after,
                 } => format!("text({text}, {space_before}, {space_after})"),
                 CellSegment::Math(source) => format!("math({source})"),
+                CellSegment::Break => "break".to_string(),
             })
             .collect::<Vec<_>>()
     };

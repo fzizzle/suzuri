@@ -254,3 +254,66 @@ async fn test_a_formula_after_br_does_not_grow_the_row_above(cx: &mut TestAppCon
         read_it(&mut cx);
     }
 }
+
+/// Where the pieces of the cell in row `row` and column `column` stand.
+#[track_caller]
+fn piece(cx: &mut EditorTestContext, cell: &str, index: usize) -> gpui::Bounds<Pixels> {
+    let selector: &'static str = format!("mdlp-cell-{cell}-piece-{index}").leak();
+    cx.cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is drawn"))
+}
+
+#[gpui::test]
+async fn test_br_before_a_formula_in_a_cell(cx: &mut TestAppContext) {
+    let note = "top\n\n| A | B | C |\n| :-- | :-: | :-- |\n| text<br>$x$ | $y$<br>more words here | $u$<br/>$v$ |\n| one $z$ | two $w$ | `a<br>` $t$ |";
+    let mut cx = written(note, cx).await;
+    for view in ["written", "read"] {
+        // The mark is between the two, as piece 1.
+        for (cell, what) in [("0-0", "text, formula"), ("0-2", "two formulas")] {
+            let (first, second) = (piece(&mut cx, cell, 0), piece(&mut cx, cell, 2));
+            assert!(
+                second.top() >= first.bottom() - px(1.),
+                "{view}: {what}, {second:?} is not below {first:?}"
+            );
+            assert_near(second.left(), f32::from(first.left()), what);
+        }
+        let (formula, words) = (piece(&mut cx, "0-1", 0), piece(&mut cx, "0-1", 2));
+        assert!(
+            words.top() >= formula.bottom() - px(1.),
+            "{view}: centred, {words:?} is not below {formula:?}"
+        );
+        assert_near(formula.center().x, f32::from(words.center().x), view);
+        // Code keeps its letters and the formula beside it.
+        let (code, beside) = (piece(&mut cx, "1-2", 0), piece(&mut cx, "1-2", 1));
+        assert!(beside.left() >= code.right(), "{view}: {code:?} {beside:?}");
+        read_it(&mut cx);
+    }
+}
+
+#[gpui::test]
+async fn test_a_cell_with_br_is_as_wide_as_its_longest_line(cx: &mut TestAppContext) {
+    let widths = |note: &str, cx: &mut EditorTestContext| {
+        cx.set_state(&format!("ˇ{note}"));
+        cx.executor().run_until_parked();
+        cx.cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.executor().run_until_parked();
+        cx.cx
+            .debug_bounds("mdlp-cell-0-0")
+            .expect("the cell is drawn")
+            .size
+            .width
+    };
+    let table = |cell: &str| format!("top\n\n| A | B |\n| --- | --- |\n| {cell} | x |");
+    let mut cx = written("top", cx).await;
+    read_it(&mut cx);
+    let line = widths(&table("some words here $x$"), &mut cx);
+    let broken = widths(
+        &table("some words here $x$<br>some words here $x$"),
+        &mut cx,
+    );
+    assert_near(broken, f32::from(line), "two lines of one width");
+}

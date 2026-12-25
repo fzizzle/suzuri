@@ -3831,6 +3831,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                                     space_before,
                                     space_after,
                                 },
+                                CellSegment::Break => CellPiece::Break,
                                 CellSegment::Math(source) => {
                                     let key = MathKey {
                                         source: SharedString::from(source.to_string()),
@@ -7490,6 +7491,8 @@ enum CellSegment<'a> {
         space_after: bool,
     },
     Math(&'a str),
+    /// A `<br>`, where the cell has formulas: its pieces stand side by side.
+    Break,
 }
 
 /// Splits a cell's text around its `$...$` and `\(...\)` formulas, with the
@@ -7641,14 +7644,30 @@ fn closes_before_digit(text: &str, close_end: usize) -> bool {
         .is_some_and(|character| character.is_ascii_digit())
 }
 
+/// A run of text between two formulas, cut at its breaks.
 fn push_cell_text<'a>(segments: &mut Vec<CellSegment<'a>>, text: &'a str) {
+    let mut from = 0;
+    for mark in line_break::marks_in(text) {
+        push_cell_run(segments, &text[from..mark.start]);
+        // A break takes the space beside it.
+        if let Some(CellSegment::Text { space_after, .. }) = segments.last_mut() {
+            *space_after = false;
+        }
+        segments.push(CellSegment::Break);
+        from = mark.end;
+    }
+    push_cell_run(segments, &text[from..]);
+}
+
+fn push_cell_run<'a>(segments: &mut Vec<CellSegment<'a>>, text: &'a str) {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return;
     }
+    let is_after_break = matches!(segments.last(), Some(CellSegment::Break));
     segments.push(CellSegment::Text {
         text: trimmed,
-        space_before: text.starts_with(char::is_whitespace),
+        space_before: !is_after_break && text.starts_with(char::is_whitespace),
         space_after: text.ends_with(char::is_whitespace),
     });
 }
@@ -7687,6 +7706,8 @@ enum CellPiece {
         space_after: bool,
     },
     Math(MathKey),
+    /// What follows begins a new line.
+    Break,
 }
 
 fn render_cell_pieces(
@@ -7721,6 +7742,18 @@ fn render_cell_pieces(
         })
         .children(pieces.iter().enumerate().map(|(index, piece)| {
             match piece {
+                // As wide as the cell, it takes a row of the pieces to itself, and what follows
+                // goes below. One at the start or after another one is an empty line.
+                CellPiece::Break => {
+                    let is_empty_line = index
+                        .checked_sub(1)
+                        .and_then(|before| pieces.get(before))
+                        .is_none_or(|before| matches!(before, CellPiece::Break));
+                    div()
+                        .w_full()
+                        .when(is_empty_line, |this| this.child(" "))
+                        .into_any_element()
+                }
                 CellPiece::Text {
                     markdown,
                     space_before,
