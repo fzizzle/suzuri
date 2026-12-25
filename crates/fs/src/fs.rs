@@ -1682,6 +1682,7 @@ struct FakeFsState {
     file_lock_waiters: Vec<futures::channel::oneshot::Sender<()>>,
     cannot_change_places: bool, // SUZURI
     is_full: bool,              // SUZURI
+    flushing_takes: Duration,   // SUZURI
 }
 
 #[cfg(feature = "test-support")]
@@ -2190,8 +2191,9 @@ impl FakeFs {
             case_sensitive: true,
             file_locks: Default::default(),
             file_lock_waiters: Vec::new(),
-            cannot_change_places: false, // SUZURI
-            is_full: false,              // SUZURI
+            cannot_change_places: false,    // SUZURI
+            is_full: false,                 // SUZURI
+            flushing_takes: Duration::ZERO, // SUZURI
         }));
         let native_watcher = fs_watcher::OsWatcher::with_backend(
             fs_watcher::OsWatcherKind::Native,
@@ -2349,6 +2351,11 @@ impl FakeFs {
     /// Nothing can be written then.
     pub fn set_full(&self, is_full: bool) {
         self.state.lock().is_full = is_full;
+    }
+
+    /// As on a disk that is busy with something else.
+    pub fn set_flushing_takes(&self, flushing_takes: Duration) {
+        self.state.lock().flushing_takes = flushing_takes;
     }
 
     fn write_unless_full(&self, path: &Path, content: &[u8]) -> io::Result<()> {
@@ -3725,6 +3732,8 @@ impl Fs for FakeFs {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
         self.write_unless_full(&path, content)?;
+        let flushing_takes = self.state.lock().flushing_takes;
+        self.executor.timer(flushing_takes).await;
         self.mtime_of(&path).map(Some)
     }
 
