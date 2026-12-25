@@ -288,6 +288,10 @@ impl NoteAsked {
             ));
         }
         self.painted.extend(painted);
+        // Where the keys can still be sent back to, see `NoteAsked::returning`.
+        if !is_open && self.returning.is_some() {
+            things.push(div().track_focus(&self.focus).into_any_element());
+        }
         if moves {
             window.request_animation_frame();
         }

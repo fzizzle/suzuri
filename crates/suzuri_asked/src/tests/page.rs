@@ -10,7 +10,7 @@ use gpui::{
 };
 use indoc::indoc;
 use language::{Capability, Language, LanguageConfig};
-use markdown_live_preview::{formulas_on_page, reading::ToggleReadingMode};
+use markdown_live_preview::{covered_from, formulas_on_page, reading::ToggleReadingMode};
 use pretty_assertions::assert_eq;
 use project::Project;
 use serde_json::json;
@@ -64,6 +64,7 @@ impl<'a> Desk<'a> {
             markdown_live_preview::init(cx);
             cx.set_global(db::AppDatabase::test_new());
             command_palette_hooks::init(cx);
+            command_palette::init(cx);
             suzuri_study::init(cx);
             suzuri_clock::init(cx);
             suzuri_paper::init(cx);
@@ -685,4 +686,69 @@ async fn a_click_beside_what_is_from_elsewhere_still_asks(cx: &mut TestAppContex
     desk.click(sign);
     assert!(is_asking(&mut desk), "a sign elsewhere is asked");
     assert_eq!(beside.gone_to.get(), 1);
+}
+
+/// Whatever takes the keys from an answer, the page has them afterwards: Space turns it.
+#[gpui::test]
+async fn the_note_has_its_keys_after_the_command_palette(cx: &mut TestAppContext) {
+    let long = format!("{NOTE}{}", "\nAnother paragraph.\n".repeat(80));
+    let mut desk = Desk::open(cx, &long).await;
+    let answer = |desk: &mut Desk| {
+        let formula = desk.formula();
+        desk.point_at(formula.center());
+        desk.keys("?");
+        desk.keys("enter");
+        assert!(desk.answer().is_some());
+    };
+    let turns = |desk: &mut Desk| {
+        let before = desk.scrolled();
+        desk.space(true);
+        desk.space(false);
+        desk.wait(Duration::from_secs(1));
+        assert!(desk.scrolled() > before, "Space turns the page");
+    };
+    let palette = |desk: &mut Desk, typed: &str| {
+        desk.cx.dispatch_action(zed_actions::command_palette::Toggle);
+        desk.draw();
+        assert!(!desk.has_keys());
+        if typed.is_empty() {
+            desk.keys("escape");
+        } else {
+            desk.write(typed);
+            desk.keys("enter");
+        }
+        desk.draw();
+    };
+
+    // Opened and closed again.
+    answer(&mut desk);
+    palette(&mut desk, "");
+    desk.keys("escape");
+    assert!(desk.has_keys());
+    turns(&mut desk);
+
+    // What is chosen there is done.
+    desk.keys("ctrl-home");
+    answer(&mut desk);
+    let covered = |desk: &mut Desk| {
+        let note = desk.note.clone();
+        desk.cx
+            .update(|_, cx| note.update(cx, |note, cx| covered_from(note, cx)))
+    };
+    assert_eq!(covered(&mut desk), None);
+    palette(&mut desk, "toggle sheet");
+    assert!(covered(&mut desk).is_some());
+    assert!(desk.has_keys());
+    desk.keys("escape");
+
+    // Another window and back.
+    desk.keys("ctrl-home");
+    answer(&mut desk);
+    desk.cx.deactivate_window();
+    desk.draw();
+    desk.cx.update(|window, _| window.activate_window());
+    desk.draw();
+    desk.keys("escape");
+    assert!(desk.has_keys());
+    turns(&mut desk);
 }

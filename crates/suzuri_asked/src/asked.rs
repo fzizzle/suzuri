@@ -300,6 +300,9 @@ pub(crate) struct NoteAsked {
     pub is_at_foot: bool,
     _subscriptions: Vec<Subscription>,
     watching: Vec<Subscription>,
+    /// Set once a question was open: keys that come back to one that is closed
+    /// go on to the note.
+    pub(crate) returning: Option<Subscription>,
 }
 
 /// Words with their formulas told apart.
@@ -366,6 +369,7 @@ impl NoteAsked {
             is_at_foot: false,
             _subscriptions: subscriptions,
             watching: Vec::new(),
+            returning: None,
         }
     }
 
@@ -478,6 +482,17 @@ impl NoteAsked {
         self.window = Some(window.window_handle());
         let focus = self.focus.clone();
         window.focus(&focus, cx);
+        // The command palette and the like give the keys back to whatever had
+        // them, also when that is a question which has closed since.
+        if self.returning.is_none() {
+            self.returning = Some(cx.on_focus(&focus, window, |note, window, cx| {
+                if note.question.is_none()
+                    && let Some(editor) = note.editor.upgrade()
+                {
+                    window.focus(&editor.focus_handle(cx), cx);
+                }
+            }));
+        }
         self.watching = vec![
             // A press beside it, or another thing that takes the keys.
             cx.on_blur(&focus, window, |note, window, cx| {
@@ -999,7 +1014,7 @@ impl NoteAsked {
             lit
         });
         let shows_question = self.question.is_some() || self.going.is_some();
-        let is_wanted = shows_question || !self.kept.is_empty();
+        let is_wanted = shows_question || !self.kept.is_empty() || self.returning.is_some();
         let layer = (is_wanted && !self.is_hung)
             .then(|| Rc::new(AskedLayer(cx.weak_entity())) as Rc<dyn PageLayer>);
         let starts = lit

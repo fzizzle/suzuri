@@ -32,6 +32,7 @@ util.workspace = true
 assets.workspace = true
 client = { workspace = true, features = ["test-support"] }
 clock = { workspace = true, features = ["test-support"] }
+command_palette.workspace = true
 db = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }
 fs = { workspace = true, features = ["test-support"] }
@@ -51,6 +52,7 @@ theme_settings.workspace = true
 tree-sitter-md.workspace = true
 util = { workspace = true, features = ["test-support"] }
 workspace = { workspace = true, features = ["test-support"] }
+zed_actions.workspace = true
 zlog.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
