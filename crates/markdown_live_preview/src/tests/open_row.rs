@@ -342,6 +342,88 @@ async fn test_the_drawing_follows_every_key(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_pictures_of_old_states_are_thrown_away(cx: &mut TestAppContext) {
+    let mut cx = open(&note(DERIVATION), cx).await;
+    let held = |cx: &mut EditorTestContext| cx.update(|window, _| window.svgs_held());
+    go_behind("7 c", 0, &mut cx);
+    write("n", &mut cx);
+    let before = held(&mut cx);
+    assert!(before > 0, "pictures are held at all");
+    for index in 0..500 {
+        match index % 5 {
+            3 => cx.dispatch_action(MoveLeft),
+            4 => cx.dispatch_action(Backspace),
+            other => cx.simulate_input(["a", "b", "+"][other]),
+        }
+        if index % 7 == 0 {
+            draw(&mut cx);
+        }
+    }
+    settle(&mut cx);
+    let after = held(&mut cx);
+    assert!(after <= before + 2, "{before} before and {after} after");
+
+    act(Cancel, &mut cx);
+    for _ in 0..3 {
+        settle(&mut cx);
+    }
+    let closed = held(&mut cx);
+    assert!(
+        closed <= before + 2,
+        "{before} before and {closed} when closed"
+    );
+}
+
+#[gpui::test]
+async fn test_the_mouse_selects_in_the_open_row(cx: &mut TestAppContext) {
+    let mut cx = open(&note(DERIVATION), cx).await;
+    let selected = |cx: &mut EditorTestContext| {
+        cx.update_editor(|editor, _, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let range = editor.selections.newest_anchor().range();
+            snapshot.text_for_range(range).collect::<String>()
+        })
+    };
+    let caret_behind = |sign: &str, cx: &mut EditorTestContext| {
+        go_behind(sign, 0, cx);
+        settle(cx);
+        cx.cx
+            .debug_bounds("open-row-caret")
+            .expect("it is drawn")
+            .center()
+    };
+    let end = caret_behind("7 c", &mut cx);
+    let start = caret_behind("4 k", &mut cx);
+
+    // Drawn over with the button down.
+    cx.cx
+        .simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    cx.cx
+        .simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+    cx.cx
+        .simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+    draw(&mut cx);
+    assert_eq!(selected(&mut cx), " + 7 c");
+    assert!(cx.cx.debug_bounds("open-row-selection").is_some());
+    assert!(now(&mut cx).is_some());
+
+    // The button is up, so moving on selects nothing more.
+    cx.cx.simulate_mouse_move(start, None, Modifiers::none());
+    draw(&mut cx);
+    assert_eq!(selected(&mut cx), " + 7 c");
+
+    // From where the cursor is to where one presses with Shift.
+    click(start, &mut cx);
+    assert_eq!(selected(&mut cx), "");
+    cx.cx
+        .simulate_mouse_down(end, MouseButton::Left, Modifiers::shift());
+    cx.cx
+        .simulate_mouse_up(end, MouseButton::Left, Modifiers::shift());
+    draw(&mut cx);
+    assert_eq!(selected(&mut cx), " + 7 c");
+}
+
+#[gpui::test]
 async fn test_keys_go_through_the_rows(cx: &mut TestAppContext) {
     let mut cx = open(&note(DERIVATION), cx).await;
     // From the text above and back to it.

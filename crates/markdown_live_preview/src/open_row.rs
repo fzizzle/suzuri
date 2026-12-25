@@ -80,6 +80,17 @@ impl OpenRow {
         self.open()?.motion.borrow().cursor
     }
 
+    /// Adds a formula, in the place of one that is still closing over the same text.
+    fn add(&mut self, mut formula: OpenFormula, snapshot: &MultiBufferSnapshot) {
+        let start = formula.range.start.to_offset(snapshot);
+        let is_replaced = |other: &mut OpenFormula| other.range.start.to_offset(snapshot) == start;
+        for mut other in self.formulas.extract_if(.., is_replaced) {
+            let pictures = other.take_pictures();
+            formula.motion.get_mut().thrown_away.extend(pictures);
+        }
+        self.formulas.push(formula);
+    }
+
     fn at(&self, start: MultiBufferOffset, snapshot: &MultiBufferSnapshot) -> Option<&OpenFormula> {
         self.formulas
             .iter()
@@ -779,10 +790,12 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
         && let Some(selected) = selected
         && let Some(formula) = find(selected, editor, &snapshot, now, cx)
     {
-        // Another that was still closing over the same text.
-        let start = formula.range.start.to_offset(&snapshot);
-        formulas.retain(|other| other.range.start.to_offset(&snapshot) != start);
-        formulas.push(formula);
+        let mut all = OpenRow {
+            formulas,
+            window: None,
+        };
+        all.add(formula, &snapshot);
+        formulas = all.formulas;
         open = Some(formulas.len() - 1);
     }
 
@@ -1002,6 +1015,7 @@ impl OpenFormula {
     /// Every picture that was made for it alone.
     fn take_pictures(&mut self) -> Vec<SharedString> {
         let mut pictures = self.motion.get_mut().take_thrown_away();
+        pictures.push(picture::path_of(&self.base.svg));
         for row in &self.rows {
             pictures.extend(
                 row.pictures
@@ -1059,21 +1073,21 @@ pub(crate) fn press_whole(
         else {
             return false;
         };
-        let start = place.range.start.to_offset(&snapshot);
         let place = formula.offset_in_note(formula.open, offset, &snapshot);
         let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
             return false;
         };
         // It is drawn already, so the change of the selection only has to follow it.
-        let formulas = &mut addon.open_row.formulas;
-        formulas.retain(|other| other.range.start.to_offset(&snapshot) != start);
-        for other in formulas.iter_mut().filter(|formula| formula.is_open()) {
-            other.close(cx.background_executor().now());
+        for other in &mut addon.open_row.formulas {
+            if other.is_open() {
+                other.close(cx.background_executor().now());
+            }
         }
-        formulas.push(OpenFormula {
+        let formula = OpenFormula {
             pressed_at: Some(event.position),
             ..formula
-        });
+        };
+        addon.open_row.add(formula, &snapshot);
         window.focus(&editor.focus_handle(cx), cx);
         let place = MultiBufferOffset(place);
         editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {

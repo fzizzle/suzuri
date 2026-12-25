@@ -66,7 +66,8 @@ pub(super) struct Motion {
     /// The top of every row in em, by where the row is written.
     tops: Vec<(Anchor, Glide<1>)>,
     settles_since: Option<Instant>,
-    thrown_away: Vec<SharedString>,
+    /// Pictures that are no longer drawn, or no longer in this size.
+    pub(super) thrown_away: Vec<SharedString>,
     /// In the window.
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     placed: Option<Placed>,
@@ -172,12 +173,16 @@ struct Picture {
 impl Picture {
     fn new(svg: String) -> Self {
         let svg = Arc::<[u8]>::from(svg.into_bytes());
-        // As `gpui::Svg::data` names it, to be able to throw it away.
-        let mut hasher = DefaultHasher::new();
-        svg.as_ref().hash(&mut hasher);
-        let path = format!("__binary_svg__{}", hasher.finish()).into();
+        let path = path_of(&svg);
         Self { svg, path }
     }
+}
+
+/// What `gpui::Svg::data` calls a picture, to be able to throw it away.
+pub(super) fn path_of(svg: &[u8]) -> SharedString {
+    let mut hasher = DefaultHasher::new();
+    svg.hash(&mut hasher);
+    format!("__binary_svg__{}", hasher.finish()).into()
 }
 
 /// The open row, or one that was open, as it was drawn last.
@@ -894,6 +899,15 @@ impl OpenFormula {
                     .bg(local.cursor)
                     .into_any_element(),
             );
+        }
+        if motion.placed.as_ref().is_some_and(|placed| placed.em != em) {
+            // The window keeps a picture once for every size it was drawn in.
+            motion.thrown_away.push(path_of(&self.base.svg));
+            for row in &self.rows {
+                if let Some(pictures) = row.pictures.borrow().as_ref() {
+                    motion.thrown_away.extend(pictures.paths());
+                }
+            }
         }
         motion.placed = Some(Placed {
             left,

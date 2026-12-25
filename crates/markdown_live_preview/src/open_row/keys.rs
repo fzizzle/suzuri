@@ -410,12 +410,7 @@ fn enter_from_text(
     let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
         return false;
     };
-    let start = range.start.to_offset(snapshot);
-    addon
-        .open_row
-        .formulas
-        .retain(|other| other.range.start.to_offset(snapshot) != start);
-    addon.open_row.formulas.push(formula);
+    addon.open_row.add(formula, snapshot);
     editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
         selections.select_ranges([place..place]);
     });
