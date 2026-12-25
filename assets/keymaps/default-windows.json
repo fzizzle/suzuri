@@ -655,6 +655,17 @@
       "enter": null,
     },
   },
+  // SUZURI: Over a note with a `.study` file, Space held shows how a row comes
+  // from the one above it. Where there is nothing to show, each key does what
+  // it does above.
+  {
+    "context": "Editor && markdown_reading",
+    "bindings": {
+      "space": "study::LookAtRow",
+      "tab": "study::NextRow",
+      "enter": "study::KeepLook",
+    },
+  },
   {
     "context": "(Editor && markdown_reading) > Markdown",
     "bindings": {

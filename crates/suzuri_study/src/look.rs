@@ -1,0 +1,2059 @@
+//! The one look of a note and its one clock, the keys that open and close it, and which row it
+//! looks at.
+//!
+//! Space held for a moment opens the look on the row at the pointer: the row above comes down
+//! and turns into it. A tap turns the page as it did, and where there is nothing to look at the
+//! page turns at once. Nothing of the note moves: all is drawn over it, in a layer of its own.
+
+use std::{
+    any::Any,
+    collections::{HashMap, HashSet},
+    ops::Range,
+    path::Path,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use editor::{Addon, Editor, EditorEvent, TextOverlayContext};
+use gpui::{
+    Action as _, AnyElement, AnyWindowHandle, App, AppContext as _, AvailableSpace, Bounds,
+    Context, DispatchPhase, Div, Entity, Focusable as _, Font, Global, Hsla, IntoElement as _,
+    KeyUpEvent, MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels, Point, SharedString,
+    Styled as _, Subscription, Task, WeakEntity, Window, WindowId, canvas, div, point, px, size,
+};
+use markdown_live_preview::{
+    FormulaOnPage, FormulaSizes, FormulaText, LayerElements, LayerOwner, PageLayer, TextColumn,
+    TextPart, figures_on_page, formula_sizes, formulas_on_page,
+    reading::{is_reading, measures::Measures},
+    set_layer_formulas, set_page_layer, text_column, text_font, tinted_boxes,
+};
+use math_render::{MathStyle, MathTheme};
+use multi_buffer::ToOffset as _;
+use theme::ActiveTheme as _;
+use util::ResultExt as _;
+
+use crate::{
+    Formula, KeepLook, LookAtRow, NextRow, RowAt, Study,
+    figure::{self, Anchor, Figure},
+    file::{AFTER_AN_EDIT, follow_folder, second_file_of},
+    moves::{Colors, Cut, Mark, Plan, Side, Sprite, Stroke, Tie, WHY, quart_out, ramp},
+    names::{self, Inks, Laid, Light, Next, Setting, Words},
+    paint::{self, Bands, Hole, ROW_DIM},
+};
+
+/// How long Space is held before a look opens; a shorter press turns the page.
+pub(crate) const HOLD: Duration = Duration::from_millis(180);
+/// How long the page takes to dim, and to come back.
+const DIMMING: Duration = Duration::from_millis(250);
+pub(crate) const FADING: Duration = Duration::from_millis(150);
+/// Tab: how long the row left takes to fade, and when the next one begins.
+const FORMER: Duration = Duration::from_millis(120);
+const SWITCH: Duration = Duration::from_millis(200);
+/// When the formula nearest to where one looks has no row to show, one of another formula is
+/// taken if it is within this many lines.
+const REACH: f32 = 4.;
+
+/// The last key pressed, and whether the pointer had moved since the one before.
+#[derive(Default)]
+struct Keys {
+    key: String,
+    has_pointer_moved: bool,
+    pointers: HashMap<WindowId, Point<Pixels>>,
+}
+
+impl Global for Keys {}
+
+pub(crate) fn init(cx: &mut App) {
+    cx.set_global(Keys::default());
+    // Before the keymap acts on the key, so that the action knows of both.
+    cx.intercept_keystrokes(|event, window, cx| {
+        let pointer = window.mouse_position();
+        let window = window.window_handle().window_id();
+        let keys = cx.global_mut::<Keys>();
+        keys.key.clone_from(&event.keystroke.key);
+        keys.has_pointer_moved = keys.pointers.insert(window, pointer) != Some(pointer);
+    })
+    .detach();
+    cx.observe_new(register).detach();
+}
+
+fn register(editor: &mut Editor, window: Option<&mut Window>, cx: &mut Context<Editor>) {
+    if window.is_none() {
+        return;
+    }
+    let weak = cx.weak_entity();
+    editor
+        .register_action({
+            let weak = weak.clone();
+            move |_: &LookAtRow, window, cx| {
+                if !act(&weak, cx, |note, cx| note.space_down(window, cx)) {
+                    cx.propagate();
+                }
+            }
+        })
+        .detach();
+    editor
+        .register_action({
+            let weak = weak.clone();
+            move |_: &NextRow, window, cx| {
+                if !act(&weak, cx, |note, cx| note.next_row(window, cx)) {
+                    cx.propagate();
+                }
+            }
+        })
+        .detach();
+    editor
+        .register_action({
+            let weak = weak.clone();
+            move |_: &KeepLook, _, cx| {
+                if !act(&weak, cx, |note, _| note.keep()) {
+                    cx.propagate();
+                }
+            }
+        })
+        .detach();
+    editor
+        .register_action_renderer(move |_, window, _| {
+            let weak = weak.clone();
+            window.on_key_event(move |event: &KeyUpEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble {
+                    act(&weak, cx, |note, cx| {
+                        note.key_up(&event.keystroke.key, window, cx);
+                        true
+                    });
+                }
+            });
+        })
+        .detach();
+    cx.observe_self(follow).detach();
+}
+
+/// Whether the note of this editor took it.
+fn act(
+    editor: &WeakEntity<Editor>,
+    cx: &mut App,
+    action: impl FnOnce(&mut NoteStudy, &mut Context<NoteStudy>) -> bool,
+) -> bool {
+    let note = editor.upgrade().and_then(|editor| {
+        let addon = editor.read(cx).addon::<StudyAddon>()?;
+        Some(addon.note.clone())
+    });
+    note.is_some_and(|note| note.update(cx, action))
+}
+
+pub(crate) struct StudyAddon {
+    pub(crate) note: Entity<NoteStudy>,
+    is_reading: bool,
+}
+
+impl Addon for StudyAddon {
+    fn to_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn to_any_mut(&mut self) -> Option<&mut dyn Any> {
+        Some(self)
+    }
+}
+
+/// Follows a note into reading mode and out of it. The first time it is read, what studies it
+/// is set up.
+fn follow(editor: &mut Editor, cx: &mut Context<Editor>) {
+    let reading = is_reading(editor);
+    let note = if let Some(addon) = editor.addon_mut::<StudyAddon>() {
+        if addon.is_reading == reading {
+            return;
+        }
+        addon.is_reading = reading;
+        addon.note.clone()
+    } else {
+        if !reading {
+            return;
+        }
+        let Some(path) = second_file_of(editor, cx) else {
+            return;
+        };
+        let Some(project) = editor.project().cloned() else {
+            return;
+        };
+        let this = cx.entity();
+        let note = cx.new(|cx| NoteStudy::new(&this, &project, path, cx));
+        editor.register_addon(StudyAddon {
+            note: note.clone(),
+            is_reading: reading,
+        });
+        note
+    };
+    cx.defer(move |cx| note.update(cx, |note, cx| note.set_reading(reading, cx)));
+}
+
+/// What is going on with the key that looks.
+enum Key {
+    Free,
+    /// It turned the page, and goes on turning it while it is down.
+    Turning,
+    /// Down, and not yet for long enough.
+    Waiting {
+        _timer: Task<()>,
+    },
+    /// Down, with the look open.
+    Looking,
+    /// Down, and nothing more until it is let go.
+    Spent,
+}
+
+/// From one value to 0 or 1 at a steady pace, so that turning back never jumps.
+#[derive(Clone, Copy)]
+struct Presence {
+    from: f32,
+    since: Instant,
+    is_rising: bool,
+}
+
+impl Presence {
+    fn at(&self, now: Instant) -> f32 {
+        let gone = now.saturating_duration_since(self.since).as_secs_f32();
+        if self.is_rising {
+            (self.from + gone / DIMMING.as_secs_f32()).min(1.)
+        } else {
+            (self.from - gone / FADING.as_secs_f32()).max(0.)
+        }
+    }
+
+    fn turn(&mut self, is_rising: bool, now: Instant) {
+        *self = Self {
+            from: self.at(now),
+            since: now,
+            is_rising,
+        };
+    }
+}
+
+struct Look {
+    /// The row that is looked at.
+    at: RowAt,
+    /// The move that ends in it, as a place in [`Study::steps`].
+    step: Option<usize>,
+    /// When it began. `None` while Space has not been down long enough.
+    opened: Option<Instant>,
+    presence: Presence,
+    /// The look stays when the key is let go.
+    stays: bool,
+    /// Where the formulas were when it opened; when they are elsewhere the page has moved.
+    origins: Option<[Point<Pixels>; 2]>,
+    plan: Option<(PlanFor, Rc<Plan>)>,
+    bands: Bands,
+    former: Option<Former>,
+    why: Option<Rc<FormulaText>>,
+    /// The words of the names of the row, by their line in the list.
+    words: Rc<HashMap<usize, Words>>,
+    /// Set while the names of the row are up.
+    naming: Option<Naming>,
+    /// What was last drawn over the dimmed page.
+    last: Vec<Stroke>,
+}
+
+struct Naming {
+    /// When they were asked for; `None`: with the look.
+    since: Option<Instant>,
+    /// Which thing of the row is meant, and which was before.
+    lit: Option<usize>,
+    before: Option<usize>,
+    turned: Instant,
+    laid: Option<(NamesFor, Rc<Laid>)>,
+    /// What Tab or a click meant last: it is meant again when the pointer goes off.
+    chosen: Option<usize>,
+    /// Where the mouse can mean a thing, as it was last drawn, in pixels of the screen.
+    targets: Vec<(Bounds<f32>, usize)>,
+    /// Where the pointer last was, and what it was over.
+    pointer: Option<Point<Pixels>>,
+    pointing: Option<usize>,
+    /// Until the pointer has rested there.
+    resting: Option<Task<()>>,
+}
+
+/// How long the pointer rests on a thing before it is meant, and off all of them before what was
+/// chosen is meant again.
+const RESTS: Duration = Duration::from_millis(90);
+const GOES: Duration = Duration::from_millis(260);
+
+impl Naming {
+    fn new(since: Option<Instant>, lit: Option<usize>, now: Instant) -> Self {
+        Self {
+            since,
+            lit,
+            before: None,
+            turned: now,
+            laid: None,
+            chosen: lit,
+            targets: Vec::new(),
+            pointer: None,
+            pointing: None,
+            resting: None,
+        }
+    }
+
+    fn show(&mut self, thing: Option<usize>, now: Instant) {
+        if self.lit != thing {
+            self.before = self.lit;
+            self.lit = thing;
+            self.turned = now;
+        }
+    }
+
+    fn target(&self, position: Point<Pixels>, scale: f32) -> Option<usize> {
+        let at = point(position.x.as_f32() * scale, position.y.as_f32() * scale);
+        self.targets
+            .iter()
+            .find(|(bounds, _)| bounds.contains(&at))
+            .map(|(_, thing)| *thing)
+    }
+}
+
+/// What names were laid out for.
+#[derive(PartialEq)]
+struct NamesFor {
+    picture: Bounds<Pixels>,
+    scale: u32,
+    formulas: FormulaSizes,
+    figure: Option<Bounds<f32>>,
+}
+
+/// What a plan was made for.
+#[derive(PartialEq)]
+struct PlanFor {
+    pictures: [Bounds<Pixels>; 2],
+    scale: u32,
+}
+
+/// The row that Tab left, as it was, on its way out.
+struct Former {
+    strokes: Vec<Stroke>,
+    at: Instant,
+    bands: Bands,
+}
+
+/// A figure that is read when first it is in sight of a look, and kept while the note stays as it
+/// is.
+struct Reading {
+    /// `None` while it is being read, or when it cannot be.
+    figure: Option<Arc<Figure>>,
+    _task: Task<()>,
+}
+
+/// The figure that the names of a row speak of.
+struct Shown {
+    figure: Arc<Figure>,
+    /// In whole pixels of the screen.
+    picture: Bounds<f32>,
+    /// What tells its pictures from those of another reading of it.
+    name: String,
+}
+
+struct Cutting {
+    source: SharedString,
+    /// `None` while it is being cut.
+    cut: Option<Option<Arc<Cut>>>,
+    _task: Task<()>,
+}
+
+/// What studies one note.
+pub(crate) struct NoteStudy {
+    pub(crate) editor: WeakEntity<Editor>,
+    /// Of its second file.
+    pub(crate) path: std::path::PathBuf,
+    /// What that says, unless the note has been edited since.
+    pub(crate) study: Option<Rc<Study>>,
+    pub(crate) reading_file: Option<Task<()>>,
+    pub(crate) watching: Option<Task<()>>,
+    is_reading: bool,
+    cuts: HashMap<usize, Cutting>,
+    figures: HashMap<Arc<Path>, Reading>,
+    key: Key,
+    /// The name of the key that is down.
+    held_key: String,
+    look: Option<Look>,
+    leaving: Option<Task<()>>,
+    /// Watches the window while a key is down or a look is open.
+    watching_keys: Vec<Subscription>,
+    /// The pictures of pieces that the window may hold.
+    painted: HashSet<SharedString>,
+    window: Option<AnyWindowHandle>,
+    _subscriptions: Vec<Subscription>,
+    /// What was last drawn, and what has been thrown away.
+    #[cfg(test)]
+    pub(crate) drawn: Vec<Stroke>,
+    #[cfg(test)]
+    pub(crate) reason_at: Option<Bounds<Pixels>>,
+    /// Where the names were last put, and what the figure says.
+    #[cfg(test)]
+    pub(crate) named_at: Vec<Bounds<Pixels>>,
+    #[cfg(test)]
+    pub(crate) said_at: Option<Bounds<Pixels>>,
+    #[cfg(test)]
+    pub(crate) dropped: Vec<SharedString>,
+}
+
+/// A row there is something to look at.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Stop {
+    at: RowAt,
+    /// The move that ends in it.
+    step: Option<usize>,
+    /// It has signs with names.
+    names: bool,
+}
+
+/// Whether a line of the list has anything to say about its sign.
+fn says(name: &crate::Name) -> bool {
+    !name.means.is_empty() || name.value.is_some() || name.sub.is_some() || name.fig.is_some()
+}
+
+/// The lines of the list that have something to say in a row, each once.
+fn entries_of(study: &Study, at: RowAt) -> Vec<usize> {
+    let mut entries = study
+        .formulas
+        .get(at.formula)
+        .and_then(|formula| formula.rows.get(at.row))
+        .into_iter()
+        .flat_map(|row| &row.marks)
+        .filter_map(|mark| mark.entry)
+        .filter(|&entry| study.names.get(entry).is_some_and(says))
+        .collect::<Vec<_>>();
+    entries.sort_unstable();
+    entries.dedup();
+    entries
+}
+
+/// Whether a second file gives anything to look at.
+pub(crate) fn has_anything(study: &Study) -> bool {
+    !study.steps.is_empty()
+        || study.formulas.iter().enumerate().any(|(formula, read)| {
+            (0..read.rows.len()).any(|row| !entries_of(study, RowAt { formula, row }).is_empty())
+        })
+}
+
+/// The part of a figure that each of these lines of the list speaks of. One that two of them claim
+/// is quiet.
+pub(crate) fn part_ids(study: &Study, entries: &[usize]) -> HashMap<usize, String> {
+    let claimed = entries
+        .iter()
+        .filter_map(|&entry| Some((entry, study.names.get(entry)?.fig.clone()?)))
+        .collect::<Vec<_>>();
+    claimed
+        .iter()
+        .filter(|(_, id)| claimed.iter().filter(|(_, other)| other == id).count() == 1)
+        .cloned()
+        .collect()
+}
+
+/// Of the figures in sight, the one that has most of the parts `ids` speak of, and of those
+/// with as many the one nearest to `row`.
+fn figure_shown(
+    figures: &HashMap<Arc<Path>, Reading>,
+    editor: &Entity<Editor>,
+    ids: &HashMap<usize, String>,
+    row: Bounds<Pixels>,
+    scale: f32,
+    cx: &App,
+) -> Option<Shown> {
+    if ids.is_empty() {
+        return None;
+    }
+    figures_on_page(editor, cx)
+        .into_iter()
+        .filter(|figure| figure.seen.intersects(&figure.picture))
+        .filter_map(|figure| {
+            let read = figures.get(&figure.file)?.figure.clone()?;
+            let parts = ids.values().filter(|id| read.parts.contains_key(*id));
+            let count = parts.count();
+            let away = (figure.picture.center().y - row.center().y).abs();
+            (count > 0).then_some((count, away, figure, read))
+        })
+        .max_by(|a, b| a.0.cmp(&b.0).then(b.1.as_f32().total_cmp(&a.1.as_f32())))
+        .map(|(_, _, shown, figure)| {
+            let at = |value: Pixels| (value.as_f32() * scale).round();
+            Shown {
+                name: format!(
+                    "study-figure:{}:{:p}",
+                    shown.file.display(),
+                    Arc::as_ptr(&figure)
+                ),
+                figure,
+                picture: Bounds::from_corners(
+                    point(at(shown.picture.left()), at(shown.picture.top())),
+                    point(at(shown.picture.right()), at(shown.picture.bottom())),
+                ),
+            }
+        })
+}
+
+/// Where the rows of a note's formulas are on the page.
+struct Page {
+    formulas: Vec<FormulaOnPage>,
+    rows: HashMap<RowAt, RowPlace>,
+    seen: Bounds<Pixels>,
+}
+
+#[derive(Clone, Copy)]
+struct RowPlace {
+    /// In [`Page::formulas`].
+    formula: usize,
+    /// Which of the rows of that picture it is.
+    index: usize,
+    bounds: Bounds<Pixels>,
+}
+
+impl Page {
+    fn new(study: &Study, editor: &Entity<Editor>, cx: &App) -> Self {
+        let formulas = formulas_on_page(editor, cx);
+        let seen = formulas
+            .first()
+            .map_or_else(Bounds::default, |formula| formula.seen);
+        let snapshot = editor.read(cx).buffer().read(cx).snapshot(cx);
+        let mut rows = HashMap::new();
+        for (at, drawn) in formulas.iter().enumerate() {
+            let fences =
+                drawn.range.start.to_offset(&snapshot).0..drawn.range.end.to_offset(&snapshot).0;
+            let Some((formula, read)) = study.formulas.iter().enumerate().find(|(_, read)| {
+                read.display && fences.start <= read.range.start && read.range.end <= fences.end
+            }) else {
+                continue;
+            };
+            let written = read
+                .rows
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| !row.range.is_empty())
+                .map(|(row, _)| RowAt { formula, row })
+                .collect::<Vec<_>>();
+            if drawn.rows.is_empty() {
+                if let [only] = written.as_slice() {
+                    let place = RowPlace {
+                        formula: at,
+                        index: 0,
+                        bounds: drawn.picture,
+                    };
+                    rows.insert(*only, place);
+                }
+                continue;
+            }
+            // Which row of the picture is which is only sure when there are as many.
+            if drawn.rows.len() != written.len() {
+                continue;
+            }
+            let em = drawn.picture.size.width / drawn.width_em;
+            for (index, (row, place)) in written.iter().zip(drawn.rows.iter()).enumerate() {
+                if index >= drawn.rows_shown {
+                    break;
+                }
+                let bounds = Bounds::from_corners(
+                    point(
+                        drawn.picture.left(),
+                        drawn.picture.top() + em * place.top_em,
+                    ),
+                    point(
+                        drawn.picture.right(),
+                        drawn.picture.top() + em * place.bottom_em,
+                    ),
+                );
+                rows.insert(
+                    *row,
+                    RowPlace {
+                        formula: at,
+                        index,
+                        bounds,
+                    },
+                );
+            }
+        }
+        Self {
+            formulas,
+            rows,
+            seen,
+        }
+    }
+
+    fn is_in_sight(&self, row: RowAt) -> bool {
+        self.rows.get(&row).is_some_and(|row| {
+            row.bounds.top() >= self.seen.top() - px(0.5)
+                && row.bounds.bottom() <= self.seen.bottom() + px(0.5)
+        })
+    }
+
+    /// The rows wholly in sight that there is something to look at, in the order of the note. A
+    /// move is only shown when the row it comes from is in sight too.
+    fn stops_in_sight(&self, study: &Study) -> Vec<Stop> {
+        let mut stops = self
+            .rows
+            .keys()
+            .copied()
+            .filter(|&at| self.is_in_sight(at))
+            .filter_map(|at| {
+                let step = study
+                    .steps
+                    .iter()
+                    .position(|step| step.to == at && self.is_in_sight(step.from));
+                let names = !entries_of(study, at).is_empty();
+                (step.is_some() || names).then_some(Stop { at, step, names })
+            })
+            .collect::<Vec<_>>();
+        stops.sort_by_key(|stop| stop.at);
+        stops
+    }
+
+    /// The row at `y` or nearest to it that there is something to look at.
+    fn stop_near(&self, study: &Study, y: Pixels, reach: Pixels) -> Option<Stop> {
+        let distance = |bounds: Bounds<Pixels>| {
+            let outside = (bounds.top() - y).max(y - bounds.bottom()).max(px(0.));
+            // Of two that are as near, the one whose middle is.
+            (outside.as_f32(), (bounds.center().y - y).abs().as_f32())
+        };
+        let nearer = |a: (f32, f32), b: (f32, f32)| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1));
+        let nearest_formula = self
+            .formulas
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| nearer(distance(a.picture), distance(b.picture)))
+            .map(|(index, _)| index)?;
+        let mut stops = self
+            .stops_in_sight(study)
+            .into_iter()
+            .filter_map(|stop| {
+                let row = self.rows.get(&stop.at)?;
+                Some((stop, row.formula, distance(row.bounds)))
+            })
+            .collect::<Vec<_>>();
+        stops.sort_by(|a, b| nearer(a.2, b.2));
+        let in_nearest = stops.iter().find(|stop| stop.1 == nearest_formula);
+        in_nearest
+            .or_else(|| stops.iter().find(|stop| stop.2.0 <= reach.as_f32()))
+            .map(|stop| stop.0)
+    }
+}
+
+/// What a formula is cut at: the names of the second file, and the relation of each row. `None`
+/// when what the page drew is not the text the file was read from.
+fn marks_of(formula: &Formula, drawn: &str) -> Option<Vec<Mark>> {
+    let solid = |text: &str| {
+        text.char_indices()
+            .filter(|(_, character)| !character.is_whitespace())
+            .collect::<Vec<_>>()
+    };
+    let (read, shown) = (solid(&formula.source), solid(drawn));
+    if !read.iter().map(|c| c.1).eq(shown.iter().map(|c| c.1)) {
+        return None;
+    }
+    let place = |range: &Range<usize>| {
+        let range = formula.in_source(range);
+        let first = read.partition_point(|(at, _)| *at < range.start);
+        let end = read.partition_point(|(at, _)| *at < range.end);
+        let last = end.checked_sub(1).filter(|last| *last >= first)?;
+        let &(start, _) = shown.get(first)?;
+        let &(end, character) = shown.get(last)?;
+        Some(start..end + character.len_utf8())
+    };
+    let mut marks: Vec<Mark> = Vec::new();
+    for row in &formula.rows {
+        for mark in &row.marks {
+            let Some(range) = place(&mark.range) else {
+                continue;
+            };
+            // A sign that the list's tokens found is not written in the file's copy of the row,
+            // and does not move.
+            let tie = if mark.found {
+                Tie::Sign
+            } else {
+                Tie::Name(mark.name.clone())
+            };
+            match marks.iter_mut().find(|other| other.range == range) {
+                Some(other) => {
+                    other.entry = other.entry.or(mark.entry);
+                    if matches!(tie, Tie::Name(_)) {
+                        other.tie = tie;
+                    }
+                }
+                None => marks.push(Mark {
+                    tie,
+                    range,
+                    entry: mark.entry,
+                }),
+            }
+        }
+        if let Some(range) = row.equals.as_ref().and_then(place) {
+            marks.push(Mark {
+                tie: Tie::Equals,
+                range,
+                entry: None,
+            });
+        }
+    }
+    Some(marks)
+}
+
+pub(crate) fn cut(source: &str, mut marks: Vec<Mark>) -> Option<Cut> {
+    let theme = MathTheme {
+        text_color: gpui::black(),
+        font_size: 64.,
+    };
+    let at = |marks: &[Mark]| {
+        let ranges = marks
+            .iter()
+            .map(|mark| mark.range.clone())
+            .collect::<Vec<_>>();
+        math_render::cut(source, MathStyle::Display, &theme, &ranges)
+    };
+    // What cannot be told apart is given up bit by bit: first the relation, then the signs that
+    // only have names, then everything.
+    let mut pieces = at(&marks);
+    for keep in [
+        (|mark: &Mark| mark.tie != Tie::Equals) as fn(&Mark) -> bool,
+        |mark| mark.tie != Tie::Sign,
+        |_| false,
+    ] {
+        if pieces.is_some() {
+            break;
+        }
+        marks.retain(keep);
+        pieces = at(&marks);
+    }
+    Some(Cut {
+        pieces: pieces?,
+        marks,
+    })
+}
+
+/// The reason with its formulas told apart from its words.
+fn parts(why: &str) -> Vec<TextPart> {
+    why.split('$')
+        .enumerate()
+        .filter(|(_, part)| !part.is_empty())
+        .map(|(index, part)| {
+            let part = SharedString::from(part.to_string());
+            if index % 2 == 0 {
+                TextPart::Text(part)
+            } else {
+                TextPart::Formula(part)
+            }
+        })
+        .collect()
+}
+
+struct StudyLayer(WeakEntity<NoteStudy>);
+
+impl PageLayer for StudyLayer {
+    fn draw(
+        &self,
+        page: &TextOverlayContext,
+        _editor: &Entity<Editor>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> LayerElements {
+        self.0
+            .update(cx, |note, cx| note.draw(page, window, cx))
+            .unwrap_or_default()
+    }
+
+    fn dismiss(&self, _: &mut Window, cx: &mut App) -> bool {
+        self.0
+            .update(cx, |note, cx| note.dismiss(cx))
+            .unwrap_or(false)
+    }
+}
+
+#[cfg(test)]
+impl NoteStudy {
+    /// The step of the look that is open.
+    pub(crate) fn open_step(&self) -> Option<usize> {
+        let look = self.look.as_ref()?;
+        look.opened.and(look.step)
+    }
+
+    /// The row whose names are open, which of its things is meant, and how many there are.
+    pub(crate) fn open_names(&self) -> Option<(RowAt, Option<usize>, usize)> {
+        let look = self.look.as_ref().filter(|look| look.opened.is_some())?;
+        let naming = look.naming.as_ref()?;
+        let (_, laid) = naming.laid.as_ref()?;
+        Some((look.at, naming.lit, laid.parts.things.len()))
+    }
+
+    pub(crate) fn presence(&self, now: Instant) -> Option<f32> {
+        self.look.as_ref().map(|look| look.presence.at(now))
+    }
+
+    /// No look, no picture of a piece and no watch on the window.
+    pub(crate) fn holds_nothing(&self) -> bool {
+        self.look.is_none() && self.painted.is_empty() && self.leaving.is_none()
+    }
+}
+
+impl NoteStudy {
+    fn new(
+        editor: &Entity<Editor>,
+        project: &Entity<project::Project>,
+        path: std::path::PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let subscriptions = vec![
+            cx.subscribe(editor, |note, _, event: &EditorEvent, cx| {
+                if matches!(event, EditorEvent::BufferEdited) {
+                    note.edited(cx);
+                }
+            }),
+            follow_folder(project, &path, cx),
+        ];
+        cx.on_release(|note, cx| note.throw_away(cx)).detach();
+        Self {
+            editor: editor.downgrade(),
+            path,
+            study: None,
+            reading_file: None,
+            watching: None,
+            is_reading: false,
+            cuts: HashMap::new(),
+            figures: HashMap::new(),
+            key: Key::Free,
+            held_key: String::new(),
+            look: None,
+            leaving: None,
+            watching_keys: Vec::new(),
+            painted: HashSet::new(),
+            window: None,
+            _subscriptions: subscriptions,
+            #[cfg(test)]
+            drawn: Vec::new(),
+            #[cfg(test)]
+            reason_at: None,
+            #[cfg(test)]
+            named_at: Vec::new(),
+            #[cfg(test)]
+            said_at: None,
+            #[cfg(test)]
+            dropped: Vec::new(),
+        }
+    }
+
+    fn set_reading(&mut self, is_reading: bool, cx: &mut Context<Self>) {
+        self.is_reading = is_reading;
+        if !is_reading {
+            self.drop_look(cx);
+            self.cuts.clear();
+        } else if self.study.is_none() {
+            self.read_file(None, cx);
+        }
+    }
+
+    fn edited(&mut self, cx: &mut Context<Self>) {
+        self.study_read(None, cx);
+        self.reading_file = None;
+        if self.is_reading {
+            self.read_file(Some(AFTER_AN_EDIT), cx);
+        }
+    }
+
+    pub(crate) fn study_read(&mut self, study: Option<Rc<Study>>, cx: &mut Context<Self>) {
+        if self.study == study {
+            return;
+        }
+        self.drop_look(cx);
+        self.cuts.clear();
+        self.figures.clear();
+        self.study = study;
+    }
+
+    fn redraw(&self, cx: &mut Context<Self>) {
+        self.editor.update(cx, |_, cx| cx.notify()).ok();
+    }
+
+    /// Returns false when the key is to do what it did before.
+    fn space_down(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match self.key {
+            Key::Turning => return false,
+            Key::Waiting { .. } | Key::Looking | Key::Spent => return true,
+            Key::Free => {}
+        }
+        if self.study.is_none() {
+            return false;
+        }
+        self.window = Some(window.window_handle());
+        self.held_key.clone_from(&cx.global::<Keys>().key);
+        let is_kept = self.look.as_ref().is_some_and(|look| look.stays);
+        if is_kept && self.leaving.is_none() {
+            self.leave(cx);
+            self.key = Key::Spent;
+            return true;
+        }
+        // While it fades and the pointer rests, the key means the look that is there.
+        let fading = self
+            .look
+            .as_ref()
+            .filter(|look| look.opened.is_some() && !cx.global::<Keys>().has_pointer_moved)
+            .map(|look| Stop {
+                at: look.at,
+                step: look.step,
+                names: !look.words.is_empty(),
+            });
+        let Some(stop) = fading.or_else(|| self.choose(window, cx)) else {
+            self.watch_keys(window, cx);
+            self.key = Key::Turning;
+            return false;
+        };
+        let now = cx.background_executor().now();
+        match &mut self.look {
+            // It goes on from where it is.
+            Some(look) if look.at == stop.at => {
+                look.presence.turn(true, now);
+                look.stays = false;
+                self.leaving = None;
+            }
+            _ => {
+                self.drop_look(cx);
+                self.look = Some(Look {
+                    at: stop.at,
+                    step: stop.step,
+                    opened: None,
+                    presence: Presence {
+                        from: 0.,
+                        since: now,
+                        is_rising: true,
+                    },
+                    stays: false,
+                    origins: None,
+                    plan: None,
+                    bands: Bands::default(),
+                    former: None,
+                    why: None,
+                    words: Rc::default(),
+                    naming: (stop.step.is_none() && stop.names)
+                        .then(|| Naming::new(None, None, now)),
+                    last: Vec::new(),
+                });
+                self.hang(cx);
+            }
+        }
+        self.watch_keys(window, cx);
+        self.key = Key::Waiting {
+            _timer: cx.spawn(async move |note, cx| {
+                cx.background_executor().timer(HOLD).await;
+                note.update(cx, |note, cx| note.held_long_enough(cx)).ok();
+            }),
+        };
+        self.redraw(cx);
+        true
+    }
+
+    fn choose(&self, window: &Window, cx: &App) -> Option<Stop> {
+        let study = self.study.as_ref().filter(|_| self.is_reading)?;
+        let editor = self.editor.upgrade()?;
+        let page = Page::new(study, &editor, cx);
+        let pointer = window.mouse_position();
+        let is_pointed = cx.global::<Keys>().has_pointer_moved && page.seen.contains(&pointer);
+        let y = if is_pointed {
+            pointer.y
+        } else {
+            page.seen.center().y
+        };
+        page.stop_near(study, y, Measures::new(cx).line_height() * REACH)
+    }
+
+    /// Puts the layer on the note, has the words typeset and the formulas cut.
+    fn hang(&mut self, cx: &mut Context<Self>) {
+        let (Some(study), Some(editor), Some(look)) = (
+            self.study.clone(),
+            self.editor.upgrade(),
+            self.look.as_mut(),
+        ) else {
+            return;
+        };
+        let step = look.step.and_then(|step| study.steps.get(step));
+        // A reason that stands in the row is not said twice.
+        let why = step
+            .filter(|step| !step.in_row && !step.why.is_empty())
+            .map(|step| Rc::new(FormulaText::new(&parts(&step.why))));
+        let words = entries_of(&study, look.at)
+            .into_iter()
+            .filter_map(|entry| Some((entry, Words::new(study.names.get(entry)?, parts))))
+            .collect::<HashMap<_, _>>();
+        look.why = why.clone();
+        look.words = Rc::new(words);
+        let words = look.words.clone();
+        let at = look.at;
+        let layer = Rc::new(StudyLayer(cx.weak_entity())) as Rc<dyn PageLayer>;
+        editor.update(cx, |editor, cx| {
+            set_page_layer(editor, LayerOwner::Study, Some(layer), cx);
+            let texts = why
+                .iter()
+                .map(|why| why.as_ref())
+                .chain(words.values().flat_map(Words::texts))
+                .collect::<Vec<_>>();
+            set_layer_formulas(editor, LayerOwner::Study, &texts, &[], cx);
+        });
+        let page = Page::new(&study, &editor, cx);
+        for row in step.map(|step| step.from).into_iter().chain([at]) {
+            if let Some(place) = page.rows.get(&row)
+                && let Some(drawn) = page.formulas.get(place.formula)
+            {
+                self.start_cut(row.formula, drawn.source.clone(), cx);
+            }
+        }
+        if !part_ids(&study, &entries_of(&study, at)).is_empty() {
+            self.read_figures(&study, &editor, cx);
+        }
+    }
+
+    /// Reads the figures in sight that have not been read, away from the page's thread.
+    fn read_figures(&mut self, study: &Study, editor: &Entity<Editor>, cx: &mut Context<Self>) {
+        let Some(file_system) = editor
+            .read(cx)
+            .project()
+            .map(|project| project.read(cx).fs().clone())
+        else {
+            return;
+        };
+        let ids = study
+            .names
+            .iter()
+            .filter_map(|name| name.fig.clone())
+            .collect::<Vec<_>>();
+        for figure in figures_on_page(editor, cx) {
+            let is_seen = figure.seen.intersects(&figure.picture);
+            if !is_seen || self.figures.contains_key(&figure.file) {
+                continue;
+            }
+            let read = cx.background_spawn({
+                let (file, ids, file_system) =
+                    (figure.file.clone(), ids.clone(), file_system.clone());
+                async move {
+                    let text = file_system.load(&file).await.ok()?;
+                    Some(Arc::new(figure::read(&text, &ids)))
+                }
+            });
+            let file = figure.file.clone();
+            let task = cx.spawn(async move |note, cx| {
+                let read = read.await;
+                note.update(cx, |note, cx| {
+                    if let Some(reading) = note.figures.get_mut(&file) {
+                        reading.figure = read;
+                        note.redraw(cx);
+                    }
+                })
+                .ok();
+            });
+            let reading = Reading {
+                figure: None,
+                _task: task,
+            };
+            self.figures.insert(figure.file, reading);
+        }
+    }
+
+    /// A formula is cut when it is first looked at, and kept while the note stays as it is.
+    fn start_cut(&mut self, formula: usize, source: SharedString, cx: &mut Context<Self>) {
+        if self
+            .cuts
+            .get(&formula)
+            .is_some_and(|cutting| cutting.source == source)
+        {
+            return;
+        }
+        let marks = self
+            .study
+            .as_ref()
+            .and_then(|study| marks_of(study.formulas.get(formula)?, &source));
+        let Some(marks) = marks else {
+            return;
+        };
+        let drawn = source.clone();
+        let cutting = cx.background_spawn(async move { cut(&drawn, marks).map(Arc::new) });
+        let task = cx.spawn(async move |note, cx| {
+            let cut = cutting.await;
+            note.update(cx, |note, cx| {
+                if let Some(cutting) = note.cuts.get_mut(&formula) {
+                    cutting.cut = Some(cut);
+                    note.redraw(cx);
+                }
+            })
+            .ok();
+        });
+        self.cuts.insert(
+            formula,
+            Cutting {
+                source,
+                cut: None,
+                _task: task,
+            },
+        );
+    }
+
+    fn held_long_enough(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.key, Key::Waiting { .. }) {
+            return;
+        }
+        self.key = Key::Looking;
+        let now = cx.background_executor().now();
+        if let Some(look) = &mut self.look
+            && look.opened.is_none()
+        {
+            look.opened = Some(now);
+            look.presence = Presence {
+                from: 0.,
+                since: now,
+                is_rising: true,
+            };
+        }
+        self.redraw(cx);
+    }
+
+    fn key_up(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.key, Key::Free) || key != self.held_key {
+            return;
+        }
+        match std::mem::replace(&mut self.key, Key::Free) {
+            // A tap turns the page.
+            Key::Waiting { .. } => {
+                self.drop_look(cx);
+                window.dispatch_action(editor::actions::MovePageDown::default().boxed_clone(), cx);
+            }
+            Key::Looking => {
+                if self.look.as_ref().is_some_and(|look| !look.stays) {
+                    self.leave(cx);
+                }
+            }
+            Key::Free | Key::Turning | Key::Spent => {}
+        }
+    }
+
+    fn keep(&mut self) -> bool {
+        let is_open = matches!(self.key, Key::Looking) && self.leaving.is_none();
+        match &mut self.look {
+            Some(look) if is_open => {
+                look.stays = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The next name of the row, or else the next row in sight. The page does not move.
+    fn next_row(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let is_held = matches!(self.key, Key::Looking);
+        let (Some(study), Some(editor), Some(look)) = (
+            self.study.clone(),
+            self.editor.upgrade(),
+            self.look.as_mut(),
+        ) else {
+            return false;
+        };
+        let is_open = look.opened.is_some() && self.leaving.is_none() && (is_held || look.stays);
+        if !is_open {
+            return false;
+        }
+        let now = cx.background_executor().now();
+        match &mut look.naming {
+            Some(naming) => {
+                // Until they are laid out it cannot be told how many there are.
+                let Some((_, laid)) = &naming.laid else {
+                    return true;
+                };
+                if let Next::Thing(next) = names::after(naming.lit, laid.parts.things.len()) {
+                    naming.show(Some(next), now);
+                    naming.chosen = Some(next);
+                    naming.resting = None;
+                    self.redraw(cx);
+                    return true;
+                }
+            }
+            // The move has played; now the names of its row.
+            None if !look.words.is_empty() => {
+                look.naming = Some(Naming::new(Some(now), Some(0), now));
+                self.redraw(cx);
+                return true;
+            }
+            None => {}
+        }
+        let page = Page::new(&study, &editor, cx);
+        let next = page
+            .stops_in_sight(&study)
+            .into_iter()
+            .find(|stop| stop.at > look.at);
+        let Some(stop) = next else {
+            return true;
+        };
+        look.former = Some(Former {
+            strokes: std::mem::take(&mut look.last),
+            at: now,
+            bands: look.bands.clone(),
+        });
+        look.at = stop.at;
+        look.step = stop.step;
+        look.opened = Some(now + SWITCH);
+        look.origins = None;
+        look.plan = None;
+        look.naming = (stop.step.is_none() && stop.names).then(|| Naming::new(None, None, now));
+        self.hang(cx);
+        window.refresh();
+        self.redraw(cx);
+        true
+    }
+
+    /// The pointer moved while a look is open. Resting on a sign, a name or a part of the figure
+    /// means it.
+    fn pointed(&mut self, position: Point<Pixels>, scale: f32, cx: &mut Context<Self>) {
+        let Some(naming) = self.look.as_mut().and_then(|look| look.naming.as_mut()) else {
+            return;
+        };
+        if naming.pointer == Some(position) {
+            return;
+        }
+        naming.pointer = Some(position);
+        let over = naming.target(position, scale);
+        if naming.pointing == over {
+            return;
+        }
+        naming.pointing = over;
+        let wait = if over.is_some() { RESTS } else { GOES };
+        naming.resting = Some(cx.spawn(async move |note, cx| {
+            cx.background_executor().timer(wait).await;
+            note.update(cx, |note, cx| {
+                let now = cx.background_executor().now();
+                if let Some(naming) = note.look.as_mut().and_then(|look| look.naming.as_mut()) {
+                    naming.show(over.or(naming.chosen), now);
+                    note.redraw(cx);
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// A click on a sign, a name or a part of the figure keeps the look, as Enter does. Returns
+    /// false for any other place.
+    fn clicked(&mut self, position: Point<Pixels>, scale: f32, cx: &mut Context<Self>) -> bool {
+        let now = cx.background_executor().now();
+        let Some(look) = &mut self.look else {
+            return false;
+        };
+        let Some(naming) = &mut look.naming else {
+            return false;
+        };
+        let Some(thing) = naming.target(position, scale) else {
+            return false;
+        };
+        naming.show(Some(thing), now);
+        naming.chosen = Some(thing);
+        naming.resting = None;
+        look.stays = true;
+        self.redraw(cx);
+        true
+    }
+
+    /// Escape.
+    fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.look.is_none() || self.leaving.is_some() {
+            return false;
+        }
+        if matches!(self.key, Key::Waiting { .. } | Key::Looking) {
+            self.key = Key::Spent;
+        }
+        self.leave(cx);
+        true
+    }
+
+    /// The look fades away.
+    fn leave(&mut self, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        match &mut self.look {
+            Some(look) if look.opened.is_some() => {
+                look.stays = false;
+                look.presence.turn(false, now);
+                self.leaving = Some(cx.spawn(async move |note, cx| {
+                    cx.background_executor().timer(FADING).await;
+                    note.update(cx, |note, cx| note.drop_look(cx)).ok();
+                }));
+                self.redraw(cx);
+            }
+            _ => self.drop_look(cx),
+        }
+    }
+
+    /// Takes the look off the page at once.
+    fn drop_look(&mut self, cx: &mut Context<Self>) {
+        self.leaving = None;
+        if matches!(self.key, Key::Waiting { .. } | Key::Looking) {
+            self.key = Key::Spent;
+        }
+        if self.look.take().is_none() {
+            return;
+        }
+        #[cfg(test)]
+        self.drawn.clear();
+        self.editor
+            .update(cx, |editor, cx| {
+                set_page_layer(editor, LayerOwner::Study, None, cx)
+            })
+            .ok();
+        self.throw_away(cx);
+    }
+
+    /// The window drops the pictures once no frame shows them.
+    fn throw_away(&mut self, cx: &mut App) {
+        if self.painted.is_empty() {
+            return;
+        }
+        let names = self.painted.drain().collect::<Vec<_>>();
+        #[cfg(test)]
+        self.dropped.extend(names.iter().cloned());
+        let Some(window) = self.window else {
+            return;
+        };
+        cx.defer(move |cx| {
+            window
+                .update(cx, |_, window, _| window.drop_svgs(&names))
+                .log_err();
+        });
+    }
+
+    /// A look and a held key end when the window loses the keys.
+    fn watch_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.upgrade() else {
+            return;
+        };
+        let focus = editor.read(cx).focus_handle(cx);
+        self.watching_keys = vec![
+            cx.observe_window_activation(window, |note, window, cx| {
+                if !window.is_window_active() {
+                    note.lose_keys(cx);
+                }
+            }),
+            cx.on_focus_out(&focus, window, |note, _, _, cx| note.lose_keys(cx)),
+        ];
+    }
+
+    fn lose_keys(&mut self, cx: &mut Context<Self>) {
+        self.key = Key::Free;
+        if self.look.is_some() && self.leaving.is_none() {
+            self.leave(cx);
+        }
+    }
+
+    /// The page moved under the look, or a row of it is gone from the page.
+    fn drop_after_drawing(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let note = cx.entity();
+        window.defer(cx, move |_, cx| {
+            note.update(cx, |note, cx| note.drop_look(cx));
+        });
+    }
+
+    fn draw(
+        &mut self,
+        page: &TextOverlayContext,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> LayerElements {
+        #[cfg(test)]
+        {
+            self.drawn.clear();
+            self.reason_at = None;
+        }
+        let nothing = LayerElements::default();
+        let (Some(study), Some(editor), Some(look)) = (
+            self.study.clone(),
+            self.editor.upgrade(),
+            self.look.as_mut(),
+        ) else {
+            return nothing;
+        };
+        let Some(opened) = look.opened else {
+            return nothing;
+        };
+        let layout = Page::new(&study, &editor, cx);
+        let step = look.step.and_then(|step| study.steps.get(step));
+        let Some(to) = layout.rows.get(&look.at).copied() else {
+            self.drop_after_drawing(window, cx);
+            return nothing;
+        };
+        let from = match step {
+            Some(step) => {
+                let Some(from) = layout.rows.get(&step.from).copied() else {
+                    self.drop_after_drawing(window, cx);
+                    return nothing;
+                };
+                Some(from)
+            }
+            None => None,
+        };
+        let Some(target) = layout.formulas.get(to.formula) else {
+            return nothing;
+        };
+        let above = from.and_then(|from| layout.formulas.get(from.formula));
+        let origins = [
+            above.unwrap_or(target).picture.origin,
+            target.picture.origin,
+        ];
+        let has_moved = look.origins.is_some_and(|before| {
+            before
+                .iter()
+                .zip(&origins)
+                .any(|(a, b)| (a.x - b.x).abs() > px(0.5) || (a.y - b.y).abs() > px(0.5))
+        });
+        if has_moved {
+            self.drop_after_drawing(window, cx);
+            return nothing;
+        }
+        look.origins = Some(origins);
+
+        let now = cx.background_executor().now();
+        let is_still = cx.reduce_motion();
+        let scale = window.scale_factor();
+        let presence = look.presence.at(now);
+        let dimming = 1. - (1. - presence) * (1. - presence);
+        let t = milliseconds(now, opened);
+        let colors = colors(above.unwrap_or(target).paper, target.paper, cx);
+
+        // The rows looked at are clear, the others of their formulas a little dimmer.
+        let pixels = |row: Bounds<Pixels>, dim| {
+            let at = |y: Pixels| (y.as_f32() * scale).round();
+            (at(row.top()), at(row.bottom()), dim)
+        };
+        let from_row = step.map(|step| step.from);
+        look.bands = Bands(
+            layout
+                .rows
+                .iter()
+                .filter(|(at, _)| {
+                    at.formula == look.at.formula
+                        || from_row.is_some_and(|from| from.formula == at.formula)
+                })
+                .map(|(at, row)| {
+                    let is_looked_at = *at == look.at || Some(*at) == from_row;
+                    pixels(row.bounds, if is_looked_at { 0. } else { ROW_DIM })
+                })
+                .collect(),
+        );
+        if look
+            .former
+            .as_ref()
+            .is_some_and(|former| now.saturating_duration_since(former.at) >= SWITCH)
+        {
+            look.former = None;
+        }
+        let turned = look.former.as_ref().map_or(1., |former| {
+            now.saturating_duration_since(former.at).as_secs_f32() / SWITCH.as_secs_f32()
+        });
+        let text = page.text_bounds;
+        let on_screen = |bounds: Bounds<Pixels>| {
+            Bounds::from_corners(
+                point(
+                    bounds.left().as_f32() * scale,
+                    bounds.top().as_f32() * scale,
+                ),
+                point(
+                    bounds.right().as_f32() * scale,
+                    bounds.bottom().as_f32() * scale,
+                ),
+            )
+        };
+        let before = look
+            .former
+            .as_ref()
+            .map_or(&look.bands, |former| &former.bands);
+        let boxes = tinted_boxes(&editor, cx);
+        let page_paper = cx.theme().colors().editor_background;
+        // The figure that the names speak of stays as it is.
+        let part_ids = look
+            .naming
+            .is_some()
+            .then(|| part_ids(&study, &look.words.keys().copied().collect::<Vec<_>>()))
+            .unwrap_or_default();
+        let figure = figure_shown(&self.figures, &editor, &part_ids, to.bounds, scale, cx);
+        let clear = figure.as_ref().map(|shown| Hole {
+            bounds: shown.picture,
+            // It was dimmed with the page while the move was looked at.
+            left: match look.naming.as_ref().and_then(|naming| naming.since) {
+                Some(since) if step.is_some() => 1. - ramp(milliseconds(now, since), 0.0..200.),
+                _ => 0.,
+            },
+        });
+
+        let mut strokes = paint::dim(
+            on_screen(text),
+            before,
+            &look.bands,
+            turned,
+            dimming,
+            &boxes,
+            scale,
+            page_paper,
+            clear,
+        );
+        if let Some(former) = &look.former {
+            let left =
+                1. - now.saturating_duration_since(former.at).as_secs_f32() / FORMER.as_secs_f32();
+            if left > 0. {
+                strokes.extend(faded(former.strokes.clone(), left * presence));
+            }
+        }
+
+        let cut_of = |cuts: &HashMap<usize, Cutting>, formula: usize, source: &SharedString| {
+            let cutting = cuts
+                .get(&formula)
+                .filter(|cutting| cutting.source == *source)?;
+            cutting.cut.clone()
+        };
+        let mut content = Vec::new();
+
+        // The move.
+        if let (Some(step), Some(from), Some(above)) = (step, from, above) {
+            let plan_for = PlanFor {
+                pictures: [above.picture, target.picture],
+                scale: scale.to_bits(),
+            };
+            let is_planned = look
+                .plan
+                .as_ref()
+                .is_some_and(|(made, _)| *made == plan_for);
+            if !is_planned
+                && let (Some(Some(above_cut)), Some(Some(to_cut))) = (
+                    cut_of(&self.cuts, step.from.formula, &above.source),
+                    cut_of(&self.cuts, step.to.formula, &target.source),
+                )
+            {
+                let above_side =
+                    Side::new(above_cut, above.picture, from.bounds, from.index, scale);
+                let target_side = Side::new(to_cut, target.picture, to.bounds, to.index, scale);
+                let plan = Plan::new(
+                    &above_side,
+                    &target_side,
+                    study
+                        .formulas
+                        .get(step.to.formula)
+                        .and_then(|formula| formula.rows.get(step.to.row))
+                        .is_some_and(|row| row.leaves_left_unsaid),
+                    step.fades,
+                    step.from.formula != step.to.formula,
+                    page.line_height.as_f32() * scale,
+                );
+                look.plan = Some((plan_for, Rc::new(plan)));
+            }
+        }
+        let naming_since = look
+            .naming
+            .as_ref()
+            .map(|naming| naming.since.unwrap_or(opened));
+        // The move gives way to the names that are asked for after it.
+        let move_left = match naming_since {
+            Some(since) if step.is_some() => {
+                1. - now.saturating_duration_since(since).as_secs_f32() / FORMER.as_secs_f32()
+            }
+            _ => 1.,
+        };
+        let mut landed = f32::MAX;
+        if let Some((_, plan)) = &look.plan {
+            landed = plan.landed(is_still);
+            if move_left > 0. {
+                content.extend(faded(plan.strokes(t, is_still, colors), move_left));
+            }
+        }
+
+        // The names.
+        let column = text_column(page, &editor, window, cx);
+        let (font, note_size) = text_font(&editor, cx);
+        let words = look.words.clone();
+        let theme = cx.theme().colors();
+        let inks = Inks {
+            ink: theme.editor_foreground,
+            lit: theme.text_accent,
+            words: theme.text,
+            quiet_words: theme.text_muted,
+            paper: target.paper,
+        };
+        let mut naming_until = 0.;
+        let mut labels = Vec::new();
+        let mut label_places = Vec::new();
+        if let (Some(naming), Some(since)) = (&mut look.naming, naming_since) {
+            let texts = words.values().flat_map(Words::texts).collect::<Vec<_>>();
+            let names_for = NamesFor {
+                picture: target.picture,
+                scale: scale.to_bits(),
+                formulas: formula_sizes(&texts, &[], cx),
+                figure: figure.as_ref().map(|shown| shown.picture),
+            };
+            let is_laid = naming
+                .laid
+                .as_ref()
+                .is_some_and(|(made, _)| *made == names_for);
+            if !is_laid && let Some(cut) = cut_of(&self.cuts, look.at.formula, &target.source) {
+                // A formula that cannot be cut names nothing.
+                let laid = cut.map(|cut| {
+                    let side = Side::new(cut, target.picture, to.bounds, to.index, scale);
+                    let given = |entry: usize| {
+                        study
+                            .names
+                            .get(entry)
+                            .is_some_and(|name| name.written.starts_with('@'))
+                    };
+                    let mut parts = names::parts(&side, given);
+                    names::keep(
+                        &mut parts,
+                        |entry| {
+                            words
+                                .get(&entry)
+                                .is_some_and(|words| words.texts().next().is_some())
+                        },
+                        |entry| part_ids.contains_key(&entry),
+                    );
+                    Laid::new(
+                        Setting {
+                            side: &side,
+                            parts,
+                            words: &words,
+                            column,
+                            font: font.clone(),
+                            note_size,
+                            area: on_screen(text),
+                            seen: on_screen(target.seen),
+                            figure: figure.as_ref().map(|shown| shown.picture),
+                            scale,
+                        },
+                        window,
+                        cx,
+                    )
+                });
+                naming.laid = laid.map(|laid| (names_for, Rc::new(laid)));
+            }
+            if let Some((_, laid)) = &naming.laid {
+                let t = milliseconds(now, since);
+                let gone = now.saturating_duration_since(naming.turned).as_secs_f32();
+                let light = Light {
+                    lit: naming.lit,
+                    before: naming.before,
+                    turned: (gone / names::TURNS.as_secs_f32()).min(1.),
+                };
+                content.extend(laid.strokes(t, is_still, light, inks, &boxes, page_paper, clear));
+                naming.targets.clone_from(&laid.targets);
+                if let Some(shown) = &figure {
+                    naming
+                        .targets
+                        .extend(figure_targets(shown, laid, &part_ids, 4. * scale));
+                }
+                labels = laid.words(t, is_still, light, inks, presence, &words, window, cx);
+                label_places = laid.places().collect();
+                if let Some(shown) = &figure {
+                    let (strokes, said) = light_figure(
+                        shown, laid, light, &part_ids, &words, inks.lit, column, &font, note_size,
+                        presence, scale, window, cx,
+                    );
+                    content.extend(strokes);
+                    #[cfg(test)]
+                    {
+                        self.said_at = said.as_ref().map(|(bounds, _)| *bounds);
+                    }
+                    labels.extend(said);
+                }
+                naming_until = names::landed(laid.parts.labels.len(), is_still) - t;
+                if light.turned < 1. {
+                    naming_until = naming_until.max(1.);
+                }
+            }
+        }
+        look.last.clone_from(&content);
+        strokes.extend(faded(content, presence));
+
+        // The pictures of a row that was left are not needed any more.
+        let mut needed = HashSet::new();
+        if let Some((_, plan)) = &look.plan {
+            needed.extend(plan.sprite_names().cloned());
+        }
+        if let Some((_, laid)) = look.naming.as_ref().and_then(|naming| naming.laid.as_ref()) {
+            needed.extend(laid.sprite_names().cloned());
+        }
+        let former = look.former.iter().flat_map(|former| &former.strokes);
+        for stroke in former.chain(&strokes) {
+            if let Stroke::Sign { sprite, .. } = stroke {
+                needed.insert(sprite.name.clone());
+            }
+        }
+        let unneeded = self
+            .painted
+            .iter()
+            .filter(|name| !needed.contains(*name))
+            .cloned()
+            .collect::<Vec<_>>();
+        if !unneeded.is_empty() {
+            window.drop_svgs(&unneeded);
+            for name in &unneeded {
+                self.painted.remove(name);
+            }
+            #[cfg(test)]
+            self.dropped.extend(unneeded);
+        }
+        for stroke in &strokes {
+            if let Stroke::Sign { sprite, .. } = stroke
+                && !self.painted.contains(&sprite.name)
+            {
+                self.painted.insert(sprite.name.clone());
+            }
+        }
+
+        let is_dimming = presence < 1. || self.leaving.is_some();
+        let is_playing = look.plan.is_some() && t < landed.min(100_000.) && move_left > 0.;
+        if is_dimming || is_playing || look.former.is_some() || naming_until > 0. {
+            window.request_animation_frame();
+        }
+
+        let (why_opacity, slide) = if is_still {
+            (ramp(t, 300.0..450.), 0.)
+        } else {
+            let come = quart_out(ramp(t, WHY));
+            (ramp(t, WHY), -8. * (1. - come))
+        };
+        let reason = look
+            .why
+            .clone()
+            .zip(from)
+            .filter(|_| why_opacity * presence > 0.)
+            .and_then(|(why, from)| {
+                place_reason(
+                    &why,
+                    page,
+                    &editor,
+                    &layout,
+                    from,
+                    to,
+                    why_opacity * presence,
+                    px(slide),
+                    window,
+                    cx,
+                )
+            })
+            // Where it stands under or over the row, the names take its place.
+            .filter(|(_, _, is_beside)| *is_beside || look.naming.is_none())
+            .map(|(element, bounds, _)| (element, bounds));
+        #[cfg(test)]
+        {
+            self.drawn.clone_from(&strokes);
+            self.reason_at = reason.as_ref().map(|(_, bounds)| *bounds);
+            self.named_at.clone_from(&label_places);
+        }
+
+        let mut kept_by = vec![to.bounds];
+        kept_by.extend(from.map(|from| from.bounds));
+        kept_by.extend(reason.as_ref().map(|(_, bounds)| *bounds));
+        kept_by.extend(label_places);
+        let is_open = self.leaving.is_none();
+        let note = cx.weak_entity();
+        let painting = canvas(
+            |_, _, _| {},
+            move |_, (), window, cx| {
+                paint::paint(&strokes, window, cx);
+                if !is_open {
+                    return;
+                }
+                window.on_mouse_event({
+                    let note = note.clone();
+                    move |event: &MouseMoveEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Bubble {
+                            note.update(cx, |note, cx| note.pointed(event.position, scale, cx))
+                                .log_err();
+                        }
+                    }
+                });
+                // A click on a thing keeps the look, and one anywhere else sends it away.
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    note.update(cx, |note, cx| {
+                        if note.clicked(event.position, scale, cx) {
+                            cx.stop_propagation();
+                        } else if !kept_by.iter().any(|one| one.contains(&event.position)) {
+                            note.dismiss(cx);
+                        }
+                    })
+                    .log_err();
+                });
+            },
+        )
+        .size_full();
+        let at = |bounds: Bounds<Pixels>| {
+            div()
+                .absolute()
+                .left(bounds.left() - text.left())
+                .top(bounds.top() - text.top())
+                .w(bounds.size.width)
+        };
+        let over_page = div()
+            .relative()
+            .w(text.size.width)
+            .h(text.size.height)
+            .child(painting)
+            .children(
+                labels
+                    .into_iter()
+                    .map(|(bounds, label)| at(bounds).child(label)),
+            )
+            .children(reason.map(|(element, bounds)| at(bounds).child(element)));
+        LayerElements {
+            over_page: Some(over_page.into_any_element()),
+            foot: None,
+        }
+    }
+}
+
+/// The part of the figure that the thing which is meant speaks of, drawn over the figure, and what
+/// the figure says of it.
+fn light_figure(
+    shown: &Shown,
+    laid: &Laid,
+    light: Light,
+    part_ids: &HashMap<usize, String>,
+    words: &HashMap<usize, Words>,
+    color: Hsla,
+    column: TextColumn,
+    font: &Font,
+    size: Pixels,
+    presence: f32,
+    scale: f32,
+    window: &mut Window,
+    cx: &mut App,
+) -> (Vec<Stroke>, Option<(Bounds<Pixels>, Div)>) {
+    let lit = ids_of(laid, part_ids, light.lit);
+    let before = ids_of(laid, part_ids, light.before);
+    let going = before.iter().filter(|id| !lit.contains(id));
+    let strokes = lit
+        .iter()
+        .map(|id| {
+            let stays = before.contains(id);
+            (id, if stays { 1. } else { light.turned })
+        })
+        .chain(going.map(|id| (id, 1. - light.turned)))
+        .filter_map(|(id, strength)| {
+            let part = shown.figure.parts.get(*id)?;
+            (strength > 0.).then(|| Stroke::Sign {
+                sprite: Sprite {
+                    name: format!("{}:{id}", shown.name).into(),
+                    data: part.picture.clone(),
+                    place: shown.picture,
+                },
+                offset: point(0., 0.),
+                scale: 1.,
+                color: color.opacity(strength),
+            })
+        })
+        .collect();
+
+    let said = light.lit.and_then(|thing| laid.parts.things.get(thing));
+    let said = said.and_then(|thing| {
+        let (at, anchor) = lit
+            .iter()
+            .find_map(|id| shown.figure.parts.get(*id)?.said)?;
+        let words = words.get(&thing.entry)?;
+        let element = names::said(
+            words,
+            thing.is_term,
+            font,
+            size * 0.88,
+            column,
+            color,
+            window,
+            cx,
+        )?;
+        let element = element.opacity(light.turned * presence);
+        let extent = names::measure(element, None, window, cx);
+        let element = names::said(
+            words,
+            thing.is_term,
+            font,
+            size * 0.88,
+            column,
+            color,
+            window,
+            cx,
+        )?
+        .opacity(light.turned * presence);
+        let back = match anchor {
+            Anchor::Start => 0.,
+            Anchor::Middle => 0.5,
+            Anchor::End => 1.,
+        };
+        let picture = shown.picture;
+        let origin = point(
+            px((picture.left() + at.x * picture.size.width) / scale) - extent.width * back,
+            px((picture.top() + at.y * picture.size.height) / scale) - extent.height / 2.,
+        );
+        Some((Bounds::new(origin, extent), element))
+    });
+    (strokes, said)
+}
+
+/// The parts of the figure that are there for a thing, in shares of the figure.
+fn ids_of<'a>(
+    laid: &Laid,
+    part_ids: &'a HashMap<usize, String>,
+    thing: Option<usize>,
+) -> Vec<&'a String> {
+    let Some(thing) = thing.and_then(|thing| laid.parts.things.get(thing)) else {
+        return Vec::new();
+    };
+    // A term without a part of its own has those of the signs in it.
+    match part_ids.get(&thing.entry) {
+        Some(id) => vec![id],
+        None => thing
+            .labels
+            .iter()
+            .filter_map(|&label| part_ids.get(&laid.parts.labels.get(label)?.entry))
+            .collect(),
+    }
+}
+
+/// Where the mouse can mean a thing on the figure, the smallest first. A part means a term before
+/// one of its signs.
+fn figure_targets(
+    shown: &Shown,
+    laid: &Laid,
+    part_ids: &HashMap<usize, String>,
+    margin: f32,
+) -> Vec<(Bounds<f32>, usize)> {
+    let mut targets = Vec::new();
+    for id in part_ids.values() {
+        let Some(part) = shown.figure.parts.get(id) else {
+            continue;
+        };
+        let things = &laid.parts.things;
+        let means = |term: bool| {
+            (0..things.len()).find(|&thing| {
+                things[thing].is_term == term && ids_of(laid, part_ids, Some(thing)).contains(&id)
+            })
+        };
+        let Some(thing) = means(true).or_else(|| means(false)) else {
+            continue;
+        };
+        let picture = shown.picture;
+        targets.extend(part.touch.iter().map(|share| {
+            let bounds = Bounds::new(
+                point(
+                    picture.left() + share.origin.x * picture.size.width,
+                    picture.top() + share.origin.y * picture.size.height,
+                ),
+                size(
+                    share.size.width * picture.size.width,
+                    share.size.height * picture.size.height,
+                ),
+            );
+            (bounds.dilate(margin), thing)
+        }));
+    }
+    targets.sort_by(|a, b| {
+        let area = |bounds: &Bounds<f32>| bounds.size.width * bounds.size.height;
+        area(&a.0).total_cmp(&area(&b.0))
+    });
+    targets
+}
+
+fn milliseconds(now: Instant, since: Instant) -> f32 {
+    match now.checked_duration_since(since) {
+        Some(gone) => gone.as_secs_f32() * 1000.,
+        None => -since.duration_since(now).as_secs_f32() * 1000.,
+    }
+}
+
+fn colors(above_paper: gpui::Hsla, target_paper: gpui::Hsla, cx: &App) -> Colors {
+    let theme = cx.theme().colors();
+    Colors {
+        ink: theme.editor_foreground,
+        lit: theme.text_accent,
+        above_paper,
+        target_paper,
+    }
+}
+
+fn faded(strokes: Vec<Stroke>, presence: f32) -> impl Iterator<Item = Stroke> {
+    strokes.into_iter().map(move |mut stroke| {
+        let (Stroke::Fill { color, .. } | Stroke::Sign { color, .. } | Stroke::Line { color, .. }) =
+            &mut stroke;
+        color.a *= presence;
+        stroke
+    })
+}
+
+/// The reason, and where it goes: in the margin beside the row, or else under it, or above the
+/// row above, whichever covers nothing that is looked at.
+fn place_reason(
+    why: &FormulaText,
+    page: &TextOverlayContext,
+    editor: &Entity<Editor>,
+    layout: &Page,
+    from: RowPlace,
+    to: RowPlace,
+    opacity: f32,
+    slide: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<(AnyElement, Bounds<Pixels>, bool)> {
+    let column = text_column(page, editor, window, cx);
+    let (font, note_size) = text_font(editor, cx);
+    let font_size = note_size * 0.92;
+    let line = font_size * 1.4;
+    let color = cx.theme().colors().text;
+    let paper = layout.formulas.get(to.formula)?.paper;
+    let text = page.text_bounds;
+    let beside = text.left() + column.left + column.width + font_size * 1.5;
+    let room = text.right() - beside - font_size * 0.5;
+    let is_beside = room >= px(140.);
+    let width = if is_beside {
+        room.min(font_size * 18.)
+    } else {
+        column.width.min(font_size * 26.)
+    };
+    let build = |window: &mut Window, cx: &mut App| {
+        let words = why.render(
+            column,
+            &font,
+            font_size,
+            color.opacity(opacity),
+            font_size * 0.25,
+            window,
+            cx,
+        );
+        let box_ = div()
+            .w(width)
+            .text_size(font_size)
+            .line_height(line)
+            .child(words);
+        if is_beside {
+            box_
+        } else {
+            box_.px(font_size * 0.5)
+                .py(font_size * 0.2)
+                .rounded(px(4.))
+                .bg(paper.opacity(opacity))
+        }
+    };
+    let available = size(AvailableSpace::Definite(width), AvailableSpace::MinContent);
+    let height = build(window, cx)
+        .into_any_element()
+        .layout_as_root(available, window, cx)
+        .height;
+    let origin = if is_beside {
+        point(beside, to.bounds.center().y - line / 2.)
+    } else {
+        let left = text.left() + column.left + (column.width - width) / 2.;
+        let under = to.bounds.bottom() + px(4.);
+        let over = from.bounds.top() - px(4.) - height;
+        let fits_under = under + height <= layout.seen.bottom();
+        let fits_over = over >= layout.seen.top();
+        let top = if fits_under || !fits_over {
+            under
+        } else {
+            over
+        };
+        point(left, top)
+    };
+    let bounds = Bounds::new(origin, size(width, height));
+    let element = build(window, cx).into_any_element();
+    Some((
+        element,
+        Bounds::new(point(origin.x + slide, origin.y), bounds.size),
+        is_beside,
+    ))
+}
