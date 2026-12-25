@@ -19,6 +19,8 @@ use reading::{measures::Measures, page::Look};
 pub enum LayerOwner {
     /// The strokes beside what came into the note from somewhere else.
     Elsewhere,
+    /// The strokes beside a paragraph of which there are two versions, and both of them.
+    TwoVersions,
     /// The sheet of paper with the line that is typed on it.
     Lines,
     /// The look at a formula while a note is studied.
