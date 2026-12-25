@@ -1,0 +1,400 @@
+//! Questions on real notes in a window. The motions are switched off.
+
+use std::{path::Path, sync::Arc, time::Duration};
+
+use editor::{Editor, actions::Undo};
+use fs::{FakeFs, Fs as _};
+use gpui::{
+    Bounds, Entity, Focusable as _, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
+    Pixels, PlatformInput, Point, TestAppContext, VisualTestContext, point, px, size,
+};
+use indoc::indoc;
+use language::{Capability, Language, LanguageConfig};
+use markdown_live_preview::{formulas_on_page, reading::ToggleReadingMode};
+use pretty_assertions::assert_eq;
+use project::Project;
+use serde_json::json;
+use settings::SettingsStore;
+use util::path;
+use workspace::{MultiWorkspace, OpenOptions};
+
+use crate::{
+    asked::{AskedAddon, HOLD, NoteAsked, Stage},
+    read::Answer,
+};
+
+const NOTE: &str = indoc! {r"
+    # Swing
+
+    ## Question
+
+    A gate swings on its hinge, where $J$ is the inertia of the gate and $c$ is the drag of the hinge.
+
+    ## Step 1
+
+    Balance the moments about the hinge:
+
+    $$
+    J \ddot{\theta} + c \dot{\theta} = P b
+    $$
+
+    Now $b$ and $P$ stay.  
+"};
+
+const NAMES: &str = r#"{ "study": 1, "list": ["b  arm of the push", "P  push of the hand"] }"#;
+
+struct Desk<'a> {
+    note: Entity<Editor>,
+    fs: Arc<FakeFs>,
+    cx: &'a mut VisualTestContext,
+}
+
+impl<'a> Desk<'a> {
+    async fn open(cx: &'a mut TestAppContext, note: &str) -> Self {
+        cx.update(|cx| {
+            zlog::init_test();
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+            markdown_live_preview::init(cx);
+            suzuri_study::init(cx);
+            crate::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let fs = FakeFs::new(cx.executor());
+        let files = json!({ "Swing.md": note, "Swing.study": NAMES });
+        fs.insert_tree(path!("/notes"), files).await;
+        let project = Project::test(fs.clone(), [path!("/notes").as_ref()], cx).await;
+        project.read_with(cx, |project, _| {
+            project.languages().add(language::markdown_lang());
+            project.languages().add(Arc::new(Language::new(
+                LanguageConfig {
+                    name: "Markdown-Inline".into(),
+                    hidden: true,
+                    ..LanguageConfig::default()
+                },
+                Some(tree_sitter_md::INLINE_LANGUAGE.into()),
+            )));
+        });
+        let (root, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        cx.update(|_, cx| {
+            let keymap = settings::DEFAULT_KEYMAP_PATH;
+            let keys = settings::KeymapFile::load_asset_allow_partial_failure(keymap, cx);
+            cx.bind_keys(keys.expect("the default keymap"));
+        });
+        cx.simulate_resize(size(px(1252.), px(700.)));
+        let workspace = root.read_with(cx, |root, _| root.workspace().clone());
+        let item = workspace
+            .update_in(cx, |workspace, window, cx| {
+                let path = Path::new(path!("/notes/Swing.md")).to_path_buf();
+                workspace.open_abs_path(path, OpenOptions::default(), window, cx)
+            })
+            .await
+            .expect("the note opens");
+        let note = item.downcast::<Editor>().expect("an editor");
+        let mut desk = Self { note, fs, cx };
+        desk.draw();
+        desk.cx.dispatch_action(ToggleReadingMode);
+        desk.draw();
+        desk
+    }
+
+    fn draw(&mut self) {
+        for _ in 0..3 {
+            self.cx.run_until_parked();
+            self.cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        }
+        self.cx.run_until_parked();
+    }
+
+    fn wait(&mut self, time: Duration) {
+        self.cx.executor().advance_clock(time);
+        self.draw();
+    }
+
+    fn keys(&mut self, keys: &str) {
+        self.cx.simulate_keystrokes(keys);
+        self.draw();
+    }
+
+    fn write(&mut self, text: &str) {
+        self.cx.simulate_input(text);
+        self.draw();
+    }
+
+    fn space(&mut self, is_down: bool) {
+        let keystroke = Keystroke::parse("space").expect("a key");
+        self.cx.update(|window, cx| {
+            let event = if is_down {
+                PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke,
+                    is_held: false,
+                    prefer_character_input: false,
+                })
+            } else {
+                PlatformInput::KeyUp(KeyUpEvent { keystroke })
+            };
+            window.dispatch_event(event, cx);
+        });
+        self.draw();
+    }
+
+    fn point_at(&mut self, at: Point<Pixels>) {
+        self.cx.simulate_mouse_move(at, None, Modifiers::none());
+        self.draw();
+    }
+
+    fn click(&mut self, at: Point<Pixels>) {
+        self.point_at(at);
+        self.cx
+            .simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        self.cx
+            .simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        self.draw();
+    }
+
+    fn asked(&mut self) -> Entity<NoteAsked> {
+        self.cx.read(|cx| {
+            let addon = self.note.read(cx).addon::<AskedAddon>();
+            addon.expect("the note is read").note.clone()
+        })
+    }
+
+    /// The sign that was asked and what was answered.
+    fn answer(&mut self) -> Option<(String, String)> {
+        let asked = self.asked();
+        self.cx
+            .read(|cx| match &asked.read(cx).question.as_ref()?.stage {
+                Stage::Answered(Answer { tex, words, .. }) => Some((tex.clone(), words.clone())),
+                _ => None,
+            })
+    }
+
+    fn is_shown(&mut self, what: &'static str) -> bool {
+        self.cx.debug_bounds(what).is_some()
+    }
+
+    fn formula(&mut self) -> Bounds<Pixels> {
+        let note = self.note.clone();
+        self.cx
+            .update(|_, cx| formulas_on_page(&note, cx).remove(0).picture)
+    }
+
+    fn text(&mut self) -> String {
+        self.note.read_with(self.cx, |note, cx| note.text(cx))
+    }
+
+    async fn file(&self) -> String {
+        let path = Path::new(path!("/notes/Swing.md"));
+        self.fs.load(path).await.expect("the note")
+    }
+
+    fn scrolled(&mut self) -> f64 {
+        self.note
+            .update(self.cx, |note, cx| note.scroll_position(cx).y)
+    }
+
+    fn has_keys(&mut self) -> bool {
+        let note = self.note.clone();
+        self.cx
+            .update(|window, cx| note.focus_handle(cx).is_focused(window))
+    }
+}
+
+fn answered(sign: &str, words: &str) -> Option<(String, String)> {
+    Some((sign.into(), words.into()))
+}
+
+#[gpui::test]
+async fn a_sign_is_typed_or_tabbed_to_and_answered(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let formula = desk.formula();
+    desk.point_at(formula.center());
+    desk.keys("?");
+    assert!(desk.is_shown("asked-question"));
+    assert_eq!(desk.answer(), None);
+    // The first sign of the line is offered, and Tab goes on.
+    desk.keys("enter");
+    assert_eq!(desk.answer(), answered("J", "is the inertia of the gate"));
+    assert!(desk.is_shown("asked-answer") && desk.is_shown("asked-from"));
+    desk.keys("tab tab enter");
+    assert_eq!(desk.answer(), answered("c", "is the drag of the hinge"));
+    // Typing asks anew.
+    desk.write("P");
+    assert_eq!(desk.answer(), None);
+    desk.keys("enter");
+    assert_eq!(desk.answer(), answered("P", "push of the hand"));
+    desk.keys("shift-tab enter");
+    assert_eq!(desk.answer(), None, "nothing says what the rate is");
+    assert!(desk.is_shown("asked-silent"));
+    desk.keys("enter");
+    desk.write("Q");
+    desk.keys("backspace");
+    desk.write("b");
+    desk.keys("enter");
+    assert_eq!(desk.answer(), answered("b", "arm of the push"));
+    assert_eq!(desk.text(), NOTE);
+    desk.keys("escape");
+    assert!(!desk.is_shown("asked-question") && desk.has_keys());
+    assert_eq!(desk.text(), NOTE);
+}
+
+#[gpui::test]
+async fn a_click_on_a_sign_asks_and_one_beside_does_not(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let formula = desk.formula();
+    desk.click(point(formula.left() + px(4.), formula.center().y));
+    assert_eq!(desk.answer(), answered("J", "is the inertia of the gate"));
+    desk.click(point(formula.left() - px(60.), formula.center().y));
+    assert!(!desk.is_shown("asked-question"));
+    desk.click(point(formula.right() - px(4.), formula.center().y));
+    assert_eq!(desk.answer(), answered("b", "arm of the push"));
+    desk.keys("escape");
+    assert!(desk.has_keys());
+}
+
+#[gpui::test]
+async fn an_answer_is_kept_and_taken_back_byte_for_byte(cx: &mut TestAppContext) {
+    let note = NOTE.replace('\n', "\r\n");
+    let mut desk = Desk::open(cx, &note).await;
+    let formula = desk.formula();
+    desk.point_at(formula.center());
+    desk.keys("? enter enter");
+    assert!(!desk.is_shown("asked-question") && desk.has_keys());
+    assert!(desk.is_shown("asked-kept"));
+    let one = note.replace("hinge:", "hinge:[^sz-ask-1]");
+    let (one, blanks) = one.split_at(one.trim_end().len());
+    let one = format!("{one}\r\n\r\n[^sz-ask-1]: $J$ is the inertia of the gate{blanks}");
+    assert_eq!(desk.file().await, one);
+
+    // A second one on the same line.
+    desk.keys("?");
+    desk.write("b");
+    desk.keys("enter enter");
+    let two = one.replace("hinge:[^sz-ask-1]", "hinge:[^sz-ask-1][^sz-ask-2]");
+    let two = two.trim_end().to_string() + "\r\n\r\n[^sz-ask-2]: $b$ arm of the push" + blanks;
+    assert_eq!(desk.file().await, two);
+    let asked = desk.asked();
+    assert_eq!(asked.read_with(desk.cx, |asked, _| asked.kept.len()), 2);
+
+    desk.keys(if cfg!(target_os = "macos") {
+        "cmd-z"
+    } else {
+        "ctrl-z"
+    });
+    assert_eq!(desk.file().await, one);
+    desk.cx.dispatch_action(editor::actions::Redo);
+    desk.draw();
+    assert_eq!(desk.file().await, two);
+    for _ in 0..3 {
+        desk.cx.dispatch_action(Undo);
+        desk.draw();
+    }
+    assert_eq!(desk.file().await, note);
+    assert!(!desk.is_shown("asked-kept"));
+}
+
+#[gpui::test]
+async fn a_note_that_changed_or_cannot_be_written_is_left_alone(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let formula = desk.formula();
+    desk.point_at(formula.center());
+    desk.keys("? enter");
+    let path = Path::new(path!("/notes/Swing.md"));
+
+    // Somebody else wrote it, and the editor has not heard of it yet.
+    desk.fs.pause_events();
+    let other = NOTE.replace("Balance", "Weigh");
+    desk.fs.insert_file(path, other.clone().into_bytes()).await;
+    desk.keys("enter");
+    assert!(desk.is_shown("asked-notice"));
+    assert_eq!(
+        (desk.text(), desk.file().await),
+        (NOTE.into(), other.clone())
+    );
+    // Now it has.
+    desk.fs.unpause_events_and_flush();
+    desk.draw();
+    desk.keys("enter");
+    assert!(desk.is_shown("asked-notice"));
+    assert_eq!(
+        (desk.text(), desk.file().await),
+        (other.clone(), other.clone())
+    );
+
+    desk.keys("escape");
+    desk.keys("? enter");
+    assert!(desk.is_shown("asked-answer"));
+    let buffer = desk.note.read_with(desk.cx, |note, cx| {
+        note.buffer().read(cx).as_singleton().expect("one file")
+    });
+    buffer.update(desk.cx, |buffer, cx| {
+        buffer.set_capability(Capability::ReadOnly, cx)
+    });
+    desk.keys("enter");
+    assert!(desk.is_shown("asked-notice"));
+    assert_eq!((desk.text(), desk.file().await), (other.clone(), other));
+}
+
+#[gpui::test]
+async fn space_shows_the_place_and_escape_goes_back_one_by_one(cx: &mut TestAppContext) {
+    let far = "Turn it a little more.\n\n".repeat(60);
+    let note = NOTE.replace("## Step 1", &format!("{far}## Step 1"));
+    let mut desk = Desk::open(cx, &note).await;
+    desk.keys("end");
+    desk.wait(Duration::from_secs(1));
+    let start = desk.scrolled();
+    assert!(start > 5.);
+    let formula = desk.formula();
+    desk.point_at(formula.center());
+    desk.keys("? enter");
+    assert!(desk.is_shown("asked-from") && !desk.is_shown("asked-place"));
+
+    // A tap is not enough.
+    desk.space(true);
+    desk.space(false);
+    desk.wait(HOLD * 2);
+    assert_eq!(desk.scrolled(), start);
+
+    desk.space(true);
+    desk.wait(HOLD);
+    assert!(desk.scrolled() < 5. && desk.is_shown("asked-place"));
+    desk.space(false);
+    assert_eq!(desk.scrolled(), start);
+
+    // Enter stays there, and Escape comes back, first to the answer.
+    desk.space(true);
+    desk.wait(HOLD);
+    desk.keys("enter");
+    desk.space(false);
+    assert!(desk.scrolled() < 5.);
+    desk.keys("escape");
+    assert_eq!(desk.scrolled(), start);
+    assert!(desk.is_shown("asked-answer"));
+    desk.keys("escape");
+    assert!(!desk.is_shown("asked-question") && desk.has_keys());
+    let asked = desk.asked();
+    assert!(asked.read_with(desk.cx, |asked, _| asked.painted.is_empty()));
+    assert_eq!((desk.text(), desk.scrolled()), (note, start));
+}
+
+#[gpui::test]
+async fn in_a_narrow_window_the_question_stands_at_the_foot(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    desk.cx.simulate_resize(size(px(640.), px(420.)));
+    desk.draw();
+    let before = desk.scrolled();
+    let formula = desk.formula();
+    desk.point_at(formula.center());
+    desk.keys("? enter");
+    let foot = desk.cx.debug_bounds("asked").expect("the question");
+    assert!(foot.bottom() >= px(415.), "{foot:?}");
+    assert!(desk.formula().bottom() <= foot.top());
+    desk.keys("escape");
+    assert_eq!(desk.scrolled(), before);
+}

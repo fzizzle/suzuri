@@ -1,0 +1,530 @@
+//! Draws a question beside its line, or at the foot of a narrow page, and the
+//! answers that were kept.
+
+use std::time::Instant;
+
+use editor::{Editor, TextOverlayContext};
+use gpui::{
+    AnyElement, App, AvailableSpace, Bounds, Context, Div, ElementInputHandler, Entity, Font,
+    FontStyle, Hsla, InteractiveElement as _, IntoElement as _, ParentElement as _, Pixels,
+    Stateful, Styled as _, Window, canvas, div, fill, point, prelude::FluentBuilder as _, px,
+    relative, size,
+};
+use markdown_live_preview::{
+    FormulaText, LayerElements, TextColumn, bounds_of, formulas_on_page, text_column, text_font,
+};
+use theme::ActiveTheme as _;
+
+use crate::{
+    AskHere, Confirm, Erase, LookThere, NextSign, PreviousSign, PutAway,
+    asked::{NoteAsked, Question, Stage, THREAD},
+    light::Lit,
+    motion::gently,
+};
+
+pub(crate) const KEY_CONTEXT: &str = "SuzuriAsked";
+
+/// From the column to what stands beside it.
+const BESIDE: Pixels = px(34.);
+const LEAST_WIDTH: Pixels = px(156.);
+const MOST_WIDTH: Pixels = px(250.);
+const RIGHT: Pixels = px(18.);
+/// How much of the page goes while the place is shown.
+const DIM: f32 = 0.58;
+
+/// The words of a question and the colours they have.
+struct Pen {
+    column: TextColumn,
+    font: Font,
+    italic: Font,
+    size: Pixels,
+    ink: Hsla,
+    quiet: Hsla,
+}
+
+impl Pen {
+    fn words(
+        &self,
+        text: &FormulaText,
+        is_italic: bool,
+        share: f32,
+        color: Hsla,
+        window: &Window,
+        cx: &App,
+    ) -> Div {
+        let size = self.size * share;
+        let font = if is_italic { &self.italic } else { &self.font };
+        div()
+            .text_size(size)
+            .line_height(relative(1.36))
+            .child(text.render(self.column, font, size, color, size * 0.25, window, cx))
+    }
+
+    fn said(&self, text: &str, is_italic: bool, share: f32, color: Hsla) -> Div {
+        div()
+            .font(if is_italic {
+                self.italic.clone()
+            } else {
+                self.font.clone()
+            })
+            .text_size(self.size * share)
+            .line_height(relative(1.36))
+            .text_color(color)
+            .child(text.to_string())
+    }
+}
+
+/// How far a thread is, and from where to where it goes, in the text area.
+struct Thread {
+    x: Pixels,
+    from: Pixels,
+    to: Pixels,
+}
+
+impl NoteAsked {
+    pub(crate) fn draw(
+        &mut self,
+        page: &TextOverlayContext,
+        editor: &Entity<Editor>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> LayerElements {
+        let now = cx.background_executor().now();
+        let room = page.text_bounds;
+        let column = text_column(page, editor, window, cx);
+        let (font, note_size) = text_font(editor, cx);
+        self.line_height = page.line_height;
+        let beside = column.left + column.width + BESIDE;
+        let width = (room.size.width - beside - RIGHT).min(MOST_WIDTH);
+        let is_wide = width >= LEAST_WIDTH;
+        self.is_at_foot = !is_wide;
+        let colors = cx.theme().colors();
+        let pen = Pen {
+            column,
+            italic: Font {
+                style: FontStyle::Italic,
+                ..font.clone()
+            },
+            font,
+            size: note_size * 0.9,
+            ink: colors.text,
+            quiet: colors.text_muted,
+        };
+        let page_color = colors.editor_background;
+        let line_color = colors.border;
+        let mark_color = colors.text_accent;
+
+        let mut things = Vec::new();
+        let mut foot = None;
+        let mut box_at = None;
+        let mut moves = false;
+        let mut painted = Vec::new();
+        let is_open = self.question.is_some();
+        if let Some(question) = &mut self.question
+            && question.visit.is_none()
+            && let Some(line) = &question.line
+            && let Some(bounds) = line.bounds(editor, cx)
+        {
+            question.y = bounds.center().y;
+        }
+        let question = self
+            .question
+            .as_ref()
+            .or(self.going.as_ref().map(|(question, _)| question));
+        if let Some(question) = question {
+            let shows = question.show.at(now);
+            let dim = question.dim.at(now);
+            moves |= question.show.moves(now)
+                || question.dim.moves(now)
+                || question.answer_show.moves(now)
+                || question.thread.is_some_and(|since| now < since + THREAD);
+
+            let lit = if is_open {
+                self.lit(question, editor, window, cx)
+            } else {
+                Vec::new()
+            };
+            painted.extend(lit.iter().flat_map(Lit::names));
+            let place = question
+                .said_at
+                .as_ref()
+                .filter(|_| is_open)
+                .map(|(thing, is_above)| (bounds_of(editor, thing, cx), *is_above));
+            let thread = question.thread.filter(|since| now < *since + THREAD);
+            let thread = thread
+                .zip(place.as_ref())
+                .map(|(since, (bounds, is_above))| {
+                    let to = match bounds {
+                        Some(bounds) => bounds.center().y,
+                        None if *is_above => room.top(),
+                        None => room.bottom(),
+                    };
+                    let x = column.left + column.width + BESIDE / 2.;
+                    let x = if is_wide {
+                        x
+                    } else {
+                        x.min(room.size.width - px(10.))
+                    };
+                    thread_at(since, now, question.y - room.top(), to - room.top(), x)
+                });
+            // The place stays marked while its answer is open.
+            let place = place.and_then(|(bounds, _)| bounds);
+            let place_mark = place
+                .filter(|_| question.visit.is_some() || question.answer_show.at(now) > 0.)
+                .map(|place| Bounds::new(place.origin - room.origin, place.size));
+            let hole = place.map(|place| place.dilate(px(6.)));
+            things.push(
+                canvas(
+                    |_, _, _| {},
+                    move |_, (), window, cx| {
+                        for lit in &lit {
+                            lit.paint(window, cx);
+                        }
+                        if dim > 0. {
+                            for part in around(room, hole) {
+                                window.paint_quad(fill(part, page_color.opacity(DIM * dim)));
+                            }
+                        }
+                    },
+                )
+                .absolute()
+                .size_full()
+                .into_any_element(),
+            );
+            let bar = |top: Pixels, height: Pixels, color: Hsla| {
+                div()
+                    .absolute()
+                    .left((column.left - px(18.)).max(px(4.)))
+                    .top(top)
+                    .w(px(2.))
+                    .h(height)
+                    .bg(color)
+            };
+            if let Some(place) = place_mark {
+                things.push(
+                    bar(place.top(), place.size.height, mark_color)
+                        .debug_selector(|| "asked-place".into())
+                        .opacity(shows)
+                        .into_any_element(),
+                );
+            }
+            if question.visit.is_none() {
+                let height = page.line_height;
+                things.push(
+                    bar(question.y - room.top() - height / 2., height, pen.quiet)
+                        .debug_selector(|| "asked-line".into())
+                        .opacity(shows)
+                        .into_any_element(),
+                );
+            }
+            if let Some(thread) = thread {
+                things.push(
+                    div()
+                        .absolute()
+                        .left(thread.x)
+                        .top(thread.from.min(thread.to))
+                        .w(px(1.))
+                        .h((thread.from - thread.to).abs())
+                        .bg(line_color)
+                        .into_any_element(),
+                );
+            }
+
+            if is_wide {
+                let build = |note: &Self, window: &mut Window, cx: &mut Context<Self>| {
+                    let words = note.words(question, &pen, now, window, cx);
+                    note.with_keys(words, is_open, cx).w(width)
+                };
+                let available = size(AvailableSpace::Definite(width), AvailableSpace::MinContent);
+                let height = build(self, window, cx)
+                    .into_any_element()
+                    .layout_as_root(available, window, cx)
+                    .height;
+                let least = px(12.);
+                let lowest = (room.size.height - height - px(16.)).max(least);
+                let first_line = pen.size * 1.36;
+                let top = (question.y - room.top() - first_line / 2.).clamp(least, lowest);
+                let slide = px(-8.) * (1. - shows);
+                box_at = is_open.then_some(top - px(8.)..top + height + px(8.));
+                things.push(
+                    build(self, window, cx)
+                        .absolute()
+                        .left(beside + slide)
+                        .top(top)
+                        .opacity(shows)
+                        .into_any_element(),
+                );
+            } else {
+                let words = self.words(question, &pen, now, window, cx);
+                foot = Some(
+                    self.with_keys(words, is_open, cx)
+                        .w_full()
+                        .bg(page_color)
+                        .border_t_1()
+                        .border_color(line_color)
+                        .pl(column.left)
+                        .pr(room.size.width - column.left - column.width)
+                        .pt(px(12.))
+                        .pb(px(16.))
+                        .opacity(shows)
+                        .into_any_element(),
+                );
+            }
+        }
+        if is_wide {
+            things.extend(self.draw_kept(
+                &pen, editor, room, beside, width, box_at, now, &mut moves, window, cx,
+            ));
+        }
+        self.painted.extend(painted);
+        if moves {
+            window.request_animation_frame();
+        }
+        let over_page = div()
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .children(things);
+        LayerElements {
+            over_page: Some(over_page.into_any_element()),
+            foot,
+        }
+    }
+
+    /// The formulas on the page that have the sign which is meant.
+    fn lit(
+        &self,
+        question: &Question,
+        editor: &Entity<Editor>,
+        window: &Window,
+        cx: &App,
+    ) -> Vec<Lit> {
+        let Some(key) = question.lit.as_ref() else {
+            return Vec::new();
+        };
+        let colors = cx.theme().colors();
+        let (ink, lit) = (colors.editor_foreground, colors.text_accent);
+        formulas_on_page(editor, cx)
+            .into_iter()
+            // The sheet lies on the rest of the others.
+            .filter(|formula| formula.rows_shown >= formula.rows.len())
+            .filter_map(|formula| {
+                let cut = self.cuts.get(&formula.source)?.as_ref()?;
+                let scale = window.scale_factor();
+                cut.light(key, formula.picture, scale, formula.paper, ink, lit)
+            })
+            .collect()
+    }
+
+    fn words(
+        &self,
+        question: &Question,
+        pen: &Pen,
+        now: Instant,
+        window: &Window,
+        cx: &App,
+    ) -> Div {
+        let is_asked = question.stage != Stage::Asking;
+        let is_meant = question.is_meant();
+        let caret = || div().w(px(1.5)).h(pen.size * 1.15).mx(px(2.)).bg(pen.ink);
+        let sign = match &question.texts.sign {
+            Some(sign) => {
+                let color = if is_meant {
+                    pen.ink
+                } else {
+                    pen.quiet.opacity(0.7)
+                };
+                Some(pen.words(sign, false, 1., color, window, cx))
+            }
+            None => {
+                (!question.typed.is_empty()).then(|| pen.said(&question.typed, false, 1., pen.ink))
+            }
+        };
+        let asks = div()
+            .debug_selector(|| "asked-question".into())
+            .flex()
+            .flex_row()
+            .items_center()
+            // All as text with formulas, so that they stand on one baseline.
+            .child(
+                pen.words(&self.what_is, true, 1., pen.quiet, window, cx)
+                    .mr(pen.size * 0.28),
+            )
+            .when(!is_asked && !is_meant, |this| this.child(caret()))
+            .children(sign)
+            .when(!is_asked && is_meant, |this| this.child(caret()))
+            .when(is_asked, |this| {
+                this.child(pen.words(&self.question_mark, true, 1., pen.quiet, window, cx))
+            });
+        let comes = question.answer_show.at(now);
+        let is_answer = matches!(question.stage, Stage::Answered(_));
+        let answer = question.texts.answer.as_ref().map(|answer| {
+            let color = if is_answer { pen.ink } else { pen.quiet };
+            let words = if is_answer {
+                pen.words(answer, false, 1., color, window, cx)
+                    .debug_selector(|| "asked-answer".into())
+            } else {
+                pen.words(answer, true, 0.92, color, window, cx)
+                    .debug_selector(|| "asked-silent".into())
+            };
+            words.mt(pen.size * 0.35).opacity(comes)
+        });
+        let place = question.texts.place.as_ref().map(|place| {
+            pen.words(place, true, 0.82, pen.quiet, window, cx)
+                .debug_selector(|| "asked-from".into())
+                .mt(pen.size * 0.3)
+                .opacity(comes)
+        });
+        let notice = question.notice.as_ref().map(|notice| {
+            pen.said(notice, true, 0.82, pen.ink)
+                .debug_selector(|| "asked-notice".into())
+                .mt(pen.size * 0.5)
+        });
+        div()
+            .flex()
+            .flex_col()
+            .child(asks)
+            .children(answer)
+            .children(place)
+            .children(notice)
+    }
+
+    /// Only an open question has the keys.
+    fn with_keys(&self, words: Div, is_open: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let this = words.id("suzuri-asked");
+        if !is_open {
+            return this;
+        }
+        let (focus, note) = (self.focus.clone(), cx.entity());
+        this.debug_selector(|| "asked".into())
+            .key_context(KEY_CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|note, _: &NextSign, _, cx| note.turn(1, cx)))
+            .on_action(cx.listener(|note, _: &PreviousSign, _, cx| note.turn(-1, cx)))
+            .on_action(cx.listener(|note, _: &Confirm, window, cx| note.confirm(window, cx)))
+            .on_action(cx.listener(|note, _: &Erase, _, cx| note.erase(cx)))
+            .on_action(cx.listener(|note, _: &LookThere, window, cx| {
+                note.look_there(window, cx);
+            }))
+            .on_action(cx.listener(|note, _: &PutAway, window, cx| {
+                note.put_away(window, cx);
+            }))
+            .on_action(cx.listener(|note, _: &AskHere, window, cx| note.ask(window, cx)))
+            .on_key_up(cx.listener(|note, event, window, cx| note.key_up(event, window, cx)))
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, (), window, cx| {
+                        let handler = ElementInputHandler::new(bounds, note);
+                        window.handle_input(&focus, handler, cx);
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+    }
+
+    /// The answers that were kept, each at the line it was asked at, one under the
+    /// other. They step aside for an open question.
+    fn draw_kept(
+        &self,
+        pen: &Pen,
+        editor: &Entity<Editor>,
+        room: Bounds<Pixels>,
+        left: Pixels,
+        width: Pixels,
+        question: Option<std::ops::Range<Pixels>>,
+        now: Instant,
+        moves: &mut bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<AnyElement> {
+        let mut floor = Pixels::MIN;
+        let mut lines = Vec::new();
+        let is_away = self
+            .question
+            .as_ref()
+            .is_some_and(|question| question.visit.is_some());
+        let drawn = editor.read(cx).drawn_text();
+        for line in &self.kept {
+            let bounds = match (&line.thing, &drawn) {
+                (Some(thing), _) => bounds_of(editor, thing, cx),
+                _ => None,
+            };
+            let row = drawn.as_ref().and_then(|drawn| {
+                use editor::display_map::ToDisplayPoint as _;
+                drawn.row_bounds(line.anchor.to_display_point(drawn.snapshot()).row())
+            });
+            // The row in a long paragraph, or the box it is in.
+            let Some(bounds) = row.or(bounds) else {
+                continue;
+            };
+            if bounds.bottom() <= room.top() || bounds.top() >= room.bottom() {
+                continue;
+            }
+            let build = |window: &Window, cx: &App| {
+                pen.words(&line.text, false, 0.84, pen.quiet, window, cx)
+                    .w(width)
+            };
+            let available = size(AvailableSpace::Definite(width), AvailableSpace::MinContent);
+            let height = build(window, cx)
+                .into_any_element()
+                .layout_as_root(available, window, cx)
+                .height;
+            let first_line = pen.size * 0.84 * 1.36;
+            let beside = bounds.center().y.min(bounds.top() + self.line_height / 2.);
+            let top = (beside - room.top() - first_line / 2.).max(floor);
+            floor = top + height + px(10.);
+            let is_hidden = question
+                .as_ref()
+                .is_some_and(|open| top < open.end && open.start < top + height);
+            if is_hidden || is_away {
+                continue;
+            }
+            *moves |= line.show.moves(now);
+            let shows = line.show.at(now);
+            lines.push(
+                build(window, cx)
+                    .debug_selector(|| "asked-kept".into())
+                    .absolute()
+                    .left(left - px(5.) * (1. - shows))
+                    .top(top)
+                    .opacity(shows)
+                    .into_any_element(),
+            );
+        }
+        lines
+    }
+}
+
+/// Out to the place, a moment there, and back.
+fn thread_at(since: Instant, now: Instant, from: Pixels, to: Pixels, x: Pixels) -> Thread {
+    let gone = now.saturating_duration_since(since).as_secs_f32() / THREAD.as_secs_f32();
+    let reach = if gone < 0.45 {
+        gently(gone / 0.45)
+    } else {
+        1. - gently((gone - 0.62) / 0.38)
+    };
+    Thread {
+        x,
+        from,
+        to: from + (to - from) * reach,
+    }
+}
+
+/// What of the page is not the place.
+fn around(page: Bounds<Pixels>, hole: Option<Bounds<Pixels>>) -> Vec<Bounds<Pixels>> {
+    let Some(hole) = hole.map(|hole| hole.intersect(&page)) else {
+        return vec![page];
+    };
+    [
+        (page.origin, point(page.right(), hole.top())),
+        (point(page.left(), hole.bottom()), page.bottom_right()),
+        (point(page.left(), hole.top()), hole.bottom_left()),
+        (hole.top_right(), point(page.right(), hole.bottom())),
+    ]
+    .into_iter()
+    .map(|(from, to)| Bounds::from_corners(from, to))
+    .filter(|part| part.size.width > px(0.) && part.size.height > px(0.))
+    .collect()
+}

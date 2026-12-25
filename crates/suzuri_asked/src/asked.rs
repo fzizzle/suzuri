@@ -1,0 +1,1433 @@
+//! What is asked in a note, and what its keys do.
+
+use std::{
+    any::Any,
+    collections::{HashMap, HashSet},
+    ops::Range,
+    path::PathBuf,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use editor::{Addon, Editor, EditorEvent, TextOverlayContext, actions::Redo, actions::Undo};
+use gpui::{
+    Action, AnyWindowHandle, App, AppContext as _, AsyncWindowContext, Bounds, Context,
+    DispatchPhase, Entity, EntityInputHandler, FocusHandle, Focusable as _, Global, KeyUpEvent,
+    MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, SharedString, Subscription, Task,
+    UTF16Selection, WeakEntity, Window, WindowId, px,
+};
+use language::TransactionId;
+use markdown_live_preview::{
+    FormulaText, LayerElements, LayerOwner, PageLayer, TextPart, Thing, formulas_on_page,
+    light_formulas, reading::is_reading, set_layer_formulas, set_page_layer,
+};
+use math_render::MathStyle;
+use multi_buffer::{Anchor, ToOffset as _};
+use util::ResultExt as _;
+
+use crate::{
+    AskHere,
+    footnote::{self, Spot},
+    light::{Cut, cut, marks},
+    motion::Tween,
+    page::{Line, anchor, formula_in_text, line_at, lines_in_sight, thing_in},
+    read::{Answer, Reading, Reply, Sign},
+    signs,
+    write::Change,
+};
+
+/// How long Space is held before the page goes to the place that says it.
+pub const HOLD: Duration = Duration::from_millis(180);
+pub(crate) const COME: Duration = Duration::from_millis(260);
+pub(crate) const GO: Duration = Duration::from_millis(160);
+/// How far the pointer may slip in a click.
+const SLIP: f32 = 4.;
+
+pub(crate) const NO_PLACE: &str = "This line has no place for a footnote.";
+pub(crate) const SILENT: &str = "The note does not plainly say what this is.";
+
+/// The pointer at the last key, by window.
+#[derive(Default)]
+struct Pointers(HashMap<WindowId, (Point<Pixels>, bool)>);
+
+impl Global for Pointers {}
+
+pub(crate) fn init(cx: &mut App) {
+    cx.set_global(Pointers::default());
+    // Before the keymap acts on the key.
+    cx.intercept_keystrokes(|_, window, cx| {
+        let pointer = window.mouse_position();
+        let window = window.window_handle().window_id();
+        let pointers = &mut cx.global_mut::<Pointers>().0;
+        let has_moved = pointers
+            .get(&window)
+            .is_none_or(|(before, _)| *before != pointer);
+        pointers.insert(window, (pointer, has_moved));
+    })
+    .detach();
+    cx.observe_new(register).detach();
+}
+
+fn register(editor: &mut Editor, window: Option<&mut Window>, cx: &mut Context<Editor>) {
+    if window.is_none() {
+        return;
+    }
+    let weak = cx.weak_entity();
+    editor
+        .register_action_renderer({
+            let weak = weak.clone();
+            move |editor, window, _| {
+                if is_reading(editor) {
+                    listen(&weak, window);
+                }
+            }
+        })
+        .detach();
+    // What was kept on a page is taken back there, where the editor takes back
+    // nothing.
+    take_back_on::<Undo>(editor, &weak, false);
+    take_back_on::<Redo>(editor, &weak, true);
+    cx.observe_self(follow).detach();
+}
+
+/// Only on a page: there the key and the click mean a question.
+fn listen(editor: &WeakEntity<Editor>, window: &mut Window) {
+    window.on_action(std::any::TypeId::of::<AskHere>(), {
+        let editor = editor.clone();
+        move |_, phase, window, cx| {
+            if phase != DispatchPhase::Bubble {
+                return;
+            }
+            match note_of(&editor, cx) {
+                Some(note) => note.update(cx, |note, cx| note.ask(window, cx)),
+                None => cx.propagate(),
+            }
+        }
+    });
+    window.on_mouse_event({
+        let editor = editor.clone();
+        move |event: &MouseDownEvent, phase, window, cx| {
+            if phase == DispatchPhase::Capture
+                && let Some(note) = note_of(&editor, cx)
+            {
+                note.update(cx, |note, cx| note.press(event, window, cx));
+            }
+        }
+    });
+    window.on_mouse_event({
+        let editor = editor.clone();
+        move |event: &MouseUpEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble
+                && let Some(note) = note_of(&editor, cx)
+            {
+                note.update(cx, |note, cx| note.release(event, window, cx));
+            }
+        }
+    });
+}
+
+fn take_back_on<A: Action>(editor: &mut Editor, weak: &WeakEntity<Editor>, again: bool) {
+    let weak = weak.clone();
+    editor
+        .register_action(move |_: &A, window, cx| {
+            let is_done = weak
+                .read_with(cx, |editor, _| is_reading(editor))
+                .unwrap_or(false)
+                && note_of(&weak, cx).is_some_and(|note| {
+                    note.update(cx, |note, cx| note.take_back(again, window, cx))
+                });
+            if !is_done {
+                cx.propagate();
+            }
+        })
+        .detach();
+}
+
+fn note_of(editor: &WeakEntity<Editor>, cx: &App) -> Option<Entity<NoteAsked>> {
+    let addon = editor.upgrade()?.read(cx).addon::<AskedAddon>()?;
+    Some(addon.note.clone())
+}
+
+pub(crate) struct AskedAddon {
+    pub note: Entity<NoteAsked>,
+    is_reading: bool,
+}
+
+impl Addon for AskedAddon {
+    fn to_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn to_any_mut(&mut self) -> Option<&mut dyn Any> {
+        Some(self)
+    }
+}
+
+/// Follows a note into reading view and out of it.
+fn follow(editor: &mut Editor, cx: &mut Context<Editor>) {
+    let is_read = is_reading(editor);
+    let note = if let Some(addon) = editor.addon_mut::<AskedAddon>() {
+        if addon.is_reading == is_read {
+            return;
+        }
+        addon.is_reading = is_read;
+        addon.note.clone()
+    } else {
+        if !is_read || editor.buffer().read(cx).as_singleton().is_none() {
+            return;
+        }
+        let this = cx.entity();
+        let note = cx.new(|cx| NoteAsked::new(&this, cx));
+        editor.register_addon(AskedAddon {
+            note: note.clone(),
+            is_reading: is_read,
+        });
+        note
+    };
+    cx.defer(move |cx| note.update(cx, |note, cx| note.set_reading(is_read, cx)));
+}
+
+/// How far a question has come.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Stage {
+    Asking,
+    Answered(Answer),
+    /// Another part of the note says it, and that may be about something else.
+    Elsewhere(Range<usize>),
+    Silent,
+}
+
+/// The key that shows the place.
+enum Hold {
+    Free,
+    Waiting { _timer: Task<()> },
+    Looking,
+}
+
+/// The page is at the place that says it.
+pub(crate) struct Visit {
+    /// How the page was scrolled before.
+    back: Point<f64>,
+    /// It stays when the key is let go.
+    pub stays: bool,
+}
+
+/// What was pressed before the note was read.
+#[derive(Clone, Copy)]
+enum Pressed {
+    Turn(isize),
+    Confirm,
+}
+
+/// What a question shows, typeset.
+#[derive(Default)]
+pub(crate) struct Texts {
+    pub sign: Option<Rc<FormulaText>>,
+    pub answer: Option<Rc<FormulaText>>,
+    pub place: Option<Rc<FormulaText>>,
+}
+
+pub(crate) struct Question {
+    pub reading: Option<Rc<Reading>>,
+    pub line: Option<Line>,
+    /// The middle of the line in the window, as long as that is not known better.
+    pub y: Pixels,
+    pub typed: String,
+    /// The signs of the line, each once.
+    signs: Vec<Sign>,
+    /// Which of them Tab chose.
+    turned: Option<usize>,
+    pub asked: Option<Sign>,
+    /// The key of the sign that is lit on the page.
+    pub lit: Option<String>,
+    pub stage: Stage,
+    pub notice: Option<SharedString>,
+    /// Where the answer stands in the note.
+    pub said_at: Option<(Thing, bool)>,
+    pub texts: Texts,
+    hold: Hold,
+    pub visit: Option<Visit>,
+    /// How much of the page is dimmed around the place.
+    pub dim: Tween,
+    pub show: Tween,
+    /// The answer coming in, and the thread that goes to its place before.
+    pub answer_show: Tween,
+    pub thread: Option<Instant>,
+    waiting: Vec<Pressed>,
+    /// How the page was scrolled before the line made room for the foot.
+    lifted: Option<[Point<f64>; 2]>,
+    /// The note is not the one that was read.
+    is_stale: bool,
+}
+
+/// An answer that stands in the note.
+pub(crate) struct KeptLine {
+    kept: footnote::Kept,
+    pub anchor: Anchor,
+    pub thing: Option<Thing>,
+    pub text: Rc<FormulaText>,
+    pub show: Tween,
+}
+
+/// What is asked in one note.
+pub(crate) struct NoteAsked {
+    pub editor: WeakEntity<Editor>,
+    pub focus: FocusHandle,
+    pub what_is: Rc<FormulaText>,
+    pub question_mark: Rc<FormulaText>,
+    pub question: Option<Question>,
+    /// One that is closed, while it fades.
+    pub going: Option<(Question, Task<()>)>,
+    pub kept: Vec<KeptLine>,
+    is_reading: bool,
+    is_hung: bool,
+    asking: Option<Task<()>>,
+    pub(crate) writing: Option<Task<()>>,
+    /// The steps that kept an answer here.
+    pub(crate) steps: Vec<TransactionId>,
+    /// The line last asked about, and how the page was scrolled.
+    last: Option<(Anchor, Point<f64>)>,
+    pressed_at: Option<Point<Pixels>>,
+    pub cuts: HashMap<SharedString, Option<Arc<Cut>>>,
+    cutting: Option<Task<()>>,
+    /// The pictures of signs that the window may hold.
+    pub painted: HashSet<SharedString>,
+    window: Option<AnyWindowHandle>,
+    pub line_height: Pixels,
+    /// The question stands at the foot of the page, and not beside it.
+    pub is_at_foot: bool,
+    _subscriptions: Vec<Subscription>,
+    watching: Vec<Subscription>,
+}
+
+/// Words with their formulas told apart.
+pub(crate) fn parts(text: &str) -> Vec<TextPart> {
+    text.split('$')
+        .enumerate()
+        .filter(|(_, part)| !part.is_empty())
+        .map(|(index, part)| {
+            let part = SharedString::from(part.to_string());
+            if index % 2 == 0 {
+                TextPart::Text(part)
+            } else {
+                TextPart::Formula(part)
+            }
+        })
+        .collect()
+}
+
+fn formula_text(text: &str) -> Rc<FormulaText> {
+    Rc::new(FormulaText::new(&parts(text)))
+}
+
+/// No time at all when the system is asked for less movement.
+pub(crate) fn lasting(time: Duration, cx: &App) -> Duration {
+    if cx.reduce_motion() {
+        Duration::ZERO
+    } else {
+        time
+    }
+}
+
+impl NoteAsked {
+    fn new(editor: &Entity<Editor>, cx: &mut Context<Self>) -> Self {
+        let subscriptions = vec![cx.subscribe(editor, |note, _, event: &EditorEvent, cx| {
+            if matches!(event, EditorEvent::BufferEdited) {
+                if let Some(question) = &mut note.question {
+                    question.is_stale = true;
+                }
+                note.cuts.clear();
+                note.find_kept(cx);
+            }
+        })];
+        cx.on_release(|note, cx| note.throw_away(cx)).detach();
+        Self {
+            editor: editor.downgrade(),
+            focus: cx.focus_handle(),
+            what_is: formula_text("What is"),
+            question_mark: formula_text("?"),
+            question: None,
+            going: None,
+            kept: Vec::new(),
+            is_reading: false,
+            is_hung: false,
+            asking: None,
+            writing: None,
+            steps: Vec::new(),
+            last: None,
+            pressed_at: None,
+            cuts: HashMap::new(),
+            cutting: None,
+            painted: HashSet::new(),
+            window: None,
+            line_height: px(24.),
+            is_at_foot: false,
+            _subscriptions: subscriptions,
+            watching: Vec::new(),
+        }
+    }
+
+    fn set_reading(&mut self, is_reading: bool, cx: &mut Context<Self>) {
+        self.is_reading = is_reading;
+        if !is_reading {
+            self.question = None;
+            self.going = None;
+            self.watching.clear();
+        }
+        self.find_kept(cx);
+    }
+
+    // --- The question ---
+
+    /// The key: a question at the line one is at. With one open already it asks
+    /// for another sign of the same line.
+    pub(crate) fn ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(question) = &mut self.question
+            && question.visit.is_none()
+        {
+            question.start_again(String::new());
+            self.changed(cx);
+            return;
+        }
+        let Some(editor) = self.editor.upgrade() else {
+            return;
+        };
+        let Some(bounds) = editor.read(cx).drawn_text().map(|drawn| drawn.bounds()) else {
+            return;
+        };
+        let id = window.window_handle().window_id();
+        let pointer = cx.global::<Pointers>().0.get(&id).copied();
+        let pointed = pointer
+            .filter(|(at, has_moved)| *has_moved && bounds.contains(at))
+            .map(|(at, _)| at);
+        let scroll = editor.update(cx, |editor, cx| editor.scroll_position(cx));
+        let last = self.last.filter(|(_, before)| *before == scroll);
+        let last = last.and_then(|(anchor, _)| {
+            let snapshot = editor.read(cx).buffer().read(cx).snapshot(cx);
+            Some(anchor.to_offset(&snapshot).0)
+        });
+        self.read_note(window, cx, move |note, reading, window, cx| {
+            let Some(editor) = note.editor.upgrade() else {
+                return;
+            };
+            let again = last.filter(|_| pointed.is_none()).and_then(|last| {
+                let mut lines = lines_in_sight(&reading, &editor, cx);
+                let index = lines.iter().position(|(line, _)| {
+                    line.at == last || line.signs.iter().any(|sign| sign.range.start == last)
+                })?;
+                Some(lines.swap_remove(index).0)
+            });
+            let line = again.or_else(|| {
+                let position = pointed.unwrap_or(bounds.center());
+                let line_height = note.line_height;
+                line_at(
+                    &reading,
+                    &editor,
+                    position,
+                    pointed.is_some(),
+                    line_height,
+                    cx,
+                )
+            });
+            note.line_found(reading, line, window, cx);
+        });
+        self.open(pointed.unwrap_or(bounds.center()).y, window, cx);
+    }
+
+    /// Shows an empty question at a height of the window, and gives it the keys.
+    fn open(&mut self, y: Pixels, window: &mut Window, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        self.going = None;
+        let mut show = Tween::still(0., now);
+        show.go(1., now, lasting(COME, cx), now);
+        self.question = Some(Question {
+            reading: None,
+            line: None,
+            y,
+            typed: String::new(),
+            signs: Vec::new(),
+            turned: None,
+            asked: None,
+            lit: None,
+            stage: Stage::Asking,
+            notice: None,
+            said_at: None,
+            texts: Texts::default(),
+            hold: Hold::Free,
+            visit: None,
+            dim: Tween::still(0., now),
+            show,
+            answer_show: Tween::still(0., now),
+            thread: None,
+            waiting: Vec::new(),
+            lifted: None,
+            is_stale: false,
+        });
+        self.window = Some(window.window_handle());
+        let focus = self.focus.clone();
+        window.focus(&focus, cx);
+        self.watching = vec![
+            // A press beside it, or another thing that takes the keys.
+            cx.on_blur(&focus, window, |note, window, cx| {
+                if window.is_window_active() {
+                    note.close(cx);
+                }
+            }),
+            // Another window gets to hear that Space was let go.
+            cx.observe_window_activation(window, |note, window, cx| {
+                if !window.is_window_active() {
+                    note.let_go(window, cx);
+                }
+            }),
+        ];
+        self.changed(cx);
+    }
+
+    /// Reads the note and its second file as they are now, away from the page's
+    /// thread.
+    fn read_note(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Rc<Reading>, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let Some(editor) = self.editor.upgrade() else {
+            return;
+        };
+        let (text, second_file, file_system) = {
+            let editor = editor.read(cx);
+            let text = editor.buffer().read(cx).snapshot(cx).text();
+            let file_system = editor
+                .project()
+                .map(|project| project.read(cx).fs().clone());
+            (text, second_file_of(editor, cx), file_system)
+        };
+        self.asking = Some(cx.spawn_in(window, async move |note, cx| {
+            let reading = cx
+                .background_spawn(async move {
+                    // Most notes have none.
+                    let file = match second_file.zip(file_system) {
+                        Some((path, file_system)) => file_system.load(&path).await.ok(),
+                        None => None,
+                    };
+                    Reading::new(text, file.as_deref())
+                })
+                .await;
+            in_window(&note, cx, |note, window, cx| {
+                then(note, Rc::new(reading), window, cx)
+            });
+        }));
+    }
+
+    fn line_found(
+        &mut self,
+        reading: Rc<Reading>,
+        line: Option<Line>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.editor.upgrade() else {
+            return;
+        };
+        let Some(question) = &mut self.question else {
+            return;
+        };
+        // Several places of a line can have the same sign.
+        let mut signs: Vec<Sign> = Vec::new();
+        for sign in line.iter().flat_map(|line| &line.signs) {
+            if !signs.iter().any(|known| known.key == sign.key) {
+                signs.push(sign.clone());
+            }
+        }
+        question.signs = signs;
+        question.reading = Some(reading);
+        if let Some(line) = &line {
+            let scroll = editor.update(cx, |editor, cx| editor.scroll_position(cx));
+            self.last = Some((line.anchor, scroll));
+            if let Some(bounds) = line.bounds(&editor, cx) {
+                question.y = bounds.center().y;
+            }
+        }
+        question.line = line;
+        let waiting = std::mem::take(&mut question.waiting);
+        self.make_room(window, cx);
+        self.changed(cx);
+        for pressed in waiting {
+            match pressed {
+                Pressed::Turn(by) => self.turn(by, cx),
+                Pressed::Confirm => self.confirm(window, cx),
+            }
+        }
+    }
+
+    /// At the foot of a narrow page the question must not cover its own line.
+    fn make_room(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        const LINES: f32 = 7.;
+        let line_height = self.line_height;
+        let (true, Some(editor), Some(question)) =
+            (self.is_at_foot, self.editor.upgrade(), &mut self.question)
+        else {
+            return;
+        };
+        let Some(bounds) = editor.read(cx).drawn_text().map(|drawn| drawn.bounds()) else {
+            return;
+        };
+        let hidden = question.y - (bounds.bottom() - line_height * LINES);
+        if hidden <= px(0.) {
+            return;
+        }
+        let back = editor.update(cx, |editor, cx| editor.scroll_position(cx));
+        scroll_by(&editor, f64::from(hidden / line_height), window, cx);
+        let there = editor.update(cx, |editor, cx| editor.scroll_position(cx));
+        question.lifted = Some([back, there]);
+    }
+
+    /// Tab.
+    pub(crate) fn turn(&mut self, by: isize, cx: &mut Context<Self>) {
+        let Some(question) = &mut self.question else {
+            return;
+        };
+        if question.visit.is_some() {
+            return;
+        }
+        if question.reading.is_none() {
+            question.waiting.push(Pressed::Turn(by));
+            return;
+        }
+        let count = question.signs.len() as isize;
+        if count == 0 {
+            return;
+        }
+        let shown = question
+            .asked
+            .as_ref()
+            .or(question.shown().as_ref())
+            .and_then(|shown| question.signs.iter().position(|sign| sign.key == shown.key));
+        let next = match shown {
+            Some(shown) => (shown as isize + by).rem_euclid(count),
+            None => 0,
+        };
+        question.start_again(String::new());
+        question.turned = Some(next as usize);
+        self.changed(cx);
+    }
+
+    /// Enter.
+    pub(crate) fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(question) = &mut self.question else {
+            return;
+        };
+        if question.visit.is_some() || matches!(question.hold, Hold::Waiting { .. }) {
+            self.stay(cx);
+            return;
+        }
+        let Some(reading) = question.reading.clone() else {
+            question.waiting.push(Pressed::Confirm);
+            return;
+        };
+        match &question.stage {
+            Stage::Asking => {
+                let shown = question.shown();
+                if shown.is_none() && question.typed.trim().is_empty() {
+                    return;
+                }
+                self.answer(&reading, shown, cx);
+            }
+            Stage::Answered(answer) => {
+                if question.is_stale {
+                    question.notice = Some(crate::write::CHANGED.into());
+                    self.changed(cx);
+                    return;
+                }
+                let answer = answer.clone();
+                let insertions = question.spot().and_then(|spot| {
+                    footnote::insertions(&reading.text, &spot, &answer.tex, &answer.words)
+                });
+                match insertions {
+                    Some(insertions) => self.write(Change::Keep(insertions), window, cx),
+                    None => self.say(NO_PLACE, cx),
+                }
+            }
+            Stage::Elsewhere(_) | Stage::Silent => {}
+        }
+    }
+
+    pub(crate) fn say(&mut self, words: &'static str, cx: &mut Context<Self>) {
+        if let Some(question) = &mut self.question {
+            question.notice = Some(words.into());
+        }
+        self.changed(cx);
+    }
+
+    fn answer(&mut self, reading: &Rc<Reading>, sign: Option<Sign>, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let come = lasting(COME, cx);
+        let is_still = cx.reduce_motion();
+        let (Some(editor), Some(question)) = (self.editor.upgrade(), &mut self.question) else {
+            return;
+        };
+        let at = question.line.as_ref().map_or(0, |line| line.at);
+        let reply = match &sign {
+            Some(sign) => reading.answer(sign, at),
+            None => Reply::Silent,
+        };
+        question.asked = sign;
+        let (stage, place) = match reply {
+            Reply::Says(answer) => {
+                let place = answer.place.clone();
+                (Stage::Answered(answer), place)
+            }
+            Reply::Elsewhere(place) => (Stage::Elsewhere(place.clone()), Some(place)),
+            Reply::Silent => (Stage::Silent, None),
+        };
+        let is_answer = matches!(stage, Stage::Answered(_));
+        question.texts.answer = match &stage {
+            Stage::Answered(answer) => Some(formula_text(&answer.words)),
+            Stage::Elsewhere(_) => Some(formula_text(
+                "This part of the note does not say it. Another one does:",
+            )),
+            Stage::Silent => Some(formula_text(SILENT)),
+            Stage::Asking => None,
+        };
+        question.texts.place = match &place {
+            Some(place) => Some(formula_text(&reading.name_of(place, at))),
+            None if is_answer => Some(formula_text("from the names kept with the note")),
+            None => None,
+        };
+        question.said_at = place
+            .as_ref()
+            .and_then(|place| Some((thing_in(&editor, place, cx)?, place.start < at)));
+        let is_same_line = place.as_ref().is_some_and(|place| {
+            crate::read::line_around(&reading.text, at).contains(&place.start)
+        });
+        let has_thread = question.said_at.is_some() && !is_same_line && !is_still;
+        question.thread = has_thread.then_some(now);
+        question.answer_show = Tween::still(0., now);
+        let begins = if has_thread { now + THREAD } else { now };
+        question.answer_show.go(1., begins, come, now);
+        question.stage = stage;
+        self.changed(cx);
+    }
+
+    pub(crate) fn erase(&mut self, cx: &mut Context<Self>) {
+        let Some(question) = &mut self.question else {
+            return;
+        };
+        if question.visit.is_some() {
+            return;
+        }
+        if question.stage == Stage::Asking {
+            question.typed.pop();
+            question.turned = None;
+        } else {
+            let typed = std::mem::take(&mut question.typed);
+            question.start_again(typed);
+        }
+        self.changed(cx);
+    }
+
+    fn type_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        let text = text
+            .chars()
+            .filter(|c| !c.is_control() && *c != '?')
+            .collect::<String>();
+        let Some(question) = &mut self.question else {
+            return;
+        };
+        if text.trim().is_empty() || question.visit.is_some() {
+            return;
+        }
+        if question.stage == Stage::Asking {
+            question.typed.push_str(&text);
+            question.turned = None;
+            question.notice = None;
+        } else {
+            question.start_again(text);
+        }
+        self.changed(cx);
+    }
+
+    // --- The place that says it ---
+
+    /// Space is down.
+    pub(crate) fn look_there(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(question) = &mut self.question else {
+            return;
+        };
+        if question.said_at.is_none()
+            || question.visit.is_some()
+            || !matches!(question.hold, Hold::Free)
+        {
+            return;
+        }
+        question.hold = Hold::Waiting {
+            _timer: cx.spawn_in(window, async move |note, cx| {
+                cx.background_executor().timer(HOLD).await;
+                in_window(&note, cx, |note, window, cx| note.go_there(window, cx));
+            }),
+        };
+    }
+
+    fn go_there(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let line_height = self.line_height;
+        let lasts = lasting(COME, cx);
+        let (Some(editor), Some(question)) = (self.editor.upgrade(), &mut self.question) else {
+            return;
+        };
+        let Some((thing, _)) = &question.said_at else {
+            return;
+        };
+        question.hold = Hold::Looking;
+        question.visit = Some(Visit {
+            back: editor.update(cx, |editor, cx| editor.scroll_position(cx)),
+            stays: false,
+        });
+        question.dim.go(1., now, lasts, now);
+        let place = thing.range.start;
+        let away = editor.update(cx, |editor, cx| {
+            let map = editor.display_snapshot(cx);
+            let bounds = editor.drawn_text()?.bounds();
+            let there = editor.window_y_of_text(place, &map, window, cx)?;
+            let in_sight = bounds.top() + line_height..bounds.bottom() - line_height * 2.;
+            let is_seen = in_sight.contains(&there.start) && there.end <= bounds.bottom();
+            let wanted = bounds.top() + bounds.size.height * 0.3;
+            (!is_seen).then(|| f64::from((there.start - wanted) / line_height))
+        });
+        if let Some(lines) = away {
+            scroll_by(&editor, lines, window, cx);
+        }
+        self.changed(cx);
+    }
+
+    /// Enter with the place shown: the page stays there.
+    fn stay(&mut self, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let lasts = lasting(COME, cx);
+        if let Some(question) = &mut self.question
+            && let Some(visit) = &mut question.visit
+        {
+            visit.stays = true;
+            question.dim.go(0., now, lasts, now);
+        }
+        self.changed(cx);
+    }
+
+    fn come_back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let now = cx.background_executor().now();
+        let lasts = lasting(GO, cx);
+        let (Some(editor), Some(question)) = (self.editor.upgrade(), &mut self.question) else {
+            return false;
+        };
+        let Some(visit) = question.visit.take() else {
+            return false;
+        };
+        question.dim.go(0., now, lasts, now);
+        editor.update(cx, |editor, cx| {
+            editor.set_scroll_position(visit.back, window, cx);
+        });
+        self.changed(cx);
+        true
+    }
+
+    pub(crate) fn key_up(
+        &mut self,
+        event: &KeyUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.keystroke.key == "space" {
+            self.let_go(window, cx);
+        }
+    }
+
+    fn let_go(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(question) = &mut self.question else {
+            return;
+        };
+        question.hold = Hold::Free;
+        if question.visit.as_ref().is_some_and(|visit| !visit.stays) {
+            self.come_back(window, cx);
+        }
+    }
+
+    // --- The end ---
+
+    /// Escape: back from the place, or else the question goes.
+    pub(crate) fn put_away(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.question.is_none() {
+            return false;
+        }
+        if !self.come_back(window, cx) {
+            self.go_home(window, cx);
+        }
+        true
+    }
+
+    /// Closes the question and gives the note its keys.
+    pub(crate) fn go_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.upgrade() else {
+            return;
+        };
+        let lifted = self.question.as_ref().and_then(|question| question.lifted);
+        self.close(cx);
+        if self.focus.is_focused(window) {
+            window.focus(&editor.focus_handle(cx), cx);
+        }
+        if let Some([back, there]) = lifted {
+            editor.update(cx, |editor, cx| {
+                // Unless the reader went on since.
+                if editor.scroll_position(cx) == there {
+                    editor.set_scroll_position(back, window, cx);
+                    if let Some((_, last)) = &mut self.last {
+                        *last = back;
+                    }
+                }
+            });
+        }
+    }
+
+    pub(crate) fn close(&mut self, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        self.watching.clear();
+        self.asking = None;
+        let Some(mut question) = self.question.take() else {
+            return;
+        };
+        let lasts = lasting(GO, cx);
+        question.show.go(0., now, lasts, now);
+        question.dim.go(0., now, lasts, now);
+        question.thread = None;
+        if !lasts.is_zero() {
+            let gone = cx.spawn(async move |note, cx| {
+                cx.background_executor().timer(lasts).await;
+                note.update(cx, |note, cx| {
+                    note.going = None;
+                    note.changed(cx);
+                })
+                .ok();
+            });
+            self.going = Some((question, gone));
+        }
+        self.changed(cx);
+    }
+
+    /// The window drops the pictures once no frame shows them.
+    fn throw_away(&mut self, cx: &mut App) {
+        let names = self.painted.drain().collect::<Vec<_>>();
+        let Some(window) = self.window.filter(|_| !names.is_empty()) else {
+            return;
+        };
+        cx.defer(move |cx| {
+            window
+                .update(cx, |_, window, _| window.drop_svgs(&names))
+                // The window was closed.
+                .ok();
+        });
+    }
+
+    // --- What is on the page ---
+
+    fn find_kept(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.upgrade() else {
+            return;
+        };
+        let now = cx.background_executor().now();
+        let come = lasting(COME, cx);
+        let mut before = std::mem::take(&mut self.kept);
+        if self.is_reading {
+            let snapshot = editor.read(cx).buffer().read(cx).snapshot(cx);
+            let is_first = before.is_empty() && self.steps.is_empty();
+            for kept in footnote::kept(&snapshot.text()) {
+                let known = before.iter().position(|line| {
+                    line.kept.name == kept.name
+                        && line.kept.tex == kept.tex
+                        && line.kept.words == kept.words
+                });
+                let (text, show) = match known.map(|known| before.swap_remove(known)) {
+                    Some(line) => (line.text, line.show),
+                    None => {
+                        let sign = kept.tex.as_ref().map(|tex| format!("${tex}$\u{2002}"));
+                        let text = sign.unwrap_or_default() + &kept.words;
+                        let mut show = Tween::still(if is_first { 1. } else { 0. }, now);
+                        show.go(1., now, come, now);
+                        (formula_text(&text), show)
+                    }
+                };
+                self.kept.push(KeptLine {
+                    anchor: anchor(&snapshot, kept.at),
+                    thing: thing_in(&editor, &(kept.at..kept.at), cx),
+                    kept,
+                    text,
+                    show,
+                });
+            }
+        }
+        self.changed(cx);
+    }
+
+    /// Something else is shown than before.
+    pub(crate) fn changed(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.upgrade() else {
+            return;
+        };
+        let lit = self.question.as_mut().and_then(|question| {
+            let shown = question.asked.clone().or_else(|| question.shown());
+            question.texts.sign = shown
+                .as_ref()
+                .map(|sign| formula_text(&format!("${}$", one_line(&sign.tex))));
+            // What is only offered is not lit.
+            let lit = question.is_meant().then_some(shown).flatten();
+            question.lit = lit.as_ref().map(|sign| sign.key.clone());
+            lit
+        });
+        let shows_question = self.question.is_some() || self.going.is_some();
+        let is_wanted = shows_question || !self.kept.is_empty();
+        let layer = (is_wanted && !self.is_hung)
+            .then(|| Rc::new(AskedLayer(cx.weak_entity())) as Rc<dyn PageLayer>);
+        let starts = lit
+            .as_ref()
+            .map(|sign| self.places_in_text(sign, &editor, cx))
+            .unwrap_or_default();
+        let texts = self
+            .question
+            .iter()
+            .chain(self.going.iter().map(|(question, _)| question))
+            .flat_map(|question| {
+                let texts = &question.texts;
+                [&texts.sign, &texts.answer, &texts.place]
+            })
+            .flatten()
+            .chain(self.kept.iter().map(|line| &line.text))
+            .cloned()
+            .collect::<Vec<_>>();
+        let was_hung = std::mem::replace(&mut self.is_hung, is_wanted);
+        editor.update(cx, |editor, cx| {
+            if !is_wanted {
+                if was_hung {
+                    light_formulas(editor, Vec::new(), cx);
+                    set_page_layer(editor, LayerOwner::Asked, None, cx);
+                }
+                return;
+            }
+            if layer.is_some() {
+                set_page_layer(editor, LayerOwner::Asked, layer, cx);
+            }
+            light_formulas(editor, starts, cx);
+            let texts = texts.iter().map(Rc::as_ref).collect::<Vec<_>>();
+            set_layer_formulas(editor, LayerOwner::Asked, &texts, &[], cx);
+            cx.notify();
+        });
+        if lit.is_some() {
+            self.cut_formulas(&editor, cx);
+        } else if !shows_question {
+            self.cutting = None;
+            self.throw_away(cx);
+        }
+    }
+
+    /// The formulas in the text that are this sign and nothing else.
+    fn places_in_text(&self, sign: &Sign, editor: &Entity<Editor>, cx: &App) -> Vec<Anchor> {
+        let Some(question) = self.question.as_ref().filter(|question| !question.is_stale) else {
+            return Vec::new();
+        };
+        let Some(reading) = &question.reading else {
+            return Vec::new();
+        };
+        let snapshot = editor.read(cx).buffer().read(cx).snapshot(cx);
+        reading
+            .rows
+            .iter()
+            .filter(|row| !reading.study.formulas[row.formula].display)
+            .filter(|row| matches!(row.signs.as_slice(), [only] if only.key == sign.key))
+            .filter(|row| {
+                let whole = signs::key(&reading.text[row.range.clone()]);
+                whole == signs::key(&row.signs[0].tex)
+            })
+            .filter_map(|row| Some(anchor(&snapshot, row.range.start.checked_sub(1)?)))
+            .collect()
+    }
+
+    /// Has the formulas in sight cut into their signs, away from the page's thread.
+    fn cut_formulas(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
+        let Some(reading) = self
+            .question
+            .as_ref()
+            .filter(|question| !question.is_stale)
+            .and_then(|question| question.reading.clone())
+        else {
+            return;
+        };
+        let snapshot = editor.read(cx).buffer().read(cx).snapshot(cx);
+        let wanted = formulas_on_page(editor, cx)
+            .into_iter()
+            .filter(|drawn| !self.cuts.contains_key(&drawn.source))
+            .filter_map(|drawn| {
+                let range = drawn.range.start.to_offset(&snapshot).0
+                    ..drawn.range.end.to_offset(&snapshot).0;
+                let formula = reading.formula_in(&range)?;
+                Some((formula, drawn.source))
+            })
+            .collect::<Vec<_>>();
+        if wanted.is_empty() {
+            return;
+        }
+        self.cutting = Some(cx.spawn(async move |note, cx| {
+            for (formula, source) in wanted {
+                let signs = reading.signs_of(formula);
+                let marks = marks(&reading.study.formulas[formula], &source, &signs);
+                let drawn = source.clone();
+                let cut = cx
+                    .background_spawn(async move {
+                        cut(&drawn, MathStyle::Display, &marks?, signs).map(Arc::new)
+                    })
+                    .await;
+                let is_there = note.update(cx, |note, cx| {
+                    note.cuts.insert(source, cut);
+                    note.editor.update(cx, |_, cx| cx.notify()).ok();
+                });
+                if is_there.is_err() {
+                    return;
+                }
+            }
+        }));
+    }
+
+    // --- The click ---
+
+    fn press(&mut self, event: &MouseDownEvent, window: &Window, cx: &App) {
+        let is_plain = event.button == MouseButton::Left
+            && event.click_count == 1
+            && !event.modifiers.modified();
+        let is_on_page = self
+            .editor
+            .read_with(cx, |editor, _| {
+                editor
+                    .drawn_text()
+                    .is_some_and(|drawn| drawn.is_hovered(window))
+            })
+            .unwrap_or(false);
+        self.pressed_at = (is_plain && is_on_page).then_some(event.position);
+    }
+
+    /// A click on a sign asks what it is, and one on anything else does nothing.
+    fn release(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pressed) = self.pressed_at.take() else {
+            return;
+        };
+        let slipped = event.position - pressed;
+        if slipped.x.abs().max(slipped.y.abs()) > px(SLIP) || self.question.is_some() {
+            return;
+        }
+        let Some(editor) = self.editor.upgrade() else {
+            return;
+        };
+        let position = event.position;
+        let is_on_formula = formulas_on_page(&editor, cx)
+            .iter()
+            .any(|formula| formula.picture.contains(&position));
+        if !is_on_formula && !is_on_dollars(&editor, position, cx) {
+            return;
+        }
+        self.read_note(window, cx, move |note, reading, window, cx| {
+            note.clicked(reading, position, window, cx);
+        });
+    }
+
+    fn clicked(
+        &mut self,
+        reading: Rc<Reading>,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.editor.upgrade() else {
+            return;
+        };
+        let scale = window.scale_factor();
+        let snapshot = editor.read(cx).buffer().read(cx).snapshot(cx);
+        let drawn = formulas_on_page(&editor, cx)
+            .into_iter()
+            .find(|formula| formula.picture.contains(&position));
+        let (formula, source, style, picture) = if let Some(drawn) = drawn {
+            let range =
+                drawn.range.start.to_offset(&snapshot).0..drawn.range.end.to_offset(&snapshot).0;
+            let Some(formula) = reading.formula_in(&range) else {
+                return;
+            };
+            (formula, drawn.source, MathStyle::Display, drawn.picture)
+        } else {
+            let lines = lines_in_sight(&reading, &editor, cx);
+            let on_line = lines
+                .iter()
+                .filter(|(_, bounds)| (bounds.top()..bounds.bottom()).contains(&position.y))
+                .flat_map(|(line, _)| &line.signs)
+                .filter_map(|sign| reading.formula_in(&sign.range))
+                .collect::<HashSet<_>>();
+            let found = on_line.into_iter().find_map(|formula| {
+                let read = &reading.study.formulas[formula];
+                let picture = formula_in_text(&editor, &read.range, window, cx)?;
+                (!read.display && picture.contains(&position)).then_some((formula, picture))
+            });
+            let Some((formula, picture)) = found else {
+                return;
+            };
+            let source = SharedString::from(reading.study.formulas[formula].source.clone());
+            (formula, source, MathStyle::Inline, picture)
+        };
+        let signs = reading.signs_of(formula);
+        let marks = marks(&reading.study.formulas[formula], &source, &signs);
+        let cutting = cx.background_spawn(async move { cut(&source, style, &marks?, signs) });
+        self.asking = Some(cx.spawn_in(window, async move |note, cx| {
+            let Some(cut) = cutting.await else {
+                return;
+            };
+            in_window(&note, cx, |note, window, cx| {
+                let picture = cut.fit(picture);
+                if let Some(sign) = cut.sign_at(position, picture, scale).cloned() {
+                    note.ask_for(reading, sign, position, window, cx);
+                }
+            });
+        }));
+    }
+
+    fn ask_for(
+        &mut self,
+        reading: Rc<Reading>,
+        sign: Sign,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.editor.upgrade() else {
+            return;
+        };
+        // The note was edited while its formula was looked at.
+        if editor.read(cx).buffer().read(cx).snapshot(cx).text() != reading.text {
+            return;
+        }
+        let line = lines_in_sight(&reading, &editor, cx)
+            .into_iter()
+            .map(|(line, _)| line)
+            .find(|line| line.signs.iter().any(|other| other.range == sign.range));
+        self.open(position.y, window, cx);
+        self.line_found(reading.clone(), line, window, cx);
+        self.answer(&reading, Some(sign), cx);
+    }
+}
+
+/// How long the thread takes to the place that says it and back.
+pub(crate) const THREAD: Duration = Duration::from_millis(480);
+
+fn one_line(tex: &str) -> String {
+    tex.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether the text under the pointer has formulas in it at all. Asked before
+/// the note is read for a click.
+fn is_on_dollars(editor: &Entity<Editor>, position: Point<Pixels>, cx: &App) -> bool {
+    let Some(drawn) = editor.read(cx).drawn_text() else {
+        return false;
+    };
+    let Some(row) = drawn.row_at(position.y) else {
+        return false;
+    };
+    if !drawn
+        .row_bounds(row)
+        .is_some_and(|bounds| bounds.contains(&position))
+    {
+        return false;
+    }
+    let snapshot = drawn.snapshot();
+    let place = snapshot
+        .display_point_to_point(editor::DisplayPoint::new(row, 0), text::Bias::Left)
+        .row;
+    let buffer = snapshot.buffer_snapshot();
+    let start = text::Point::new(place, 0);
+    let end = text::Point::new(place, buffer.line_len(multi_buffer::MultiBufferRow(place)));
+    buffer
+        .text_for_range(start..end)
+        .any(|text| text.contains('$'))
+}
+
+/// Goes on with a note after a wait, in the window the wait began in. The note
+/// itself is drawn by nobody, so it belongs to no window before the first question.
+pub(crate) fn in_window<R>(
+    note: &WeakEntity<NoteAsked>,
+    cx: &mut AsyncWindowContext,
+    then: impl FnOnce(&mut NoteAsked, &mut Window, &mut Context<NoteAsked>) -> R,
+) -> Option<R> {
+    // Without the window or the note there is nothing left to show.
+    cx.update(|window, cx| note.update(cx, |note, cx| then(note, window, cx)).ok())
+        .ok()
+        .flatten()
+}
+
+fn scroll_by(editor: &Entity<Editor>, lines: f64, window: &mut Window, cx: &mut App) {
+    editor.update(cx, |editor, cx| {
+        let mut position = editor.scroll_position(cx);
+        let map = editor.display_snapshot(cx);
+        let y = (map.visual_y_for_row(position.y) + lines).max(0.);
+        position.y = map.row_for_visual_y(y);
+        editor.set_scroll_position(position, window, cx);
+    });
+}
+
+fn second_file_of(editor: &Editor, cx: &App) -> Option<PathBuf> {
+    let buffer = editor.buffer().read(cx).as_singleton()?;
+    let path = buffer.read(cx).file()?.as_local()?.abs_path(cx);
+    Some(path.with_extension("study"))
+}
+
+impl Question {
+    /// Another sign at the same line.
+    fn start_again(&mut self, typed: String) {
+        self.typed = typed;
+        self.turned = None;
+        self.asked = None;
+        self.stage = Stage::Asking;
+        self.notice = None;
+        self.said_at = None;
+        self.thread = None;
+        self.texts = Texts::default();
+        self.hold = Hold::Free;
+    }
+
+    /// The sign that Enter would ask for.
+    fn shown(&self) -> Option<Sign> {
+        let reading = self.reading.as_ref()?;
+        if let Some(turned) = self.turned {
+            return self.signs.get(turned).cloned();
+        }
+        if self.typed.trim().is_empty() {
+            return self.signs.first().cloned();
+        }
+        let here = self.signs.iter().collect::<Vec<_>>();
+        reading.find_typed(&self.typed, &here)
+    }
+
+    /// Whether the reader chose the sign, or it is only offered.
+    pub fn is_meant(&self) -> bool {
+        self.stage != Stage::Asking || self.turned.is_some() || !self.typed.trim().is_empty()
+    }
+
+    /// What the footnote of the answer goes to: the formula on this line with the
+    /// sign, or its first one, or the line itself.
+    fn spot(&self) -> Option<Spot> {
+        let (reading, line) = (self.reading.as_ref()?, self.line.as_ref()?);
+        let asked = self.asked.as_ref()?;
+        let sign = line
+            .signs
+            .iter()
+            .find(|sign| sign.range == asked.range)
+            .or_else(|| line.signs.iter().find(|sign| sign.key == asked.key))
+            .or_else(|| line.signs.first());
+        let Some(sign) = sign else {
+            return Some(Spot::Line(line.at));
+        };
+        let formula = &reading.study.formulas[reading.formula_in(&sign.range)?];
+        let dollars = if formula.display { 2 } else { 1 };
+        let range = formula.range.start.checked_sub(dollars)?..formula.range.end + dollars;
+        Some(if formula.display {
+            Spot::Display(range)
+        } else {
+            Spot::InLine(range)
+        })
+    }
+}
+
+impl EntityInputHandler for NoteAsked {
+    fn text_for_range(
+        &mut self,
+        _: Range<usize>,
+        _: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        None
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let typed = &self.question.as_ref()?.typed;
+        let end = typed.encode_utf16().count();
+        Some(UTF16Selection {
+            range: end..end,
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        None
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {}
+
+    fn replace_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        text: &str,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.type_text(text, cx);
+    }
+
+    /// A dead key or an input method that is not done yet. Its text comes when it is.
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        _: &str,
+        _: Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) {
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _: Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        Some(element_bounds)
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _: Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+}
+
+struct AskedLayer(WeakEntity<NoteAsked>);
+
+impl PageLayer for AskedLayer {
+    fn draw(
+        &self,
+        page: &TextOverlayContext,
+        editor: &Entity<Editor>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> LayerElements {
+        self.0
+            .update(cx, |note, cx| note.draw(page, editor, window, cx))
+            .unwrap_or_default()
+    }
+
+    fn dismiss(&self, window: &mut Window, cx: &mut App) -> bool {
+        self.0
+            .update(cx, |note, cx| note.put_away(window, cx))
+            .log_err()
+            .unwrap_or(false)
+    }
+}

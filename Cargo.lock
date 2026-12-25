@@ -18785,6 +18785,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "suzuri_asked"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "assets",
+ "client",
+ "clock",
+ "command_palette_hooks",
+ "editor",
+ "fs",
+ "gpui",
+ "gpui_platform",
+ "gpui_wgpu",
+ "http_client",
+ "indoc",
+ "language",
+ "markdown_live_preview",
+ "math_render",
+ "multi_buffer",
+ "pretty_assertions",
+ "project",
+ "serde_json",
+ "settings",
+ "suzuri_study",
+ "text",
+ "theme",
+ "theme_settings",
+ "tree-sitter-md",
+ "util",
+ "workspace",
+ "zlog",
+]
+
+[[package]]
 name = "suzuri_disk_changes"
 version = "0.1.0"
 dependencies = [
@@ -24438,6 +24472,7 @@ dependencies = [
  "smol",
  "snippet_provider",
  "snippets_ui",
+ "suzuri_asked",
  "suzuri_disk_changes",
  "suzuri_migration",
  "suzuri_recent_files",
