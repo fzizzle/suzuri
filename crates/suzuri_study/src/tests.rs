@@ -3,6 +3,7 @@ mod elsewhere;
 mod leans;
 mod reason;
 mod struck;
+mod ways;
 
 use std::{path::Path, sync::Arc, time::Duration};
 

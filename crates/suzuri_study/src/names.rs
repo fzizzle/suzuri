@@ -2,6 +2,10 @@
 //! stands under the row or over it, and the hairline that leads to it. All places are in pixels of
 //! the screen.
 
+// Until the names are laid out with it.
+#[allow(dead_code)]
+pub(crate) mod ways;
+
 use std::{
     collections::{BTreeMap, HashMap},
     ops::Range,
