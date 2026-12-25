@@ -71,7 +71,7 @@ mod signature_help;
 mod tab_bar; // SUZURI
 #[cfg(any(test, feature = "test-support"))]
 pub mod test;
-mod text_overlay;
+mod text_overlay; // SUZURI
 mod unsaved; // SUZURI
 
 mod clipboard;

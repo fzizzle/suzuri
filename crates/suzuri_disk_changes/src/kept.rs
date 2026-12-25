@@ -21,13 +21,23 @@ actions!(
 /// For so long the line is there, with the window in front.
 const READ_AFTER: Duration = Duration::from_secs(20);
 
+/// After so long without another change it is news again that one came.
+const COMES_TO_REST: Duration = Duration::from_secs(60);
+
 /// What was kept and is not told yet.
 pub(super) struct Lines {
     kept: Vec<Kept>,
     /// It is being found out whether these are on the page after all. By their paths.
     looked_at: HashMap<PathBuf, Task<()>>,
-    /// Runs while the line can be read.
-    reading: Option<Task<()>>,
+    reading: Option<Reading>,
+    /// The versions that a line was about, and when a change last brought up one of them again.
+    were_read: HashMap<PathBuf, Instant>,
+}
+
+/// Runs while the line can be read.
+struct Reading {
+    note: PathBuf,
+    _end: Task<()>,
 }
 
 pub(super) fn clean_up(cx: &mut App) {
@@ -122,7 +132,14 @@ impl Lines {
                         for kept in told {
                             lines.looked_at.remove(&kept.path);
                         }
-                        lines.reading = None;
+                        let of_note = |note: &Path| lines.kept.iter().any(|kept| kept.note == note);
+                        if !lines
+                            .reading
+                            .as_ref()
+                            .is_some_and(|reading| of_note(&reading.note))
+                        {
+                            lines.reading = None;
+                        }
                         cx.notify();
                     }
                     KeptEvent::Moved { old, new } => keeper.move_lines(old, new, cx),
@@ -144,7 +161,20 @@ impl Lines {
             kept: Vec::new(),
             looked_at: HashMap::default(),
             reading: None,
+            were_read: HashMap::default(),
         }
+    }
+
+    /// While an agent goes on writing in a note, one line is enough about a version that has
+    /// everything it took out.
+    fn was_just_read(&mut self, kept: &Kept, now: Instant) -> bool {
+        self.were_read
+            .retain(|_, last| now.duration_since(*last) < COMES_TO_REST);
+        if !kept.why().is_some_and(Why::is_change) {
+            return false;
+        }
+        let last = self.were_read.get_mut(&kept.path);
+        last.map(|last| *last = now).is_some()
     }
 
     /// Of the note in front, or else of the one that comes first.
@@ -196,15 +226,23 @@ impl Keeper {
             let is_on_page = is_on_page.await == Some(true);
             keeper
                 .update(cx, |keeper, cx| {
-                    keeper.kept.looked_at.remove(&kept.path);
-                    if is_on_page {
-                        mark_told(vec![kept], cx);
-                    } else if !keeper.kept.kept.contains(&kept) {
-                        // The last one first.
-                        keeper.kept.kept.insert(0, kept);
-                        keeper.kept.reading = None;
-                        cx.notify();
+                    let now = cx.background_executor().now();
+                    let lines = &mut keeper.kept;
+                    lines.looked_at.remove(&kept.path);
+                    if lines.kept.contains(&kept) && !is_on_page {
+                        return;
                     }
+                    if is_on_page || lines.was_just_read(&kept, now) {
+                        mark_told(vec![kept], cx);
+                        return;
+                    }
+                    // The time to read the line does not begin again with every change.
+                    if !kept.why().is_some_and(Why::is_change) {
+                        lines.reading = None;
+                    }
+                    // The last one first.
+                    lines.kept.insert(0, kept);
+                    cx.notify();
                 })
                 // The window was closed.
                 .ok();
@@ -358,6 +396,21 @@ impl Keeper {
         .detach();
     }
 
+    fn line_was_read(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let lines = &mut self.kept;
+        if let Some(reading) = lines.reading.take()
+            && window.is_window_active()
+        {
+            let kept = lines.kept.iter().filter(|kept| kept.note == reading.note);
+            let read = kept.cloned().collect::<Vec<_>>();
+            let paths = read.iter().map(|kept| (kept.path.clone(), now));
+            lines.were_read.extend(paths);
+            mark_told(read, cx);
+        }
+        cx.notify();
+    }
+
     pub(super) fn kept_strip(
         &mut self,
         window: &mut Window,
@@ -380,21 +433,21 @@ impl Keeper {
             (count, _) => format!("{count} versions of {name} are kept that are not on the page."),
         };
 
-        if window.is_window_active() && self.kept.reading.is_none() {
-            let shown = kept.clone();
-            self.kept.reading = Some(cx.spawn_in(window, async move |keeper, cx| {
+        let note = &first.note;
+        let reading = self.kept.reading.as_ref();
+        let is_read = reading.is_some_and(|reading| reading.note == *note);
+        if window.is_window_active() && !is_read {
+            let end = cx.spawn_in(window, async move |keeper, cx| {
                 cx.background_executor().timer(READ_AFTER).await;
                 keeper
-                    .update_in(cx, |keeper, window, cx| {
-                        keeper.kept.reading = None;
-                        if window.is_window_active() {
-                            mark_told(shown, cx);
-                        }
-                        cx.notify();
-                    })
+                    .update_in(cx, |keeper, window, cx| keeper.line_was_read(window, cx))
                     // The window was closed.
                     .ok();
-            }));
+            });
+            self.kept.reading = Some(Reading {
+                note: note.clone(),
+                _end: end,
+            });
         }
 
         let colors = cx.theme().colors();

@@ -6,12 +6,14 @@
 
 pub mod join;
 mod left_behind;
+mod own;
 mod save;
 mod store;
 #[cfg(test)]
 mod tests;
 
 pub use left_behind::clean_up;
+pub use own::{Own, has_to_be_told};
 pub use save::{Expected, Format, IS_GONE, NewText, Saved, save};
 pub use store::{Kept, Store, Why};
 
@@ -133,7 +135,7 @@ impl KeptVersions {
                     // It stays noted down, and is looked at again.
                     Err(error) => log::error!("{:?} is not kept yet: {error:#}", note),
                 }
-                if let Err(error) = store.remember(fs, &note, &new).await {
+                if let Err(error) = store.take_in(fs, &note, &new).await {
                     log::error!("the text of {note:?} will not be known later: {error:#}");
                 }
                 Ok(kept)
