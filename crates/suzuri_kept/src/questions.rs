@@ -10,7 +10,7 @@ use crate::{
     save::where_it_leads,
     store::{Kept, Store, Why, hash, names_in, remove, write_flushed},
 };
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, ensure};
 use collections::HashSet;
 use fs::Fs;
 use serde::{Deserialize, Serialize};
@@ -139,7 +139,15 @@ impl Store {
             kept: kept.clone(),
         });
         questions.add(new.collect());
+        // One that was there before can be tidied away until it is noted down that it is needed.
+        let tidying = self.changes.lock().await;
+        let is_there = fs.is_file(&self.folder_of(note).join(&kept)).await;
+        ensure!(
+            is_there,
+            "the other version of {note:?} is not kept any more"
+        );
         self.write_questions(fs, note, &questions, true).await?;
+        drop(tidying);
         let mut giving_way = self.giving_way.lock().await;
         giving_way.insert(note.to_path_buf(), hash(theirs));
         Ok(before)

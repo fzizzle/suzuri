@@ -137,7 +137,7 @@ pub struct Store {
     /// The folders that are noted down in this run of the program.
     noted_folders: Mutex<HashSet<PathBuf>>,
     /// One change of the folder at a time.
-    changes: Mutex<()>,
+    pub(crate) changes: Mutex<()>,
     notes: Mutex<HashMap<PathBuf, Arc<Mutex<LastSaved>>>>,
     /// One change of what is asked at a time.
     pub(crate) asking: Mutex<()>,
