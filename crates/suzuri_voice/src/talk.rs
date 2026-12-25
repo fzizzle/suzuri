@@ -1308,7 +1308,7 @@ impl Talk {
                 }
                 return;
             }
-            Problem::Stopped | Problem::Unusable => {
+            Problem::Stopped | Problem::TooOld | Problem::Unusable => {
                 let reason = if problem == Problem::Stopped {
                     EndReason::ClaudeStopped
                 } else {
@@ -1552,7 +1552,7 @@ impl Notice {
             Problem::Limit { until } => Self::Limit { until },
             Problem::TooLong => Self::TooLong,
             Problem::Stopped => Self::ClaudeStopped,
-            Problem::Unusable => Self::ClaudeUnusable,
+            Problem::TooOld | Problem::Unusable => Self::ClaudeUnusable,
             Problem::Other(_) if is_asked => Self::NoAnswer,
             Problem::Other(_) => Self::NotReached,
         }
@@ -4098,6 +4098,29 @@ mod tests {
     }
 
     #[test]
+    fn an_old_program_is_still_unusable_for_the_voice() {
+        let end = |problem: Problem| {
+            let at_the_start = Script::new().on(failed(None, problem.clone()));
+            let mut script = Script::new();
+            script.hear("Why?");
+            script.text("One.\nTwo");
+            (at_the_start, script.on(failed(None, problem)))
+        };
+        let (at_the_start, in_an_answer) = end(Problem::TooOld);
+        assert_eq!(
+            at_the_start,
+            ["notice: ClaudeUnusable", "end: ClaudeUnusable, 0"]
+        );
+        assert_eq!((at_the_start, in_an_answer), end(Problem::Unusable));
+        for is_asked in [true, false] {
+            assert_eq!(
+                Notice::of(Problem::TooOld, is_asked),
+                Notice::ClaudeUnusable
+            );
+        }
+    }
+
+    #[test]
     fn microphone_troubles() {
         for (trouble, notice) in [
             (Trouble::NoMicrophone, "notice: NoMicrophone"),
@@ -4360,6 +4383,7 @@ mod tests {
             Problem::Limit { until: None },
             Problem::TooLong,
             Problem::Stopped,
+            Problem::TooOld,
             Problem::Unusable,
             Problem::Other("No.".to_string()),
         ] {

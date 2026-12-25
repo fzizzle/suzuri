@@ -1,6 +1,8 @@
 //! Claude Code as the partner. `Wire` knows the lines the program reads and
 //! writes, and nothing else does. `ClaudeCode` runs the program around it.
 
+mod once;
+
 use std::{
     cell::RefCell,
     ffi::{OsStr, OsString},
@@ -31,6 +33,8 @@ use crate::{
     },
     program::{Pipes, Program},
 };
+
+pub use once::{Answered, OneQuestion, ask_once};
 
 /// Older ones do not know `client_composed`, and would read a file that a note
 /// only names.
@@ -128,14 +132,28 @@ struct Session {
     giving_up: Option<Task<()>>,
 }
 
-pub(crate) fn open(
+/// Starts a talk and sends the opening. Whatever goes wrong comes as an event.
+pub fn open(model: &str, opening: Opening, cx: &App) -> (Box<dyn Partner>, PartnerEvents) {
+    open_with(installed(), folder(), model, opening, cx)
+}
+
+/// The same with another program, or with the real one in another surrounding.
+#[cfg(any(test, feature = "test-support"))]
+pub fn open_program(
+    command: Command,
     model: &str,
     opening: Opening,
-    cx: &mut App,
+    cx: &App,
 ) -> (Box<dyn Partner>, PartnerEvents) {
-    let command = find().map(|program| command_for(&program, std::env::var_os("PATH")));
-    let folder = empty_folder(folder_for_running(), util::paths::home_dir());
-    open_with(command, folder, model, opening, cx)
+    open_with(Some(command), folder(), model, opening, cx)
+}
+
+fn installed() -> Option<Command> {
+    find().map(|program| command_for(&program, std::env::var_os("PATH")))
+}
+
+fn folder() -> Result<Folder> {
+    empty_folder(folder_for_running(), util::paths::home_dir())
 }
 
 fn open_with(
@@ -143,37 +161,66 @@ fn open_with(
     folder: Result<Folder>,
     model: &str,
     opening: Opening,
-    cx: &mut App,
+    cx: &App,
 ) -> (Box<dyn Partner>, PartnerEvents) {
-    let Some(command) = command else {
-        return partner::failed(Problem::NotInstalled);
+    let setup = Setup {
+        model,
+        instructions: &opening.instructions,
+        // Few, so that being offline is known soon.
+        retries: 2,
+        answer_wait: answer_wait(&opening.message),
     };
-    let started = folder.and_then(|folder| ClaudeCode::start(command, folder, model, opening, cx));
-    match started {
+    let mut wire = Wire::default();
+    let first_lines = wire.open(&opening.message);
+    match start(command, folder, setup, wire, first_lines, cx) {
         Ok((claude_code, events)) => (Box::new(claude_code), events),
-        Err(error) => {
+        Err(problem) => partner::failed(problem),
+    }
+}
+
+/// What differs between a talk and one question.
+struct Setup<'a> {
+    model: &'a str,
+    instructions: &'a str,
+    retries: u32,
+    answer_wait: Duration,
+}
+
+/// `first_lines` are what `wire` has already given to be written.
+fn start(
+    command: Option<Command>,
+    folder: Result<Folder>,
+    setup: Setup,
+    wire: Wire,
+    first_lines: Vec<String>,
+    cx: &App,
+) -> Result<(ClaudeCode, PartnerEvents), Problem> {
+    let command = command.ok_or(Problem::NotInstalled)?;
+    folder
+        .and_then(|folder| ClaudeCode::start(command, folder, setup, wire, first_lines, cx))
+        .map_err(|error| {
             // The whole error would hold the instructions, which are long.
             let cause = error.root_cause();
             log::error!("Claude Code did not start: {cause}");
             let is_missing = cause
                 .downcast_ref::<std::io::Error>()
                 .is_some_and(|error| error.kind() == ErrorKind::NotFound);
-            partner::failed(if is_missing {
+            if is_missing {
                 Problem::NotInstalled
             } else {
                 Problem::Other(cause.to_string())
-            })
-        }
-    }
+            }
+        })
 }
 
 impl ClaudeCode {
     fn start(
         mut command: Command,
         folder: Folder,
-        model: &str,
-        opening: Opening,
-        cx: &mut App,
+        setup: Setup,
+        wire: Wire,
+        first_lines: Vec<String>,
+        cx: &App,
     ) -> Result<(Self, PartnerEvents)> {
         let mut asks_version = util::command::new_std_command(command.get_program());
         asks_version.args(command.get_args()).arg("--version");
@@ -187,16 +234,12 @@ impl ClaudeCode {
 
         prepare(&mut command, &folder);
         command
-            .args(arguments(model, &opening.instructions))
-            // Few, so that being offline is known soon.
-            .env("CLAUDE_CODE_MAX_RETRIES", "2")
+            .args(arguments(setup.model, setup.instructions))
+            .env("CLAUDE_CODE_MAX_RETRIES", setup.retries.to_string())
             // The numbered note would go with it. A full session is told instead,
             // and the talk begins a new one.
             .env("DISABLE_AUTO_COMPACT", "1")
-            .env(
-                "API_TIMEOUT_MS",
-                answer_wait(&opening).as_millis().to_string(),
-            );
+            .env("API_TIMEOUT_MS", setup.answer_wait.as_millis().to_string());
 
         let (program, pipes) = Program::start(command, cx)?;
         let Pipes {
@@ -206,8 +249,6 @@ impl ClaudeCode {
         } = pipes;
         let (lines, mut lines_to_write) = mpsc::unbounded::<String>();
         let (events, received_events) = mpsc::unbounded();
-        let mut wire = Wire::default();
-        let opening_lines = wire.open(opening);
         let session = Session {
             wire,
             program,
@@ -216,7 +257,7 @@ impl ClaudeCode {
             events,
             giving_up: None,
         };
-        session.write(opening_lines);
+        session.write(first_lines);
         let session = Rc::new(RefCell::new(session));
 
         let (is_new_enough, may_write) = oneshot::channel();
@@ -229,7 +270,11 @@ impl ClaudeCode {
                     is_new_enough.send(()).ok();
                 } else if let Some(session) = session.upgrade() {
                     log::error!("Claude Code is too old, or did not tell its version: {version:?}");
-                    session.borrow_mut().end(Problem::Unusable);
+                    session.borrow_mut().end(if version.is_some() {
+                        Problem::TooOld
+                    } else {
+                        Problem::Unusable
+                    });
                 }
             }
         });
@@ -330,7 +375,7 @@ fn prepare(command: &mut Command, folder: &Folder) {
 }
 
 /// What the program says its version is, if it says one.
-fn version_of(command: Command, cx: &mut App) -> Result<Task<Option<[u32; 3]>>> {
+fn version_of(command: Command, cx: &App) -> Result<Task<Option<[u32; 3]>>> {
     let (program, pipes) = Program::start(command, cx)?;
     Ok(cx.spawn(async move |_| {
         // A warning would find nobody to read it, and end the program.
@@ -425,7 +470,7 @@ struct Folder {
     _temporary: Option<TempDir>,
 }
 
-fn folder_for_running() -> Option<PathBuf> {
+pub fn folder_for_running() -> Option<PathBuf> {
     if cfg!(target_os = "linux") {
         std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)
     } else {
@@ -504,8 +549,8 @@ fn arguments(model: &str, instructions: &str) -> Vec<String> {
     .to_vec()
 }
 
-fn answer_wait(opening: &Opening) -> Duration {
-    let size = opening.message.parts.iter().map(|part| match part {
+fn answer_wait(message: &Message) -> Duration {
+    let size = message.parts.iter().map(|part| match part {
         MessagePart::Text(text) => text.len(),
         // As base64.
         MessagePart::Picture(picture) => picture.png.len() / 3 * 4,
@@ -540,6 +585,17 @@ struct Wire {
     waiting: Option<(TurnId, Message)>,
     interrupts: u64,
     limit_until: Option<i64>,
+    /// The last turn that ended well.
+    answered: Option<WholeAnswer>,
+    /// The last turn failed because nothing came in time. Whether the connection
+    /// or the service is at fault is not known here.
+    timed_out: bool,
+}
+
+#[derive(Debug, Default)]
+struct WholeAnswer {
+    text: String,
+    cost_usd: Option<f64>,
 }
 
 #[derive(Debug, Default)]
@@ -553,6 +609,8 @@ struct Running {
     broke_off: bool,
     /// Claude was asked for the rest of it, and not for the whole answer again.
     may_go_on: bool,
+    /// All that was said, without what an answer that began again had said before.
+    answer: String,
     error: Option<String>,
 }
 
@@ -562,12 +620,18 @@ impl Running {
     /// is known by its mark or capital letter, and marks need a line of their own.
     fn after_a_break(&mut self, text: String) -> String {
         let Some(first) = text.trim_start().chars().next() else {
+            self.answer.push_str(&text);
             return text;
         };
         let broke_off = std::mem::take(&mut self.broke_off);
         let may_go_on = std::mem::take(&mut self.may_go_on);
         let goes_on = may_go_on && first != '@' && !first.is_uppercase();
-        if broke_off && !goes_on {
+        let begins_again = broke_off && !goes_on;
+        if begins_again {
+            self.answer.clear();
+        }
+        self.answer.push_str(&text);
+        if begins_again {
             format!("\n{text}")
         } else {
             text
@@ -576,9 +640,17 @@ impl Running {
 }
 
 impl Wire {
-    fn open(&mut self, opening: Opening) -> Vec<String> {
+    /// Without an opening, so that a question is sent at once.
+    fn without_opening() -> Self {
+        Self {
+            ready: true,
+            ..Self::default()
+        }
+    }
+
+    fn open(&mut self, opening: &Message) -> Vec<String> {
         self.running = Some(Running::default());
-        vec![user_line(&opening.message)]
+        vec![user_line(opening)]
     }
 
     fn ask(&mut self, turn: TurnId, message: Message) -> Vec<String> {
@@ -738,6 +810,7 @@ impl Wire {
         let Some(running) = self.running.take() else {
             return Default::default();
         };
+        self.timed_out = is_time_out(result.api_error.as_deref());
         let mut events = Vec::new();
         if running.stopped {
             return (events, self.send_waiting());
@@ -766,6 +839,10 @@ impl Wire {
                 self.waiting = None;
             }
         } else if let Some(turn) = running.turn {
+            self.answered = Some(WholeAnswer {
+                text: running.answer,
+                cost_usd: result.total_cost_usd,
+            });
             events.push(PartnerEvent::Done { turn });
         } else {
             self.ready = true;
@@ -819,6 +896,10 @@ fn user_line(message: &Message) -> String {
     .replace('\u{2029}', "\\u2029")
 }
 
+fn is_time_out(cause: Option<&str>) -> bool {
+    matches!(cause, Some("no_response" | "request_timeout"))
+}
+
 /// What went wrong, from the name of the error, its cause, the status of the
 /// answer and the text of the result. Only here are Claude Code's errors known.
 fn problem_of(
@@ -833,7 +914,7 @@ fn problem_of(
     if status == Some(413) || says(&["prompt is too long", "context limit reached"]) {
         return Problem::TooLong;
     }
-    if matches!(cause, Some("no_response" | "request_timeout")) {
+    if is_time_out(cause) {
         // It is not known whether the connection or the service is at fault.
         return Problem::Other(text.to_string());
     }
@@ -934,6 +1015,7 @@ struct TurnResult {
     api_error_status: Option<u16>,
     result: Option<String>,
     errors: Option<Vec<String>>,
+    total_cost_usd: Option<f64>,
 }
 
 #[cfg(test)]
@@ -947,11 +1029,8 @@ mod tests {
 
     use crate::partner::Picture;
 
-    #[cfg(unix)]
-    mod real;
-
     /// What Claude Code 2.1.353 really wrote, without ids, counts and costs. The
-    /// tests in `real` show how most was brought about. For `overloaded`, `resumed`
+    /// tests in `real_claude` of the voice mode show how most was brought about. For `overloaded`, `resumed`
     /// and `timed_out` a script stood in for the service, not for Claude Code. The
     /// other lines here are made by hand after the types of the agent SDK.
     macro_rules! recorded {
@@ -1049,7 +1128,7 @@ mod tests {
 
     fn ready_wire() -> Wire {
         let mut wire = Wire::default();
-        wire.open(opening());
+        wire.open(&opening().message);
         assert_eq!(
             read_all(&mut wire, [INIT, DONE]),
             (vec![PartnerEvent::Ready], vec![])
@@ -1085,7 +1164,7 @@ mod tests {
 
     #[test]
     fn the_opening_is_sent_as_it_is() {
-        let lines = Wire::default().open(opening());
+        let lines = Wire::default().open(&opening().message);
         assert_eq!(lines.len(), 1);
         let line: Value = serde_json::from_str(&lines[0]).expect("the line is JSON");
         assert_eq!(
@@ -1100,7 +1179,7 @@ mod tests {
     #[test]
     fn the_opening_is_not_heard() {
         let mut wire = Wire::default();
-        wire.open(opening());
+        wire.open(&opening().message);
         let (delta, whole) = (delta("ok"), whole("ok"));
         let lines = [INIT, MESSAGE_START, &delta, &whole];
         assert_eq!(read_all(&mut wire, lines), (vec![], vec![]));
@@ -1137,7 +1216,7 @@ mod tests {
     #[test]
     fn a_recorded_talk_is_read() {
         let mut wire = Wire::default();
-        wire.open(opening());
+        wire.open(&opening().message);
         assert_eq!(
             read_all(&mut wire, recorded!("opening")),
             (vec![PartnerEvent::Ready], vec![])
@@ -1156,9 +1235,31 @@ mod tests {
     }
 
     #[test]
+    fn the_whole_answer_is_kept_without_what_was_said_twice() {
+        let answer = |recording: std::str::Lines<'static>| {
+            let mut wire = asked_wire();
+            read_all(&mut wire, recording);
+            wire.answered.map(|answer| (answer.text, answer.cost_usd))
+        };
+        let (text, cost) = answer(recorded!("answer")).expect("an answer");
+        assert!(text.starts_with("@at 19\nThe minus is there"), "{text}");
+        assert_eq!(cost, Some(0.01));
+        let (text, _) = answer(recorded!("broke_off")).expect("an answer");
+        assert!(text.starts_with("A spring clock runs"), "{text}");
+        assert_eq!(text.matches("A spring clock runs").count(), 1);
+        assert!(text.ends_with("catching and releasing."), "{text}");
+        let (text, _) = answer(recorded!("resumed")).expect("an answer");
+        assert_eq!(
+            text,
+            "The mass cancels.\nThen the length and the period go together."
+        );
+        assert_eq!(answer(recorded!("lost")), None);
+    }
+
+    #[test]
     fn a_question_waits_for_the_opening() {
         let mut wire = Wire::default();
-        wire.open(opening());
+        wire.open(&opening().message);
         assert!(wire.ask(TurnId(1), message("Why?")).is_empty());
         let (events, lines) = wire.read(DONE);
         assert_eq!(events, [PartnerEvent::Ready]);
@@ -1237,7 +1338,7 @@ mod tests {
     #[test]
     fn stopping_drops_a_question_that_waits() {
         let mut wire = Wire::default();
-        wire.open(opening());
+        wire.open(&opening().message);
         wire.ask(TurnId(1), message("Why?"));
         assert!(wire.stop().is_empty());
         assert!(!wire.is_stopping());
@@ -1450,7 +1551,7 @@ mod tests {
             ),
         ] {
             let mut opened = Wire::default();
-            opened.open(opening());
+            opened.open(&opening().message);
             for (mut wire, turn) in [(opened, None), (asked_wire(), Some(TurnId(1)))] {
                 let mut events = vec![waiting(turn); waits];
                 events.push(PartnerEvent::Failed {
@@ -1553,7 +1654,7 @@ mod tests {
     #[test]
     fn a_failed_opening_is_told_once() {
         let mut wire = Wire::default();
-        wire.open(opening());
+        wire.open(&opening().message);
         wire.ask(TurnId(1), message("Why?"));
         let lines = failure("authentication_failed", None, "Not logged in");
         let failed = PartnerEvent::Failed {
@@ -1599,7 +1700,7 @@ mod tests {
         let waiting = |turn, problem| (vec![PartnerEvent::Waiting { turn, problem }], vec![]);
 
         let mut wire = Wire::default();
-        wire.open(opening());
+        wire.open(&opening().message);
         assert_eq!(wire.read(&retry(None)), waiting(None, Problem::Offline));
 
         let mut wire = asked_wire();
@@ -1702,7 +1803,7 @@ mod tests {
     #[test]
     fn a_large_opening_may_take_longer() {
         let mut opening = opening();
-        assert_eq!(answer_wait(&opening), ANSWER_WAIT);
+        assert_eq!(answer_wait(&opening.message), ANSWER_WAIT);
         // `PATIENCE` of the talk, and the second that Claude Code takes off.
         assert!(ANSWER_WAIT >= Duration::from_secs(30 + 1));
         opening
@@ -1713,12 +1814,17 @@ mod tests {
                 width: 1200,
                 height: 900,
             })));
-        assert_eq!(answer_wait(&opening), ANSWER_WAIT + Duration::from_secs(4));
+        assert_eq!(
+            answer_wait(&opening.message),
+            ANSWER_WAIT + Duration::from_secs(4)
+        );
 
         // A slow line: 3 MB at 64 KB a second.
         let sent = 3 * 1024 * 1024;
         opening.message.parts = vec![MessagePart::Text("x".repeat(sent))];
-        assert!(answer_wait(&opening) > ANSWER_WAIT + Duration::from_secs(sent as u64 / 65536));
+        assert!(
+            answer_wait(&opening.message) > ANSWER_WAIT + Duration::from_secs(sent as u64 / 65536)
+        );
     }
 
     #[test]
@@ -2003,11 +2109,17 @@ mod tests {
 
         #[gpui::test]
         async fn a_program_that_is_too_old_gets_nothing_of_the_note(cx: &mut TestAppContext) {
-            let unusable = Some(PartnerEvent::Failed {
-                turn: None,
-                problem: Problem::Unusable,
-            });
-            for version in ["echo '2.1.247 (Claude Code)'", "echo hello", "exit 3"] {
+            let failed = |problem| {
+                Some(PartnerEvent::Failed {
+                    turn: None,
+                    problem,
+                })
+            };
+            for (version, problem) in [
+                ("echo '2.1.247 (Claude Code)'", Problem::TooOld),
+                ("echo hello", Problem::Unusable),
+                ("exit 3", Problem::Unusable),
+            ] {
                 // It answers so late that the note would have been read by then.
                 let version = format!(
                     "[ \"$1\" = --version ] && {{ until [ -s \"$NOTES\" ]; do sleep 0.01; done; \
@@ -2017,13 +2129,13 @@ mod tests {
                     while read -r line; do echo "$line" >> "$NOTES"; done"#;
                 let mut stage = stage_with(&version, script, cx);
                 stage.partner.ask(TurnId(1), message("Why?"));
-                assert_eq!(stage.next().await, unusable, "{version}");
+                assert_eq!(stage.next().await, failed(problem), "{version}");
                 assert_eq!(stage.noted(), "started\n");
             }
 
             // One that does not know our arguments.
             let mut stage = stage("echo \"error: unknown option '--effort'\" >&2; exit 1", cx);
-            assert_eq!(stage.next().await, unusable);
+            assert_eq!(stage.next().await, failed(Problem::Unusable));
         }
 
         #[gpui::test]

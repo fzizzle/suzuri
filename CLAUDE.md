@@ -496,7 +496,9 @@ does not ask whether an action is available.
 which has no window, no clock and no network: inputs go in, outputs come out.
 `suzuri_voice_ui/src/talking.rs` carries them out, and `apply.rs` is the only file that
 knows both the talk and the page. What the student reads is in `sentences.rs`, what
-Claude reads in `suzuri_voice/src/context.rs` and `instructions.md`.
+Claude reads in `suzuri_voice/src/context.rs` and `instructions.md`. The program of
+Claude is started and understood in `suzuri_claude`, a small crate without sound, which
+also asks it a single question (`ask_once`).
 
 **Upstream APIs it stands on.** `Workspace::register_action_renderer` carries the
 commands and also the listeners for Shift (`ShiftWatch::watch_window` in `shift.rs`),
@@ -537,7 +539,7 @@ app opens the microphone, so only the app needs the entitlement for it.
 **Tests that no ordinary run includes.**
 
 - The real Claude Code. Two of these cost about 0.10 dollars each:
-  `SUZURI_REAL_CLAUDE=1 cargo test -p suzuri_voice --lib claude_code::tests::real -- --ignored --nocapture --test-threads 1`.
+  `SUZURI_REAL_CLAUDE=1 cargo test -p suzuri_voice --lib real_claude -- --ignored --nocapture --test-threads 1`.
   Run them when `instructions.md` or the lines of Claude Code change, and read the answers.
 - The real engines, only on GitHub: the job `voice-helper` in
   `.github/workflows/suzuri-study-linux.yml` and in `suzuri-study-mac.yml` runs the
