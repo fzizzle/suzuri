@@ -12370,7 +12370,7 @@ mod tests {
 
     /// An element for each picture, as wide as it says.
     fn test_pictures(pictures: &[(SharedString, f32)]) -> impl Iterator<Item = impl IntoElement> {
-        pictures.to_vec().into_iter().map(|(path, width)| {
+        pictures.iter().cloned().map(|(path, width)| {
             crate::canvas(
                 |_, _, _| {},
                 move |bounds, _, window, cx| paint_test_picture(path, bounds, window, cx),
