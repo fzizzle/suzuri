@@ -144,6 +144,8 @@ pub struct MarkdownStyle {
     pub rounded_images: bool,
     /// SUZURI: Whether a diagram narrower than the text stands in the middle.
     pub centered_diagrams: bool,
+    /// SUZURI: Behind what is marked as with a highlighter.
+    pub mark_background_color: Hsla,
     /// Theme used for palette lookups during rendering. Falls back to the
     /// active theme when `None`.
     pub theme: Option<Arc<Theme>>,
@@ -182,7 +184,8 @@ impl Default for MarkdownStyle {
             table_columns_min_size: false,
             soft_break_as_hard_break: false,
             rounded_images: true,
-            centered_diagrams: false, // SUZURI
+            centered_diagrams: false,                  // SUZURI
+            mark_background_color: Default::default(), // SUZURI
             theme: None,
         }
     }
@@ -272,6 +275,7 @@ impl MarkdownStyle {
                 caution: status.error,
             },
             theme: Some(theme.clone()),
+            mark_background_color: status.warning.opacity(0.28), // SUZURI
             code_block_overflow_x_scroll: true,
             code_block: StyleRefinement {
                 padding: EdgesRefinement {

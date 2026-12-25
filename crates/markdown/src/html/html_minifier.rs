@@ -275,40 +275,51 @@ where
                 (omit_start && omit_end, omit_end)
             }
             "p" => {
-                let omit_end = ctx.next_element().map_or(true, |node| {
-                    if let NodeData::Element { name, .. } = &node.data {
-                        matches!(
-                            name.local.as_ref().to_ascii_lowercase().as_str(),
-                            "address"
-                                | "article"
-                                | "aside"
-                                | "blockquote"
-                                | "div"
-                                | "dl"
-                                | "fieldset"
-                                | "footer"
-                                | "form"
-                                | "h1"
-                                | "h2"
-                                | "h3"
-                                | "h4"
-                                | "h5"
-                                | "h6"
-                                | "header"
-                                | "hr"
-                                | "menu"
-                                | "nav"
-                                | "ol"
-                                | "p"
-                                | "pre"
-                                | "section"
-                                | "table"
-                                | "ul"
-                        )
-                    } else {
-                        false
-                    }
-                });
+                // SUZURI: Text behind the paragraph would otherwise become a part of it.
+                let is_before_text = ctx
+                    .right
+                    .into_iter()
+                    .flatten()
+                    .take_while(|node| !matches!(node.data, NodeData::Element { .. }))
+                    .any(|node| match &node.data {
+                        NodeData::Text { contents } => !is_whitespace(contents),
+                        _ => false,
+                    });
+                let omit_end = !is_before_text
+                    && ctx.next_element().map_or(true, |node| {
+                        if let NodeData::Element { name, .. } = &node.data {
+                            matches!(
+                                name.local.as_ref().to_ascii_lowercase().as_str(),
+                                "address"
+                                    | "article"
+                                    | "aside"
+                                    | "blockquote"
+                                    | "div"
+                                    | "dl"
+                                    | "fieldset"
+                                    | "footer"
+                                    | "form"
+                                    | "h1"
+                                    | "h2"
+                                    | "h3"
+                                    | "h4"
+                                    | "h5"
+                                    | "h6"
+                                    | "header"
+                                    | "hr"
+                                    | "menu"
+                                    | "nav"
+                                    | "ol"
+                                    | "p"
+                                    | "pre"
+                                    | "section"
+                                    | "table"
+                                    | "ul"
+                            )
+                        } else {
+                            false
+                        }
+                    });
 
                 (false, omit_end)
             }
@@ -566,7 +577,7 @@ fn is_whitespace(s: &RefCell<Tendril<UTF8>>) -> bool {
     s.borrow().as_bytes().iter().all(u8::is_ascii_whitespace)
 }
 
-fn is_block_element_name(name: &str) -> bool {
+pub(crate) fn is_block_element_name(name: &str) -> bool {
     matches!(
         name,
         "address"
