@@ -799,6 +799,7 @@ fn main() {
         suzuri_sync::init(cx);
         suzuri_voice_ui::init(cx); // SUZURI
         suzuri_study::init(cx); // SUZURI
+        suzuri_asked::init(cx); // SUZURI
         tabular_data_preview::init(cx);
         svg_preview::init(cx);
         onboarding::init(cx);

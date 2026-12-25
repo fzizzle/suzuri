@@ -704,6 +704,25 @@
       "enter": "study::KeepLook",
     },
   },
+  // SUZURI: `?` on a page asks what a sign on this line is. The other keys are
+  // there only while a question is open.
+  {
+    "context": "Editor && markdown_reading",
+    "bindings": {
+      "?": "asked::AskHere",
+    },
+  },
+  {
+    "context": "SuzuriAsked",
+    "bindings": {
+      "tab": "asked::NextSign",
+      "shift-tab": "asked::PreviousSign",
+      "enter": "asked::Confirm",
+      "backspace": "asked::Erase",
+      "space": "asked::LookThere",
+      "escape": "asked::PutAway",
+    },
+  },
   {
     "context": "(Editor && markdown_reading) > Markdown",
     "bindings": {

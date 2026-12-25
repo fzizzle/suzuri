@@ -6341,6 +6341,7 @@ mod tests {
                 "agent",
                 "agents_sidebar",
                 "app_menu",
+                "asked", // SUZURI
                 "assistant",
                 "assistant2",
                 "auto_sync",
