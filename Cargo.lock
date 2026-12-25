@@ -18950,6 +18950,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "suzuri_ink"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "assets",
+ "gpui",
+ "image",
+ "log",
+ "simplecss",
+ "svgtypes",
+ "theme",
+ "usvg",
+]
+
+[[package]]
 name = "suzuri_kept"
 version = "0.1.0"
 dependencies = [

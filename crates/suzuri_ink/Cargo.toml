@@ -1,0 +1,26 @@
+[package]
+name = "suzuri_ink"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/suzuri_ink.rs"
+doctest = false
+
+[dependencies]
+anyhow.workspace = true
+gpui.workspace = true
+image.workspace = true
+log.workspace = true
+simplecss = "0.2"
+svgtypes = "0.16"
+theme.workspace = true
+usvg.workspace = true
+
+[dev-dependencies]
+assets.workspace = true

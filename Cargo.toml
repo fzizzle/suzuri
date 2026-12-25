@@ -227,6 +227,7 @@ members = [
     "crates/suzuri_line",
     "crates/suzuri_lines",
     "crates/suzuri_evening",
+    "crates/suzuri_ink",
     "crates/suzuri_lamp",
     "crates/suzuri_migration",
     "crates/suzuri_notes",
