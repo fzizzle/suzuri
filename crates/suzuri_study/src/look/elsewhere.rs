@@ -134,6 +134,8 @@ struct Rest {
     scrolled: Point<f64>,
     y: Pixels,
     is_pointed: bool,
+    /// Where the chosen row begins. The pointer decides nothing then.
+    chosen: Option<multi_buffer::Anchor>,
     ink: Hsla,
     revision: usize,
 }
@@ -213,11 +215,13 @@ impl NoteStudy {
             .pointers
             .get(&window.window_handle().window_id());
         let has_moved = before != Some(&window.mouse_position());
-        let (y, is_pointed) = looked_at(seen, has_moved, window);
+        let chosen = self.chosen_at(cx);
+        let (y, is_pointed) = looked_at(seen, has_moved && chosen.is_none(), window);
         Some(Rest {
             seen,
             y,
             is_pointed,
+            chosen,
             revision: source.revision(cx),
             ink: cx.theme().colors().text,
             scrolled: editor.update(cx, |editor, cx| editor.scroll_position(cx)),
@@ -271,7 +275,8 @@ impl NoteStudy {
             .rested
             .as_ref()
             .is_some_and(|rest| rest.is_pointed);
-        let meant = self.line_meant(has_moved, window, cx);
+        let row = self.row_meant(window, cx);
+        let meant = self.line_meant(row.as_ref(), has_moved, window, cx);
         source.prepare(meant.line, window, cx);
     }
 
@@ -281,11 +286,12 @@ impl NoteStudy {
     /// elsewhere is ready for it.
     pub(super) fn choose_with_elsewhere(
         &mut self,
+        row: Option<&RowMeant>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Meant {
         let has_moved = cx.global::<Keys>().has_pointer_moved;
-        let mut meant = self.line_meant(has_moved, window, cx);
+        let mut meant = self.line_meant(row, has_moved, window, cx);
         self.from_elsewhere.count = 0;
         if let (Some(source), Some(line)) = (self.from_elsewhere.source.clone(), meant.line) {
             self.from_elsewhere.count = source.hold(line, cx);
@@ -300,10 +306,20 @@ impl NoteStudy {
         meant
     }
 
-    /// What the note's own file has is meant from some lines away, as ever, unless the pointer is
-    /// right on another line. Farther away the line itself is meant.
-    fn line_meant(&self, has_pointer_moved: bool, window: &Window, cx: &App) -> Meant {
-        let own = self.choose(has_pointer_moved, window, cx);
+    /// Of a row that is meant only what is in it counts. Without one, what the note's own file has
+    /// is meant from some lines away, as ever, unless the pointer is right on another line. Farther
+    /// away the line itself is meant.
+    fn line_meant(
+        &self,
+        row: Option<&RowMeant>,
+        has_pointer_moved: bool,
+        window: &Window,
+        cx: &App,
+    ) -> Meant {
+        let own = match row {
+            Some(row) => self.stop_in(row, window, cx),
+            None => self.choose(has_pointer_moved, window, cx),
+        };
         let start = own
             .zip(self.study.as_ref())
             .map(|(stop, study)| stop.line.start(study));
@@ -323,6 +339,13 @@ impl NoteStudy {
         ) else {
             return meant;
         };
+        if let Some(row) = row {
+            if own.is_none() {
+                meant.line = self.line_elsewhere_in(row, source.as_ref(), window, cx);
+                meant.is_own = false;
+            }
+            return meant;
+        }
         let Some(seen) = page_in_sight(&editor, cx) else {
             return meant;
         };
@@ -672,7 +695,7 @@ pub(super) struct Meant {
     pub(super) own: Option<Stop>,
     pub(super) stop: Option<Stop>,
     /// Where it begins, as bytes of the note.
-    line: Option<usize>,
+    pub(super) line: Option<usize>,
     /// The line is the one of `own`.
     is_own: bool,
 }

@@ -186,6 +186,36 @@ async fn what_the_note_says_itself_comes_first(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn it_comes_to_the_chosen_row_if_that_needs_it(cx: &mut TestAppContext) {
+    let source = source(1, "u + a &= b", cx);
+    let start = source.borrow().line.start;
+    let mut desk = Desk::open(cx, &long(NOTE), None).await;
+    desk.wait(200);
+    desk.choose(0);
+    desk.wait(200);
+    let count = source.borrow().prepared.len();
+    assert_eq!(source.borrow().prepared.last(), Some(&Some(start)));
+    // The pointer decides nothing now.
+    desk.point_at(2);
+    desk.wait(200);
+    desk.wait(200);
+    assert_eq!(source.borrow().prepared.len(), count);
+    desk.press("down");
+    desk.wait(200);
+    desk.wait(200);
+    assert_eq!(source.borrow().prepared.last(), Some(&None));
+
+    // It is for the row above, so nothing comes to this one.
+    desk.look();
+    assert_eq!((source.borrow().shown.len(), desk.unknown_held()), (0, 1));
+    desk.up("space");
+    desk.press("up");
+    desk.look();
+    assert_eq!(source.borrow().shown, [Some(0)]);
+    assert_eq!((desk.scrolled(), desk.unknown_held()), (0., 1));
+}
+
+#[gpui::test]
 async fn a_click_goes_to_the_thing_or_sends_it_away(cx: &mut TestAppContext) {
     let source = source(1, "The first line.", cx);
     let mut desk = Desk::open(cx, &long(NOTE), None).await;

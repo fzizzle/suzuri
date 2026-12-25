@@ -243,6 +243,35 @@ async fn at_its_line_space_held_goes_there_and_tab_on_to_the_other_result(cx: &m
     assert!(desk.carried().is_some() && desk.drawn().is_empty());
 }
 
+/// The page goes away with the row and comes back with it.
+#[gpui::test]
+async fn a_chosen_line_is_still_chosen_after_a_visit(cx: &mut TestAppContext) {
+    let line = "We put $Q$, (2) and (1) into the balance.";
+    let note = note(0).replace(LINE, line);
+    let study = study().replace("We put (2) and", "We put $Q$, (2) and");
+    let mut desk = Desk::open(cx, &note, Some(&study)).await;
+    desk.cx.simulate_resize(size(px(1300.), px(700.)));
+    desk.draw();
+    desk.read_to("into the balance.");
+    let at = desk.words("into the balance.")[0].center();
+    desk.click(at.x, at.y);
+    desk.wait(1000);
+    assert_eq!(desk.chosen().as_deref(), Some(line));
+    let scrolled = desk.scrolled();
+    desk.look();
+    desk.wait(600);
+    assert_ne!(
+        desk.scrolled(),
+        scrolled,
+        "the page shows where it was found"
+    );
+    desk.up("space");
+    desk.wait(600);
+    desk.draw();
+    assert!((desk.scrolled() - scrolled).abs() < 1e-3);
+    assert_eq!(desk.chosen().as_deref(), Some(line));
+}
+
 #[gpui::test]
 async fn in_a_narrow_window_nothing_lies_on_the_text(cx: &mut TestAppContext) {
     let mut desk = Desk::open(cx, &note(4), Some(&study())).await;
