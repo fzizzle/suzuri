@@ -233,7 +233,7 @@ fn push_run<'a>(
     range: Range<usize>,
     spans: &[Span],
 ) {
-    let Range { mut start, end } = range.clone();
+    let (mut start, end) = (range.start, range.end);
     let run = text.get(range).unwrap_or_default();
     // Words that begin with a sign could begin a list.
     if matches!(segments.last(), Some(CellSegment::Math { .. }))
