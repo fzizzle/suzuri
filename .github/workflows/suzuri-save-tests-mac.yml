@@ -1,4 +1,4 @@
-# The tests of saving on a Mac. How two files change places, and what a file
+# The tests of saving, and of syncing two versions of a note, on a Mac. How two files change places, and what a file
 # passes on to the one that takes its place, is written for each system by itself.
 name: Suzuri saving tests on a Mac
 on:
@@ -8,6 +8,7 @@ on:
       - crates/fs/**
       - crates/suzuri_kept/**
       - crates/suzuri_disk_changes/**
+      - crates/suzuri_sync/**
       - .github/workflows/suzuri-save-tests-mac.yml
 permissions:
   contents: read
@@ -36,12 +37,14 @@ jobs:
       - uses: taiki-e/install-action@a6b2e2dcd845ddd7f509ce4f3ed3d922b80cc5d9
         with:
           tool: nextest
-      - run: cargo nextest run --locked --no-run -p suzuri_kept -p fs -p suzuri_disk_changes
+      - run: cargo nextest run --locked --no-run -p suzuri_kept -p fs -p suzuri_disk_changes -p suzuri_sync
       - run: cargo nextest run --locked --no-fail-fast -p suzuri_kept
       - if: ${{ !cancelled() }}
         run: cargo nextest run --locked --no-fail-fast -p fs
       - if: ${{ !cancelled() }}
         run: cargo nextest run --locked --no-fail-fast -p suzuri_disk_changes
+      - if: ${{ !cancelled() }}
+        run: cargo nextest run --locked --no-fail-fast -p suzuri_sync
       # Parts of it are compiled for the Mac only.
       - if: ${{ !cancelled() }}
         run: cargo clippy --locked -p suzuri_kept -p fs --all-targets -- -D warnings
