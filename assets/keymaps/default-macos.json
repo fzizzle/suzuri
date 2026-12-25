@@ -715,6 +715,7 @@
   {
     "context": "SuzuriStand",
     "bindings": {
+      "f9": "stand::TheStand",
       "space": "stand::GoOn",
       "backspace": "stand::GoBack",
       "up": "stand::GoBack",
@@ -2002,6 +2003,40 @@
       "cmd-shift-left": ["tabular_data::ExtendSelection", { "direction": "left", "unit": "edge" }],
       "cmd-shift-right": ["tabular_data::ExtendSelection", { "direction": "right", "unit": "edge" }],
       "escape": "tabular_data::ClearSelection",
+    },
+  },
+  // SUZURI: Cmd+P opens the line around notes. In a folder of code, with no note in front, the
+  // line lets the key go on to the file finder, which is bound above.
+  {
+    "context": "Workspace",
+    "use_key_equivalents": true,
+    "bindings": {
+      "cmd-p": ["the_line::Open", { "only_around_notes": true }],
+    },
+  },
+  // SUZURI: Cmd+P again closes the line. Without this, menu::SelectPrevious moves up in it.
+  {
+    "context": "TheLine > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "cmd-p": "the_line::Open",
+    },
+  },
+  // SUZURI: F9 opens the stand in a note. Where the stand has nothing to show, nothing happens:
+  // the key would otherwise set a breakpoint on a line of the note.
+  {
+    "context": "Editor && (markdown_live_preview || extension == md)",
+    "use_key_equivalents": true,
+    "bindings": {
+      "f9": ["zed::Unbind", "editor::ToggleBreakpoint"],
+    },
+  },
+  // SUZURI: the stand itself.
+  {
+    "context": "Editor && (markdown_live_preview || extension == md)",
+    "use_key_equivalents": true,
+    "bindings": {
+      "f9": "stand::TheStand",
     },
   },
 ]

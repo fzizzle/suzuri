@@ -160,7 +160,7 @@ fn wait(milliseconds: u64, cx: &mut VisualTestContext) {
 }
 
 fn open_line(cx: &mut VisualTestContext) {
-    cx.dispatch_action(Open);
+    cx.dispatch_action(Open::default());
     wait(700, cx);
 }
 
@@ -499,7 +499,7 @@ async fn test_without_motion_all_is_there_at_once(cx: &mut TestAppContext) {
     let note = desk.open_note(cx).await;
     let was = before(&note, cx);
     cx.update(|_, cx| cx.set_reduce_motion(true));
-    cx.dispatch_action(Open);
+    cx.dispatch_action(Open::default());
     wait(60, cx);
     let question = cx.debug_bounds(QUESTION).expect("the line is open");
     wait(500, cx);

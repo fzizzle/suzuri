@@ -646,7 +646,7 @@ async fn test_a_pdf_that_is_found_by_its_name(cx: &mut TestAppContext) {
     let folder = on_disk.path().canonicalize().expect("it is there");
     std::fs::write(folder.join("Kilns.pdf"), sheet()).expect("it is written");
     let mut desk = Desk::new_in(&folder, NOTE, &all_files(), 1280., cx).await;
-    desk.cx.dispatch_action(crate::Open);
+    desk.cx.dispatch_action(crate::Open::default());
     desk.wait(700);
     // The note names it too.
     desk.cx.simulate_input("kilns.pdf");

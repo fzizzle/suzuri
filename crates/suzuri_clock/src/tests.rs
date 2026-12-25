@@ -881,7 +881,7 @@ async fn test_the_line_grants_an_exam_and_the_stand(cx: &mut TestAppContext) {
         }
     };
     let wish = |typed: &str, cx: &mut VisualTestContext| {
-        cx.dispatch_action(suzuri_line::Open);
+        cx.dispatch_action(suzuri_line::Open::default());
         settle(cx);
         cx.simulate_input(typed);
         settle(cx);

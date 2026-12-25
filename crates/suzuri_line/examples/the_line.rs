@@ -233,7 +233,7 @@ impl Stage {
 
     fn play(mut self) -> Result<()> {
         // An empty window first.
-        self.dispatch(suzuri_line::Open)?;
+        self.dispatch(suzuri_line::Open::default())?;
         self.wait(700)?;
         self.shot("empty")?;
         self.type_text("hoop stress")?;
@@ -253,7 +253,7 @@ impl Stage {
         }
         self.wait(600)?;
         self.shot("page")?;
-        self.dispatch(suzuri_line::Open)?;
+        self.dispatch(suzuri_line::Open::default())?;
         self.wait(100)?;
         self.shot("opening")?;
         self.wait(700)?;
@@ -288,7 +288,7 @@ impl Stage {
         self.press("escape")?;
         self.wait(700)?;
         self.shot("back")?;
-        self.dispatch(suzuri_line::Open)?;
+        self.dispatch(suzuri_line::Open::default())?;
         self.wait(500)?;
         self.type_text("how stiff is the rod")?;
         self.wait(700)?;
@@ -300,7 +300,7 @@ impl Stage {
         self.shot("arrived")?;
         self.wait(2500)?;
         self.shot("light-gone")?;
-        self.dispatch(suzuri_line::Open)?;
+        self.dispatch(suzuri_line::Open::default())?;
         self.wait(700)?;
         self.shot("way-back")?;
         Ok(())
@@ -319,7 +319,7 @@ impl Stage {
             ("fins:12", "a-line"),
             ("fin", "many-pages"),
         ] {
-            self.dispatch(suzuri_line::Open)?;
+            self.dispatch(suzuri_line::Open::default())?;
             self.wait(500)?;
             self.type_text(typed)?;
             self.wait(900)?;
@@ -327,7 +327,7 @@ impl Stage {
             self.press("escape")?;
             self.wait(600)?;
         }
-        self.dispatch(suzuri_line::Open)?;
+        self.dispatch(suzuri_line::Open::default())?;
         self.wait(500)?;
         self.type_text("how stiff is the rod")?;
         self.wait(700)?;
@@ -357,7 +357,7 @@ impl Stage {
     /// beside the window, and is measured by itself.
     fn measure(mut self) -> Result<()> {
         self.open_note()?;
-        self.dispatch(suzuri_line::Open)?;
+        self.dispatch(suzuri_line::Open::default())?;
         self.wait(1500)?;
         let (mut keys, mut answers, mut pictures) = (Vec::new(), Vec::new(), Vec::new());
         for question in [
