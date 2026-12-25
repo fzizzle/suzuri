@@ -41,6 +41,7 @@ pub(super) struct Placement {
     pub(super) field: Bounds<Pixels>,
     column_left: Pixels,
     ground: Hsla,
+    tint: Option<TintedBox>,
     has_sheet: bool,
 }
 
@@ -336,13 +337,10 @@ pub(super) fn placement(
         .text_system()
         .em_layout_width(window.text_system().resolve_font(font), font_size);
     let left = line.left().min(right - em * 28.).max(column_left);
-    let ground = boxes
+    let tint = boxes
         .iter()
         .rfind(|tinted| tinted.bounds.contains(&line.center()))
-        .map_or_else(
-            || cx.theme().colors().editor_background,
-            |tinted| tinted.color,
-        );
+        .copied();
     Placement {
         page: bounds,
         line: line.intersect(&bounds),
@@ -351,7 +349,8 @@ pub(super) fn placement(
             size((right - left).max(px(1.)), font_size * 1.28),
         ),
         column_left,
-        ground,
+        ground: tint.map_or_else(|| cx.theme().colors().editor_background, |tint| tint.color),
+        tint,
         has_sheet: sheet_is_laid(note.read(cx)),
     }
 }
@@ -561,20 +560,41 @@ pub(super) fn paint_band(place: Placement, opacity: f32, window: &mut Window) {
     let left = place.column_left - INSET;
     let right = place.field.right() + INSET;
     let ground = place.ground.opacity(opacity);
+    let paint = |window: &mut Window, strip: Bounds<Pixels>, background: gpui::Background| {
+        if let Some(tint) = place.tint {
+            // Paint the original silhouette through the strip to preserve the callout's corners.
+            let bounds = strip.intersect(&tint.bounds);
+            if !bounds.is_empty() {
+                window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                    window.paint_quad(fill(tint.bounds, background).corner_radii(tint.corner));
+                });
+            }
+        } else {
+            window.paint_quad(fill(strip, background));
+        }
+    };
     if bottom > top {
-        window.paint_quad(fill(box_at(left, top, right, bottom), ground));
+        paint(window, box_at(left, top, right, bottom), ground.into());
     }
     if !place.has_sheet {
         let end = (bottom + BAND_FADE).min(place.page.bottom());
-        if end > bottom {
-            window.paint_quad(fill(
-                box_at(left, bottom, right, end),
+        let visible_end = place.tint.map_or(end, |tint| end.min(tint.bounds.bottom()));
+        if visible_end > bottom {
+            let at = |y: Pixels| {
+                place.tint.map_or((y - bottom) / (end - bottom), |tint| {
+                    (y - tint.bounds.top()) / tint.bounds.size.height
+                })
+            };
+            let remaining = (end - visible_end) / (end - bottom);
+            paint(
+                window,
+                box_at(left, bottom, right, visible_end),
                 linear_gradient(
                     180.,
-                    linear_color_stop(ground, 0.),
-                    linear_color_stop(ground.alpha(0.), 1.),
+                    linear_color_stop(ground, at(bottom)),
+                    linear_color_stop(ground.opacity(remaining), at(visible_end)),
                 ),
-            ));
+            );
         }
     }
 }

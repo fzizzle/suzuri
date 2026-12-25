@@ -166,6 +166,14 @@ fn main() -> Result<()> {
             words: "Find a sharper pencil.",
             at: At::Line { row: 7, column: 9 },
         },
+        Sample {
+            name: "callout-day",
+            theme: "Suzuri Light",
+            size: wide,
+            note: CALLOUT_PAGE,
+            words: "Find a sharper pencil.",
+            at: At::Line { row: 7, column: 9 },
+        },
     ] {
         row(sample, &output)?;
     }
