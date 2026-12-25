@@ -27,7 +27,9 @@ pub struct Step {
     pub working: Range<usize>,
     /// How deep in quotes the working stands on a sheet.
     pub depth: usize,
-    /// Whether any of it stands in a quote, which a callout is too.
+    /// Whether it stands in a quote, which a callout is too. Such a step is drawn with the rest of
+    /// the callout, so that no cover can be laid on it alone. A callout that only stands in a step
+    /// is covered with it.
     pub is_in_quote: bool,
     /// How far its text is moved in under the item of a list.
     pub indent: usize,
@@ -206,7 +208,7 @@ fn named_steps(lines: &[Line], range: &Range<usize>) -> Vec<Step> {
                 named_at: line.start,
                 working: start..end,
                 depth: line.depth,
-                is_in_quote: line.depth > 0 || work.iter().any(|line| line.depth > 0),
+                is_in_quote: line.depth > 0,
                 indent: opening.indent,
             })
         })
@@ -241,9 +243,7 @@ fn answers(text: &str, lines: &[Line], range: &Range<usize>) -> Vec<Step> {
                 named_at: first.map_or(answer.start, |line| line.start),
                 working: start..answer.end.max(start),
                 depth: 0,
-                is_in_quote: lines
-                    .iter()
-                    .any(|line| line.depth > 0 && answer.contains(&line.start)),
+                is_in_quote: first.is_some_and(|line| line.depth > 0),
                 indent: 0,
             });
         }

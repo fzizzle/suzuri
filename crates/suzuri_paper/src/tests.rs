@@ -264,12 +264,39 @@ struct Desk {
     note: Entity<Editor>,
 }
 
+/// A diagram of two settings, each with its drawing.
+fn moving_page() -> String {
+    let svg = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 100'>\
+               <rect width='200' height='100' fill='#fafafa'/></svg>";
+    // No `<` that could end the script.
+    let svg = svg.replace('<', "\\u003c");
+    format!(
+        "<!DOCTYPE html><html><head><title>A diagram</title></head><body>\
+         <script id=\"frames\" type=\"application/json\">\
+         {{\"label\":\"a\",\"values\":[0,1],\"start\":0,\"unit\":\"\",\
+         \"svgs\":[\"{svg}\",\"{svg}\"]}}</script></body></html>"
+    )
+}
+
 impl Desk {
     async fn read<'a>(text: &str, cx: &'a mut TestAppContext) -> (Self, &'a mut VisualTestContext) {
         Self::read_with(text, None, cx).await
     }
 
     async fn read_with<'a>(
+        text: &str,
+        second_file: Option<&str>,
+        cx: &'a mut TestAppContext,
+    ) -> (Self, &'a mut VisualTestContext) {
+        let folder = Path::new(path!("/notes"));
+        Self::read_in(folder, &[], text, second_file, cx).await
+    }
+
+    /// Reads a note in `folder`, with `beside` in it too. Pictures and pages are looked for on
+    /// the disk, so a test that shows one has them there as well.
+    async fn read_in<'a>(
+        folder: &Path,
+        beside: &[(&str, &str)],
         text: &str,
         second_file: Option<&str>,
         cx: &'a mut TestAppContext,
@@ -294,19 +321,20 @@ impl Desk {
             cx.bind_keys(keys.expect("the shipped keys are read"));
         });
         let file_system = FakeFs::new(cx.executor());
+        file_system.create_dir(folder).await.expect("a folder");
+        for (name, content) in beside {
+            let content = content.as_bytes().to_vec();
+            file_system.insert_file(folder.join(name), content).await;
+        }
+        let file = folder.join("note.md");
         file_system
-            .create_dir(path!("/notes").as_ref())
-            .await
-            .expect("a folder");
-        let file = Path::new(path!("/notes/note.md"));
-        file_system
-            .insert_file(file, text.as_bytes().to_vec())
+            .insert_file(&file, text.as_bytes().to_vec())
             .await;
         if let Some(second_file) = second_file {
             let path = file.with_extension("study");
             file_system.insert_file(path, second_file.into()).await;
         }
-        let project = Project::test(file_system, [path!("/notes").as_ref()], cx).await;
+        let project = Project::test(file_system, [folder], cx).await;
         project.read_with(cx, |project, _| {
             let formulas = LanguageConfig {
                 name: "Markdown-Inline".into(),
@@ -531,6 +559,104 @@ async fn test_a_cover_lies_over_all_of_the_working(cx: &mut TestAppContext) {
             );
         }
     }
+}
+
+#[gpui::test]
+async fn test_a_covered_step_keeps_its_room_whatever_it_ends_with(cx: &mut TestAppContext) {
+    let endings = [
+        (
+            "a callout",
+            "> [!tip] To keep\n> A thing to keep in mind.\n> And another.",
+        ),
+        (
+            "a callout that is folded",
+            "> [!tip]- To keep\n> A thing to keep in mind.",
+        ),
+        ("a quote", "> A thing that was said.\n> And another."),
+        ("a table", "| a | b |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |"),
+        ("a picture", "![](beam.svg)"),
+        ("an embedded picture", "![[beam.svg]]"),
+        ("a diagram that moves", "![[moves.html]]"),
+        ("a list", "- one\n- two\n- three"),
+        ("code", "```\nlet a = 1;\nlet b = 2;\n```"),
+        ("a formula", "$$\n\\frac{a}{b}\n$$"),
+    ];
+    let directory = tempfile::tempdir().expect("a folder");
+    let folder = std::fs::canonicalize(directory.path()).expect("its path");
+    let page = moving_page();
+    let beside = [("beam.svg", BEAM), ("moves.html", page.as_str())];
+    for (name, content) in beside {
+        std::fs::write(folder.join(name), content).expect("a file");
+    }
+    let mut wrong = Vec::new();
+    for (kind, ending) in endings {
+        for has_next in [true, false] {
+            let mut text = format!(
+                "# A rod\n\nHow warm is it?\n\n## Step 1: the flow\n\nIt is so.\n\n{ending}\n"
+            );
+            if has_next {
+                text.push_str("\n## Step 2: the ends\n\nThey are cold.\n");
+            }
+            std::fs::write(folder.join("note.md"), &text).expect("the note");
+            let (desk, cx) = Desk::read_in(&folder, &beside, &text, None, cx).await;
+            cx.simulate_resize(size(px(1000.), px(1800.)));
+            for _ in 0..6 {
+                draw(cx);
+            }
+            let name = text.find("## Step 1").expect("the first step");
+            let below = text.find("## Step 2").unwrap_or(text.len());
+            // The line under what the step ends with.
+            let after = text.find(ending).expect("the ending") + ending.len() + 1;
+            let after_top = desk.top_of(after, cx);
+            if kind == "a diagram that moves" {
+                assert!(cx.debug_bounds("mdlp-page-moves").is_some(), "it is drawn");
+            }
+            let below_top = desk.top_of(below, cx);
+            let steps = if has_next { 2 } else { 1 };
+            let mut is_covered = vec![false; steps];
+            is_covered[0] = true;
+            desk.lay(&is_covered, cx);
+            for _ in 0..3 {
+                draw(cx);
+            }
+            if has_next {
+                let moved = desk.top_of(below, cx) - below_top;
+                if moved.abs() > px(1.) {
+                    wrong.push(format!("{kind}: the next step moved by {moved:?}"));
+                }
+            }
+            match cx.debug_bounds(COVER) {
+                None => wrong.push(format!("{kind}: no cover")),
+                Some(cover) => {
+                    if cover.bottom() < after_top || cover.bottom() > below_top + px(6.) {
+                        wrong.push(format!(
+                            "{kind}, next step {has_next}: a cover to {:?}, the block to {after_top:?}",
+                            cover.bottom()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// Where a note names no steps, the answer to a question is one.
+#[test]
+fn test_only_what_stands_in_a_callout_is_in_a_quote() {
+    let callout = "> [!tip] To keep\n> A thing to keep in mind.\n";
+    for text in [
+        format!("## Step 1: the flow\n\nIt is so.\n\n{callout}"),
+        format!("## Question 1\n\nWhy?\n\n## Solution\n\nIt is so.\n\n{callout}"),
+    ] {
+        let exercise = exercise_at(&text, 0);
+        let is_in_quote: Vec<bool> = exercise.steps.iter().map(|step| step.is_in_quote).collect();
+        assert_eq!(is_in_quote, [false], "{text}");
+    }
+    let text = "## Question 1\n\nWhy?\n\n> [!success]- Solution\n> It is so.\n";
+    let exercise = exercise_at(text, 0);
+    assert!(exercise.steps.iter().all(|step| step.is_in_quote));
+    assert_eq!(exercise.steps.len(), 1);
 }
 
 #[gpui::test]
