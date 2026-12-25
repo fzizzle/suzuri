@@ -11165,7 +11165,7 @@ async fn test_a_formula_in_the_text_of_a_link_is_drawn(cx: &mut TestAppContext) 
             .map(str::to_string)
     });
     let line = line.expect("the line is drawn");
-    assert!(!line.contains(['[', ']', '|', '(']), "{line}");
+    assert!(!line.contains(['[', ']', '|', '(', '$']), "{line}");
     assert!(cx.cx.debug_bounds("mdlp-cell-0-0-piece-1-link").is_some());
 
     // On the page the text of the link still leads there.
