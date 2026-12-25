@@ -8864,6 +8864,65 @@ impl LineWithInvisibles {
         fragment_start_x
     }
 
+    // SUZURI: what an overlay paints again of a line that starts at `origin`.
+    pub(crate) fn drawn_words(
+        &self,
+        columns: Range<usize>,
+        origin: gpui::Point<Pixels>,
+    ) -> Option<crate::text_overlay::DrawnWords> {
+        let columns = columns.start..columns.end.min(self.len);
+        if columns.is_empty() {
+            return None;
+        }
+        let (left, right) = (
+            self.x_for_index(columns.start),
+            self.x_for_index(columns.end),
+        );
+        let mut glyphs = Vec::new();
+        let mut baseline = None;
+        let mut fragment_x = origin.x;
+        let mut fragment_start = 0;
+        for fragment in &self.fragments {
+            match fragment {
+                LineFragment::Text(line) => {
+                    // As a line of text is painted.
+                    let above = (self.line_height - line.ascent - line.descent) / 2. + line.ascent;
+                    baseline.get_or_insert(origin.y + above);
+                    for run in line.runs.iter() {
+                        glyphs.extend(
+                            run.glyphs
+                                .iter()
+                                .filter(|glyph| {
+                                    !glyph.is_emoji
+                                        && columns.contains(&(fragment_start + glyph.index))
+                                })
+                                .map(|glyph| crate::text_overlay::DrawnGlyph {
+                                    origin: point(fragment_x, origin.y + above) + glyph.position,
+                                    font: run.font_id,
+                                    glyph: glyph.id,
+                                    size: line.font_size,
+                                }),
+                        );
+                    }
+                    fragment_x += line.width;
+                    fragment_start += line.len();
+                }
+                LineFragment::Element { len, size, .. } => {
+                    fragment_x += size.width;
+                    fragment_start += len;
+                }
+            }
+        }
+        Some(crate::text_overlay::DrawnWords {
+            bounds: Bounds::new(
+                origin + point(left, Pixels::ZERO),
+                size(right - left, self.line_height),
+            ),
+            baseline: baseline.unwrap_or(origin.y + self.line_height),
+            glyphs,
+        })
+    }
+
     pub fn index_for_x(&self, x: Pixels) -> Option<usize> {
         let mut fragment_start_x = Pixels::ZERO;
         let mut fragment_start_index = 0;
@@ -11522,7 +11581,7 @@ impl PositionMap {
         )
     }
 
-    fn text_y_for_row(&self, row: DisplayRow) -> Pixels {
+    pub(crate) fn text_y_for_row(&self, row: DisplayRow) -> Pixels {
         text_viewport_y(
             &self.snapshot,
             row,

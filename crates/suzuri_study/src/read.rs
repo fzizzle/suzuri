@@ -5,6 +5,7 @@
 
 mod note;
 mod tex;
+mod uses;
 
 #[cfg(test)]
 mod tests;
@@ -18,6 +19,7 @@ use std::{
 use serde::Deserialize;
 
 use tex::{Shapes, TexRow};
+pub use uses::{Lean, Place, Shown};
 
 /// What the second file says about a note. All places are byte ranges in the
 /// note.
@@ -29,6 +31,9 @@ pub struct Study {
     pub formulas: Vec<Formula>,
     /// The rows that come from the row above, in the order of the file.
     pub steps: Vec<Step>,
+    /// What the lines of the note lean on, in the order of the lines, and for
+    /// each line in the order in which it comes.
+    pub leans: Vec<Lean>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -121,6 +126,22 @@ impl Formula {
         };
         at(place.start)..at(place.end)
     }
+
+    /// Where a place of [`Formula::source`] is in the note.
+    pub(crate) fn in_note(&self, place: &Range<usize>) -> Range<usize> {
+        let at = |place: usize| {
+            let mut there = self.range.start + place;
+            for skipped in &self.skipped {
+                if skipped.start > there {
+                    break;
+                }
+                there += skipped.len();
+            }
+            there
+        };
+        // The end is that of the last sign, not the start of what follows it.
+        at(place.start)..at(place.end.saturating_sub(1)) + 1
+    }
 }
 
 #[derive(Deserialize)]
@@ -129,6 +150,9 @@ struct File {
     list: Vec<String>,
     #[serde(default)]
     rows: Vec<Entry>,
+    /// Each is read by itself, so that one of another shape does no harm.
+    #[serde(default)]
+    uses: Vec<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -173,7 +197,7 @@ pub fn read(note: &str, file: &str) -> Study {
     }
 
     let note = note::without_list(note);
-    let found = note::formulas(note);
+    let (found, no_text) = note::formulas(note);
     let written = found
         .iter()
         .map(|formula| tex::parse(&note[formula.start..formula.end]).unwrap_or_default())
@@ -235,10 +259,16 @@ pub fn read(note: &str, file: &str) -> Study {
         .collect::<Vec<_>>();
 
     let steps = read_steps(note, &found, &formulas, &file.rows, &places);
+    let leans = if file.uses.is_empty() {
+        Vec::new()
+    } else {
+        uses::read(file.uses, note, &no_text, &written, &formulas)
+    };
     Study {
         names,
         formulas,
         steps,
+        leans,
     }
 }
 

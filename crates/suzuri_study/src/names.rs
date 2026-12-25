@@ -331,7 +331,7 @@ pub(crate) fn arrange(anchors: &[f32], natural: &[f32], room: Room) -> Vec<Slot>
 
 /// The centres nearest to `anchors` at which labels of these widths neither overlap nor leave the
 /// edges.
-fn settle(anchors: &[f32], widths: &[f32], room: Room) -> Vec<f32> {
+pub(crate) fn settle(anchors: &[f32], widths: &[f32], room: Room) -> Vec<f32> {
     // Where each begins when they stand side by side from nought.
     let mut offsets = Vec::with_capacity(widths.len());
     let mut total = 0.;

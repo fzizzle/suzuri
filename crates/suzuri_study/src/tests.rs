@@ -1,3 +1,7 @@
+mod carried;
+mod leans;
+mod struck;
+
 use std::{path::Path, sync::Arc, time::Duration};
 
 use editor::Editor;
@@ -8,7 +12,7 @@ use gpui::{
 };
 use language::{Language, LanguageConfig};
 use markdown_live_preview::{
-    figures_on_page, formulas_on_page, reading::ToggleReadingMode, tinted_boxes,
+    figures_on_page, formulas_on_page, reading::ToggleReadingMode, text_on_page, tinted_boxes,
 };
 use multi_buffer::MultiBufferOffset;
 use project::Project;
@@ -1422,12 +1426,17 @@ fn what_the_page_carries_to_a_further_line_did_not_move() {
         );
         Side::new(Arc::new(cut), picture, picture, 0, 2.)
     };
-    let in_lines = side(
-        &redrawn.source,
-        true,
-        look::marks_in(&redrawn, marks(written)),
-        px(100.),
-    );
+    let in_drawn = marks(written)
+        .into_iter()
+        .flat_map(|mark| {
+            let places = redrawn.places_of(&mark.range).into_iter();
+            places.map(move |range| Mark {
+                range,
+                ..mark.clone()
+            })
+        })
+        .collect();
+    let in_lines = side(&redrawn.source, true, in_drawn, px(100.));
     assert_eq!(in_lines.cut.lines.len(), 2);
     let ends = [side(written, true, marks(written), px(100.)), in_lines];
     let colors = Colors {

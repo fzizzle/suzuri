@@ -5,7 +5,8 @@ use crate::{
     LayerElements, LayerOwner, PageLayer, Thing, ThingKind, bounds_of, figures_on_page,
     formulas_on_page,
     reading::{ToggleReadingMode, measures::Measures, selected_on_page},
-    set_page_layer, thing_at, thing_containing, thing_nearest, thing_of_attention, tinted_boxes,
+    set_page_layer, text_on_page, thing_at, thing_containing, thing_nearest, thing_of_attention,
+    tinted_boxes,
 };
 use editor::{DrawnText, SelectionEffects, TextOverlayContext, display_map::DisplayRow};
 use gpui::{Bounds, point, px, size};
@@ -1323,6 +1324,43 @@ async fn test_the_formulas_of_a_page_are_told_with_the_paper_under_them(cx: &mut
         });
         assert!(text.contains(formula.source.trim().lines().next().unwrap_or_default()));
     }
+}
+
+#[gpui::test]
+async fn test_words_are_told_where_they_were_drawn(cx: &mut TestAppContext) {
+    let mut cx = open(
+        "ˇThe first *second* third.\n\n> [!note] Title\n> Words in a box.\n",
+        &mut *cx,
+    )
+    .await;
+    press(&mut cx, ToggleReadingMode);
+    let words = |text: &str, cx: &mut EditorTestContext| {
+        let range = cx.update_editor(|editor, _, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let start = snapshot.text().find(text).expect("it is in the note");
+            snapshot.anchor_after(MultiBufferOffset(start))
+                ..snapshot.anchor_before(MultiBufferOffset(start + text.len()))
+        });
+        let editor = cx.editor.clone();
+        let mut rows = cx.cx.update(|_, cx| text_on_page(&editor, &range, cx));
+        assert_eq!(rows.len(), 1, "{text:?} is on one row");
+        rows.remove(0)
+    };
+    let row = drawn(&mut cx).row_bounds(DisplayRow(0)).expect("drawn");
+    let [first, second, third] = ["first", "second", "third"].map(|text| words(text, &mut cx));
+    for word in [&first, &second, &third] {
+        assert_near(word.words.bounds.top(), row.top());
+        assert_near(word.words.bounds.bottom(), row.bottom());
+    }
+    assert!(first.words.bounds.right() < second.words.bounds.left());
+    assert!(second.words.bounds.right() < third.words.bounds.left());
+
+    let inside = words("in a box", &mut cx);
+    let paragraph = place_of("Words in a box.", &mut cx);
+    assert!(inside.words.bounds.top() >= paragraph.top() - px(1.));
+    assert!(inside.words.bounds.bottom() <= paragraph.bottom() + px(1.));
+    assert!(inside.words.bounds.left() > paragraph.left());
+    assert_ne!(inside.paper, first.paper);
 }
 
 #[gpui::test]
