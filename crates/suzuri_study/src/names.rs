@@ -507,6 +507,9 @@ pub(crate) struct Laid {
     cover: Bounds<f32>,
     /// Around the signs of the row.
     row: Bounds<f32>,
+    /// Where a thing can be meant with the mouse: its signs, the smallest first, then the whole of
+    /// a term, then the names.
+    pub(crate) targets: Vec<(Bounds<f32>, usize)>,
     /// Of each thing: the rest of the row, and its own signs.
     sprites: Vec<(Option<Sprite>, Option<Sprite>)>,
     name_size: Pixels,
@@ -634,6 +637,49 @@ pub(crate) fn measure(
     element
         .into_any_element()
         .layout_as_root(size(width, AvailableSpace::MinContent), window, cx)
+}
+
+fn area(bounds: &Bounds<f32>) -> f32 {
+    bounds.size.width * bounds.size.height
+}
+
+/// See [`Laid::targets`]. `margin` is how near is near enough.
+fn targets(
+    side: &Side,
+    parts: &Parts,
+    labels: &[LaidLabel],
+    margin: f32,
+) -> Vec<(Bounds<f32>, usize)> {
+    let mut targets = parts
+        .things
+        .iter()
+        .enumerate()
+        .flat_map(|(thing, one)| {
+            one.signs
+                .iter()
+                .map(move |&sign| (side.sign_box(sign).dilate(margin), thing))
+        })
+        .collect::<Vec<_>>();
+    targets.sort_by(|a, b| area(&a.0).total_cmp(&area(&b.0)));
+    targets.extend(
+        parts
+            .things
+            .iter()
+            .enumerate()
+            .filter(|(_, one)| one.is_term)
+            .filter_map(|(thing, one)| Some((side.box_of(&one.signs)?.dilate(margin), thing))),
+    );
+    // A name means its sign, or else the first term that it is in.
+    targets.extend(labels.iter().enumerate().filter_map(|(label, one)| {
+        let speaks = |term: bool| {
+            parts
+                .things
+                .iter()
+                .position(|thing| thing.is_term == term && thing.labels.contains(&label))
+        };
+        Some((one.bounds, speaks(false).or_else(|| speaks(true))?))
+    }));
+    targets
 }
 
 impl Laid {
@@ -844,6 +890,7 @@ impl Laid {
                 point(area.right(), seen.bottom().max(far + 6. * unit)),
             )
         };
+        let targets = targets(side, &parts, &labels, 4. * unit);
         let sprites = parts
             .things
             .iter()
@@ -863,6 +910,7 @@ impl Laid {
             is_above,
             cover,
             row,
+            targets,
             sprites,
             name_size,
             column,

@@ -902,6 +902,7 @@ fn a_name_has_its_meaning_its_second_line_and_its_value() {
 const FIGURE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 120" width="300" height="120">
   <g id="pull"><path d="M20 60H140" stroke="#888" stroke-width="3"/><path d="M140 52L160 60L140 68z" fill="#888"/></g>
   <rect id="block" x="180" y="40" width="60" height="40" fill="none" stroke="#888" stroke-width="2"/>
+  <rect id="touch-pull" x="20" y="44" width="140" height="32" fill="none"/>
   <text id="said-pull" x="90" y="30" text-anchor="middle"/>
 </svg>"##;
 
@@ -927,8 +928,8 @@ impl Desk<'_> {
     }
 }
 
-#[gpui::test]
-async fn the_part_of_the_figure_that_a_sign_speaks_of_is_lit(cx: &mut TestAppContext) {
+/// A formula under the figure it speaks of. The folder holds the figure while the desk is used.
+async fn open_block(cx: &mut TestAppContext) -> (Desk<'_>, tempfile::TempDir, Bounds<Pixels>) {
     let folder = tempfile::tempdir().expect("a folder");
     let file = folder.path().join("block.svg");
     std::fs::write(&file, FIGURE).expect("the figure can be written");
@@ -946,7 +947,12 @@ async fn the_part_of_the_figure_that_a_sign_speaks_of_is_lit(cx: &mut TestAppCon
         .cx
         .update(|_, cx| figures_on_page(&editor, cx)[0].picture);
     assert_eq!(figure.size, size(px(300.), px(120.)));
+    (desk, folder, figure)
+}
 
+#[gpui::test]
+async fn the_part_of_the_figure_that_a_sign_speaks_of_is_lit(cx: &mut TestAppContext) {
+    let (mut desk, _folder, figure) = open_block(cx).await;
     desk.point_at_formula(0);
     desk.look();
     assert_eq!(desk.names(), Some((0, None, 3)));
@@ -1014,4 +1020,70 @@ fn a_part_that_two_names_claim_is_quiet() {
         parts.into_iter().collect::<Vec<_>>(),
         [(1, "b".to_string())]
     );
+}
+
+#[gpui::test]
+async fn the_mouse_means_what_it_rests_on_and_a_click_keeps_it(cx: &mut TestAppContext) {
+    let (mut desk, _folder, figure) = open_block(cx).await;
+    desk.point_at_formula(0);
+    desk.look();
+    let formula = desk.formula(0);
+    let lit = |desk: &mut Desk| desk.names().expect("the names are open").1;
+    let rest = |desk: &mut Desk, at: Point<Pixels>| {
+        desk.cx.simulate_mouse_move(at, None, Modifiers::none());
+        desk.draw();
+        desk.wait(100);
+    };
+    let nowhere = point(px(20.), px(600.));
+
+    // A sign, only when the pointer has rested on it.
+    let first_sign = point(formula.left() + px(4.), formula.center().y);
+    desk.cx
+        .simulate_mouse_move(first_sign, None, Modifiers::none());
+    desk.wait(50);
+    assert_eq!(lit(&mut desk), None);
+    desk.wait(50);
+    assert_eq!(lit(&mut desk), Some(0));
+    // Off all of them, it goes back after a moment.
+    rest(&mut desk, nowhere);
+    assert_eq!(lit(&mut desk), Some(0));
+    desk.wait(200);
+    assert_eq!(lit(&mut desk), None);
+
+    // A name, a part of the figure, and the unpainted shape around a thin one.
+    let name = desk.named_at()[1].center();
+    rest(&mut desk, name);
+    assert_eq!(lit(&mut desk), Some(1));
+    rest(&mut desk, figure.origin + point(px(80.), px(48.)));
+    assert_eq!(lit(&mut desk), Some(0));
+    let block = figure.origin + point(px(210.), px(60.));
+    rest(&mut desk, block);
+    assert_eq!(lit(&mut desk), Some(1));
+
+    desk.click(block.x, block.y);
+    desk.up("space");
+    desk.wait(400);
+    rest(&mut desk, nowhere);
+    desk.wait(400);
+    assert_eq!(
+        lit(&mut desk),
+        Some(1),
+        "it stays, and so does what was clicked"
+    );
+    desk.click(nowhere.x, nowhere.y);
+    desk.wait(200);
+    assert_eq!(desk.names(), None);
+}
+
+#[gpui::test]
+async fn a_click_elsewhere_sends_a_held_look_away(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, &long(FALLING), Some(FALLING_NAMES)).await;
+    desk.point_at_formula(0);
+    desk.look();
+    assert!(desk.names().is_some());
+    desk.click(px(20.), px(600.));
+    desk.wait(200);
+    assert_eq!(desk.names(), None);
+    desk.up("space");
+    assert_eq!(desk.scrolled(), 0., "and the key does nothing more");
 }

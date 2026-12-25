@@ -19,8 +19,8 @@ use editor::{Addon, Editor, EditorEvent, TextOverlayContext};
 use gpui::{
     Action as _, AnyElement, AnyWindowHandle, App, AppContext as _, AvailableSpace, Bounds,
     Context, DispatchPhase, Div, Entity, Focusable as _, Font, Global, Hsla, IntoElement as _,
-    KeyUpEvent, MouseDownEvent, ParentElement as _, Pixels, Point, SharedString, Styled as _,
-    Subscription, Task, WeakEntity, Window, WindowId, canvas, div, point, px, size,
+    KeyUpEvent, MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels, Point, SharedString,
+    Styled as _, Subscription, Task, WeakEntity, Window, WindowId, canvas, div, point, px, size,
 };
 use markdown_live_preview::{
     FormulaOnPage, FormulaSizes, FormulaText, LayerElements, LayerOwner, PageLayer, TextColumn,
@@ -262,6 +262,53 @@ struct Naming {
     before: Option<usize>,
     turned: Instant,
     laid: Option<(NamesFor, Rc<Laid>)>,
+    /// What Tab or a click meant last: it is meant again when the pointer goes off.
+    chosen: Option<usize>,
+    /// Where the mouse can mean a thing, as it was last drawn, in pixels of the screen.
+    targets: Vec<(Bounds<f32>, usize)>,
+    /// Where the pointer last was, and what it was over.
+    pointer: Option<Point<Pixels>>,
+    pointing: Option<usize>,
+    /// Until the pointer has rested there.
+    resting: Option<Task<()>>,
+}
+
+/// How long the pointer rests on a thing before it is meant, and off all of them before what was
+/// chosen is meant again.
+const RESTS: Duration = Duration::from_millis(90);
+const GOES: Duration = Duration::from_millis(260);
+
+impl Naming {
+    fn new(since: Option<Instant>, lit: Option<usize>, now: Instant) -> Self {
+        Self {
+            since,
+            lit,
+            before: None,
+            turned: now,
+            laid: None,
+            chosen: lit,
+            targets: Vec::new(),
+            pointer: None,
+            pointing: None,
+            resting: None,
+        }
+    }
+
+    fn show(&mut self, thing: Option<usize>, now: Instant) {
+        if self.lit != thing {
+            self.before = self.lit;
+            self.lit = thing;
+            self.turned = now;
+        }
+    }
+
+    fn target(&self, position: Point<Pixels>, scale: f32) -> Option<usize> {
+        let at = point(position.x.as_f32() * scale, position.y.as_f32() * scale);
+        self.targets
+            .iter()
+            .find(|(bounds, _)| bounds.contains(&at))
+            .map(|(_, thing)| *thing)
+    }
 }
 
 /// What names were laid out for.
@@ -878,13 +925,8 @@ impl NoteStudy {
                     former: None,
                     why: None,
                     words: Rc::default(),
-                    naming: (stop.step.is_none() && stop.names).then(|| Naming {
-                        since: None,
-                        lit: None,
-                        before: None,
-                        turned: now,
-                        laid: None,
-                    }),
+                    naming: (stop.step.is_none() && stop.names)
+                        .then(|| Naming::new(None, None, now)),
                     last: Vec::new(),
                 });
                 self.hang(cx);
@@ -1115,22 +1157,16 @@ impl NoteStudy {
                     return true;
                 };
                 if let Next::Thing(next) = names::after(naming.lit, laid.parts.things.len()) {
-                    naming.before = naming.lit;
-                    naming.lit = Some(next);
-                    naming.turned = now;
+                    naming.show(Some(next), now);
+                    naming.chosen = Some(next);
+                    naming.resting = None;
                     self.redraw(cx);
                     return true;
                 }
             }
             // The move has played; now the names of its row.
             None if !look.words.is_empty() => {
-                look.naming = Some(Naming {
-                    since: Some(now),
-                    lit: Some(0),
-                    before: None,
-                    turned: now,
-                    laid: None,
-                });
+                look.naming = Some(Naming::new(Some(now), Some(0), now));
                 self.redraw(cx);
                 return true;
             }
@@ -1154,15 +1190,59 @@ impl NoteStudy {
         look.opened = Some(now + SWITCH);
         look.origins = None;
         look.plan = None;
-        look.naming = (stop.step.is_none() && stop.names).then(|| Naming {
-            since: None,
-            lit: None,
-            before: None,
-            turned: now,
-            laid: None,
-        });
+        look.naming = (stop.step.is_none() && stop.names).then(|| Naming::new(None, None, now));
         self.hang(cx);
         window.refresh();
+        self.redraw(cx);
+        true
+    }
+
+    /// The pointer moved while a look is open. Resting on a sign, a name or a part of the figure
+    /// means it.
+    fn pointed(&mut self, position: Point<Pixels>, scale: f32, cx: &mut Context<Self>) {
+        let Some(naming) = self.look.as_mut().and_then(|look| look.naming.as_mut()) else {
+            return;
+        };
+        if naming.pointer == Some(position) {
+            return;
+        }
+        naming.pointer = Some(position);
+        let over = naming.target(position, scale);
+        if naming.pointing == over {
+            return;
+        }
+        naming.pointing = over;
+        let wait = if over.is_some() { RESTS } else { GOES };
+        naming.resting = Some(cx.spawn(async move |note, cx| {
+            cx.background_executor().timer(wait).await;
+            note.update(cx, |note, cx| {
+                let now = cx.background_executor().now();
+                if let Some(naming) = note.look.as_mut().and_then(|look| look.naming.as_mut()) {
+                    naming.show(over.or(naming.chosen), now);
+                    note.redraw(cx);
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// A click on a sign, a name or a part of the figure keeps the look, as Enter does. Returns
+    /// false for any other place.
+    fn clicked(&mut self, position: Point<Pixels>, scale: f32, cx: &mut Context<Self>) -> bool {
+        let now = cx.background_executor().now();
+        let Some(look) = &mut self.look else {
+            return false;
+        };
+        let Some(naming) = &mut look.naming else {
+            return false;
+        };
+        let Some(thing) = naming.target(position, scale) else {
+            return false;
+        };
+        naming.show(Some(thing), now);
+        naming.chosen = Some(thing);
+        naming.resting = None;
+        look.stays = true;
         self.redraw(cx);
         true
     }
@@ -1550,6 +1630,12 @@ impl NoteStudy {
                     turned: (gone / names::TURNS.as_secs_f32()).min(1.),
                 };
                 content.extend(laid.strokes(t, is_still, light, inks, &boxes, page_paper, clear));
+                naming.targets.clone_from(&laid.targets);
+                if let Some(shown) = &figure {
+                    naming
+                        .targets
+                        .extend(figure_targets(shown, laid, &part_ids, 4. * scale));
+                }
                 labels = laid.words(t, is_still, light, inks, presence, &words, window, cx);
                 label_places = laid.places().collect();
                 if let Some(shown) = &figure {
@@ -1654,22 +1740,37 @@ impl NoteStudy {
         kept_by.extend(from.map(|from| from.bounds));
         kept_by.extend(reason.as_ref().map(|(_, bounds)| *bounds));
         kept_by.extend(label_places);
-        let is_kept = look.stays && self.leaving.is_none();
+        let is_open = self.leaving.is_none();
         let note = cx.weak_entity();
         let painting = canvas(
             |_, _, _| {},
             move |_, (), window, cx| {
                 paint::paint(&strokes, window, cx);
-                if !is_kept {
+                if !is_open {
                     return;
                 }
-                // A click anywhere else sends away a look that stayed.
-                window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
-                    if phase == DispatchPhase::Capture
-                        && !kept_by.iter().any(|one| one.contains(&event.position))
-                    {
-                        note.update(cx, |note, cx| note.leave(cx)).log_err();
+                window.on_mouse_event({
+                    let note = note.clone();
+                    move |event: &MouseMoveEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Bubble {
+                            note.update(cx, |note, cx| note.pointed(event.position, scale, cx))
+                                .log_err();
+                        }
                     }
+                });
+                // A click on a thing keeps the look, and one anywhere else sends it away.
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    note.update(cx, |note, cx| {
+                        if note.clicked(event.position, scale, cx) {
+                            cx.stop_propagation();
+                        } else if !kept_by.iter().any(|one| one.contains(&event.position)) {
+                            note.dismiss(cx);
+                        }
+                    })
+                    .log_err();
                 });
             },
         )
@@ -1716,21 +1817,8 @@ fn light_figure(
     window: &mut Window,
     cx: &mut App,
 ) -> (Vec<Stroke>, Option<(Bounds<Pixels>, Div)>) {
-    // A term without a part of its own has those of the signs in it.
-    let ids_of = |thing: Option<usize>| {
-        let Some(thing) = thing.and_then(|thing| laid.parts.things.get(thing)) else {
-            return Vec::new();
-        };
-        match part_ids.get(&thing.entry) {
-            Some(id) => vec![id],
-            None => thing
-                .labels
-                .iter()
-                .filter_map(|&label| part_ids.get(&laid.parts.labels.get(label)?.entry))
-                .collect(),
-        }
-    };
-    let (lit, before) = (ids_of(light.lit), ids_of(light.before));
+    let lit = ids_of(laid, part_ids, light.lit);
+    let before = ids_of(laid, part_ids, light.before);
     let going = before.iter().filter(|id| !lit.contains(id));
     let strokes = lit
         .iter()
@@ -1796,6 +1884,70 @@ fn light_figure(
         Some((Bounds::new(origin, extent), element))
     });
     (strokes, said)
+}
+
+/// The parts of the figure that are there for a thing, in shares of the figure.
+fn ids_of<'a>(
+    laid: &Laid,
+    part_ids: &'a HashMap<usize, String>,
+    thing: Option<usize>,
+) -> Vec<&'a String> {
+    let Some(thing) = thing.and_then(|thing| laid.parts.things.get(thing)) else {
+        return Vec::new();
+    };
+    // A term without a part of its own has those of the signs in it.
+    match part_ids.get(&thing.entry) {
+        Some(id) => vec![id],
+        None => thing
+            .labels
+            .iter()
+            .filter_map(|&label| part_ids.get(&laid.parts.labels.get(label)?.entry))
+            .collect(),
+    }
+}
+
+/// Where the mouse can mean a thing on the figure, the smallest first. A part means a term before
+/// one of its signs.
+fn figure_targets(
+    shown: &Shown,
+    laid: &Laid,
+    part_ids: &HashMap<usize, String>,
+    margin: f32,
+) -> Vec<(Bounds<f32>, usize)> {
+    let mut targets = Vec::new();
+    for id in part_ids.values() {
+        let Some(part) = shown.figure.parts.get(id) else {
+            continue;
+        };
+        let things = &laid.parts.things;
+        let means = |term: bool| {
+            (0..things.len()).find(|&thing| {
+                things[thing].is_term == term && ids_of(laid, part_ids, Some(thing)).contains(&id)
+            })
+        };
+        let Some(thing) = means(true).or_else(|| means(false)) else {
+            continue;
+        };
+        let picture = shown.picture;
+        targets.extend(part.touch.iter().map(|share| {
+            let bounds = Bounds::new(
+                point(
+                    picture.left() + share.origin.x * picture.size.width,
+                    picture.top() + share.origin.y * picture.size.height,
+                ),
+                size(
+                    share.size.width * picture.size.width,
+                    share.size.height * picture.size.height,
+                ),
+            );
+            (bounds.dilate(margin), thing)
+        }));
+    }
+    targets.sort_by(|a, b| {
+        let area = |bounds: &Bounds<f32>| bounds.size.width * bounds.size.height;
+        area(&a.0).total_cmp(&area(&b.0))
+    });
+    targets
 }
 
 fn milliseconds(now: Instant, since: Instant) -> f32 {
