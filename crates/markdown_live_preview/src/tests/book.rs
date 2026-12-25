@@ -1003,3 +1003,37 @@ async fn test_a_kept_answer_leaves_the_page_set_as_it_was(cx: &mut TestAppContex
     let now = set_steps(&mut vault);
     assert!(now.iter().all(|step| step.line != third), "{now:?}");
 }
+
+#[gpui::test]
+async fn test_french_labels_are_labels(cx: &mut TestAppContext) {
+    let note = |labels: [&str; 4], colon: &str| {
+        let [one, two, three, four] = labels;
+        format!(
+            "# Beam\n\n**{one}** Start from the curvature{colon}\n\n$$\na = \\frac{{b}}{{c}}\n$$\n\n\
+             **{two}** Integrate both sides once, the slope being zero at the wall{colon}\n\n\
+             $$\nd = e\n$$\n\n**{three}** Integrate again{colon}\n\n$$\nf = g\n$$\n\n\
+             **{four}** Nothing is lost here.\n\n$$\nh = i\n$$\n"
+        )
+    };
+    let forms = |set: Vec<TestStep>| {
+        set.into_iter()
+            .map(|step| (step.form, step.quiet_from))
+            .collect::<Vec<_>>()
+    };
+    let english = note(["Step 1.", "Step 2, once.", "Step 3.", "Step 4."], ":");
+    let mut vault = open(cx, &english, 1400.).await;
+    let english = forms(set_steps(&mut vault));
+    assert_eq!(english.len(), 4, "{english:?}");
+    for words in [
+        ["Étape 1.", "Étape 2, une fois.", "ÉTAPE 3 :", "Partie 4."],
+        ["Etape 1.", "Étape 2, une fois.", "Cas 3.", "Étape 4."],
+    ] {
+        let french = note(words, " :");
+        let editor = active(&mut vault);
+        editor.update_in(vault.cx, |editor, window, cx| {
+            editor.set_text(french, window, cx)
+        });
+        frames(&mut vault);
+        assert_eq!(forms(set_steps(&mut vault)), english, "{words:?}");
+    }
+}

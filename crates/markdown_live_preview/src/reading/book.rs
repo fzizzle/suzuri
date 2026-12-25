@@ -10,7 +10,8 @@
 //! - It is one paragraph of the note itself: not in a list, a callout, a quote or a table, without
 //!   a picture, a link to another note, a footnote, a citation, a comment or a forced line break.
 //! - It is short, no more than [`LONGEST_REASON`] letters, and says one thing: one sentence, after
-//!   a label in bold such as **Step 2.** or **Step 2, solve for the force.** if it has one. Nothing
+//!   a label in bold such as **Step 2.** or **Step 2, solve for the force.** if it has one, or the
+//!   same with "part" or "case", or in French "étape", "partie" or "cas". Nothing
 //!   else in it is bold, as a definition is.
 //! - The mark of an answer that was kept, a footnote whose name begins with `sz-ask-`, does not
 //!   count: not against it being a reason, nor for its length, its end or its label.
@@ -132,6 +133,9 @@ const DOING_IN_FRENCH: &[&str] = &[
 const AFTER_ENGLISH_ON: &[&str] = &[
     "an", "both", "each", "its", "one", "that", "the", "these", "this",
 ];
+
+/// What a label counts, before its number.
+const STEP_WORDS: &[&str] = &["step", "part", "case", "étape", "etape", "partie", "cas"];
 
 /// Words with a full stop that ends no sentence, as in "Eq. 3".
 const SHORT: &[&str] = &[
@@ -295,16 +299,23 @@ impl Reason {
     }
 }
 
+/// Without the marks that stand alone, as the colon after a space in French.
+fn words_of(text: &str) -> impl Iterator<Item = &str> {
+    text.split_whitespace()
+        .filter(|word| word.chars().any(char::is_alphanumeric))
+}
+
 /// Whether the bold text at the start of a paragraph is the label of a step.
 fn is_label(text: &str) -> bool {
-    let mut words = text.split_whitespace();
+    let mut words = words_of(text);
     let is_number = |word: &str| {
         let word = word.trim_matches(['(', ')', '.', ',', ':']);
         !word.is_empty() && word.len() <= 3 && word.chars().all(|sign| sign.is_alphanumeric())
     };
     match (words.next(), words.next()) {
         (Some(word), Some(number)) => {
-            matches!(word.to_lowercase().as_str(), "step" | "part" | "case") && is_number(number)
+            let word = word.to_lowercase();
+            STEP_WORDS.contains(&word.as_str()) && is_number(number)
         }
         (Some(number), None) => is_number(number),
         _ => false,
@@ -1424,7 +1435,7 @@ impl<'a> Paragraphs<'a> {
         let mut quiet_from = start;
         if let Some(label_end) = label_end {
             let label = seen.get(..label).filter(|label| is_label(label))?;
-            if label.split_whitespace().count() > 2 {
+            if words_of(label).count() > 2 {
                 quiet_from = label_end;
             }
         }
