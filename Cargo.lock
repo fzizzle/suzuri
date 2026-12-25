@@ -18809,6 +18809,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "suzuri_lines"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "assets",
+ "editor",
+ "fs",
+ "gpui",
+ "gpui_platform",
+ "gpui_wgpu",
+ "indoc",
+ "language",
+ "markdown_live_preview",
+ "math_render",
+ "menu",
+ "multi_buffer",
+ "project",
+ "serde_json",
+ "settings",
+ "text",
+ "theme",
+ "theme_settings",
+ "tree-sitter-md",
+ "util",
+ "workspace",
+ "zed_actions",
+ "zlog",
+]
+
+[[package]]
 name = "suzuri_migration"
 version = "0.1.0"
 dependencies = [
@@ -24444,6 +24474,7 @@ dependencies = [
  "snippet_provider",
  "snippets_ui",
  "suzuri_disk_changes",
+ "suzuri_lines",
  "suzuri_migration",
  "suzuri_recent_files",
  "suzuri_recovery",

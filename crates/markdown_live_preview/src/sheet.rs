@@ -278,11 +278,7 @@ pub(crate) fn sheet_below(
 
 /// Uncovers the next piece and puts the cursor on it. After the last one there
 /// is no sheet any more. False when there was none.
-pub(crate) fn uncover_next(
-    editor: &mut Editor,
-    window: &mut Window,
-    cx: &mut Context<Editor>,
-) -> bool {
+pub fn uncover_next(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) -> bool {
     let Some(sheet) = sheet(editor) else {
         return false;
     };
@@ -522,6 +518,64 @@ pub fn covered_from(editor: &Editor, cx: &mut App) -> Option<Point> {
         from.0 + blank
     });
     Some(MultiBufferOffset(start).to_point(&snapshot))
+}
+
+/// The next formula under the sheet.
+#[derive(Clone, Debug)]
+pub struct CoveredFormula {
+    /// All of the formula, with its dollar signs.
+    pub range: Range<Anchor>,
+    /// Its LaTeX without them.
+    pub source: SharedString,
+    /// Which of its rows comes out first, for a formula that comes out row by row.
+    pub row: Option<usize>,
+    /// How many times [`uncover_next`] uncovers something else before it.
+    pub pieces_before: usize,
+}
+
+/// `None` without a sheet, and where there is no formula left under it.
+pub fn covered_formula(editor: &Editor, cx: &mut App) -> Option<CoveredFormula> {
+    let sheet = sheet(editor)?;
+    let markers = markers(editor)?;
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let text = snapshot.text();
+    let from = sheet.from.to_offset(&snapshot).0;
+    let formula = |is_wanted: &dyn Fn(&Range<usize>) -> bool| {
+        markers.blocks.iter().find_map(|marker| {
+            let BlockRenderKind::Math { source } = &marker.kind else {
+                return None;
+            };
+            let range =
+                marker.range.start.to_offset(&snapshot).0..marker.range.end.to_offset(&snapshot).0;
+            (!marker.held && is_wanted(&range))
+                .then(|| (marker.range.clone(), SharedString::from(source.clone())))
+        })
+    };
+    if let Some(row) = sheet.shown_rows
+        && let Some((range, source)) = formula(&|range| range.end == from)
+    {
+        return Some(CoveredFormula {
+            range,
+            source,
+            row: Some(row),
+            pieces_before: 0,
+        });
+    }
+    let hidden = hidden_ranges(&markers, &snapshot);
+    let (pieces_before, range, source) = pieces_below(from, &text, &hidden, &markers, &snapshot)
+        .enumerate()
+        .find_map(|(index, piece)| {
+            let (range, source) = formula(&|range| *range == piece)?;
+            Some((index, range, source))
+        })?;
+    let end = range.end.to_offset(&snapshot).0;
+    let row = Derivation::ending_at(end, &markers, &text, &snapshot, cx).map(|_| 0);
+    Some(CoveredFormula {
+        range,
+        source,
+        row,
+        pieces_before,
+    })
 }
 
 fn keep_selections_before(

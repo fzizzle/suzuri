@@ -44,7 +44,7 @@ pub use cover_rows::{cover_rows, row_count, row_starts};
 pub use number_check::{NumberMismatch, check_numbers, count_checked_pairs};
 pub use pieces::{Area, Pieces, Sign, cut};
 pub use row_places::RowPlace;
-pub use sign_places::source_position;
+pub use sign_places::{DrawnSign, Letter, sign_places, source_position};
 
 use anyhow::{Context as _, Result};
 use gpui::{Hsla, Rgba};

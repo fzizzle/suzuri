@@ -28,6 +28,44 @@ const SPACE_BEFORE: usize = 4096;
 /// How much of an accent's glyph is ink, from its top. The rest reaches down over the letter.
 const ACCENT_HEIGHT_EM: f64 = 0.25;
 
+/// Where a sign is drawn in the picture of a formula, in em from the top left of the picture,
+/// margin included (as `RenderedMath` measures).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DrawnSign {
+    pub left_em: f32,
+    pub right_em: f32,
+    pub top_em: f32,
+    pub bottom_em: f32,
+    /// For a sign of a font, the line it stands on and its size: 1 beside text, less in an index.
+    pub letter: Option<Letter>,
+    /// The bytes of the source that drew it.
+    pub source: Range<usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Letter {
+    pub baseline_em: f32,
+    pub scale: f32,
+}
+
+/// Where each sign of `source` is drawn. `None` when the formula cannot be drawn.
+pub fn sign_places(source: &str, style: MathStyle) -> Option<Vec<DrawnSign>> {
+    let (signs, _) = drawn_signs(source, style)?;
+    let edge = crate::EDGE_EM as f32;
+    let signs = signs.into_iter().map(|sign| DrawnSign {
+        left_em: sign.left as f32 + edge,
+        right_em: sign.right as f32 + edge,
+        top_em: sign.top as f32 + edge,
+        bottom_em: sign.bottom as f32 + edge,
+        letter: sign.letter.map(|(baseline, scale)| Letter {
+            baseline_em: baseline as f32 + edge,
+            scale: scale as f32,
+        }),
+        source: sign.source,
+    });
+    Some(signs.collect())
+}
+
 /// The place in `source` for a point of its picture, which is given in em from the top left of the
 /// picture, margin included (as `RenderedMath` measures). It is
 /// before the sign that is drawn there when the point is in the left half of that sign, and after
@@ -77,6 +115,8 @@ struct SignPlace {
     right: f64,
     top: f64,
     bottom: f64,
+    /// The baseline of a glyph and its scale.
+    letter: Option<(f64, f64)>,
     /// From where its left half leads to where its right half leads.
     source: Range<usize>,
 }
@@ -742,11 +782,16 @@ fn extent(item: &DisplayItem, is_accent: bool, source: Range<usize>) -> Option<S
         // Only backgrounds and the lines of a table.
         DisplayItem::Rect { .. } => return None,
     };
+    let letter = match item {
+        DisplayItem::GlyphPath { y, scale, .. } if !is_accent => Some((*y, *scale)),
+        _ => None,
+    };
     Some(SignPlace {
         left,
         right,
         top,
         bottom,
+        letter,
         source,
     })
 }
@@ -1039,6 +1084,23 @@ mod tests {
                 r"yˇ = \begin{cases} a \\ b \\ c \\ d \end{cases}"
             ]
         );
+    }
+
+    /// The picture has a margin that a place without it would be off by.
+    #[test]
+    fn a_sign_is_where_the_picture_has_it() {
+        let source = "x=y_n";
+        let theme = crate::MathTheme::default();
+        let picture = crate::render_to_svg(source, MathStyle::Display, &theme).expect("is drawn");
+        let signs = sign_places(source, MathStyle::Display).expect("is drawn");
+        let last = signs.last().expect("has signs");
+        assert_eq!(&source[last.source.clone()], "n");
+        assert!((last.right_em + crate::EDGE_EM as f32 - picture.width_em).abs() < 0.06);
+        let letters = signs.iter().map(|sign| sign.letter.expect("is a letter"));
+        let letters = letters.collect::<Vec<_>>();
+        assert!((letters[0].baseline_em - picture.height_em).abs() < 0.001);
+        assert_eq!(letters[0].scale, 1.);
+        assert!(letters[3].scale < 1. && letters[3].baseline_em > picture.height_em);
     }
 
     #[test]
