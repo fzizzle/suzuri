@@ -1,27 +1,385 @@
-//! Commands that notes use and RaTeX does not know on its own.
+//! Commands that notes use and RaTeX does not know on its own, mostly those of the packages
+//! `siunitx` and `physics`.
 //!
 //! Each is defined only when a formula asks for it, so a formula's own
 //! `\newcommand` always comes first.
+//!
+//! A command that is written with a number of arguments of its own, or with one in brackets, is a
+//! function that builds what stands for it from the tokens of the parser. Their type is in a crate
+//! that this one does not depend on, so each is a copy of the token that comes next. It is placed
+//! at the very start of the source, which no sign is taken to be written at (see `sign_places`).
 
 use ratex_parser::macro_expander::MacroDefinition;
+
+/// The parser's words for an environment that it does not have.
+const UNKNOWN_ENVIRONMENT: &str = "No such environment: ";
 
 /// A command's definition for the parser, if this crate knows it. `name` begins
 /// with `\`.
 pub(crate) fn definition(name: &str) -> Option<MacroDefinition> {
     let word = name.strip_prefix('\\')?;
-    match word {
-        "cancelto" => Some(MacroDefinition::Text(
-            r"{\htmlStyle{cancelto}{\cancel{#2}}^{#1}}".to_string(),
-        )),
-        "require" | "label" => Some(MacroDefinition::Function(|expander| {
-            expander.consume_arg(None)?;
+    let function = match word {
+        // Their first argument means nothing on a page, and `class` and the like keep the second.
+        "require" | "label" | "class" | "cssId" | "style" => {
+            Some(MacroDefinition::Function(|expander| {
+                expander.consume_arg(None)?;
+                Ok(Vec::new())
+            }))
+        }
+        "num" => Some(quantity::<true, false>()),
+        "si" | "unit" => Some(quantity::<false, true>()),
+        "SI" => Some(quantity::<true, true>()),
+        "qty" => Some(amount()),
+        "dv" => Some(derivative::<false>()),
+        "pdv" => Some(derivative::<true>()),
+        "dd" => Some(differential()),
+        "bbox" => Some(MacroDefinition::Function(|expander| {
+            if expander.future().text == "[" {
+                expander.pop_token();
+                expander.consume_arg(Some(&["]"]))?;
+            }
             Ok(Vec::new())
         })),
-        "mbox" => Some(MacroDefinition::Text(r"\text".to_string())),
-        "sgn" | "sign" | "sech" | "csch" | "arcsinh" | "arccosh" | "arctanh" | "arccot" | "Tr"
-        | "tr" | "rank" | "erf" | "Res" => {
-            Some(MacroDefinition::Text(format!(r"\operatorname{{{word}}}")))
-        }
         _ => None,
-    }
+    };
+    function.or_else(|| text(word).map(|text| MacroDefinition::Text(text.to_string())))
+}
+
+/// What a command stands for that takes its arguments as TeX does.
+fn text(word: &str) -> Option<&'static str> {
+    Some(match word {
+        "cancelto" => r"{\htmlStyle{cancelto}{\cancel{#2}}^{#1}}",
+        "mbox" => r"\text",
+        // Names of functions.
+        "sgn" => r"\operatorname{sgn}",
+        "sign" => r"\operatorname{sign}",
+        "sech" => r"\operatorname{sech}",
+        "csch" => r"\operatorname{csch}",
+        "arcsinh" => r"\operatorname{arcsinh}",
+        "arccosh" => r"\operatorname{arccosh}",
+        "arctanh" => r"\operatorname{arctanh}",
+        "arccot" => r"\operatorname{arccot}",
+        "Tr" => r"\operatorname{Tr}",
+        "tr" => r"\operatorname{tr}",
+        "rank" => r"\operatorname{rank}",
+        "erf" => r"\operatorname{erf}",
+        "Res" => r"\operatorname{Res}",
+        // Names in units.
+        "metre" | "meter" => r"\mathrm{m}",
+        "second" => r"\mathrm{s}",
+        "kilogram" => r"\mathrm{kg}",
+        "gram" => r"\mathrm{g}",
+        "newton" => r"\mathrm{N}",
+        "pascal" => r"\mathrm{Pa}",
+        "joule" => r"\mathrm{J}",
+        "watt" => r"\mathrm{W}",
+        "kelvin" => r"\mathrm{K}",
+        "celsius" => r"{}^{\circ}\mathrm{C}",
+        "hertz" => r"\mathrm{Hz}",
+        "volt" => r"\mathrm{V}",
+        "ampere" => r"\mathrm{A}",
+        "ohm" => r"\Omega",
+        "litre" => r"\mathrm{L}",
+        "mole" => r"\mathrm{mol}",
+        "radian" => r"\mathrm{rad}",
+        "milli" => r"\mathrm{m}",
+        "centi" => r"\mathrm{c}",
+        "kilo" => r"\mathrm{k}",
+        "mega" => r"\mathrm{M}",
+        "giga" => r"\mathrm{G}",
+        "micro" => r"\mu",
+        "per" => "/",
+        "squared" => "^{2}",
+        "cubed" => "^{3}",
+        "ang" => r"{#1^{\circ}}",
+        // Sizes and vectors.
+        "abs" => r"\left\lvert #1\right\rvert",
+        "norm" => r"\left\lVert #1\right\rVert",
+        "eval" => r"\left. #1\right\rvert",
+        "vb" => r"\mathbf{#1}",
+        "va" => r"\vec{\mathbf{#1}}",
+        "vu" => r"\hat{\mathbf{#1}}",
+        "grad" => r"\nabla",
+        "curl" => r"\nabla\times",
+        "laplacian" => r"\nabla^{2}",
+        "vdot" => r"\cdot",
+        "cross" => r"\times",
+        // Text and place.
+        "nicefrac" | "sfrac" => r"{}^{#1}\!/_{#2}",
+        "mspace" => r"\mskip#1",
+        "hdots" => r"\ldots",
+        "eqref" => r"(\text{#1})",
+        "ref" => r"\text{#1}",
+        // Fonts.
+        "mathbbm" | "mathds" => r"\mathbb",
+        "symbf" => r"\mathbf",
+        "mathbfit" => r"\boldsymbol",
+        "symup" | "mathup" => r"\mathrm",
+        // What has no meaning on a page.
+        "allowdisplaybreaks" | "displaylimits" | "break" => "",
+        _ => return None,
+    })
+}
+
+/// `\num{…}`, `\si{…}` and `\SI{…}{…}`: a number, a unit in upright letters, or both with a thin
+/// space between them. Options in brackets are left out.
+fn quantity<const NUMBER: bool, const UNIT: bool>() -> MacroDefinition {
+    MacroDefinition::Function(|expander| {
+        if expander.future().text == "[" {
+            expander.pop_token();
+            expander.consume_arg(Some(&["]"]))?;
+        }
+        let number = if NUMBER {
+            Some(expander.consume_arg(None)?.tokens)
+        } else {
+            None
+        };
+        let unit = if UNIT {
+            Some(expander.consume_arg(None)?.tokens)
+        } else {
+            None
+        };
+        let mut token = expander.future().clone();
+        token.loc.start = 0;
+        token.loc.end = 0;
+        let word = |text: &str| {
+            let mut word = token.clone();
+            word.text = text.to_string();
+            word
+        };
+        // In the order of the page, and turned round at the end, as the parser takes them.
+        let mut written = Vec::new();
+        if let Some(number) = number {
+            written.push(word("{"));
+            written.extend(number.into_iter().rev());
+            written.push(word("}"));
+        }
+        if let Some(unit) = unit {
+            if NUMBER {
+                written.push(word(r"\,"));
+            }
+            written.extend([word(r"\mathrm"), word("{")]);
+            written.extend(unit.into_iter().rev());
+            written.push(word("}"));
+        }
+        written.reverse();
+        Ok(written)
+    })
+}
+
+/// `\qty{2}{\metre}` is a number with its unit, and `\qty{x}` alone puts braces around it, as
+/// `\qty(x)` leaves the brackets as they are written.
+fn amount() -> MacroDefinition {
+    MacroDefinition::Function(|expander| {
+        if expander.future().text != "{" {
+            return Ok(Vec::new());
+        }
+        let first = expander.consume_arg(None)?.tokens;
+        let unit = if expander.future().text == "{" {
+            Some(expander.consume_arg(None)?.tokens)
+        } else {
+            None
+        };
+        let mut token = expander.future().clone();
+        token.loc.start = 0;
+        token.loc.end = 0;
+        let word = |text: &str| {
+            let mut word = token.clone();
+            word.text = text.to_string();
+            word
+        };
+        let mut written = Vec::new();
+        match unit {
+            Some(unit) => {
+                written.push(word("{"));
+                written.extend(first.into_iter().rev());
+                written.extend([word("}"), word(r"\,"), word(r"\mathrm"), word("{")]);
+                written.extend(unit.into_iter().rev());
+                written.push(word("}"));
+            }
+            None => {
+                written.extend([word(r"\left"), word(r"\{")]);
+                written.extend(first.into_iter().rev());
+                written.extend([word(r"\right"), word(r"\}")]);
+            }
+        }
+        written.reverse();
+        Ok(written)
+    })
+}
+
+/// `\dv{f}{x}`, `\dv{x}` and `\dv[2]{f}{x}`, and the same with ∂ for `\pdv`, which also takes a
+/// second letter to derive by.
+fn derivative<const PARTIAL: bool>() -> MacroDefinition {
+    MacroDefinition::Function(|expander| {
+        if expander.future().text == "*" {
+            expander.pop_token();
+        }
+        let order = if expander.future().text == "[" {
+            expander.pop_token();
+            Some(expander.consume_arg(Some(&["]"]))?.tokens)
+        } else {
+            None
+        };
+        let mut arguments = vec![expander.consume_arg(None)?.tokens];
+        let most = if PARTIAL { 3 } else { 2 };
+        while arguments.len() < most && expander.future().text == "{" {
+            arguments.push(expander.consume_arg(None)?.tokens);
+        }
+        let mut token = expander.future().clone();
+        token.loc.start = 0;
+        token.loc.end = 0;
+        let word = |text: &str| {
+            let mut word = token.clone();
+            word.text = text.to_string();
+            word
+        };
+
+        // The one that is derived, and what it is derived by.
+        let derived = (arguments.len() > 1).then(|| arguments.remove(0));
+        let mixed = arguments.len() > 1;
+        let sign = || {
+            if PARTIAL {
+                vec![word(r"\partial")]
+            } else {
+                vec![word(r"\mathrm"), word("{"), word("d"), word("}")]
+            }
+        };
+        let raised = |written: &mut Vec<_>| {
+            let power = match &order {
+                Some(order) => order.iter().rev().cloned().collect::<Vec<_>>(),
+                None if mixed => vec![word("2")],
+                None => return,
+            };
+            written.extend([word("^"), word("{")]);
+            written.extend(power);
+            written.push(word("}"));
+        };
+
+        let mut written = vec![word(r"\frac"), word("{")];
+        written.extend(sign());
+        // The mixed one has its power above only.
+        raised(&mut written);
+        if let Some(derived) = derived {
+            written.extend(derived.into_iter().rev());
+        }
+        written.extend([word("}"), word("{")]);
+        let count = arguments.len();
+        for (index, by) in arguments.into_iter().enumerate() {
+            written.extend(sign());
+            written.push(word("{"));
+            written.extend(by.into_iter().rev());
+            written.push(word("}"));
+            if !mixed {
+                raised(&mut written);
+            } else if index + 1 < count {
+                written.push(word(r"\,"));
+            }
+        }
+        written.push(word("}"));
+        written.reverse();
+        Ok(written)
+    })
+}
+
+/// `\dd`, an upright d with a thin space before it, and with `[3]` its power.
+fn differential() -> MacroDefinition {
+    MacroDefinition::Function(|expander| {
+        let order = if expander.future().text == "[" {
+            expander.pop_token();
+            Some(expander.consume_arg(Some(&["]"]))?.tokens)
+        } else {
+            None
+        };
+        let mut token = expander.future().clone();
+        token.loc.start = 0;
+        token.loc.end = 0;
+        let word = |text: &str| {
+            let mut word = token.clone();
+            word.text = text.to_string();
+            word
+        };
+        let mut written = vec![
+            word(r"\,"),
+            word(r"\mathrm"),
+            word("{"),
+            word("d"),
+            word("}"),
+        ];
+        if let Some(order) = order {
+            written.extend([word("^"), word("{")]);
+            written.extend(order.into_iter().rev());
+            written.push(word("}"));
+        }
+        written.reverse();
+        Ok(written)
+    })
+}
+
+/// What stands in for `\begin` and `\end` where the parser does not have an environment that this
+/// one can draw in another's place. `None` for every other message.
+pub(crate) fn environments(message: &str) -> Option<[(&'static str, MacroDefinition); 2]> {
+    let name = message.strip_prefix(UNKNOWN_ENVIRONMENT)?;
+    stand_in(name)?;
+    Some([
+        (r"\begin", environment::<true>()),
+        (r"\end", environment::<false>()),
+    ])
+}
+
+/// The environment that is drawn in place of `name`, and the columns it is told of.
+fn stand_in(name: &str) -> Option<(&'static str, &'static str)> {
+    Some(match name.strip_suffix('*').unwrap_or(name) {
+        "multline" => ("gathered", ""),
+        "eqnarray" => ("array", "rcl"),
+        "flalign" => ("aligned", ""),
+        _ => return None,
+    })
+}
+
+fn environment<const BEGIN: bool>() -> MacroDefinition {
+    MacroDefinition::Function(|expander| {
+        let name = expander.consume_arg(None)?.tokens;
+        let written_name = name
+            .iter()
+            .rev()
+            .map(|token| token.text.as_str())
+            .collect::<String>();
+        let mut token = expander.future().clone();
+        token.loc.start = 0;
+        token.loc.end = 0;
+        let word = |text: &str| {
+            let mut word = token.clone();
+            word.text = text.to_string();
+            word
+        };
+        let mut command = word(if BEGIN { r"\begin" } else { r"\end" });
+        // The parser's own, which else would come here again without end.
+        command.noexpand = true;
+        command.treat_as_relax = false;
+        let mut written = vec![command, word("{")];
+        // The parser reads a name letter by letter.
+        let letters = |written: &mut Vec<_>, text: &str| {
+            for letter in text.chars() {
+                written.push(word(letter.encode_utf8(&mut [0; 4])));
+            }
+        };
+        match stand_in(&written_name) {
+            Some((instead, columns)) => {
+                letters(&mut written, instead);
+                written.push(word("}"));
+                if BEGIN && !columns.is_empty() {
+                    written.push(word("{"));
+                    letters(&mut written, columns);
+                    written.push(word("}"));
+                }
+            }
+            None => {
+                written.extend(name.into_iter().rev());
+                written.push(word("}"));
+            }
+        }
+        written.reverse();
+        Ok(written)
+    })
 }

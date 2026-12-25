@@ -154,3 +154,57 @@ async fn test_covered_rows_are_not_checked(cx: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui::test]
+async fn test_an_unknown_command_is_said_on_hovering_only_while_writing(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    for note in [
+        "ˇtext\n\nso $a + \\foo$ here",
+        "ˇtext\n\n$$\na + \\foo\n$$\n",
+        "ˇtext\n\n| $a + \\foo$ | b |\n| --- | --- |\n| c | d |\n",
+    ] {
+        cx.set_state(note);
+        cx.executor().run_until_parked();
+        assert!(
+            cx.cx.debug_bounds("mdlp-unknown-command").is_some(),
+            "{note}"
+        );
+        assert_eq!(cx.cx.debug_bounds("mdlp-number-mismatch"), None);
+        cx.dispatch_action(crate::reading::ToggleReadingMode);
+        cx.executor().run_until_parked();
+        assert_eq!(cx.cx.debug_bounds("mdlp-unknown-command"), None, "{note}");
+        cx.dispatch_action(crate::reading::ToggleReadingMode);
+        cx.executor().run_until_parked();
+    }
+    let word = cx.update(|_, cx| {
+        let mut words = cx
+            .global::<MathCache>()
+            .entries
+            .values()
+            .filter_map(|entry| match entry {
+                MathEntry::Ready { unknown, .. } => unknown.clone(),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        words.sort();
+        words.dedup();
+        words
+    });
+    assert_eq!(word, ["Not known here: \\foo"]);
+}
+
+#[gpui::test]
+async fn test_a_formula_with_an_unknown_command_is_drawn(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state("ˇtext\n\n$$a + \\foo$$\n");
+    cx.executor().run_until_parked();
+    cx.update(|_, cx| {
+        let entries = &cx.global::<MathCache>().entries;
+        assert_eq!(entries.len(), 1);
+        assert!(
+            entries
+                .values()
+                .all(|entry| matches!(entry, MathEntry::Ready { .. }))
+        );
+    });
+}

@@ -4940,6 +4940,8 @@ enum MathEntry {
         /// disagree. Kept whatever the setting says, so that turning the
         /// number check on needs no new render.
         number_mismatch: Option<SharedString>,
+        /// Names its commands that are not known here, which stand in it in code letters.
+        unknown: Option<SharedString>,
         /// Where its rows are, if they can be told.
         rows: Arc<[RowPlace]>,
         /// Where its first row has its baseline and its equals signs.
@@ -5121,6 +5123,8 @@ fn render_math_entry(key: &MathKey) -> MathEntry {
     };
     match math_render::render_to_svg(&key.source, key.style, &theme) {
         Ok(rendered) => MathEntry::Ready {
+            unknown: (!rendered.unknown.is_empty())
+                .then(|| format!("Not known here: {}", rendered.unknown.join(", ")).into()),
             baseline_fraction: rendered.baseline_fraction(),
             width_em: rendered.width_em,
             height_em: rendered.height_em + rendered.depth_em,
@@ -5565,7 +5569,7 @@ fn fold_placeholder(
             let source = source.clone();
             let style = *style;
             let range = marker.range.clone();
-            Arc::new(move |fold_id, _, cx| {
+            Arc::new(move |fold_id: editor::display_map::FoldId, _, cx| {
                 let source = source.clone();
                 let editor = editor.clone();
                 let range = range.clone();
@@ -5587,6 +5591,7 @@ fn fold_placeholder(
                             width_em,
                             height_em,
                             number_mismatch,
+                            unknown,
                             ..
                         }) => {
                             let layout = InlineMathLayout::new(
@@ -5617,6 +5622,11 @@ fn fold_placeholder(
                                         .h(layout.height)
                                         .w(layout.width),
                                 )
+                                .children(number_check::unknown_word(
+                                    fold_id.clone(),
+                                    unknown.as_ref().filter(|_| !is_read),
+                                    layout.pad_top + layout.height,
+                                ))
                                 .children(number_check::mismatch_line(
                                     fold_id,
                                     number_mismatch.as_ref().filter(|_| !is_read),
@@ -7790,6 +7800,7 @@ fn render_cell_pieces(
                                 width_em,
                                 height_em,
                                 number_mismatch,
+                                unknown,
                                 ..
                             }) => {
                                 let line_id = ElementId::Name(piece_id.clone());
@@ -7833,6 +7844,11 @@ fn render_cell_pieces(
                                             .h(layout.height)
                                             .w(layout.width),
                                     )
+                                    .children(number_check::unknown_word(
+                                        line_id.clone(),
+                                        unknown.as_ref().filter(|_| !look.is_reading()),
+                                        layout.pad_top + layout.height,
+                                    ))
                                     .children(number_check::mismatch_line(
                                         line_id,
                                         number_mismatch.as_ref(),
@@ -11339,6 +11355,7 @@ fn render_math_block(
                 width_em,
                 height_em,
                 number_mismatch,
+                unknown,
                 numbers,
                 ..
             }) if !held => {
@@ -11376,6 +11393,11 @@ fn render_math_block(
                     .on_children_prepainted(formula.follow())
                     .child(element)
                     // Below its own source the formula is still being written.
+                    .children(number_check::unknown_word(
+                        block_cx.block_id,
+                        unknown.as_ref().filter(|_| !below && !is_read),
+                        size.height,
+                    ))
                     .children(number_check::mismatch_line(
                         block_cx.block_id,
                         number_mismatch.as_ref().filter(|_| !below && !is_read),
