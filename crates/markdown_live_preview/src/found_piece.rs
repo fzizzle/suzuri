@@ -321,7 +321,7 @@ impl FoundPiece {
                 let place = h_flex().w_full().justify_center();
                 match entry {
                     Some(MathEntry::Ready {
-                        svg,
+                        ink,
                         width_em,
                         height_em,
                         numbers,
@@ -330,7 +330,7 @@ impl FoundPiece {
                         // All of the picture: here there is no edge to put a number at.
                         let width_em = numbers.map_or(*width_em, |numbers| numbers.right_em);
                         let drawing = FormulaDrawing {
-                            svg: svg.clone(),
+                            ink: ink.clone(),
                             width_em,
                             height_em: *height_em,
                             numbers: None,

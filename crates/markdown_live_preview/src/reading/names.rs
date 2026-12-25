@@ -2,7 +2,6 @@
 //! the edge. Set once and drawn as they are in every frame, which costs next to nothing.
 
 use std::{
-    hash::{Hash as _, Hasher as _},
     ops::{Deref, Range},
     rc::Rc,
     sync::Arc,
@@ -14,7 +13,7 @@ use editor::{
 };
 use gpui::{
     App, Bounds, Context, Font, Hsla, Pixels, ShapedLine, SharedString, Size, TextAlign, TextRun,
-    TransformationMatrix, Window, point, px, size,
+    Window, point, px, size,
 };
 use multi_buffer::{Anchor, MultiBufferRow, MultiBufferSnapshot, ToPoint as _};
 use theme::ActiveTheme as _;
@@ -27,6 +26,7 @@ use super::{
 use crate::{
     BlockRenderKind, LivePreviewAddon, MarkerSet, MathCache, MathEntry,
     callout_title::Marks,
+    formula_ink::FormulaInk,
     level_text,
     question_strip::{Piece, Word, words},
 };
@@ -308,8 +308,7 @@ enum NamePiece {
     /// In the colour of all names, and in that of the one at hand.
     Text([ShapedLine; 2]),
     Formula {
-        svg: Arc<[u8]>,
-        path: SharedString,
+        ink: FormulaInk,
         size: Size<Pixels>,
         above_baseline: Pixels,
     },
@@ -424,22 +423,12 @@ impl Name {
                         .log_err();
                     }
                     NamePiece::Formula {
-                        svg,
-                        path,
+                        ink,
                         size,
                         above_baseline,
                     } => {
                         let origin = point(left + *x, baseline - *above_baseline);
-                        window
-                            .paint_svg(
-                                Bounds::new(origin, *size),
-                                path.clone(),
-                                Some(svg),
-                                TransformationMatrix::default(),
-                                color,
-                                cx,
-                            )
-                            .log_err();
+                        ink.paint(Bounds::new(origin, *size), color, window, cx);
                     }
                 }
             }
@@ -492,7 +481,7 @@ fn name_pieces(
                     .try_global::<MathCache>()
                     .and_then(|cache| cache.entries.get(key));
                 let Some(MathEntry::Ready {
-                    svg,
+                    ink,
                     baseline_fraction,
                     width_em,
                     height_em,
@@ -504,11 +493,8 @@ fn name_pieces(
                     return NamePiece::Text(shaped(&key.source, &set_by.font, set_by, window));
                 };
                 let em = set_by.font_size * look.formula_scale(cx);
-                let mut hasher = collections::FxHasher::default();
-                svg.hash(&mut hasher);
                 NamePiece::Formula {
-                    svg: svg.clone(),
-                    path: SharedString::from(format!("chapter-name-{}", hasher.finish())),
+                    ink: ink.clone(),
                     size: size(em * *width_em, em * *height_em),
                     above_baseline: em * *height_em * (1. - baseline_fraction),
                 }

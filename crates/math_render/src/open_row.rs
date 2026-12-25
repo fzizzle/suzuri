@@ -10,7 +10,8 @@ use std::{borrow::Cow, ops::Range};
 use ratex_types::{DisplayItem, display_item::DisplayList};
 
 use crate::{
-    EDGE_EM, GLYPH_WEIGHT_EM, MathStyle, MathTheme,
+    EDGE_EM, GLYPH_WEIGHT_EM, Ink, MathStyle, MathTheme,
+    colors::ink_of,
     cover_rows::{Token, Tokens, rows_of_whole},
     sign_places::{SignPlace, draw_signs, extent},
     svg_of,
@@ -350,28 +351,30 @@ impl DrawnRow {
 
     /// The picture without the sign that is lit, and one of that sign alone. Both
     /// have the size of the whole.
-    pub fn svg(&self, lit: Option<Range<usize>>) -> (String, Option<String>) {
+    pub fn ink(&self, lit: Option<Range<usize>>) -> (Ink, Option<String>) {
         let lit = lit.and_then(|lit| self.signs.iter().find(|sign| sign.source == lit));
-        let picture = |is_wanted: &dyn Fn(usize) -> bool| {
-            let list = DisplayList {
-                items: self
-                    .list
-                    .items
-                    .iter()
-                    .enumerate()
-                    .filter(|(index, item)| is_wanted(*index) && !is_hidden(item))
-                    .map(|(_, item)| item.clone())
-                    .collect(),
-                ..self.list
-            };
-            svg_of(&list, &self.theme, GLYPH_WEIGHT_EM)
+        let part = |is_wanted: &dyn Fn(usize) -> bool| DisplayList {
+            items: self
+                .list
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(index, item)| is_wanted(*index) && !is_hidden(item))
+                .map(|(_, item)| item.clone())
+                .collect(),
+            ..self.list
         };
+        let ink = |list: DisplayList| ink_of(&list, &self.theme, GLYPH_WEIGHT_EM);
         match lit {
             Some(sign) => (
-                picture(&|index| !sign.items.contains(&index)),
-                Some(picture(&|index| sign.items.contains(&index))),
+                ink(part(&|index| !sign.items.contains(&index))),
+                Some(svg_of(
+                    &part(&|index| sign.items.contains(&index)),
+                    &self.theme,
+                    GLYPH_WEIGHT_EM,
+                )),
             ),
-            None => (picture(&|_| true), None),
+            None => (ink(part(&|_| true)), None),
         }
     }
 
@@ -1108,8 +1111,8 @@ mod tests {
                 .is_some_and(|caret| caret.bottom_em < 0.)
         );
         assert_eq!(
-            drawn.svg(None).0.matches("<path").count(),
-            draw(row, None).svg(None).0.matches("<path").count()
+            drawn.ink(None).0.svg.matches("<path").count(),
+            draw(row, None).ink(None).0.svg.matches("<path").count()
         );
         assert!(drawn.is_of(row, Some(cursor)));
         assert!(!drawn.is_of(row, None));
@@ -1122,11 +1125,11 @@ mod tests {
         let lit = drawn.sign_before(6).expect("the minus ends there");
         assert_eq!(&row[lit.clone()], "-");
         let paths = |svg: &str| svg.matches("<path").count() + svg.matches("<rect").count();
-        let whole = drawn.svg(None).0;
-        let (rest, lit) = drawn.svg(Some(lit));
+        let whole = drawn.ink(None).0.svg;
+        let (rest, lit) = drawn.ink(Some(lit));
         let lit = lit.expect("the minus");
         assert_eq!(paths(&lit), 1);
-        assert_eq!(paths(&rest) + 1, paths(&whole));
+        assert_eq!(paths(&rest.svg) + 1, paths(&whole));
     }
 
     #[test]
@@ -1182,7 +1185,7 @@ mod tests {
         // With the cursor at the end of `\fra`, the unfinished word is left out rather than drawn
         // as code letters.
         let half = draw(r"&= \fra", Some(7));
-        assert_eq!(half.svg(None).0, draw("&= ", Some(3)).svg(None).0);
+        assert_eq!(half.ink(None).0, draw("&= ", Some(3)).ink(None).0);
     }
 
     #[test]

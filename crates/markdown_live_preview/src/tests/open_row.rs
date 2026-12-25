@@ -1131,3 +1131,35 @@ async fn test_all_rows_are_back_when_a_sheet_is_lifted(cx: &mut TestAppContext) 
     assert_eq!(open.map(|open| (open.row, open.is_drawn)), Some((1, true)));
     assert_eq!(rows_above_the_text_below(&mut cx), whole);
 }
+
+#[gpui::test]
+async fn test_an_open_row_keeps_its_colors(cx: &mut TestAppContext) {
+    let formula = "\n\\begin{aligned}\na &= \\color{red}{b} \\\\\n\
+                   &= \\color{blue}{c} + d\n\\end{aligned}\n";
+    let mut cx = open(&note(formula), cx).await;
+    super::formula_ink::turn_page(0x121314, 0xe4e3ec, &mut cx);
+    settle(&mut cx);
+    let page = cx.update(|_, cx| page_colors(cx));
+    let color = |color| suzuri_ink::readable(gpui::rgb(color).into(), 1., page.ground, 4.5);
+    let (red, blue) = (color(0xff0000), color(0x0000ff));
+    let painted = super::formula_ink::painted(&mut cx);
+    assert!(
+        super::formula_ink::is_painted(red, &painted)
+            && super::formula_ink::is_painted(blue, &painted)
+    );
+
+    // The row at hand is a picture of its own, and the other one a strip of the whole.
+    let (x, y, _) = signs(formula, &mut cx)[0];
+    let bounds = formula_bounds(formula, &mut cx);
+    click(
+        bounds.origin + gpui::point(bounds.size.width * x, bounds.size.height * y),
+        &mut cx,
+    );
+    settle(&mut cx);
+    assert!(now(&mut cx).is_some());
+    let painted = super::formula_ink::painted(&mut cx);
+    assert!(
+        super::formula_ink::is_painted(red, &painted)
+            && super::formula_ink::is_painted(blue, &painted)
+    );
+}

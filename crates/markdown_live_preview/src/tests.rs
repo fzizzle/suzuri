@@ -25,6 +25,7 @@ mod comments;
 mod drawings;
 mod edge;
 mod equation_numbers;
+mod formula_ink;
 mod frames_page;
 mod heights;
 mod lamp_cost;
@@ -5203,7 +5204,10 @@ async fn test_repeated_callouts_with_long_display_math_settle_in_one_frame(
                 baseline_fraction: 0.5,
                 width_em: 2.,
                 height_em: 1.,
-                svg: Arc::from(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec()),
+                ink: FormulaInk::new(
+                    "<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_string(),
+                    None,
+                ),
                 number_mismatch: None,
                 unknown: None,
                 rows: Arc::from([]),
@@ -5302,7 +5306,10 @@ async fn test_callout_grows_for_a_tall_inline_formula(cx: &mut TestAppContext) {
             baseline_fraction: 0.5,
             width_em: 1.,
             height_em: 4.,
-            svg: Arc::from(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec()),
+            ink: FormulaInk::new(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_string(),
+                None,
+            ),
             number_mismatch: None,
             unknown: None,
             rows: Arc::from([]),
@@ -10935,7 +10942,7 @@ fn test_math_eviction_preserves_shared_results_until_the_last_reader_leaves() {
     cache.entries.insert(
         key.clone(),
         MathEntry::Ready {
-            svg: Arc::from(vec![0u8; INACTIVE_MATH_BYTES]),
+            ink: FormulaInk::new(" ".repeat(INACTIVE_MATH_BYTES), None),
             width_em: 1.,
             height_em: 1.,
             baseline_fraction: 0.,

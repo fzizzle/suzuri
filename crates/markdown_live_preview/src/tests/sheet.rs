@@ -997,7 +997,12 @@ async fn test_typing_in_a_covered_derivation_keeps_all_of_its_drawing(cx: &mut T
                 .find(|block| matches!(block.kind, BlockRenderKind::Math { .. }))
                 .expect("the formula");
             let drawing = formula.last_drawing.lock();
-            drawing.as_ref().expect("it was drawn").svg.clone()
+            drawing
+                .as_ref()
+                .expect("it was drawn")
+                .ink
+                .text_svg()
+                .clone()
         })
     };
     let whole = drawing(&mut cx);

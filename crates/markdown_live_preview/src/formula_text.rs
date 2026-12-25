@@ -154,7 +154,7 @@ pub fn display_formula(latex: &SharedString, column: TextColumn, color: Hsla) ->
             .and_then(|cache| cache.entries.get(&key))
         {
             Some(MathEntry::Ready {
-                svg,
+                ink,
                 width_em,
                 height_em,
                 numbers,
@@ -162,7 +162,7 @@ pub fn display_formula(latex: &SharedString, column: TextColumn, color: Hsla) ->
             }) => {
                 let width_em = &numbers.map_or(*width_em, |numbers| numbers.right_em);
                 let drawing = FormulaDrawing {
-                    svg: svg.clone(),
+                    ink: ink.clone(),
                     width_em: *width_em,
                     height_em: *height_em,
                     numbers: None,
@@ -226,7 +226,7 @@ pub fn formula_sizes(texts: &[&FormulaText], display: &[SharedString], cx: &App)
 
 /// A formula as it has been typeset, for a layer that moves it.
 pub struct CachedFormula {
-    pub svg: Arc<[u8]>,
+    pub ink: FormulaInk,
     /// Its size in shares of the font size, before [`formula_scale`] is applied.
     ///
     /// [`formula_scale`]: reading::measures::formula_scale
@@ -240,13 +240,13 @@ pub fn cached_display_formula(latex: &str, cx: &App) -> Option<CachedFormula> {
     let key = math_key(latex, MathStyle::Display)?;
     match cx.try_global::<MathCache>()?.entries.get(&key)? {
         MathEntry::Ready {
-            svg,
+            ink,
             width_em,
             height_em,
             numbers,
             ..
         } => Some(CachedFormula {
-            svg: svg.clone(),
+            ink: ink.clone(),
             width_em: numbers.map_or(*width_em, |numbers| numbers.right_em),
             height_em: *height_em,
         }),

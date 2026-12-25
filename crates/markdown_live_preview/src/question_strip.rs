@@ -672,7 +672,7 @@ pub(crate) fn draw_piece(
                     .and_then(|cache| cache.entries.get(&key))
                 {
                     Some(MathEntry::Ready {
-                        svg: document,
+                        ink,
                         baseline_fraction,
                         width_em,
                         height_em,
@@ -689,13 +689,7 @@ pub(crate) fn draw_piece(
                         div()
                             .pt(layout.pad_top)
                             .pb(layout.pad_bottom)
-                            .child(
-                                svg()
-                                    .data(document)
-                                    .text_color(color)
-                                    .h(layout.height)
-                                    .w(layout.width),
-                            )
+                            .child(ink.element(color, cx).h(layout.height).w(layout.width))
                             .into_any_element()
                     }
                     _ => div()

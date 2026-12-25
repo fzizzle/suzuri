@@ -46,7 +46,7 @@ const ALL_CALLOUT_KINDS: [CalloutKind; 13] = [
     CalloutKind::Quote,
 ];
 
-fn themed(base: &Theme, ground: u32, ink: u32) -> Arc<Theme> {
+pub(super) fn themed(base: &Theme, ground: u32, ink: u32) -> Arc<Theme> {
     let mut theme = base.clone();
     let colors = &mut theme.styles.colors;
     let ground: Hsla = rgb(ground).into();

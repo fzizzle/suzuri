@@ -1,7 +1,7 @@
 //! The numbers of display formulas. On a line of its own a formula stands in the middle of the
 //! column, as it would without a number, and the number at the right edge of the column.
 
-use gpui::{Div, Hsla, Size, px, svg};
+use gpui::{Div, Hsla, Size, px};
 use math_render::{EDGE_EM, NUMBER_GAP_EM, NumbersPlace};
 use ui::prelude::*;
 
@@ -114,10 +114,11 @@ impl FormulaDrawing {
         stand: Stand,
         color: Hsla,
         selector: impl FnOnce() -> String + 'static,
+        cx: &App,
     ) -> (AnyElement, Option<NumbersAtEdge>) {
         let em = |length: f32| size.width * (length / self.width_em);
         let picture = |width_em, scale| {
-            let picture = svg().data(&self.svg).text_color(color);
+            let picture = self.ink.element(color, cx);
             picture.h(size.height / scale).w(em(width_em) / scale)
         };
         let Some(place) = self.numbers else {

@@ -3,20 +3,13 @@
 //! The rows nobody touched are strips of the picture from before. The open row, and each that was
 //! open, is a picture of its own on the same axis. A key so draws one row and not all of them.
 
-use std::{
-    cell::Cell,
-    hash::{DefaultHasher, Hash as _, Hasher as _},
-    ops::Range,
-    rc::Rc,
-    sync::Arc,
-    time::Instant,
-};
+use std::{cell::Cell, ops::Range, rc::Rc, time::Instant};
 
 use editor::{Editor, SelectionEffects, display_map::BlockContext, scroll::Autoscroll};
 use gpui::{
-    AnyElement, App, Bounds, Context, CursorStyle, Focusable as _, Hsla, MouseButton,
-    MouseDownEvent, MouseMoveEvent, Pixels, Point, ShapedLine, SharedString, TextAlign, TextRun,
-    WeakEntity, Window, canvas, point, px, size, svg,
+    AnyElement, App, Bounds, Context, CursorStyle, Focusable as _, MouseButton, MouseDownEvent,
+    MouseMoveEvent, Pixels, Point, ShapedLine, SharedString, Svg, TextAlign, TextRun, WeakEntity,
+    Window, canvas, point, px, size,
 };
 use math_render::{DrawnRow, EDGE_EM, NumbersPlace, RowKind, RowPlace};
 use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _};
@@ -30,7 +23,9 @@ use crate::{
     LivePreviewAddon, MathCache, MathEntry,
     column::TextRoom,
     equation_numbers::{formula_left, least_width_em, room_for_formula},
-    fit_display_math, page,
+    fit_display_math,
+    formula_ink::FormulaInk,
+    page,
     reading::page::Look,
 };
 
@@ -168,49 +163,29 @@ impl Clock {
     }
 }
 
-struct Picture {
-    svg: Arc<[u8]>,
-    path: SharedString,
-}
-
-impl Picture {
-    fn new(svg: String) -> Self {
-        let svg = Arc::<[u8]>::from(svg.into_bytes());
-        let path = path_of(&svg);
-        Self { svg, path }
-    }
-}
-
-/// What `gpui::Svg::data` calls a picture, to be able to throw it away.
-pub(super) fn path_of(svg: &[u8]) -> SharedString {
-    let mut hasher = DefaultHasher::new();
-    svg.hash(&mut hasher);
-    format!("__binary_svg__{}", hasher.finish()).into()
-}
-
 /// The open row, or one that was open, as it was drawn last.
 pub(super) struct RowPictures {
     drawing: Rc<DrawnRow>,
     lit: Option<Range<usize>>,
-    rest: Picture,
-    lit_sign: Option<Picture>,
+    rest: FormulaInk,
+    lit_sign: Option<FormulaInk>,
 }
 
 impl RowPictures {
     fn new(drawing: Rc<DrawnRow>, lit: Option<Range<usize>>) -> Self {
-        let (rest, lit_sign) = drawing.svg(lit.clone());
+        let (rest, lit_sign) = drawing.ink(lit.clone());
         Self {
             drawing,
             lit,
-            rest: Picture::new(rest),
-            lit_sign: lit_sign.map(Picture::new),
+            rest: rest.into(),
+            lit_sign: lit_sign.map(|sign| FormulaInk::new(sign, None)),
         }
     }
 
     pub(super) fn paths(&self) -> Vec<SharedString> {
         std::iter::once(&self.rest)
             .chain(&self.lit_sign)
-            .map(|picture| picture.path.clone())
+            .flat_map(FormulaInk::paths)
             .collect()
     }
 }
@@ -757,11 +732,9 @@ impl OpenFormula {
                         .iter()
                         .map(|sign| (sign, colors.text_accent)),
                 );
-                for (picture, color) in layers {
+                for (ink, color) in layers {
                     content.push(
-                        svg()
-                            .data(&picture.svg)
-                            .text_color(color)
+                        ink.element(color, cx)
                             .absolute()
                             .left(left + em * row.x_em)
                             .top(baseline + em * drawing.picture_top_em)
@@ -778,13 +751,11 @@ impl OpenFormula {
             .map_or(self.base.width_em, |numbers| numbers.right_em);
         let full = size(picture_width_em, self.base.height_em);
         let color = colors.editor_foreground;
-        content.extend(
-            strips.into_iter().map(|(part, at)| {
-                strip(&self.base.svg, full, part, at, em, color).into_any_element()
-            }),
-        );
+        content.extend(strips.into_iter().map(|(part, at)| {
+            strip(self.base.ink.element(color, cx), full, part, at, em).into_any_element()
+        }));
         content.extend(number_strips.into_iter().map(|(part, at)| {
-            strip(&self.base.svg, full, part, at, em, color)
+            strip(self.base.ink.element(color, cx), full, part, at, em)
                 .debug_selector(|| "open-row-number".into())
                 .into_any_element()
         }));
@@ -936,7 +907,7 @@ impl OpenFormula {
         }
         if motion.placed.as_ref().is_some_and(|placed| placed.em != em) {
             // The window keeps a picture once for every size it was drawn in.
-            motion.thrown_away.push(path_of(&self.base.svg));
+            motion.thrown_away.extend(self.base.ink.paths());
             for row in &self.rows {
                 if let Some(pictures) = row.pictures.borrow().as_ref() {
                     motion.thrown_away.extend(pictures.paths());
@@ -1095,12 +1066,11 @@ enum Whole {
 
 /// A part of a picture, whose left top is drawn `at`.
 fn strip(
-    picture: &Arc<[u8]>,
+    picture: Svg,
     full: gpui::Size<f32>,
     part: Bounds<f32>,
     at: Point<Pixels>,
     em: Pixels,
-    color: Hsla,
 ) -> Div {
     div()
         .absolute()
@@ -1110,9 +1080,7 @@ fn strip(
         .h(em * part.size.height)
         .overflow_hidden()
         .child(
-            svg()
-                .data(picture)
-                .text_color(color)
+            picture
                 .absolute()
                 .left(em * -part.origin.x)
                 .top(em * -part.origin.y)

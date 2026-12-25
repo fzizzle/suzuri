@@ -33,7 +33,7 @@ use gpui::{
     Action, App, AppContext as _, ClipboardItem, Context, Edges, ElementId, Empty, Entity,
     Focusable as _, Font, FontWeight, HighlightStyle, Hsla, ImageSource, IntoElement, MouseButton,
     MouseDownEvent, Resource, RetainAllImageCache, SharedString, SharedUri, StrikethroughStyle,
-    Subscription, TextStyleRefinement, UnderlineStyle, WeakEntity, Window, actions, rems, svg,
+    Subscription, TextStyleRefinement, UnderlineStyle, WeakEntity, Window, actions, rems,
 };
 use language::{
     Buffer, Capability, Language, LanguageName, LanguageRegistry, Selection, SelectionGoal,
@@ -61,6 +61,7 @@ pub use book_picture::only_picture;
 use callout_title::CalloutTitle;
 use cell_text::{CellSegment, split_cell_math};
 use column::TextRoom;
+use formula_ink::FormulaInk;
 pub use formula_text::{
     CachedFormula, FormulaSizes, FormulaText, TextPart, cached_display_formula, display_formula,
     formula_sizes, set_layer_formulas,
@@ -5010,9 +5011,9 @@ enum MathEntry {
     /// A background render is in flight; callers show the LaTeX source.
     Pending,
     Ready {
-        /// The formula as an SVG document, handed to `svg()` so that gpui
-        /// rasterizes it at the size it is actually drawn.
-        svg: Arc<[u8]>,
+        /// The formula as SVG documents, which gpui rasterizes at the size it is
+        /// actually drawn.
+        ink: FormulaInk,
         /// Fraction of the formula's height that sits below the text baseline.
         baseline_fraction: f32,
         /// Width of the formula in ems, used to size the element so it takes
@@ -5077,7 +5078,7 @@ impl MathCache {
     fn retire(&mut self, key: &MathKey) {
         let bytes = key.source.len()
             + match self.entries.get(key) {
-                Some(MathEntry::Ready { svg, .. }) => svg.len(),
+                Some(MathEntry::Ready { ink, .. }) => ink.len(),
                 Some(MathEntry::Failed { message }) => message.len(),
                 // The queue and the completion path discard abandoned jobs.
                 Some(MathEntry::Pending) | None => return,
@@ -5214,7 +5215,7 @@ fn render_math_entry(key: &MathKey) -> MathEntry {
             rows: rendered.rows.into(),
             first_row: Arc::new(rendered.first_row),
             numbers: rendered.numbers,
-            svg: Arc::from(rendered.svg.into_bytes()),
+            ink: FormulaInk::new(rendered.svg, rendered.colored),
             number_mismatch: math_render::check_numbers(&key.source)
                 .map(|mismatch| mismatch.description().into()),
         },
@@ -5669,7 +5670,7 @@ fn fold_placeholder(
                         .and_then(|cache| cache.entries.get(&key))
                     {
                         Some(MathEntry::Ready {
-                            svg: document,
+                            ink,
                             baseline_fraction,
                             width_em,
                             height_em,
@@ -5698,10 +5699,8 @@ fn fold_placeholder(
                                     formula.aim(&editor, &range, event, window, cx)
                                 })
                                 .child(
-                                    svg()
+                                    ink.element(text_color, cx)
                                         .debug_selector(selector)
-                                        .data(document)
-                                        .text_color(text_color)
                                         .h(layout.height)
                                         .w(layout.width),
                                 )
@@ -7836,7 +7835,7 @@ fn render_cell_pieces(
                             .and_then(|cache| cache.entries.get(&key))
                         {
                             Some(MathEntry::Ready {
-                                svg: document,
+                                ink,
                                 baseline_fraction,
                                 width_em,
                                 height_em,
@@ -7878,10 +7877,8 @@ fn render_cell_pieces(
                                         )
                                     })
                                     .child(
-                                        svg()
+                                        ink.element(math_color, cx)
                                             .debug_selector(selector)
-                                            .data(document)
-                                            .text_color(math_color)
                                             .h(layout.height)
                                             .w(layout.width),
                                     )
@@ -11432,7 +11429,7 @@ fn render_math_block(
             .and_then(|cache| cache.entries.get(&key))
         {
             Some(MathEntry::Ready {
-                svg: document,
+                ink,
                 width_em,
                 height_em,
                 number_mismatch,
@@ -11441,7 +11438,7 @@ fn render_math_block(
                 ..
             }) if !held => {
                 let drawing = FormulaDrawing {
-                    svg: document.clone(),
+                    ink: ink.clone(),
                     width_em: *width_em,
                     height_em: *height_em,
                     numbers: *numbers,
@@ -11458,8 +11455,14 @@ fn render_math_block(
                     left: placed.map(|placed| placed.left),
                     scale,
                 };
-                let (element, numbers) =
-                    drawing.in_column(size, text_width, stand, text_color, formula.selector());
+                let (element, numbers) = drawing.in_column(
+                    size,
+                    text_width,
+                    stand,
+                    text_color,
+                    formula.selector(),
+                    cx,
+                );
                 let formula = formula.with_numbers(numbers.as_ref());
                 numbers_at_edge = numbers;
                 // Typing lifts the sheet, and then all of it was drawn last.
@@ -15368,6 +15371,7 @@ mod column;
 mod comments;
 mod diagram_tab;
 mod equation_numbers;
+mod formula_ink;
 mod formula_text;
 mod found_piece;
 mod frames_page;
