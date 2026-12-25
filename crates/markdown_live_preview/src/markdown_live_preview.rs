@@ -5226,7 +5226,11 @@ fn fold_placeholder(
             })
         }
         InlineKind::Footnote { label } => {
-            let label = label.clone();
+            // An answer that was kept (`suzuri_asked`) has a long name for the file, and
+            // a short one here.
+            let label = label
+                .strip_prefix("sz-ask-")
+                .map_or_else(|| label.clone(), |number| format!("?{number}").into());
             Arc::new(move |_, _, _| {
                 let label = label.clone();
                 at_editor_font_size(move |font_size, cx| {
