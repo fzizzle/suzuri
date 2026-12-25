@@ -1,21 +1,21 @@
 //! What the voice draws on the note a talk is about. It shows what it is told
 //! to and says what the student did. It knows no rules of the conversation.
 
-use std::{rc::Rc, time::Duration};
+use std::{ops::Range, rc::Rc, time::Duration};
 
 use editor::{Editor, EditorEvent, TextOverlayContext};
 use gpui::{
-    AnyElement, AnyWindowHandle, App, Bounds, Context, DispatchPhase, Entity, EventEmitter,
-    Focusable as _, HitboxBehavior, Hsla, InteractiveElement as _, IntoElement as _, MouseButton,
-    MouseDownEvent, ParentElement as _, Pixels, Point, ScrollHandle, SharedString, Styled as _,
-    Subscription, Task, WeakEntity, Window, canvas, div, point, px, size,
+    AnyElement, AnyWindowHandle, App, Bounds, Context, DispatchPhase, Entity, EntityId,
+    EventEmitter, Focusable as _, HitboxBehavior, Hsla, InteractiveElement as _, IntoElement as _,
+    MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, ScrollHandle, SharedString,
+    Styled as _, Subscription, Task, WeakEntity, Window, canvas, div, point, px, size,
 };
 use markdown_live_preview::{
-    LayerElements, LayerOwner, PageLayer, Thing, ThingKind, bounds_of, reading::is_reading,
-    set_layer_formulas, set_page_layer, text_column, thing_at, thing_containing, thing_nearest,
-    thing_of_attention,
+    LayerElements, LayerOwner, PageLayer, Thing, ThingKind, bounds_of, chosen_row,
+    reading::is_reading, set_layer_formulas, set_page_layer, text_column, thing_at,
+    thing_containing, thing_nearest, thing_of_attention,
 };
-use multi_buffer::{MultiBufferSnapshot, ToOffset as _, ToPoint as _};
+use multi_buffer::{Anchor, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
 use suzuri_voice::{claude_code::INSTALL_PAGE, context::Rows};
 use ui::{ActiveTheme as _, v_flex};
 use util::ResultExt as _;
@@ -138,6 +138,8 @@ struct Field {
 struct Subject {
     beside: Option<Thing>,
     clicked: Option<Thing>,
+    /// The row that was chosen when this was last drawn. The arrows choose one too.
+    chosen: Option<Thing>,
     pointed_at: Option<Thing>,
     /// Finding a thing reads the whole note, so it is done only after something
     /// has happened, and in the frame that shows it.
@@ -185,7 +187,12 @@ impl TalkView {
     }
 
     fn hang_layer(&self, note: &Entity<Editor>, is_needed: bool, cx: &mut Context<Self>) {
-        let layer = is_needed.then(|| Rc::new(TalkLayer(cx.weak_entity())) as Rc<dyn PageLayer>);
+        let layer = is_needed.then(|| {
+            Rc::new(TalkLayer {
+                view: cx.weak_entity(),
+                note: note.entity_id(),
+            }) as Rc<dyn PageLayer>
+        });
         note.update(cx, |note, cx| {
             set_page_layer(note, LayerOwner::Voice, layer, cx)
         });
@@ -398,6 +405,7 @@ impl TalkView {
         let note = self.note()?;
         if self.line.look().is_some()
             && !self.subject.is_stale
+            && !self.is_choice_new(&note, cx)
             && let Some(beside) = &self.subject.beside
             // Until the page has settled it can be scrolled away.
             && bounds_of(&note, beside, cx).is_some()
@@ -912,14 +920,50 @@ impl TalkView {
             }
         }
         // A click puts the cursor where it was made. Once the cursor goes on
-        // from there, the click is what the student was at before.
+        // from there, the click is what the student was at before. A chosen row
+        // says nothing of the cursor: until the button is let go, it is the one
+        // from before the click.
         if std::mem::take(&mut subject.has_cursor_moved)
+            && chosen_row(note.read(cx)).is_none()
             && let Some(clicked) = &subject.clicked
             && let Some(attention) = thing_of_attention(note, cx)
             && !overlap(clicked, &attention, &text_of(note, cx))
         {
             subject.clicked = None;
         }
+    }
+
+    /// Whether another row is chosen than when this was last drawn, or none any
+    /// more. The note says nothing when that happens, but it is drawn again.
+    fn is_choice_new(&self, note: &Entity<Editor>, cx: &App) -> bool {
+        match (&self.subject.chosen, chosen_row(note.read(cx))) {
+            (Some(before), Some(chosen)) => !before.is_same(chosen, &text_of(note, cx)),
+            (before, chosen) => before.is_some() || chosen.is_some(),
+        }
+    }
+
+    /// A row that is chosen now is what the student was at last, also once it is
+    /// let go.
+    fn follow_choice(&mut self, note: &Entity<Editor>, cx: &App) {
+        if !self.is_choice_new(note, cx) {
+            return;
+        }
+        let chosen = chosen_row(note.read(cx)).cloned();
+        if chosen.is_some() {
+            self.subject.clicked = chosen.clone();
+        }
+        self.subject.chosen = chosen;
+        self.subject.is_stale = true;
+    }
+
+    /// Whether the line is seen beside something at `range` of the note it is on.
+    fn is_line_beside(&self, range: &Range<Anchor>, text: &MultiBufferSnapshot, cx: &App) -> bool {
+        let now = cx.background_executor().now();
+        self.line.at(now, cx.reduce_motion()).is_some()
+            && self.subject.beside.as_ref().is_some_and(|beside| {
+                beside.range.start.to_offset(text) < range.end.to_offset(text)
+                    && range.start.to_offset(text) < beside.range.end.to_offset(text)
+            })
     }
 
     /// Finds what the line lies beside. Returns whether that is another thing
@@ -943,6 +987,7 @@ impl TalkView {
         cx: &mut Context<Self>,
     ) -> Option<LineDrawing> {
         let now = cx.background_executor().now();
+        self.follow_choice(note, cx);
         let is_stale = std::mem::take(&mut self.subject.is_stale);
         if is_stale {
             self.keep_up(note, cx);
@@ -1171,7 +1216,11 @@ fn found_again(note: &Entity<Editor>, thing: Thing, cx: &App) -> Option<Thing> {
     }
 }
 
-struct TalkLayer(WeakEntity<TalkView>);
+struct TalkLayer {
+    view: WeakEntity<TalkView>,
+    /// The note it hangs on, which is not always the one with the line.
+    note: EntityId,
+}
 
 impl PageLayer for TalkLayer {
     fn draw(
@@ -1181,14 +1230,27 @@ impl PageLayer for TalkLayer {
         window: &mut Window,
         cx: &mut App,
     ) -> LayerElements {
-        self.0
+        self.view
             .update(cx, |view, cx| view.draw(page, note, window, cx))
             .log_err()
             .unwrap_or_default()
     }
 
+    fn has_line_beside(
+        &self,
+        range: &Range<Anchor>,
+        snapshot: &MultiBufferSnapshot,
+        cx: &App,
+    ) -> bool {
+        self.view.upgrade().is_some_and(|view| {
+            let view = view.read(cx);
+            let line_on = view.note.as_ref().map(|note| note.entity_id());
+            line_on == Some(self.note) && view.is_line_beside(range, snapshot, cx)
+        })
+    }
+
     fn dismiss(&self, _: &mut Window, cx: &mut App) -> bool {
-        self.0
+        self.view
             .update(cx, |view, cx| view.dismiss(cx))
             .log_err()
             .unwrap_or_default()
@@ -1209,12 +1271,12 @@ fn is_in(note: &Entity<Editor>, thing: &Thing, rows: &[Rows], cx: &App) -> bool 
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::Cell, ops::Range, time::Duration};
+    use std::{cell::Cell, time::Duration};
 
     use editor::SelectionEffects;
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
     use markdown_live_preview::reading::ToggleReadingMode;
-    use multi_buffer::{Anchor, MultiBufferOffset};
+    use multi_buffer::MultiBufferOffset;
 
     use super::*;
     use crate::{
@@ -1494,6 +1556,106 @@ mod tests {
         }
         let text = note.read_with(cx, |note, cx| note.text(cx));
         assert_eq!(text, NOTE, "a click on a page changes nothing");
+    }
+
+    /// The line beside the row that a key means, which has the colour of links.
+    fn row_line(cx: &mut VisualTestContext) -> Option<Bounds<Pixels>> {
+        cx.update(|window, cx| {
+            let color = cx.theme().colors().text_accent;
+            let scale = window.scale_factor();
+            let quads = window.painted_quads().into_iter();
+            quads
+                .filter(|quad| {
+                    let painted = quad.background.as_solid();
+                    painted.is_some_and(|it| it.a > 0. && it.alpha(color.a) == color)
+                })
+                .map(|quad| quad.bounds.map(|value| px(value.0 / scale)))
+                .find(|bounds| bounds.size.width == px(2.))
+        })
+    }
+
+    #[gpui::test]
+    async fn test_there_is_one_line_beside_a_chosen_row(cx: &mut TestAppContext) {
+        let (desk, note, cx) = open(NOTE, cx).await;
+        cx.update(|_, cx| {
+            let path = settings::DEFAULT_KEYMAP_PATH;
+            let keys = settings::KeymapFile::load_asset_allow_partial_failure(path, cx);
+            cx.bind_keys(keys.expect("the keymap is read"));
+        });
+        cx.simulate_resize(size(px(1400.), px(900.)));
+        cx.dispatch_action(ToggleReadingMode);
+        draw(cx);
+        let chosen = |cx: &mut VisualTestContext| {
+            cx.read(|cx| {
+                let row = chosen_row(note.read(cx))?;
+                let text = text_of(&note, cx);
+                let row = text.text_for_range(row.range.clone()).collect::<String>();
+                Some(row.trim_end_matches("\\\\").trim().to_string())
+            })
+        };
+        click_on("a &= b", &note, cx);
+        rest(cx);
+        assert!(row_line(cx).is_some());
+
+        // Never both in one frame, from here on.
+        let follow = |cx: &mut VisualTestContext| {
+            let mut frames_with_none = 0;
+            for _ in 0..40 {
+                wait(FRAME, cx);
+                let lines = (row_line(cx), line(&desk, cx));
+                assert!(lines.0.is_none() || lines.1.is_none(), "{lines:?}");
+                frames_with_none += usize::from(lines == (None, None));
+            }
+            assert!(frames_with_none <= 1, "{frames_with_none}");
+        };
+        desk.start(&note, cx);
+        look(LineLook::Listening, &desk, cx);
+        follow(cx);
+        assert_beside("a &= b", &desk, &note, cx);
+
+        // The arrows and the mouse choose as ever, and the line goes along.
+        cx.simulate_keystrokes("down");
+        let row = thing("&= c + d", &note, cx);
+        let meant = this(&desk, cx).expect("there is something to talk about");
+        assert!(cx.read(|cx| meant.is_same(&row, &text_of(&note, cx))));
+        follow(cx);
+        assert_eq!(chosen(cx).as_deref(), Some("&= c + d"));
+        assert_beside("&= c + d", &desk, &note, cx);
+        click_on("a &= b", &note, cx);
+        follow(cx);
+        assert_eq!(chosen(cx).as_deref(), Some("a &= b"));
+        assert_beside("a &= b", &desk, &note, cx);
+
+        // What Claude points at is somewhere else: then both say something.
+        let last = thing("The last", &note, cx);
+        desk.update_view(cx, |view, _, cx| view.point_at(Some(last), cx));
+        look(LineLook::Speaking, &desk, cx);
+        rest(cx);
+        assert_beside("The last", &desk, &note, cx);
+        let beside = row_line(cx).expect("the row that a key means");
+        let row = bounds("a &= b", &note, cx);
+        assert!(beside.top() < row.bottom() && row.top() < beside.bottom());
+        look(LineLook::Listening, &desk, cx);
+        follow(cx);
+        assert_beside("a &= b", &desk, &note, cx);
+
+        // The talk is over, and the row has its line again.
+        desk.update_view(cx, |view, _, cx| view.set_look(None, cx));
+        follow(cx);
+        assert!(line(&desk, cx).is_none() && row_line(cx).is_some());
+
+        // A row that is let go is still what the student was at.
+        look(LineLook::Listening, &desk, cx);
+        rest(cx);
+        cx.simulate_keystrokes("down");
+        cx.update(|_, cx| {
+            note.update(cx, |note, cx| {
+                markdown_live_preview::let_go_of_row(note, cx);
+            })
+        });
+        rest(cx);
+        assert_eq!(chosen(cx), None);
+        assert_beside("&= c + d", &desk, &note, cx);
     }
 
     #[gpui::test]

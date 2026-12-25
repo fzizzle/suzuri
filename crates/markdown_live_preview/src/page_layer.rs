@@ -113,6 +113,18 @@ pub trait PageLayer: 'static {
         RowLine::Free
     }
 
+    /// Whether it has a line of its own beside something at `range` now. Then that shows which row
+    /// a key means, and the line that does so otherwise is not drawn. The mouse and the arrows go
+    /// on as they do. As with [`PageLayer::row_line`], look only at the layer's own state.
+    fn has_line_beside(
+        &self,
+        _range: &Range<Anchor>,
+        _snapshot: &MultiBufferSnapshot,
+        _cx: &App,
+    ) -> bool {
+        false
+    }
+
     /// What it has drawn in the margin of the page, in the window, for a layer above to stand
     /// clear of. See [`drawn_beside`].
     fn drawn_beside(&self, _cx: &App) -> Vec<gpui::Bounds<Pixels>> {
@@ -213,6 +225,18 @@ pub(crate) fn row_line(editor: &Editor, cx: &App) -> RowLine {
         .map(|layer| layer.row_line(cx))
         .max()
         .unwrap_or_default()
+}
+
+/// Whether a layer has a line of its own beside a row, see [`PageLayer::has_line_beside`].
+pub(crate) fn has_line_beside(
+    editor: &Editor,
+    range: &Range<Anchor>,
+    snapshot: &MultiBufferSnapshot,
+    cx: &App,
+) -> bool {
+    layers(editor)
+        .lowest_first()
+        .any(|layer| layer.has_line_beside(range, snapshot, cx))
 }
 
 /// Where the layer of `owner` stands in the margin, see [`PageLayer::drawn_beside`]. No view of
