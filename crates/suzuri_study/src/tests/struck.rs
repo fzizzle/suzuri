@@ -256,6 +256,77 @@ async fn tab_goes_on_to_what_belongs_to_no_term(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn the_row_closes_before_what_is_from_elsewhere_comes(cx: &mut TestAppContext) {
+    let start = note().find(BALANCE).expect("the note has this row");
+    let source = super::elsewhere::source_at(2, start..start + BALANCE.len(), cx);
+    let mut desk = wide(cx).await;
+    desk.at_row_under("The whole balance:", 300.);
+    desk.look();
+    assert_eq!(desk.reasons().len(), 7);
+    let furthest = |desk: &mut Desk| {
+        let signs = desk.signs();
+        let furthest = signs
+            .iter()
+            .fold(0_f32, |all, sign| all.max(sign.0.x.abs()));
+        (!signs.is_empty()).then_some(furthest)
+    };
+    let open = furthest(&mut desk).expect("it is open");
+    assert!(open > 0.);
+    let mut before = open;
+
+    desk.press("tab");
+    assert_eq!(desk.reasons(), []);
+    for _ in 0..7 {
+        assert_eq!(source.borrow().shown, [], "not while the row is open");
+        let now = furthest(&mut desk).expect("it is drawn until it has closed");
+        assert!(now <= before);
+        before = now;
+        desk.wait(16);
+    }
+    let last = furthest(&mut desk).expect("it is nearly closed");
+    assert!(last < open * 0.2, "{last} of {open}");
+    desk.wait(16);
+    assert_eq!(source.borrow().shown, [Some(0)]);
+    assert_eq!(
+        furthest(&mut desk),
+        None,
+        "the row is that of the note again"
+    );
+    desk.press("tab");
+    assert_eq!(source.borrow().shown, [Some(0), Some(1)]);
+    desk.up("space");
+    desk.wait(1000);
+    assert!(desk.is_clear());
+
+    // Let go while it closes, it does not come any more.
+    desk.at_row_under("The whole balance:", 300.);
+    desk.look();
+    desk.press("tab");
+    desk.up("space");
+    desk.wait(1000);
+    assert_eq!(source.borrow().shown, [Some(0), Some(1), None, None]);
+    assert!(desk.is_clear());
+}
+
+#[gpui::test]
+async fn what_is_from_elsewhere_comes_after_all_that_the_row_needs(cx: &mut TestAppContext) {
+    let start = note().find(SHORT).expect("the note has this row");
+    let source = super::elsewhere::source_at(1, start..start + SHORT.len(), cx);
+    let mut desk = wide(cx).await;
+    desk.at_row_under("The short balance:", 300.);
+    desk.look();
+    assert_eq!(desk.reasons().len(), 2);
+    desk.press("tab");
+    desk.wait(600);
+    assert!(desk.card().is_some());
+    assert_eq!(source.borrow().shown, []);
+    desk.press("tab");
+    assert_eq!(source.borrow().shown, [Some(0)]);
+    desk.wait(600);
+    assert_eq!(desk.card(), None);
+}
+
+#[gpui::test]
 async fn without_room_above_the_reasons_hang_below(cx: &mut TestAppContext) {
     let mut desk = wide(cx).await;
     let row = desk.at_row_under("The short balance:", 0.);

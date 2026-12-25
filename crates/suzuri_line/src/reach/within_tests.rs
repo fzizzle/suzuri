@@ -308,6 +308,37 @@ async fn test_a_held_space_shows_each_thing_beside_its_line(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+async fn test_a_struck_row_closes_before_its_things_come(cx: &mut TestAppContext) {
+    let uses = r#"{"study": 1,
+        "rows": [{"row": "\\rho c \\left( @time{\\cancel{\\frac{\\partial T}{\\partial t}}} + \\cancel{u \\frac{\\partial T}{\\partial x}} + \\cancel{v \\frac{\\partial T}{\\partial y}} + \\cancel{w \\frac{\\partial T}{\\partial z}} \\right) = \\lambda \\left( \\frac{\\partial^2 T}{\\partial x^2} + \\cancel{\\frac{\\partial^2 T}{\\partial y^2}} + \\cancel{\\frac{\\partial^2 T}{\\partial z^2}} \\right) + @made{\\cancel{p}}"}],
+        "uses": [
+            {"from": "Nothing changes with time.", "name": "steady", "at": [{"at": "@time"}]},
+            {"from": "The brick makes no heat of its own.", "name": "no source", "at": [{"at": "@made"}]}
+        ]}"#;
+    let mut files = all_files();
+    files[0].1 = uses.into();
+    let mut desk = Desk::new(NOTE, &files, 1280., cx).await;
+    desk.rest_at(BALANCE);
+    assert_eq!(desk.ready(), THINGS);
+    let line = desk.line();
+    desk.hold();
+    assert_eq!(desk.shown(), None, "the reasons of the note come first");
+    assert_eq!(desk.drawn(), [""; 0]);
+    desk.press("tab");
+    desk.wait(50);
+    assert_eq!(desk.shown(), None, "the row has not closed yet");
+    desk.wait(700);
+    for thing in THINGS {
+        assert_eq!(desk.shown(), Some(thing));
+        assert_eq!(desk.line(), line);
+        desk.press("tab");
+        desk.wait(700);
+    }
+    desk.let_go();
+    assert_eq!(desk.drawn(), [""; 0]);
+}
+
+#[gpui::test]
 async fn test_the_page_comes_while_the_line_keeps_its_height(cx: &mut TestAppContext) {
     let mut desk = Desk::new(NOTE, &all_files(), 1280., cx).await;
     desk.rest_at(BALANCE);

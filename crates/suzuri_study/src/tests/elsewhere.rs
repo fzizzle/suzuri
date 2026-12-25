@@ -9,13 +9,13 @@ use crate::{Elsewhere, look_elsewhere};
 
 /// Has something for one line of a note, and writes down what it is asked.
 #[derive(Default)]
-struct Source {
+pub(super) struct Source {
     line: Range<usize>,
     ready: usize,
     revision: usize,
     prepared: Vec<Option<usize>>,
     /// None when it was told to go.
-    shown: Vec<Option<usize>>,
+    pub(super) shown: Vec<Option<usize>>,
     scrolled: Vec<f32>,
     draws: usize,
 }
@@ -76,8 +76,16 @@ impl Elsewhere for Other {
 
 fn source(ready: usize, begins: &str, cx: &mut TestAppContext) -> Rc<RefCell<Source>> {
     let start = NOTE.find(begins).expect("the note has this line");
+    source_at(ready, start..start + begins.len(), cx)
+}
+
+pub(super) fn source_at(
+    ready: usize,
+    line: Range<usize>,
+    cx: &mut TestAppContext,
+) -> Rc<RefCell<Source>> {
     let source = Rc::new(RefCell::new(Source {
-        line: start..start + begins.len(),
+        line,
         ready,
         ..Source::default()
     }));

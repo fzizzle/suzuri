@@ -6,7 +6,7 @@
 use markdown_live_preview::reading::show_text;
 
 use super::{
-    leans::{Lit, anchors, bounds_of_line},
+    leans::{CardLook, Lit, anchors, bounds_of_line, in_page},
     *,
 };
 use crate::Place;
@@ -148,6 +148,8 @@ pub(crate) struct FromElsewhere {
     thing: usize,
     /// How many there are while the key is down.
     count: usize,
+    /// Until a struck row has closed.
+    coming: Option<Task<()>>,
 }
 
 impl FromElsewhere {
@@ -352,6 +354,7 @@ impl NoteStudy {
         let Some(source) = self.from_elsewhere.source.clone() else {
             return Duration::ZERO;
         };
+        self.from_elsewhere.coming = None;
         if let Some(thing) = thing {
             self.from_elsewhere.thing = thing;
             cx.default_global::<Other>().shown_in = Some(cx.weak_entity());
@@ -378,6 +381,7 @@ impl NoteStudy {
     }
 
     pub(super) fn drop_from_elsewhere(&mut self, cx: &mut Context<Self>) {
+        self.from_elsewhere.coming = None;
         if let Some(source) = self.from_elsewhere.source.clone()
             && self.look.is_some()
         {
@@ -413,7 +417,18 @@ impl NoteStudy {
         cx: &mut Context<Self>,
     ) {
         let opened = if self.is_elsewhere() {
-            self.show_from_elsewhere(Some(0), cx);
+            self.from_elsewhere.thing = 0;
+            let former = self.look.as_ref().and_then(|look| look.former.as_ref());
+            if former.is_some_and(|former| former.closing.is_some()) && !cx.reduce_motion() {
+                // The line sets out from where its signs stand in the note.
+                self.from_elsewhere.coming = Some(cx.spawn(async move |note, cx| {
+                    cx.background_executor().timer(FORMER).await;
+                    note.update(cx, |note, cx| note.come_from_elsewhere(cx))
+                        .ok();
+                }));
+            } else {
+                self.come_from_elsewhere(cx);
+            }
             now
         } else if was_elsewhere {
             let lasts = self.show_from_elsewhere(None, cx);
@@ -440,6 +455,9 @@ impl NoteStudy {
 
     /// Enter. Returns false if nothing from elsewhere is shown.
     pub(super) fn go_elsewhere(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.from_elsewhere.coming.is_some() {
+            self.come_from_elsewhere(cx);
+        }
         let source = self
             .from_elsewhere
             .source
@@ -505,6 +523,31 @@ impl NoteStudy {
         let turned = look.former.as_ref().map_or(1., |former| {
             now.saturating_duration_since(former.at).as_secs_f32() / SWITCH.as_secs_f32()
         });
+        let study = self.study.clone();
+        let study = study.as_deref();
+        let layout = study.map(|study| Page::new(study, editor, cx));
+        let boxes = tinted_boxes(editor, cx);
+        let mut lit = Lit::default();
+        let mut reasons = Vec::new();
+        if let Some(former) = &mut look.former
+            && let Some((study, layout)) = study.zip(layout.as_ref())
+        {
+            former.closing.take_if(|struck| struck.is_gone(now));
+            if let Some(struck) = &mut former.closing {
+                former.strokes.clear();
+                let looks = CardLook::new(page, editor, window, cx);
+                let (is_leaving, seen) = (self.leaving.is_some(), layout.seen);
+                let drawn = struck.draw(presence, is_leaving, seen, &boxes, &looks, window, cx);
+                lit.strokes = drawn.strokes;
+                reasons = drawn.reasons;
+                if let Some((at, pieces)) = struck.next_in_sight(layout) {
+                    let accent = cx.theme().colors().text_accent;
+                    lit.add_rest(
+                        at, pieces, drawn.lit, study, &self.cuts, layout, scale, accent,
+                    );
+                }
+            }
+        }
         let before = look.former.as_ref();
         // The line itself is clear from the first frame on. It would grow dark for a moment if its
         // signs that are drawn over it went out faster than what hides it.
@@ -518,11 +561,12 @@ impl NoteStudy {
             &look.bands,
             turned,
             1. - (1. - presence) * (1. - presence),
-            &tinted_boxes(editor, cx),
+            &boxes,
             scale,
             cx.theme().colors().editor_background,
             None,
         );
+        strokes.append(&mut lit.strokes);
         if let Some(former) = before {
             let gone = now.saturating_duration_since(former.at).as_secs_f32();
             let left = (1. - gone / FORMER.as_secs_f32()).max(0.);
@@ -535,12 +579,15 @@ impl NoteStudy {
         self.remember_pictures(&strokes);
         #[cfg(test)]
         self.drawn.clone_from(&strokes);
-        let lit = Lit {
-            strokes,
-            ..Lit::default()
-        };
+        lit.strokes = strokes;
+        let over_page = div()
+            .relative()
+            .w(page.text_bounds.size.width)
+            .h(page.text_bounds.size.height)
+            .child(lit.painted().size_full())
+            .children(layout.map(|layout| in_page(page.text_bounds, layout.seen, reasons)));
         LayerElements {
-            over_page: Some(lit.painted().size_full().into_any_element()),
+            over_page: Some(over_page.into_any_element()),
             foot: None,
         }
     }

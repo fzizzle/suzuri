@@ -303,6 +303,14 @@ impl Leaning {
         (struck.fits() != Some(false) && !struck.is_left()).then_some(struck)
     }
 
+    /// The struck row by itself, on its way back to how it stands in the note.
+    pub(super) fn close(&mut self, now: Instant) -> Option<Struck> {
+        self.struck()?;
+        let mut struck = self.struck.take()?;
+        struck.leave(now);
+        Some(struck)
+    }
+
     pub(super) fn texts(&self) -> impl Iterator<Item = &FormulaText> {
         let struck = self.struck.iter().flat_map(Struck::texts);
         self.cards.iter().flat_map(Card::texts).chain(struck)
@@ -390,6 +398,25 @@ impl Lit {
                 color: row.paper.opacity(strength),
             });
             self.words.push((row.words, accent.opacity(strength)));
+        }
+    }
+
+    /// What is left of a struck row, in the formula that follows it.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn add_rest(
+        &mut self,
+        at: RowAt,
+        pieces: &[Range<usize>],
+        strength: f32,
+        study: &Study,
+        cuts: &HashMap<usize, Cutting>,
+        layout: &Page,
+        scale: f32,
+        accent: Hsla,
+    ) {
+        if let Some((side, paper)) = side_of(cuts, layout, at, scale) {
+            let signs = signs_at(&side, study, layout, at, pieces);
+            self.add_signs(&side, &signs, paper, strength, accent);
         }
     }
 
@@ -663,11 +690,12 @@ impl NoteStudy {
             lit.strokes.append(&mut opened_row.strokes);
             if opened_row.lit > 0.
                 && let Some((at, pieces)) = next
-                && let Some((side, paper)) = side_of(&self.cuts, &layout, at, scale)
             {
-                let signs = signs_at(&side, study, &layout, at, &pieces);
                 let accent = cx.theme().colors().text_accent;
-                lit.add_signs(&side, &signs, paper, opened_row.lit, accent);
+                let strength = opened_row.lit;
+                lit.add_rest(
+                    at, &pieces, strength, study, &self.cuts, &layout, scale, accent,
+                );
             }
         }
         if let Some(former) = &leaning.former

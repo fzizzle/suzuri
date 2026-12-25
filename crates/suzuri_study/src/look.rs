@@ -377,6 +377,9 @@ struct Former {
     strokes: Vec<Stroke>,
     at: Instant,
     bands: Bands,
+    /// A struck row that closes before what is from elsewhere comes. It is drawn instead of the
+    /// strokes.
+    closing: Option<struck::Struck>,
 }
 
 /// A figure that is read when first it is in sight of a look, and kept while the note stays as it
@@ -1237,6 +1240,7 @@ impl NoteStudy {
         let layer = Rc::new(StudyLayer(cx.weak_entity())) as Rc<dyn PageLayer>;
         let look = self.look.as_ref();
         let leaning = look.and_then(|look| look.leaning.as_ref());
+        let closing = look.and_then(|look| look.former.as_ref()?.closing.as_ref());
         let texts = look
             .into_iter()
             .flat_map(|look| {
@@ -1244,6 +1248,7 @@ impl NoteStudy {
                 look.why.iter().map(|why| why.as_ref()).chain(words)
             })
             .chain(leaning.into_iter().flat_map(Leaning::texts))
+            .chain(closing.into_iter().flat_map(struck::Struck::texts))
             .chain(self.carrying.texts())
             .collect::<Vec<_>>();
         let mut display = leaning.map_or_else(Vec::new, Leaning::formulas);
@@ -1499,10 +1504,14 @@ impl NoteStudy {
         };
         // Names that come after something else are gone through at once.
         let first_name = after.map(|_| 0);
+        let leaning = look.leaning.as_mut();
         look.former = Some(Former {
             strokes: std::mem::take(&mut look.last),
             at: now,
             bands: look.bands.clone(),
+            closing: leaning
+                .filter(|_| stage == Stage::Elsewhere)
+                .and_then(|leaning| leaning.close(now)),
         });
         look.stop = stop;
         let was_elsewhere = look.stage == Stage::Elsewhere;
