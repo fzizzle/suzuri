@@ -97,6 +97,28 @@ pub fn is_partly_off_page(editor: &Editor) -> bool {
         .is_some_and(|addon| !addon.hidden_by_layer.is_empty())
 }
 
+/// The editors of notes, open or gone, for [`note_editors`].
+#[derive(Default)]
+pub(crate) struct NoteEditors(Vec<WeakEntity<Editor>>);
+
+impl gpui::Global for NoteEditors {}
+
+pub(crate) fn remember_note_editor(editor: WeakEntity<Editor>, cx: &mut App) {
+    let editors = &mut cx.default_global::<NoteEditors>().0;
+    editors.retain(|editor| editor.upgrade().is_some());
+    editors.push(editor);
+}
+
+/// The open editors, in whatever window, that can show a note. Ask [`is_partly_off_page`] of each.
+/// They must not be read while one of them is in an update.
+pub fn note_editors(cx: &App) -> Vec<Entity<Editor>> {
+    cx.try_global::<NoteEditors>()
+        .into_iter()
+        .flat_map(|editors| editors.0.iter())
+        .filter_map(|editor| editor.upgrade())
+        .collect()
+}
+
 /// Puts away what the layer of `owner` has, as Escape on it would. Returns whether it had
 /// something. The layer may change the note, so `editor` must not be in an update.
 pub fn dismiss_page_layer(

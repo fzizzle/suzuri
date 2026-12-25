@@ -149,6 +149,14 @@ impl Course {
         self.notes.contains_key(path) && Arc::make_mut(&mut self.notes).remove(path).is_some()
     }
 
+    /// The course as if these notes were not in it.
+    pub fn without<'a>(mut self, paths: impl IntoIterator<Item = &'a Arc<Path>>) -> Self {
+        for path in paths {
+            self.remove(path);
+        }
+        self
+    }
+
     pub fn get(&self, path: &Path) -> Option<&Arc<Note>> {
         self.notes.get(path)
     }

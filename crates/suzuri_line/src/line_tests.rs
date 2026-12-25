@@ -6,7 +6,7 @@ use gpui::{
     prelude::FluentBuilder as _,
 };
 use language::{Language, LanguageConfig};
-use markdown_live_preview::{covered_from, reading::is_reading, text_font};
+use markdown_live_preview::{covered_from, hide_on_page, reading::is_reading, text_font};
 use project::Project;
 use settings::SettingsStore;
 use text::Point as TextPoint;
@@ -506,4 +506,82 @@ async fn test_without_motion_all_is_there_at_once(cx: &mut TestAppContext) {
     press("escape", cx);
     assert!(desk.line(cx).is_none());
     assert_eq!(before(&note, cx), was);
+}
+
+/// Keeps the question of the note about pipes off its page, as an exam does, or gives it back.
+fn keep_off(note: &Entity<Editor>, is_kept: bool, cx: &mut VisualTestContext) {
+    note.update(cx, |note, cx| {
+        let snapshot = note.buffer().read(cx).snapshot(cx);
+        let from = snapshot.text().find("Is the flow").expect("the question");
+        let ranges = is_kept.then(|| {
+            snapshot.anchor_before(MultiBufferOffset(from))..snapshot.anchor_after(snapshot.len())
+        });
+        hide_on_page(note, ranges.into_iter().collect(), cx);
+    });
+    wait(100, cx);
+}
+
+async fn open_at(desk: &Desk, path: &str, cx: &mut VisualTestContext) -> Entity<Editor> {
+    let opened = desk.workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_abs_path(PathBuf::from(path), OpenOptions::default(), window, cx)
+    });
+    let note = opened
+        .await
+        .expect("the note opens")
+        .downcast::<Editor>()
+        .expect("in an editor");
+    wait(300, cx);
+    note
+}
+
+fn ask_about_the_pipe(desk: &Desk, cx: &mut VisualTestContext) -> Vec<String> {
+    open_line(cx);
+    cx.simulate_input("is the flow turbulent?");
+    wait(1500, cx);
+    desk.found(cx)
+}
+
+#[gpui::test]
+async fn test_a_note_kept_off_a_page_answers_nothing(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let pipes = open_at(&desk, path!("/course/Fluids/Pipes.md"), cx).await;
+    desk.open_note(cx).await;
+    let pipes_name = "Pipes".to_string();
+
+    // It is among the places that were open, until a part of it is kept off.
+    open_line(cx);
+    assert!(desk.found(cx).contains(&pipes_name));
+    press("escape", cx);
+    wait(700, cx);
+    keep_off(&pipes, true, cx);
+    open_line(cx);
+    assert!(
+        !desk.found(cx).contains(&pipes_name),
+        "no place that was open"
+    );
+    press("escape", cx);
+    wait(700, cx);
+
+    assert!(
+        !ask_about_the_pipe(&desk, cx).contains(&pipes_name),
+        "no find"
+    );
+    press("escape", cx);
+    wait(700, cx);
+
+    keep_off(&pipes, false, cx);
+    assert!(
+        ask_about_the_pipe(&desk, cx).contains(&pipes_name),
+        "it answers again"
+    );
+
+    // It begins while its answer is shown: Enter does not go there.
+    keep_off(&pipes, true, cx);
+    press("enter", cx);
+    wait(3000, cx);
+    assert!(!desk.found(cx).contains(&pipes_name));
+    let shown = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.active_item_as::<Editor>(cx).expect("a note")
+    });
+    assert_ne!(shown, pipes);
 }

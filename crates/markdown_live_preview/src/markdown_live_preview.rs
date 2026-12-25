@@ -72,8 +72,8 @@ pub use page::{
 };
 pub use page_layer::{
     LayerElements, LayerOwner, PageLayer, TextColumn, dismiss_page_layer, drawn_column,
-    empty_column, formula_em, hide_on_page, is_partly_off_page, set_page_layer, text_column,
-    text_font,
+    empty_column, formula_em, hide_on_page, is_partly_off_page, note_editors, set_page_layer,
+    text_column, text_font,
 };
 pub use question_strip::{Question, questions as note_questions};
 pub use reading::uncover;
@@ -899,6 +899,9 @@ fn attach_live_preview(
     }));
     if callout.is_none() {
         subscriptions.push(question_strip::attach(editor, cx));
+    }
+    if callout.is_none() {
+        page_layer::remember_note_editor(cx.weak_entity(), cx);
     }
     editor.register_addon(LivePreviewAddon {
         embed_keys: HashSet::default(),

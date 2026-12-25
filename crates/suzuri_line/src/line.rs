@@ -3,11 +3,12 @@
 
 use std::{
     ops::Range,
+    path::Path,
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use collections::HashMap;
+use collections::{HashMap, HashSet};
 use editor::{Editor, EditorEvent, HighlightKey};
 use fs::Fs;
 use gpui::{
@@ -19,7 +20,8 @@ use gpui::{
     size,
 };
 use markdown_live_preview::{
-    PieceFormulas, PieceInk, TextColumn, empty_column, is_live_preview_enabled, uncover_below,
+    PieceFormulas, PieceInk, TextColumn, empty_column, is_live_preview_enabled, is_partly_off_page,
+    note_editors, uncover_below,
 };
 use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
 use project::ProjectPath;
@@ -121,6 +123,8 @@ pub struct TheLine {
     input: Entity<Editor>,
     reader: Entity<CourseReader>,
     rows: Vec<Row>,
+    /// The notes that answer nothing now, as they were when the rows were asked for.
+    kept_off: HashSet<Arc<Path>>,
     asked: Arc<Asked>,
     said: Option<Said>,
     chosen: usize,
@@ -209,6 +213,15 @@ impl TheLine {
             // The notes may still be read while something is asked.
             cx.observe_in(&reader, window, |this, _, window, cx| this.ask(window, cx)),
         ];
+        // An exam can begin in another window while the line is open.
+        for note in note_editors(cx) {
+            cx.observe_in(&note, window, |this, _, window, cx| {
+                if matches!(this.phase, Phase::Open) {
+                    this.ask_anew_if_kept_off_changed(window, cx);
+                }
+            })
+            .detach();
+        }
         let now = cx.background_executor().now();
         let y_before = page.as_ref().map_or(px(0.), |page| page.y_before);
         let formulas = PieceFormulas::new(input.downgrade());
@@ -218,6 +231,7 @@ impl TheLine {
             input,
             reader,
             rows: Vec::new(),
+            kept_off: HashSet::default(),
             asked: Arc::default(),
             said: None,
             chosen: 0,
@@ -355,8 +369,10 @@ impl TheLine {
             self.show_last_places(cx);
             return;
         }
+        self.kept_off = notes_kept_off(cx);
         let reader = self.reader.read(cx);
-        let (course, others) = (reader.course(), reader.others());
+        let course = reader.course().without(&self.kept_off);
+        let others = reader.others();
         let here = self.page.as_ref().and_then(|page| path_of(&page.note, cx));
         self.is_asking = true;
         self.asking = Some(cx.spawn_in(window, async move |this, cx| {
@@ -399,6 +415,11 @@ impl TheLine {
             answer,
             mut rows,
         } = reply;
+        // An exam may have begun while this was asked.
+        if notes_kept_off(cx) != self.kept_off {
+            self.ask_anew(window, cx);
+            return;
+        }
         if answer.found.is_empty() && answer.said.is_none() {
             return;
         }
@@ -445,8 +466,9 @@ impl TheLine {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
+        self.kept_off = notes_kept_off(cx);
         let reader = self.reader.read(cx);
-        let course = reader.course();
+        let course = reader.course().without(&self.kept_off);
         let rows = reader
             .visited()
             .iter()
@@ -459,6 +481,29 @@ impl TheLine {
             .collect();
         self.said = None;
         self.set_rows(rows, cx);
+    }
+
+    /// Takes away all that is shown if a note has been kept off a page since it was asked for,
+    /// or is no longer, and asks again. Whether that was so.
+    fn ask_anew_if_kept_off_changed(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let has_changed = notes_kept_off(cx) != self.kept_off;
+        if has_changed {
+            self.ask_anew(window, cx);
+        }
+        has_changed
+    }
+
+    fn ask_anew(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.kept_off = notes_kept_off(cx);
+        self.waiting = None;
+        self.said = None;
+        self.row_glides.clear();
+        self.set_rows(Vec::new(), cx);
+        cx.defer_in(window, Self::ask);
     }
 
     // --- Keys ---
@@ -613,6 +658,9 @@ impl TheLine {
     }
 
     fn go(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ask_anew_if_kept_off_changed(window, cx) {
+            return;
+        }
         let Some(row) = self.rows.get(index) else {
             return;
         };
@@ -816,6 +864,9 @@ impl TheLine {
             });
         }
 
+        if matches!(self.phase, Phase::Open) {
+            self.ask_anew_if_kept_off_changed(window, cx);
+        }
         let (page, column) = self.place(window, cx)?;
         let top = match &self.page {
             Some(open) => open.line_bottom(window, cx)?,
@@ -1185,6 +1236,16 @@ impl TheLine {
             .child(StyledText::new(text).with_highlights(highlights))
             .into_any_element()
     }
+}
+
+/// The notes of which a part is kept off the page in an open editor, as during an exam. They answer
+/// nothing until that is over, since what answers could be what is kept from the reader.
+fn notes_kept_off(cx: &App) -> HashSet<Arc<Path>> {
+    note_editors(cx)
+        .iter()
+        .filter(|note| is_partly_off_page(note.read(cx)))
+        .filter_map(|note| path_of(note, cx))
+        .collect()
 }
 
 fn ink(is_chosen: bool, cx: &App) -> PieceInk {
