@@ -7,7 +7,8 @@
 //! Space held means the place where it was found: the page shows that until the key is let go.
 
 use gpui::prelude::FluentBuilder as _;
-use markdown_live_preview::{reading::show_text, text_on_page};
+use markdown_live_preview::{
+    is_page_on_its_way,reading::show_text, text_on_page};
 use multi_buffer::MultiBufferOffset;
 
 use super::{
@@ -22,6 +23,8 @@ use crate::{Place, moves::cubic_in_out, paint::PAGE_DIM};
 /// How long the page is left alone after a turn before anything comes, so that nothing flickers
 /// past while somebody leafs through.
 const SETTLED: Duration = Duration::from_millis(220);
+/// How often a page that is still on its way then is looked at again.
+const MOVING: Duration = Duration::from_millis(30);
 
 /// Times in milliseconds.
 const COME: Range<f32> = 0.0..380.;
@@ -258,8 +261,23 @@ impl NoteStudy {
             return;
         }
         self.carrying.settling = Some(cx.spawn(async move |note, cx| {
-            cx.background_executor().timer(SETTLED).await;
-            note.update(cx, |note, cx| note.carry_on(cx)).ok();
+            let mut pause = SETTLED;
+            loop {
+                cx.background_executor().timer(pause).await;
+                pause = MOVING;
+                let is_moving = note.update(cx, |note, cx| {
+                    let editor = note.editor.upgrade();
+                    let is_moving =
+                        editor.is_some_and(|editor| is_page_on_its_way(editor.read(cx)));
+                    if !is_moving {
+                        note.carry_on(cx);
+                    }
+                    is_moving
+                });
+                if !is_moving.unwrap_or(false) {
+                    break;
+                }
+            }
         }));
     }
 

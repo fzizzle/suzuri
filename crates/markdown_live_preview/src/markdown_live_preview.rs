@@ -79,7 +79,7 @@ pub use page_layer::{
     text_column, text_font,
 };
 pub use question_strip::{Question, questions as note_questions};
-pub use reading::uncover;
+pub use reading::{is_page_on_its_way, uncover};
 use reading::{
     measures::{CODE_SCALE, Measures, TABLE_HEADER_WEIGHT},
     page::{Look, Typesetting},

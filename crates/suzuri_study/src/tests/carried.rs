@@ -1,5 +1,7 @@
 use pretty_assertions::assert_eq;
 
+use markdown_live_preview::page_in_sight;
+
 use super::*;
 
 /// Three parts; the third one uses the results of the others, the second none.
@@ -53,6 +55,15 @@ impl Desk<'_> {
         self.cx.read(|cx| note.read(cx).carried_at)
     }
 
+    /// Waits as before, at the top of what is seen, which an edge of the page can have moved.
+    fn assert_waits_as(&mut self, before: Bounds<Pixels>) {
+        let stands = self.carried().expect("it waits again");
+        assert_eq!(
+            (stands.left(), stands.size),
+            (before.left(), before.size)
+        );
+    }
+
     /// Turns the page with a tap of Space and lets it settle.
     fn turn(&mut self) {
         self.press("space");
@@ -60,10 +71,19 @@ impl Desk<'_> {
         self.wait(1000);
     }
 
+    /// Whether the words are on the part of the page that can be read: a line that the bottom
+    /// edge would cut in two is under a cover until the next turn.
+    fn reads(&mut self, text: &str) -> bool {
+        let editor = self.editor.clone();
+        let seen = self.cx.update(|_, cx| page_in_sight(&editor, cx));
+        let words = self.words(text);
+        seen.is_some_and(|seen| words.iter().any(|words| seen.contains(&words.center())))
+    }
+
     /// Reads on until the words are on the page.
     fn read_to(&mut self, text: &str) {
         for _ in 0..30 {
-            if !self.words(text).is_empty() {
+            if self.reads(text) {
                 return;
             }
             self.turn();
@@ -93,7 +113,7 @@ async fn a_result_waits_when_the_part_begins_and_goes_to_its_line(cx: &mut TestA
     assert!(desk.words(LINE).is_empty());
 
     let (mut scrolled, mut before) = (desk.scrolled(), waits);
-    while desk.words(LINE).is_empty() {
+    while !desk.reads(LINE) {
         before = desk.carried().expect("it waits until its line comes");
         desk.turn();
         assert!(desk.scrolled() > scrolled);
@@ -162,7 +182,7 @@ async fn space_held_shows_where_it_was_found_and_comes_back(cx: &mut TestAppCont
     desk.draw();
     assert!((desk.scrolled() - scrolled).abs() < 1e-3);
     assert_eq!(desk.words("More about the answer, line 5.")[0], line);
-    assert_eq!(desk.carried(), Some(waits));
+    desk.assert_waits_as(waits);
     assert!(desk.drawn().is_empty());
 
     // Enter stays there, and Escape comes back.
@@ -175,7 +195,7 @@ async fn space_held_shows_where_it_was_found_and_comes_back(cx: &mut TestAppCont
     desk.press("escape");
     desk.wait(300);
     assert_eq!(desk.words("More about the answer, line 5.")[0], line);
-    assert_eq!(desk.carried(), Some(waits));
+    desk.assert_waits_as(waits);
 }
 
 #[gpui::test]
@@ -238,6 +258,8 @@ async fn leafing_quickly_leaves_the_page_alone(cx: &mut TestAppContext) {
         desk.wait(100);
         assert_eq!(desk.carried(), None);
     }
+    // Twice, as the page needs a frame to come to rest.
+    desk.wait(1000);
     desk.wait(1000);
     assert!(desk.carried().is_some(), "it comes once the page rests");
 }
@@ -245,18 +267,20 @@ async fn leafing_quickly_leaves_the_page_alone(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn when_its_line_is_there_already_it_comes_right_beside_it(cx: &mut TestAppContext) {
     let mut desk = wide(cx, 0).await;
-    while desk.words(LINE).is_empty() {
+    while !desk.reads(LINE) {
         desk.press("space");
-        desk.draw();
+        // The page takes a moment to get there, and the next key waits for it.
         desk.cx.executor().advance_clock(Duration::from_millis(230));
-        desk.cx.run_until_parked();
+        desk.draw();
+        desk.cx.executor().advance_clock(Duration::from_millis(200));
+        desk.draw();
     }
-    let line = desk.words(LINE)[0];
     // Time goes by before the next frame, as it does on a screen.
     for _ in 0..40 {
         desk.cx.executor().advance_clock(Duration::from_millis(16));
         desk.draw();
         if let Some(stands) = desk.carried() {
+            let line = desk.words(LINE)[0];
             assert!(stands.contains(&point(stands.center().x, line.center().y)));
         }
     }
