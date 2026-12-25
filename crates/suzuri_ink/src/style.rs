@@ -374,7 +374,7 @@ fn rewrite_root_selector(selector: &str) -> String {
         }
         if bytes[i] == b':'
             && i + 5 <= bytes.len()
-            && selector[i..i + 5].eq_ignore_ascii_case(":root")
+            && bytes[i..i + 5].eq_ignore_ascii_case(b":root")
         {
             let after_ok = i + 5 == bytes.len() || !is_ident_char(bytes[i + 5]);
             if after_ok {

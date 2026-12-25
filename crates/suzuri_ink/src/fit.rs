@@ -495,12 +495,11 @@ fn tag_xml_node(
         if let InheritedPaint::Color(rgb, alpha) = eff_stroke {
             allocate(PaintProp::Stroke, stroke_attr_range, rgb, alpha);
         }
-    } else if tag == "marker" {
-        // Marker children are rendered when referenced; tag them below.
     }
 
     for child in node.children() {
         if child.is_element() {
+            // What a marker holds is drawn wherever a line asks for it.
             let child_defs = if tag == "marker" { false } else { is_defs_here };
             tag_xml_node(
                 child,

@@ -12,6 +12,12 @@ use crate::{PageColors, hsla_to_hex};
 const MAX_NODES: usize = 100_000;
 const MAX_RULE_ELEMENT_PRODUCT: usize = 4_000_000;
 const MAX_VAR_DEPTH: usize = 16;
+/// Names that lead to each other several times grow without end: a value that
+/// needs more replacements than this counts as unreadable.
+const MAX_VAR_REPLACEMENTS: usize = 256;
+const MAX_VALUE_LEN: usize = 8 * 1024;
+/// Elements are walked through by recursion, which a deeper file would overflow.
+const MAX_ELEMENT_DEPTH: usize = 256;
 
 /// Resolves CSS variables, `@media`, `currentColor`, `light-dark()`, and `:root`
 /// rules in `svg` for `page`, writing plain attributes and removing `<style>` and
@@ -26,10 +32,32 @@ pub fn resolve(svg: &str, page: &PageColors) -> Option<String> {
         ..ParsingOptions::default()
     };
     let doc = Document::parse_with_options(svg, options).ok()?;
-    if !needs_resolve(svg, &doc) {
+    if !needs_resolve(svg, &doc) || is_too_deep(&doc) {
         return None;
     }
     resolve_document(svg, &doc, page)
+}
+
+/// Whether elements stand deeper in each other than they can be walked through.
+fn is_too_deep(doc: &Document<'_>) -> bool {
+    let mut depth = 0usize;
+    let mut open = vec![doc.root_element().children()];
+    while let Some(children) = open.last_mut() {
+        match children.next() {
+            Some(child) if child.is_element() => {
+                depth = depth.max(open.len());
+                if depth > MAX_ELEMENT_DEPTH {
+                    return true;
+                }
+                open.push(child.children());
+            }
+            Some(_) => {}
+            None => {
+                open.pop();
+            }
+        }
+    }
+    false
 }
 
 /// Runs the full CSS cascade whenever `<style>`, `style=`, or any dynamic CSS
@@ -41,7 +69,7 @@ pub(crate) fn cascade_for_fit(svg: &str, page: &PageColors) -> Option<(String, b
         ..ParsingOptions::default()
     };
     let doc = Document::parse_with_options(svg, options).ok()?;
-    if doc.root_element().tag_name().name() != "svg" {
+    if doc.root_element().tag_name().name() != "svg" || is_too_deep(&doc) {
         return None;
     }
     let dynamic = needs_resolve(svg, &doc);
@@ -307,7 +335,8 @@ fn walk_element(
     for name in newly_defined {
         if let Some(raw_val) = raw_vars.get(&name) {
             let mut visiting = vec![name.clone()];
-            match resolve_value(raw_val, &raw_vars, ctx, 0, &mut visiting) {
+            let mut budget = MAX_VAR_REPLACEMENTS;
+            match resolve_value(raw_val, &raw_vars, ctx, 0, &mut visiting, &mut budget) {
                 Some(resolved) => {
                     elem_vars.insert(name, resolved);
                 }
@@ -327,7 +356,10 @@ fn walk_element(
         let mut chosen = None;
         for cand in cands {
             let mut visiting = Vec::new();
-            if let Some(val) = resolve_value(&cand.value, &elem_vars, ctx, 0, &mut visiting) {
+            let mut budget = MAX_VAR_REPLACEMENTS;
+            if let Some(val) =
+                resolve_value(&cand.value, &elem_vars, ctx, 0, &mut visiting, &mut budget)
+            {
                 chosen = Some((val, cand.priority, cand.from_existing_attr));
                 break;
             }
@@ -471,9 +503,10 @@ fn resolve_value(
     ctx: &ResolveContext<'_>,
     depth: usize,
     visiting: &mut Vec<String>,
+    budget: &mut usize,
 ) -> Option<String> {
     let step1 = resolve_light_dark(raw, ctx.page)?;
-    let step2 = resolve_vars(&step1, vars, ctx, depth, visiting)?;
+    let step2 = resolve_vars(&step1, vars, ctx, depth, visiting, budget)?;
     let step3 = resolve_light_dark(&step2, ctx.page)?;
     Some(step3)
 }
@@ -484,6 +517,7 @@ fn resolve_vars(
     ctx: &ResolveContext<'_>,
     depth: usize,
     visiting: &mut Vec<String>,
+    budget: &mut usize,
 ) -> Option<String> {
     if depth > MAX_VAR_DEPTH {
         return None;
@@ -517,9 +551,10 @@ fn resolve_vars(
         }
 
         if i + 4 <= bytes.len()
-            && input[i..i + 4].eq_ignore_ascii_case("var(")
+            && bytes[i..i + 4].eq_ignore_ascii_case(b"var(")
             && (i == 0 || !is_ident_char(bytes[i - 1]))
         {
+            *budget = budget.checked_sub(1)?;
             let close = find_matching_paren(input, i + 3)?;
             let inner = &input[i + 4..close];
             let (var_name, fallback) = match find_top_level_comma(inner) {
@@ -536,17 +571,17 @@ fn resolve_vars(
                 return None;
             } else if let Some(val) = vars.get(var_name) {
                 visiting.push(var_name.to_string());
-                let res = resolve_value(val, vars, ctx, depth + 1, visiting);
+                let res = resolve_value(val, vars, ctx, depth + 1, visiting, budget);
                 visiting.pop();
                 match res {
                     Some(v) => v,
                     None => match fallback {
-                        Some(fb) => resolve_value(fb, vars, ctx, depth + 1, visiting)?,
+                        Some(fb) => resolve_value(fb, vars, ctx, depth + 1, visiting, budget)?,
                         None => return None,
                     },
                 }
             } else if let Some(fb) = fallback {
-                resolve_value(fb, vars, ctx, depth + 1, visiting)?
+                resolve_value(fb, vars, ctx, depth + 1, visiting, budget)?
             } else if var_name == "--ink" || var_name == "--text-normal" {
                 ctx.page_ink_hex.clone()
             } else {
@@ -554,6 +589,9 @@ fn resolve_vars(
             };
 
             out.push_str(&resolved);
+            if out.len() > MAX_VALUE_LEN {
+                return None;
+            }
             i = close + 1;
             continue;
         }
@@ -596,7 +634,7 @@ fn resolve_light_dark(input: &str, page: &PageColors) -> Option<String> {
         }
 
         if i + 11 <= bytes.len()
-            && input[i..i + 11].eq_ignore_ascii_case("light-dark(")
+            && bytes[i..i + 11].eq_ignore_ascii_case(b"light-dark(")
             && (i == 0 || !is_ident_char(bytes[i - 1]))
         {
             let close = find_matching_paren(input, i + 10)?;
@@ -627,7 +665,7 @@ fn replace_current_color(input: &str, replacement: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut i = 0;
     while i < bytes.len() {
-        if i + 12 <= bytes.len() && input[i..i + 12].eq_ignore_ascii_case("currentcolor") {
+        if i + 12 <= bytes.len() && bytes[i..i + 12].eq_ignore_ascii_case(b"currentcolor") {
             let before_ok = i == 0 || !is_ident_char(bytes[i - 1]);
             let after_ok = i + 12 == bytes.len() || !is_ident_char(bytes[i + 12]);
             if before_ok && after_ok {
@@ -1175,5 +1213,56 @@ path{stroke:light-dark(#111111, #eeeeee)}
             .unwrap();
         assert_eq!(p.attribute("stroke"), Some("#111111"));
         assert_eq!(p.attribute("fill"), Some("#000000"));
+    }
+
+    #[test]
+    fn letters_of_every_alphabet_are_no_trouble() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg">
+<style>
+:abcé{fill:red}
+:root{--a:#123456;--é:1}
+text{font-family:abé, 漢字, vaé, light-darké, currentcoloé;fill:var(--a)}
+</style>
+<text id="p">x</text>
+</svg>"##;
+        let resolved = resolve(svg, &dark_page()).expect("resolved");
+        let doc = Document::parse(&resolved).expect("valid XML");
+        let text = doc
+            .descendants()
+            .find(|node| node.attribute("id") == Some("p"))
+            .expect("the text");
+        assert_eq!(text.attribute("fill"), Some("#123456"));
+        assert_eq!(
+            text.attribute("font-family"),
+            Some("abé, 漢字, vaé, light-darké, currentcoloé")
+        );
+    }
+
+    #[test]
+    fn names_that_multiply_come_to_an_end() {
+        let mut names = String::from("--n0: ;");
+        for level in 1..=15 {
+            let previous = format!("var(--n{})", level - 1);
+            names.push_str(&format!("--n{level}:{};", previous.repeat(10)));
+        }
+        let svg = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg"><style>:root{{{names}}}
+path{{fill:var(--n15);stroke:#123456}}</style><path id="p" d="M0 0L1 1"/></svg>"##
+        );
+        let started = std::time::Instant::now();
+        let resolved = resolve(&svg, &dark_page()).expect("resolved");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert!(resolved.contains("#123456"));
+    }
+
+    #[test]
+    fn a_file_with_very_deep_groups_is_left_alone() {
+        let deep = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" style="fill:currentColor">{}{}</svg>"#,
+            "<g>".repeat(900),
+            "</g>".repeat(900)
+        );
+        assert_eq!(resolve(&deep, &dark_page()), None);
+        assert!(cascade_for_fit(&deep, &dark_page()).is_none());
     }
 }
