@@ -17,7 +17,7 @@ use markdown_live_preview::{FormulaText, TextColumn, TextPart, TintedBox};
 use crate::{
     Name,
     moves::{Side, Sprite, Stroke, logical, mix, part_of, quart_out, ramp, rounded},
-    paint,
+    paint::{self, Hole},
 };
 
 /// A name as it stands under the row.
@@ -33,6 +33,8 @@ pub(crate) struct Label {
 #[derive(Debug, PartialEq)]
 pub(crate) struct Thing {
     pub(crate) entry: usize,
+    /// A name for a piece that holds other named signs.
+    pub(crate) is_term: bool,
     /// All of its signs, wherever it stands.
     pub(crate) signs: Vec<usize>,
     /// Which of the labels speak of it.
@@ -114,6 +116,7 @@ pub(crate) fn parts(side: &Side, is_given: impl Fn(usize) -> bool) -> Parts {
             };
             Thing {
                 entry,
+                is_term: true,
                 labels: (0..labels.len())
                     .filter(|&label| inside(&labels[label]))
                     .collect(),
@@ -133,6 +136,7 @@ pub(crate) fn parts(side: &Side, is_given: impl Fn(usize) -> bool) -> Parts {
         }
         things.push(Thing {
             entry: label.entry,
+            is_term: false,
             signs: signs_of(label.entry),
             labels: vec![index],
         });
@@ -141,9 +145,13 @@ pub(crate) fn parts(side: &Side, is_given: impl Fn(usize) -> bool) -> Parts {
     Parts { labels, things }
 }
 
-/// Leaves out the names that have nothing to say. A thing that speaks of none of those left is
-/// still one, for its part of a figure.
-pub(crate) fn keep(parts: &mut Parts, has_words: impl Fn(usize) -> bool) {
+/// Leaves out the names that have nothing to say under the row. A thing without words is still one
+/// if it has a part of a figure.
+pub(crate) fn keep(
+    parts: &mut Parts,
+    has_words: impl Fn(usize) -> bool,
+    has_part: impl Fn(usize) -> bool,
+) {
     let mut places = Vec::new();
     let mut kept = 0;
     parts.labels.retain(|label| {
@@ -152,7 +160,9 @@ pub(crate) fn keep(parts: &mut Parts, has_words: impl Fn(usize) -> bool) {
         kept += usize::from(is_kept);
         is_kept
     });
-    parts.things.retain(|thing| has_words(thing.entry));
+    parts
+        .things
+        .retain(|thing| has_words(thing.entry) || has_part(thing.entry));
     for thing in &mut parts.things {
         thing.labels = thing
             .labels
@@ -475,6 +485,8 @@ pub(crate) struct Setting<'a> {
     /// The text area of the page, and what of it is in sight.
     pub(crate) area: Bounds<f32>,
     pub(crate) seen: Bounds<f32>,
+    /// A figure that the names are not to lie on.
+    pub(crate) figure: Option<Bounds<f32>>,
     pub(crate) scale: f32,
 }
 
@@ -578,7 +590,41 @@ fn label(
         )
 }
 
-fn measure(
+/// What a figure says of the thing that is meant: its value, and of a term also what it means.
+pub(crate) fn said(
+    words: &Words,
+    is_term: bool,
+    font: &Font,
+    size: Pixels,
+    column: TextColumn,
+    color: Hsla,
+    window: &Window,
+    cx: &App,
+) -> Option<Div> {
+    let means = words.means.as_ref().filter(|_| is_term);
+    let texts = means.into_iter().chain(&words.value).collect::<Vec<_>>();
+    if texts.is_empty() {
+        return None;
+    }
+    let comma = (texts.len() > 1).then(|| div().pr(size * 0.3).child(","));
+    let mut texts = texts.into_iter().map(|text| {
+        div().child(text.render_centred(column, font, size, color, size * 0.27, window, cx))
+    });
+    Some(
+        div()
+            .flex()
+            .whitespace_nowrap()
+            .font(font.clone())
+            .text_size(size)
+            .line_height(size * 1.27)
+            .text_color(color)
+            .children(texts.next())
+            .children(comma)
+            .children(texts),
+    )
+}
+
+pub(crate) fn measure(
     element: Div,
     width: Option<Pixels>,
     window: &mut Window,
@@ -601,6 +647,7 @@ impl Laid {
             note_size,
             area,
             seen,
+            figure,
             scale,
         } = setting;
         let unit = note_size.as_f32() * scale / 19.;
@@ -692,8 +739,10 @@ impl Laid {
                 0.
             };
         // Under the row, unless only over it is there room.
-        let under = seen.bottom() - row.bottom();
-        let over = row.top() - seen.top();
+        let below = figure.filter(|figure| figure.top() >= row.bottom());
+        let above = figure.filter(|figure| figure.bottom() <= row.top());
+        let under = below.map_or(seen.bottom(), |figure| figure.top()) - row.bottom();
+        let over = row.top() - above.map_or(seen.top(), |figure| figure.bottom());
         let is_above = block > under && over > under;
         let direction = if is_above { -1. } else { 1. };
         let edge = if is_above { row.top() } else { row.bottom() } + direction * 3. * unit;
@@ -853,9 +902,10 @@ impl Laid {
         inks: Inks,
         boxes: &[TintedBox],
         page: Hsla,
+        clear: Option<Hole>,
     ) -> Vec<Stroke> {
         let covered = ramp(t, if is_still { STILL } else { COVER });
-        let mut strokes = paint::cover(self.cover, boxes, self.scale, page, covered);
+        let mut strokes = paint::cover(self.cover, boxes, self.scale, page, covered, clear);
         let meant = |lit: Option<usize>| lit.and_then(|lit| self.parts.things.get(lit));
         if let Some((rest, lit)) = light.lit.and_then(|lit| self.sprites.get(lit)) {
             strokes.push(Stroke::Fill {

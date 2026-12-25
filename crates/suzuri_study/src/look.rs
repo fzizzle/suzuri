@@ -9,6 +9,7 @@ use std::{
     any::Any,
     collections::{HashMap, HashSet},
     ops::Range,
+    path::Path,
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -17,13 +18,13 @@ use std::{
 use editor::{Addon, Editor, EditorEvent, TextOverlayContext};
 use gpui::{
     Action as _, AnyElement, AnyWindowHandle, App, AppContext as _, AvailableSpace, Bounds,
-    Context, DispatchPhase, Entity, Focusable as _, Global, IntoElement as _, KeyUpEvent,
-    MouseDownEvent, ParentElement as _, Pixels, Point, SharedString, Styled as _, Subscription,
-    Task, WeakEntity, Window, WindowId, canvas, div, point, px, size,
+    Context, DispatchPhase, Div, Entity, Focusable as _, Font, Global, Hsla, IntoElement as _,
+    KeyUpEvent, MouseDownEvent, ParentElement as _, Pixels, Point, SharedString, Styled as _,
+    Subscription, Task, WeakEntity, Window, WindowId, canvas, div, point, px, size,
 };
 use markdown_live_preview::{
-    FormulaOnPage, FormulaSizes, FormulaText, LayerElements, LayerOwner, PageLayer, TextPart,
-    formula_sizes, formulas_on_page,
+    FormulaOnPage, FormulaSizes, FormulaText, LayerElements, LayerOwner, PageLayer, TextColumn,
+    TextPart, figures_on_page, formula_sizes, formulas_on_page,
     reading::{is_reading, measures::Measures},
     set_layer_formulas, set_page_layer, text_column, text_font, tinted_boxes,
 };
@@ -34,10 +35,11 @@ use util::ResultExt as _;
 
 use crate::{
     Formula, KeepLook, LookAtRow, NextRow, RowAt, Study,
+    figure::{self, Anchor, Figure},
     file::{AFTER_AN_EDIT, follow_folder, second_file_of},
-    moves::{Colors, Cut, Mark, Plan, Side, Stroke, Tie, WHY, quart_out, ramp},
+    moves::{Colors, Cut, Mark, Plan, Side, Sprite, Stroke, Tie, WHY, quart_out, ramp},
     names::{self, Inks, Laid, Light, Next, Setting, Words},
-    paint::{self, Bands, ROW_DIM},
+    paint::{self, Bands, Hole, ROW_DIM},
 };
 
 /// How long Space is held before a look opens; a shorter press turns the page.
@@ -268,6 +270,7 @@ struct NamesFor {
     picture: Bounds<Pixels>,
     scale: u32,
     formulas: FormulaSizes,
+    figure: Option<Bounds<f32>>,
 }
 
 /// What a plan was made for.
@@ -282,6 +285,23 @@ struct Former {
     strokes: Vec<Stroke>,
     at: Instant,
     bands: Bands,
+}
+
+/// A figure that is read when first it is in sight of a look, and kept while the note stays as it
+/// is.
+struct Reading {
+    /// `None` while it is being read, or when it cannot be.
+    figure: Option<Arc<Figure>>,
+    _task: Task<()>,
+}
+
+/// The figure that the names of a row speak of.
+struct Shown {
+    figure: Arc<Figure>,
+    /// In whole pixels of the screen.
+    picture: Bounds<f32>,
+    /// What tells its pictures from those of another reading of it.
+    name: String,
 }
 
 struct Cutting {
@@ -302,6 +322,7 @@ pub(crate) struct NoteStudy {
     pub(crate) watching: Option<Task<()>>,
     is_reading: bool,
     cuts: HashMap<usize, Cutting>,
+    figures: HashMap<Arc<Path>, Reading>,
     key: Key,
     /// The name of the key that is down.
     held_key: String,
@@ -318,9 +339,11 @@ pub(crate) struct NoteStudy {
     pub(crate) drawn: Vec<Stroke>,
     #[cfg(test)]
     pub(crate) reason_at: Option<Bounds<Pixels>>,
-    /// Where the names were last put.
+    /// Where the names were last put, and what the figure says.
     #[cfg(test)]
     pub(crate) named_at: Vec<Bounds<Pixels>>,
+    #[cfg(test)]
+    pub(crate) said_at: Option<Bounds<Pixels>>,
     #[cfg(test)]
     pub(crate) dropped: Vec<SharedString>,
 }
@@ -361,6 +384,61 @@ pub(crate) fn has_anything(study: &Study) -> bool {
     !study.steps.is_empty()
         || study.formulas.iter().enumerate().any(|(formula, read)| {
             (0..read.rows.len()).any(|row| !entries_of(study, RowAt { formula, row }).is_empty())
+        })
+}
+
+/// The part of a figure that each of these lines of the list speaks of. One that two of them claim
+/// is quiet.
+pub(crate) fn part_ids(study: &Study, entries: &[usize]) -> HashMap<usize, String> {
+    let claimed = entries
+        .iter()
+        .filter_map(|&entry| Some((entry, study.names.get(entry)?.fig.clone()?)))
+        .collect::<Vec<_>>();
+    claimed
+        .iter()
+        .filter(|(_, id)| claimed.iter().filter(|(_, other)| other == id).count() == 1)
+        .cloned()
+        .collect()
+}
+
+/// Of the figures in sight, the one that has most of the parts `ids` speak of, and of those
+/// with as many the one nearest to `row`.
+fn figure_shown(
+    figures: &HashMap<Arc<Path>, Reading>,
+    editor: &Entity<Editor>,
+    ids: &HashMap<usize, String>,
+    row: Bounds<Pixels>,
+    scale: f32,
+    cx: &App,
+) -> Option<Shown> {
+    if ids.is_empty() {
+        return None;
+    }
+    figures_on_page(editor, cx)
+        .into_iter()
+        .filter(|figure| figure.seen.intersects(&figure.picture))
+        .filter_map(|figure| {
+            let read = figures.get(&figure.file)?.figure.clone()?;
+            let parts = ids.values().filter(|id| read.parts.contains_key(*id));
+            let count = parts.count();
+            let away = (figure.picture.center().y - row.center().y).abs();
+            (count > 0).then_some((count, away, figure, read))
+        })
+        .max_by(|a, b| a.0.cmp(&b.0).then(b.1.as_f32().total_cmp(&a.1.as_f32())))
+        .map(|(_, _, shown, figure)| {
+            let at = |value: Pixels| (value.as_f32() * scale).round();
+            Shown {
+                name: format!(
+                    "study-figure:{}:{:p}",
+                    shown.file.display(),
+                    Arc::as_ptr(&figure)
+                ),
+                figure,
+                picture: Bounds::from_corners(
+                    point(at(shown.picture.left()), at(shown.picture.top())),
+                    point(at(shown.picture.right()), at(shown.picture.bottom())),
+                ),
+            }
         })
 }
 
@@ -687,6 +765,7 @@ impl NoteStudy {
             watching: None,
             is_reading: false,
             cuts: HashMap::new(),
+            figures: HashMap::new(),
             key: Key::Free,
             held_key: String::new(),
             look: None,
@@ -701,6 +780,8 @@ impl NoteStudy {
             reason_at: None,
             #[cfg(test)]
             named_at: Vec::new(),
+            #[cfg(test)]
+            said_at: None,
             #[cfg(test)]
             dropped: Vec::new(),
         }
@@ -730,6 +811,7 @@ impl NoteStudy {
         }
         self.drop_look(cx);
         self.cuts.clear();
+        self.figures.clear();
         self.study = study;
     }
 
@@ -872,6 +954,55 @@ impl NoteStudy {
             {
                 self.start_cut(row.formula, drawn.source.clone(), cx);
             }
+        }
+        if !part_ids(&study, &entries_of(&study, at)).is_empty() {
+            self.read_figures(&study, &editor, cx);
+        }
+    }
+
+    /// Reads the figures in sight that have not been read, away from the page's thread.
+    fn read_figures(&mut self, study: &Study, editor: &Entity<Editor>, cx: &mut Context<Self>) {
+        let Some(file_system) = editor
+            .read(cx)
+            .project()
+            .map(|project| project.read(cx).fs().clone())
+        else {
+            return;
+        };
+        let ids = study
+            .names
+            .iter()
+            .filter_map(|name| name.fig.clone())
+            .collect::<Vec<_>>();
+        for figure in figures_on_page(editor, cx) {
+            let is_seen = figure.seen.intersects(&figure.picture);
+            if !is_seen || self.figures.contains_key(&figure.file) {
+                continue;
+            }
+            let read = cx.background_spawn({
+                let (file, ids, file_system) =
+                    (figure.file.clone(), ids.clone(), file_system.clone());
+                async move {
+                    let text = file_system.load(&file).await.ok()?;
+                    Some(Arc::new(figure::read(&text, &ids)))
+                }
+            });
+            let file = figure.file.clone();
+            let task = cx.spawn(async move |note, cx| {
+                let read = read.await;
+                note.update(cx, |note, cx| {
+                    if let Some(reading) = note.figures.get_mut(&file) {
+                        reading.figure = read;
+                        note.redraw(cx);
+                    }
+                })
+                .ok();
+            });
+            let reading = Reading {
+                figure: None,
+                _task: task,
+            };
+            self.figures.insert(figure.file, reading);
         }
     }
 
@@ -1248,6 +1379,22 @@ impl NoteStudy {
             .map_or(&look.bands, |former| &former.bands);
         let boxes = tinted_boxes(&editor, cx);
         let page_paper = cx.theme().colors().editor_background;
+        // The figure that the names speak of stays as it is.
+        let part_ids = look
+            .naming
+            .is_some()
+            .then(|| part_ids(&study, &look.words.keys().copied().collect::<Vec<_>>()))
+            .unwrap_or_default();
+        let figure = figure_shown(&self.figures, &editor, &part_ids, to.bounds, scale, cx);
+        let clear = figure.as_ref().map(|shown| Hole {
+            bounds: shown.picture,
+            // It was dimmed with the page while the move was looked at.
+            left: match look.naming.as_ref().and_then(|naming| naming.since) {
+                Some(since) if step.is_some() => 1. - ramp(milliseconds(now, since), 0.0..200.),
+                _ => 0.,
+            },
+        });
+
         let mut strokes = paint::dim(
             on_screen(text),
             before,
@@ -1257,6 +1404,7 @@ impl NoteStudy {
             &boxes,
             scale,
             page_paper,
+            clear,
         );
         if let Some(former) = &look.former {
             let left =
@@ -1348,6 +1496,7 @@ impl NoteStudy {
                 picture: target.picture,
                 scale: scale.to_bits(),
                 formulas: formula_sizes(&texts, &[], cx),
+                figure: figure.as_ref().map(|shown| shown.picture),
             };
             let is_laid = naming
                 .laid
@@ -1364,7 +1513,15 @@ impl NoteStudy {
                             .is_some_and(|name| name.written.starts_with('@'))
                     };
                     let mut parts = names::parts(&side, given);
-                    names::keep(&mut parts, |entry| words.contains_key(&entry));
+                    names::keep(
+                        &mut parts,
+                        |entry| {
+                            words
+                                .get(&entry)
+                                .is_some_and(|words| words.texts().next().is_some())
+                        },
+                        |entry| part_ids.contains_key(&entry),
+                    );
                     Laid::new(
                         Setting {
                             side: &side,
@@ -1375,6 +1532,7 @@ impl NoteStudy {
                             note_size,
                             area: on_screen(text),
                             seen: on_screen(target.seen),
+                            figure: figure.as_ref().map(|shown| shown.picture),
                             scale,
                         },
                         window,
@@ -1391,9 +1549,21 @@ impl NoteStudy {
                     before: naming.before,
                     turned: (gone / names::TURNS.as_secs_f32()).min(1.),
                 };
-                content.extend(laid.strokes(t, is_still, light, inks, &boxes, page_paper));
+                content.extend(laid.strokes(t, is_still, light, inks, &boxes, page_paper, clear));
                 labels = laid.words(t, is_still, light, inks, presence, &words, window, cx);
                 label_places = laid.places().collect();
+                if let Some(shown) = &figure {
+                    let (strokes, said) = light_figure(
+                        shown, laid, light, &part_ids, &words, inks.lit, column, &font, note_size,
+                        presence, scale, window, cx,
+                    );
+                    content.extend(strokes);
+                    #[cfg(test)]
+                    {
+                        self.said_at = said.as_ref().map(|(bounds, _)| *bounds);
+                    }
+                    labels.extend(said);
+                }
                 naming_until = names::landed(laid.parts.labels.len(), is_still) - t;
                 if light.turned < 1. {
                     naming_until = naming_until.max(1.);
@@ -1411,7 +1581,8 @@ impl NoteStudy {
         if let Some((_, laid)) = look.naming.as_ref().and_then(|naming| naming.laid.as_ref()) {
             needed.extend(laid.sprite_names().cloned());
         }
-        for stroke in look.former.iter().flat_map(|former| &former.strokes) {
+        let former = look.former.iter().flat_map(|former| &former.strokes);
+        for stroke in former.chain(&strokes) {
             if let Stroke::Sign { sprite, .. } = stroke {
                 needed.insert(sprite.name.clone());
             }
@@ -1526,6 +1697,105 @@ impl NoteStudy {
             foot: None,
         }
     }
+}
+
+/// The part of the figure that the thing which is meant speaks of, drawn over the figure, and what
+/// the figure says of it.
+fn light_figure(
+    shown: &Shown,
+    laid: &Laid,
+    light: Light,
+    part_ids: &HashMap<usize, String>,
+    words: &HashMap<usize, Words>,
+    color: Hsla,
+    column: TextColumn,
+    font: &Font,
+    size: Pixels,
+    presence: f32,
+    scale: f32,
+    window: &mut Window,
+    cx: &mut App,
+) -> (Vec<Stroke>, Option<(Bounds<Pixels>, Div)>) {
+    // A term without a part of its own has those of the signs in it.
+    let ids_of = |thing: Option<usize>| {
+        let Some(thing) = thing.and_then(|thing| laid.parts.things.get(thing)) else {
+            return Vec::new();
+        };
+        match part_ids.get(&thing.entry) {
+            Some(id) => vec![id],
+            None => thing
+                .labels
+                .iter()
+                .filter_map(|&label| part_ids.get(&laid.parts.labels.get(label)?.entry))
+                .collect(),
+        }
+    };
+    let (lit, before) = (ids_of(light.lit), ids_of(light.before));
+    let going = before.iter().filter(|id| !lit.contains(id));
+    let strokes = lit
+        .iter()
+        .map(|id| {
+            let stays = before.contains(id);
+            (id, if stays { 1. } else { light.turned })
+        })
+        .chain(going.map(|id| (id, 1. - light.turned)))
+        .filter_map(|(id, strength)| {
+            let part = shown.figure.parts.get(*id)?;
+            (strength > 0.).then(|| Stroke::Sign {
+                sprite: Sprite {
+                    name: format!("{}:{id}", shown.name).into(),
+                    data: part.picture.clone(),
+                    place: shown.picture,
+                },
+                offset: point(0., 0.),
+                scale: 1.,
+                color: color.opacity(strength),
+            })
+        })
+        .collect();
+
+    let said = light.lit.and_then(|thing| laid.parts.things.get(thing));
+    let said = said.and_then(|thing| {
+        let (at, anchor) = lit
+            .iter()
+            .find_map(|id| shown.figure.parts.get(*id)?.said)?;
+        let words = words.get(&thing.entry)?;
+        let element = names::said(
+            words,
+            thing.is_term,
+            font,
+            size * 0.88,
+            column,
+            color,
+            window,
+            cx,
+        )?;
+        let element = element.opacity(light.turned * presence);
+        let extent = names::measure(element, None, window, cx);
+        let element = names::said(
+            words,
+            thing.is_term,
+            font,
+            size * 0.88,
+            column,
+            color,
+            window,
+            cx,
+        )?
+        .opacity(light.turned * presence);
+        let back = match anchor {
+            Anchor::Start => 0.,
+            Anchor::Middle => 0.5,
+            Anchor::End => 1.,
+        };
+        let picture = shown.picture;
+        let origin = point(
+            px((picture.left() + at.x * picture.size.width) / scale) - extent.width * back,
+            px((picture.top() + at.y * picture.size.height) / scale) - extent.height / 2.,
+        );
+        Some((Bounds::new(origin, extent), element))
+    });
+    (strokes, said)
 }
 
 fn milliseconds(now: Instant, since: Instant) -> f32 {

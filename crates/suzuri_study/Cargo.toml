@@ -24,6 +24,7 @@ project.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 theme.workspace = true
+usvg.workspace = true
 util.workspace = true
 
 [dev-dependencies]
@@ -38,10 +39,12 @@ gpui_platform = { workspace = true, features = ["test-support"] }
 grammars.workspace = true
 http_client = { workspace = true, features = ["test-support"] }
 image.workspace = true
+resvg.workspace = true
 language = { workspace = true, features = ["test-support"] }
 managed_resources.workspace = true
 pretty_assertions.workspace = true
 project = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
 settings = { workspace = true, features = ["test-support"] }
 theme = { workspace = true, features = ["test-support"] }
 theme_settings.workspace = true

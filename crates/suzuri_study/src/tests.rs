@@ -7,7 +7,7 @@ use gpui::{
     Point, TestAppContext, UpdateGlobal as _, VisualTestContext, point, px, size,
 };
 use language::{Language, LanguageConfig};
-use markdown_live_preview::{formulas_on_page, reading::ToggleReadingMode};
+use markdown_live_preview::{figures_on_page, formulas_on_page, reading::ToggleReadingMode};
 use multi_buffer::MultiBufferOffset;
 use project::Project;
 use serde_json::json;
@@ -896,4 +896,122 @@ fn a_name_has_its_meaning_its_second_line_and_its_value() {
         ..name
     };
     assert_eq!(words(&bare), 0);
+}
+
+/// An arrow and a block, with a place where the figure says what the arrow is.
+const FIGURE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 120" width="300" height="120">
+  <g id="pull"><path d="M20 60H140" stroke="#888" stroke-width="3"/><path d="M140 52L160 60L140 68z" fill="#888"/></g>
+  <rect id="block" x="180" y="40" width="60" height="40" fill="none" stroke="#888" stroke-width="2"/>
+  <text id="said-pull" x="90" y="30" text-anchor="middle"/>
+</svg>"##;
+
+const FIGURE_NAMES: &str = r#"{"study": 1, "list": [
+    "F  the force that pulls  fig: pull  value: $3$ N",
+    "m  mass of the block  fig: block",
+    "v  speed it has  fig: nowhere"
+], "rows": []}"#;
+
+impl Desk<'_> {
+    /// The ids of the parts of a figure that are lit, and where each is drawn.
+    fn lit_parts(&mut self) -> Vec<(String, Bounds<f32>)> {
+        self.drawn()
+            .into_iter()
+            .filter_map(|stroke| match stroke {
+                Stroke::Sign { sprite, .. } if sprite.name.starts_with("study-figure:") => {
+                    let id = sprite.name.rsplit(':').next()?.to_string();
+                    Some((id, sprite.place))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+#[gpui::test]
+async fn the_part_of_the_figure_that_a_sign_speaks_of_is_lit(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("a folder");
+    let file = folder.path().join("block.svg");
+    std::fs::write(&file, FIGURE).expect("the figure can be written");
+    let note = format!(
+        "# A block\n\n![block|300]({})\n\n$$\nF = m v\n$$\n\nIt is pulled.\n",
+        file.display()
+    );
+    let mut desk = Desk::open(cx, &note, Some(FIGURE_NAMES)).await;
+    desk.file_system
+        .insert_tree(folder.path(), json!({ "block.svg": FIGURE }))
+        .await;
+    desk.draw();
+    let editor = desk.editor.clone();
+    let figure = desk
+        .cx
+        .update(|_, cx| figures_on_page(&editor, cx)[0].picture);
+    assert_eq!(figure.size, size(px(300.), px(120.)));
+
+    desk.point_at_formula(0);
+    desk.look();
+    assert_eq!(desk.names(), Some((0, None, 3)));
+    assert!(!desk.is_painted_over(figure), "the figure is not dimmed");
+    assert_eq!(desk.lit_parts(), Vec::new());
+    assert_in_order(&desk.named_at(), desk.formula(0).bottom());
+
+    let scale = desk.cx.update(|window, _| window.scale_factor());
+    let picture = figure.map(|value| value.as_f32() * scale);
+    for (part, is_said) in [(Some("pull"), true), (Some("block"), false), (None, false)] {
+        desk.press("tab");
+        desk.wait(600);
+        let lit = desk.lit_parts();
+        assert_eq!(
+            lit.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+            part.into_iter().collect::<Vec<_>>()
+        );
+        assert!(lit.iter().all(|(_, place)| *place == picture), "{lit:?}");
+        let note = desk.note();
+        let said = desk.cx.read(|cx| note.read(cx).said_at);
+        assert_eq!(said.is_some(), is_said, "{said:?}");
+        if let Some(said) = said {
+            // In the middle over the place the figure marks.
+            let at = figure.origin + point(px(90.), px(30.));
+            assert!((said.center() - at).x.abs() < px(2.), "{said:?} at {at:?}");
+            assert!((said.center() - at).y.abs() < px(2.), "{said:?} at {at:?}");
+        }
+    }
+
+    desk.up("space");
+    desk.wait(200);
+    assert!(desk.drawn().is_empty());
+    let note = desk.note();
+    desk.cx.read(|cx| {
+        let note = note.read(cx);
+        assert!(note.holds_nothing());
+        assert!(
+            note.dropped
+                .iter()
+                .any(|name| name.starts_with("study-figure:"))
+        );
+    });
+}
+
+#[test]
+fn a_part_that_two_names_claim_is_quiet() {
+    let name = |id: Option<&str>| crate::Name {
+        written: "v".into(),
+        means: "speed".into(),
+        sub: None,
+        value: None,
+        fig: id.map(Into::into),
+    };
+    let study = crate::Study {
+        names: vec![
+            name(Some("a")),
+            name(Some("b")),
+            name(Some("a")),
+            name(None),
+        ],
+        ..Default::default()
+    };
+    let parts = look::part_ids(&study, &[0, 1, 2, 3]);
+    assert_eq!(
+        parts.into_iter().collect::<Vec<_>>(),
+        [(1, "b".to_string())]
+    );
 }

@@ -29,6 +29,15 @@ impl Bands {
     }
 }
 
+/// A part of the page that stays as it is, such as a figure.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Hole {
+    /// In whole pixels of the screen.
+    pub(crate) bounds: Bounds<f32>,
+    /// How much of the dimming is still on it, while it comes clear.
+    pub(crate) left: f32,
+}
+
 /// A tinted box in pixels of the screen.
 fn on_screen(boxes: &[TintedBox], scale: f32) -> Vec<(Bounds<f32>, Hsla)> {
     boxes
@@ -63,19 +72,22 @@ fn over(
     strength: impl Fn(f32) -> f32,
     boxes: &[(Bounds<f32>, Hsla)],
     page: Hsla,
+    hole: Option<Hole>,
 ) -> Vec<Stroke> {
     let (left, right) = (area.left().floor(), area.right().ceil());
     let (top, bottom) = (area.top().floor(), area.bottom().ceil());
+    let cuts = || {
+        boxes
+            .iter()
+            .map(|(bounds, _)| *bounds)
+            .chain(hole.map(|hole| hole.bounds))
+    };
     let rows = edges(
         top,
         bottom,
-        heights.chain(boxes.iter().flat_map(|(b, _)| [b.top(), b.bottom()])),
+        heights.chain(cuts().flat_map(|b| [b.top(), b.bottom()])),
     );
-    let columns = edges(
-        left,
-        right,
-        boxes.iter().flat_map(|(b, _)| [b.left(), b.right()]),
-    );
+    let columns = edges(left, right, cuts().flat_map(|b| [b.left(), b.right()]));
     let mut fills = Vec::new();
     for row in rows.windows(2) {
         let middle = (row[0] + row[1]) / 2.;
@@ -91,6 +103,13 @@ fn over(
                 .rev()
                 .find(|(bounds, _)| bounds.contains(&center))
                 .map_or(page, |(_, color)| *color);
+            let strength = match hole {
+                Some(hole) if hole.bounds.contains(&center) => strength * hole.left,
+                _ => strength,
+            };
+            if strength <= 0. {
+                continue;
+            }
             fills.push(Stroke::Fill {
                 bounds: Bounds::from_corners(point(column[0], row[0]), point(column[1], row[1])),
                 color: paper.opacity(strength),
@@ -111,6 +130,7 @@ pub(crate) fn dim(
     boxes: &[TintedBox],
     scale: f32,
     page: Hsla,
+    hole: Option<Hole>,
 ) -> Vec<Stroke> {
     let heights = before
         .0
@@ -118,7 +138,8 @@ pub(crate) fn dim(
         .chain(&after.0)
         .flat_map(|(top, bottom, _)| [*top, *bottom]);
     let strength = |y: f32| (before.at(y) + (after.at(y) - before.at(y)) * turned) * presence;
-    over(area, heights, strength, &on_screen(boxes, scale), page)
+    let boxes = on_screen(boxes, scale);
+    over(area, heights, strength, &boxes, page, hole)
 }
 
 /// The fills that hide `area` under the paper that is there.
@@ -128,9 +149,11 @@ pub(crate) fn cover(
     scale: f32,
     page: Hsla,
     strength: f32,
+    hole: Option<Hole>,
 ) -> Vec<Stroke> {
     let none = std::iter::empty();
-    over(area, none, |_| strength, &on_screen(boxes, scale), page)
+    let boxes = on_screen(boxes, scale);
+    over(area, none, |_| strength, &boxes, page, hole)
 }
 
 /// Paints strokes that are given in pixels of the screen.

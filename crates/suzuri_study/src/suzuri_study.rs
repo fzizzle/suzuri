@@ -7,6 +7,7 @@
 //! With such a file, Space held over a formula shows how the row above turns
 //! into the row: see [`init`].
 
+mod figure;
 mod file;
 mod look;
 mod moves;
