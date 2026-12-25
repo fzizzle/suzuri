@@ -474,7 +474,10 @@ pub fn lay_sheet_again(editor: &mut Editor, window: &mut Window, cx: &mut Contex
     else {
         return;
     };
-    let from = aside.from.to_offset(&editor.buffer().read(cx).snapshot(cx)).0;
+    let from = aside
+        .from
+        .to_offset(&editor.buffer().read(cx).snapshot(cx))
+        .0;
     set_sheet(editor, Some(aside), None, cx);
     keep_selections_before(editor, from, window, cx);
 }

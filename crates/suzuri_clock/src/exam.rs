@@ -22,8 +22,8 @@ use gpui::{
     ease_out_quint, point, px,
 };
 use markdown_live_preview::{
-    LayerElements, LayerOwner, LineMark, PageLayer, TextColumn, covered_from, hide_on_page, lay_sheet_again,
-    is_live_preview_enabled,
+    LayerElements, LayerOwner, LineMark, PageLayer, TextColumn, covered_from, hide_on_page,
+    is_live_preview_enabled, lay_sheet_again,
     reading::{is_reading, read},
     set_page_layer, show_and_cover_below, text_column,
 };

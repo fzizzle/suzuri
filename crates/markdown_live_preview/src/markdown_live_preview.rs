@@ -86,7 +86,8 @@ use reading::{
 };
 pub use sheet::{
     CoveredFormula, cover_below, covered_formula, covered_from, is_laid as sheet_is_laid,
-    lay_sheet, lay_sheet_again, lift_sheet, put_sheet_aside, show_and_cover_below, uncover_below, uncover_next,
+    lay_sheet, lay_sheet_again, lift_sheet, put_sheet_aside, show_and_cover_below, uncover_below,
+    uncover_next,
 };
 
 actions!(

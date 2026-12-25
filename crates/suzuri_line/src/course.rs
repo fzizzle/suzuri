@@ -545,8 +545,8 @@ impl Search<'_> {
                         })
                 };
                 if has[index] {
-                    let is_part_of_a_name = wanted.word.is_number
-                        && !wanted.word.stands_in(note.source(piece));
+                    let is_part_of_a_name =
+                        wanted.word.is_number && !wanted.word.stands_in(note.source(piece));
                     score += wanted.worth * if is_part_of_a_name { 0.3 } else { 1. };
                     has_own |= is_all_everyday || !wanted.word.is_everyday;
                 } else if is_over() {
