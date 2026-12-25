@@ -3,9 +3,16 @@
 
 use std::{ops::Range, rc::Rc};
 
-use gpui::{AnyElement, App, Bounds, Context, Entity, Pixels, Window, point, px, size};
+use gpui::{
+    AnyElement, App, Bounds, Context, Entity, FontId, GlyphId, Hsla, Pixels, Point, Window, point,
+    px, size,
+};
+use util::ResultExt as _;
 
-use crate::{Editor, EditorSnapshot, RowExt as _, display_map::DisplayRow, element::PositionMap};
+use crate::{
+    DisplayPoint, Editor, EditorSnapshot, RowExt as _, display_map::DisplayRow,
+    element::PositionMap,
+};
 
 /// What an overlay may need to know about the text under it.
 pub struct TextOverlayContext {
@@ -108,8 +115,66 @@ impl DrawnText {
         (row <= snapshot.max_point().row()).then_some(row)
     }
 
+    /// What is written in `range`, row by row, for the rows that are visible. An overlay can
+    /// paint it once more in another colour, in the very same place.
+    pub fn words(&self, range: Range<DisplayPoint>) -> Vec<DrawnWords> {
+        let map = &*self.0;
+        let visible = &map.visible_row_range;
+        let first = range.start.row().max(visible.start);
+        let last = range.end.row().0.min(visible.end.0.saturating_sub(1));
+        (first.0..=last)
+            .map(DisplayRow)
+            .filter(|row| !map.snapshot.is_block_line(*row))
+            .filter_map(|row| {
+                let line = map.line_layouts.get((row.0 - visible.start.0) as usize)?;
+                let start = if row == range.start.row() {
+                    range.start.column() as usize
+                } else {
+                    0
+                };
+                let end = if row == range.end.row() {
+                    range.end.column() as usize
+                } else {
+                    usize::MAX
+                };
+                let left =
+                    self.text_left() + line.alignment_offset(map.text_align, map.content_width);
+                let top = map.content_origin.y + map.text_y_for_row(row);
+                line.drawn_words(start..end, point(left, top))
+            })
+            .collect()
+    }
+
     pub fn snapshot(&self) -> &EditorSnapshot {
         &self.0.snapshot
+    }
+}
+
+/// A part of one row of text, as it was drawn.
+#[derive(Clone, Debug)]
+pub struct DrawnWords {
+    pub bounds: Bounds<Pixels>,
+    /// From the top of the window.
+    pub baseline: Pixels,
+    pub(crate) glyphs: Vec<DrawnGlyph>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DrawnGlyph {
+    pub(crate) origin: Point<Pixels>,
+    pub(crate) font: FontId,
+    pub(crate) glyph: GlyphId,
+    pub(crate) size: Pixels,
+}
+
+impl DrawnWords {
+    /// Paints the letters over themselves. Emoji and whatever else is no letter are left out.
+    pub fn paint(&self, color: Hsla, window: &mut Window) {
+        for glyph in &self.glyphs {
+            window
+                .paint_glyph(glyph.origin, glyph.font, glyph.glyph, glyph.size, color)
+                .log_err();
+        }
     }
 }
 

@@ -5,27 +5,33 @@
 //! and turns into it. A tap turns the page as it did, and where there is nothing to look at the
 //! page turns at once. Nothing of the note moves: all is drawn over it, in a layer of its own.
 
+mod carried;
+mod leans;
+mod struck;
+
 use std::{
     any::Any,
+    cmp::Ordering,
     collections::{HashMap, HashSet},
     ops::Range,
     path::Path,
     rc::Rc,
     sync::Arc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use editor::{Addon, Editor, EditorEvent, TextOverlayContext};
 use gpui::{
     Action as _, AnyElement, AnyWindowHandle, App, AppContext as _, AvailableSpace, Bounds,
-    Context, DispatchPhase, Div, Entity, Focusable as _, Font, Global, Hsla, IntoElement as _,
-    KeyUpEvent, MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels, Point, SharedString,
-    Styled as _, Subscription, Task, WeakEntity, Window, WindowId, canvas, div, point, px, size,
+    Context, Corners, DispatchPhase, Div, Entity, Focusable as _, Font, Global, Hsla,
+    IntoElement as _, KeyUpEvent, MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels,
+    Point, SharedString, Styled as _, Subscription, Task, WeakEntity, Window, WindowId, canvas,
+    div, point, px, size,
 };
 use markdown_live_preview::{
     FormulaOnPage, FormulaSizes, FormulaText, LayerElements, LayerOwner, PageLayer, TextColumn,
-    TextPart, figures_on_page, formula_sizes, formulas_on_page,
-    reading::{is_reading, measures::Measures},
+    TextPart, TintedBox, figures_on_page, formula_sizes, formulas_on_page, page_in_sight,
+    reading::{WayBack, is_reading, measures::Measures},
     set_layer_formulas, set_page_layer, text_column, text_font, tinted_boxes,
 };
 use math_render::{MathStyle, MathTheme};
@@ -33,6 +39,10 @@ use multi_buffer::ToOffset as _;
 use theme::ActiveTheme as _;
 use util::ResultExt as _;
 
+use self::{
+    carried::Carrying,
+    leans::{Leaning, Stage},
+};
 use crate::{
     Formula, KeepLook, LookAtRow, NextRow, RowAt, Study,
     figure::{self, Anchor, Figure},
@@ -106,8 +116,8 @@ fn register(editor: &mut Editor, window: Option<&mut Window>, cx: &mut Context<E
     editor
         .register_action({
             let weak = weak.clone();
-            move |_: &KeepLook, _, cx| {
-                if !act(&weak, cx, |note, _| note.keep()) {
+            move |_: &KeepLook, window, cx| {
+                if !act(&weak, cx, |note, cx| note.keep(window, cx)) {
                     cx.propagate();
                 }
             }
@@ -231,9 +241,11 @@ impl Presence {
 }
 
 struct Look {
-    /// The row that is looked at.
-    at: RowAt,
-    /// The move that ends in it, as a place in [`Study::steps`].
+    /// The line that is looked at.
+    stop: Stop,
+    /// What of it is shown now.
+    stage: Stage,
+    /// The move that ends in it, as a place in [`Study::steps`], while that is shown.
     step: Option<usize>,
     /// When it began. `None` while Space has not been down long enough.
     opened: Option<Instant>,
@@ -250,8 +262,37 @@ struct Look {
     words: Rc<HashMap<usize, Words>>,
     /// Set while the names of the row are up.
     naming: Option<Naming>,
+    /// Set while what the line leans on is up.
+    leaning: Option<Leaning>,
     /// What was last drawn over the dimmed page.
     last: Vec<Stroke>,
+}
+
+impl Look {
+    fn new(study: &Study, stop: Stop, now: Instant) -> Self {
+        let stage = Stage::first(&stop);
+        Self {
+            stop,
+            stage,
+            step: stop.step.filter(|_| stage == Stage::Step),
+            opened: None,
+            presence: Presence {
+                from: 0.,
+                since: now,
+                is_rising: true,
+            },
+            stays: false,
+            origins: None,
+            plan: None,
+            bands: Bands::default(),
+            former: None,
+            why: None,
+            words: Rc::default(),
+            naming: (stage == Stage::Names).then(|| Naming::new(None, None, now)),
+            leaning: (stage == Stage::Leans).then(|| Leaning::new(study, stop.line)),
+            last: Vec::new(),
+        }
+    }
 }
 
 struct Naming {
@@ -335,10 +376,12 @@ struct Former {
 }
 
 /// A figure that is read when first it is in sight of a look, and kept while the note stays as it
-/// is.
+/// is. It is read again when a look opens on it after the file was saved anew.
 struct Reading {
-    /// `None` while it is being read, or when it cannot be.
+    /// `None` until it is read, or when it cannot be.
     figure: Option<Arc<Figure>>,
+    /// When the file that was read had last been changed.
+    changed: Option<SystemTime>,
     _task: Task<()>,
 }
 
@@ -375,6 +418,12 @@ pub(crate) struct NoteStudy {
     held_key: String,
     look: Option<Look>,
     leaving: Option<Task<()>>,
+    /// Where the reader was before each thing they went to, for Escape.
+    ways_back: Vec<WayBack>,
+    /// What they went to last, and when, which is lit for a moment.
+    arrived: Option<(crate::Place, Instant)>,
+    /// What one part of the note hands to the next.
+    carrying: Carrying,
     /// Watches the window while a key is down or a look is open.
     watching_keys: Vec<Subscription>,
     /// The pictures of pieces that the window may hold.
@@ -393,14 +442,56 @@ pub(crate) struct NoteStudy {
     pub(crate) said_at: Option<Bounds<Pixels>>,
     #[cfg(test)]
     pub(crate) dropped: Vec<SharedString>,
+    /// Where what a line leans on was last put, and the words of the note that were lit.
+    #[cfg(test)]
+    pub(crate) card_at: Option<Bounds<Pixels>>,
+    #[cfg(test)]
+    pub(crate) lit_words: Vec<Bounds<Pixels>>,
+    /// Where the reasons of a struck row were last put.
+    #[cfg(test)]
+    pub(crate) reasons_at: Vec<Bounds<Pixels>>,
+    /// Where what is handed to this part was last put.
+    #[cfg(test)]
+    pub(crate) carried_at: Option<Bounds<Pixels>>,
 }
 
-/// A row there is something to look at.
+/// What a look is at.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Line {
+    Row(RowAt),
+    /// A line of text: that of this place in [`Study::leans`], the first one of it.
+    Text(usize),
+}
+
+impl Line {
+    fn row(self) -> Option<RowAt> {
+        match self {
+            Line::Row(at) => Some(at),
+            Line::Text(_) => None,
+        }
+    }
+
+    /// Where it starts in the note.
+    fn start(self, study: &Study) -> usize {
+        let place = match self {
+            Line::Row(at) => crate::Place::Row(at),
+            Line::Text(lean) => match study.leans.get(lean) {
+                Some(lean) => lean.line.clone(),
+                None => return 0,
+            },
+        };
+        place.range(&study.formulas).start
+    }
+}
+
+/// A line there is something to look at.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Stop {
-    at: RowAt,
+    line: Line,
     /// The move that ends in it.
     step: Option<usize>,
+    /// It leans on something.
+    leans: bool,
     /// It has signs with names.
     names: bool,
 }
@@ -408,6 +499,11 @@ struct Stop {
 /// Whether a line of the list has anything to say about its sign.
 fn says(name: &crate::Name) -> bool {
     !name.means.is_empty() || name.value.is_some() || name.sub.is_some() || name.fig.is_some()
+}
+
+/// The lines of the list that have something to say in a line of the note, each once.
+fn entries_at(study: &Study, line: Line) -> Vec<usize> {
+    line.row().map_or_else(Vec::new, |at| entries_of(study, at))
 }
 
 /// The lines of the list that have something to say in a row, each once.
@@ -429,6 +525,7 @@ fn entries_of(study: &Study, at: RowAt) -> Vec<usize> {
 /// Whether a second file gives anything to look at.
 pub(crate) fn has_anything(study: &Study) -> bool {
     !study.steps.is_empty()
+        || !study.leans.is_empty()
         || study.formulas.iter().enumerate().any(|(formula, read)| {
             (0..read.rows.len()).any(|row| !entries_of(study, RowAt { formula, row }).is_empty())
         })
@@ -508,9 +605,7 @@ struct RowPlace {
 impl Page {
     fn new(study: &Study, editor: &Entity<Editor>, cx: &App) -> Self {
         let formulas = formulas_on_page(editor, cx);
-        let seen = formulas
-            .first()
-            .map_or_else(Bounds::default, |formula| formula.seen);
+        let seen = page_in_sight(editor, cx).unwrap_or_default();
         let snapshot = editor.read(cx).buffer().read(cx).snapshot(cx);
         let mut rows = HashMap::new();
         for (at, drawn) in formulas.iter().enumerate() {
@@ -584,7 +679,7 @@ impl Page {
 
     /// The rows wholly in sight that there is something to look at, in the order of the note. A
     /// move is only shown when the row it comes from is in sight too.
-    fn stops_in_sight(&self, study: &Study) -> Vec<Stop> {
+    fn rows_to_look_at(&self, study: &Study) -> Vec<(RowAt, Stop)> {
         let mut stops = self
             .rows
             .keys()
@@ -595,22 +690,22 @@ impl Page {
                     .steps
                     .iter()
                     .position(|step| step.to == at && self.is_in_sight(step.from));
-                let names = !entries_of(study, at).is_empty();
-                (step.is_some() || names).then_some(Stop { at, step, names })
+                let stop = Stop {
+                    line: Line::Row(at),
+                    step,
+                    leans: leans::is_leaning(study, at),
+                    names: !entries_of(study, at).is_empty(),
+                };
+                (step.is_some() || stop.leans || stop.names).then_some((at, stop))
             })
             .collect::<Vec<_>>();
-        stops.sort_by_key(|stop| stop.at);
+        stops.sort_by_key(|(at, _)| *at);
         stops
     }
 
-    /// The row at `y` or nearest to it that there is something to look at.
-    fn stop_near(&self, study: &Study, y: Pixels, reach: Pixels) -> Option<Stop> {
-        let distance = |bounds: Bounds<Pixels>| {
-            let outside = (bounds.top() - y).max(y - bounds.bottom()).max(px(0.));
-            // Of two that are as near, the one whose middle is.
-            (outside.as_f32(), (bounds.center().y - y).abs().as_f32())
-        };
-        let nearer = |a: (f32, f32), b: (f32, f32)| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1));
+    /// The row at `y` or nearest to it that there is something to look at, with how far it is.
+    fn row_near(&self, study: &Study, y: Pixels, reach: Pixels) -> Option<(Stop, (f32, f32))> {
+        let distance = |bounds: Bounds<Pixels>| distance(bounds, y);
         let nearest_formula = self
             .formulas
             .iter()
@@ -618,10 +713,10 @@ impl Page {
             .min_by(|(_, a), (_, b)| nearer(distance(a.picture), distance(b.picture)))
             .map(|(index, _)| index)?;
         let mut stops = self
-            .stops_in_sight(study)
+            .rows_to_look_at(study)
             .into_iter()
-            .filter_map(|stop| {
-                let row = self.rows.get(&stop.at)?;
+            .filter_map(|(at, stop)| {
+                let row = self.rows.get(&at)?;
                 Some((stop, row.formula, distance(row.bounds)))
             })
             .collect::<Vec<_>>();
@@ -629,13 +724,61 @@ impl Page {
         let in_nearest = stops.iter().find(|stop| stop.1 == nearest_formula);
         in_nearest
             .or_else(|| stops.iter().find(|stop| stop.2.0 <= reach.as_f32()))
-            .map(|stop| stop.0)
+            .map(|stop| (stop.0, stop.2))
+    }
+
+    /// The line at `y` or nearest to it that there is something to look at.
+    fn stop_near(
+        &self,
+        study: &Study,
+        editor: &Entity<Editor>,
+        y: Pixels,
+        reach: Pixels,
+        cx: &App,
+    ) -> Option<Stop> {
+        let row = self.row_near(study, y, reach);
+        let text = leans::text_in_sight(study, editor, self.seen, cx)
+            .into_iter()
+            .map(|(stop, bounds)| (stop, distance(bounds, y)))
+            .filter(|(_, distance)| distance.0 <= reach.as_f32())
+            .min_by(|a, b| nearer(a.1, b.1));
+        match (row, text) {
+            (Some(row), Some(text)) if nearer(text.1, row.1).is_lt() => Some(text.0),
+            (Some((stop, _)), _) | (None, Some((stop, _))) => Some(stop),
+            (None, None) => None,
+        }
+    }
+
+    /// All that there is to look at in sight, in the order of the note.
+    fn stops_in_sight(&self, study: &Study, editor: &Entity<Editor>, cx: &App) -> Vec<Stop> {
+        let rows = self.rows_to_look_at(study);
+        let text = leans::text_in_sight(study, editor, self.seen, cx);
+        let mut stops = rows
+            .into_iter()
+            .map(|(_, stop)| stop)
+            .chain(text.into_iter().map(|(stop, _)| stop))
+            .collect::<Vec<_>>();
+        stops.sort_by_key(|stop| stop.line.start(study));
+        stops
     }
 }
 
-/// What a formula is cut at: the names of the second file, and the relation of each row. `None`
-/// when what the page drew is not the text the file was read from.
-fn marks_of(formula: &Formula, drawn: &str) -> Option<Vec<Mark>> {
+/// How far a box is from a height, and of two that are as near, how far its middle is.
+fn distance(bounds: Bounds<Pixels>, y: Pixels) -> (f32, f32) {
+    let outside = (bounds.top() - y).max(y - bounds.bottom()).max(px(0.));
+    (outside.as_f32(), (bounds.center().y - y).abs().as_f32())
+}
+
+fn nearer(a: (f32, f32), b: (f32, f32)) -> Ordering {
+    a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
+}
+
+/// Tells where a range of the note is in the LaTeX that the page drew the formula from, which may
+/// have other spaces. `None` when that is not the text the file was read from.
+fn place_in<'a>(
+    formula: &'a Formula,
+    drawn: &str,
+) -> Option<impl Fn(&Range<usize>) -> Option<Range<usize>> + use<'a>> {
     let solid = |text: &str| {
         text.char_indices()
             .filter(|(_, character)| !character.is_whitespace())
@@ -645,7 +788,7 @@ fn marks_of(formula: &Formula, drawn: &str) -> Option<Vec<Mark>> {
     if !read.iter().map(|c| c.1).eq(shown.iter().map(|c| c.1)) {
         return None;
     }
-    let place = |range: &Range<usize>| {
+    Some(move |range: &Range<usize>| {
         let range = formula.in_source(range);
         let first = read.partition_point(|(at, _)| *at < range.start);
         let end = read.partition_point(|(at, _)| *at < range.end);
@@ -653,7 +796,13 @@ fn marks_of(formula: &Formula, drawn: &str) -> Option<Vec<Mark>> {
         let &(start, _) = shown.get(first)?;
         let &(end, character) = shown.get(last)?;
         Some(start..end + character.len_utf8())
-    };
+    })
+}
+
+/// What a formula is cut at: the names of the second file, the relation of each row, and the words
+/// that are `cited` in it. `None` when what the page drew is not the text the file was read from.
+fn marks_of(formula: &Formula, cited: &[Range<usize>], drawn: &str) -> Option<Vec<Mark>> {
+    let place = place_in(formula, drawn)?;
     let mut marks: Vec<Mark> = Vec::new();
     for row in &formula.rows {
         for mark in &row.marks {
@@ -681,9 +830,18 @@ fn marks_of(formula: &Formula, drawn: &str) -> Option<Vec<Mark>> {
                 }),
             }
         }
-        if let Some(range) = row.equals.as_ref().and_then(place) {
+        if let Some(range) = row.equals.as_ref().and_then(&place) {
             marks.push(Mark {
                 tie: Tie::Equals,
+                range,
+                entry: None,
+            });
+        }
+    }
+    for range in cited.iter().filter_map(&place) {
+        if !marks.iter().any(|other| other.range == range) {
+            marks.push(Mark {
+                tie: Tie::Cited,
                 range,
                 entry: None,
             });
@@ -704,11 +862,12 @@ pub(crate) fn cut(source: &str, mut marks: Vec<Mark>) -> Option<Cut> {
             .collect::<Vec<_>>();
         math_render::cut(source, MathStyle::Display, &theme, &ranges)
     };
-    // What cannot be told apart is given up bit by bit: first the relation, then the signs that
-    // only have names, then everything.
+    // What cannot be told apart is given up bit by bit: first the words that point somewhere, then
+    // the relation, then the signs that only have names, then everything.
     let mut pieces = at(&marks);
     for keep in [
-        (|mark: &Mark| mark.tie != Tie::Equals) as fn(&Mark) -> bool,
+        (|mark: &Mark| mark.tie != Tie::Cited) as fn(&Mark) -> bool,
+        |mark| mark.tie != Tie::Equals,
         |mark| mark.tie != Tie::Sign,
         |_| false,
     ] {
@@ -740,6 +899,18 @@ fn parts(why: &str) -> Vec<TextPart> {
         .collect()
 }
 
+/// The formula as it was cut, `Some(None)` when it cannot be, and `None` until that is known.
+fn cut_of(
+    cuts: &HashMap<usize, Cutting>,
+    formula: usize,
+    source: &SharedString,
+) -> Option<Option<Arc<Cut>>> {
+    let cutting = cuts
+        .get(&formula)
+        .filter(|cutting| cutting.source == *source)?;
+    cutting.cut.clone()
+}
+
 struct StudyLayer(WeakEntity<NoteStudy>);
 
 impl PageLayer for StudyLayer {
@@ -755,9 +926,11 @@ impl PageLayer for StudyLayer {
             .unwrap_or_default()
     }
 
-    fn dismiss(&self, _: &mut Window, cx: &mut App) -> bool {
+    fn dismiss(&self, window: &mut Window, cx: &mut App) -> bool {
         self.0
-            .update(cx, |note, cx| note.dismiss(cx))
+            .update(cx, |note, cx| {
+                note.dismiss(cx) || note.come_back(window, cx) || note.send_away(cx)
+            })
             .unwrap_or(false)
     }
 }
@@ -775,7 +948,7 @@ impl NoteStudy {
         let look = self.look.as_ref().filter(|look| look.opened.is_some())?;
         let naming = look.naming.as_ref()?;
         let (_, laid) = naming.laid.as_ref()?;
-        Some((look.at, naming.lit, laid.parts.things.len()))
+        Some((look.stop.line.row()?, naming.lit, laid.parts.things.len()))
     }
 
     pub(crate) fn presence(&self, now: Instant) -> Option<f32> {
@@ -817,6 +990,9 @@ impl NoteStudy {
             held_key: String::new(),
             look: None,
             leaving: None,
+            ways_back: Vec::new(),
+            arrived: None,
+            carrying: Carrying::default(),
             watching_keys: Vec::new(),
             painted: HashSet::new(),
             window: None,
@@ -831,12 +1007,22 @@ impl NoteStudy {
             said_at: None,
             #[cfg(test)]
             dropped: Vec::new(),
+            #[cfg(test)]
+            card_at: None,
+            #[cfg(test)]
+            lit_words: Vec::new(),
+            #[cfg(test)]
+            reasons_at: Vec::new(),
+            #[cfg(test)]
+            carried_at: None,
         }
     }
 
     fn set_reading(&mut self, is_reading: bool, cx: &mut Context<Self>) {
         self.is_reading = is_reading;
         if !is_reading {
+            self.stay_here(cx);
+            self.carry_nothing(cx);
             self.drop_look(cx);
             self.cuts.clear();
         } else if self.study.is_none() {
@@ -856,6 +1042,8 @@ impl NoteStudy {
         if self.study == study {
             return;
         }
+        self.stay_here(cx);
+        self.carry_nothing(cx);
         self.drop_look(cx);
         self.cuts.clear();
         self.figures.clear();
@@ -869,7 +1057,10 @@ impl NoteStudy {
     /// Returns false when the key is to do what it did before.
     fn space_down(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match self.key {
-            Key::Turning => return false,
+            Key::Turning => {
+                self.has_read_on(cx);
+                return false;
+            }
             Key::Waiting { .. } | Key::Looking | Key::Spent => return true,
             Key::Free => {}
         }
@@ -889,49 +1080,45 @@ impl NoteStudy {
             .look
             .as_ref()
             .filter(|look| look.opened.is_some() && !cx.global::<Keys>().has_pointer_moved)
-            .map(|look| Stop {
-                at: look.at,
-                step: look.step,
-                names: !look.words.is_empty(),
-            });
-        let Some(stop) = fading.or_else(|| self.choose(window, cx)) else {
+            .map(|look| look.stop);
+        let stop = fading.or_else(|| self.choose(window, cx));
+        if self.means_carried(stop.as_ref(), window, cx) {
+            self.drop_look(cx);
+            self.prepare_visit();
+            self.wait_for_hold(window, cx);
+            return true;
+        }
+        let Some(stop) = stop else {
             self.watch_keys(window, cx);
             self.key = Key::Turning;
+            self.stay_here(cx);
+            self.has_read_on(cx);
             return false;
         };
         let now = cx.background_executor().now();
         match &mut self.look {
             // It goes on from where it is.
-            Some(look) if look.at == stop.at => {
+            Some(look) if look.stop.line == stop.line => {
                 look.presence.turn(true, now);
                 look.stays = false;
                 self.leaving = None;
             }
             _ => {
                 self.drop_look(cx);
-                self.look = Some(Look {
-                    at: stop.at,
-                    step: stop.step,
-                    opened: None,
-                    presence: Presence {
-                        from: 0.,
-                        since: now,
-                        is_rising: true,
-                    },
-                    stays: false,
-                    origins: None,
-                    plan: None,
-                    bands: Bands::default(),
-                    former: None,
-                    why: None,
-                    words: Rc::default(),
-                    naming: (stop.step.is_none() && stop.names)
-                        .then(|| Naming::new(None, None, now)),
-                    last: Vec::new(),
-                });
+                let Some(study) = self.study.clone() else {
+                    return false;
+                };
+                self.look = Some(Look::new(&study, stop, now));
                 self.hang(cx);
             }
         }
+        self.wait_for_hold(window, cx);
+        self.redraw(cx);
+        true
+    }
+
+    /// Tells a tap from a key that is held.
+    fn wait_for_hold(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.watch_keys(window, cx);
         self.key = Key::Waiting {
             _timer: cx.spawn(async move |note, cx| {
@@ -939,8 +1126,22 @@ impl NoteStudy {
                 note.update(cx, |note, cx| note.held_long_enough(cx)).ok();
             }),
         };
-        self.redraw(cx);
-        true
+    }
+
+    /// Opens a look at what a line leans on besides `thing`, while Space is still held.
+    fn look_at_others(&mut self, stop: Stop, thing: usize, cx: &mut Context<Self>) {
+        let Some(study) = self.study.clone() else {
+            return;
+        };
+        let now = cx.background_executor().now();
+        let mut look = Look::new(&study, stop, now);
+        look.stage = Stage::Leans;
+        look.step = None;
+        look.naming = None;
+        look.leaning = Some(Leaning::new(&study, stop.line).without(thing));
+        look.opened = Some(now);
+        self.look = Some(look);
+        self.hang(cx);
     }
 
     fn choose(&self, window: &Window, cx: &App) -> Option<Stop> {
@@ -954,7 +1155,8 @@ impl NoteStudy {
         } else {
             page.seen.center().y
         };
-        page.stop_near(study, y, Measures::new(cx).line_height() * REACH)
+        let reach = Measures::new(cx).line_height() * REACH;
+        page.stop_near(study, &editor, y, reach, cx)
     }
 
     /// Puts the layer on the note, has the words typeset and the formulas cut.
@@ -971,38 +1173,69 @@ impl NoteStudy {
         let why = step
             .filter(|step| !step.in_row && !step.why.is_empty())
             .map(|step| Rc::new(FormulaText::new(&parts(&step.why))));
-        let words = entries_of(&study, look.at)
+        let words = entries_at(&study, look.stop.line)
             .into_iter()
             .filter_map(|entry| Some((entry, Words::new(study.names.get(entry)?, parts))))
             .collect::<HashMap<_, _>>();
-        look.why = why.clone();
+        look.why = why;
         look.words = Rc::new(words);
-        let words = look.words.clone();
-        let at = look.at;
-        let layer = Rc::new(StudyLayer(cx.weak_entity())) as Rc<dyn PageLayer>;
-        editor.update(cx, |editor, cx| {
-            set_page_layer(editor, LayerOwner::Study, Some(layer), cx);
-            let texts = why
-                .iter()
-                .map(|why| why.as_ref())
-                .chain(words.values().flat_map(Words::texts))
-                .collect::<Vec<_>>();
-            set_layer_formulas(editor, LayerOwner::Study, &texts, &[], cx);
-        });
+        let line = look.stop.line;
+        self.keep_layer(cx);
         let page = Page::new(&study, &editor, cx);
-        for row in step.map(|step| step.from).into_iter().chain([at]) {
+        let leaning = self.look.as_ref().and_then(|look| look.leaning.as_ref());
+        let leant_on = leaning.map_or_else(Vec::new, |leaning| leaning.rows(&study, &page));
+        let rows = step.map(|step| step.from).into_iter().chain(line.row());
+        for row in rows.chain(leant_on) {
             if let Some(place) = page.rows.get(&row)
                 && let Some(drawn) = page.formulas.get(place.formula)
             {
                 self.start_cut(row.formula, drawn.source.clone(), cx);
             }
         }
-        if !part_ids(&study, &entries_of(&study, at)).is_empty() {
+        if !part_ids(&study, &entries_at(&study, line)).is_empty() {
             self.read_figures(&study, &editor, cx);
         }
     }
 
-    /// Reads the figures in sight that have not been read, away from the page's thread.
+    /// The layer hangs on the note as long as there is something to draw or Escape has something
+    /// to do, with all that is typeset for it.
+    fn keep_layer(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.upgrade() else {
+            return;
+        };
+        if self.look.is_none() && self.ways_back.is_empty() && self.carrying.is_empty() {
+            editor.update(cx, |editor, cx| {
+                set_page_layer(editor, LayerOwner::Study, None, cx)
+            });
+            self.throw_away(cx);
+            #[cfg(test)]
+            {
+                self.carried_at = None;
+            }
+            return;
+        }
+        let layer = Rc::new(StudyLayer(cx.weak_entity())) as Rc<dyn PageLayer>;
+        let look = self.look.as_ref();
+        let leaning = look.and_then(|look| look.leaning.as_ref());
+        let texts = look
+            .into_iter()
+            .flat_map(|look| {
+                let words = look.words.values().flat_map(Words::texts);
+                look.why.iter().map(|why| why.as_ref()).chain(words)
+            })
+            .chain(leaning.into_iter().flat_map(Leaning::texts))
+            .chain(self.carrying.texts())
+            .collect::<Vec<_>>();
+        let mut display = leaning.map_or_else(Vec::new, Leaning::formulas);
+        display.extend(self.carrying.formulas());
+        editor.update(cx, |editor, cx| {
+            set_page_layer(editor, LayerOwner::Study, Some(layer), cx);
+            set_layer_formulas(editor, LayerOwner::Study, &texts, &display, cx);
+        });
+    }
+
+    /// Reads the figures in sight that have not been read, or were saved since, away from the
+    /// page's thread. What was read before is shown until then.
     fn read_figures(&mut self, study: &Study, editor: &Entity<Editor>, cx: &mut Context<Self>) {
         let Some(file_system) = editor
             .read(cx)
@@ -1017,34 +1250,45 @@ impl NoteStudy {
             .filter_map(|name| name.fig.clone())
             .collect::<Vec<_>>();
         for figure in figures_on_page(editor, cx) {
-            let is_seen = figure.seen.intersects(&figure.picture);
-            if !is_seen || self.figures.contains_key(&figure.file) {
+            if !figure.seen.intersects(&figure.picture) {
                 continue;
             }
+            let reading = self
+                .figures
+                .entry(figure.file.clone())
+                .or_insert_with(|| Reading {
+                    figure: None,
+                    changed: None,
+                    _task: Task::ready(()),
+                });
+            let last = reading.changed;
             let read = cx.background_spawn({
                 let (file, ids, file_system) =
                     (figure.file.clone(), ids.clone(), file_system.clone());
                 async move {
+                    let metadata = file_system.metadata(&file).await.ok()??;
+                    let changed = metadata.mtime.timestamp_for_user();
+                    if last == Some(changed) {
+                        return None;
+                    }
                     let text = file_system.load(&file).await.ok()?;
-                    Some(Arc::new(figure::read(&text, &ids)))
+                    Some((changed, Arc::new(figure::read(&text, &ids))))
                 }
             });
-            let file = figure.file.clone();
-            let task = cx.spawn(async move |note, cx| {
-                let read = read.await;
+            let file = figure.file;
+            reading._task = cx.spawn(async move |note, cx| {
+                let Some((changed, read)) = read.await else {
+                    return;
+                };
                 note.update(cx, |note, cx| {
                     if let Some(reading) = note.figures.get_mut(&file) {
-                        reading.figure = read;
+                        reading.figure = Some(read);
+                        reading.changed = Some(changed);
                         note.redraw(cx);
                     }
                 })
                 .ok();
             });
-            let reading = Reading {
-                figure: None,
-                _task: task,
-            };
-            self.figures.insert(figure.file, reading);
         }
     }
 
@@ -1057,10 +1301,10 @@ impl NoteStudy {
         {
             return;
         }
-        let marks = self
-            .study
-            .as_ref()
-            .and_then(|study| marks_of(study.formulas.get(formula)?, &source));
+        let marks = self.study.as_ref().and_then(|study| {
+            let cited = leans::cited_in(study, formula);
+            marks_of(study.formulas.get(formula)?, &cited, &source)
+        });
         let Some(marks) = marks else {
             return;
         };
@@ -1091,6 +1335,11 @@ impl NoteStudy {
             return;
         }
         self.key = Key::Looking;
+        if self.carrying.is_visiting() {
+            self.begin_visit(cx);
+            self.redraw(cx);
+            return;
+        }
         let now = cx.background_executor().now();
         if let Some(look) = &mut self.look
             && look.opened.is_none()
@@ -1112,10 +1361,14 @@ impl NoteStudy {
         match std::mem::replace(&mut self.key, Key::Free) {
             // A tap turns the page.
             Key::Waiting { .. } => {
+                self.stay_here(cx);
+                self.drop_visit();
                 self.drop_look(cx);
                 window.dispatch_action(editor::actions::MovePageDown::default().boxed_clone(), cx);
+                self.has_read_on(cx);
             }
             Key::Looking => {
+                self.end_visit(false, cx);
                 if self.look.as_ref().is_some_and(|look| !look.stays) {
                     self.leave(cx);
                 }
@@ -1124,8 +1377,25 @@ impl NoteStudy {
         }
     }
 
-    fn keep(&mut self) -> bool {
+    /// Enter has the look stay, or goes to what the line leans on.
+    fn keep(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let is_open = matches!(self.key, Key::Looking) && self.leaving.is_none();
+        if self.stay_at_visit(cx) {
+            return true;
+        }
+        if self.leaving.is_none() {
+            // Over a struck row Enter goes to the reason under the pointer, and does nothing
+            // anywhere else.
+            if let Some(reason) = self.reason_under(window.mouse_position(), window) {
+                if let Some(place) = reason {
+                    self.go_to(place, window, cx);
+                }
+                return true;
+            }
+            if self.go_there(window, cx) {
+                return true;
+            }
+        }
         match &mut self.look {
             Some(look) if is_open => {
                 look.stays = true;
@@ -1135,9 +1405,14 @@ impl NoteStudy {
         }
     }
 
-    /// The next name of the row, or else the next row in sight. The page does not move.
+    /// The next thing of the line that is looked at, or else the next line in sight. The page does
+    /// not move.
     fn next_row(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let is_held = matches!(self.key, Key::Looking);
+        if is_held && self.carrying.is_visiting() {
+            self.visit_others(cx);
+            return true;
+        }
         let (Some(study), Some(editor), Some(look)) = (
             self.study.clone(),
             self.editor.upgrade(),
@@ -1164,33 +1439,54 @@ impl NoteStudy {
                     return true;
                 }
             }
-            // The move has played; now the names of its row.
-            None if !look.words.is_empty() => {
-                look.naming = Some(Naming::new(Some(now), Some(0), now));
-                self.redraw(cx);
-                return true;
+            None => {
+                if look
+                    .leaning
+                    .as_mut()
+                    .is_some_and(|leaning| leaning.next(now))
+                {
+                    self.redraw(cx);
+                    return true;
+                }
             }
-            None => {}
         }
-        let page = Page::new(&study, &editor, cx);
-        let next = page
-            .stops_in_sight(&study)
-            .into_iter()
-            .find(|stop| stop.at > look.at);
-        let Some(stop) = next else {
+        let after = look.stage.after(&look.stop);
+        // The move has played; the names of its row come to where it stands.
+        if look.step.is_some() && after == Some(Stage::Names) {
+            look.stage = Stage::Names;
+            look.naming = Some(Naming::new(Some(now), Some(0), now));
+            self.redraw(cx);
             return true;
+        }
+        let (stop, stage) = if let Some(stage) = after {
+            (look.stop, stage)
+        } else {
+            let here = look.stop.line.start(&study);
+            let page = Page::new(&study, &editor, cx);
+            let next = page
+                .stops_in_sight(&study, &editor, cx)
+                .into_iter()
+                .find(|stop| stop.line.start(&study) > here);
+            let Some(stop) = next else {
+                return true;
+            };
+            (stop, Stage::first(&stop))
         };
+        // Names that come after something else are gone through at once.
+        let first_name = after.map(|_| 0);
         look.former = Some(Former {
             strokes: std::mem::take(&mut look.last),
             at: now,
             bands: look.bands.clone(),
         });
-        look.at = stop.at;
-        look.step = stop.step;
+        look.stop = stop;
+        look.stage = stage;
+        look.step = stop.step.filter(|_| stage == Stage::Step);
         look.opened = Some(now + SWITCH);
         look.origins = None;
         look.plan = None;
-        look.naming = (stop.step.is_none() && stop.names).then(|| Naming::new(None, None, now));
+        look.naming = (stage == Stage::Names).then(|| Naming::new(None, first_name, now));
+        look.leaning = (stage == Stage::Leans).then(|| Leaning::new(&study, stop.line));
         self.hang(cx);
         window.refresh();
         self.redraw(cx);
@@ -1249,6 +1545,11 @@ impl NoteStudy {
 
     /// Escape.
     fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.carrying.is_visiting() && matches!(self.key, Key::Waiting { .. } | Key::Looking) {
+            self.key = Key::Spent;
+            self.end_visit(false, cx);
+            return true;
+        }
         if self.look.is_none() || self.leaving.is_some() {
             return false;
         }
@@ -1287,11 +1588,7 @@ impl NoteStudy {
         }
         #[cfg(test)]
         self.drawn.clear();
-        self.editor
-            .update(cx, |editor, cx| {
-                set_page_layer(editor, LayerOwner::Study, None, cx)
-            })
-            .ok();
+        self.keep_layer(cx);
         self.throw_away(cx);
     }
 
@@ -1331,6 +1628,7 @@ impl NoteStudy {
 
     fn lose_keys(&mut self, cx: &mut Context<Self>) {
         self.key = Key::Free;
+        self.end_visit(false, cx);
         if self.look.is_some() && self.leaving.is_none() {
             self.leave(cx);
         }
@@ -1354,8 +1652,46 @@ impl NoteStudy {
         {
             self.drawn.clear();
             self.reason_at = None;
+            self.card_at = None;
+            self.lit_words.clear();
+            self.reasons_at.clear();
+            self.carried_at = None;
         }
+        if self.carrying.is_visiting() && !matches!(self.key, Key::Waiting { .. }) {
+            return self.draw_visit(page, window, cx);
+        }
+        let now = cx.background_executor().now();
+        let look = self.look.as_ref().filter(|look| look.opened.is_some());
+        let presence = look.map_or(0., |look| look.presence.at(now));
+        let under = self.draw_carried(page, presence, window, cx);
+        let over = self.draw_look(page, window, cx);
+        LayerElements {
+            over_page: match (under.over_page, over.over_page) {
+                (Some(under), Some(over)) => Some(
+                    div()
+                        .relative()
+                        .w(page.text_bounds.size.width)
+                        .h(page.text_bounds.size.height)
+                        .child(div().absolute().inset_0().child(under))
+                        .child(div().absolute().inset_0().child(over))
+                        .into_any_element(),
+                ),
+                (under, over) => under.or(over),
+            },
+            foot: over.foot.or(under.foot),
+        }
+    }
+
+    fn draw_look(
+        &mut self,
+        page: &TextOverlayContext,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> LayerElements {
         let nothing = LayerElements::default();
+        if self.look.is_none() {
+            return self.draw_arrival(page, window, cx);
+        }
         let (Some(study), Some(editor), Some(look)) = (
             self.study.clone(),
             self.editor.upgrade(),
@@ -1366,9 +1702,15 @@ impl NoteStudy {
         let Some(opened) = look.opened else {
             return nothing;
         };
+        if look.leaning.is_some() {
+            return self.draw_leans(page, &study, &editor, opened, window, cx);
+        }
+        let Some(row) = look.stop.line.row() else {
+            return nothing;
+        };
         let layout = Page::new(&study, &editor, cx);
         let step = look.step.and_then(|step| study.steps.get(step));
-        let Some(to) = layout.rows.get(&look.at).copied() else {
+        let Some(to) = layout.rows.get(&row).copied() else {
             self.drop_after_drawing(window, cx);
             return nothing;
         };
@@ -1421,12 +1763,12 @@ impl NoteStudy {
                 .rows
                 .iter()
                 .filter(|(at, _)| {
-                    at.formula == look.at.formula
+                    at.formula == row.formula
                         || from_row.is_some_and(|from| from.formula == at.formula)
                 })
-                .map(|(at, row)| {
-                    let is_looked_at = *at == look.at || Some(*at) == from_row;
-                    pixels(row.bounds, if is_looked_at { 0. } else { ROW_DIM })
+                .map(|(at, place)| {
+                    let is_looked_at = *at == row || Some(*at) == from_row;
+                    pixels(place.bounds, if is_looked_at { 0. } else { ROW_DIM })
                 })
                 .collect(),
         );
@@ -1494,12 +1836,6 @@ impl NoteStudy {
             }
         }
 
-        let cut_of = |cuts: &HashMap<usize, Cutting>, formula: usize, source: &SharedString| {
-            let cutting = cuts
-                .get(&formula)
-                .filter(|cutting| cutting.source == *source)?;
-            cutting.cut.clone()
-        };
         let mut content = Vec::new();
 
         // The move.
@@ -1582,7 +1918,7 @@ impl NoteStudy {
                 .laid
                 .as_ref()
                 .is_some_and(|(made, _)| *made == names_for);
-            if !is_laid && let Some(cut) = cut_of(&self.cuts, look.at.formula, &target.source) {
+            if !is_laid && let Some(cut) = cut_of(&self.cuts, row.formula, &target.source) {
                 // A formula that cannot be cut names nothing.
                 let laid = cut.map(|cut| {
                     let side = Side::new(cut, target.picture, to.bounds, to.index, scale);
@@ -1608,6 +1944,7 @@ impl NoteStudy {
                             parts,
                             words: &words,
                             column,
+                            boxes: &boxes,
                             font: font.clone(),
                             note_size,
                             area: on_screen(text),

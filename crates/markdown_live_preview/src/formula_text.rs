@@ -40,8 +40,8 @@ impl FormulaText {
         }
     }
 
-    /// A paragraph or a table cell as the note has it: emphasis and formulas are
-    /// drawn, and a link is its words.
+    /// A paragraph or a table cell as the note has it: bold and italic words and
+    /// formulas are drawn, and a link is its words.
     pub fn from_markdown(markdown: &str) -> Self {
         let has_marks = |character: char| "*_`$[<=~\\&!#|".contains(character);
         if !markdown.contains(has_marks) {
@@ -190,6 +190,13 @@ pub fn display_formula(latex: &SharedString, column: TextColumn, color: Hsla) ->
 /// is still LaTeX.
 #[derive(Debug, Default, PartialEq)]
 pub struct FormulaSizes(Vec<Option<[f32; 3]>>);
+
+impl FormulaSizes {
+    /// None of them is still LaTeX.
+    pub fn are_known(&self) -> bool {
+        self.0.iter().all(Option::is_some)
+    }
+}
 
 /// Compare it with what it was before: as long as it is the same, text with
 /// these formulas in it needs no other room.

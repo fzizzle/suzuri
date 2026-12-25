@@ -14,7 +14,7 @@ use std::{
     sync::Arc,
 };
 
-use gpui::{Bounds, Hsla, Pixels, Point, SharedString, point, px, size};
+use gpui::{Bounds, Corners, Hsla, Pixels, Point, SharedString, point, px, size};
 use math_render::{Area, Pieces};
 
 /// Times in milliseconds from when the look opened, or turned to another row.
@@ -49,7 +49,7 @@ pub(crate) fn quart_out(x: f32) -> f32 {
     1. - (1. - x).powi(4)
 }
 
-fn cubic_in_out(x: f32) -> f32 {
+pub(crate) fn cubic_in_out(x: f32) -> f32 {
     if x < 0.5 {
         4. * x * x * x
     } else {
@@ -66,6 +66,8 @@ pub(crate) enum Tie {
     Sign,
     /// The relation a row is about.
     Equals,
+    /// The words of the row that point to something it leans on.
+    Cited,
 }
 
 /// A mark that the formula was cut at.
@@ -196,7 +198,7 @@ impl Side {
             .flat_map(|&sign| self.marks_around(sign))
             .filter_map(|mark| match &self.cut.marks[mark].tie {
                 Tie::Name(name) => Some(name.clone()),
-                Tie::Sign | Tie::Equals => None,
+                Tie::Sign | Tie::Equals | Tie::Cited => None,
             })
             .collect()
     }
@@ -363,6 +365,7 @@ pub(crate) enum Stroke {
     Fill {
         bounds: Bounds<f32>,
         color: Hsla,
+        corners: Corners<f32>,
     },
     Sign {
         sprite: Sprite,
@@ -445,7 +448,7 @@ impl Plan {
             for &sign in signs {
                 let name_of = |mark: usize| match &side.cut.marks[mark].tie {
                     Tie::Name(name) => Some((name.clone(), mark)),
-                    Tie::Sign | Tie::Equals => None,
+                    Tie::Sign | Tie::Equals | Tie::Cited => None,
                 };
                 let mut names = side.marks_around(sign).filter_map(name_of).peekable();
                 let is_named = names.peek().is_some();
@@ -692,6 +695,7 @@ impl Plan {
         let is_covered = !is_landed || self.row_lit.is_some();
         if is_covered {
             strokes.push(Stroke::Fill {
+                corners: Corners::default(),
                 bounds: if is_landed {
                     self.row_cover
                 } else {
@@ -704,6 +708,7 @@ impl Plan {
         // may reach into it.
         if is_covered || self.above_lit.is_some() {
             strokes.push(Stroke::Fill {
+                corners: Corners::default(),
                 bounds: self.above_cover,
                 color: colors.above_paper,
             });

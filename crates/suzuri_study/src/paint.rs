@@ -1,8 +1,8 @@
 //! Puts the strokes of a look on the screen: the page dims, and the pieces are drawn.
 
 use gpui::{
-    App, Bounds, Hsla, PathBuilder, Pixels, Point, ScaledPixels, TransformationMatrix, Window,
-    fill, point, px, size,
+    App, Bounds, Corners, Hsla, PathBuilder, Pixels, Point, ScaledPixels, TransformationMatrix,
+    Window, fill, point, px, size,
 };
 use markdown_live_preview::TintedBox;
 use util::ResultExt as _;
@@ -38,8 +38,8 @@ pub(crate) struct Hole {
     pub(crate) left: f32,
 }
 
-/// A tinted box in pixels of the screen.
-fn on_screen(boxes: &[TintedBox], scale: f32) -> Vec<(Bounds<f32>, Hsla)> {
+/// A tinted box in pixels of the screen, with its colour and the radius of its corners.
+pub(crate) fn on_screen(boxes: &[TintedBox], scale: f32) -> Vec<(Bounds<f32>, Hsla, f32)> {
     boxes
         .iter()
         .map(|tinted| {
@@ -48,7 +48,7 @@ fn on_screen(boxes: &[TintedBox], scale: f32) -> Vec<(Bounds<f32>, Hsla)> {
                 point(at(tinted.bounds.left()), at(tinted.bounds.top())),
                 point(at(tinted.bounds.right()), at(tinted.bounds.bottom())),
             );
-            (bounds, tinted.color)
+            (bounds, tinted.color, tinted.corner.as_f32() * scale)
         })
         .collect()
 }
@@ -111,6 +111,7 @@ fn over(
                 continue;
             }
             fills.push(Stroke::Fill {
+                corners: Corners::default(),
                 bounds: Bounds::from_corners(point(column[0], row[0]), point(column[1], row[1])),
                 color: paper.opacity(strength),
             });
@@ -138,11 +139,29 @@ pub(crate) fn dim(
         .chain(&after.0)
         .flat_map(|(top, bottom, _)| [*top, *bottom]);
     let strength = |y: f32| (before.at(y) + (after.at(y) - before.at(y)) * turned) * presence;
-    let boxes = on_screen(boxes, scale);
+    let boxes = on_screen(boxes, scale)
+        .into_iter()
+        .map(|(bounds, color, _)| (bounds, color))
+        .collect::<Vec<_>>();
     over(area, heights, strength, &boxes, page, hole)
 }
 
-/// The fills that hide `area` under the paper that is there.
+/// How the tinted boxes around a row make room for what is put below it, or above it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Growth {
+    /// A point of the row. All in pixels of the screen.
+    pub(crate) row: Point<f32>,
+    /// How far the ground of the innermost box has to reach.
+    pub(crate) foot: f32,
+    pub(crate) is_above: bool,
+    /// How much of the way there it is.
+    pub(crate) grown: f32,
+    /// The most that a box around another keeps between their ends.
+    pub(crate) margin: f32,
+}
+
+/// The fills that hide `area` under the paper that is there. The boxes that hold the row of
+/// `growth` reach on as far as it says, each with its own corner; those around it keep around it.
 pub(crate) fn cover(
     area: Bounds<f32>,
     boxes: &[TintedBox],
@@ -150,10 +169,83 @@ pub(crate) fn cover(
     page: Hsla,
     strength: f32,
     hole: Option<Hole>,
+    growth: Growth,
 ) -> Vec<Stroke> {
+    let Growth {
+        row,
+        foot,
+        is_above,
+        grown,
+        margin,
+    } = growth;
+    // Downwards is forwards, unless the room is made above.
+    let way = if is_above { -1. } else { 1. };
+    let end = |bounds: &Bounds<f32>| {
+        if is_above {
+            bounds.top()
+        } else {
+            bounds.bottom()
+        }
+    };
+    let further = |a: f32, b: f32| if (a - b) * way > 0. { a } else { b };
+    let mut boxes = on_screen(boxes, scale);
+    // Told from the outer to the inner.
+    let holding = (0..boxes.len())
+        .filter(|&at| boxes[at].0.contains(&row))
+        .collect::<Vec<_>>();
+    let mut grounds = Vec::new();
+    if let Some(&innermost) = holding.last() {
+        let inner = end(&boxes[innermost].0);
+        let reached = further(foot.round(), inner);
+        for &at in &holding {
+            let (bounds, color, corner) = &mut boxes[at];
+            let own = end(bounds);
+            let kept = ((own - inner) * way).clamp(0., margin);
+            let new = further(reached + way * kept, own);
+            let new = (own + (new - own) * grown).round();
+            // The corner is painted round over the paper around, so the box stops short of it.
+            let short = new - way * (2. * *corner);
+            let radius = *corner;
+            let corners = if is_above {
+                Corners {
+                    top_left: radius,
+                    top_right: radius,
+                    ..Corners::default()
+                }
+            } else {
+                Corners {
+                    bottom_left: radius,
+                    bottom_right: radius,
+                    ..Corners::default()
+                }
+            };
+            grounds.push(Stroke::Fill {
+                bounds: Bounds::from_corners(
+                    point(bounds.left(), short.min(new)),
+                    point(bounds.right(), short.max(new)),
+                ),
+                color: color.opacity(strength),
+                corners,
+            });
+            let (top, bottom) = if is_above {
+                (short, bounds.bottom())
+            } else {
+                (bounds.top(), short)
+            };
+            *bounds =
+                Bounds::from_corners(point(bounds.left(), top), point(bounds.right(), bottom));
+        }
+    }
+    let flat = boxes
+        .into_iter()
+        .map(|(bounds, color, _)| (bounds, color))
+        .collect::<Vec<_>>();
     let none = std::iter::empty();
-    let boxes = on_screen(boxes, scale);
-    over(area, none, |_| strength, &boxes, page, hole)
+    let mut fills = over(area, none, |_| strength, &flat, page, hole);
+    if strength > 0. {
+        fills.extend(grounds);
+    }
+    fills
 }
 
 /// Paints strokes that are given in pixels of the screen.
@@ -161,8 +253,13 @@ pub(crate) fn paint(strokes: &[Stroke], window: &mut Window, cx: &mut App) {
     let scale = window.scale_factor();
     for stroke in strokes {
         match stroke {
-            Stroke::Fill { bounds, color } => {
-                window.paint_quad(fill(logical(*bounds, scale), *color));
+            Stroke::Fill {
+                bounds,
+                color,
+                corners,
+            } => {
+                let radii = corners.map(|radius| px(radius / scale));
+                window.paint_quad(fill(logical(*bounds, scale), *color).corner_radii(radii));
             }
             Stroke::Sign {
                 sprite,

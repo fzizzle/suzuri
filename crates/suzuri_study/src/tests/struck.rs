@@ -1,0 +1,300 @@
+use pretty_assertions::assert_eq;
+
+use super::*;
+
+const BALANCE: &str = r"r \left( \cancel{\frac{T}{t}} + \cancel{u \frac{T}{x}} + \cancel{v \frac{T}{y}} + \cancel{w \frac{T}{z}} \right) = \cancel{T_{xx}} + T_{yy} + \cancel{T_{zz}} + \cancel{q} + \cancel{p}";
+const SHORT: &str = r"\cancel{c \frac{T}{t}}^{(1)} + \cancel{k T_1} + \cancel{k T_2} = a - b";
+
+fn note() -> String {
+    let filler = |what: &str| {
+        (0..24)
+            .map(|line| format!("More about the {what}, line {line}.\n\n"))
+            .collect::<String>()
+    };
+    format!(
+        "# Heat\n\n1. **Steady.** Nothing changes with time, $T_t = 0$.\n2. **Long.** The same all along, $T_x = 0$.\n3. **Still.** So $v = w = 0$.\n4. **High.** $T_z = 0$.\n5. **No source.** $q = 0$.\n6. **No rubbing.** $p = 0$.\n\nA long sentence without any name says why the last of all these terms can be left out here, and it is far too long to stand over it.\n\n{}The whole balance:\n\n$${BALANCE}$$\n\nIt is over.\n\n{}The short balance:\n\n$${SHORT}$$\n\nIt is short.\n\n{}",
+        filler("wall"),
+        filler("balance"),
+        filler("end"),
+    )
+}
+
+/// `last` is what the last term of the long row leans on.
+fn study(last: &str) -> String {
+    let mut names = [
+        "time", "along", "still", "still", "xx", "zz", "source", "rubs",
+    ]
+    .into_iter();
+    let mut marked = String::new();
+    for (index, part) in BALANCE.split(r"\cancel{").enumerate() {
+        if index == 0 {
+            marked.push_str(part);
+            continue;
+        }
+        let mut depth = 1;
+        let end = part.find(|sign| {
+            match sign {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                _ => {}
+            }
+            depth == 0
+        });
+        let (term, rest) = part.split_at(end.expect("the brace is closed"));
+        let name = names.next().expect("a name for each term");
+        marked.push_str(&format!(r"@{name}{{\cancel{{{term}}}}}{}", &rest[1..]));
+    }
+    let short = SHORT
+        .replace(r"\cancel{k T_1}", r"@out{\cancel{k T_1}}")
+        .replace(r"\cancel{k T_2}", r"@out{\cancel{k T_2}}");
+    json!({
+        "study": 1,
+        "rows": [{"row": marked}, {"row": short}],
+        "uses": [
+            {"from": "**Steady.**", "at": [{"at": "@time"}, {"at": SHORT, "by": "(1)"}]},
+            {"from": "**Long.**", "at": [{"at": "@along"}, {"at": "@xx"}, {"at": SHORT}]},
+            {"from": "**Still.**", "at": [{"at": "@still"}]},
+            {"from": "**High.**", "at": [{"at": "@zz"}, {"at": "@out"}]},
+            {"from": "**No source.**", "at": [{"at": "@source"}]},
+            {"from": last, "at": [{"at": "@rubs"}]},
+        ],
+    })
+    .to_string()
+}
+
+impl Desk<'_> {
+    fn reasons(&mut self) -> Vec<Bounds<Pixels>> {
+        let note = self.note();
+        self.cx.read(|cx| note.read(cx).reasons_at.clone())
+    }
+
+    /// Has the pointer on the row under these words, which are `down` the page. Returns the row.
+    fn at_row_under(&mut self, words: &str, down: f32) -> Bounds<Pixels> {
+        self.go_to(words);
+        let editor = self.editor.clone();
+        for _ in 0..3 {
+            self.cx.update(|_, cx| {
+                editor.update(cx, |editor, cx| {
+                    let snapshot = editor.buffer().read(cx).snapshot(cx);
+                    let start = snapshot.text().find(words).expect("it is in the note");
+                    let start = snapshot.anchor_after(MultiBufferOffset(start));
+                    editor.scroll_text_to_window_y(start, px(down), cx);
+                });
+            });
+            self.draw();
+        }
+        let above = self.words(words)[0];
+        let row = self.cx.update(|_, cx| {
+            let formulas = formulas_on_page(&editor, cx);
+            let mut formulas = formulas.into_iter().map(|formula| formula.picture);
+            formulas.find(|row| row.top() > above.top())
+        });
+        let row = row.expect("the row is under the words");
+        self.cx
+            .simulate_mouse_move(row.center(), None, Modifiers::none());
+        self.draw();
+        row
+    }
+
+    /// The hairlines with this many corners.
+    fn lines_with(&mut self, corners: usize) -> usize {
+        let drawn = self.drawn();
+        let lines = drawn.iter().filter(|stroke| match stroke {
+            Stroke::Line { points, .. } => points.len() == corners,
+            _ => false,
+        });
+        lines.count()
+    }
+}
+
+async fn wide(cx: &mut TestAppContext) -> Desk<'_> {
+    let mut desk = Desk::open(cx, &note(), Some(&study("**No rubbing.**"))).await;
+    desk.cx.simulate_resize(size(px(1300.), px(700.)));
+    desk.draw();
+    desk
+}
+
+#[gpui::test]
+async fn a_struck_row_opens_with_all_its_reasons_at_once(cx: &mut TestAppContext) {
+    let mut desk = wide(cx).await;
+    let row = desk.at_row_under("The whole balance:", 300.);
+    let scrolled = desk.scrolled();
+    desk.look();
+    // Two terms side by side share theirs. Two that are apart have it each.
+    let reasons = desk.reasons();
+    assert_eq!(reasons.len(), 7);
+    for pair in reasons.windows(2) {
+        assert!(pair[0].right() < pair[1].left(), "{pair:?}");
+    }
+    assert!(reasons.iter().all(|reason| reason.bottom() < row.top()));
+    assert_eq!(desk.card(), None);
+    assert_eq!(desk.lines_with(4), 1, "one bracket over the two");
+
+    let signs = desk.signs();
+    let sideways = |right: bool| {
+        signs
+            .iter()
+            .any(|(offset, _)| offset.y == 0. && offset.x != 0. && (offset.x > 0.) == right)
+    };
+    assert!(sideways(true) && sideways(false), "it opens to both sides");
+    let ink = desk.cx.read(|cx| cx.theme().colors().editor_foreground);
+    assert!(signs.iter().any(|(_, color)| *color == ink));
+    assert!(signs.iter().any(|(_, color)| *color != ink));
+
+    desk.up("space");
+    desk.wait(300);
+    assert!(desk.is_clear());
+    assert_eq!(desk.scrolled(), scrolled);
+}
+
+#[gpui::test]
+async fn it_closes_on_the_way_it_opened(cx: &mut TestAppContext) {
+    let mut desk = wide(cx).await;
+    desk.at_row_under("The whole balance:", 300.);
+    desk.down("space", false);
+    desk.wait(200);
+    let mut before = 0.;
+    let furthest = |desk: &mut Desk| {
+        let signs = desk.signs();
+        signs
+            .iter()
+            .fold(0_f32, |all, sign| all.max(sign.0.x.abs()))
+    };
+    for _ in 0..30 {
+        desk.wait(16);
+        let now = furthest(&mut desk);
+        assert!(now >= before);
+        before = now;
+    }
+    assert!(before > 0.);
+    desk.up("space");
+    for _ in 0..8 {
+        desk.wait(16);
+        let now = furthest(&mut desk);
+        assert!(now <= before);
+        before = now;
+    }
+    desk.wait(100);
+    assert!(desk.is_clear());
+}
+
+#[gpui::test]
+async fn tab_goes_on_to_what_belongs_to_no_term(cx: &mut TestAppContext) {
+    let mut desk = wide(cx).await;
+    desk.at_row_under("The short balance:", 300.);
+    desk.look();
+    assert_eq!(desk.reasons().len(), 2);
+    assert_eq!(desk.lines_with(4), 1);
+    desk.press("tab");
+    desk.wait(600);
+    assert_eq!(desk.reasons(), []);
+    assert!(desk.card().is_some(), "the thing that all of the row needs");
+    desk.up("space");
+    desk.wait(300);
+    assert!(desk.is_clear());
+}
+
+#[gpui::test]
+async fn without_room_above_the_reasons_hang_below(cx: &mut TestAppContext) {
+    let mut desk = wide(cx).await;
+    let row = desk.at_row_under("The short balance:", 0.);
+    desk.look();
+    let reasons = desk.reasons();
+    assert_eq!(reasons.len(), 2);
+    assert!(reasons.iter().all(|reason| reason.top() > row.bottom()));
+}
+
+#[gpui::test]
+async fn reasons_that_do_not_fit_come_one_at_a_time(cx: &mut TestAppContext) {
+    // One is too long, and then the page is too narrow.
+    let study = study("A long sentence without");
+    let mut desk = Desk::open(cx, &note(), Some(&study)).await;
+    desk.cx.simulate_resize(size(px(1300.), px(700.)));
+    desk.at_row_under("The whole balance:", 300.);
+    desk.look();
+    assert_eq!(desk.reasons(), []);
+    assert!(desk.card().is_some(), "the first one, as at any line");
+    let lit = |desk: &mut Desk| {
+        let color = desk.lit_color();
+        let drawn = desk.drawn().into_iter();
+        let lit = drawn.filter_map(|stroke| match stroke {
+            Stroke::Sign {
+                sprite,
+                color: other,
+                ..
+            } => (other == color).then_some(sprite.name),
+            _ => None,
+        });
+        lit.collect::<Vec<_>>()
+    };
+    let first = lit(&mut desk);
+    desk.press("tab");
+    desk.wait(600);
+    assert_eq!(desk.reasons(), []);
+    assert!(desk.card().is_some());
+    assert_ne!(lit(&mut desk), first, "another term is lit");
+    desk.up("space");
+    desk.wait(300);
+
+    desk.cx.simulate_resize(size(px(330.), px(700.)));
+    desk.at_row_under("The short balance:", 20.);
+    desk.cx.simulate_resize(size(px(330.), px(140.)));
+    desk.at_row_under("The short balance:", 20.);
+    desk.look();
+    assert_eq!(desk.reasons(), []);
+    desk.up("space");
+    desk.wait(300);
+    assert!(desk.is_clear());
+}
+
+#[gpui::test]
+async fn only_a_reason_under_the_pointer_is_gone_to(cx: &mut TestAppContext) {
+    let mut desk = wide(cx).await;
+    let row = desk.at_row_under("The whole balance:", 300.);
+    desk.look();
+    let scrolled = desk.scrolled();
+    desk.down("enter", false);
+    desk.wait(100);
+    assert_eq!((desk.scrolled(), desk.reasons().len()), (scrolled, 7));
+
+    // A click on the row leaves all as it is.
+    desk.click(row.center().x, row.center().y);
+    assert_eq!(desk.reasons().len(), 7);
+    let still = desk.reasons()[2].center();
+    desk.click(still.x, still.y);
+    desk.up("space");
+    desk.wait(100);
+    assert!(!desk.words("3. **Still.**").is_empty() || !desk.words("Still.").is_empty());
+    assert!(desk.words("The whole balance:").is_empty());
+    desk.press("escape");
+    desk.wait(300);
+    assert!((desk.scrolled() - scrolled).abs() < 1e-3);
+
+    desk.at_row_under("The whole balance:", 300.);
+    desk.look();
+    let first = desk.reasons()[0].center();
+    desk.cx.simulate_mouse_move(first, None, Modifiers::none());
+    desk.down("enter", false);
+    desk.up("space");
+    desk.wait(100);
+    assert!(
+        desk.words("The whole balance:").is_empty(),
+        "Enter goes too"
+    );
+}
+
+#[gpui::test]
+async fn with_less_motion_it_is_there_at_once(cx: &mut TestAppContext) {
+    let mut desk = wide(cx).await;
+    desk.cx.update(|_, cx| cx.set_reduce_motion(true));
+    desk.at_row_under("The whole balance:", 300.);
+    desk.down("space", false);
+    desk.wait(200);
+    let at_once = desk.signs();
+    assert!(at_once.iter().any(|(offset, _)| offset.x != 0.));
+    desk.wait(1000);
+    assert_eq!(desk.signs(), at_once);
+    desk.up("space");
+    desk.wait(300);
+    assert!(desk.is_clear());
+}
