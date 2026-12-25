@@ -334,39 +334,61 @@ impl<'a> Pen<'a> {
             .take(say_shown)
             .map(|piece| self.piece(piece, text_size, text_size, None, window, cx))
             .collect::<Vec<_>>();
+        let left_out = (say_shown < texts.say.len()).then(|| self.left_out(text_size, window, cx));
         v_flex()
             .child(title)
             .child(
                 v_flex()
                     .debug_selector(|| "stand-say".into())
                     .gap(text_size * 0.4)
-                    .children(say),
+                    .children(say)
+                    .children(left_out),
             )
             .into_any_element()
     }
 
+    /// Stands where something of a step did not fit, so that nothing is missing unnoticed.
+    fn left_out(&self, text_size: Pixels, window: &Window, cx: &App) -> gpui::Div {
+        let mark = FormulaText::from_markdown("…");
+        self.text(&mark, text_size, &self.font, self.quiet, window, cx)
+            .debug_selector(|| "stand-left-out".into())
+    }
+
+    /// Of `worked`, the pieces that `shown` counts, in their order.
     pub fn result(
         &self,
         step: usize,
         worked: &[Drawn],
+        shown: &[usize],
         letters: Pixels,
         text_size: Pixels,
         width: Pixels,
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
-        let pieces = worked
-            .iter()
-            .enumerate()
-            .map(|(index, piece)| {
-                let drawn = self.piece(piece, letters, text_size, Some(width), window, cx);
-                let places = self
-                    .on_ledge
-                    .clone()
-                    .filter(|_| matches!(piece, Drawn::Formula(_)));
-                noted(drawn, NeedKey::Found(step, index), places)
-            })
-            .collect::<Vec<_>>();
+        let mut pieces = Vec::new();
+        // The first piece that is neither drawn nor marked as left out.
+        let mut next = 0;
+        for &index in shown {
+            let Some(piece) = worked.get(index) else {
+                continue;
+            };
+            if index > next {
+                pieces.push(self.left_out(text_size, window, cx));
+            }
+            next = index + 1;
+            let drawn = self
+                .piece(piece, letters, text_size, Some(width), window, cx)
+                .debug_selector(|| format!("stand-piece-{}", index + 1));
+            let places = self
+                .on_ledge
+                .clone()
+                .filter(|_| matches!(piece, Drawn::Formula(_)));
+            pieces.push(noted(drawn, NeedKey::Found(step, index), places));
+        }
+        if next < worked.len() {
+            pieces.push(self.left_out(text_size, window, cx));
+        }
         v_flex()
             .items_start()
             .gap(text_size * 0.5)
@@ -723,7 +745,8 @@ impl Stand {
                 let away = self.motion.walks.iter().any(is_away);
                 let result = pen.result(
                     index,
-                    &texts.worked[..sizes.worked_shown],
+                    &texts.worked,
+                    &sizes.worked_shown,
                     sizes.letters,
                     sizes.text_size,
                     sizes.result_width,

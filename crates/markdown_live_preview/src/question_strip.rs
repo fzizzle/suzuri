@@ -1263,7 +1263,12 @@ fn first_words(markdown: &str, most: usize, options: Options) -> Vec<Word> {
         copied = construct.end;
     }
     prose.push_str(text.get(copied..).unwrap_or_default());
-    let prose = without_footnote_marks(&prose);
+    // Unless they are asked for, to be drawn as marks.
+    let prose = if options.contains(Options::ENABLE_OLD_FOOTNOTES) {
+        prose
+    } else {
+        without_footnote_marks(&prose)
+    };
     let prose = replace_wikilinks(&prose, |_, display| display.to_string());
     // Delimiters bind tightly, as in the note itself.
     let prose = without_marks(&prose, "==", |inner| {

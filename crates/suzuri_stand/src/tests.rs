@@ -900,3 +900,50 @@ async fn test_f9_in_a_cell_of_a_table_opens_the_stand(cx: &mut TestAppContext) {
     assert!(is_read(&note, cx));
     assert_eq!(note.read_with(cx, |note, cx| note.text(cx)), note_text);
 }
+
+#[gpui::test]
+async fn test_what_is_left_out_of_a_step_is_marked_and_the_answer_stays(cx: &mut TestAppContext) {
+    let formulas = (1..=5)
+        .map(|index| format!("$$\na_{index} = \\frac{{b}}{{c}}\n$$\n\n"))
+        .collect::<String>();
+    let paragraphs = (0..6)
+        .map(|index| format!("Paragraph {index} says more about the load than anybody asked.\n\n"))
+        .collect::<String>();
+    let note = format!(
+        "# Girder\n\n## Question\n\nFind the reaction.\n\n### Step 1\n\nThe girder:\n\n\
+         {formulas}{paragraphs}"
+    );
+    let (desk, cx) = Desk::new(cx).await;
+    desk.write("Long.md", &note, cx).await;
+    desk.read("Long.md", cx).await;
+    let page = cx.update(|_, cx| Measures::new(cx).text_size());
+    resize(1252., 430., cx);
+    open_stand(cx);
+    tap(cx);
+
+    let say = cx.debug_bounds("stand-say").expect("what is said");
+    let mark = cx.debug_bounds("stand-left-out").expect("a mark");
+    let answer = cx.debug_bounds("stand-piece-5").expect("the last formula");
+    assert!(cx.debug_bounds("stand-piece-1").is_some());
+    assert_eq!(cx.debug_bounds("stand-piece-4"), None);
+    assert_eq!(cx.debug_bounds("stand-piece-6"), None);
+    assert!(say.size.height >= page * 1.2, "{say:?} for {page:?}");
+    assert!(mark.size.height >= page, "{mark:?} for {page:?}");
+    let result = cx.debug_bounds("stand-result").expect("a result");
+    assert!(
+        result.top() >= say.bottom() && answer.bottom() <= px(430.),
+        "{say:?} {result:?}"
+    );
+}
+
+#[gpui::test]
+async fn test_a_step_that_fits_has_no_mark(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.read("Rod.md", cx).await;
+    open_stand(cx);
+    for _ in 0..TAPS.len() - 1 {
+        tap(cx);
+        assert_eq!(cx.debug_bounds("stand-left-out"), None);
+    }
+    assert!(cx.debug_bounds("stand-result").is_some(), "the last result");
+}

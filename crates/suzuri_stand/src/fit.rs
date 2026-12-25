@@ -41,10 +41,10 @@ pub(crate) struct StepFit {
     /// The size of the formulas of the result.
     pub letters: Pixels,
     pub result_width: Pixels,
-    /// How many pieces of what is said and of the result are drawn. The others are at the
-    /// end and do not fit in letters that can be read.
+    /// How many pieces of what is said, and which of the result, are drawn. The others do not
+    /// fit in letters that can be read, and a "…" stands where they are left out.
     pub say_shown: usize,
-    pub worked_shown: usize,
+    pub worked_shown: Vec<usize>,
     pub clue_size: Pixels,
     pub need_size: Pixels,
     /// Where each thing it needs stands, and how wide it is.
@@ -248,9 +248,11 @@ impl Stand {
                 }
                 // Under what stands at the side the result has the whole ledge,
                 // if it is low enough.
+                let worked = &self.texts[step].worked;
                 let result = pen.result(
                     step,
-                    &self.texts[step].worked,
+                    worked,
+                    &(0..worked.len()).collect::<Vec<_>>(),
                     largest_letters,
                     text_size,
                     full,
@@ -294,7 +296,7 @@ impl Stand {
         };
         let height_at = |step: usize,
                          scale: f32,
-                         (say, worked): (usize, usize),
+                         (say, shown): (usize, &[usize]),
                          window: &mut Window,
                          cx: &mut App| {
             let texts = &self.texts[step];
@@ -302,7 +304,8 @@ impl Stand {
             let head = pen.head(texts, title_size, text_size, say, window, cx);
             let result = pen.result(
                 step,
-                &texts.worked[..worked],
+                &texts.worked,
+                shown,
                 letters,
                 text_size,
                 sides[step].width,
@@ -313,16 +316,25 @@ impl Stand {
             let result = measure(result, Some(sides[step].width), window, cx);
             (head, result)
         };
-        let all = |step: usize| (self.texts[step].say.len(), self.texts[step].worked.len());
-        let fits =
-            |step: usize, scale: f32, shown: (usize, usize), window: &mut Window, cx: &mut App| {
-                let (head, result) = height_at(step, scale, shown, window, cx);
-                fit.head_top() + head + unit * 14. + result.height <= ledge_top
-            };
+        let all = |step: usize| {
+            let worked = (0..self.texts[step].worked.len()).collect::<Vec<_>>();
+            (self.texts[step].say.len(), worked)
+        };
+        let fits = |step: usize,
+                    scale: f32,
+                    shown: (usize, &[usize]),
+                    window: &mut Window,
+                    cx: &mut App| {
+            let (head, result) = height_at(step, scale, shown, window, cx);
+            fit.head_top() + head + unit * 14. + result.height <= ledge_top
+        };
+        let all_fits = |step: usize, scale: f32, window: &mut Window, cx: &mut App| {
+            let (say, worked) = all(step);
+            fits(step, scale, (say, &worked), window, cx)
+        };
         // A step that is far too long does not make all the others small.
         let shared = largest(|scale| {
-            scale <= 0.68
-                || (0..self.texts.len()).all(|step| fits(step, scale, all(step), window, cx))
+            scale <= 0.68 || (0..self.texts.len()).all(|step| all_fits(step, scale, window, cx))
         });
         let ask_width = if is_wide {
             fit.side - left - unit * 30.
@@ -333,34 +345,37 @@ impl Stand {
             .iter()
             .enumerate()
             .map(|(step, side)| {
-                let scale =
-                    shared * largest(|scale| fits(step, shared * scale, all(step), window, cx));
-                // What still does not fit is left out from the end: first what follows the
-                // first formula of the result, then what is said.
+                let scale = shared * largest(|scale| all_fits(step, shared * scale, window, cx));
+                // What still does not fit is left out. The last formula of the result is the
+                // answer: first goes what follows it, then what is between it and the first
+                // formula, then what is said, and then the first formula.
                 let worked = &self.texts[step].worked;
                 let is_formula = |piece: &Drawn| matches!(piece, Drawn::Formula(_));
-                let least_worked = worked
-                    .iter()
-                    .position(is_formula)
-                    .map_or(1, |first| first + 1)
-                    .min(worked.len());
+                let first = worked.iter().position(is_formula).unwrap_or(0);
+                let answer = worked.iter().rposition(is_formula).unwrap_or(0);
+                let after = (answer + 1..worked.len()).rev();
+                let between = (0..answer).rev().filter(|index| *index != first);
+                let mut leaves = after.chain(between);
+                let mut first = (first != answer).then_some(first);
                 let (mut say_shown, mut worked_shown) = all(step);
-                while !fits(step, scale, (say_shown, worked_shown), window, cx) {
-                    if worked_shown > least_worked {
-                        worked_shown -= 1;
+                while !fits(step, scale, (say_shown, &worked_shown), window, cx) {
+                    if let Some(index) = leaves.next() {
+                        worked_shown.retain(|shown| *shown != index);
                     } else if say_shown > 1 {
                         say_shown -= 1;
+                    } else if let Some(index) = first.take() {
+                        worked_shown.retain(|shown| *shown != index);
                     } else {
                         break;
                     }
                 }
-                let (_, result) = height_at(step, scale, (say_shown, worked_shown), window, cx);
+                let (_, result) = height_at(step, scale, (say_shown, &worked_shown), window, cx);
                 let [title_size, text_size, letters] = sizes(scale);
                 let is_wide_result = side.width > head_width
                     && (letters * widest_em(step, cx) > head_width
-                        || worked[..worked_shown]
+                        || worked_shown
                             .iter()
-                            .any(|piece| !matches!(piece, Drawn::Formula(_))));
+                            .any(|index| !is_formula(&worked[*index])));
                 let result_top = ledge_top - result.height - unit * 16.;
                 StepFit {
                     ask: pen.one_line(&self.texts[step].ask, ask_size, ask_width, window, cx),
