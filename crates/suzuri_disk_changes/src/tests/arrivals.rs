@@ -70,8 +70,21 @@ impl Desk {
     }
 
     pub async fn open(fs: Arc<FakeFs>, cx: &mut TestAppContext) -> Self {
-        let (workspace, editor, mut cx) =
-            open_window(fs.clone(), path!("/notes").as_ref(), "note.md", cx).await;
+        Self::open_in(fs, path!("/notes"), "note.md", cx).await
+    }
+
+    /// The note is opened by itself, the file and not the folder it is in.
+    pub async fn alone(text: &str, cx: &mut TestAppContext) -> Self {
+        init(cx);
+        let fs = FakeFs::new(cx.executor());
+        fs.set_next_mtime(SystemTime::now() - Duration::from_secs(60 * 60 * 24));
+        fs.insert_tree(path!("/notes"), json!({ "note.md": text }))
+            .await;
+        Self::open_in(fs, path!("/notes/note.md"), "", cx).await
+    }
+
+    async fn open_in(fs: Arc<FakeFs>, folder: &str, file: &str, cx: &mut TestAppContext) -> Self {
+        let (workspace, editor, mut cx) = open_window(fs.clone(), folder.as_ref(), file, cx).await;
         let mut languages = Vec::new();
         for (name, grammar) in [
             ("markdown", tree_sitter_md::LANGUAGE.into()),
