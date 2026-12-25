@@ -394,6 +394,26 @@ async fn test_a_formula_beside_its_reason_is_found_where_it_is_drawn(cx: &mut Te
     );
 }
 
+/// The block of a formula begins below its reason, and so below the window when only the first line
+/// of that is in it.
+#[gpui::test]
+async fn test_a_formula_is_drawn_when_its_reason_begins_at_the_bottom(cx: &mut TestAppContext) {
+    let more = "More.\n\n".repeat(60);
+    let note = format!("{more}{EXERCISE}\n{more}");
+    let mut vault = open(cx, &note, 1400.).await;
+    let reason = anchors(&mut vault, "**Step 5.").start;
+    active(&mut vault).update_in(vault.cx, |editor, _, cx| {
+        let bottom = editor.last_bounds().expect("it is drawn").bottom();
+        editor.scroll_text_to_window_y(reason, bottom - px(12.), cx);
+    });
+    frames(&mut vault);
+    let bottom = active(&mut vault).read_with(vault.cx, |editor, _| {
+        editor.last_bounds().expect("it is drawn").bottom()
+    });
+    let formula = place_of(&mut vault, r"n = \frac{\sigma_y}");
+    assert!(formula.top() < bottom, "{formula:?} in {bottom:?}");
+}
+
 #[gpui::test]
 async fn test_a_result_of_a_search_is_marked_on_a_step(cx: &mut TestAppContext) {
     let mut vault = open(cx, EXERCISE, 1400.).await;
