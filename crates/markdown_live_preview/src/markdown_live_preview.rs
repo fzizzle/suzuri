@@ -472,6 +472,7 @@ fn attach_live_preview(
             reading::page::mark_done_tasks(editor, markers, cx);
         }
         apply_heading_line_styles(editor, markers.as_deref(), cx);
+        reading::book::color_anew(editor, cx);
     }));
 
     subscriptions.push(cx.observe_global::<SettingsStore>(|editor, cx| {
@@ -2766,9 +2767,11 @@ struct DesiredBlock<'a> {
     /// because `source` already stands in for it in the reuse check.
     embed: Option<EmbedState>,
     image_file: Option<note_files::Lookup>,
-    /// A formula the sheet hides the last rows of, as it is drawn this pass.
-    /// Part of `source` too, for the reuse check.
-    covered_math: Option<SharedString>,
+    /// What is drawn this pass for a formula that is not drawn as it is written: the sheet hides
+    /// its last rows, or it is a step of a derivation. Part of `source` too, for the reuse check.
+    drawn_math: Option<SharedString>,
+    /// Whether that is the sheet.
+    is_covered: bool,
 }
 
 fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
@@ -2897,9 +2900,15 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     // --- Inline concealments ---
 
     let weak_editor = cx.weak_entity();
+    reading::book::update(editor, &markers, cx);
+    let empty_book = reading::book::Book::default();
     let page_plan = is_reading.then(|| {
+        let book = editor
+            .addon::<LivePreviewAddon>()
+            .map_or(&empty_book, |addon| &addon.reading.book);
         reading::page::Plan::new(
             &markers,
+            book,
             sheet.as_ref(),
             is_body,
             !reveals_source,
@@ -3211,9 +3220,14 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         let covered_math = sheet
             .as_ref()
             .and_then(|sheet| sheet.covered_math(marker, &snapshot, cx));
-        if let Some(covered_math) = &covered_math {
+        let is_covered = covered_math.is_some();
+        let drawn_math = covered_math.or_else(|| {
+            let book = &editor.addon::<LivePreviewAddon>()?.reading.book;
+            book.drawn(&marker.range.start, &snapshot)
+        });
+        if let Some(drawn_math) = &drawn_math {
             source.push('\n');
-            source.push_str(covered_math);
+            source.push_str(drawn_math);
         }
         let embed = match &marker.kind {
             BlockRenderKind::Embed { target, section } if target.is_empty() => {
@@ -3283,7 +3297,8 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 collapsed,
                 embed,
                 image_file,
-                covered_math,
+                drawn_math,
+                is_covered,
             },
         );
     }
@@ -3374,7 +3389,8 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         collapsed,
         embed,
         image_file,
-        covered_math,
+        drawn_math,
+        is_covered,
     } in desired_blocks.into_values()
     {
         let height = match &marker.kind {
@@ -3877,8 +3893,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 )
             }
             BlockRenderKind::Math { source } => {
-                let is_covered = covered_math.is_some();
-                let source = covered_math.unwrap_or_else(|| SharedString::from(source.clone()));
+                let source = drawn_math.unwrap_or_else(|| SharedString::from(source.clone()));
                 // Only a held formula can be empty, and that is no error.
                 if !source.trim().is_empty() {
                     block_math.push(MathKey {
@@ -4097,6 +4112,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     if let Some(page_plan) = page_plan {
         page_plan.apply(editor, cx);
     }
+    reading::book::apply(editor, cx);
     apply_math_line_styles(editor, cx);
     heights::refresh(editor, cx);
 }
@@ -4731,6 +4747,8 @@ enum MathEntry {
         number_mismatch: Option<SharedString>,
         /// Where its rows are, if they can be told.
         rows: Arc<[RowPlace]>,
+        /// Where its first row has its baseline and its equals signs.
+        first_row: Arc<math_render::FirstRow>,
     },
     /// The formula does not parse. Callers keep showing the source, which is
     /// also what the user needs to see in order to fix it, marked with the
@@ -4910,6 +4928,7 @@ fn render_math_entry(key: &MathKey) -> MathEntry {
             width_em: rendered.width_em,
             height_em: rendered.height_em + rendered.depth_em,
             rows: rendered.rows.into(),
+            first_row: Arc::new(rendered.first_row),
             svg: Arc::from(rendered.svg.into_bytes()),
             number_mismatch: math_render::check_numbers(&key.source)
                 .map(|mismatch| mismatch.description().into()),
@@ -5337,8 +5356,14 @@ fn fold_placeholder(
                 let editor = editor.clone();
                 let range = range.clone();
                 let is_read = reading::is_read(&editor, cx);
+                let is_quiet = is_read && reading::book::is_quiet(&editor, &range.start, cx);
                 at_editor_font_size(move |font_size, cx| {
-                    let text_color = cx.theme().colors().editor_foreground;
+                    let colors = cx.theme().colors();
+                    let text_color = if is_quiet {
+                        colors.text_muted
+                    } else {
+                        colors.editor_foreground
+                    };
                     let key = MathKey {
                         source: source.clone(),
                         style,
@@ -11011,7 +11036,17 @@ fn render_math_block(
         let available_width = text_width - horizontal_padding * 2.0;
         let cx = &mut *block_cx.app;
         let look = Look::of_weak(&editor, cx);
-        let font_size = look.text_size(cx);
+        let (placed, scale) = if below {
+            (None, 1.)
+        } else {
+            reading::book::placed(&editor, &start, block_cx.line_height, cx)
+        };
+        let font_size = look.text_size(cx) * scale;
+        let available_width = if placed.is_some() {
+            text_width
+        } else {
+            available_width
+        };
         let text_color = cx.theme().colors().editor_foreground;
         let key = MathKey {
             source: source.clone(),
@@ -11081,6 +11116,34 @@ fn render_math_block(
         let content = page::placed_ink(&editor, content, block_cx.block_id, cx);
         let content = reading::marked(content, &editor, &range, cx);
         let cx = &*cx;
+        if let Some((top, height)) = placed.and_then(|placed| placed.beside) {
+            // Beside the text above, so it has the presses that are on it, and no others.
+            let left = room.left + placed.map_or(gpui::px(0.), |placed| placed.left);
+            return div()
+                .relative()
+                .w(room.left + text_width)
+                .h(height)
+                .child(
+                    div()
+                        .absolute()
+                        .left(left)
+                        .top(top)
+                        .on_mouse_down(MouseButton::Left, {
+                            let editor = editor.clone();
+                            move |event, _, cx| {
+                                editor
+                                    .update(cx, |editor, _| editor.aim_press(event.position, start))
+                                    .ok();
+                            }
+                        })
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            reveal_source_on_mouse_down(editor, start),
+                        )
+                        .child(content),
+                )
+                .into_any_element();
+        }
         div()
             .w(room.left + text_width)
             .pl(room.left + horizontal_padding)
@@ -11093,7 +11156,10 @@ fn render_math_block(
                 }
             })
             .flex()
-            .justify_center()
+            .map(|this| match placed {
+                Some(placed) => this.pl(room.left + placed.left).pr_0(),
+                None => this.justify_center(),
+            })
             .items_center()
             .when_some(drawn, |this, formula| {
                 let editor = editor.clone();

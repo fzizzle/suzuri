@@ -14,7 +14,7 @@ use gpui::{App, Context, Entity, EntityId, Pixels, Window, px};
 use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
 use text::{Bias, Point};
 
-use super::{is_reading, page::Look};
+use super::{book, is_reading, page::Look};
 use crate::{
     AppliedBlock, BlockRenderKind, BodyMapping, CalloutParent, LivePreviewAddon,
     block_markdown_style, diagram_tab, page, page_layer, question_strip,
@@ -185,6 +185,16 @@ pub(crate) fn screen_y(
     }
     let point = position.to_point(snapshot);
     if let Some(y) = row_in_widget(editor, cx.entity_id(), point, snapshot, window, cx) {
+        return Some(y);
+    }
+    let formula = editor
+        .addon::<LivePreviewAddon>()
+        .and_then(|addon| widget_at(addon, point, snapshot))
+        .filter(|widget| matches!(widget.kind, BlockRenderKind::Math { .. }))
+        .map(|widget| widget.range.start);
+    if let Some(formula) = formula
+        && let Some(y) = book::window_y(editor, &formula, window, cx)
+    {
         return Some(y);
     }
     let is_in_widget = editor
@@ -483,9 +493,14 @@ fn first_text_within(
             let Some(range) = replaced_by(editor, id) else {
                 continue;
             };
-            let y = editor
-                .window_y_of_text(range.start, &map, window, cx)?
-                .start;
+            let y = match book::window_y(editor, &range.start, window, cx) {
+                Some(y) => y.start,
+                None => {
+                    editor
+                        .window_y_of_text(range.start, &map, window, cx)?
+                        .start
+                }
+            };
             if y >= screen.end {
                 break;
             }

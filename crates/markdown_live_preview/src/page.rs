@@ -89,7 +89,7 @@ pub fn thing_at(editor: &Entity<Editor>, position: Point<Pixels>, cx: &App) -> O
     if !page.drawn.as_ref()?.bounds().contains(&position) {
         return None;
     }
-    page.thing_at(position.y)
+    page.thing_at(position)
 }
 
 /// What is drawn nearest to a height in the window. A derivation is one thing
@@ -103,10 +103,14 @@ pub fn thing_nearest(editor: &Entity<Editor>, window_y: Pixels, cx: &App) -> Opt
             let distance = (bounds.top() - window_y)
                 .max(window_y - bounds.bottom())
                 .max(px(0.));
-            Some((thing, distance))
+            // The reason beside a formula is as near as that is.
+            let book = &page.addon.reading.book;
+            let is_reason = thing.kind == ThingKind::Text
+                && book.is_beside_formula(&thing.range.start, &page.snapshot);
+            Some((thing, distance, is_reason))
         })
-        .min_by_key(|(_, distance)| *distance)
-        .map(|(thing, _)| thing)
+        .min_by_key(|(_, distance, is_reason)| (*distance, *is_reason))
+        .map(|(thing, _, _)| thing)
 }
 
 /// What the reader is at: the selected picture, else the table with the
@@ -356,7 +360,11 @@ pub(crate) fn drawn_formula_row(
         let is_at_or_after = |row: &FormulaRow| row.range.start <= offset;
         rows.bounds(rows.rows.iter().rposition(is_at_or_after)?, place.ink?)
     });
-    let bounds = row.or(place.whole)?;
+    // The block of a formula that is beside its reason is only what is below that.
+    let book = &page.addon.reading.book;
+    let is_beside = book.beside(&formula.range.start, &page.snapshot).is_some();
+    let whole = if is_beside { place.ink } else { place.whole };
+    let bounds = row.or(whole)?;
     Some(bounds.top()..bounds.bottom())
 }
 
@@ -880,8 +888,26 @@ impl<'a> Page<'a> {
         })
     }
 
-    fn thing_at(&self, y: Pixels) -> Option<Thing> {
+    /// The formula at a position in the window that is beside its reason, on rows of text.
+    fn formula_beside_text(&self, position: Point<Pixels>) -> Option<&'a AppliedBlock> {
+        let book = &self.addon.reading.book;
+        self.drawn_blocks()
+            .find(|(applied, place)| {
+                place.ink.is_some_and(|ink| ink.contains(&position))
+                    && book.beside(&applied.range.start, &self.snapshot).is_some()
+            })
+            .map(|(applied, _)| applied)
+    }
+
+    fn thing_at(&self, position: Point<Pixels>) -> Option<Thing> {
+        let y = position.y;
         let drawn = self.drawn.as_ref()?;
+        if let Some(formula) = self.formula_beside_text(position)
+            && !self.is_covered(&formula.range.start)
+        {
+            let whole = || Some(self.thing(self.offsets(&formula.range), ThingKind::Formula));
+            return self.formula_row_at(formula, y).unwrap_or_else(whole);
+        }
         let row = drawn.row_at(y)?;
         let is_block = drawn.snapshot().is_block_line(row);
         let offset = self.offset_of_row(row)?;
@@ -901,28 +927,28 @@ impl<'a> Page<'a> {
         }
         if let Some(thing) = self
             .body_around(&block)
-            .and_then(|body| body.thing_outside(body.page.thing_at(y)?))
+            .and_then(|body| body.thing_outside(body.page.thing_at(position)?))
         {
             return Some(thing);
         }
         let applied = self.applied_block(marker);
-        let ink = applied
-            .and_then(|applied| self.place(applied))
-            .and_then(|place| place.ink);
-        if let Some(ink) = ink
-            && let Some(rows) = applied.and_then(|applied| self.formula_rows(applied))
-        {
-            let em = ink.size.width / rows.width_em.max(0.01);
-            let index = rows.rows.iter().position(|row| {
-                let top = ink.top() + em * row.place.top_em;
-                (top..ink.top() + em * row.place.bottom_em).contains(&y)
-            });
-            if let Some(index) = index {
-                return (index < rows.shown)
-                    .then(|| self.thing(rows.rows[index].range.clone(), row_kind(index)));
-            }
-        }
-        Some(self.thing(block, kind_of(&marker.kind)))
+        applied
+            .and_then(|applied| self.formula_row_at(applied, y))
+            .unwrap_or_else(|| Some(self.thing(block, kind_of(&marker.kind))))
+    }
+
+    /// The row of a formula that is drawn at the height `y`, if it has rows to tell apart. There
+    /// is nothing where the sheet covers it.
+    fn formula_row_at(&self, applied: &AppliedBlock, y: Pixels) -> Option<Option<Thing>> {
+        let ink = self.place(applied)?.ink?;
+        let rows = self.formula_rows(applied)?;
+        let em = ink.size.width / rows.width_em.max(0.01);
+        let index = rows.rows.iter().position(|row| {
+            let top = ink.top() + em * row.place.top_em;
+            (top..ink.top() + em * row.place.bottom_em).contains(&y)
+        })?;
+        let row = &rows.rows[index];
+        Some((index < rows.shown).then(|| self.thing(row.range.clone(), row_kind(index))))
     }
 
     /// Where the text of a display row starts in the note as it is now.

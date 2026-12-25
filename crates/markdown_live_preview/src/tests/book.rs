@@ -1,0 +1,532 @@
+//! Derivations set like a page of a book.
+
+use super::heights::places;
+use super::note_files::Vault;
+use super::reading_behaviour::{active, frames, open_result, press, read, switch};
+use super::*;
+use crate::reading::{
+    book::testing::{TestStep, steps},
+    test_screens,
+};
+use crate::{ThingKind, bounds_of, thing_at, thing_containing, thing_nearest};
+use gpui::{Modifiers, point, px, size};
+
+/// Six steps, one of them with a formula that is too wide to stand beside its reason, and a result.
+const EXERCISE: &str = indoc::indoc! {r"
+    # A loaded shelf
+
+    A shelf is held at the wall and carries a load at its free end.
+
+    ## Part a
+
+    The shelf has the length $L$ and is as wide everywhere.
+
+    **Step 1.** Take the moment of the load about the wall.
+
+    $$
+    M = F L
+    $$
+
+    **Step 2, find the second moment.** Insert the sides $b$ and $h$:
+
+    $$
+    I_z = \frac{b h^3}{12} = \frac{0.040 \times 0.060^3}{12}
+    $$
+
+    **Step 3.** The outer fibre is half the height away:
+
+    $$
+    c = \frac{h}{2}
+    $$
+
+    **Step 4.** Insert all three into the bending formula.
+
+    $$
+    \sigma = \frac{M c}{I_z} = \frac{1200 \times 0.030}{7.2 \times 10^{-7}} = 5.0 \times 10^{7} + 1.0 \times 10^{3} + 2.0 \times 10^{2} = 50 + 0.0010 + 0.00020 + 0.00003
+    $$
+
+    **Step 5.** Compare it with the yield stress.
+
+    $$
+    n = \frac{\sigma_y}{\sigma}
+    $$
+
+    **Step 6.** This is the factor that is left:
+
+    $$
+    \boxed{n = 4.7}
+    $$
+
+    ## Part b
+
+    What follows is one thought after the other.
+
+    Start from the curvature:
+    $$
+    E I \frac{d^2 w}{dx^2} = F (L - x)
+    $$
+    The load is constant.
+    $$
+    E I \frac{dw}{dx} = F \left( L x - \frac{x^2}{2} \right)
+    $$
+
+    That is all there is to it.
+"};
+
+/// Low formulas with reasons of a few lines, where the reasons beside them would be higher.
+const LOW: &str = indoc::indoc! {r"
+    # Low
+
+    ## One
+
+    Collect everything that has the first unknown in it on the left side of the equals sign:
+
+    $$
+    a = b
+    $$
+
+    Collect everything that has the second unknown in it on the left side of the equals sign:
+
+    $$
+    c = d
+    $$
+
+    Collect everything that has the third unknown in it on the left side, where nothing else is left:
+
+    $$
+    \begin{aligned}
+    e &= f + g \\
+      &= h
+    \end{aligned}
+    $$
+
+    ## End
+"};
+
+async fn open<'a>(cx: &'a mut TestAppContext, note: &str, width: f32) -> Vault<'a> {
+    let mut vault = read(cx, &[("Note.md", note), ("Other.md", "words\n")], "Note.md").await;
+    vault.cx.simulate_resize(size(px(width), px(900.)));
+    switch(&mut vault);
+    frames(&mut vault);
+    vault
+}
+
+fn set(vault: &mut Vault, is_book: bool) {
+    vault.cx.update(|_, cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |content| {
+                content
+                    .markdown_live_preview
+                    .get_or_insert_default()
+                    .reading
+                    .get_or_insert_default()
+                    .set_like_a_book = Some(is_book);
+            });
+        });
+    });
+    frames(vault);
+}
+
+fn set_steps(vault: &mut Vault) -> Vec<TestStep> {
+    active(vault).read_with(vault.cx, steps)
+}
+
+fn anchors(vault: &mut Vault, text: &str) -> Range<Anchor> {
+    active(vault).read_with(vault.cx, |editor, cx| {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let start = snapshot.text().find(text).expect("it is in the note");
+        snapshot.anchor_after(MultiBufferOffset(start))
+            ..snapshot.anchor_before(MultiBufferOffset(start + text.len()))
+    })
+}
+
+/// Where the paragraph or formula with this text is drawn.
+fn place_of(vault: &mut Vault, text: &str) -> gpui::Bounds<Pixels> {
+    let range = anchors(vault, text);
+    let editor = active(vault);
+    vault.cx.update(|_, cx| {
+        let thing = thing_containing(&editor, range, cx).expect("a thing");
+        bounds_of(&editor, &thing, cx).unwrap_or_else(|| panic!("{text} is not drawn"))
+    })
+}
+
+fn number_of_screens(vault: &mut Vault) -> usize {
+    active(vault).update_in(vault.cx, |editor, window, cx| {
+        test_screens(editor, window, cx).len()
+    })
+}
+
+#[gpui::test]
+async fn test_what_is_a_step(cx: &mut TestAppContext) {
+    let formula = |sides: &str| format!("\n\n$$\n{sides}\n$$\n\n");
+    // Each stands between two steps, so that it would be set if it were one.
+    let is_step = |reason: &str| (format!("{reason}{}", formula("x = \\frac{a}{b}")), true);
+    let is_none = |reason: &str| (format!("{reason}{}", formula("x = \\frac{a}{b}")), false);
+    let cases = [
+        is_step("Divide both sides by $b$."),
+        is_step("With the load $F$,"),
+        is_step("**Step 2.** Nothing is lost here."),
+        is_step("**Step 2, solve for $x$.** Nothing is lost here:"),
+        (
+            String::from("Nothing is lost here.\n$$\nx = 1\n$$\n\n"),
+            true,
+        ),
+        is_none("Nothing is lost here."),
+        is_none("**A moment** is a force times its lever:"),
+        is_none("Divide by $b$. The rest is as it was before, which is good to know."),
+        is_none("- Divide both sides by $b$:"),
+        is_none("![A picture](picture.png)"),
+        is_none("Is it so?"),
+        is_none("Divide both sides:\n\n---"),
+        is_none(&format!("Divide {}:", "again and again ".repeat(10))),
+        (format!("Divide both sides:{}", formula("a + b")), false),
+        (
+            format!("Divide both sides:{}", formula("x = \\frac{a}")),
+            false,
+        ),
+    ];
+    let mut note = String::from("# Steps\n\n");
+    let mut expected = Vec::new();
+    for (case, is_step) in &cases {
+        let start = note.matches('\n').count();
+        note += "Multiply by two:\n\n$$\ny = \\frac{1}{2}\n$$\n\n";
+        note += case;
+        note += "Subtract one:\n\n$$\nz = \\frac{3}{2}\n$$\n\n## Next\n\n";
+        let line = start
+            + 6
+            + case[..case.find("$$").expect("a formula")]
+                .matches('\n')
+                .count();
+        expected.push((case.clone(), line as u32, *is_step));
+    }
+    let mut vault = open(cx, &note, 1400.).await;
+    let set = set_steps(&mut vault);
+    for (case, line, is_step) in expected {
+        let found = set.iter().any(|step| step.line == line);
+        assert_eq!(found, is_step, "{case}");
+    }
+    active(&mut vault).read_with(vault.cx, |editor, cx| assert_eq!(editor.text(cx), note));
+}
+
+#[gpui::test]
+async fn test_the_signs_of_a_derivation_are_under_each_other(cx: &mut TestAppContext) {
+    let mut vault = open(cx, EXERCISE, 1400.).await;
+    let set = set_steps(&mut vault);
+    let lines = set.iter().map(|step| step.form).collect::<Vec<_>>();
+    assert_eq!(set.len(), 8, "{lines:?}");
+    assert!(
+        lines.iter().filter(|form| **form == "beside").count() >= 6,
+        "{lines:?}"
+    );
+    for part in [&set[..6], &set[6..]] {
+        for step in part {
+            let axis = step.axis.zip(part[0].axis);
+            let is_same = axis.is_some_and(|(axis, first)| (axis - first).abs() < 0.6);
+            assert!(is_same, "{part:?}");
+        }
+    }
+    // The fourth is cut before a sign, and the result has no box.
+    let cut = set[3].drawn.clone().expect("it is cut");
+    assert!(cut.contains(r"\\ &="), "{cut}");
+    assert_eq!(set[5].drawn.as_deref().map(str::trim), Some("n = 4.7"));
+    assert!(set[5].scale > 1.1, "{:?}", set[5]);
+
+    // The reason is on the line of its formula, to the right of it.
+    for (reason, formula) in [
+        ("The outer fibre", r"c = \frac{h}{2}"),
+        ("Insert the sides", r"I_z = \frac{b h^3}{12}"),
+        ("Start from the curvature", r"E I \frac{d^2 w}"),
+    ] {
+        let formula = place_of(&mut vault, formula);
+        let reason = place_of(&mut vault, reason);
+        assert!(reason.left() > formula.right(), "{reason:?} {formula:?}");
+        assert!(
+            reason.top() < formula.bottom() && formula.top() < reason.bottom(),
+            "{reason:?} {formula:?}"
+        );
+    }
+}
+
+/// At several widths, part by part, and by the screens it takes.
+async fn assert_no_part_is_higher(cx: &mut TestAppContext, note: &str) {
+    let mut vault = open(cx, note, 1400.).await;
+    for width in [1400., 900., 620., 420.] {
+        vault.cx.simulate_resize(size(px(width), px(900.)));
+        set(&mut vault, false);
+        let before = places(&mut vault);
+        let screens_before = number_of_screens(&mut vault);
+        set(&mut vault, true);
+        let after = places(&mut vault);
+        let screens = number_of_screens(&mut vault);
+        for (part, (before, after)) in before.windows(2).zip(after.windows(2)).enumerate() {
+            assert!(
+                after[1] - after[0] <= before[1] - before[0] + 0.05,
+                "part {part} at {width}: {after:?}, before {before:?}"
+            );
+        }
+        assert!(screens <= screens_before, "{screens} at {width}");
+        // Nothing was guessed wrong before it was drawn.
+        for _ in 0..4 {
+            press(&mut vault, "space");
+        }
+        for (known, drawn) in after.into_iter().zip(places(&mut vault)) {
+            assert!(
+                (known - drawn).abs() < 0.05,
+                "{known} was {drawn} at {width}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+async fn test_no_part_of_an_exercise_is_higher(cx: &mut TestAppContext) {
+    assert_no_part_is_higher(cx, EXERCISE).await;
+}
+
+#[gpui::test]
+async fn test_an_exercise_takes_fewer_screens(cx: &mut TestAppContext) {
+    let mut vault = open(cx, EXERCISE, 1400.).await;
+    let mut both = Vec::new();
+    for height in [400., 500., 600., 700., 800., 900., 1000.] {
+        vault.cx.simulate_resize(size(px(1400.), px(height)));
+        set(&mut vault, false);
+        let before = number_of_screens(&mut vault);
+        set(&mut vault, true);
+        both.push((before, number_of_screens(&mut vault)));
+    }
+    assert!(
+        both.iter().all(|(before, after)| after <= before),
+        "{both:?}"
+    );
+    let fewer = both.iter().filter(|(before, after)| after < before);
+    assert!(fewer.count() >= 3, "{both:?}");
+}
+
+#[gpui::test]
+async fn test_low_formulas_are_no_higher(cx: &mut TestAppContext) {
+    assert_no_part_is_higher(cx, LOW).await;
+}
+
+#[gpui::test]
+async fn test_a_course_without_steps_is_no_higher(cx: &mut TestAppContext) {
+    assert_no_part_is_higher(cx, &super::heights::course(1, true)).await;
+}
+
+#[gpui::test]
+async fn test_a_formula_beside_its_reason_is_found_where_it_is_drawn(cx: &mut TestAppContext) {
+    let mut vault = open(cx, EXERCISE, 1400.).await;
+    let editor = active(&mut vault);
+    let formula = place_of(&mut vault, r"c = \frac{h}{2}");
+    let reason = place_of(&mut vault, "The outer fibre");
+    let found = |position: gpui::Point<Pixels>, vault: &mut Vault| {
+        vault.cx.update(|_, cx| {
+            let thing = thing_at(&editor, position, cx).expect("a thing");
+            let snapshot = editor.read(cx).buffer().read(cx).snapshot(cx);
+            let text: String = snapshot.text_for_range(thing.range).collect();
+            (thing.kind, text)
+        })
+    };
+    let (kind, text) = found(formula.center(), &mut vault);
+    assert_eq!(kind, ThingKind::Formula);
+    assert!(text.contains(r"c = \frac{h}{2}"), "{text}");
+    let (kind, text) = found(reason.center(), &mut vault);
+    assert_eq!(kind, ThingKind::Text);
+    assert!(text.contains("The outer fibre"), "{text}");
+    let nearest = vault.cx.update(|_, cx| {
+        thing_nearest(&editor, formula.center().y, cx)
+            .expect("a thing")
+            .kind
+    });
+    assert_eq!(nearest, ThingKind::Formula);
+
+    // A press goes to what is under it.
+    let cursor = |vault: &mut Vault| {
+        active(vault).read_with(vault.cx, |editor, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let head = editor.selections.newest_anchor().head();
+            let row = head.to_point(&snapshot).row;
+            let end = Point::new(row, snapshot.line_len(MultiBufferRow(row)));
+            snapshot
+                .text_for_range(Point::new(row, 0)..end)
+                .collect::<String>()
+        })
+    };
+    vault.cx.simulate_click(formula.center(), Modifiers::none());
+    frames(&mut vault);
+    assert_eq!(cursor(&mut vault), "$$");
+    vault.cx.simulate_click(reason.center(), Modifiers::none());
+    frames(&mut vault);
+    assert!(cursor(&mut vault).contains("The outer fibre"));
+
+    // From the reason to the next one: what is copied is what is written.
+    let next = place_of(&mut vault, "Insert all three");
+    let from = point(reason.left() + px(1.), reason.top() + px(8.));
+    let to = point(next.left() + px(1.), next.top() + px(8.));
+    vault
+        .cx
+        .simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    vault
+        .cx
+        .simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    vault
+        .cx
+        .simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    frames(&mut vault);
+    press(
+        &mut vault,
+        if cfg!(target_os = "macos") {
+            "cmd-c"
+        } else {
+            "ctrl-c"
+        },
+    );
+    let copied = vault.cx.read_from_clipboard().and_then(|item| item.text());
+    let copied = copied.expect("something is copied");
+    assert!(EXERCISE.contains(copied.trim()), "{copied:?}");
+    assert!(
+        copied.contains("half the height away:\n\n$$\nc = \\frac{h}{2}\n$$"),
+        "{copied:?}"
+    );
+}
+
+#[gpui::test]
+async fn test_a_result_of_a_search_is_marked_on_a_step(cx: &mut TestAppContext) {
+    let mut vault = open(cx, EXERCISE, 1400.).await;
+    for words in ["outer fibre", r"\frac{h}{2}"] {
+        press(&mut vault, "ctrl-home");
+        open_result(&mut vault, "Note.md", words).await;
+        let place = place_of(&mut vault, words);
+        let editor = active(&mut vault);
+        let window = editor.read_with(vault.cx, |editor, _| *editor.last_bounds().expect("drawn"));
+        assert!(window.contains(&place.center()), "{words} at {place:?}");
+        if words.starts_with('\\') {
+            let mark = vault.cx.debug_bounds("mdlp-found").expect("it is marked");
+            assert!(mark.contains(&place.center()), "{mark:?} for {place:?}");
+        }
+    }
+}
+
+#[gpui::test]
+async fn test_the_sheet_shows_a_reason_and_then_its_formula(cx: &mut TestAppContext) {
+    let mut vault = open(cx, EXERCISE, 1400.).await;
+    let whole = place_of(&mut vault, r"M = F L");
+    press(&mut vault, "f7");
+    let mut seen = Vec::new();
+    let mut stood = Vec::new();
+    for _ in 0..14 {
+        press(&mut vault, "down");
+        let editor = active(&mut vault);
+        let shown = [
+            "about the wall.",
+            r"M = F L",
+            "Insert the sides",
+            r"I_z = \frac{b h^3}{12}",
+        ]
+        .map(|text| {
+            let range = anchors(&mut vault, text);
+            let place = vault.cx.update(|_, cx| {
+                let thing = thing_containing(&editor, range, cx)?;
+                bounds_of(&editor, &thing, cx)
+            });
+            if text == r"M = F L" {
+                stood.extend(place);
+            }
+            place.is_some()
+        });
+        if seen.last() != Some(&shown) {
+            seen.push(shown);
+        }
+    }
+    assert_eq!(
+        seen,
+        [
+            [false; 4],
+            [true, false, false, false],
+            [true, true, false, false],
+            [true, true, true, false],
+            [true; 4],
+        ]
+    );
+    assert!(stood.iter().all(|place| place.left() == whole.left()));
+    assert!(stood.iter().all(|place| place.size == whole.size));
+}
+
+#[gpui::test]
+async fn test_a_narrow_page_has_the_reasons_above(cx: &mut TestAppContext) {
+    let mut vault = open(cx, EXERCISE, 480.).await;
+    let set = set_steps(&mut vault);
+    assert!(set.len() >= 6, "{set:?}");
+    assert!(set.iter().all(|step| step.form == "under"), "{set:?}");
+    let reason = place_of(&mut vault, "about the wall.");
+    let formula = place_of(&mut vault, "M = F L");
+    assert!(reason.bottom() <= formula.top(), "{reason:?} {formula:?}");
+}
+
+#[gpui::test]
+async fn test_editing_and_back(cx: &mut TestAppContext) {
+    let mut vault = open(cx, EXERCISE, 1400.).await;
+    let before = set_steps(&mut vault);
+    switch(&mut vault);
+    assert_eq!(set_steps(&mut vault), []);
+    let editor = active(&mut vault);
+    editor.update_in(vault.cx, |editor, window, cx| {
+        // Nothing stands in while the note is written.
+        let map = editor.display_snapshot(cx);
+        assert!(!map.text().contains("     "), "{}", map.text());
+        let start = EXERCISE.find("c = ").expect("in the note");
+        let range = MultiBufferOffset(start)..MultiBufferOffset(start + 1);
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([range])
+        });
+        editor.insert("a + c", window, cx);
+    });
+    frames(&mut vault);
+    switch(&mut vault);
+    frames(&mut vault);
+    let after = set_steps(&mut vault);
+    assert_eq!(after.len(), before.len());
+    assert!(after[0].axis > before[0].axis, "it has moved: {after:?}");
+    assert!(after.iter().take(6).all(|step| step.axis.is_some()));
+
+    switch(&mut vault);
+    editor.update_in(vault.cx, |editor, window, cx| {
+        editor.undo(&Default::default(), window, cx)
+    });
+    switch(&mut vault);
+    set(&mut vault, false);
+    assert_eq!(set_steps(&mut vault), []);
+    set(&mut vault, true);
+    assert_eq!(set_steps(&mut vault), before);
+}
+
+/// The line that is read stays at its height when the note is written, and when it is read again.
+#[gpui::test]
+async fn test_the_line_that_is_read_stays(cx: &mut TestAppContext) {
+    let mut vault = open(
+        cx,
+        &format!("{EXERCISE}\n{}", "More.\n\n".repeat(60)),
+        1400.,
+    )
+    .await;
+    for scrolled in [6., 14., 20.] {
+        active(&mut vault).update_in(vault.cx, |editor, window, cx| {
+            let row = editor.display_snapshot(cx).row_for_visual_y(scrolled);
+            editor.set_scroll_position(gpui::point(0., row), window, cx);
+        });
+        frames(&mut vault);
+        let editor = active(&mut vault);
+        let read = editor.update_in(vault.cx, |editor, window, cx| {
+            crate::reading::first_text_on_screen(editor, window, cx).expect("a page")
+        });
+        switch(&mut vault);
+        let y = editor.update_in(vault.cx, |editor, window, cx| {
+            crate::reading::screen_y(editor, read.0, window, cx).expect("it is there")
+        });
+        assert!((y.start - read.1).abs() < px(1.5), "{y:?} for {read:?}");
+        switch(&mut vault);
+        let y = editor.update_in(vault.cx, |editor, window, cx| {
+            crate::reading::screen_y(editor, read.0, window, cx).expect("it is there")
+        });
+        assert!((y.start - read.1).abs() < px(1.5), "{y:?} for {read:?}");
+    }
+}

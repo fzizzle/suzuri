@@ -1734,6 +1734,13 @@ pub struct MarkdownReadingSettingsContent {
     ///
     /// Default: 43.75
     pub column_width: Option<f32>,
+    /// Whether the steps of a derivation are set as in a book: their equals
+    /// signs under each other, the reasons beside them, and a boxed result
+    /// larger and without its box. A step that would be higher that way stays
+    /// a paragraph with its formula below it.
+    ///
+    /// Default: true
+    pub set_like_a_book: Option<bool>,
 }
 
 /// The settings for inserting citations from Zotero into the vault library.

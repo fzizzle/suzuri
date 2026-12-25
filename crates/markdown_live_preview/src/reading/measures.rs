@@ -163,6 +163,16 @@ impl Measures {
         self.scaled(16.0)
     }
 
+    /// Between two steps of a derivation that have their reasons beside them.
+    pub fn between_steps(&self) -> Pixels {
+        self.scaled(12.0)
+    }
+
+    /// Between the reason of a step and the formula, where one is above the other.
+    pub fn below_reason(&self) -> Pixels {
+        self.scaled(6.0)
+    }
+
     /// What the line a formula stands on is taller by, above and below the formula.
     pub fn beside_formula(&self) -> (Pixels, Pixels) {
         (self.scaled(5.6), self.scaled(5.2))

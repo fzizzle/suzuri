@@ -5,6 +5,7 @@
 //! nor another entity. The body of a callout is told by the note it is drawn in.
 
 mod behaviour;
+pub(crate) mod book;
 pub(crate) mod callout;
 mod edge;
 mod journey;
@@ -70,6 +71,8 @@ pub struct ReadingSettings {
     pub line_height: f32,
     /// As a multiple of the font size.
     pub column_width: f32,
+    /// Whether the steps of a derivation stand on one axis, with their reasons beside them.
+    pub set_like_a_book: bool,
 }
 
 impl Default for ReadingSettings {
@@ -79,6 +82,7 @@ impl Default for ReadingSettings {
             font_size: 16.0,
             line_height: 1.5,
             column_width: 43.75,
+            set_like_a_book: true,
         }
     }
 }
@@ -101,6 +105,7 @@ impl ReadingSettings {
             font_size: positive(content.font_size, defaults.font_size),
             line_height: positive(content.line_height, defaults.line_height),
             column_width: positive(content.column_width, defaults.column_width),
+            set_like_a_book: content.set_like_a_book.unwrap_or(defaults.set_like_a_book),
         }
     }
 }
@@ -147,6 +152,7 @@ pub(crate) struct NoteReading {
     movements: usize,
     matches: search::Matches,
     page: page::PageState,
+    pub(crate) book: book::Book,
     edge: edge::Edge,
 }
 

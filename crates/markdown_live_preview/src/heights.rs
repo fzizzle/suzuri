@@ -18,6 +18,7 @@ use crate::{
     AppliedBlock, BlockRenderKind, InlineMathLayout, LivePreviewAddon, LivePreviewFoldTag,
     MathCache, MathEntry, MathKey, diagram_tab, fit_display_math,
     reading::{
+        book::{self, BlockHeight},
         measures::Measures,
         page::{Look, room_above, stands_in},
     },
@@ -107,6 +108,20 @@ impl Setting {
         px((pixels.abs() - 0.5).ceil().copysign(pixels) / self.scale_factor)
     }
 
+    /// A formula that is set as a step of a derivation, in rows.
+    fn step(&self, height: BlockHeight, room_above: f32) -> f64 {
+        let (above, below) = self.beside_formula;
+        let room_above = self.line_height * room_above;
+        let parts = match height {
+            BlockHeight::Whole(height) => [room_above, height, px(0.), px(0.)],
+            BlockHeight::Formula(height) => [room_above, above, height, below],
+        };
+        let height = parts
+            .into_iter()
+            .fold(px(0.), |height, part| height + self.snap(part));
+        f64::from(height / self.line_height).max(0.001)
+    }
+
     /// As `render_math_block` draws it, in rows.
     fn formula(&self, width_em: f32, height_em: f32, room_above: f32, stands_in: Pixels) -> f64 {
         let em = self.text_size * self.formula_scale;
@@ -179,7 +194,7 @@ fn set(editor: &mut Editor, setting: Option<Setting>, cx: &mut Context<Editor>) 
         setting,
         ..Heights::default()
     };
-    refresh(editor, cx);
+    refresh_page(editor, cx);
 }
 
 /// Some formulas of the note were typeset, all of them if `is_last`. The editor hears of it after
@@ -194,7 +209,18 @@ pub(crate) fn batch_was_typeset(editor: &mut Editor, is_last: bool, cx: &mut Con
     if is_last {
         *batches = 0;
     }
-    if is_last || is_time {
+    // A derivation is set when all its formulas are typeset. The page is laid out anew for that, so
+    // once for all of them.
+    if is_last {
+        refresh_page(editor, cx);
+    } else if is_time {
+        refresh(editor, cx);
+    }
+}
+
+fn refresh_page(editor: &mut Editor, cx: &mut Context<Editor>) {
+    // A pass over the note ends with the heights.
+    if !book::refresh(editor, cx) {
         refresh(editor, cx);
     }
 }
@@ -238,7 +264,16 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
                 }) => {
                     let stands_in = stands_in(editor, block, setting.em, cx);
                     let room_above = room_above(editor, id);
-                    let height = setting.formula(*width_em, *height_em, room_above, stands_in);
+                    let book = &addon.reading.book;
+                    let start = &block.range.start;
+                    let height = match book.block_height(start, &snapshot) {
+                        Some(height) => setting.step(height, room_above),
+                        None => {
+                            let scale = book.scale(start, &snapshot);
+                            let (width_em, height_em) = (width_em * scale, height_em * scale);
+                            setting.formula(width_em, height_em, room_above, stands_in)
+                        }
+                    };
                     given.insert(id, height);
                     continue;
                 }
