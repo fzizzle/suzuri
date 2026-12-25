@@ -776,19 +776,18 @@ async fn names_stand_side_by_side_also_in_a_narrow_window(cx: &mut TestAppContex
     for width in [1100., 560.] {
         desk.cx.simulate_resize(size(px(width), px(700.)));
         desk.draw();
-        desk.point_at_formula(0);
-        desk.look();
-        // The term has no name of its own under the formula.
-        let names = desk.named_at();
-        assert_eq!(names.len(), 7, "{width}");
-        assert_in_order(&names, desk.formula(0).bottom());
-        let seen = desk.formula(0);
-        assert!(
-            names.iter().all(|name| name.right() <= px(width)),
-            "{width}: {seen:?} {names:?}"
-        );
-        desk.up("space");
-        desk.wait(200);
+        // The term has no name of its own under the first formula. The second is in a box.
+        for (formula, count) in [(0, 7), (1, 3)] {
+            desk.point_at_formula(formula);
+            desk.look();
+            let names = desk.named_at();
+            assert_eq!(names.len(), count, "{width}");
+            assert_in_order(&names, desk.formula(formula).bottom());
+            let inside = |name: &Bounds<Pixels>| name.left() >= px(0.) && name.right() <= px(width);
+            assert!(names.iter().all(inside), "{width}: {names:?}");
+            desk.up("space");
+            desk.wait(200);
+        }
     }
 }
 
