@@ -23,6 +23,7 @@ multi_buffer.workspace = true
 project.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+suzuri_ink.workspace = true
 theme.workspace = true
 usvg.workspace = true
 util.workspace = true

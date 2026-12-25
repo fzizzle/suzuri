@@ -2,13 +2,14 @@
 //! the tests that are about them.
 
 use markdown_live_preview::reading::measures::Measures;
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{cell::RefCell, path::Path, rc::Rc, sync::Arc, time::Duration};
 
 use editor::{Editor, display_map::ToDisplayPoint as _};
 use fs::{FakeFs, Fs as _};
 use gpui::{
-    Entity, Focusable as _, KeyDownEvent, KeyUpEvent, Keystroke, Pixels, PlatformInput, Point,
-    TestAppContext, VisualTestContext, px, size,
+    App, AppContext as _, Context, Entity, Focusable as _, Hsla, IntoElement, KeyDownEvent,
+    KeyUpEvent, Keystroke, Pixels, PlatformInput, Point, Render, Rgba, Styled as _, TestAppContext,
+    VisualTestContext, Window, point, px, size,
 };
 use indoc::indoc;
 use language::{Language, LanguageConfig};
@@ -878,6 +879,91 @@ async fn test_the_lamp_lights_the_pictures_of_the_stand(cx: &mut TestAppContext)
         tap(cx);
     }
     assert!(has_card(cx), "the figure of the step");
+}
+
+/// Runs what it is given as it is drawn, as a view of its own.
+struct Probe(Rc<dyn Fn(&mut Window, &mut App)>);
+
+impl Render for Probe {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let paint = self.0.clone();
+        gpui::canvas(move |_, window, cx| paint(window, cx), |_, _, _, _| {}).size_full()
+    }
+}
+
+/// A drawing made with dark ink is fitted to the dark page on the stand too: the stand shows the
+/// pictures of the page, and does not load them a way of its own.
+#[gpui::test]
+async fn test_the_stand_shows_a_dark_drawing_on_a_dark_page(cx: &mut TestAppContext) {
+    const DRAWING: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><path d="M0 10H40" stroke="#1b1b2b" stroke-width="6"/></svg>"##;
+    // Far down, so that the page itself has not asked for the drawing.
+    let before = "A line of the lecture.\n\n".repeat(80);
+    let note = format!(
+        "# Beam\n\n{before}## Question\n\nFind the load.\n\n### Step 1\n\nThe loads:\n\n\
+         ![](a.svg)\n\nThey balance.\n"
+    );
+
+    let (desk, cx) = Desk::new(cx).await;
+    // Pictures are read from the disk, the note from the project.
+    let folder = tempfile::tempdir().expect("a folder");
+    let folder = std::fs::canonicalize(folder.path()).expect("its own name");
+    desk.fs.create_dir(&folder).await.expect("a folder");
+    for (name, text) in [("Beam.md", note.as_str()), ("a.svg", DRAWING)] {
+        std::fs::write(folder.join(name), text).expect("a file");
+        desk.fs
+            .insert_file(folder.join(name), text.as_bytes().to_vec())
+            .await;
+    }
+    let note = desk
+        .read(folder.join("Beam.md").to_str().expect("a path"), cx)
+        .await;
+    open_stand(cx);
+    for _ in 0..3 {
+        if cx.debug_bounds("stand-picture").is_some() {
+            break;
+        }
+        tap(cx);
+    }
+    draw(cx);
+    cx.debug_bounds("stand-picture").expect("the figure");
+
+    // Asked for in one frame and without waiting: only what the stand has had made is there.
+    let path = folder.join("a.svg");
+    let source = cx.update(|_, cx| markdown_live_preview::picture_source(&note, &path, cx));
+    let gpui::ImageSource::Custom(load) = source else {
+        panic!("a picture of the note");
+    };
+    let picture = Rc::new(RefCell::new(None));
+    let probe = cx.update(|_, cx| {
+        let picture = picture.clone();
+        cx.new(|_| {
+            Probe(Rc::new(move |window, cx| {
+                *picture.borrow_mut() = load(window, cx);
+            }))
+        })
+    });
+    cx.draw(point(px(0.), px(0.)), size(px(40.), px(20.)), |_, _| {
+        probe.into_any_element()
+    });
+    let picture = picture.borrow().clone();
+    let picture = picture.expect("made for the stand").expect("a drawing");
+
+    cx.update(|_, cx| {
+        let page = markdown_live_preview::page_colors(cx);
+        assert!(page.is_dark());
+        assert_eq!(suzuri_ink::made_for(picture.id, cx), Some(page));
+        let pixels = picture.as_bytes(0).expect("pixels");
+        let width = i32::from(picture.size(0).width) as usize;
+        let middle = (picture.size(0).height.0 as usize / 2 * width + width / 2) * 4;
+        let line = Hsla::from(Rgba {
+            r: f32::from(pixels[middle + 2]) / 255.,
+            g: f32::from(pixels[middle + 1]) / 255.,
+            b: f32::from(pixels[middle]) / 255.,
+            a: 1.,
+        });
+        let ratio = suzuri_ink::contrast(line, page.ground);
+        assert!(ratio >= 3., "the line on the dark page: {ratio:.2}");
+    });
 }
 
 /// What stands after the last formula of a step is left out before the letters get small.

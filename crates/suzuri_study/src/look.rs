@@ -34,7 +34,7 @@ use gpui::{
 use markdown_live_preview::{
     FormulaOnPage, FormulaSizes, FormulaText, LayerElements, LayerOwner, MeantBy, PageLayer,
     RowLine, RowMeant, TextColumn, TextPart, Thing, TintedBox, figures_on_page, formula_sizes,
-    formulas_on_page, is_note_partly_off_page, page_in_sight,
+    formulas_on_page, is_note_partly_off_page, page_colors, page_in_sight,
     reading::{WayBack, is_reading, measures::Measures},
     set_layer_formulas, set_page_layer, text_column, text_font, tinted_boxes,
 };
@@ -1371,6 +1371,8 @@ impl NoteStudy {
             .iter()
             .filter_map(|name| name.fig.clone())
             .collect::<Vec<_>>();
+        // A lit part is painted in one colour, so another theme needs no new reading.
+        let page = page_colors(cx);
         for figure in figures_on_page(editor, cx) {
             if !figure.seen.intersects(&figure.picture) {
                 continue;
@@ -1394,7 +1396,7 @@ impl NoteStudy {
                         return None;
                     }
                     let text = file_system.load(&file).await.ok()?;
-                    Some((changed, Arc::new(figure::read(&text, &ids))))
+                    Some((changed, Arc::new(figure::read(&text, &ids, &page))))
                 }
             });
             let file = figure.file;

@@ -2,8 +2,9 @@
 //! All steps of an exercise have the same letters, the largest at which the
 //! widest and the highest of them fit.
 
+use editor::Editor;
 use gpui::{
-    AnyElement, App, AvailableSpace, Font, IntoElement, ParentElement as _, Pixels, Point,
+    AnyElement, App, AvailableSpace, Entity, Font, IntoElement, ParentElement as _, Pixels, Point,
     SharedString, Size, Styled as _, Window, div, point, px, size,
 };
 use markdown_live_preview::{
@@ -133,6 +134,7 @@ impl Stand {
         &mut self,
         room: Size<Pixels>,
         column: TextColumn,
+        note: &Entity<Editor>,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -144,7 +146,7 @@ impl Stand {
             pictures: self.pictures.len(),
         };
         if self.fit.as_ref().is_none_or(|fit| fit.made_for != made_for) {
-            self.fit = Some(self.measured(made_for, column, window, cx));
+            self.fit = Some(self.measured(made_for, column, note, window, cx));
         }
     }
 
@@ -152,6 +154,7 @@ impl Stand {
         &self,
         made_for: MadeFor,
         column: TextColumn,
+        note: &Entity<Editor>,
         window: &mut Window,
         cx: &mut App,
     ) -> Fit {
@@ -166,7 +169,7 @@ impl Stand {
             share(640., 614.).clamp(0.62, 1.4)
         });
         let left = if is_wide { unit * 92. } else { px(32.) };
-        let pen = Pen::new(column, &self.pictures, unit, window, cx);
+        let pen = Pen::new(column, &self.pictures, note, unit, window, cx);
         let mut fit = Fit {
             made_for,
             is_wide,
