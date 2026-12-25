@@ -842,6 +842,8 @@ pub struct ConversationView {
     /// SUZURI: the agent no longer has the chat, and a new one begins in these folders. Set
     /// until that has worked, so that no retry asks for the old one again.
     begins_anew_in: Option<PathList>,
+    /// SUZURI: what the chat was opened with, until there is a field for it.
+    filled_in: Vec<acp_v2::ContentBlock>,
     saved_submissions: Vec<SavedSubmission>,
     pending_selections: Vec<AgentContextSelection>,
     focus_handle: FocusHandle,
@@ -1138,6 +1140,10 @@ impl ConversationView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let filled_in = match &initial_content {
+            Some(AgentInitialContent::ContentBlock { blocks, .. }) => blocks.clone(),
+            _ => Vec::new(),
+        };
         let agent_server_store = project.read(cx).agent_server_store().clone();
         let code_span_resolver = AgentCodeSpanResolver::new(&project.downgrade(), cx);
         let mut subscriptions = vec![
@@ -1205,6 +1211,7 @@ impl ConversationView {
             ),
             recovery: None,
             last_seen: None,
+            filled_in,
             begins_anew_in: None,
             saved_submissions: Vec::new(),
             pending_selections: Vec::new(),
@@ -1419,7 +1426,10 @@ impl ConversationView {
             work_dirs,
             title,
             self.project.clone(),
-            None,
+            (!self.filled_in.is_empty()).then(|| AgentInitialContent::ContentBlock {
+                blocks: self.filled_in.clone(),
+                auto_submit: false,
+            }),
             AgentThreadSource::AgentPanel,
             // Explicit retries, including after a successful login, must reach the agent
             // even if its last reported snapshot still says signed out.
@@ -1676,6 +1686,7 @@ impl ConversationView {
                             this.saved_submissions.extend(recovery.submissions);
                         }
                         this.last_seen = None;
+                        this.filled_in = Vec::new();
                         this.begins_anew_in = None;
                     }
                     Err(err) if asked_for_old_chat && is_resource_not_found(&err) => {
@@ -2078,6 +2089,14 @@ impl ConversationView {
         // This handles the case where a thread is restored before authentication completes.
         let should_retry = match &self.server_state {
             ServerState::Loading { .. } => false,
+            // SUZURI: to try is to fetch, which tells of an update too. Two windows would go on
+            // like that for ever.
+            ServerState::LoadError {
+                error: LoadError::NotFetched(_),
+            } => {
+                let store = self.agent_server_store.read(cx);
+                store.agent_source(&self.agent.agent_id()).is_some()
+            }
             ServerState::LoadError { .. } | ServerState::ChatIsGone { .. } => true,
             ServerState::Connected(connected) => {
                 connected.auth_state.is_ok() && connected.has_thread_error(cx)
@@ -2128,6 +2147,7 @@ impl ConversationView {
                     format!("Failed to Install {}", self.agent.agent_id()).into()
                 }
                 LoadError::Exited { .. } => format!("{} Exited", self.agent.agent_id()).into(),
+                LoadError::NotFetched(_) => DEFAULT_THREAD_TITLE.into(),
                 LoadError::Other(_) => format!("Error Loading {}", self.agent.agent_id()).into(),
             },
             ServerState::ChatIsGone { .. } => ThreadMetadataStore::try_global(cx)
@@ -3459,6 +3479,7 @@ impl ConversationView {
             LoadError::Unsupported { .. } => "unsupported",
             LoadError::FailedToInstall(_) => "failed_to_install",
             LoadError::Exited { .. } => "exited",
+            LoadError::NotFetched(_) => "not_fetched",
             LoadError::Other(_) => "other",
         };
 
@@ -3529,6 +3550,28 @@ impl ConversationView {
             .into_any_element()
     }
 
+    /// SUZURI: a sentence for the reader, and the way to try again.
+    fn render_not_fetched(&self, sentence: &SharedString, cx: &mut Context<Self>) -> AnyElement {
+        let retry = div().debug_selector(|| "retry-to-fetch".into()).child(
+            Button::new("retry-to-fetch", "Retry").on_click(cx.listener(|this, _, window, cx| {
+                // The chat takes the focus from here to its field.
+                this.focus_handle.focus(window, cx);
+                this.retry_connection(window, cx);
+            })),
+        );
+        div()
+            .w_full()
+            .debug_selector(|| "agent-not-fetched".into())
+            .child(
+                Callout::new()
+                    .severity(Severity::Info)
+                    .icon(IconName::Info)
+                    .title(sentence.clone())
+                    .actions_slot(retry),
+            )
+            .into_any_element()
+    }
+
     fn render_load_error(
         &self,
         e: &LoadError,
@@ -3543,6 +3586,7 @@ impl ConversationView {
             } => {
                 return self.render_unsupported(path, current_version, minimum_version, window, cx);
             }
+            LoadError::NotFetched(sentence) => return self.render_not_fetched(sentence, cx),
             LoadError::FailedToInstall(msg) => ("Failed to Install", msg.to_string()),
             LoadError::Exited { status, stderr } => {
                 let mut message = format!("Server exited with status {status}");
@@ -9322,6 +9366,43 @@ pub(crate) mod tests {
         cx.run_until_parked();
         assert_ne!(session_of(&conversation_view, cx), new);
         assert_eq!(typed(&conversation_view, cx), "half a thought");
+    }
+
+    /// The words of the error that is shown, if one is.
+    fn error_shown(
+        conversation_view: &Entity<ConversationView>,
+        cx: &mut VisualTestContext,
+    ) -> Option<String> {
+        conversation_view.read_with(cx, |view, _| match &view.server_state {
+            ServerState::LoadError { error } => Some(error.to_string()),
+            _ => None,
+        })
+    }
+
+    #[gpui::test]
+    async fn the_text_a_chat_was_opened_with_survives_retries(cx: &mut TestAppContext) {
+        use std::sync::atomic::Ordering;
+
+        init_test(cx);
+        let (server, fail) = FlakyAgentServer::new(StubAgentConnection::new());
+        let content = AgentInitialContent::ContentBlock {
+            blocks: vec!["Why is that so?".into()],
+            auto_submit: false,
+        };
+        let (conversation_view, cx) =
+            setup_conversation_view_with_initial_content(server, content, cx).await;
+        for _ in 0..2 {
+            assert!(error_shown(&conversation_view, cx).is_some());
+            conversation_view.update_in(cx, |view, window, cx| view.retry_connection(window, cx));
+            cx.run_until_parked();
+        }
+        fail.store(false, Ordering::SeqCst);
+        conversation_view.update_in(cx, |view, window, cx| view.retry_connection(window, cx));
+        cx.run_until_parked();
+        assert_eq!(typed(&conversation_view, cx), "Why is that so?");
+        active_thread(&conversation_view, cx).read_with(cx, |view, cx| {
+            assert!(view.thread.read(cx).entries().is_empty(), "nothing is sent");
+        });
     }
 
     #[gpui::test]

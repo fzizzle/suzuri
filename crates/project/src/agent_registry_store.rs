@@ -5,14 +5,14 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, anyhow, bail};
 use collections::HashMap;
 use fs::Fs;
-use futures::{AsyncReadExt, future::join_all};
+use futures::{AsyncReadExt, channel::oneshot, future::join_all};
 use gpui::{
     App, AppContext as _, BackgroundExecutor, Context, Entity, FutureExt as _, Global,
     SharedString, Task, TaskExt,
 };
 use http_client::{AsyncBody, HttpClient, StatusCode};
 use serde::Deserialize;
-use settings::Settings as _;
+use settings::{CustomAgentServerSettings, Settings as _, update_settings_file_with_completion};
 use util::ResultExt;
 
 use crate::{AgentId, DisableAiSettings};
@@ -112,6 +112,22 @@ pub struct RegistryTargetConfig {
     pub args: Vec<String>,
     pub sha256: Option<String>,
     pub env: HashMap<String, String>,
+}
+
+/// Adds an agent of the registry to the settings, which installs it. An entry that is there
+/// already stays as it is.
+pub fn add_registry_agent(id: String, fs: Arc<dyn Fs>, cx: &App) -> oneshot::Receiver<Result<()>> {
+    update_settings_file_with_completion(fs, cx, move |settings, _| {
+        let agent_servers = settings.agent_servers.get_or_insert_default();
+        agent_servers
+            .entry(id)
+            .or_insert_with(|| CustomAgentServerSettings::Registry {
+                env: Default::default(),
+                default_mode: None,
+                default_config_options: HashMap::default(),
+                favorite_config_option_values: HashMap::default(),
+            });
+    })
 }
 
 struct GlobalAgentRegistryStore(Entity<AgentRegistryStore>);
