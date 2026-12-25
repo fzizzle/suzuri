@@ -1,6 +1,9 @@
 //! How large everything on the stand is, measured on the things themselves.
-//! All steps of an exercise have the same letters, the largest at which the
-//! widest and the highest of them fit.
+//! All steps of an exercise have the same letters, the largest at which they
+//! fit, but never under [`LEAST`]. A step that is too long even then is turned
+//! a leaf at a time.
+
+use std::ops::Range;
 
 use editor::Editor;
 use gpui::{
@@ -20,6 +23,9 @@ use crate::{
 /// From here down everything stands in one column.
 const WIDE: Pixels = px(900.);
 const SCALES: [f32; 9] = [1., 0.92, 0.84, 0.76, 0.68, 0.6, 0.52, 0.44, 0.36];
+/// No step is made smaller than this share of its full size to fit, and no
+/// letters are under this share of the letters of the page.
+pub(crate) const LEAST: f32 = 0.85;
 
 pub(crate) struct Fit {
     made_for: MadeFor,
@@ -32,20 +38,34 @@ pub(crate) struct Fit {
     pub ledge: Pixels,
     /// Where the side begins that holds what a step needs.
     pub side: Pixels,
+    pub ask_size: Pixels,
+    pub ask_width: Pixels,
     pub steps: Vec<StepFit>,
 }
 
+/// What one turn of a step shows.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Leaf {
+    /// Which pieces of what is said, and of the result.
+    pub say: Range<usize>,
+    pub worked: Range<usize>,
+    /// Of a piece that is higher than a leaf: how far it is moved up, and how much of it shows.
+    pub window: Option<(Pixels, Pixels)>,
+    /// Something follows.
+    pub has_more: bool,
+}
+
 pub(crate) struct StepFit {
-    pub ask: FormulaText,
+    /// Under the question, however many lines that takes.
+    pub head_top: Pixels,
     pub title_size: Pixels,
     pub text_size: Pixels,
     /// The size of the formulas of the result.
     pub letters: Pixels,
     pub result_width: Pixels,
-    /// How many pieces of what is said, and which of the result, are drawn. The others do not
-    /// fit in letters that can be read, and a "…" stands where they are left out.
-    pub say_shown: usize,
-    pub worked_shown: Vec<usize>,
+    /// The turns before the result is asked for, and those of the result. Neither is empty.
+    pub say_leaves: Vec<Leaf>,
+    pub result_leaves: Vec<Leaf>,
     pub clue_size: Pixels,
     pub need_size: Pixels,
     /// Where each thing it needs stands, and how wide it is.
@@ -77,6 +97,10 @@ impl Fit {
 
     pub fn above_ledge(&self) -> Pixels {
         self.unit * if self.is_wide { 18. } else { 14. }
+    }
+
+    pub fn ask_top(&self) -> Pixels {
+        self.unit * if self.is_wide { 42. } else { 26. }
     }
 
     pub fn clue_top(&self) -> Pixels {
@@ -177,6 +201,8 @@ impl Stand {
             left,
             ledge: room.height * if is_wide { 0.835 } else { 0.62 },
             side: unit * 788.,
+            ask_size: px(0.),
+            ask_width: px(0.),
             steps: Vec::new(),
         };
         let full = room.width - left * 2.;
@@ -187,7 +213,12 @@ impl Stand {
             [34., 21., 18.5, 22., 18.]
         }
         .map(|size| unit * size);
-        let ask_size = ask_size.max(pen.smallest);
+        fit.ask_size = ask_size.max(pen.smallest);
+        fit.ask_width = if is_wide {
+            fit.side - left - unit * 30.
+        } else {
+            full - unit * 110.
+        };
         let (smallest, largest_letters) = if is_wide {
             (unit * 26., unit * 40.)
         } else {
@@ -252,10 +283,14 @@ impl Stand {
                 // Under what stands at the side the result has the whole ledge,
                 // if it is low enough.
                 let worked = &self.texts[step].worked;
+                let all = Leaf {
+                    worked: 0..worked.len(),
+                    ..Leaf::default()
+                };
                 let result = pen.result(
                     step,
                     worked,
-                    &(0..worked.len()).collect::<Vec<_>>(),
+                    &all,
                     largest_letters,
                     text_size,
                     full,
@@ -287,107 +322,173 @@ impl Stand {
                 .map(|formula| formula.width_em * scale)
                 .fold(0., f32::max)
         };
+        // A formula that is wider still is made smaller by itself.
+        let least_letters = (largest_letters * LEAST).max(smallest);
         let letters = (0..self.texts.len())
             .filter(|step| widest_em(*step, cx) > 0.)
             .map(|step| sides[step].width / widest_em(step, cx))
             .fold(largest_letters, Pixels::min)
-            .max(smallest);
+            .max(least_letters);
 
         // The sizes of a step at a scale: of its title, of its text and of its formulas.
         let sizes = |scale: f32| {
-            [title_size, text_size, letters].map(|size| (size * scale).max(pen.smallest))
+            [
+                (title_size * scale).max(pen.smallest),
+                (text_size * scale).max(pen.smallest),
+                (letters * scale).max(least_letters).max(pen.smallest),
+            ]
         };
-        let height_at = |step: usize,
-                         scale: f32,
-                         (say, shown): (usize, &[usize]),
-                         window: &mut Window,
-                         cx: &mut App| {
-            let texts = &self.texts[step];
-            let [title_size, text_size, letters] = sizes(scale);
-            let head = pen.head(texts, title_size, text_size, say, window, cx);
-            let result = pen.result(
-                step,
-                &texts.worked,
-                shown,
-                letters,
-                text_size,
-                sides[step].width,
-                window,
-                cx,
-            );
-            let head = measure(head, Some(head_width), window, cx).height;
-            let result = measure(result, Some(sides[step].width), window, cx);
-            (head, result)
-        };
-        let all = |step: usize| {
-            let worked = (0..self.texts[step].worked.len()).collect::<Vec<_>>();
-            (self.texts[step].say.len(), worked)
-        };
-        let fits = |step: usize,
-                    scale: f32,
-                    shown: (usize, &[usize]),
-                    window: &mut Window,
-                    cx: &mut App| {
-            let (head, result) = height_at(step, scale, shown, window, cx);
-            fit.head_top() + head + unit * 14. + result.height <= ledge_top
-        };
+        // A question that takes more than its line pushes the step down.
+        let head_tops = self
+            .texts
+            .iter()
+            .map(|texts| {
+                let ask = pen.text(&texts.ask, fit.ask_size, &pen.font, pen.quiet, window, cx);
+                let height =
+                    measure(ask.into_any_element(), Some(fit.ask_width), window, cx).height;
+                (fit.ask_top() + height + unit * 3.).max(fit.head_top())
+            })
+            .collect::<Vec<_>>();
+        let head_height =
+            |step: usize, scale: f32, leaf: &Leaf, window: &mut Window, cx: &mut App| {
+                let [title_size, text_size, _] = sizes(scale);
+                let head = pen.head(&self.texts[step], title_size, text_size, leaf, window, cx);
+                measure(head, Some(head_width), window, cx).height
+            };
+        let result_height =
+            |step: usize, scale: f32, leaf: &Leaf, window: &mut Window, cx: &mut App| {
+                let [_, text_size, letters] = sizes(scale);
+                let width = sides[step].width;
+                let worked = &self.texts[step].worked;
+                let result = pen.result(step, worked, leaf, letters, text_size, width, window, cx);
+                measure(result, Some(width), window, cx).height
+            };
+        let area = |step: usize| ledge_top - head_tops[step];
+        let between = unit * 14.;
         let all_fits = |step: usize, scale: f32, window: &mut Window, cx: &mut App| {
-            let (say, worked) = all(step);
-            fits(step, scale, (say, &worked), window, cx)
+            let all = Leaf {
+                say: 0..self.texts[step].say.len(),
+                worked: 0..self.texts[step].worked.len(),
+                ..Leaf::default()
+            };
+            let head = head_height(step, scale, &all, window, cx);
+            let result = result_height(step, scale, &all, window, cx);
+            head + between + result <= area(step)
         };
-        // A step that is far too long does not make all the others small.
-        let shared = largest(|scale| {
-            scale <= 0.68 || (0..self.texts.len()).all(|step| all_fits(step, scale, window, cx))
-        });
-        let ask_width = if is_wide {
-            fit.side - left - unit * 30.
-        } else {
-            full - unit * 110.
-        };
+        // A step that is too long at any size does not make the others small: it is turned.
+        let fitting = (0..self.texts.len())
+            .filter(|step| all_fits(*step, LEAST, window, cx))
+            .collect::<Vec<_>>();
+        let scale = SCALES
+            .into_iter()
+            .filter(|scale| *scale > LEAST)
+            .find(|scale| {
+                fitting
+                    .iter()
+                    .all(|step| all_fits(*step, *scale, window, cx))
+            })
+            .unwrap_or(LEAST);
         let steps = sides
             .iter()
             .enumerate()
             .map(|(step, side)| {
-                let scale = shared * largest(|scale| all_fits(step, shared * scale, window, cx));
-                // What still does not fit is left out. The last formula of the result is the
-                // answer: first goes what follows it, then what is between it and the first
-                // formula, then what is said, and then the first formula.
-                let worked = &self.texts[step].worked;
-                let is_formula = |piece: &Drawn| matches!(piece, Drawn::Formula(_));
-                let first = worked.iter().position(is_formula).unwrap_or(0);
-                let answer = worked.iter().rposition(is_formula).unwrap_or(0);
-                let after = (answer + 1..worked.len()).rev();
-                let between = (0..answer).rev().filter(|index| *index != first);
-                let mut leaves = after.chain(between);
-                let mut first = (first != answer).then_some(first);
-                let (mut say_shown, mut worked_shown) = all(step);
-                while !fits(step, scale, (say_shown, &worked_shown), window, cx) {
-                    if let Some(index) = leaves.next() {
-                        worked_shown.retain(|shown| *shown != index);
-                    } else if say_shown > 1 {
-                        say_shown -= 1;
-                    } else if let Some(index) = first.take() {
-                        worked_shown.retain(|shown| *shown != index);
-                    } else {
-                        break;
-                    }
-                }
-                let (_, result) = height_at(step, scale, (say_shown, &worked_shown), window, cx);
+                let texts = &self.texts[step];
                 let [title_size, text_size, letters] = sizes(scale);
+                let line = text_size * 1.42;
+                let said = texts.say.len();
+                let mut say_leaves = turned(0..said, area(step), line, &[], |shown, has_more| {
+                    let leaf = Leaf {
+                        say: shown,
+                        has_more,
+                        ..Leaf::default()
+                    };
+                    head_height(step, scale, &leaf, window, cx)
+                })
+                .into_iter()
+                .map(|(say, piece_window)| Leaf {
+                    say,
+                    window: piece_window,
+                    has_more: true,
+                    ..Leaf::default()
+                })
+                .collect::<Vec<_>>();
+                if say_leaves.is_empty() {
+                    say_leaves.push(Leaf::default());
+                }
+                if let Some(last) = say_leaves.last_mut() {
+                    last.has_more = false;
+                }
+
+                let worked = texts.worked.len();
+                let last_said = say_leaves.last().cloned().unwrap_or_default();
+                let mut result_leaves = Vec::new();
+                // As much of the result as there is room for stays with what was said last.
+                let mut with_said = 0;
+                if last_said.window.is_none() {
+                    let head = head_height(step, scale, &last_said, window, cx);
+                    while with_said < worked {
+                        let leaf = Leaf {
+                            worked: 0..with_said + 1,
+                            has_more: with_said + 1 < worked,
+                            ..Leaf::default()
+                        };
+                        let result = result_height(step, scale, &leaf, window, cx);
+                        if head + between + result > area(step) {
+                            break;
+                        }
+                        with_said += 1;
+                    }
+                    with_said = kept_together(0..with_said, worked, &texts.leads_on);
+                }
+                if with_said > 0 || worked == 0 {
+                    result_leaves.push(Leaf {
+                        worked: 0..with_said,
+                        ..last_said
+                    });
+                }
+                let title = head_height(step, scale, &Leaf::default(), window, cx) + between;
+                let leads_on = &texts.leads_on;
+                let rest = turned(
+                    with_said..worked,
+                    area(step),
+                    line,
+                    leads_on,
+                    |shown, has_more| {
+                        let leaf = Leaf {
+                            worked: shown,
+                            has_more,
+                            ..Leaf::default()
+                        };
+                        title + result_height(step, scale, &leaf, window, cx)
+                    },
+                );
+                result_leaves.extend(rest.into_iter().map(|(worked, piece_window)| Leaf {
+                    worked,
+                    window: piece_window,
+                    ..Leaf::default()
+                }));
+                let count = result_leaves.len();
+                for (index, leaf) in result_leaves.iter_mut().enumerate() {
+                    leaf.has_more = index + 1 < count;
+                }
+
+                let highest = result_leaves
+                    .iter()
+                    .map(|leaf| result_height(step, scale, leaf, window, cx))
+                    .fold(px(0.), Pixels::max);
+                let is_formula = |piece: &Drawn| matches!(piece, Drawn::Formula(_));
                 let is_wide_result = side.width > head_width
                     && (letters * widest_em(step, cx) > head_width
-                        || worked_shown
-                            .iter()
-                            .any(|index| !is_formula(&worked[*index])));
-                let result_top = ledge_top - result.height - unit * 16.;
+                        || texts.worked.iter().any(|piece| !is_formula(piece)));
+                let result_top = ledge_top - highest - unit * 16.;
                 StepFit {
-                    ask: pen.one_line(&self.texts[step].ask, ask_size, ask_width, window, cx),
+                    head_top: head_tops[step],
                     title_size,
                     text_size,
                     letters,
                     result_width: side.width,
-                    say_shown,
-                    worked_shown,
+                    say_leaves,
+                    result_leaves,
                     clue_size: (clue_size * side.clue).max(pen.smallest),
                     need_size: side.need_size,
                     side_end: if is_wide_result {
@@ -453,4 +554,57 @@ impl Stand {
         }
         (places, row_end)
     }
+}
+
+/// The pieces in `pieces` on as many leaves as they need, each leaf as high as `room` at
+/// most: which of them it shows, and of a piece that is higher than a leaf, how far it is
+/// moved up and how much shows. `height` is that of a leaf that shows some of them, with a
+/// mark under them if more follows.
+fn turned(
+    pieces: Range<usize>,
+    room: Pixels,
+    line: Pixels,
+    leads_on: &[bool],
+    mut height: impl FnMut(Range<usize>, bool) -> Pixels,
+) -> Vec<(Range<usize>, Option<(Pixels, Pixels)>)> {
+    let mut leaves = Vec::new();
+    let mut begins = pieces.start;
+    while begins < pieces.end {
+        let mut ends = begins;
+        while ends < pieces.end && height(begins..ends + 1, ends + 1 < pieces.end) <= room {
+            ends += 1;
+        }
+        if ends > begins {
+            ends = kept_together(begins..ends, pieces.end, leads_on).max(begins + 1);
+            leaves.push((begins..ends, None));
+            begins = ends;
+            continue;
+        }
+        // Higher than a leaf, it is turned a few lines at a time, the last line of one
+        // being the first of the next.
+        let around = height(begins..begins, false);
+        let all = height(begins..begins + 1, false) - around;
+        let lines = ((room - around - line) / line).floor().max(2.);
+        let shows = line * lines;
+        let mut moved = px(0.);
+        loop {
+            leaves.push((begins..begins + 1, Some((moved, shows.min(all - moved)))));
+            if moved + shows >= all {
+                break;
+            }
+            moved += shows - line;
+        }
+        begins += 1;
+    }
+    leaves
+}
+
+/// Where a leaf with the pieces `shown`, of `count`, had better end: a sentence that leads
+/// on goes to the next leaf, with what it leads to.
+fn kept_together(shown: Range<usize>, count: usize, leads_on: &[bool]) -> usize {
+    let mut ends = shown.end;
+    while ends < count && ends > shown.start && leads_on.get(ends - 1) == Some(&true) {
+        ends -= 1;
+    }
+    ends
 }
