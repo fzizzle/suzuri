@@ -400,6 +400,11 @@ impl WrapMap {
     }
 
     #[ztracing::instrument(skip_all)]
+    /// SUZURI
+    pub(super) fn wrap_width(&self) -> Option<Pixels> {
+        self.wrap_width
+    }
+
     pub fn set_wrap_width(&mut self, wrap_width: Option<Pixels>, cx: &mut Context<Self>) -> bool {
         if wrap_width == self.wrap_width {
             return false;

@@ -7,6 +7,7 @@ pub(crate) use header::StickyHeader;
 pub use header::file_status_label_color;
 pub(crate) use header::{header_jump_data, render_buffer_header};
 
+use crate::blocks_ahead::{self, Ahead}; // SUZURI
 use crate::{
     BUFFER_HEADER_PADDING, BlockId, ChunkRendererContext, ChunkReplacement, CodeActionSource,
     ConflictsOurs, ConflictsOursMarker, ConflictsOuter, ConflictsTheirs, ConflictsTheirsMarker,
@@ -4057,6 +4058,100 @@ impl EditorElement {
             *scroll_width =
                 (*scroll_width).max(fixed_block_max_width - editor_margins.gutter.width);
         }
+
+        // SUZURI: begin. See `blocks_ahead`.
+        if resized_blocks.is_empty() && measured_blocks.is_empty() {
+            let ahead = self.editor.update(cx, |editor, _| {
+                let ahead = editor
+                    .blocks_ahead
+                    .on_frame(snapshot.scroll_anchor.scroll_anchor);
+                if matches!(ahead, Ahead::Measure) {
+                    let buffer = snapshot.buffer_snapshot();
+                    let top = snapshot
+                        .display_point_to_point(DisplayPoint::new(rows.start, 0), Bias::Left)
+                        .row;
+                    let drawn = blocks.iter().map(|block| block.id).collect::<HashSet<_>>();
+                    editor.blocks_ahead.begin(|id| {
+                        let id = BlockId::Custom(id);
+                        let Block::Custom(block) = snapshot.block_for_id(id)? else {
+                            return None;
+                        };
+                        (!drawn.contains(&id))
+                            .then(|| block.start().to_point(buffer).row.abs_diff(top))
+                    });
+                }
+                ahead
+            });
+            match ahead {
+                Ahead::Nothing => {}
+                Ahead::Wait => window.request_animation_frame(),
+                Ahead::Measure => {
+                    let mut resized = HashMap::default();
+                    let mut measured = HashMap::default();
+                    let started = Instant::now();
+                    while started.elapsed() < blocks_ahead::TIME_PER_FRAME
+                        && let Some(id) = self
+                            .editor
+                            .update(cx, |editor, _| editor.blocks_ahead.next())
+                    {
+                        let id = BlockId::Custom(id);
+                        let Some(block) = snapshot.block_for_id(id) else {
+                            continue;
+                        };
+                        let width = hitbox.size.width.max(fixed_block_max_width).max(
+                            editor_margins.gutter.width
+                                + *scroll_width
+                                + editor_margins.extended_right,
+                        );
+                        self.render_block(
+                            &block,
+                            width.into(),
+                            id,
+                            rows.end,
+                            snapshot,
+                            text_x,
+                            &rows,
+                            line_layouts,
+                            editor_margins,
+                            line_height,
+                            em_width,
+                            text_hitbox,
+                            editor_width,
+                            scroll_width,
+                            &mut resized,
+                            &mut measured,
+                            &mut HashMap::default(),
+                            selections,
+                            selected_buffer_ids,
+                            latest_selection_anchors,
+                            is_row_soft_wrapped,
+                            sticky_header_excerpt_id,
+                            indent_guides,
+                            &mut 0,
+                            window,
+                            cx,
+                        );
+                    }
+                    let is_unfinished = self
+                        .editor
+                        .update(cx, |editor, _| editor.blocks_ahead.finish());
+                    if is_unfinished || !resized.is_empty() || !measured.is_empty() {
+                        let editor = self.editor.clone();
+                        cx.defer(move |cx| {
+                            editor.update(cx, |editor, cx| {
+                                if !measured.is_empty() {
+                                    editor.display_map.update(cx, |map, _| {
+                                        map.set_measured_block_heights(measured)
+                                    });
+                                }
+                                editor.resize_blocks(resized, None, cx);
+                            });
+                        });
+                    }
+                }
+            }
+        }
+        // SUZURI: end
 
         RenderBlocksOutput {
             non_spacer_blocks: blocks,
