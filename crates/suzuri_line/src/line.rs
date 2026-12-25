@@ -936,6 +936,7 @@ impl TheLine {
                 let Some(opened) = opened.log_err() else {
                     // The line stays, and says so itself.
                     this.update(cx, |this, cx| {
+                        this.going = None;
                         this.help_notice = Some(crate::alone::NOT_MADE);
                         cx.notify();
                     })
