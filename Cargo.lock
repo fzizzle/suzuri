@@ -11154,6 +11154,7 @@ dependencies = [
  "serde_json",
  "settings",
  "strum 0.28.0",
+ "suzuri_ink",
  "suzuri_recovery",
  "tempfile",
  "text",

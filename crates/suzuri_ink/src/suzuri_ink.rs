@@ -1,11 +1,15 @@
 //! Adapting SVG drawings to the page they stand on.
 
+mod color;
+mod fit;
 mod resolve;
 mod style;
 
 use gpui::{Hsla, Rgba, rgb};
 use theme::hsla_to_oklch;
 
+pub use color::{contrast, readable, turned};
+pub use fit::{Fitted, Ground, fit};
 pub use resolve::resolve;
 
 /// The colours of the page a drawing stands on.

@@ -537,6 +537,7 @@ suzuri_kept = { path = "crates/suzuri_kept" }
 suzuri_line = { path = "crates/suzuri_line" }
 suzuri_lines = { path = "crates/suzuri_lines" }
 suzuri_evening = { path = "crates/suzuri_evening" }
+suzuri_ink = { path = "crates/suzuri_ink" }
 suzuri_lamp = { path = "crates/suzuri_lamp" }
 suzuri_migration = { path = "crates/suzuri_migration" }
 suzuri_notes = { path = "crates/suzuri_notes" }

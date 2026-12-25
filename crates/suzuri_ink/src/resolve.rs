@@ -32,6 +32,30 @@ pub fn resolve(svg: &str, page: &PageColors) -> Option<String> {
     resolve_document(svg, &doc, page)
 }
 
+/// Runs the full CSS cascade whenever `<style>`, `style=`, or any dynamic CSS
+/// syntax is present, returning `Some((expanded, had_dynamic_rules))`.
+/// Returns `None` if the document is invalid or exceeds safety limits.
+pub(crate) fn cascade_for_fit(svg: &str, page: &PageColors) -> Option<(String, bool)> {
+    let options = ParsingOptions {
+        allow_dtd: true,
+        ..ParsingOptions::default()
+    };
+    let doc = Document::parse_with_options(svg, options).ok()?;
+    if doc.root_element().tag_name().name() != "svg" {
+        return None;
+    }
+    let dynamic = needs_resolve(svg, &doc);
+    if dynamic || might_need_resolve(svg) {
+        let expanded = resolve_document(svg, &doc, page)?;
+        Some((expanded, dynamic))
+    } else {
+        if doc.descendants().count() > MAX_NODES {
+            return None;
+        }
+        Some((svg.to_string(), false))
+    }
+}
+
 fn might_need_resolve(svg: &str) -> bool {
     contains_ascii_ignore_case(svg, "var(")
         || contains_ascii_ignore_case(svg, "@media")
@@ -683,7 +707,7 @@ fn find_top_level_comma(input: &str) -> Option<usize> {
     None
 }
 
-fn opening_tag_insert_pos(svg: &str, tag_start: usize) -> Option<usize> {
+pub(crate) fn opening_tag_insert_pos(svg: &str, tag_start: usize) -> Option<usize> {
     let bytes = svg.as_bytes();
     let mut i = tag_start;
     while i < bytes.len() {
@@ -709,7 +733,7 @@ fn opening_tag_insert_pos(svg: &str, tag_start: usize) -> Option<usize> {
     None
 }
 
-fn expand_leading_space(svg: &str, range: Range<usize>) -> Range<usize> {
+pub(crate) fn expand_leading_space(svg: &str, range: Range<usize>) -> Range<usize> {
     let bytes = svg.as_bytes();
     if range.start > 0 && bytes[range.start - 1].is_ascii_whitespace() {
         (range.start - 1)..range.end
@@ -718,7 +742,7 @@ fn expand_leading_space(svg: &str, range: Range<usize>) -> Range<usize> {
     }
 }
 
-fn apply_edits(svg: &str, mut edits: Vec<(Range<usize>, String)>) -> String {
+pub(crate) fn apply_edits(svg: &str, mut edits: Vec<(Range<usize>, String)>) -> String {
     edits.sort_by_key(|(range, _)| (range.start, range.end));
     let mut out = String::with_capacity(svg.len());
     let mut cursor = 0usize;
