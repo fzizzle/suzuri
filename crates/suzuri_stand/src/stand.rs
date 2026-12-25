@@ -19,8 +19,9 @@ use gpui::{
 use language::Selection;
 use markdown_live_preview::{
     LayerElements, LayerOwner, LinkedFile, PageLayer, Thing, bounds_of, covered_from,
-    find_linked_file, lay_sheet, lift_sheet, set_layer_formulas, set_page_layer, thing_containing,
-    thing_of_attention,
+    find_linked_file, lay_sheet, lift_sheet,
+    reading::{is_reading, read, show_text},
+    set_layer_formulas, set_page_layer, thing_containing, thing_of_attention,
 };
 use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
 use util::ResultExt as _;
@@ -130,6 +131,8 @@ pub(crate) struct Stand {
     /// Where the reader was: the step, how far the page was scrolled, and where the
     /// heading of the step and the edge of the sheet were in the window.
     pub entry: Place,
+    /// The stand was opened from a note that was being written.
+    from_writing: bool,
     scroll: Point<f64>,
     selections: Arc<[Selection<Anchor>]>,
     pub head_was_at: Option<Point<Pixels>>,
@@ -156,15 +159,41 @@ pub(crate) fn open(
 ) {
     let text = note.read(cx).buffer().read(cx).snapshot(cx).text();
     let mut exercises = exercises(&text);
-    let Some((index, step)) = step_being_read(note, &exercises, window, cx) else {
+    // Of a note that is being written, the step with the cursor is the one at work.
+    let from_writing = !is_reading(note.read(cx));
+    let at_cursor = if from_writing {
+        step_at_cursor(note, &exercises, cx)
+    } else {
+        None
+    };
+    let Some((index, step)) = at_cursor.or_else(|| step_being_read(note, &exercises, window, cx))
+    else {
         let id = NotificationId::Named("the-stand".into());
         let toast = Toast::new(id, "This note has no numbered steps to put on the stand.");
         workspace.show_toast(toast.autohide(), cx);
         return;
     };
+    // The stand lies on a page.
+    if from_writing {
+        note.update(cx, |editor, cx| read(editor, window, cx));
+        if !is_reading(note.read(cx)) {
+            return;
+        }
+    }
     let is_last = index + 1 == exercises.len();
     let exercise = exercises.swap_remove(index);
-    let stand = cx.new(|cx| Stand::new(note, text, exercise, is_last, step, window, cx));
+    let stand = cx.new(|cx| {
+        Stand::new(
+            note,
+            text,
+            exercise,
+            is_last,
+            step,
+            from_writing,
+            window,
+            cx,
+        )
+    });
     let focus = stand.read(cx).focus.clone();
     note.update(cx, |editor, cx| {
         let layer = Rc::new(StandLayer(stand.clone()));
@@ -172,6 +201,25 @@ pub(crate) fn open(
     });
     stand.update(cx, |stand, cx| stand.ask_for_formulas(cx));
     window.focus(&focus, cx);
+}
+
+/// The step in whose text the cursor stands.
+fn step_at_cursor(
+    note: &Entity<Editor>,
+    exercises: &[Exercise],
+    cx: &App,
+) -> Option<(usize, usize)> {
+    let editor = note.read(cx);
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let cursor = editor.selections.newest_anchor().head();
+    // At the very end of the note it is still in the last step.
+    let last = snapshot.len().0.saturating_sub(1);
+    let cursor = cursor.to_offset(&snapshot).0.min(last);
+    exercises.iter().enumerate().find_map(|(index, exercise)| {
+        let mut steps = exercise.steps.iter();
+        let step = steps.position(|step| step.range.contains(&cursor))?;
+        Some((index, step))
+    })
 }
 
 /// The first step the sheet lies on, or else the one with what is selected, or else the
@@ -237,6 +285,7 @@ impl Stand {
         exercise: Exercise,
         is_last: bool,
         step: usize,
+        from_writing: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -270,7 +319,13 @@ impl Stand {
                 }
             }),
         ];
-        let (head_was_at, sheet_was_at) = Self::on_page(note, &exercise, step, window, cx);
+        // From writing there is no place on a page to come from, and none of the page is to
+        // show on the way.
+        let (head_was_at, sheet_was_at) = if from_writing {
+            (None, None)
+        } else {
+            Self::on_page(note, &exercise, step, window, cx)
+        };
         let mut tasks = vec![Self::keep_screen_on(cx)];
         tasks.extend(Self::read_second_file(note, text, cx));
         tasks.extend(Self::find_pictures(note, &exercise, cx));
@@ -288,6 +343,7 @@ impl Stand {
             pictures: HashMap::new(),
             at: entry,
             entry,
+            from_writing,
             scroll: note.update(cx, |editor, cx| editor.scroll_position(cx)),
             selections: note.read(cx).selections.disjoint_anchors_arc(),
             head_was_at,
@@ -321,7 +377,12 @@ impl Stand {
             _subscriptions: subscriptions,
         };
         let motion = &mut stand.motion;
-        motion.page.go(1., now, lasting(PAGE, cx), now);
+        let cover = if from_writing {
+            Duration::ZERO
+        } else {
+            lasting(PAGE, cx)
+        };
+        motion.page.go(1., now, cover, now);
         motion.ledge.go(1., now, lasting(OPEN, cx), now);
         let begins = now + lasting(PAGE / 2, cx);
         motion.steps[step]
@@ -857,6 +918,16 @@ impl Stand {
                 .log_err();
         }
         self.scroll_back(window, cx);
+        // Going back to writing takes the cursor to what is in sight, so the page shows the
+        // place where it was left.
+        if self.from_writing {
+            self.editor
+                .update(cx, |editor, cx| {
+                    let cursor = editor.selections.newest_anchor().head();
+                    show_text(editor, cursor, window, cx);
+                })
+                .log_err();
+        }
         self.space = Space::Free;
 
         let now = cx.background_executor().now();
@@ -937,6 +1008,8 @@ impl PageLayer for StandLayer {
     fn dismiss(&self, window: &mut Window, cx: &mut App) -> bool {
         self.0.update(cx, |stand, cx| {
             let is_open = stand.closing.is_none();
+            // Another takes the page, and goes to its own place on it.
+            stand.from_writing = false;
             stand.close(window, cx);
             is_open
         })

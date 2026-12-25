@@ -341,23 +341,22 @@ async fn f9_opens_the_stand_in_a_note_and_never_sets_a_breakpoint(cx: &mut TestA
         let stand = |cx: &mut VisualTestContext| cx.debug_bounds("stand").is_some();
 
         let note = desk.open("Rod.md", cx).await;
-        // While the note is written the stand is not there, and nothing happens.
+        // From writing, one press turns the page and opens the stand on it.
         key("f9", cx);
-        assert!(!stand(cx), "{system:?}");
+        assert!(stand(cx), "{system:?}");
+        key("f9", cx);
+        assert!(!stand(cx), "it closes, {system:?}");
         assert_eq!(desk.breakpoints(cx), 0, "{system:?}");
         assert_eq!(text(&note, cx), ROD);
 
-        cx.dispatch_action(ToggleReadingMode);
-        draw(cx);
+        // The note is read now.
         key("f9", cx);
         assert!(stand(cx), "{system:?}");
         key("f9", cx);
         assert!(!stand(cx), "it closes, {system:?}");
         assert_eq!(desk.breakpoints(cx), 0, "{system:?}");
 
-        cx.dispatch_action(ToggleReadingMode);
-        draw(cx);
-        // Without steps there is nothing to show.
+        // Without steps there is nothing to show, read or written.
         desk.open("Beams.md", cx).await;
         key("f9", cx);
         cx.dispatch_action(ToggleReadingMode);
