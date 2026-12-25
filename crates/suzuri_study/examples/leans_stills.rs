@@ -6,7 +6,8 @@
 //! `cargo run -p suzuri_study --example leans_stills -- FOLDER`, from inside the checkout, which
 //! it reads the assets from. `STILLS_WIDTH` is the width of the page, and `STILLS_THEME` is
 //! `night` or `day` for only one of them. With `STILLS_STRUCK` only the rows with struck terms are
-//! drawn, and one that the page cuts.
+//! drawn, and one that the page cuts; with the start of the names of some of them, such as
+//! `arrows`, only those.
 
 #[cfg(target_os = "linux")]
 fn main() -> anyhow::Result<()> {
@@ -257,6 +258,16 @@ We only look at the outside.
 
 In the evening it is the other way round, and the wall gives its warmth back.
 
+## 6. A wall with a carpet on it
+
+Now an arrow goes through each term, up to what makes it nothing.
+
+$$c \Big( \cancelto{(1)}{\frac{\partial T}{\partial t}} + @carpet{\cancelto{\text{long}}{u \frac{\partial T}{\partial x}}} + \cancelto{(3)}{v \frac{\partial T}{\partial y}} + \cancelto{(3)}{w \frac{\partial T}{\partial z}} \Big) = @wool{\lambda \frac{\partial^2 T}{\partial y^2}} + \cancelto{(5)}{q}$$
+
+The wool is one more thin wall:
+
+$$@wool{\lambda \frac{d^2 T}{d y^2}} = 0$$
+
 In the end the room does not know much of all this.
 
 Only a window makes a difference that can be felt at once.
@@ -271,20 +282,25 @@ Only a window makes a difference that can be felt at once.
         let noon = row("@time2");
         let (through, air) = (row(r"@through{\frac{d^2"), "@air{b (T - T_0)} = s");
         let short = plain(&drying);
+        let (carpet, wool) = (row(r"c \Big("), row(r"@wool{\lambda \frac{d^2"));
+        let arrows = plain(&carpet);
         serde_json::json!({
             "study": 1,
             "list": [r"\lambda  how well the wall leads heat", r"\rho  how heavy it is"],
             "rows": [{"row": balance}, {"row": drying}, {"row": pipe}, {"row": noon},
-                {"row": through}, {"row": air}],
+                {"row": through}, {"row": air}, {"row": carpet}, {"row": wool}],
             "uses": [
                 {"from": "**Steady heat.**", "at": [
-                    {"at": "@time"}, {"at": "@time1"}, {"at": "@time2"}, {"at": short, "by": "(1)"}]},
+                    {"at": "@time"}, {"at": "@time1"}, {"at": "@time2"}, {"at": short, "by": "(1)"},
+                    {"at": arrows, "by": "(1)"}]},
                 {"from": "**A long wall.**", "at": [
-                    {"at": "@along"}, {"at": "@long"}, {"at": "@long1"}]},
+                    {"at": "@along"}, {"at": "@long"}, {"at": "@long1"},
+                    {"at": "@carpet"}]},
                 {"from": "**A solid.**", "name": "Nothing flows", "at": [
-                    {"at": "@solid"}, {"at": "@solid1"}]},
+                    {"at": "@solid"}, {"at": "@solid1"}, {"at": arrows, "by": "(3)"}]},
                 {"from": "**A high wall.**", "at": [{"at": "@high"}, {"at": "@high1"}, {"at": "@high2"}]},
-                {"from": "**No source of heat.**", "at": [{"at": "@source"}, {"at": "@source1"}]},
+                {"from": "**No source of heat.**", "at": [{"at": "@source"}, {"at": "@source1"},
+                    {"at": arrows, "by": "(5)"}]},
                 {"from": "**Nothing rubs.**", "at": [{"at": "@rubs"}, {"at": "@rubs1"}]},
                 {"from": "A real wall has corners and windows.", "name": "the same on both sides",
                     "at": [{"at": "@out"}]},
@@ -365,12 +381,14 @@ LINES
 
     /// The words above a row, how far down the page they are brought, and whether Tab is pressed
     /// when all is there.
-    const STRUCK_SCENES: [(&str, &str, f32, bool); 5] = [
+    const STRUCK_SCENES: [(&str, &str, f32, bool); 7] = [
         ("eight", "What a small cube", 0.42, false),
         ("shared", "While it dries", 0.45, true),
         ("below", "While it dries", 0.0, false),
         ("too-much", "Here some of the", 0.42, true),
         ("callout", "The sun gives", 0.4, false),
+        ("arrows", "Now an arrow goes", 0.42, false),
+        ("arrows-below", "Now an arrow goes", 0.0, false),
     ];
 
     const HEIGHT: f32 = 760.;
@@ -433,12 +451,19 @@ LINES
             if only.as_ref().is_some_and(|only| only != file) {
                 continue;
             }
-            if std::env::var_os("STILLS_STRUCK").is_some() {
+            if let Ok(wanted) = std::env::var("STILLS_STRUCK") {
+                let is_wanted = |name: &str| wanted == "1" || name.starts_with(&wanted);
                 let note = plain(STRUCK_NOTE);
                 let mut desk = Desk::open(theme, width, &note, &struck_study())?;
                 for (name, words, down, has_tab) in STRUCK_SCENES {
+                    if !is_wanted(name) {
+                        continue;
+                    }
                     let still = desk.struck(name, words, down, has_tab, file)?;
                     still.save(folder.join(format!("{name}-{file}-{width}.png")))?;
+                }
+                if !is_wanted("cut") {
+                    continue;
                 }
                 let mut desk = Desk::open(theme, width, &plain(&cut_note()), &cut_study())?;
                 let still = desk.struck("cut", "Put in all of its", 0.42, true, file)?;
