@@ -201,7 +201,7 @@ pub trait ToDisplayPoint {
     fn to_display_point(&self, map: &DisplaySnapshot) -> DisplayPoint;
 }
 
-type TextHighlights = Arc<HashMap<HighlightKey, Arc<(HighlightStyle, Vec<Range<Anchor>>)>>>;
+type TextHighlights = Arc<HashMap<HighlightKey, (HighlightStyle, Arc<Vec<Range<Anchor>>>)>>;
 type LineStyles = Arc<HashMap<HighlightKey, Arc<(LineStyle, Vec<Range<Anchor>>)>>>;
 type SemanticTokensHighlights =
     Arc<HashMap<BufferId, (Arc<[SemanticTokenHighlight]>, Arc<HighlightStyleInterner>)>>;
@@ -1208,31 +1208,46 @@ impl DisplayMap {
     ) {
         let multi_buffer_snapshot = self.buffer.read(cx).snapshot(cx);
         match Arc::make_mut(&mut self.text_highlights).entry(key) {
-            Entry::Occupied(mut slot) => match Arc::get_mut(slot.get_mut()) {
-                Some((_, previous_ranges)) if merge => {
-                    previous_ranges.extend(ranges);
-                    previous_ranges.sort_by(|a, b| a.start.cmp(&b.start, &multi_buffer_snapshot));
-                }
-                Some((previous_style, previous_ranges)) => {
+            Entry::Occupied(mut slot) => {
+                let (previous_style, previous_ranges) = slot.get_mut();
+                if merge {
+                    let merged = Arc::make_mut(previous_ranges);
+                    merged.extend(ranges);
+                    merged.sort_by(|a, b| a.start.cmp(&b.start, &multi_buffer_snapshot));
+                } else {
                     *previous_style = style;
-                    *previous_ranges = ranges;
-                    previous_ranges.sort_by(|a, b| a.start.cmp(&b.start, &multi_buffer_snapshot));
-                }
-                None if merge => {
-                    ranges.extend(slot.get().1.iter().cloned());
                     ranges.sort_by(|a, b| a.start.cmp(&b.start, &multi_buffer_snapshot));
-                    slot.insert(Arc::new((style, ranges)));
+                    *previous_ranges = Arc::new(ranges);
                 }
-                None => {
-                    ranges.sort_by(|a, b| a.start.cmp(&b.start, &multi_buffer_snapshot));
-                    slot.insert(Arc::new((style, ranges)));
-                }
-            },
+            }
             Entry::Vacant(slot) => {
                 ranges.sort_by(|a, b| a.start.cmp(&b.start, &multi_buffer_snapshot));
-                slot.insert(Arc::new((style, ranges)));
+                slot.insert((style, Arc::new(ranges)));
             }
         }
+    }
+
+    // SUZURI: A theme change alters only colors of existing highlights, never
+    // their ranges or font metrics, so keeping the range buffer shared avoids
+    // cloning, re-sorting, and re-wrapping the whole document.
+    pub fn recolor_text_highlights(
+        &mut self,
+        mut recolor: impl FnMut(HighlightKey, &mut HighlightStyle),
+    ) -> bool {
+        let mut changed = false;
+        let highlights = Arc::make_mut(&mut self.text_highlights);
+        for (&key, (style, _)) in highlights.iter_mut() {
+            let mut updated = *style;
+            recolor(key, &mut updated);
+            updated.font_family = style.font_family;
+            updated.font_weight = style.font_weight;
+            updated.font_style = style.font_style;
+            if updated != *style {
+                *style = updated;
+                changed = true;
+            }
+        }
+        changed
     }
 
     // SUZURI: Native line typography must share row geometry with editor input and painting.
@@ -1296,7 +1311,7 @@ impl DisplayMap {
                 let snapshot = self.buffer.read(cx).snapshot(cx);
                 if current.0.font_family == entry.0.font_family
                     && current.1.len() == entry.1.len()
-                    && current.1.iter().zip(&entry.1).all(|(left, right)| {
+                    && current.1.iter().zip(entry.1.iter()).all(|(left, right)| {
                         left == right || left.to_offset(&snapshot) == right.to_offset(&snapshot)
                     })
                 {
@@ -1401,7 +1416,7 @@ impl DisplayMap {
 
     pub fn all_text_highlights(
         &self,
-    ) -> impl Iterator<Item = (&HighlightKey, &Arc<(HighlightStyle, Vec<Range<Anchor>>)>)> {
+    ) -> impl Iterator<Item = (&HighlightKey, &(HighlightStyle, Arc<Vec<Range<Anchor>>>))> {
         self.text_highlights.iter()
     }
 
@@ -2892,7 +2907,9 @@ impl DisplaySnapshot {
         &self,
         key: HighlightKey,
     ) -> Option<Arc<(HighlightStyle, Vec<Range<Anchor>>)>> {
-        self.text_highlights.get(&key).cloned()
+        self.text_highlights
+            .get(&key)
+            .map(|(style, ranges)| Arc::new((*style, ranges.as_ref().clone())))
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -6021,6 +6038,63 @@ pub mod tests {
         //   would produce an offset exceeding the buffer length
         let snapshot = map.update(cx, |map, cx| map.snapshot(cx));
         assert_eq!(snapshot.text(), "prefix more initial");
+    }
+
+    #[gpui::test]
+    fn test_recolor_text_highlights_keeps_ranges_and_wrapping(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| init_test(cx, &|_| {}));
+        let buffer = cx.update(|cx| MultiBuffer::build_simple("alpha beta gamma\n", cx));
+        let font = font("Helvetica");
+        let map =
+            cx.update(|cx| inlay_test_map(buffer.clone(), font, px(14.0), Some(px(200.0)), cx));
+
+        let key = HighlightKey::MarkdownLivePreview(1);
+        let range = buffer.read_with(cx, |buffer, cx| {
+            let snapshot = buffer.snapshot(cx);
+            snapshot.anchor_before(MultiBufferOffset(0))
+                ..snapshot.anchor_after(MultiBufferOffset(5))
+        });
+        let initial_style = HighlightStyle {
+            color: Some(gpui::red()),
+            font_weight: Some(gpui::FontWeight::BOLD),
+            ..Default::default()
+        };
+        let (ranges_ptr_before, rewraps_before) = map.update(cx, |map, cx| {
+            map.highlight_text(key, vec![range], initial_style, false, cx);
+            let snapshot = map.snapshot(cx);
+            let ptr = map
+                .text_highlights(key)
+                .expect("highlight present")
+                .1
+                .as_ptr();
+            // Keep the snapshot alive so the outer HashMap Arc is shared.
+            drop(snapshot);
+            (ptr, map.rewrap_count(cx))
+        });
+
+        let snapshot_before = map.update(cx, |map, cx| map.snapshot(cx));
+        let changed = map.update(cx, |map, _| {
+            map.recolor_text_highlights(|highlight_key, style| {
+                if highlight_key == key {
+                    style.color = Some(gpui::blue());
+                    // Attempting to alter font weight must be ignored.
+                    style.font_weight = Some(gpui::FontWeight::THIN);
+                }
+            })
+        });
+        assert!(changed);
+
+        map.read_with(cx, |map, cx| {
+            let (style, ranges) = map.text_highlights(key).expect("highlight present");
+            assert_eq!(style.color, Some(gpui::blue()));
+            assert_eq!(style.font_weight, Some(gpui::FontWeight::BOLD));
+            assert!(
+                std::ptr::eq(ranges_ptr_before, ranges.as_ptr()),
+                "recoloring must share the range buffer without cloning"
+            );
+            assert_eq!(map.rewrap_count(cx), rewraps_before);
+        });
+        drop(snapshot_before);
     }
 
     fn inlay_test_map(

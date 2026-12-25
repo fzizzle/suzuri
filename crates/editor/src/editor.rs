@@ -10108,8 +10108,7 @@ impl Editor {
         self.display_map.update(cx, |display_map, _| {
             display_map
                 .all_text_highlights()
-                .map(|(_, highlight)| {
-                    let (style, ranges) = highlight.as_ref();
+                .map(|(_, (style, ranges))| {
                     (
                         *style,
                         ranges
@@ -10315,6 +10314,21 @@ impl Editor {
             map.refresh_wrap_font_highlight(key, cx);
         });
         cx.notify();
+    }
+
+    // SUZURI: Updates only the color fields of existing text highlights without
+    // re-sorting their ranges or triggering rewrap passes.
+    pub fn recolor_text_highlights(
+        &mut self,
+        recolor: impl FnMut(HighlightKey, &mut HighlightStyle),
+        cx: &mut Context<Self>,
+    ) {
+        let changed = self
+            .display_map
+            .update(cx, |map, _| map.recolor_text_highlights(recolor));
+        if changed {
+            cx.notify();
+        }
     }
 
     // SUZURI: Native line typography must share row geometry with editor input and painting.
