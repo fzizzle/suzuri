@@ -849,6 +849,9 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.holds_text() {
+            return;
+        }
         let hooks = self
             .addons
             .values()
@@ -952,6 +955,12 @@ pub trait Addon: 'static {
     // SUZURI: Whether the editor shows a finished page to read, not a text to write in. See
     // `Editor::is_page`.
     fn is_page(&self) -> bool {
+        false
+    }
+
+    // SUZURI: Whether the keys are for something this addon has over the text, so that no
+    // command may change the text under it. It looks as before and can be saved.
+    fn holds_text(&self) -> bool {
         false
     }
 
@@ -3736,7 +3745,7 @@ impl Editor {
     /// Whether nothing at all can change here, as on a page. In a list of
     /// results a replace or a restore asked for by name works and can be undone.
     pub fn is_locked(&self, cx: &App) -> bool {
-        self.read_only || self.is_page() || self.buffer.read(cx).read_only()
+        self.read_only || self.is_page() || self.holds_text() || self.buffer.read(cx).read_only()
     }
 
     /// For replacing by name, which `edit_in_results` does not turn off.

@@ -31,6 +31,11 @@ impl Editor {
         self.addons.values().any(|addon| addon.is_page())
     }
 
+    /// Whether an addon keeps every command away from the text for now.
+    pub(crate) fn holds_text(&self) -> bool {
+        self.addons.values().any(|addon| addon.holds_text())
+    }
+
     /// Call it when an addon starts or stops to say that this is a page.
     pub fn page_changed(&mut self, cx: &mut Context<Self>) {
         self.is_over_page_link = false;
