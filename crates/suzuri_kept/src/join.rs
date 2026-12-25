@@ -540,7 +540,15 @@ impl<'a> Page<'a> {
         // be made of the very blocks that were put into it.
         let is_clean = self.is_clean && {
             let page = Blocks::of(&text);
-            page.is_whole && is_same(&page.blocks, &self.blocks)
+            // Where a block stood twice, each version can have taken out another one of the two.
+            let there = texts(&self.blocks);
+            let both = texts(&ours.blocks);
+            let mut both = texts(&theirs.blocks)
+                .into_iter()
+                .filter(|text| both.contains(text));
+            page.is_whole
+                && is_same(&page.blocks, &self.blocks)
+                && both.all(|text| there.contains(text))
         };
         let mixes_formulas = is_clean && {
             let page = sums(&self.blocks);
@@ -613,6 +621,20 @@ mod tests {
     fn assert_asks(base: &str, ours: &str, theirs: &str) {
         assert!(!join(Some(base), ours, theirs).is_clean);
         assert!(!join(Some(base), theirs, ours).is_clean);
+    }
+
+    /// Each pen takes away one of two that are the same, but not the same one. Then both still have
+    /// it, and it must not go without a word.
+    #[test]
+    fn one_of_two_the_same_goes_on_each_side() {
+        let base = "One.\n\nA line.\n\nTwo.\n\nThree.\n\nA line.\n\nFour.\n";
+        let ours = "One.\n\nTwo.\n\nThree.\n\nA line.\n\nFour.\n";
+        let theirs = "One.\n\nA line.\n\nTwo.\n\nThree.\n\nFour.\n";
+        for (ours, theirs) in [(ours, theirs), (theirs, ours)] {
+            let joined = join(Some(base), ours, theirs);
+            assert!(!joined.is_clean, "{}", joined.text);
+            assert_eq!(gives_way(ours, &joined.text), ["A line."]);
+        }
     }
 
     /// With either side taken everywhere, the text is that version again.
