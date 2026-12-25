@@ -23,6 +23,11 @@ fn note() -> String {
 
 /// `last` is what the last term of the long row leans on.
 fn study(last: &str) -> String {
+    study_of(last, SHORT)
+}
+
+/// The same with this for the short row.
+fn study_of(last: &str, plain: &str) -> String {
     let mut names = [
         "time", "along", "still", "still", "xx", "zz", "source", "rubs",
     ]
@@ -46,15 +51,15 @@ fn study(last: &str) -> String {
         let name = names.next().expect("a name for each term");
         marked.push_str(&format!(r"@{name}{{\cancel{{{term}}}}}{}", &rest[1..]));
     }
-    let short = SHORT
+    let short = plain
         .replace(r"\cancel{k T_1}", r"@out{\cancel{k T_1}}")
         .replace(r"\cancel{k T_2}", r"@out{\cancel{k T_2}}");
     json!({
         "study": 1,
         "rows": [{"row": marked}, {"row": short}],
         "uses": [
-            {"from": "**Steady.**", "at": [{"at": "@time"}, {"at": SHORT, "by": "(1)"}]},
-            {"from": "**Long.**", "at": [{"at": "@along"}, {"at": "@xx"}, {"at": SHORT}]},
+            {"from": "**Steady.**", "at": [{"at": "@time"}, {"at": plain, "by": "(1)"}]},
+            {"from": "**Long.**", "at": [{"at": "@along"}, {"at": "@xx"}, {"at": plain}]},
             {"from": "**Still.**", "at": [{"at": "@still"}]},
             {"from": "**High.**", "at": [{"at": "@zz"}, {"at": "@out"}]},
             {"from": "**No source.**", "at": [{"at": "@source"}]},
@@ -305,6 +310,111 @@ async fn tab_goes_on_to_what_belongs_to_no_term(cx: &mut TestAppContext) {
     desk.up("space");
     desk.wait(300);
     assert!(desk.is_clear());
+}
+
+/// Where the lower ropes end, and the boxes of these terms of the short row on the page with how
+/// far each has gone to the side in the look.
+fn ropes_and_terms(desk: &mut Desk, terms: &[&str]) -> (Vec<Point<Pixels>>, Vec<Bounds<Pixels>>) {
+    let editor = desk.editor.clone();
+    let formulas = desk.cx.update(|_, cx| formulas_on_page(&editor, cx));
+    let mut formulas = formulas.into_iter();
+    let formula = formulas.find(|formula| formula.source.contains(r"\cancelto"));
+    let mut places = desk.places_of(&formula.expect("the row is in sight"), terms);
+    let scale = desk.cx.update(|window, _| window.scale_factor());
+    let drawn = desk.drawn();
+    for place in &mut places {
+        let moved = drawn.iter().find_map(|stroke| match stroke {
+            Stroke::Sign { sprite, offset, .. } => {
+                let sign = sprite.place.map(|value| px(value / scale));
+                (sign.left() <= place.left() + px(1.)
+                    && place.right() <= sign.right() + px(1.)
+                    && sign.top() <= place.top() + px(1.)
+                    && place.bottom() <= sign.bottom() + px(1.))
+                .then(|| px(offset.x / scale))
+            }
+            _ => None,
+        });
+        place.origin.x += moved.expect("a part of the row holds the term");
+    }
+    let ends = drawn.iter().filter_map(|stroke| match stroke {
+        Stroke::Line { points, .. } => points.last(),
+        _ => None,
+    });
+    let ends = ends.map(|end| end.map(|value| px(value / scale))).collect();
+    (ends, places)
+}
+
+#[gpui::test]
+async fn reasons_hang_at_the_tips_of_arrows(cx: &mut TestAppContext) {
+    let term = r"\cancelto{(1)}{c \frac{T}{t}}";
+    let arrows = SHORT.replace(r"\cancel{c \frac{T}{t}}^{(1)}", term);
+    let note = note().replace(SHORT, &arrows);
+    let study = study_of("**No rubbing.**", &arrows);
+    let mut desk = Desk::open(cx, &note, Some(&study)).await;
+    desk.cx.simulate_resize(size(px(1300.), px(700.)));
+    desk.at_row_under("The short balance:", 300.);
+    desk.look();
+    assert_eq!(desk.reasons().len(), 2);
+    assert_eq!(desk.lines_with(4), 1, "one bracket over the other two");
+    let (ropes, places) = ropes_and_terms(&mut desk, &["(1)", term]);
+    let number = places[0];
+    assert!(
+        ropes.iter().any(|end| {
+            (end.x - number.center().x).abs() < px(2.)
+                && end.y < number.top()
+                && end.y > number.top() - px(5.)
+        }),
+        "{ropes:?} {number:?}"
+    );
+    assert!(places[1].right() < number.left(), "it goes with its term");
+
+    desk.press("tab");
+    desk.wait(600);
+    assert_eq!(desk.reasons(), []);
+    assert!(desk.card().is_some(), "the thing that all of the row needs");
+    desk.up("space");
+    desk.wait(300);
+    assert!(desk.is_clear());
+}
+
+#[gpui::test]
+async fn a_reason_in_words_is_no_number(cx: &mut TestAppContext) {
+    let (flat, still) = (
+        r"\cancelto{\text{cont.}}{a b}",
+        r"\cancelto{(3)}{c \frac{d}{e}}^2",
+    );
+    let row = format!("{flat} + {still} = f");
+    let study = json!({
+        "study": 1,
+        "rows": [{"row": format!("@flat{{{flat}}} + @still{{{still}}} = f")}],
+        "uses": [
+            {"from": "**Steady.**", "at": [{"at": "@flat"}]},
+            {"from": "**Still.**", "at": [{"at": "@still"}]},
+        ],
+    });
+    let note = note().replace(SHORT, &row);
+    let mut desk = Desk::open(cx, &note, Some(&study.to_string())).await;
+    desk.cx.simulate_resize(size(px(1300.), px(700.)));
+    desk.at_row_under("The short balance:", 300.);
+    desk.look();
+    assert_eq!(desk.reasons().len(), 2);
+    let terms = [
+        r"\text{cont.}",
+        flat,
+        "(3)",
+        r"\cancelto{(3)}{c \frac{d}{e}}",
+    ];
+    let (ropes, places) = ropes_and_terms(&mut desk, &terms);
+    for pair in places.chunks(2) {
+        // The arrow is as large as what it goes through.
+        let (words, tip) = (pair[0], pair[1].top_right());
+        let is_at_the_tip =
+            |end: &&Point<Pixels>| (end.x - tip.x).abs() < px(4.) && (end.y - tip.y).abs() < px(3.);
+        let rope = ropes.iter().find(is_at_the_tip);
+        let rope = rope.unwrap_or_else(|| panic!("{ropes:?} {tip:?}"));
+        let air = words.left() - rope.x;
+        assert!(air > px(2.), "past the words: {air:?} {rope:?} {tip:?}");
+    }
 }
 
 #[gpui::test]
