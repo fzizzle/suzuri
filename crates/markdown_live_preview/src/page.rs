@@ -185,6 +185,25 @@ pub fn evening_line(editor: &Entity<Editor>, cx: &mut App) -> Option<Thing> {
     Some(page.text_line(thing, offset, Some(y)))
 }
 
+/// The line at a saved source position, using the current layout of the note.
+pub fn evening_line_at(editor: &Entity<Editor>, at: Anchor, cx: &App) -> Option<Thing> {
+    let page = Page::new(editor, cx)?;
+    if page.is_covered(&at) {
+        return None;
+    }
+    let offset = at.to_offset(&page.snapshot).0;
+    let thing = if page.block_around(&(offset..offset)).is_some() {
+        page.containing(offset..offset)?
+    } else {
+        let row = at.to_point(&page.snapshot).row;
+        let edge = |column| text::Point::new(row, column).to_offset(&page.snapshot).0;
+        let start = edge(0);
+        let end = edge(page.snapshot.line_len(MultiBufferRow(row)));
+        page.thing(start..end, ThingKind::Text)
+    };
+    Some(page.text_line(thing, offset, None))
+}
+
 /// Like `bounds_of`, with the whole drawn formula kept when a row was chosen.
 pub fn evening_line_bounds(
     editor: &Entity<Editor>,

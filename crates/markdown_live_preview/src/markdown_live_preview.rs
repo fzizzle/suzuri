@@ -65,8 +65,9 @@ pub use frames_page::{ExportedPage, brackets_on_paper, words_on_paper};
 use note_files::OpenIn;
 pub use note_files::{LinkedFile, find_linked_file};
 pub use page::{
-    FormulaOnPage, Thing, ThingKind, TintedBox, bounds_of, evening_line, evening_line_bounds,
-    formulas_on_page, thing_at, thing_containing, thing_nearest, thing_of_attention, tinted_boxes,
+    FormulaOnPage, Thing, ThingKind, TintedBox, bounds_of, evening_line, evening_line_at,
+    evening_line_bounds, formulas_on_page, thing_at, thing_containing, thing_nearest,
+    thing_of_attention, tinted_boxes,
 };
 pub use page_layer::{
     LayerElements, LayerOwner, PageLayer, TextColumn, set_page_layer, text_column, text_font,
@@ -493,7 +494,7 @@ fn attach_live_preview(
 
     let weak_editor = cx.weak_entity();
     subscriptions.push(
-        editor.register_action::<ToggleLivePreview>(move |_, _window, cx| {
+        editor.register_action::<ToggleLivePreview>(move |_, window, cx| {
             // A diagram in a callout can have the keys.
             note_editor(&weak_editor, cx)
                 .update(cx, |editor, cx| {
@@ -502,6 +503,9 @@ fn attach_live_preview(
                             .enabled_override
                             .unwrap_or_else(|| MarkdownLivePreviewSettings::get_global(cx).enabled);
                         addon.enabled_override = Some(!enabled);
+                        if enabled && addon.sheet.is_some() {
+                            editor.remember_sheet(None, window, cx);
+                        }
                     }
                     recompute(editor, cx);
                 })
@@ -900,6 +904,7 @@ fn attach_live_preview(
         },
         note_font_family: None,
         sheet: None,
+        restoring_sheet: None,
         last_piece: None,
         uncovered_piece: None,
         concealments: Vec::new(),
@@ -958,6 +963,10 @@ fn attach_live_preview(
         callout,
         _subscriptions: subscriptions,
     });
+
+    if editor.mode().is_full() {
+        sheet::restore(editor, window, cx);
+    }
 
     // The buffer may already be parsed by the time this editor is created, in
     // which case no `Reparsed` event will arrive; compute an initial pass.
@@ -1076,6 +1085,7 @@ struct LivePreviewAddon {
     /// What covers the end of the note while it is being studied piece by
     /// piece. See [`sheet::lay_sheet`].
     sheet: Option<Sheet>,
+    restoring_sheet: Option<(Anchor, Sheet)>,
     last_piece: Option<LastPiece>,
     uncovered_piece: Option<UncoveredPiece>,
     /// What the last pass concealed.
@@ -2267,6 +2277,10 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
     let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
         return;
     };
+    if !enabled || !renders {
+        addon.sheet = None;
+        addon.restoring_sheet = None;
+    }
     addon.markers = markers.clone();
     if !addon.embed_keys.is_empty()
         || markers.as_ref().is_some_and(|markers| {
@@ -2314,6 +2328,7 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
     apply_heading_line_styles(editor, markers.as_deref(), cx);
     reading::page::set_room_above_title(editor, markers.as_deref(), cx);
     question_strip::refresh(editor, cx);
+    sheet::finish_restore(editor, cx);
     apply_decorations(editor, cx);
     ask_again::refresh(editor, cx);
     reading::mark_matches(editor, cx);
@@ -3104,7 +3119,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         if matches!(marker.kind, BlockRenderKind::Heading { .. })
             || sheet
                 .as_ref()
-                .is_some_and(|sheet| sheet.covers(&marker.range.start, &snapshot))
+                .is_some_and(|sheet| sheet.covers_block(&marker.range, &snapshot))
         {
             continue;
         }
@@ -4233,15 +4248,21 @@ fn clear_decorations(
     applied_blocks: Vec<AppliedBlock>,
     cx: &mut Context<Editor>,
 ) {
-    editor.set_concealments(TypeId::of::<LivePreviewFoldTag>(), Vec::new(), cx);
+    let mut cover = Vec::new();
+    if let Some(sheet) = editor
+        .addon::<LivePreviewAddon>()
+        .and_then(|addon| addon.sheet.as_ref())
+    {
+        let text = editor.buffer().read(cx).snapshot(cx);
+        sheet.cover(&mut cover, &mut Vec::new(), &text);
+    }
+    editor.set_concealments(TypeId::of::<LivePreviewFoldTag>(), cover, cx);
     editor.clear_highlights(HighlightKey::MarkdownLivePreview(QUOTE_PARAGRAPH_GAP), cx);
     let mut math_keys = HashSet::default();
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
         math_keys.extend(addon.layer_formulas.iter().map(|(_, key)| key.clone()));
         addon.inline_math.clear();
         addon.concealments.clear();
-        // Nothing left is drawn, so there is no page to cover.
-        addon.sheet = None;
         addon.last_piece = None;
         addon.uncovered_piece = None;
     }
