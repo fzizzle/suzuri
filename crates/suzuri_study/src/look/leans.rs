@@ -1,0 +1,1199 @@
+//! What a line leans on comes to it: an equation from further up, an assumption, a definition.
+//! One thing at a time stands beside the line, or at the foot of a narrow page, with what it is
+//! called, and the words of the line that point to it are lit. What is in sight already is lit
+//! where it stands. Nothing of the note moves.
+
+use editor::DrawnWords;
+use gpui::prelude::FluentBuilder as _;
+use markdown_live_preview::{
+    TextOnPage, display_formula,
+    reading::{WayBack, show_text},
+    text_on_page,
+};
+use multi_buffer::{MultiBufferOffset, MultiBufferSnapshot};
+
+use super::*;
+use crate::{Lean, Place, Shown};
+
+/// What a look goes through at one line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Stage {
+    /// How the row comes from the one above it.
+    Step,
+    /// What it leans on.
+    Leans,
+    /// What its signs are called.
+    Names,
+}
+
+/// Which of them comes first at a line that has several. Nothing else says so.
+const ORDER: [Stage; 3] = [Stage::Step, Stage::Leans, Stage::Names];
+
+impl Stage {
+    fn is_at(self, stop: &Stop) -> bool {
+        match self {
+            Stage::Step => stop.step.is_some(),
+            Stage::Leans => stop.leans,
+            Stage::Names => stop.names,
+        }
+    }
+
+    pub(super) fn first(stop: &Stop) -> Self {
+        let first = ORDER.into_iter().find(|stage| stage.is_at(stop));
+        first.unwrap_or(Stage::Names)
+    }
+
+    pub(super) fn after(self, stop: &Stop) -> Option<Self> {
+        let mut rest = ORDER.into_iter().skip_while(move |stage| *stage != self);
+        rest.next();
+        rest.find(|stage| stage.is_at(stop))
+    }
+}
+
+/// Times in milliseconds from when a thing was asked for.
+const LIGHT: Range<f32> = 40.0..240.;
+const COME: Range<f32> = 40.0..360.;
+const RISE: Range<f32> = 20.0..320.;
+const ROPE: Range<f32> = 40.0..220.;
+const STILL: Range<f32> = 0.0..200.;
+/// How long what the reader went to stays lit.
+const ARRIVAL: f32 = 1200.;
+
+/// The least room beside the text, and the most that is taken of it.
+const LEAST_ROOM: Pixels = px(184.);
+const WIDEST: Pixels = px(236.);
+/// Between the text and what stands beside it.
+const GAP: Pixels = px(34.);
+/// Between a formula wider than the text and what stands beside that.
+const FORMULA_GAP: Pixels = px(24.);
+/// What stands beside the text keeps this far from the top and the foot of the page.
+const EDGE: Pixels = px(18.);
+/// Around what stands at the foot or the top.
+const ABOVE: Pixels = px(17.);
+const BELOW: Pixels = px(20.);
+/// How much smaller it may be than it is at best, until it cannot be read well any more.
+const SIZES: [f32; 4] = [1., 0.9, 0.8, 0.72];
+
+/// The places in [`Study::leans`] of what a line leans on, in the order in which it comes.
+fn leans_at(study: &Study, line: Line) -> Vec<usize> {
+    let of = |place: &Place| {
+        let leans = study.leans.iter().enumerate();
+        let place = place.clone();
+        leans
+            .filter(move |(_, lean)| lean.line == place)
+            .map(|(index, _)| index)
+    };
+    match line {
+        // What all of the formula leans on, each of its rows does.
+        Line::Row(at) => of(&Place::Row(at))
+            .chain(of(&Place::Formula(at.formula)))
+            .collect(),
+        Line::Text(first) => study
+            .leans
+            .get(first)
+            .map_or_else(Vec::new, |lean| of(&lean.line).collect()),
+    }
+}
+
+pub(super) fn is_leaning(study: &Study, at: RowAt) -> bool {
+    !leans_at(study, Line::Row(at)).is_empty()
+}
+
+/// The words of a formula that point somewhere.
+pub(super) fn cited_in(study: &Study, formula: usize) -> Vec<Range<usize>> {
+    let is_in = |line: &Place| match line {
+        Place::Formula(other) => *other == formula,
+        Place::Row(at) => at.formula == formula,
+        Place::Text(_) | Place::Words(_) => false,
+    };
+    study
+        .leans
+        .iter()
+        .filter(|lean| is_in(&lean.line))
+        .flat_map(|lean| lean.cited.iter().cloned())
+        .collect()
+}
+
+fn anchors(snapshot: &MultiBufferSnapshot, range: &Range<usize>) -> Range<multi_buffer::Anchor> {
+    let clip = |at: usize| MultiBufferOffset(at.min(snapshot.len().0));
+    snapshot.anchor_after(clip(range.start))..snapshot.anchor_before(clip(range.end))
+}
+
+/// The rows of a part of the note's text that are in sight.
+fn rows_of_text(editor: &Entity<Editor>, range: &Range<usize>, cx: &App) -> Vec<TextOnPage> {
+    let snapshot = editor.read(cx).buffer().read(cx).snapshot(cx);
+    text_on_page(editor, &anchors(&snapshot, range), cx)
+}
+
+fn bounds_of_rows(rows: &[TextOnPage]) -> Option<Bounds<Pixels>> {
+    rows.iter()
+        .map(|row| row.words.bounds)
+        .reduce(|all, one| all.union(&one))
+}
+
+fn is_within(bounds: Bounds<Pixels>, seen: Bounds<Pixels>) -> bool {
+    bounds.top() >= seen.top() - px(0.5) && bounds.bottom() <= seen.bottom() + px(0.5)
+}
+
+/// The lines of text that lean on something and can be read, each with where it is.
+pub(super) fn text_in_sight(
+    study: &Study,
+    editor: &Entity<Editor>,
+    seen: Bounds<Pixels>,
+    cx: &App,
+) -> Vec<(Stop, Bounds<Pixels>)> {
+    let mut lines: Vec<(Stop, Bounds<Pixels>)> = Vec::new();
+    let mut before = None;
+    for (index, lean) in study.leans.iter().enumerate() {
+        let Place::Text(range) = &lean.line else {
+            continue;
+        };
+        // The leans of one line follow each other.
+        if before.replace(range) == Some(range) {
+            continue;
+        }
+        let pointing = lean.cited.first().unwrap_or(range);
+        let is_read = rows_of_text(editor, pointing, cx)
+            .first()
+            .is_some_and(|row| is_within(row.words.bounds, seen));
+        let Some(bounds) = is_read
+            .then(|| bounds_of_rows(&rows_of_text(editor, range, cx)))
+            .flatten()
+        else {
+            continue;
+        };
+        let stop = Stop {
+            line: Line::Text(index),
+            step: None,
+            leans: true,
+            names: false,
+        };
+        lines.push((stop, bounds.intersect(&seen)));
+    }
+    lines
+}
+
+enum Body {
+    Formula(SharedString),
+    Text(FormulaText),
+}
+
+/// A thing that comes, with its words ready to be typeset.
+struct Card {
+    body: Body,
+    name: Option<FormulaText>,
+}
+
+impl Card {
+    fn new(lean: &Lean) -> Self {
+        let number = lean.number.as_ref().map(|number| format!("({number})"));
+        let name = number
+            .into_iter()
+            .chain(lean.name.clone())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        Self {
+            body: match &lean.shown {
+                Shown::Formula(latex) => Body::Formula(latex.clone().into()),
+                Shown::Text(text) => Body::Text(FormulaText::from_markdown(text)),
+            },
+            name: (!name.is_empty()).then(|| FormulaText::new(&parts(&name))),
+        }
+    }
+
+    fn sizes(&self, cx: &App) -> FormulaSizes {
+        let texts = self.texts().collect::<Vec<_>>();
+        formula_sizes(&texts, &self.formula(), cx)
+    }
+
+    fn texts(&self) -> impl Iterator<Item = &FormulaText> {
+        let body = match &self.body {
+            Body::Text(text) => Some(text),
+            Body::Formula(_) => None,
+        };
+        body.into_iter().chain(&self.name)
+    }
+
+    fn formula(&self) -> Vec<SharedString> {
+        match &self.body {
+            Body::Formula(latex) => vec![latex.clone()],
+            Body::Text(_) => Vec::new(),
+        }
+    }
+}
+
+/// Where a thing stands once it has come.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Laid {
+    /// All of it, with the room around it when it is at the foot or the top of the page.
+    bounds: Bounds<Pixels>,
+    side: Where,
+    /// Of the size it has at best.
+    share: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Where {
+    Beside,
+    Foot,
+    Top,
+}
+
+/// What a thing was laid out for: which one it is, the room, and its formulas.
+type LaidFor = (usize, Room, FormulaSizes);
+
+/// The thing that Tab left, on its way out.
+struct Former {
+    /// In [`Leaning::cards`].
+    thing: usize,
+    laid: Option<Laid>,
+    at: Instant,
+}
+
+pub(super) struct Leaning {
+    /// In [`Study::leans`].
+    things: Vec<usize>,
+    cards: Vec<Card>,
+    /// Which of them is shown.
+    at: usize,
+    /// When it was asked for; `None`: with the look.
+    since: Option<Instant>,
+    former: Option<Former>,
+    laid: Option<(LaidFor, Option<Laid>)>,
+}
+
+impl Leaning {
+    pub(super) fn new(study: &Study, line: Line) -> Self {
+        let things = leans_at(study, line);
+        let cards = things
+            .iter()
+            .filter_map(|thing| study.leans.get(*thing))
+            .map(Card::new)
+            .collect();
+        Self {
+            things,
+            cards,
+            at: 0,
+            since: None,
+            former: None,
+            laid: None,
+        }
+    }
+
+    pub(super) fn texts(&self) -> impl Iterator<Item = &FormulaText> {
+        self.cards.iter().flat_map(Card::texts)
+    }
+
+    pub(super) fn formulas(&self) -> Vec<SharedString> {
+        self.cards.iter().flat_map(Card::formula).collect()
+    }
+
+    /// A row of each formula in sight that is leant on.
+    pub(super) fn rows(&self, study: &Study, page: &Page) -> Vec<RowAt> {
+        self.things
+            .iter()
+            .filter_map(|thing| row_of(&study.leans.get(*thing)?.from, page))
+            .collect()
+    }
+
+    /// Goes on to the next thing, if there is one.
+    pub(super) fn next(&mut self, now: Instant) -> bool {
+        if self.at + 1 >= self.things.len() {
+            return false;
+        }
+        let laid = self.laid.take().and_then(|(_, laid)| laid);
+        self.former = Some(Former {
+            thing: self.at,
+            laid,
+            at: now,
+        });
+        self.at += 1;
+        self.since = Some(now);
+        true
+    }
+}
+
+/// Something of the page that is lit: its signs, or its words.
+#[derive(Default)]
+struct Lit {
+    strokes: Vec<Stroke>,
+    words: Vec<(DrawnWords, Hsla)>,
+}
+
+impl Lit {
+    /// The words of the note once more in the accent colour, `strength` of the way there.
+    fn add_words(&mut self, rows: Vec<TextOnPage>, strength: f32, scale: f32, accent: Hsla) {
+        for row in rows {
+            self.strokes.push(Stroke::Fill {
+                bounds: row.words.bounds.map(|value| value.as_f32() * scale),
+                color: row.paper.opacity(strength),
+            });
+            self.words.push((row.words, accent.opacity(strength)));
+        }
+    }
+
+    fn add_signs(&mut self, side: &Side, signs: &[usize], paper: Hsla, strength: f32, lit: Hsla) {
+        let Some((sprite, around)) = Sprite::new(side, signs).zip(side.box_of(signs)) else {
+            return;
+        };
+        // The ink under them is covered, unless another sign reaches in there.
+        let around = around.dilate(1.);
+        let is_alone = !side
+            .signs
+            .iter()
+            .filter(|sign| !signs.contains(sign))
+            .any(|&sign| side.sign_box(sign).intersects(&around));
+        if is_alone {
+            self.strokes.push(Stroke::Fill {
+                bounds: around,
+                color: paper.opacity(strength),
+            });
+        }
+        self.strokes.push(Stroke::Sign {
+            sprite,
+            offset: point(0., 0.),
+            scale: 1.,
+            color: lit.opacity(strength),
+        });
+    }
+}
+
+/// A line above signs with its ends bent down to them.
+fn bracket(around: Bounds<f32>, unit: f32, color: Hsla) -> Stroke {
+    let (low, high) = (around.top() - 4. * unit, around.top() - 8. * unit);
+    Stroke::Line {
+        points: vec![
+            point(around.left(), low),
+            point(around.left(), high),
+            point(around.right(), high),
+            point(around.right(), low),
+        ],
+        color,
+    }
+}
+
+fn on_screen(bounds: Bounds<Pixels>, scale: f32) -> Bounds<f32> {
+    bounds.map(|value| value.as_f32() * scale)
+}
+
+impl NoteStudy {
+    /// The reader reads on from here: Escape does not take them back any more.
+    pub(super) fn stay_here(&mut self, cx: &mut Context<Self>) {
+        self.arrived = None;
+        if self.ways_back.is_empty() {
+            return;
+        }
+        self.ways_back.clear();
+        if self.look.is_none() {
+            self.editor
+                .update(cx, |editor, cx| {
+                    set_page_layer(editor, LayerOwner::Study, None, cx)
+                })
+                .ok();
+        }
+    }
+
+    /// Without a look the layer only stays to hear of Escape.
+    pub(super) fn wait_for_escape(&mut self, cx: &mut Context<Self>) {
+        if self.ways_back.is_empty() {
+            return;
+        }
+        let layer = Rc::new(StudyLayer(cx.weak_entity())) as Rc<dyn PageLayer>;
+        self.editor
+            .update(cx, |editor, cx| {
+                set_page_layer(editor, LayerOwner::Study, Some(layer), cx)
+            })
+            .ok();
+    }
+
+    /// Goes to the thing that is shown, and says whether there is one.
+    pub(super) fn go_there(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let look = self.look.as_ref().filter(|look| look.opened.is_some());
+        let place = look.and_then(|look| {
+            let leaning = look.leaning.as_ref()?;
+            let thing = leaning.things.get(leaning.at)?;
+            Some(self.study.as_ref()?.leans.get(*thing)?.from.clone())
+        });
+        let (Some(place), Some(study), Some(editor)) =
+            (place, self.study.clone(), self.editor.upgrade())
+        else {
+            return false;
+        };
+        let range = place.range(&study.formulas);
+        let way_back = editor.update(cx, |editor, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let way_back = WayBack::take(editor, window, cx);
+            show_text(editor, anchors(&snapshot, &range).start, window, cx);
+            way_back
+        });
+        self.ways_back.push(way_back);
+        self.drop_look(cx);
+        self.arrived = Some((place, cx.background_executor().now()));
+        true
+    }
+
+    /// Escape, after going to something: back to the line. Returns false when there is no way back.
+    pub(super) fn come_back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(way_back) = self.ways_back.pop() else {
+            return false;
+        };
+        self.arrived = None;
+        self.editor
+            .update(cx, |editor, cx| {
+                way_back.follow(editor, window, cx);
+                cx.notify();
+            })
+            .ok();
+        if self.ways_back.is_empty() && self.look.is_none() {
+            self.editor
+                .update(cx, |editor, cx| {
+                    set_page_layer(editor, LayerOwner::Study, None, cx)
+                })
+                .ok();
+            self.throw_away(cx);
+        }
+        true
+    }
+
+    /// What the reader went to is lit for a moment, so that they find it.
+    pub(super) fn draw_arrival(
+        &mut self,
+        page: &TextOverlayContext,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> LayerElements {
+        let nothing = LayerElements::default();
+        let (Some((place, since)), Some(study), Some(editor)) = (
+            self.arrived.clone(),
+            self.study.clone(),
+            self.editor.upgrade(),
+        ) else {
+            return nothing;
+        };
+        let t = milliseconds(cx.background_executor().now(), since);
+        if t >= ARRIVAL {
+            self.arrived = None;
+            return nothing;
+        }
+        window.request_animation_frame();
+        let layout = Page::new(&study, &editor, cx);
+        let strength = 1. - ramp(t, 0.0..ARRIVAL).powi(3);
+        if let Some(row) = row_of(&place, &layout)
+            && let Some(drawn) = layout
+                .rows
+                .get(&row)
+                .and_then(|row| layout.formulas.get(row.formula))
+        {
+            self.start_cut(row.formula, drawn.source.clone(), cx);
+        }
+        let mut lit = Lit::default();
+        let scale = window.scale_factor();
+        lit.add_place(&place, strength, &self.cuts, &layout, &editor, scale, cx);
+        self.remember_pictures(&lit.strokes);
+        #[cfg(test)]
+        {
+            self.lit_words = lit.words.iter().map(|(words, _)| words.bounds).collect();
+            self.drawn.clone_from(&lit.strokes);
+        }
+        let text = page.text_bounds;
+        let painting = lit.painted().size_full();
+        let over_page = div().w(text.size.width).h(text.size.height).child(painting);
+        LayerElements {
+            over_page: Some(over_page.into_any_element()),
+            foot: None,
+        }
+    }
+
+    fn remember_pictures(&mut self, strokes: &[Stroke]) {
+        for stroke in strokes {
+            if let Stroke::Sign { sprite, .. } = stroke
+                && !self.painted.contains(&sprite.name)
+            {
+                self.painted.insert(sprite.name.clone());
+            }
+        }
+    }
+
+    pub(super) fn draw_leans(
+        &mut self,
+        page: &TextOverlayContext,
+        study: &Study,
+        editor: &Entity<Editor>,
+        opened: Instant,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> LayerElements {
+        let nothing = LayerElements::default();
+        let layout = Page::new(study, editor, cx);
+        let Some(look) = &mut self.look else {
+            return nothing;
+        };
+        let Some(leaning) = &mut look.leaning else {
+            return nothing;
+        };
+        let lean = leaning.things.get(leaning.at);
+        let lean = lean.and_then(|thing| study.leans.get(*thing));
+        let line = bounds_of_line(look.stop.line, study, &layout, editor, cx);
+        let has_moved = |line: Bounds<Pixels>| {
+            look.origins.is_some_and(|[before, _]| {
+                (before.x - line.origin.x).abs() > px(0.5)
+                    || (before.y - line.origin.y).abs() > px(0.5)
+            })
+        };
+        let (Some(line), Some(lean)) = (line.filter(|line| !has_moved(*line)), lean) else {
+            self.drop_after_drawing(window, cx);
+            return nothing;
+        };
+        look.origins = Some([line.origin; 2]);
+
+        let now = cx.background_executor().now();
+        let is_still = cx.reduce_motion();
+        let scale = window.scale_factor();
+        let presence = look.presence.at(now);
+        let t = milliseconds(now, leaning.since.unwrap_or(opened));
+        let coming = |during: Range<f32>| ramp(t, if is_still { STILL } else { during });
+        let left_of = |since: Instant| {
+            1. - now.saturating_duration_since(since).as_secs_f32() / FORMER.as_secs_f32()
+        };
+        let (text, seen) = (page.text_bounds, layout.seen);
+        // Where the thing stands if it need not come.
+        let there = in_sight(&lean.from, study, &layout, editor, cx);
+
+        look.bands = bands(look.stop.line, line, there, &layout, scale);
+        if look
+            .former
+            .as_ref()
+            .is_some_and(|former| now.saturating_duration_since(former.at) >= SWITCH)
+        {
+            look.former = None;
+        }
+        let turned = look.former.as_ref().map_or(1., |former| {
+            now.saturating_duration_since(former.at).as_secs_f32() / SWITCH.as_secs_f32()
+        });
+        let before = look.former.as_ref();
+        let mut strokes = paint::dim(
+            on_screen(text, scale),
+            before.map_or(&look.bands, |former| &former.bands),
+            &look.bands,
+            turned,
+            1. - (1. - presence) * (1. - presence),
+            &tinted_boxes(editor, cx),
+            scale,
+            cx.theme().colors().editor_background,
+            None,
+        );
+        if let Some(former) = before
+            && left_of(former.at) > 0.
+        {
+            let left = left_of(former.at) * presence;
+            strokes.extend(faded(former.strokes.clone(), left));
+        }
+
+        // What points there, and that of the thing before it on its way out.
+        leaning.former.take_if(|former| left_of(former.at) <= 0.);
+        let mut lit = Lit::default();
+        if let Some(former) = &leaning.former
+            && let Some(thing) = leaning.things.get(former.thing)
+            && let Some(lean) = study.leans.get(*thing)
+        {
+            let strength = left_of(former.at) * presence;
+            lit.add_pointing(
+                lean,
+                look.stop.line,
+                strength,
+                study,
+                &self.cuts,
+                &layout,
+                editor,
+                scale,
+                cx,
+            );
+        }
+        let pointing = lit.add_pointing(
+            lean,
+            look.stop.line,
+            coming(LIGHT) * presence,
+            study,
+            &self.cuts,
+            &layout,
+            editor,
+            scale,
+            cx,
+        );
+        // A paragraph is only left clear: its formulas would not be lit with its words.
+        if there.is_some() && !matches!(lean.from, Place::Text(_)) {
+            let strength = coming(LIGHT) * presence;
+            lit.add_place(&lean.from, strength, &self.cuts, &layout, editor, scale, cx);
+        }
+
+        // The thing itself.
+        let looks = CardLook::new(page, editor, window, cx);
+        let mut cards = Vec::new();
+        if let Some(former) = &leaning.former
+            && let Some(laid) = former.laid
+            && let Some(card) = leaning.cards.get(former.thing)
+        {
+            let left = left_of(former.at) * presence;
+            cards.push((card.element(laid, left, &looks, window, cx), laid.bounds));
+        }
+        let mut card_at = None;
+        if there.is_none()
+            && let Some(card) = leaning.cards.get(leaning.at)
+        {
+            let room = Room {
+                text,
+                seen,
+                line,
+                pointing: pointing.unwrap_or(line),
+                widest: widest_in_sight(&layout),
+            };
+            let laid_for = (leaning.at, room, card.sizes(cx));
+            let is_laid = leaning
+                .laid
+                .as_ref()
+                .is_some_and(|(made, _)| *made == laid_for);
+            // Until its formulas are typeset it cannot be told how large it is.
+            if !is_laid && laid_for.2.are_known() {
+                let laid = card.lay_out(&laid_for.1, &looks, window, cx);
+                leaning.laid = Some((laid_for, laid));
+            }
+            if let Some(laid) = leaning.laid.as_ref().and_then(|(_, laid)| *laid) {
+                let (during, from) = match laid.side {
+                    Where::Beside => (COME, px(-64.)),
+                    Where::Foot => (RISE, px(28.)),
+                    Where::Top => (RISE, px(-28.)),
+                };
+                let come = quart_out(coming(during));
+                let slide = if is_still { px(0.) } else { from * (1. - come) };
+                let mut bounds = laid.bounds;
+                bounds.origin.y += slide;
+                let element = card.element(laid, come * presence, &looks, window, cx);
+                cards.push((element, bounds));
+                lit.strokes.extend(laid.rope(
+                    seen,
+                    looks.quiet.opacity(coming(ROPE) * presence),
+                    scale,
+                ));
+                card_at = Some(laid.bounds);
+            }
+        }
+
+        let end = [LIGHT, COME, RISE, ROPE, STILL]
+            .into_iter()
+            .fold(0., |end: f32, during| end.max(during.end));
+        let is_leaving = self.leaving.is_some();
+        if presence < 1.
+            || is_leaving
+            || look.former.is_some()
+            || leaning.former.is_some()
+            || t < end
+        {
+            window.request_animation_frame();
+        }
+        look.last.clone_from(&lit.strokes);
+        strokes.append(&mut lit.strokes);
+        lit.strokes = strokes;
+        self.remember_pictures(&lit.strokes);
+        #[cfg(test)]
+        {
+            self.card_at = card_at;
+            self.lit_words = lit.words.iter().map(|(words, _)| words.bounds).collect();
+            self.drawn.clone_from(&lit.strokes);
+        }
+
+        let kept = [Some(line), there]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+        let note = cx.weak_entity();
+        let listening = canvas(
+            |_, _, _| {},
+            move |_, (), window, _| {
+                if is_leaving {
+                    return;
+                }
+                // A click on the thing goes there, and one beside it all sends the look away.
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    let is_on = |bounds: &Bounds<Pixels>| bounds.contains(&event.position);
+                    note.update(cx, |note, cx| {
+                        if card_at.as_ref().is_some_and(is_on) {
+                            cx.stop_propagation();
+                            note.go_there(window, cx);
+                        } else if !kept.iter().any(is_on) {
+                            note.dismiss(cx);
+                        }
+                    })
+                    .log_err();
+                });
+            },
+        );
+        // What comes in over an edge of the page is cut off there.
+        let in_page = div()
+            .absolute()
+            .left(seen.left() - text.left())
+            .top(seen.top() - text.top())
+            .w(seen.size.width)
+            .h(seen.size.height)
+            .overflow_hidden()
+            .children(cards.into_iter().map(|(element, bounds)| {
+                div()
+                    .absolute()
+                    .left(bounds.left() - seen.left())
+                    .top(bounds.top() - seen.top())
+                    .w(bounds.size.width)
+                    .child(element)
+            }));
+        let over_page = div()
+            .relative()
+            .w(text.size.width)
+            .h(text.size.height)
+            .child(lit.painted().size_full())
+            .child(listening.absolute().inset_0())
+            .child(in_page);
+        LayerElements {
+            over_page: Some(over_page.into_any_element()),
+            foot: None,
+        }
+    }
+}
+
+/// The line that is looked at, as far as it is in sight.
+fn bounds_of_line(
+    line: Line,
+    study: &Study,
+    layout: &Page,
+    editor: &Entity<Editor>,
+    cx: &App,
+) -> Option<Bounds<Pixels>> {
+    match line {
+        Line::Row(at) => Some(layout.rows.get(&at)?.bounds),
+        Line::Text(lean) => {
+            let range = study.leans.get(lean)?.line.range(&study.formulas);
+            bounds_of_rows(&rows_of_text(editor, &range, cx))
+        }
+    }
+}
+
+/// Where a thing stands when all of it is in sight.
+fn in_sight(
+    place: &Place,
+    study: &Study,
+    layout: &Page,
+    editor: &Entity<Editor>,
+    cx: &App,
+) -> Option<Bounds<Pixels>> {
+    let bounds = match place {
+        Place::Row(at) => layout.rows.get(at)?.bounds,
+        Place::Formula(_) => {
+            let row = layout.rows.get(&row_of(place, layout)?)?;
+            layout.formulas.get(row.formula)?.picture
+        }
+        Place::Text(_) | Place::Words(_) => {
+            let range = place.range(&study.formulas);
+            let rows = rows_of_text(editor, &range, cx);
+            // Rows out of sight are not told, so its first and its last sign are asked for.
+            for end in [
+                range.start..range.start + 1,
+                range.end.saturating_sub(1)..range.end,
+            ] {
+                rows_of_text(editor, &end, cx).first()?;
+            }
+            bounds_of_rows(&rows)?
+        }
+    };
+    is_within(bounds, layout.seen).then_some(bounds)
+}
+
+/// The row of a formula on the page that a place is, or one of its rows.
+fn row_of(place: &Place, layout: &Page) -> Option<RowAt> {
+    match place {
+        Place::Row(at) => layout.rows.contains_key(at).then_some(*at),
+        Place::Formula(formula) => {
+            let mut rows = layout.rows.keys();
+            rows.find(|at| at.formula == *formula).copied()
+        }
+        Place::Text(_) | Place::Words(_) => None,
+    }
+}
+
+/// The line and what is there already are clear, and the other rows of its formula a little
+/// dimmer.
+fn bands(
+    line: Line,
+    bounds: Bounds<Pixels>,
+    there: Option<Bounds<Pixels>>,
+    layout: &Page,
+    scale: f32,
+) -> Bands {
+    let band = |bounds: Bounds<Pixels>, dim: f32| {
+        let at = |y: Pixels| (y.as_f32() * scale).round();
+        (at(bounds.top() - px(2.)), at(bounds.bottom() + px(2.)), dim)
+    };
+    let others = layout
+        .rows
+        .iter()
+        .filter(|(other, _)| {
+            line.row()
+                .is_some_and(|at| other.formula == at.formula && **other != at)
+        })
+        .collect::<Vec<_>>();
+    // The rows of a formula stand close, and the tops of the next one are not to stay clear.
+    let mut bounds = bounds;
+    for (_, other) in &others {
+        let other = other.bounds;
+        if other.center().y > bounds.center().y {
+            let foot = bounds.bottom().min(other.top() - px(2.));
+            bounds.size.height = foot - bounds.top();
+        } else {
+            let foot = bounds.bottom();
+            bounds.origin.y = bounds.top().max(other.bottom() + px(2.));
+            bounds.size.height = foot - bounds.top();
+        }
+    }
+    Bands(
+        others
+            .into_iter()
+            .map(|(_, row)| band(row.bounds, ROW_DIM))
+            .chain(
+                [Some(bounds), there]
+                    .into_iter()
+                    .flatten()
+                    .map(|bounds| band(bounds, 0.)),
+            )
+            .collect(),
+    )
+}
+
+/// How far to the right the formulas in sight go.
+fn widest_in_sight(layout: &Page) -> Pixels {
+    layout
+        .formulas
+        .iter()
+        .filter(|formula| formula.picture.intersects(&formula.seen))
+        .map(|formula| formula.picture.right())
+        .fold(px(0.), Pixels::max)
+}
+
+impl Lit {
+    /// Lights a thing where it stands. A formula is only lit once it has been cut.
+    fn add_place(
+        &mut self,
+        place: &Place,
+        strength: f32,
+        cuts: &HashMap<usize, Cutting>,
+        layout: &Page,
+        editor: &Entity<Editor>,
+        scale: f32,
+        cx: &App,
+    ) {
+        let accent = cx.theme().colors().text_accent;
+        if let Place::Text(range) | Place::Words(range) = place {
+            self.add_words(rows_of_text(editor, range, cx), strength, scale, accent);
+            return;
+        }
+        let row = row_of(place, layout);
+        let Some((mut side, paper)) = row.and_then(|at| side_of(cuts, layout, at, scale)) else {
+            return;
+        };
+        if matches!(place, Place::Formula(_)) {
+            side.signs = (0..side.cut.pieces.signs.len()).collect();
+        }
+        let signs = side.signs.clone();
+        self.add_signs(&side, &signs, paper, strength, accent);
+    }
+
+    /// Lights the words of the line that point to a thing, or the piece of the row that it
+    /// belongs to. Returns where that is.
+    fn add_pointing(
+        &mut self,
+        lean: &Lean,
+        line: Line,
+        strength: f32,
+        study: &Study,
+        cuts: &HashMap<usize, Cutting>,
+        layout: &Page,
+        editor: &Entity<Editor>,
+        scale: f32,
+        cx: &App,
+    ) -> Option<Bounds<Pixels>> {
+        let accent = cx.theme().colors().text_accent;
+        let Line::Row(at) = line else {
+            let mut first = None;
+            for cited in &lean.cited {
+                let rows = rows_of_text(editor, cited, cx);
+                first = first.or_else(|| Some(rows.first()?.words.bounds));
+                self.add_words(rows, strength, scale, accent);
+            }
+            return first;
+        };
+        let (side, paper) = side_of(cuts, layout, at, scale)?;
+        let named = |mark: &Mark| match (&mark.tie, &lean.piece) {
+            (Tie::Name(name), Some(piece)) => name == piece,
+            _ => false,
+        };
+        let piece = signs_of(&side, named);
+        if let Some(around) = side.box_of(&piece) {
+            let quiet = cx.theme().colors().text_muted;
+            self.strokes
+                .push(bracket(around, scale, quiet.opacity(strength)));
+            self.add_signs(&side, &piece, paper, strength, accent);
+        }
+        let formula = study.formulas.get(at.formula)?;
+        let drawn = &layout.formulas.get(layout.rows.get(&at)?.formula)?.source;
+        let place = place_in(formula, drawn)?;
+        let ranges = lean.cited.iter().filter_map(place).collect::<Vec<_>>();
+        let cited = signs_of(&side, |mark| ranges.contains(&mark.range));
+        self.add_signs(&side, &cited, paper, strength, accent);
+        None
+    }
+
+    fn painted(self) -> gpui::Canvas<()> {
+        canvas(
+            |_, _, _| {},
+            move |_, (), window, cx| {
+                paint::paint(&self.strokes, window, cx);
+                for (words, color) in &self.words {
+                    words.paint(*color, window);
+                }
+            },
+        )
+    }
+}
+
+/// A row as it was cut, with what is behind it.
+fn side_of(
+    cuts: &HashMap<usize, Cutting>,
+    layout: &Page,
+    at: RowAt,
+    scale: f32,
+) -> Option<(Side, Hsla)> {
+    let row = layout.rows.get(&at)?;
+    let drawn = layout.formulas.get(row.formula)?;
+    let cut = cut_of(cuts, at.formula, &drawn.source)??;
+    let side = Side::new(cut, drawn.picture, row.bounds, row.index, scale);
+    Some((side, drawn.paper))
+}
+
+/// The signs of a row that such a mark is around.
+fn signs_of(side: &Side, is_meant: impl Fn(&Mark) -> bool) -> Vec<usize> {
+    let marks = &side.cut.marks;
+    let mut signs = side.signs.clone();
+    signs.retain(|&sign| side.marks_around(sign).any(|mark| is_meant(&marks[mark])));
+    signs
+}
+
+/// The room there is for a thing to come to.
+#[derive(Clone, PartialEq)]
+struct Room {
+    /// The text area of the page, and what of it is in sight.
+    text: Bounds<Pixels>,
+    seen: Bounds<Pixels>,
+    line: Bounds<Pixels>,
+    /// The words that point to the thing, or else the line.
+    pointing: Bounds<Pixels>,
+    /// How far to the right the formulas in sight go.
+    widest: Pixels,
+}
+
+/// What a card is drawn with.
+struct CardLook {
+    column: TextColumn,
+    font: Font,
+    note_size: Pixels,
+    words: Hsla,
+    quiet: Hsla,
+    hairline: Hsla,
+    paper: Hsla,
+}
+
+impl CardLook {
+    fn new(page: &TextOverlayContext, editor: &Entity<Editor>, window: &Window, cx: &App) -> Self {
+        let (font, note_size) = text_font(editor, cx);
+        let theme = cx.theme().colors();
+        Self {
+            column: text_column(page, editor, window, cx),
+            font,
+            note_size,
+            words: theme.text,
+            quiet: theme.text_muted,
+            hairline: theme.border,
+            paper: theme.editor_background,
+        }
+    }
+
+    /// Of the words of a thing.
+    fn size(&self, share: f32) -> Pixels {
+        self.note_size * (0.92 * share)
+    }
+
+    fn line_height(&self, share: f32) -> Pixels {
+        self.size(share) * 1.42
+    }
+}
+
+impl Card {
+    /// What is said, `width` wide, without anything around it.
+    fn said(&self, share: f32, opacity: f32, look: &CardLook, window: &Window, cx: &App) -> Div {
+        let size = look.size(share);
+        let words = look.words.opacity(opacity);
+        let body = match &self.body {
+            Body::Formula(latex) => div()
+                .text_size(size)
+                .child(display_formula(latex, look.column, words))
+                .into_any_element(),
+            Body::Text(text) => text.render(
+                look.column,
+                &look.font,
+                size,
+                words,
+                size * 0.25,
+                window,
+                cx,
+            ),
+        };
+        let name = self.name.as_ref().map(|name| {
+            let size = look.note_size * 0.79;
+            let font = look.font.clone().italic();
+            let quiet = look.quiet.opacity(opacity);
+            div()
+                .mt(size * 0.45)
+                .text_size(size)
+                .line_height(size * 1.35)
+                .font(font.clone())
+                .child(name.render(look.column, &font, size, quiet, size * 0.25, window, cx))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .font(look.font.clone())
+            .text_size(size)
+            .line_height(look.line_height(share))
+            .child(body)
+            .children(name)
+    }
+
+    /// Beside the text, on the height of what points there; or at the foot of the page, or at its
+    /// top when the line is down there. `None` when there is no room for it.
+    fn lay_out(
+        &self,
+        room: &Room,
+        look: &CardLook,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Laid> {
+        let Room {
+            text,
+            seen,
+            line,
+            pointing,
+            widest,
+        } = room;
+        let mut fitting = |width: Pixels, height: Pixels| {
+            SIZES.into_iter().find_map(|share| {
+                let formula = match &self.body {
+                    Body::Formula(latex) => {
+                        let formula = div().text_size(look.size(share)).child(display_formula(
+                            latex,
+                            look.column,
+                            look.words,
+                        ));
+                        names::measure(formula, None, window, cx)
+                    }
+                    Body::Text(_) => size(px(0.), look.line_height(share)),
+                };
+                let said = self.said(share, 1., look, window, cx).w(width);
+                let all = names::measure(said, Some(width), window, cx);
+                (formula.width <= width && all.height <= height).then_some((
+                    share,
+                    all.height,
+                    formula.height,
+                ))
+            })
+        };
+
+        let end = text.left() + look.column.left + look.column.width;
+        let left = if *widest > end + px(8.) {
+            (end + GAP).max(*widest + FORMULA_GAP)
+        } else {
+            end + GAP
+        };
+        let beside = text.right() - left;
+        if beside >= LEAST_ROOM {
+            let width = WIDEST.min(beside - EDGE);
+            let (top, foot) = (seen.top() + EDGE, seen.bottom() - EDGE);
+            if let Some((share, height, first)) = fitting(width, foot - top) {
+                // Its first line, or its formula, is level with the words that point to it.
+                let top = (pointing.center().y - first / 2.)
+                    .min(foot - height)
+                    .max(top);
+                return Some(Laid {
+                    bounds: Bounds::new(point(left, top), size(width, height)),
+                    side: Where::Beside,
+                    share,
+                });
+            }
+        }
+
+        let around = ABOVE + BELOW;
+        let (under, over) = (
+            seen.bottom() - line.bottom() - px(8.),
+            line.top() - seen.top() - px(8.),
+        );
+        for (side, height) in [(Where::Foot, under), (Where::Top, over)] {
+            let Some((share, height, _)) = fitting(look.column.width, height - around) else {
+                continue;
+            };
+            let height = height + around;
+            let top = match side {
+                Where::Top => seen.top(),
+                Where::Foot | Where::Beside => seen.bottom() - height,
+            };
+            return Some(Laid {
+                bounds: Bounds::new(point(text.left(), top), size(text.size.width, height)),
+                side,
+                share,
+            });
+        }
+        None
+    }
+
+    fn element(&self, laid: Laid, opacity: f32, look: &CardLook, window: &Window, cx: &App) -> Div {
+        let said = self.said(laid.share, opacity, look, window, cx);
+        if laid.side == Where::Beside {
+            return said.w(laid.bounds.size.width);
+        }
+        let hairline = look.hairline.opacity(opacity);
+        div()
+            .w_full()
+            .h(laid.bounds.size.height)
+            .pt(ABOVE)
+            .pl(look.column.left)
+            .bg(look.paper.opacity(opacity))
+            .border_color(hairline)
+            .map(|card| match laid.side {
+                Where::Top => card.border_b_1(),
+                Where::Foot | Where::Beside => card.border_t_1(),
+            })
+            .child(said.w(look.column.width))
+    }
+}
+
+impl Laid {
+    /// The hairline from the top of the page that a thing beside the text hangs from.
+    fn rope(&self, seen: Bounds<Pixels>, color: Hsla, scale: f32) -> Option<Stroke> {
+        let foot = self.bounds.top() - px(6.);
+        (self.side == Where::Beside && foot - seen.top() > px(12.)).then(|| Stroke::Fill {
+            bounds: on_screen(
+                Bounds::from_corners(
+                    point(self.bounds.left(), seen.top()),
+                    point(self.bounds.left() + px(1.), foot),
+                ),
+                scale,
+            ),
+            color: color.opacity(0.5),
+        })
+    }
+}

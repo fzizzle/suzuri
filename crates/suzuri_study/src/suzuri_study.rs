@@ -20,7 +20,7 @@ mod tests;
 use command_palette_hooks::CommandPaletteFilter;
 use gpui::{App, actions};
 
-pub use read::{Formula, Mark, Name, Row, RowAt, Step, Study, read};
+pub use read::{Formula, Lean, Mark, Name, Place, Row, RowAt, Shown, Step, Study, read};
 
 actions!(
     study,
