@@ -402,12 +402,22 @@ pub fn page_in_sight(editor: &Entity<Editor>, cx: &App) -> Option<Bounds<Pixels>
     Page::new(editor, cx)?.seen()
 }
 
-/// The tinted boxes that were drawn last, an outer one before those in it.
+/// The tinted boxes that were drawn last, an outer one before those in it. Where other screens
+/// cover the page, only what is in sight of them.
 pub fn tinted_boxes(editor: &Entity<Editor>, cx: &App) -> Vec<TintedBox> {
-    editor
-        .read(cx)
-        .addon::<LivePreviewAddon>()
-        .map_or_else(Vec::new, |addon| addon.places.lock().drawn.boxes.clone())
+    let Some(addon) = editor.read(cx).addon::<LivePreviewAddon>() else {
+        return Vec::new();
+    };
+    let mut boxes = addon.places.lock().drawn.boxes.clone();
+    if reading::covered(addon) != [px(0.); 2]
+        && let Some(seen) = page_in_sight(editor, cx)
+    {
+        boxes.retain_mut(|tinted| {
+            tinted.bounds = tinted.bounds.intersect(&seen);
+            tinted.bounds.size.height > px(0.) && tinted.bounds.size.width > px(0.)
+        });
+    }
+    boxes
 }
 
 /// Goes into a tinted box, over all of it, and records where the box is drawn. `editor` draws the
