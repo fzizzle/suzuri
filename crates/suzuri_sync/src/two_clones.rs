@@ -106,7 +106,17 @@ impl Clones {
     }
 
     fn file(&self, clone: usize) -> String {
-        std::fs::read_to_string(self.note(clone)).expect("read")
+        let note = self.note(clone);
+        // Git takes a file away for a moment before it writes it anew.
+        for _ in 0..200 {
+            match std::fs::read_to_string(&note) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    std::thread::sleep(Duration::from_millis(5))
+                }
+                text => return text.expect("read"),
+            }
+        }
+        panic!("the note is gone");
     }
 
     fn write(&self, clone: usize, text: &str) {
