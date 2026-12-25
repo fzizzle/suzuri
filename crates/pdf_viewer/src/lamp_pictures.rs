@@ -9,8 +9,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use gpui::{
-    App, AppContext as _, Global, Hsla, ImageId, RenderImage, Rgba, Task, rgb, transparent_black,
-    white,
+    App, Global, Hsla, ImageId, RenderImage, Rgba, Task, rgb, transparent_black, white,
 };
 use image::{Frame, ImageBuffer};
 use theme::{Oklch, hsla_to_oklch, oklch_to_hsla};
@@ -40,10 +39,7 @@ pub enum PictureTone {
     /// Turned off, or at noon: everything is drawn as today.
     Original,
     /// Shaded daylight: drawings drop their white paper onto the toned ground.
-    ShadedDay {
-        sheet_paper: Hsla,
-        sheet_rim: Hsla,
-    },
+    ShadedDay { sheet_paper: Hsla, sheet_rim: Hsla },
     /// Night: drawings invert onto dark paper, photos are dimmed.
     Night {
         sheet_paper: Hsla,
@@ -420,7 +416,9 @@ fn lookup_or_queue(original: &Arc<RenderImage>, cx: &mut App) -> Lookup {
     });
 
     cx.update_global::<LampPictureCache, _>(|cache, _| {
-        cache.entries.insert(id, CacheEntry::Pending { _task: task });
+        cache
+            .entries
+            .insert(id, CacheEntry::Pending { _task: task });
     });
     Lookup::Pending
 }
@@ -700,13 +698,17 @@ mod tests {
                 (r - or).abs().max((g - og).abs()).max((b - ob).abs()) * 255.0
             })
             .fold(0.0f32, f32::max);
-        assert!(max_day_diff <= 1.0, "day differs on white by {max_day_diff}");
+        assert!(
+            max_day_diff <= 1.0,
+            "day differs on white by {max_day_diff}"
+        );
 
         for ground in DARK_GROUNDS {
             let paper = sample_sheet(&night, 30.0, 820.0, ground);
             assert_eq!(Rgba::from(paper), Rgba::from(Hsla::from(rgb(ground))));
 
-            let ink_contrast = calculate_contrast_ratio(sample_sheet(&night, 430.0, 25.0, ground), paper);
+            let ink_contrast =
+                calculate_contrast_ratio(sample_sheet(&night, 430.0, 25.0, ground), paper);
             assert!(ink_contrast > 7.0, "ink contrast too low: {ink_contrast}");
 
             let pale = hsla_to_oklch(sample_sheet(&night, 430.0, 65.0, ground));
@@ -718,7 +720,10 @@ mod tests {
             for (x, y) in [(180.0, 60.0), (180.0, 45.0)] {
                 let shown = sample_sheet(&night, x, y, ground);
                 let line_contrast = calculate_contrast_ratio(shown, paper);
-                assert!(line_contrast > 3.0, "line contrast too low: {line_contrast}");
+                assert!(
+                    line_contrast > 3.0,
+                    "line contrast too low: {line_contrast}"
+                );
                 let original_hue = hsla_to_oklch(sample_sheet(&page, x, y, 0xffffff)).hue;
                 let delta = (hsla_to_oklch(shown).hue - original_hue).abs();
                 let hue_shift = delta.min(360.0 - delta);

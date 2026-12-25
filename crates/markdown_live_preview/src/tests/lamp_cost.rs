@@ -163,7 +163,9 @@ async fn test_lamp_step_recolors_without_whole_note_passes(cx: &mut TestAppConte
         assert_eq!((scroll(&mut vault), length(&mut vault)), (place, long));
     }
 
-    drawn_in(&mut vault, |cx| GlobalTheme::update_theme(cx, original_theme));
+    drawn_in(&mut vault, |cx| {
+        GlobalTheme::update_theme(cx, original_theme)
+    });
 
     let (rewraps_after, emphasis_after, heading_after, decorations_after) = active(&mut vault)
         .read_with(vault.cx, |editor, cx| {

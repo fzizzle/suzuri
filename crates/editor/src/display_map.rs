@@ -6045,12 +6045,14 @@ pub mod tests {
         cx.update(|cx| init_test(cx, &|_| {}));
         let buffer = cx.update(|cx| MultiBuffer::build_simple("alpha beta gamma\n", cx));
         let font = font("Helvetica");
-        let map = cx.update(|cx| inlay_test_map(buffer.clone(), font, px(14.0), Some(px(200.0)), cx));
+        let map =
+            cx.update(|cx| inlay_test_map(buffer.clone(), font, px(14.0), Some(px(200.0)), cx));
 
         let key = HighlightKey::MarkdownLivePreview(1);
         let range = buffer.read_with(cx, |buffer, cx| {
             let snapshot = buffer.snapshot(cx);
-            snapshot.anchor_before(MultiBufferOffset(0))..snapshot.anchor_after(MultiBufferOffset(5))
+            snapshot.anchor_before(MultiBufferOffset(0))
+                ..snapshot.anchor_after(MultiBufferOffset(5))
         });
         let initial_style = HighlightStyle {
             color: Some(gpui::red()),
@@ -6060,7 +6062,11 @@ pub mod tests {
         let (ranges_ptr_before, rewraps_before) = map.update(cx, |map, cx| {
             map.highlight_text(key, vec![range], initial_style, false, cx);
             let snapshot = map.snapshot(cx);
-            let ptr = map.text_highlights(key).expect("highlight present").1.as_ptr();
+            let ptr = map
+                .text_highlights(key)
+                .expect("highlight present")
+                .1
+                .as_ptr();
             // Keep the snapshot alive so the outer HashMap Arc is shared.
             drop(snapshot);
             (ptr, map.rewrap_count(cx))

@@ -1089,13 +1089,7 @@ impl PdfViewer {
             // The outline is an overlay rather than a border on this div so
             // the page box keeps the exact size the rendered bitmap and the
             // selection highlights are positioned against.
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .border_1()
-                    .border_color(rim),
-            )
+            .child(div().absolute().inset_0().border_1().border_color(rim))
             .into_any_element()
     }
 

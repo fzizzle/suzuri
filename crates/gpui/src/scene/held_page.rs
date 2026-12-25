@@ -211,11 +211,15 @@ mod tests {
             let old_marks = scene
                 .quads
                 .iter()
-                .filter(|quad| quad.bounds.size.height < edge && is_old(quad.content_mask.bounds.bottom()))
+                .filter(|quad| {
+                    quad.bounds.size.height < edge && is_old(quad.content_mask.bounds.bottom())
+                })
                 .count();
             assert_eq!(old_marks, rows * MARKS_IN_A_ROW);
             assert_eq!(scene.polychrome_sprites.len(), 2);
-            assert!(is_old(scene.polychrome_sprites[1].content_mask.bounds.bottom()));
+            assert!(is_old(
+                scene.polychrome_sprites[1].content_mask.bounds.bottom()
+            ));
         });
 
         page.update(cx, |page, cx| {
