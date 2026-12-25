@@ -35,6 +35,7 @@ mod cover_rows;
 mod equation_numbers;
 mod font_spacing;
 mod literal_text;
+mod more_commands;
 mod number_check;
 mod open_row;
 mod pieces;
@@ -135,6 +136,9 @@ pub struct RenderedMath {
     /// The part of the picture behind the formula with its numbers. Only a
     /// display formula has an edge of the page to put them at.
     pub numbers: Option<NumbersPlace>,
+    /// Commands the engine did not know, each once with its leading `\`, drawn
+    /// in code letters where they stood.
+    pub unknown: Vec<String>,
 }
 
 impl RenderedMath {
@@ -180,11 +184,11 @@ fn render_weighted(
     theme: &MathTheme,
     weight_em: f64,
 ) -> Result<RenderedMath> {
-    let nodes = parse_to_draw(source)?;
-    let (root, display_list) = lay_out(&nodes, style, theme);
+    let read = read_to_draw(source)?;
+    let (root, display_list) = lay_out(&read.nodes, style, theme);
     let edge = EDGE_EM as f32;
     let split = match style {
-        MathStyle::Display => equation_numbers::split(&nodes, &root),
+        MathStyle::Display => equation_numbers::split(&read.nodes, &root),
         MathStyle::Inline => None,
     };
     let picture_width_em = display_list.width as f32 + 2.0 * edge;
@@ -200,17 +204,22 @@ fn render_weighted(
         depth_em: display_list.depth as f32 + edge,
         rows: rows_in_picture(source, &root, &display_list),
         first_row: relations::first_row(source, &root, &display_list),
+        unknown: read.unknown,
     })
 }
 
 /// A formula as it is parsed to be drawn.
 fn parse_to_draw(source: &str) -> Result<Vec<ParseNode>> {
-    let mut nodes = literal_text::parse(source)
+    read_to_draw(source).map(|read| read.nodes)
+}
+
+fn read_to_draw(source: &str) -> Result<literal_text::Read> {
+    let mut read = literal_text::read(source)
         .map_err(|error| anyhow::anyhow!("{}", error.message))
         .context("parsing LaTeX math")?;
-    font_spacing::space_operators_in_fonts(&mut nodes);
-    equation_numbers::set_apart(&mut nodes);
-    Ok(nodes)
+    font_spacing::space_operators_in_fonts(&mut read.nodes);
+    equation_numbers::set_apart(&mut read.nodes);
+    Ok(read)
 }
 
 fn lay_out(nodes: &[ParseNode], style: MathStyle, theme: &MathTheme) -> (LayoutBox, DisplayList) {

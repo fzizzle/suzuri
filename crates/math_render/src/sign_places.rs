@@ -148,6 +148,8 @@ pub(crate) struct DrawnSigns {
     pub rows: Vec<RowPlace>,
     /// Whether it is known of everything in the drawing what in the source draws it.
     pub is_all_known: bool,
+    /// Whether the formula held commands the engine did not know.
+    pub has_unknown: bool,
 }
 
 pub(crate) fn draw_signs(source: &str, style: MathStyle) -> Option<DrawnSigns> {
@@ -155,16 +157,16 @@ pub(crate) fn draw_signs(source: &str, style: MathStyle) -> Option<DrawnSigns> {
         style: style.into(),
         ..Default::default()
     };
-    let mut nodes = parse_apart(source)?;
-    let root = layout(&nodes, &options);
+    let mut read = read_apart(source)?;
+    let root = layout(&read.nodes, &options);
     let drawn = to_display_list(&root);
     let rows = row_places(source, &root, &drawn);
 
-    let mut signs = Signs::new(source, &mut nodes);
-    for node in &mut nodes {
+    let mut signs = Signs::new(source, &mut read.nodes);
+    for node in &mut read.nodes {
         signs.visit(node);
     }
-    let colored = to_display_list(&layout(&nodes, &options));
+    let colored = to_display_list(&layout(&read.nodes, &options));
     // A letter in a font of its own loses the font with the colour, so what was measured with the
     // colours only counts when the two do not have the same parts.
     let is_same_drawing = drawn.items.len() == colored.items.len()
@@ -182,6 +184,7 @@ pub(crate) fn draw_signs(source: &str, style: MathStyle) -> Option<DrawnSigns> {
     let known = places.iter().map(|sign| sign.items.len()).sum::<usize>();
     Some(DrawnSigns {
         is_all_known: is_same_drawing && known == drawn.items.len(),
+        has_unknown: !read.unknown.is_empty(),
         list: drawn,
         signs: places,
         rows,
@@ -195,6 +198,14 @@ fn parse_apart(source: &str) -> Option<Vec<Node>> {
     font_spacing::space_operators_in_fonts(&mut nodes);
     equation_numbers::set_apart(&mut nodes);
     Some(nodes)
+}
+
+fn read_apart(source: &str) -> Option<literal_text::Read> {
+    let text = format!("{}{source}", " ".repeat(SPACE_BEFORE));
+    let mut read = literal_text::read_in_place(&text).ok()?;
+    font_spacing::space_operators_in_fonts(&mut read.nodes);
+    equation_numbers::set_apart(&mut read.nodes);
+    Some(read)
 }
 
 /// A sign of the source, to which everything belongs that is drawn in its colour.
@@ -1145,8 +1156,16 @@ mod tests {
     }
 
     #[test]
+    fn a_click_on_an_unknown_command_leads_to_it() {
+        assert_eq!(
+            clicked(r"a + \foo{b} = 1", r"\foo", 0),
+            [r"a + ˇ\foo{b} = 1", r"a + \fooˇ{b} = 1"]
+        );
+    }
+
+    #[test]
     fn a_formula_that_is_not_drawn_has_no_places() {
-        for source in [r"\frac{a}{", r"\nosuchcommand{x}", "", " ", r"\quad"] {
+        for source in [r"\frac{a}{", r"\foo \frac{1}", "", " ", r"\quad"] {
             assert_eq!(
                 source_position(source, MathStyle::Inline, 0.1, 0.1),
                 None,

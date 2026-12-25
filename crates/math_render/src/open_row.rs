@@ -225,6 +225,9 @@ pub fn draw_row(
         };
         let source = format!("{head}{body} {closing}{line_break}{tail}");
         let drawn = draw_signs(&source, MathStyle::Display)?;
+        if drawn.has_unknown {
+            return None;
+        }
         let place = match kind {
             RowKind::Single => None,
             _ => Some(*drawn.rows.first()?),
@@ -1168,6 +1171,18 @@ mod tests {
         ] {
             assert!(rows_to_open(source).is_some(), "{source}");
         }
+    }
+
+    #[test]
+    fn a_half_typed_command_does_not_draw() {
+        let theme = MathTheme::default();
+        assert!(draw_row(r"&= \fra", RowKind::Aligned, None, None, &theme).is_none());
+        assert!(draw_row(r"&= \foo + 1", RowKind::Aligned, None, Some(11), &theme).is_none());
+        assert!(draw_row(r"a + \foo", RowKind::Single, None, None, &theme).is_none());
+        // With the cursor at the end of `\fra`, the unfinished word is left out rather than drawn
+        // as code letters.
+        let half = draw(r"&= \fra", Some(7));
+        assert_eq!(half.svg(None).0, draw("&= ", Some(3)).svg(None).0);
     }
 
     #[test]
