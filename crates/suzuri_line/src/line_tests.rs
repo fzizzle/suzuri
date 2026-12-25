@@ -55,6 +55,7 @@ impl Desk {
             theme_settings::init(theme::LoadThemes::JustBase, cx);
             editor::init(cx);
             markdown_live_preview::init(cx);
+            image_viewer::init(cx);
             crate::init(cx);
             let keys = settings::KeymapFile::load_asset_allow_partial_failure(
                 settings::DEFAULT_KEYMAP_PATH,
@@ -571,4 +572,133 @@ async fn test_a_file_that_is_no_note(cx: &mut TestAppContext) {
     cx.simulate_input("zeppelin");
     wait(100, cx);
     assert_eq!(desk.found(cx), ["zeppelin old", "zeppelin list"]);
+}
+
+#[gpui::test]
+async fn test_a_picture_opens_as_it_does_elsewhere(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(4, 3, image::Rgba([200, 30, 30, 255]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .expect("it is a picture");
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="3"></svg>"#;
+    for (name, content) in [
+        ("zeppelin.png", png.into_inner()),
+        ("airship.svg", svg.into()),
+    ] {
+        let path = Path::new(path!("/course/Heat")).join(name);
+        desk.file_system.insert_file(path, content).await;
+    }
+    wait(3000, cx);
+    desk.open_note(cx).await;
+    // A drawing in letters opens as these, as it does from the finder and from the list of files.
+    for (typed, name, is_picture) in [
+        ("zeppelin", "Heat/zeppelin.png", true),
+        ("airship", "Heat/airship.svg", false),
+    ] {
+        open_line(cx);
+        cx.simulate_input(typed);
+        press("enter", cx);
+        wait(700, cx);
+        assert!(desk.line(cx).is_none());
+        cx.update(|window, cx| {
+            let workspace = desk.workspace.read(cx);
+            let open = open_file(workspace, cx).expect("something is open");
+            assert!(open.ends_with(name), "{open:?}");
+            let picture = workspace.active_item_as::<image_viewer::ImageView>(cx);
+            assert_eq!(picture.is_some(), is_picture, "{name}");
+            let item = workspace.active_item(cx).expect("something is open");
+            assert!(item.item_focus_handle(cx).contains_focused(window, cx));
+        });
+    }
+}
+
+#[gpui::test]
+async fn test_control_and_enter_open_it_beside(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let long = (1..200).map(|line| format!("Line {line}.\n\n"));
+    let long = long.collect::<String>() + "The zeppelin is light.\n\nThe end.\n";
+    for (name, text) in [
+        ("Long.md", long.as_str()),
+        ("masts.txt", "one\ntwo\nthree\n"),
+    ] {
+        let path = Path::new(path!("/course/Heat")).join(name);
+        desk.file_system.insert_file(path, text.into()).await;
+    }
+    wait(3000, cx);
+    let note = desk.open_note(cx).await;
+    let was = before(&note, cx);
+    let panes = |cx: &mut VisualTestContext| {
+        desk.workspace
+            .read_with(cx, |workspace, _| workspace.panes().len())
+    };
+    let open = |cx: &mut VisualTestContext| {
+        desk.workspace.read_with(cx, |workspace, cx| {
+            workspace.active_item_as::<Editor>(cx).expect("a text")
+        })
+    };
+
+    // A place in a note.
+    open_line(cx);
+    cx.simulate_input("zeppelin");
+    wait(700, cx);
+    press("secondary-enter", cx);
+    wait(3000, cx);
+    assert!(desk.line(cx).is_none());
+    assert_eq!(panes(cx), 2);
+    let there = open(cx);
+    assert_ne!(there, note);
+    cx.update(|window, cx| {
+        assert!(there.focus_handle(cx).is_focused(window));
+        let place = there.read(cx).selections.newest_anchor().head();
+        let snapshot = there.read(cx).buffer().read(cx).snapshot(cx);
+        let start = place.to_offset(&snapshot).0;
+        assert!(there.read(cx).text(cx)[start..].starts_with("The zeppelin"));
+        let line = markdown_live_preview::drawn_line(&there, place, window, cx);
+        let line = line.expect("it is in sight");
+        let page = there.read(cx).drawn_text().expect("it is drawn").bounds();
+        assert!(line.top() > page.top() && line.bottom() < page.bottom());
+        let left = note.read(cx).drawn_text().expect("it is drawn").bounds();
+        assert!(left.right() <= page.left(), "it is at the right");
+    });
+    let after = before(&note, cx);
+    assert_eq!((&after.text, after.cursor), (&was.text, was.cursor));
+    assert_eq!(after.scrolled, was.scrolled);
+    // The page is closed again.
+    let line_at = |row, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            let snapshot = note.read(cx).buffer().read(cx).snapshot(cx);
+            let place = snapshot.anchor_before(TextPoint::new(row, 0));
+            markdown_live_preview::drawn_line(&note, place, window, cx).expect("it is drawn")
+        })
+    };
+    let (above, below) = (line_at(0, cx), line_at(8, cx));
+    assert!(below.top() - above.top() < px(330.), "{above:?} {below:?}");
+
+    // A file, and a line of it, before there is an answer.
+    open_line(cx);
+    cx.simulate_input("masts:2");
+    cx.simulate_keystrokes("secondary-enter");
+    wait(1000, cx);
+    assert_eq!(panes(cx), 3);
+    let text = open(cx);
+    assert_eq!(before(&text, cx).text, "one\ntwo\nthree\n");
+    assert_eq!(before(&text, cx).cursor, TextPoint::new(1, 0));
+
+    // A wish is granted as it is by Enter.
+    desk.open_note(cx).await;
+    let note = open(cx);
+    let width = before(&note, cx).width;
+    let letters = before(&note, cx).letters;
+    open_line(cx);
+    cx.simulate_input("larger letters");
+    wait(300, cx);
+    press("secondary-enter", cx);
+    wait(300, cx);
+    assert!(before(&note, cx).letters > letters);
+    press("escape", cx);
+    wait(700, cx);
+    assert_eq!(before(&note, cx).letters, letters);
+    assert_eq!(before(&note, cx).width, width);
+    assert_eq!(panes(cx), 3);
 }

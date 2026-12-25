@@ -9,7 +9,7 @@ use std::{
 };
 
 use collections::HashMap;
-use editor::{Editor, EditorEvent, HighlightKey};
+use editor::{Editor, EditorEvent, HighlightKey, scroll::Autoscroll};
 use fs::Fs;
 use gpui::{
     AnyElement, App, AppContext as _, AvailableSpace, Bounds, ContentMask, Context, DismissEvent,
@@ -89,6 +89,14 @@ const LAST_PLACES: usize = 4;
 /// Pieces that are typeset beside those that are shown, for the next press of Down.
 const TYPESET_AHEAD: usize = 8;
 
+/// Where what was chosen opens.
+#[derive(Clone, Copy, PartialEq)]
+enum Opens {
+    Here,
+    /// At the right of the note, which stays.
+    Beside,
+}
+
 enum Phase {
     Open,
     /// The page closes over the line.
@@ -137,7 +145,7 @@ pub struct TheLine {
     /// What may be told too early.
     waiting: Option<(Reply, Vec<Row>)>,
     /// Enter was pressed before there was an answer.
-    is_confirmed: bool,
+    is_confirmed: Option<Opens>,
     is_asking: bool,
     asking: Option<Task<()>>,
     /// What was chosen is being opened.
@@ -233,7 +241,7 @@ impl TheLine {
             first: 0,
             fitting: 0,
             waiting: None,
-            is_confirmed: false,
+            is_confirmed: None,
             is_asking: false,
             asking: None,
             going: None,
@@ -287,7 +295,7 @@ impl TheLine {
         if !matches!(self.phase, Phase::Open) {
             return;
         }
-        self.is_confirmed = false;
+        self.is_confirmed = None;
         self.going = None;
         self.waiting = None;
         self.read_wish(window, cx);
@@ -381,7 +389,7 @@ impl TheLine {
             let is_open = reply.0.is_open();
             let shown = this.update_in(cx, |this, window, cx| {
                 this.is_asking = false;
-                if is_open && !this.is_confirmed {
+                if is_open && this.is_confirmed.is_none() {
                     this.show_names(&reply.0, cx);
                     this.waiting = Some(reply);
                 } else {
@@ -421,8 +429,10 @@ impl TheLine {
         self.said = reply.answer.said;
         self.asked = reply.answer.asked;
         self.set_rows(rows, cx);
-        if std::mem::take(&mut self.is_confirmed) && self.said.is_none() {
-            self.go(0, window, cx);
+        if let Some(opens) = self.is_confirmed.take()
+            && self.said.is_none()
+        {
+            self.go(0, opens, window, cx);
         }
     }
 
@@ -522,6 +532,19 @@ impl TheLine {
     }
 
     fn confirm(&mut self, _: &menu::Confirm, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm_in(Opens::Here, window, cx);
+    }
+
+    fn confirm_beside(
+        &mut self,
+        _: &menu::SecondaryConfirm,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.confirm_in(Opens::Beside, window, cx);
+    }
+
+    fn confirm_in(&mut self, opens: Opens, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.phase, Phase::Open) {
             return;
         }
@@ -534,16 +557,16 @@ impl TheLine {
             let has_name = !reply.0.names.is_empty();
             self.show(reply, window, cx);
             if has_name {
-                self.go(self.chosen, window, cx);
+                self.go(self.chosen, opens, window, cx);
             }
             self.tick_soon(window, cx);
             return;
         }
         if self.is_asking {
-            self.is_confirmed = true;
+            self.is_confirmed = Some(opens);
             return;
         }
-        self.go(self.chosen, window, cx);
+        self.go(self.chosen, opens, window, cx);
     }
 
     fn confirm_wish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -628,10 +651,15 @@ impl TheLine {
         }
     }
 
-    fn go(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn go(&mut self, index: usize, opens: Opens, window: &mut Window, cx: &mut Context<Self>) {
         let Some(row) = self.rows.get(index) else {
             return;
         };
+        if opens == Opens::Beside {
+            let target = row.target.clone();
+            self.go_beside(target, window, cx);
+            return;
+        }
         let row_y = self
             .row_glides
             .get(&row.key)
@@ -656,8 +684,9 @@ impl TheLine {
             }
             Target::NewNote(name) => {
                 let name = name.clone();
-                self.workspace
-                    .update(cx, |workspace, cx| new_note(workspace, &name, window, cx))
+                self.workspace.update(cx, |workspace, cx| {
+                    new_note(workspace, &name, Opens::Here, window, cx)
+                })
             }
         };
         let Some(opened) = opened.log_err() else {
@@ -686,6 +715,45 @@ impl TheLine {
             })
             .log_err();
         }));
+    }
+
+    /// The page closes first, while it is as wide as it was when it opened. What is found has no way
+    /// to go there: it comes in on a page of its own.
+    fn go_beside(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        self.end(window, cx);
+        let opened = self.workspace.update(cx, |workspace, cx| match &target {
+            Target::Place { path, .. } | Target::File { path, .. } => {
+                workspace.split_abs_path(path.to_path_buf(), true, window, cx)
+            }
+            Target::NewNote(name) => new_note(workspace, name, Opens::Beside, window, cx),
+        });
+        let Some(opened) = opened.log_err() else {
+            return;
+        };
+        let (workspace, asked) = (self.workspace.clone(), self.asked.clone());
+        // The line is gone by then.
+        window
+            .spawn(cx, async move |cx| {
+                let opened = opened.await.notify_workspace_async_err(workspace, cx);
+                let Some(text) = opened.and_then(|item| item.downcast::<Editor>()) else {
+                    return;
+                };
+                cx.update(|window, cx| match target {
+                    Target::Place { source, start, .. } => {
+                        let place = go_to(&text, &source, start, window, cx);
+                        shine(&text, place, &asked, window, cx);
+                        text.update(cx, |text, cx| {
+                            text.request_autoscroll(Autoscroll::center(), cx)
+                        });
+                    }
+                    Target::File {
+                        place: Some(place), ..
+                    } => go_to_line(&text, place, window, cx),
+                    Target::File { place: None, .. } | Target::NewNote(_) => {}
+                })
+                .log_err();
+            })
+            .detach();
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -994,6 +1062,7 @@ impl TheLine {
             .h((font_size * QUESTION_LINE).round())
             .line_height((font_size * QUESTION_LINE).round())
             .on_action(cx.listener(Self::confirm))
+            .on_action(cx.listener(Self::confirm_beside))
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::move_up))
             .on_action(cx.listener(Self::move_down))
@@ -1163,7 +1232,9 @@ impl TheLine {
             .debug_selector(move || format!("{ROW}-{index}"))
             .occlude()
             .w(page.size.width)
-            .on_click(cx.listener(move |this, _, window, cx| this.go(index, window, cx)))
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.go(index, Opens::Here, window, cx)),
+            )
             .into_any_element()
     }
 
@@ -1343,12 +1414,7 @@ impl Render for TheLine {
     }
 }
 
-fn go_to_line(
-    text: &Entity<Editor>,
-    place: TypedPlace,
-    window: &mut Window,
-    cx: &mut Context<TheLine>,
-) {
+fn go_to_line(text: &Entity<Editor>, place: TypedPlace, window: &mut Window, cx: &mut App) {
     text.update(cx, |text, cx| {
         let Some(buffer) = text.buffer().read(cx).as_singleton() else {
             return;
@@ -1431,6 +1497,7 @@ fn shine(
 fn new_note(
     workspace: &mut Workspace,
     name: &str,
+    opens: Opens,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Task<anyhow::Result<Box<dyn ItemHandle>>> {
@@ -1471,8 +1538,9 @@ fn new_note(
             made.await?;
         }
         workspace
-            .update_in(cx, |workspace, window, cx| {
-                workspace.open_path(path, None, true, window, cx)
+            .update_in(cx, |workspace, window, cx| match opens {
+                Opens::Here => workspace.open_path(path, None, true, window, cx),
+                Opens::Beside => workspace.split_path(path, window, cx),
             })?
             .await
     })

@@ -327,6 +327,13 @@ impl Stage {
             self.press("escape")?;
             self.wait(600)?;
         }
+        self.dispatch(suzuri_line::Open)?;
+        self.wait(500)?;
+        self.type_text("how stiff is the rod")?;
+        self.wait(700)?;
+        self.press("ctrl-enter")?;
+        self.wait(1200)?;
+        self.shot("beside")?;
         Ok(())
     }
 
