@@ -1699,6 +1699,12 @@ async fn test_a_long_note_name_stays_inside_the_window(cx: &mut TestAppContext) 
             text.into(),
         )
         .await;
+    // A long heading, over a piece of a page.
+    let text = "## The floor joist of the old brick kiln under a load that is the same on every \
+        metre of its span\n\nThe fennel stands alone.\n";
+    desk.file_system
+        .insert_file(Path::new(path!("/course/Joist.md")), text.into())
+        .await;
     // A heading with nothing under it is a row of its own.
     desk.file_system
         .insert_file(Path::new(path!("/course/Husks.md")), "## Walnut\n".into())
@@ -1711,7 +1717,7 @@ async fn test_a_long_note_name_stays_inside_the_window(cx: &mut TestAppContext) 
         cx.simulate_resize(size(width, px(900.)));
         wait(300, cx);
         // A heading, and a piece of a page under it.
-        for typed in ["marzipan", "quince"] {
+        for typed in ["marzipan", "quince", "fennel"] {
             ask(&desk, typed, cx);
             let row = cx.debug_bounds("the-line-row-0").expect("it is found");
             let whence = cx
@@ -1724,7 +1730,7 @@ async fn test_a_long_note_name_stays_inside_the_window(cx: &mut TestAppContext) 
             // Shortened, and not broken into lines. In the margin the folder, the note and for a
             // piece its heading stand under each other, and over the row they are one line.
             let lines = match (width == px(1400.), typed) {
-                (true, "quince") => 3.,
+                (true, "quince" | "fennel") => 3.,
                 (true, _) => 2.,
                 (false, _) => 1.,
             };

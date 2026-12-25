@@ -6,8 +6,11 @@ use std::{path::Path, sync::Arc};
 use anyhow::Context as _;
 use fs::CreateOptions;
 use gpui::{Context, Task, Window};
-use util::rel_path::RelPath;
+use util::{ResultExt as _, rel_path::RelPath};
 use workspace::{ItemHandle, OpenOptions, OpenVisible, Workspace};
+
+/// What is said when a note cannot be made.
+pub(crate) const NOT_MADE: &str = "No new note could be made beside this one.";
 
 /// Makes a note of this name beside `note` and opens it. One that is there stays as it is.
 pub(crate) fn new_note(
@@ -24,12 +27,18 @@ pub(crate) fn new_note(
     });
     let fs = workspace.project().read(cx).fs().clone();
     cx.spawn_in(window, async move |workspace, cx| {
-        let path = path?;
-        let kept = CreateOptions {
-            overwrite: false,
-            ignore_if_exists: true,
+        let made = async {
+            let path = path?;
+            let kept = CreateOptions {
+                overwrite: false,
+                ignore_if_exists: true,
+            };
+            fs.create_file(&path, kept).await?;
+            anyhow::Ok(path)
         };
-        fs.create_file(&path, kept).await?;
+        let Some(path) = made.await.log_err() else {
+            anyhow::bail!(NOT_MADE);
+        };
         workspace
             .update_in(cx, |workspace, window, cx| {
                 if is_in_split {
