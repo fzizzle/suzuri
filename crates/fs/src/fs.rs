@@ -1,6 +1,8 @@
+mod change_places; // SUZURI
 pub mod fs_watcher;
 mod git_clone_progress;
 
+pub use change_places::{label_beside, path_beside, process_beside}; // SUZURI
 use parking_lot::Mutex;
 use slotmap::{KeyData, SlotMap};
 use std::ffi::OsString;
@@ -157,6 +159,22 @@ pub trait Fs: Send + Sync {
     async fn atomic_write(&self, path: PathBuf, text: String) -> Result<()>;
     async fn save(&self, path: &Path, text: &Rope, line_ending: LineEnding) -> Result<()>;
     async fn write(&self, path: &Path, content: &[u8]) -> Result<()>;
+    // SUZURI: begin. See `change_places.rs`.
+    /// Makes a file that is not there yet and flushes it to the disk. With the rights and extended
+    /// attributes of `like`, or not at all: None if it cannot have them, or if no file can be made
+    /// there. An error if `like` itself must not be written.
+    async fn write_beside(
+        &self,
+        path: &Path,
+        like: Option<&Path>,
+        content: &[u8],
+    ) -> io::Result<Option<MTime>>;
+    /// Not every disk can do it.
+    async fn change_places(&self, one: &Path, other: &Path) -> io::Result<()>;
+    /// Writes over a file that is there, and flushes it to the disk.
+    async fn overwrite(&self, path: &Path, content: &[u8]) -> io::Result<MTime>;
+    async fn read_with_mtime(&self, path: &Path) -> io::Result<(Vec<u8>, MTime)>;
+    // SUZURI: end
     async fn canonicalize(&self, path: &Path) -> Result<PathBuf>;
     async fn is_file(&self, path: &Path) -> bool;
     async fn is_dir(&self, path: &Path) -> bool;
@@ -1176,6 +1194,34 @@ impl Fs for RealFs {
             .await
     }
 
+    // SUZURI: begin
+    async fn write_beside(
+        &self,
+        path: &Path,
+        like: Option<&Path>,
+        content: &[u8],
+    ) -> io::Result<Option<MTime>> {
+        let (path, content) = (path.to_owned(), content.to_owned());
+        let like = like.map(Path::to_owned);
+        smol::unblock(move || change_places::write_beside(&path, like.as_deref(), &content)).await
+    }
+
+    async fn change_places(&self, one: &Path, other: &Path) -> io::Result<()> {
+        let (one, other) = (one.to_owned(), other.to_owned());
+        smol::unblock(move || change_places::change_places(&one, &other)).await
+    }
+
+    async fn overwrite(&self, path: &Path, content: &[u8]) -> io::Result<MTime> {
+        let (path, content) = (path.to_owned(), content.to_owned());
+        smol::unblock(move || change_places::overwrite(&path, &content)).await
+    }
+
+    async fn read_with_mtime(&self, path: &Path) -> io::Result<(Vec<u8>, MTime)> {
+        let path = path.to_owned();
+        smol::unblock(move || change_places::read_with_mtime(&path)).await
+    }
+    // SUZURI: end
+
     async fn canonicalize(&self, path: &Path) -> Result<PathBuf> {
         let path = path.to_owned();
         self.executor
@@ -1620,6 +1666,8 @@ struct FakeFsState {
     // rather than its path: a file created in place of a removed one is unlocked.
     file_locks: std::collections::HashMap<u64, FakeFileLockHolders>,
     file_lock_waiters: Vec<futures::channel::oneshot::Sender<()>>,
+    cannot_change_places: bool, // SUZURI
+    is_full: bool,              // SUZURI
 }
 
 #[cfg(feature = "test-support")]
@@ -2091,6 +2139,12 @@ impl fs_watcher::WatchBackend for FakeWatchBackend {
 pub static FS_DOT_GIT: std::sync::LazyLock<&'static OsStr> =
     std::sync::LazyLock::new(|| OsStr::new(".git"));
 
+// SUZURI
+#[cfg(feature = "test-support")]
+fn not_found(error: anyhow::Error) -> io::Error {
+    io::Error::new(io::ErrorKind::NotFound, error)
+}
+
 #[cfg(feature = "test-support")]
 impl FakeFs {
     /// We need to use something large enough for Windows and Unix to consider this a new file.
@@ -2122,6 +2176,8 @@ impl FakeFs {
             case_sensitive: true,
             file_locks: Default::default(),
             file_lock_waiters: Vec::new(),
+            cannot_change_places: false, // SUZURI
+            is_full: false,              // SUZURI
         }));
         let native_watcher = fs_watcher::OsWatcher::with_backend(
             fs_watcher::OsWatcherKind::Native,
@@ -2269,6 +2325,34 @@ impl FakeFs {
         }
         inner(self, path.as_ref(), new_content, recreate_inode)
     }
+
+    // SUZURI: begin
+    /// As on a disk where two files cannot change places.
+    pub fn set_cannot_change_places(&self, cannot_change_places: bool) {
+        self.state.lock().cannot_change_places = cannot_change_places;
+    }
+
+    /// Nothing can be written then.
+    pub fn set_full(&self, is_full: bool) {
+        self.state.lock().is_full = is_full;
+    }
+
+    fn write_unless_full(&self, path: &Path, content: &[u8]) -> io::Result<()> {
+        if self.state.lock().is_full {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
+        self.write_file_internal(path, content.to_vec(), false)
+            .map_err(not_found)
+    }
+
+    fn mtime_of(&self, path: &Path) -> io::Result<MTime> {
+        let mut state = self.state.lock();
+        match state.entry(path).map_err(not_found)? {
+            FakeFsEntry::File { mtime, .. } => Ok(*mtime),
+            _ => Err(io::Error::other("this is not a file")),
+        }
+    }
+    // SUZURI: end
 
     pub fn read_file_sync(&self, path: impl AsRef<Path>) -> Result<Vec<u8>> {
         let path = path.as_ref();
@@ -3606,6 +3690,61 @@ impl Fs for FakeFs {
         self.write_file_internal(path, content.to_vec(), false)?;
         Ok(())
     }
+
+    // SUZURI: begin
+    async fn write_beside(
+        &self,
+        path: &Path,
+        like: Option<&Path>,
+        content: &[u8],
+    ) -> io::Result<Option<MTime>> {
+        self.simulate_random_delay().await;
+        let path = normalize_path(path);
+        if like.is_some() && self.state.lock().cannot_change_places {
+            return Ok(None);
+        }
+        if self.path_exists(&path) {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        self.write_unless_full(&path, content)?;
+        self.mtime_of(&path).map(Some)
+    }
+
+    async fn change_places(&self, one: &Path, other: &Path) -> io::Result<()> {
+        self.simulate_random_delay().await;
+        let (one, other) = (normalize_path(one), normalize_path(other));
+        let mut state = self.state.lock();
+        if state.cannot_change_places {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        let mut entry = |path: &Path| state.entry(path).cloned().map_err(not_found);
+        let (first, second) = (entry(&one)?, entry(&other)?);
+        *state.entry(&one).map_err(not_found)? = second;
+        *state.entry(&other).map_err(not_found)? = first;
+        state.emit_event([
+            (one.clone(), Some(PathEventKind::Removed)),
+            (other.clone(), Some(PathEventKind::Created)),
+            (other, Some(PathEventKind::Removed)),
+            (one, Some(PathEventKind::Created)),
+        ]);
+        Ok(())
+    }
+
+    async fn overwrite(&self, path: &Path, content: &[u8]) -> io::Result<MTime> {
+        self.simulate_random_delay().await;
+        let path = normalize_path(path);
+        self.mtime_of(&path)?;
+        self.write_unless_full(&path, content)?;
+        self.mtime_of(&path)
+    }
+
+    async fn read_with_mtime(&self, path: &Path) -> io::Result<(Vec<u8>, MTime)> {
+        self.simulate_random_delay().await;
+        let path = normalize_path(path);
+        let content = self.read_file_sync(&path).map_err(not_found)?;
+        Ok((content, self.mtime_of(&path)?))
+    }
+    // SUZURI: end
 
     async fn canonicalize(&self, path: &Path) -> Result<PathBuf> {
         let path = normalize_path(path);
