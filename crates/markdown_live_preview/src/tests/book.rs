@@ -824,3 +824,78 @@ async fn test_a_cut_formula_is_one_row_of_the_note(cx: &mut TestAppContext) {
     }
     assert_eq!(seen, [None, Some(cut.picture.size)]);
 }
+
+/// A layer has a formula typeset while the page stands in the middle of a tall callout, and then
+/// one is typeset that makes the note above longer. No frame shows the page elsewhere.
+#[gpui::test]
+async fn test_no_frame_jumps_when_formulas_are_typeset(cx: &mut TestAppContext) {
+    let lines = |what: &str, before: &str| {
+        (0..40)
+            .map(|line| format!("{before}The {what} has a line {line}.\n{before}\n"))
+            .collect::<String>()
+    };
+    let note = format!(
+        "# Pipes\n\n{}> [!note] Tall\n{}\n{}",
+        lines("start", ""),
+        lines("box", "> "),
+        lines("end", ""),
+    );
+    let mut vault = open(cx, &note, 1000.).await;
+    let editor = active(&mut vault);
+    let callout = anchors(&mut vault, "[!note] Tall");
+    editor.update_in(vault.cx, |editor, window, cx| {
+        let map = editor.display_snapshot(cx);
+        let row = callout.start.to_display_point(&map).row();
+        editor.set_scroll_position(point(0., f64::from(row.0) + 30.), window, cx);
+    });
+    frames(&mut vault);
+    let place = |vault: &mut Vault| {
+        let lines = (0..40).map(|line| format!("The box has a line {line}."));
+        lines
+            .filter_map(|line| {
+                let range = anchors(vault, &line);
+                let editor = active(vault);
+                vault.cx.update(|_, cx| {
+                    let thing = thing_containing(&editor, range, cx)?;
+                    Some(bounds_of(&editor, &thing, cx)?.bottom())
+                })
+            })
+            .nth(3)
+    };
+    let before = place(&mut vault).expect("the line is drawn");
+    let above = anchors(&mut vault, "The start has a line 3.");
+    for is_longer in [false, true] {
+        if is_longer {
+            // Not from inside the window, as when a formula was typeset.
+            TestAppContext::update(vault.cx, |cx| {
+                crate::reading::hold_page(&editor, cx, |editor, cx| {
+                    let block = BlockProperties {
+                        placement: BlockPlacement::Above(above.start),
+                        height: Some(4),
+                        style: BlockStyle::Fixed,
+                        render: Arc::new(|_| gpui::Empty.into_any_element()),
+                        priority: 0,
+                    };
+                    editor.insert_blocks([block], None, cx);
+                });
+            });
+        } else {
+            editor.update(vault.cx, |editor, cx| {
+                let latex = r"\frac{a}{b}".into();
+                crate::set_layer_formulas(editor, crate::LayerOwner::Voice, &[], &[latex], cx);
+            });
+        }
+        for frame_number in 0..12 {
+            vault.cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            let now = place(&mut vault).expect("the line is drawn");
+            assert!(
+                (now - before).abs() <= px(1.),
+                "{is_longer}, frame {frame_number}: {now}, not {before}"
+            );
+            vault.cx.update(|window, cx| window.simulate_next_frame(cx));
+        }
+    }
+}

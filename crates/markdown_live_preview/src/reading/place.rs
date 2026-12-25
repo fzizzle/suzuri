@@ -56,7 +56,12 @@ impl Place {
     }
 
     /// Puts the text back to where it was.
-    pub(super) fn restore(self, editor: &mut Editor, window: &Window, cx: &mut Context<Editor>) {
+    pub(super) fn restore(
+        self,
+        editor: &mut Editor,
+        window: &mut Window,
+        cx: &mut Context<Editor>,
+    ) {
         if let Some((line, below)) = book::line_beside(editor, &self.text, cx) {
             editor.scroll_text_to_window_y(line, self.y - below, cx);
             return;
@@ -67,7 +72,18 @@ impl Place {
             position_in_body(editor, point, &snapshot)?;
             Some(screen_y(editor, self.text, window, cx)?.start - widget_top)
         });
-        editor.scroll_text_to_window_y(self.text, self.y - inside_widget.unwrap_or_default(), cx);
+        let y = self.y - inside_widget.unwrap_or_default();
+        // The editor puts nothing above its top, where the widget begins that the text is in.
+        let is_above = editor.last_bounds().is_some_and(|bounds| y < bounds.top());
+        let map = editor.display_snapshot(cx);
+        if inside_widget.is_some()
+            && is_above
+            && let Some(widget) = editor.window_y_of_text(self.text, &map, window, cx)
+        {
+            scroll_by(editor, widget.start - y, window, cx);
+            return;
+        }
+        editor.scroll_text_to_window_y(self.text, y, cx);
     }
 }
 
@@ -94,11 +110,15 @@ pub(crate) fn hold_page(
                         (*movement == addon.reading.movements).then(|| place.clone())
                     });
                     let place = held.or_else(|| Place::take(editor, window, cx));
+                    let rows = editor.display_snapshot(cx).rows_id();
                     if let Some(change) = change.take() {
                         change(editor, cx);
                     }
                     if let Some(place) = place {
-                        place.clone().restore(editor, window, cx);
+                        // What is measured later is seen to by `keep`.
+                        if editor.display_snapshot(cx).rows_id() != rows {
+                            place.clone().restore(editor, window, cx);
+                        }
                         keep(Some(place.clone()), editor, window, cx);
                         hold(place, editor, window, cx);
                     }
