@@ -15,6 +15,9 @@ use workspace::{
     item::{Item as _, SerializableItem as _},
 };
 
+mod two_pens;
+mod ways_to_lose;
+
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(1000);
 /// By now a change from somewhere else is told or mended.
 const SETTLED: Duration = Duration::from_secs(3);

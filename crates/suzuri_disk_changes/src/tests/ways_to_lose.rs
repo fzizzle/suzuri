@@ -1,0 +1,791 @@
+//! The ways in which a text can get lost when a note is written in on two computers, tried with a
+//! real page. `two_pens.rs` says what lost means.
+//!
+//! A test whose name begins with `today_` shows something that is lost now. It says what happens
+//! and not what should: when the program is mended, it fails, and has to be turned round.
+
+use super::*;
+use std::sync::atomic::AtomicUsize;
+
+const PATH: &str = path!("/notes/note.md");
+
+fn is_told_in_any_way(
+    workspace: &Entity<Workspace>,
+    editor: &Entity<Editor>,
+    cx: &VisualTestContext,
+) -> bool {
+    is_told(workspace, editor, cx) || is_said_to_be_mended(workspace, editor, cx)
+}
+
+/// By now what was said about a note is gone from the screen.
+fn forget_what_was_said(cx: &VisualTestContext) {
+    wait(Duration::from_secs(15), cx);
+}
+
+fn redo(editor: &Entity<Editor>, cx: &mut VisualTestContext) {
+    editor.update_in(cx, |editor, window, cx| {
+        editor.redo(&Default::default(), window, cx)
+    });
+    cx.run_until_parked();
+}
+
+/// The student takes back a last word, and the page takes back what came from the other computer
+/// after it. The next save writes that over the file.
+#[gpui::test]
+async fn today_undo_takes_out_what_the_other_pen_wrote(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let cx = &mut cx;
+    write(&editor, "First.", "Mine.", cx);
+    wait(SETTLED, cx);
+    let theirs = page(&editor, cx).replace("Fourth.", "Theirs.");
+    write_elsewhere(&fs, &theirs, cx).await;
+    wait(SETTLED, cx);
+    assert_eq!(page(&editor, cx), theirs);
+    assert!(!is_told_in_any_way(&workspace, &editor, cx));
+
+    undo(&editor, cx);
+    assert!(page(&editor, cx).contains("Mine."), "not the last word");
+    assert!(!page(&editor, cx).contains("Theirs."));
+    assert!(
+        !is_told_in_any_way(&workspace, &editor, cx),
+        "nobody says so"
+    );
+    write(&editor, "Second.", "More.", cx);
+    redo(&editor, cx);
+    wait(SETTLED, cx);
+    assert!(!page(&editor, cx).contains("Theirs."));
+    assert!(!file(&fs).await.contains("Theirs."), "and it is saved");
+    assert!(!is_told_in_any_way(&workspace, &editor, cx));
+}
+
+/// After a join it is said, but Redo has it only until the next letter.
+#[gpui::test]
+async fn today_what_undo_takes_out_of_a_join_is_gone_with_the_next_letter(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let cx = &mut cx;
+    write(&editor, "First.", "Mine.", cx);
+    write_elsewhere(&fs, &NOTE.replace("Fourth.", "Theirs."), cx).await;
+    wait(SETTLED, cx);
+    assert!(page(&editor, cx).contains("Theirs."));
+    forget_what_was_said(cx);
+
+    undo(&editor, cx);
+    assert!(is_said_to_be_mended(&workspace, &editor, cx));
+    write(&editor, "Second.", "More.", cx);
+    redo(&editor, cx);
+    wait(SETTLED, cx);
+    assert!(!page(&editor, cx).contains("Theirs."));
+    assert!(!file(&fs).await.contains("Theirs."));
+}
+
+/// A sync program brings back the note of last week. The page follows, and what was written since
+/// is only told about when it was written since the note was opened.
+#[gpui::test]
+async fn today_an_older_version_replaces_the_newer_one_unsaid(cx: &mut TestAppContext) {
+    let newer = NOTE.replace("Third.", "Third.\n\nWritten yesterday.");
+    let (fs, workspace, editor, mut cx) = open_note(&newer, cx).await;
+    set_earlier_time(&fs);
+    write_elsewhere(&fs, NOTE, &cx).await;
+    wait(SETTLED, &cx);
+    assert_eq!(page(&editor, &cx), NOTE);
+    assert!(!is_told_in_any_way(&workspace, &editor, &cx));
+
+    // Undo has it, for whoever looks for it, and until the program ends.
+    let (_workspace, editor, mut cx) = restart(
+        workspace,
+        editor,
+        fs.clone(),
+        &mut cx,
+        async |_: &FakeFs, _: &VisualTestContext| {},
+    )
+    .await;
+    undo(&editor, &mut cx);
+    assert_eq!(page(&editor, &cx), NOTE);
+    assert_eq!(file(&fs).await, NOTE);
+}
+
+/// The same with something unsaved: the older version counts as one in which the paragraph was
+/// deleted, and the message says that both changes are on the page.
+#[gpui::test]
+async fn today_an_older_version_is_joined_as_a_deletion(cx: &mut TestAppContext) {
+    let newer = NOTE.replace("Third.", "Third.\n\nWritten yesterday.\n\nThis too.");
+    let (fs, workspace, editor, mut cx) = open_note(&newer, cx).await;
+    let cx = &mut cx;
+    write(&editor, "First.", "Mine.", cx);
+    write_elsewhere(&fs, NOTE, cx).await;
+    wait(SETTLED, cx);
+    assert!(!is_told(&workspace, &editor, cx), "it is not asked about");
+    assert_eq!(page(&editor, cx), NOTE.replace("First.", "Mine."));
+    assert_eq!(file(&fs).await, page(&editor, cx));
+}
+
+/// The sync program stopped in the middle, or the disk of the other computer was full. The page
+/// shows half the note without a word, and the next letter makes that the note.
+#[gpui::test]
+async fn today_half_a_file_becomes_the_note(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let cx = &mut cx;
+    let half = &NOTE[..NOTE.find("ird.").unwrap()];
+    write_elsewhere(&fs, half, cx).await;
+    wait(SETTLED, cx);
+    assert_eq!(page(&editor, cx), half);
+    assert!(!is_told_in_any_way(&workspace, &editor, cx));
+    write(&editor, "First.", "Mine.", cx);
+    wait(SETTLED, cx);
+    assert_eq!(file(&fs).await, half.replace("First.", "Mine."));
+    assert!(!is_told_in_any_way(&workspace, &editor, cx));
+}
+
+/// Some programs empty a file before they fill it. Nothing is lost when it is filled in the end.
+#[gpui::test]
+async fn a_file_that_is_empty_for_a_moment_comes_back(cx: &mut TestAppContext) {
+    let (fs, _workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let cx = &mut cx;
+    let theirs = NOTE.replace("Fourth.", "Theirs.");
+    for unsaved in [false, true] {
+        if unsaved {
+            write(&editor, "First.", "Mine.", cx);
+        }
+        write_elsewhere(&fs, "", cx).await;
+        wait(Duration::from_millis(300), cx);
+        write_elsewhere(&fs, &theirs, cx).await;
+        wait(SETTLED, cx);
+        assert!(page(&editor, cx).contains("Theirs."));
+        assert_eq!(page(&editor, cx).contains("Mine."), unsaved);
+        assert_eq!(file(&fs).await, page(&editor, cx));
+    }
+}
+
+/// The other computer deletes the note while it is open here. Its page still has the text, and
+/// closing the tab throws it away without a question.
+#[gpui::test]
+async fn today_closing_a_note_that_was_deleted_elsewhere_asks_nothing(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let cx = &mut cx;
+    write(&editor, "First.", "Mine.", cx);
+    wait(SETTLED, cx);
+    delete_elsewhere(&fs, cx).await;
+    wait(SETTLED, cx);
+    assert!(!is_told_in_any_way(&workspace, &editor, cx));
+    let closed = close_tab(&workspace, cx);
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    closed.await.unwrap();
+    assert!(!has_tabs(&workspace, cx));
+    assert!(!fs.is_file(Path::new(PATH)).await);
+}
+
+/// The note is renamed or moved on the other computer, or by the student in a file manager.
+#[gpui::test]
+async fn what_is_written_in_a_renamed_note_is_saved_in_it(cx: &mut TestAppContext) {
+    let (fs, _workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let cx = &mut cx;
+    write(&editor, "First.", "Mine.", cx);
+    let new_path = Path::new(path!("/notes/new.md"));
+    fs.rename(Path::new(PATH), new_path, Default::default())
+        .await
+        .unwrap();
+    wait(SETTLED, cx);
+    write(&editor, "Second.", "More.", cx);
+    wait(SETTLED, cx);
+    assert_eq!(fs.load(new_path).await.unwrap(), page(&editor, cx));
+    assert!(!fs.is_file(Path::new(PATH)).await);
+}
+
+/// What Syncthing does when both sides changed a note, and what programs do that keep the old
+/// version of a file: they rename the file that is there and put a new one in its place. The page
+/// goes along with the old one. Everything written from now on lands in a file nobody opens.
+#[gpui::test]
+async fn today_a_page_goes_along_with_a_file_that_is_put_aside(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let cx = &mut cx;
+    write(&editor, "First.", "Mine.", cx);
+    wait(SETTLED, cx);
+    let aside = Path::new(path!(
+        "/notes/note.sync-conflict-20261225-101010-ABCDEFG.md"
+    ));
+    let theirs = NOTE.replace("Fourth.", "Theirs.");
+    fs.pause_events();
+    fs.rename(Path::new(PATH), aside, Default::default())
+        .await
+        .unwrap();
+    fs.write(Path::new(PATH), theirs.as_bytes()).await.unwrap();
+    fs.unpause_events_and_flush();
+    wait(SETTLED, cx);
+    write(&editor, "Second.", "More.", cx);
+    wait(SETTLED, cx);
+    assert!(!page(&editor, cx).contains("Theirs."));
+    assert_eq!(fs.load(aside).await.unwrap(), page(&editor, cx));
+    assert_eq!(file(&fs).await, theirs, "the note does not get it");
+    assert!(!is_told_in_any_way(&workspace, &editor, cx));
+}
+
+/// The same with a real disk, whose changes are reported by the system.
+#[cfg(unix)]
+#[gpui::test]
+async fn today_a_page_goes_along_with_a_real_file_that_is_put_aside(cx: &mut TestAppContext) {
+    use std::fs;
+
+    init_test(cx);
+    cx.executor().allow_parking();
+    let folder = TempTree::new(json!({ "note.md": NOTE }));
+    let note = folder.path().join("note.md");
+    let aside = folder
+        .path()
+        .join("note.sync-conflict-20261225-101010-ABCDEFG.md");
+    let real_fs = RealFs::new(None, cx.executor());
+    let (_workspace, editor, mut cx) = open_window(real_fs, folder.path(), "note.md", cx).await;
+    let cx = &mut cx;
+    let theirs = NOTE.replace("Fourth.", "Theirs.");
+    let new = folder.path().join(".note.tmp");
+    fs::write(&new, &theirs).unwrap();
+    fs::rename(&note, &aside).unwrap();
+    fs::rename(&new, &note).unwrap();
+    let mut has_moved = false;
+    for _ in 0..200 {
+        wait(Duration::from_millis(100), cx);
+        has_moved = editor.read_with(cx, |editor, cx| {
+            let buffer = editor.buffer().read(cx).as_singleton().unwrap();
+            let name = buffer.read(cx).file().unwrap().file_name(cx).to_string();
+            aside.ends_with(name)
+        });
+        if has_moved {
+            break;
+        }
+        cx.background_executor
+            .spawn(async { std::thread::sleep(Duration::from_millis(20)) })
+            .await;
+    }
+    assert!(has_moved, "the page is now that of the file put aside");
+    assert!(!page(&editor, cx).contains("Theirs."));
+    assert_eq!(fs::read_to_string(&note).unwrap(), theirs);
+}
+
+/// While the question about one version stands, the sync program brings another, which was made
+/// without the first.
+#[gpui::test]
+async fn today_of_three_versions_the_second_is_gone(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let cx = &mut cx;
+    write(&editor, "Second.", "Mine.", cx);
+    write_elsewhere(&fs, &NOTE.replace("Second.", "Theirs."), cx).await;
+    wait(SETTLED, cx);
+    assert!(is_told(&workspace, &editor, cx));
+    write_elsewhere(&fs, &NOTE.replace("Second.", "Of a third."), cx).await;
+    wait(SETTLED, cx);
+    answer(&editor, keep_both, cx);
+    let page = page(&editor, cx);
+    assert!(page.contains("Mine.") && page.contains("Of a third."));
+    assert!(!page.contains("Theirs."), "it was asked about all the same");
+}
+
+/// The answer says that Undo brings the own version back. After a restart nothing does.
+#[gpui::test]
+async fn today_the_version_not_chosen_ends_with_the_program(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    write(&editor, "Second.", "Mine.", &mut cx);
+    let theirs = NOTE.replace("Second.", "Theirs.");
+    write_elsewhere(&fs, &theirs, &cx).await;
+    wait(SETTLED, &cx);
+    answer(&editor, Keeper::take_the_other, &mut cx);
+    let (_workspace, editor, mut cx) = restart(
+        workspace,
+        editor,
+        fs.clone(),
+        &mut cx,
+        async |_: &FakeFs, _: &VisualTestContext| {},
+    )
+    .await;
+    wait(SETTLED, &cx);
+    undo(&editor, &mut cx);
+    assert_eq!(page(&editor, &cx), theirs);
+    assert_eq!(file(&fs).await, theirs);
+}
+
+/// Some sync programs and disks know whole seconds only, and some copy the time of a file.
+#[gpui::test]
+async fn today_another_version_with_the_same_time_is_overwritten(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let cx = &mut cx;
+    write(&editor, "First.", "Mine.", cx);
+    let time = editor.read_with(cx, |editor, cx| {
+        let buffer = editor.buffer().read(cx).as_singleton().unwrap();
+        buffer.read(cx).saved_mtime().unwrap().timestamp_for_user()
+    });
+    // The next time is a little later than the one that is set.
+    fs.set_next_mtime(time - Duration::from_nanos(100));
+    let theirs = NOTE.replace("Fourth.", "Theirs, and longer.");
+    write_elsewhere(&fs, &theirs, cx).await;
+    wait(SETTLED, cx);
+    assert!(!page(&editor, cx).contains("Theirs"));
+    assert_eq!(file(&fs).await, page(&editor, cx));
+    assert!(!is_told_in_any_way(&workspace, &editor, cx));
+}
+
+/// Half of the words of a paragraph count as the paragraph in other words, and nothing is said.
+#[gpui::test]
+async fn today_half_of_a_paragraph_goes_unsaid(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let cx = &mut cx;
+    let mine = "The plate cools in still air but not in water.";
+    write(&editor, "Second.", mine, cx);
+    wait(SETTLED, cx);
+    let theirs = page(&editor, cx).replace(mine, "The plate cools in still air.");
+    write_elsewhere(&fs, &theirs, cx).await;
+    wait(SETTLED, cx);
+    assert_eq!(page(&editor, cx), theirs);
+    assert!(!page(&editor, cx).contains("water"));
+    assert!(!is_told_in_any_way(&workspace, &editor, cx));
+}
+
+/// Nothing tells of a second file that a sync program made of the note.
+#[gpui::test]
+async fn today_a_second_file_of_the_note_is_not_told(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let second = path!("/notes/note.sync-conflict-20261225-101010-ABCDEFG.md");
+    fs.write(
+        Path::new(second),
+        NOTE.replace("First.", "Theirs.").as_bytes(),
+    )
+    .await
+    .unwrap();
+    wait(SETTLED, &cx);
+    assert!(!is_told_in_any_way(&workspace, &editor, &cx));
+    let has_any = |workspace: &Workspace, _: &App| !workspace.notification_ids().is_empty();
+    assert!(!workspace.read_with(&mut cx, has_any));
+}
+
+/// The other version arrives at the very moment at which the page is saved. The file is looked at
+/// before that, but not while it is written, nor before its new time is taken down.
+#[gpui::test]
+async fn today_a_version_that_arrives_while_saving_can_be_overwritten(cx: &mut TestAppContext) {
+    const ROUNDS: usize = 12;
+
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let cx = &mut cx;
+    let mut written_over = 0;
+    let mut taken_for_ours = 0;
+    let mut mine = "Second.".to_string();
+    for round in 0..ROUNDS {
+        let theirs = format!("Theirs {round}.");
+        let text = NOTE.replace("Second.", &mine).replace("Fourth.", &theirs);
+        let arrives = cx.background_executor.spawn({
+            let fs = fs.clone();
+            let executor = cx.background_executor.clone();
+            async move {
+                executor.timer(AUTOSAVE_DELAY).await;
+                for _ in 0..round % 12 {
+                    executor.simulate_random_delay().await;
+                }
+                fs.write(Path::new(PATH), text.as_bytes()).await.unwrap();
+            }
+        });
+        let word = format!("Mine {round}.");
+        write(&editor, &mine, &word, cx);
+        mine = word;
+        wait(AUTOSAVE_DELAY, cx);
+        arrives.await;
+        wait(SETTLED, cx);
+        assert!(!is_told(&workspace, &editor, cx));
+        if !page(&editor, cx).contains(&theirs) {
+            if file(&fs).await.contains(&theirs) {
+                // The page takes the file for its own, and writes over it with the next letter.
+                write(&editor, "First.", "First.", cx);
+                wait(SETTLED, cx);
+                taken_for_ours += 1;
+            } else {
+                written_over += 1;
+            }
+            assert!(!page(&editor, cx).contains(&theirs));
+            assert!(!file(&fs).await.contains(&theirs));
+            assert!(!is_told_in_any_way(&workspace, &editor, cx));
+        }
+        // The next round begins with the note as it was, but for the word.
+        write_elsewhere(&fs, &NOTE.replace("Second.", &mine), cx).await;
+        wait(SETTLED, cx);
+        if is_told(&workspace, &editor, cx) {
+            answer(&editor, Keeper::take_the_other, cx);
+        }
+    }
+    println!(
+        "two pens: of {ROUNDS} versions that arrived at the moment of saving, {written_over} were \
+         written over, {taken_for_ours} taken for the page's own and written over later"
+    );
+    assert!(written_over > 0);
+}
+
+/// The file is emptied and then filled. What ends the program in between, a full disk too, leaves
+/// a note that is empty or stops in the middle, and a sync program sends that on.
+#[cfg(unix)]
+#[gpui::test]
+async fn today_a_file_is_emptied_before_it_is_written(cx: &mut TestAppContext) {
+    use std::fs;
+
+    init_test(cx);
+    cx.executor().allow_parking();
+    let folder = TempTree::new(json!({ "note.md": NOTE }));
+    let note = folder.path().join("note.md");
+    // A second name of the same file. Of one that is replaced in one go, it keeps the old text.
+    let same_file = folder.path().join("same.md");
+    fs::hard_link(&note, &same_file).unwrap();
+    let real_fs = RealFs::new(None, cx.executor());
+    real_fs
+        .save(&note, &"New.\n".into(), Default::default())
+        .await
+        .unwrap();
+    assert_eq!(fs::read_to_string(&same_file).unwrap(), "New.\n");
+}
+
+/// Needs a small disk of its own, and fills it:
+///
+/// ```sh
+/// unshare -rm sh -c 'mount -t tmpfs -o size=1m small DIR && TMPDIR=DIR TEST_PROGRAM --ignored a_full_disk'
+/// ```
+#[cfg(unix)]
+#[gpui::test]
+#[ignore = "fills the disk that the temporary files are on"]
+async fn today_a_full_disk_cuts_the_note_off_and_blames_somebody_else(cx: &mut TestAppContext) {
+    use std::{fs, io::Write as _};
+
+    init_test(cx);
+    cx.executor().allow_parking();
+    let note = format!("{NOTE}\n{}", "A sentence of the note.\n\n".repeat(2000));
+    let folder = TempTree::new(json!({ "note.md": note }));
+    let path = folder.path().join("note.md");
+    let real_fs = RealFs::new(None, cx.executor());
+    let (_workspace, editor, mut cx) = open_window(real_fs, folder.path(), "note.md", cx).await;
+    let cx = &mut cx;
+    let mut rest = fs::File::create(folder.path().join("rest")).unwrap();
+    while rest.write_all(&[0; 1024]).is_ok() {}
+    write(&editor, "Second.", &"Mine. ".repeat(3000), cx);
+    for _ in 0..200 {
+        wait(Duration::from_millis(100), cx);
+        cx.background_executor
+            .spawn(async { std::thread::sleep(Duration::from_millis(5)) })
+            .await;
+    }
+    let left = fs::read_to_string(&path).unwrap();
+    let keeper = cx.read(|cx| cx.global::<Keepers>().0.last().unwrap().upgrade().unwrap());
+    let said = keeper.read_with(cx, |keeper, cx| {
+        let note = &keeper.notes[&note_key(&editor, cx)];
+        note.notice.as_ref().map(|notice| notice.message("note"))
+    });
+    let page = page(&editor, cx);
+    println!(
+        "two pens: full disk, the file has {} of the {} letters of the page; the notice says {said:?}",
+        left.len(),
+        page.len(),
+    );
+    assert!(page.starts_with(&left) && left.len() < page.len());
+    assert!(matches!(said, Some(said) if said.contains("changed somewhere else")));
+}
+
+/// A file that cannot be read when the program starts, as after a power cut that left nothing but
+/// zeros in it, or one blamed for two crashes. The tab is left out, and the unsaved text that was
+/// kept for it is cleaned away.
+#[gpui::test]
+async fn today_unsaved_text_goes_with_a_file_that_cannot_be_read(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_global(db::AppDatabase::test_new()));
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let cx = &mut cx;
+    write(&editor, "First.", "Mine.", cx);
+    workspace.update(cx, |workspace, _| workspace.set_random_database_id());
+    workspace
+        .update_in(cx, |workspace, window, cx| {
+            workspace.flush_serialization(window, cx)
+        })
+        .await;
+    let item_id = editor.entity_id().as_u64();
+    let workspace_id = workspace.read_with(cx, |workspace, _| workspace.database_id().unwrap());
+    let serialized = workspace.update(cx, |workspace, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.serialize(workspace, item_id, true, cx).unwrap()
+        })
+    });
+    serialized.await.unwrap();
+    cx.update(|window, _| window.remove_window());
+    drop((workspace, editor));
+    fs.write(Path::new(PATH), &[0; 200]).await.unwrap();
+
+    let folder = Path::new(path!("/notes"));
+    let project = Project::test(fs.clone(), [folder], &mut cx.cx).await;
+    let window = cx
+        .cx
+        .add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let cx = &mut VisualTestContext::from_window(window.into(), &cx.cx);
+    let workspace = window
+        .read_with(cx, |workspace, _| workspace.workspace().clone())
+        .unwrap();
+    for is_readable in [false, true] {
+        let restored = workspace.update_in(cx, |workspace, window, cx| {
+            let (project, workspace) = (project.clone(), workspace.weak_handle());
+            Editor::deserialize(project, workspace, workspace_id, item_id, window, cx)
+        });
+        assert!(restored.await.is_err());
+        if !is_readable {
+            // As it is done at the end of every start, with the tabs that came back.
+            let cleaned = cx.update(|window, cx| Editor::cleanup(workspace_id, vec![], window, cx));
+            cleaned.await.unwrap();
+            fs.write(Path::new(PATH), NOTE.as_bytes()).await.unwrap();
+            cx.run_until_parked();
+        }
+    }
+}
+
+/// The note is open in two windows, and something is unsaved in both.
+#[gpui::test]
+async fn two_windows_with_unsaved_text_lose_nothing(cx: &mut TestAppContext) {
+    let (fs, _first_workspace, first, mut first_cx) = open_note(NOTE, cx).await;
+    let (_second_workspace, second, mut second_cx) =
+        open_window(fs.clone(), path!("/notes").as_ref(), "note.md", cx).await;
+    write(&first, "First.", "Mine.", &mut first_cx);
+    wait(Duration::from_millis(300), &second_cx);
+    write(&second, "Fourth.", "Mine too.", &mut second_cx);
+    for _ in 0..4 {
+        wait(SETTLED, &second_cx);
+    }
+    let both = NOTE
+        .replace("First.", "Mine.")
+        .replace("Fourth.", "Mine too.");
+    assert_eq!(file(&fs).await, both);
+    assert_eq!(page(&first, &first_cx), both);
+    assert_eq!(page(&second, &second_cx), both);
+}
+
+/// Line ends of another system are no change.
+#[gpui::test]
+async fn other_line_ends_are_no_change(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let cx = &mut cx;
+    write(&editor, "First.", "Mine.", cx);
+    let theirs = NOTE.replace("Fourth.", "Theirs.").replace('\n', "\r\n");
+    write_elsewhere(&fs, &theirs, cx).await;
+    wait(SETTLED, cx);
+    let both = NOTE
+        .replace("First.", "Mine.")
+        .replace("Fourth.", "Theirs.");
+    assert_eq!(page(&editor, cx), both);
+    assert_eq!(file(&fs).await.replace("\r\n", "\n"), both);
+    assert!(!is_told(&workspace, &editor, cx));
+}
+
+/// Letters with accents can be written as one sign or as two. To the program they are different
+/// words, so it asks more often than it has to, and loses nothing.
+#[gpui::test]
+async fn accents_written_in_two_ways_are_kept_twice(cx: &mut TestAppContext) {
+    let note = NOTE.replace("Second.", "The \u{e9}tat.");
+    let (fs, workspace, editor, mut cx) = open_note(&note, cx).await;
+    let cx = &mut cx;
+    write(&editor, "The \u{e9}tat.", "The \u{e9}tat of it.", cx);
+    let theirs = NOTE.replace("Second.", "The e\u{301}tat.");
+    write_elsewhere(&fs, &theirs, cx).await;
+    wait(SETTLED, cx);
+    assert!(is_told(&workspace, &editor, cx));
+    answer(&editor, keep_both, cx);
+    let page = page(&editor, cx);
+    assert!(page.contains("The \u{e9}tat of it.") && page.contains("The e\u{301}tat."));
+}
+
+/// A formula above was changed here, and a new one below rests on it there. The page has a
+/// derivation that nobody wrote, and the message is glad of it.
+#[gpui::test]
+async fn today_a_new_formula_is_joined_to_a_changed_one(cx: &mut TestAppContext) {
+    let note = "# Friction\n\n$$\n\\mu = 0.2\n$$\n\nThe block slides.\n\nThe end.\n\nMore.\n";
+    let (fs, workspace, editor, mut cx) = open_note(note, cx).await;
+    let cx = &mut cx;
+    write(&editor, "0.2", "0.3", cx);
+    let theirs = note.replace("The end.", "$$\nF = \\mu N = 0.2 N\n$$\n\nThe end.");
+    write_elsewhere(&fs, &theirs, cx).await;
+    wait(SETTLED, cx);
+    assert!(!is_told(&workspace, &editor, cx), "it is not asked about");
+    let page = page(&editor, cx);
+    assert!(page.contains("\\mu = 0.3") && page.contains("F = \\mu N = 0.2 N"));
+}
+
+/// Counts what is tried, so that a window that never opened cannot pass for one that lost nothing.
+static TRIED: AtomicUsize = AtomicUsize::new(0);
+
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    Write {
+        pen: usize,
+        at: usize,
+        is_new: bool,
+    },
+    Wait(u64),
+    /// The sync program copies the file of this pen to the other, whole and at once, and keeps a
+    /// second file of what it writes over that it has not sent before.
+    Send {
+        from: usize,
+    },
+    KeepBoth(usize),
+}
+
+fn steps(seed: u64) -> Vec<Step> {
+    let mut random = two_pens::Random(seed);
+    (0..18)
+        .map(|_| {
+            let pen = random.below(2);
+            match random.below(10) {
+                0..=3 => Step::Write {
+                    pen,
+                    at: random.below(6),
+                    is_new: random.below(2) == 0,
+                },
+                4..=6 => Step::Wait([90, 300, 1000, 3000][random.below(4)]),
+                7..=8 => Step::Send { from: pen },
+                _ => Step::KeepBoth(pen),
+            }
+        })
+        .collect()
+}
+
+struct Computer {
+    fs: Arc<FakeFs>,
+    workspace: Entity<Workspace>,
+    editor: Entity<Editor>,
+    cx: VisualTestContext,
+}
+
+impl Computer {
+    async fn new(cx: &mut TestAppContext) -> Self {
+        let fs = FakeFs::new(cx.executor());
+        fs.set_next_mtime(SystemTime::UNIX_EPOCH + Duration::from_secs(1000));
+        fs.insert_tree(path!("/notes"), json!({ "note.md": NOTE }))
+            .await;
+        let (workspace, editor, cx) =
+            open_window(fs.clone(), path!("/notes").as_ref(), "note.md", cx).await;
+        Self {
+            fs,
+            workspace,
+            editor,
+            cx,
+        }
+    }
+
+    fn write(&mut self, word: &str, at: usize, is_new: bool) {
+        let blocks = join::new_blocks("", &page(&self.editor, &self.cx));
+        let old = blocks[at % blocks.len()].clone();
+        let new = if is_new {
+            format!("{old}\n\n{word}")
+        } else {
+            format!("{old} {word}")
+        };
+        write(&self.editor, &old, &new, &mut self.cx);
+    }
+
+    fn keep_both(&mut self) {
+        let key = key(&self.editor, &self.cx);
+        let workspace = self.workspace.downgrade();
+        let keeper = self.cx.read(|cx| {
+            let keepers = cx.global::<Keepers>().0.iter();
+            keepers
+                .filter_map(|keeper| keeper.upgrade())
+                .find(|keeper| keeper.read(cx).workspace == workspace)
+                .unwrap()
+        });
+        if keeper.read_with(&self.cx, |keeper, _| keeper.is_told(key)) {
+            keeper.update_in(&mut self.cx, |keeper, window, cx| {
+                keeper.keep_both(key, false, window, cx)
+            });
+            self.cx.run_until_parked();
+        }
+    }
+}
+
+async fn send(
+    computers: &[Computer; 2],
+    from: usize,
+    agreed: &mut String,
+    second_files: &mut Vec<String>,
+) {
+    let text = file(&computers[from].fs).await;
+    let other = file(&computers[1 - from].fs).await;
+    if text == *agreed {
+        return;
+    }
+    if text != other {
+        if other != *agreed {
+            second_files.push(other);
+        }
+        write_elsewhere(&computers[1 - from].fs, &text, &computers[from].cx).await;
+    }
+    *agreed = text;
+}
+
+/// What a word was lost in, if any was.
+async fn two_computers(steps: &[Step], cx: &mut TestAppContext) -> Option<String> {
+    let mut computers = [Computer::new(cx).await, Computer::new(cx).await];
+    let mut agreed = NOTE.to_string();
+    let mut second_files = Vec::new();
+    let mut words = Vec::new();
+    let rest = [
+        Step::Wait(3000),
+        Step::KeepBoth(0),
+        Step::KeepBoth(1),
+        Step::Send { from: 0 },
+        Step::Wait(3000),
+        Step::KeepBoth(1),
+        Step::Send { from: 1 },
+    ];
+    let mut failure = None;
+    for step in steps.iter().chain(rest.iter().cycle().take(21)) {
+        match *step {
+            Step::Write { pen, at, is_new } => {
+                let word = format!("w{}x", words.len());
+                computers[pen].write(&word, at, is_new);
+                words.push(word);
+            }
+            Step::Wait(time) => wait(Duration::from_millis(time), &computers[0].cx),
+            Step::Send { from } => {
+                send(&computers, from, &mut agreed, &mut second_files).await;
+            }
+            Step::KeepBoth(pen) => computers[pen].keep_both(),
+        }
+        let mut texts = second_files.clone();
+        for computer in &computers {
+            texts.push(page(&computer.editor, &computer.cx));
+            texts.push(file(&computer.fs).await);
+        }
+        let is_lost = |word: &&String| !texts.iter().any(|text| text.contains(word.as_str()));
+        if let Some(word) = words.iter().find(is_lost) {
+            failure = Some(format!("{word} is lost at {step:?}"));
+            break;
+        }
+        TRIED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    for computer in &mut computers {
+        computer.cx.update(|window, _| window.remove_window());
+    }
+    failure
+}
+
+/// Two real pages on two disks, and a sync program that writes whole files, keeps what it writes
+/// over in a second file and brings no older versions. That much today's program can do, as long
+/// as nobody presses Undo. `REAL_PENS_RUNS` and `REAL_PENS_SEED` make a longer run.
+#[gpui::test]
+async fn two_real_pages_lose_nothing_to_a_careful_sync_program(cx: &mut TestAppContext) {
+    let first = two_pens::number_from("REAL_PENS_SEED", 1);
+    let runs = two_pens::number_from("REAL_PENS_RUNS", 4);
+    init_test(cx);
+    for seed in first..first + runs {
+        let mut steps = steps(seed);
+        if two_computers(&steps, cx).await.is_some() {
+            let mut at = 0;
+            while at < steps.len() {
+                let mut fewer = steps.clone();
+                fewer.remove(at);
+                if two_computers(&fewer, cx).await.is_some() {
+                    steps = fewer;
+                } else {
+                    at += 1;
+                }
+            }
+            let failure = two_computers(&steps, cx).await;
+            panic!("two real pages: seed {seed} fails: {steps:#?}\n{failure:?}");
+        }
+    }
+    let tried = TRIED.load(std::sync::atomic::Ordering::Relaxed);
+    println!("two real pages: {runs} runs from seed {first}, {tried} steps");
+    assert!(tried as u64 > runs * 30);
+}
