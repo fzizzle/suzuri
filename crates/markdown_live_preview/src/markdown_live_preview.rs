@@ -2447,7 +2447,8 @@ const HIGHLIGHT: usize = 8;
 const TAG: usize = 9;
 const CITATION_UNKNOWN: usize = 10;
 const CODE: usize = 11;
-const SPACE: usize = 12;
+/// 12 and 13 are [`reading::page::DONE`] and [`reading::book::REASON`].
+const SPACE: usize = 14;
 const HEADING_STYLE_BASE: usize = 100;
 const QUOTE_PARAGRAPH_GAP: usize = 199;
 
