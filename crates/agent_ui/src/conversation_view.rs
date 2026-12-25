@@ -11,7 +11,7 @@ use agent::{NativeAgentServer, NoModelConfiguredError, ThreadStore};
 use agent_client_protocol::{schema::ProtocolVersion, v2::schema as acp_v2};
 #[cfg(test)]
 use agent_servers::AgentServerDelegate;
-use agent_servers::{AgentServer, GEMINI_TERMINAL_AUTH_METHOD_ID};
+use agent_servers::{AgentServer, GEMINI_TERMINAL_AUTH_METHOD_ID, is_resource_not_found};
 use agent_settings::{AgentProfileId, AgentSettings};
 use anyhow::{Context as _, Result, anyhow};
 #[cfg(feature = "audio")]
@@ -836,6 +836,12 @@ pub struct ConversationView {
     pub(crate) root_session_id: Option<acp_v2::SessionId>,
     server_state: ServerState,
     recovery: Option<ThreadRecovery>,
+    /// SUZURI: what was in the chat when it was last connected, kept for the case that the
+    /// agent no longer has it. `None` for a chat that was not connected since the app started.
+    last_seen: Option<LastSeen>,
+    /// SUZURI: the agent no longer has the chat, and a new one begins in these folders. Set
+    /// until that has worked, so that no retry asks for the old one again.
+    begins_anew_in: Option<PathList>,
     saved_submissions: Vec<SavedSubmission>,
     pending_selections: Vec<AgentContextSelection>,
     focus_handle: FocusHandle,
@@ -994,7 +1000,17 @@ enum ServerState {
     LoadError {
         error: LoadError,
     },
+    /// SUZURI: the agent no longer has this chat, which had messages.
+    ChatIsGone {
+        work_dirs: PathList,
+    },
     Connected(ConnectedServerState),
+}
+
+/// SUZURI: see `ConversationView::last_seen`.
+struct LastSeen {
+    had_messages: bool,
+    unsent: Vec<acp_v2::ContentBlock>,
 }
 
 // current -> Entity
@@ -1188,6 +1204,8 @@ impl ConversationView {
                 cx,
             ),
             recovery: None,
+            last_seen: None,
+            begins_anew_in: None,
             saved_submissions: Vec::new(),
             pending_selections: Vec::new(),
             notification_tag: None,
@@ -1211,6 +1229,13 @@ impl ConversationView {
         {
             self.draft_prompt_persist_task.take();
             self.recovery = Some(recovery);
+        }
+        if let Some(view) = self.root_thread_view() {
+            let view = view.read(cx);
+            self.last_seen = Some(LastSeen {
+                had_messages: view.has_messages(cx),
+                unsent: view.unsent_content(cx),
+            });
         }
         let previous_request_elicitation_connection = self.request_elicitation_connection();
         let next_request_elicitation_connection =
@@ -1275,7 +1300,8 @@ impl ConversationView {
             ServerState::Loading {
                 connection: None, ..
             }
-            | ServerState::LoadError { .. } => None,
+            | ServerState::LoadError { .. }
+            | ServerState::ChatIsGone { .. } => None,
         }
     }
 
@@ -1293,7 +1319,62 @@ impl ConversationView {
         self.reset(window, cx);
     }
 
+    /// SUZURI: the agent no longer has the chat that was asked for. An agent keeps no empty
+    /// chats, so an empty one is replaced without a word.
+    fn handle_chat_is_gone(
+        &mut self,
+        work_dirs: PathList,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .last_seen
+            .as_ref()
+            .is_some_and(|last_seen| !last_seen.had_messages)
+        {
+            self.begin_anew(work_dirs, window, cx);
+        } else {
+            self.set_server_state(ServerState::ChatIsGone { work_dirs }, cx);
+        }
+    }
+
+    /// SUZURI: a new chat in the place of one that is gone, with what was not sent yet.
+    fn begin_anew(&mut self, work_dirs: PathList, window: &mut Window, cx: &mut Context<Self>) {
+        self.begins_anew_in = Some(work_dirs.clone());
+        self.root_session_id = None;
+        self.clear_resolved_request_elicitations(cx);
+        self.loading_status = None;
+        // A recovery brings the unsent text by itself.
+        let initial_content = self
+            .last_seen
+            .as_ref()
+            .filter(|last_seen| self.recovery.is_none() && !last_seen.unsent.is_empty())
+            .map(|last_seen| AgentInitialContent::ContentBlock {
+                blocks: last_seen.unsent.clone(),
+                auto_submit: false,
+            });
+        let state = Self::initial_state(
+            self.agent.clone(),
+            self.connection_store.clone(),
+            self.connection_key.clone(),
+            None,
+            Some(work_dirs),
+            None,
+            self.project.clone(),
+            initial_content,
+            AgentThreadSource::AgentPanel,
+            false,
+            window,
+            cx,
+        );
+        self.set_server_state(state, cx);
+    }
+
     fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(work_dirs) = self.begins_anew_in.clone() {
+            self.begin_anew(work_dirs, window, cx);
+            return;
+        }
         let (resume_session_id, work_dirs, title) = self
             .root_thread_view()
             .map(|thread_view| {
@@ -1453,6 +1534,8 @@ impl ConversationView {
             }
 
             let mut resumed_without_history = false;
+            let asked_for_old_chat = resume_session_id.is_some();
+            let work_dirs_of_chat = session_work_dirs.clone();
             let Some(recovering) = this
                 .read_with(cx, |this, _| this.recovery.is_some())
                 .log_err()
@@ -1592,6 +1675,12 @@ impl ConversationView {
                         if let Some(recovery) = this.recovery.take() {
                             this.saved_submissions.extend(recovery.submissions);
                         }
+                        this.last_seen = None;
+                        this.begins_anew_in = None;
+                    }
+                    Err(err) if asked_for_old_chat && is_resource_not_found(&err) => {
+                        log::info!("the agent no longer has a chat: {err:#}");
+                        this.handle_chat_is_gone(work_dirs_of_chat, window, cx);
                     }
                     Err(err) => {
                         this.handle_load_error(
@@ -1989,7 +2078,7 @@ impl ConversationView {
         // This handles the case where a thread is restored before authentication completes.
         let should_retry = match &self.server_state {
             ServerState::Loading { .. } => false,
-            ServerState::LoadError { .. } => true,
+            ServerState::LoadError { .. } | ServerState::ChatIsGone { .. } => true,
             ServerState::Connected(connected) => {
                 connected.auth_state.is_ok() && connected.has_thread_error(cx)
             }
@@ -2041,6 +2130,9 @@ impl ConversationView {
                 LoadError::Exited { .. } => format!("{} Exited", self.agent.agent_id()).into(),
                 LoadError::Other(_) => format!("Error Loading {}", self.agent.agent_id()).into(),
             },
+            ServerState::ChatIsGone { .. } => ThreadMetadataStore::try_global(cx)
+                .and_then(|store| store.read(cx).entry(self.thread_id)?.title())
+                .unwrap_or_else(|| DEFAULT_THREAD_TITLE.into()),
         }
     }
 
@@ -3409,6 +3501,34 @@ impl ConversationView {
             )
     }
 
+    /// SUZURI: nothing is broken, so it does not look like an error.
+    fn render_chat_is_gone(&self, work_dirs: &PathList, cx: &mut Context<Self>) -> AnyElement {
+        let work_dirs = work_dirs.clone();
+        let new_chat = div()
+            .debug_selector(|| "new-chat-for-a-gone-one".into())
+            .child(
+                Button::new("new-chat-for-a-gone-one", "New chat").on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        // The new chat takes the focus from here to its field.
+                        this.focus_handle.focus(window, cx);
+                        this.begin_anew(work_dirs.clone(), window, cx);
+                    },
+                )),
+            );
+        div()
+            .w_full()
+            .debug_selector(|| "chat-is-gone".into())
+            .child(
+                Callout::new()
+                    .severity(Severity::Info)
+                    .icon(IconName::Info)
+                    .title("This chat is gone.")
+                    .description("The agent no longer has it.")
+                    .actions_slot(new_chat),
+            )
+            .into_any_element()
+    }
+
     fn render_load_error(
         &self,
         e: &LoadError,
@@ -4098,6 +4218,13 @@ impl Render for ConversationView {
                 .items_center()
                 .justify_end()
                 .child(self.render_load_error(e, window, cx))
+                .into_any(),
+            ServerState::ChatIsGone { work_dirs } => v_flex()
+                .flex_1()
+                .size_full()
+                .items_center()
+                .justify_end()
+                .child(self.render_chat_is_gone(work_dirs, cx))
                 .into_any(),
             ServerState::Connected(ConnectedServerState {
                 connection,
@@ -8869,6 +8996,7 @@ pub(crate) mod tests {
                     match other {
                         ServerState::Loading { .. } => "Loading (stuck!)",
                         ServerState::LoadError { .. } => "LoadError (wrong variant)",
+                        ServerState::ChatIsGone { .. } => "ChatIsGone",
                         ServerState::Connected(_) => "Connected",
                     }
                 ),
@@ -9075,6 +9203,232 @@ pub(crate) mod tests {
             assert!(view.thread.read(cx).draft_prompt().is_some());
         });
         assert!(connection.take_receipt_prompt().is_none());
+    }
+
+    /// The error as an agent's connection gives it after `load_session`.
+    fn chat_not_found() -> anyhow::Error {
+        anyhow!(Arc::new(anyhow!(acp_v1::Error::resource_not_found(None))))
+    }
+
+    fn typed(conversation_view: &Entity<ConversationView>, cx: &mut VisualTestContext) -> String {
+        message_editor(conversation_view, cx).read_with(cx, |editor, cx| editor.text(cx))
+    }
+
+    fn session_of(
+        conversation_view: &Entity<ConversationView>,
+        cx: &mut VisualTestContext,
+    ) -> acp_v2::SessionId {
+        active_thread(conversation_view, cx)
+            .read_with(cx, |view, cx| view.thread.read(cx).session_id().clone())
+    }
+
+    async fn send_a_message(
+        connection: &StubAgentConnection,
+        conversation_view: &Entity<ConversationView>,
+        cx: &mut VisualTestContext,
+    ) {
+        connection.set_next_prompt_updates(vec![acp_v1::SessionUpdate::AgentMessageChunk(
+            acp_v1::ContentChunk::new("An answer".into()),
+        )]);
+        message_editor(conversation_view, cx).update_in(cx, |editor, window, cx| {
+            editor.set_text("A question", window, cx);
+        });
+        active_thread(conversation_view, cx)
+            .update_in(cx, |view, window, cx| view.send(window, cx));
+        cx.run_until_parked();
+        active_thread(conversation_view, cx).read_with(cx, |view, cx| {
+            assert!(!view.thread.read(cx).entries().is_empty());
+        });
+    }
+
+    #[gpui::test]
+    async fn an_empty_chat_that_is_gone_starts_anew(cx: &mut TestAppContext) {
+        init_test(cx);
+        let connection = StubAgentConnection::new().with_supports_load_session(true);
+        let (conversation_view, cx) =
+            setup_conversation_view(StubAgentServer::new(connection.clone()), cx).await;
+        let old = session_of(&conversation_view, cx);
+        let errors = Rc::new(std::cell::Cell::new(0));
+        let _watch = cx.update(|_, cx| {
+            cx.observe(&conversation_view, {
+                let errors = errors.clone();
+                move |view, cx| {
+                    if matches!(
+                        view.read(cx).server_state,
+                        ServerState::LoadError { .. } | ServerState::ChatIsGone { .. }
+                    ) {
+                        errors.set(errors.get() + 1);
+                    }
+                }
+            })
+        });
+
+        connection.set_next_load_error(chat_not_found());
+        conversation_view.update_in(cx, |view, window, cx| view.reset(window, cx));
+        cx.run_until_parked();
+
+        let new = session_of(&conversation_view, cx);
+        assert_ne!(new, old);
+        assert_eq!(errors.get(), 0);
+        conversation_view.read_with(cx, |view, _| {
+            assert_eq!(view.root_session_id.as_ref(), Some(&new));
+            assert!(view.begins_anew_in.is_none());
+        });
+
+        // The new chat is an ordinary one: the next reset asks for it again.
+        conversation_view.update_in(cx, |view, window, cx| view.reset(window, cx));
+        cx.run_until_parked();
+        assert_eq!(session_of(&conversation_view, cx), new);
+    }
+
+    #[gpui::test]
+    async fn unsent_text_survives_it(cx: &mut TestAppContext) {
+        use std::sync::atomic::Ordering;
+
+        init_test(cx);
+        let connection = StubAgentConnection::new().with_supports_load_session(true);
+        let (server, fail) = FlakyAgentServer::new(connection.clone());
+        fail.store(false, Ordering::SeqCst);
+        let (conversation_view, cx) = setup_conversation_view(server, cx).await;
+        let old = session_of(&conversation_view, cx);
+        message_editor(&conversation_view, cx).update_in(cx, |editor, window, cx| {
+            editor.set_text("half a thought", window, cx);
+        });
+        cx.run_until_parked();
+
+        connection.set_next_load_error(chat_not_found());
+        conversation_view.update_in(cx, |view, window, cx| view.reset(window, cx));
+        cx.run_until_parked();
+        let new = session_of(&conversation_view, cx);
+        assert_ne!(new, old);
+        assert_eq!(typed(&conversation_view, cx), "half a thought");
+        active_thread(&conversation_view, cx).read_with(cx, |view, cx| {
+            assert!(view.thread.read(cx).entries().is_empty(), "nothing is sent");
+        });
+
+        // Also when the agent is away just as the new chat begins.
+        conversation_view.update_in(cx, |view, window, cx| {
+            view.reset(window, cx);
+            view.begin_anew(PathList::default(), window, cx);
+        });
+        fail.store(true, Ordering::SeqCst);
+        conversation_view.update_in(cx, |view, window, cx| view.retry_connection(window, cx));
+        cx.run_until_parked();
+        conversation_view.read_with(cx, |view, _| {
+            assert!(matches!(view.server_state, ServerState::LoadError { .. }));
+        });
+        fail.store(false, Ordering::SeqCst);
+        conversation_view.update_in(cx, |view, window, cx| view.retry_connection(window, cx));
+        cx.run_until_parked();
+        assert_ne!(session_of(&conversation_view, cx), new);
+        assert_eq!(typed(&conversation_view, cx), "half a thought");
+    }
+
+    #[gpui::test]
+    async fn a_chat_with_messages_that_is_gone_says_so(cx: &mut TestAppContext) {
+        init_test(cx);
+        let connection = StubAgentConnection::new().with_supports_load_session(true);
+        let (conversation_view, cx) =
+            setup_conversation_view(StubAgentServer::new(connection.clone()), cx).await;
+        add_to_workspace_with_size(conversation_view.clone(), true, cx);
+        let old = session_of(&conversation_view, cx);
+        send_a_message(&connection, &conversation_view, cx).await;
+        message_editor(&conversation_view, cx).update_in(cx, |editor, window, cx| {
+            editor.set_text("and then?", window, cx);
+        });
+
+        connection.set_next_load_error(chat_not_found());
+        conversation_view.update_in(cx, |view, window, cx| view.reset(window, cx));
+        cx.run_until_parked();
+        conversation_view.read_with(cx, |view, cx| {
+            assert!(matches!(view.server_state, ServerState::ChatIsGone { .. }));
+            assert!(!view.title(cx).contains("Error"));
+        });
+        assert!(cx.debug_bounds("chat-is-gone").is_some());
+
+        let new_chat = cx
+            .debug_bounds("new-chat-for-a-gone-one")
+            .expect("a button for a new chat");
+        cx.simulate_click(new_chat.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("chat-is-gone").is_none());
+        assert_ne!(session_of(&conversation_view, cx), old);
+        assert_eq!(typed(&conversation_view, cx), "and then?");
+        let field = message_editor(&conversation_view, cx);
+        cx.update(|window, cx| assert!(field.focus_handle(cx).is_focused(window)));
+        active_thread(&conversation_view, cx).read_with(cx, |view, cx| {
+            assert!(view.thread.read(cx).entries().is_empty());
+        });
+    }
+
+    #[gpui::test]
+    async fn a_chat_that_was_never_seen_counts_as_one_with_messages(cx: &mut TestAppContext) {
+        init_test(cx);
+        let connection = StubAgentConnection::new().with_supports_load_session(true);
+        let (conversation_view, cx) =
+            setup_conversation_view(StubAgentServer::new(connection.clone()), cx).await;
+        connection.set_next_load_error(chat_not_found());
+        conversation_view.update_in(cx, |view, window, cx| {
+            view.reset(window, cx);
+            view.last_seen = None;
+        });
+        cx.run_until_parked();
+        conversation_view.read_with(cx, |view, _| {
+            assert!(matches!(view.server_state, ServerState::ChatIsGone { .. }));
+        });
+    }
+
+    #[gpui::test]
+    async fn retry_from_the_error_page_starts_anew_too(cx: &mut TestAppContext) {
+        init_test(cx);
+        let connection = StubAgentConnection::new().with_supports_load_session(true);
+        let (conversation_view, cx) =
+            setup_conversation_view(StubAgentServer::new(connection.clone()), cx).await;
+        let old = session_of(&conversation_view, cx);
+        message_editor(&conversation_view, cx).update_in(cx, |editor, window, cx| {
+            editor.set_text("half a thought", window, cx);
+        });
+
+        connection.set_next_load_error(anyhow!("something else"));
+        conversation_view.update_in(cx, |view, window, cx| view.reset(window, cx));
+        cx.run_until_parked();
+        conversation_view.read_with(cx, |view, _| {
+            assert!(matches!(view.server_state, ServerState::LoadError { .. }));
+        });
+
+        connection.set_next_load_error(chat_not_found());
+        conversation_view.update_in(cx, |view, window, cx| view.retry_connection(window, cx));
+        cx.run_until_parked();
+        assert_ne!(session_of(&conversation_view, cx), old);
+        assert_eq!(typed(&conversation_view, cx), "half a thought");
+    }
+
+    #[gpui::test]
+    async fn another_load_error_is_shown_as_before(cx: &mut TestAppContext) {
+        init_test(cx);
+        let connection = StubAgentConnection::new().with_supports_load_session(true);
+        let (conversation_view, cx) =
+            setup_conversation_view(StubAgentServer::new(connection.clone()), cx).await;
+        let old = session_of(&conversation_view, cx);
+        // The words alone do not count.
+        for error in [
+            anyhow!("Resource not found"),
+            anyhow!(Arc::new(anyhow!(acp_v1::Error::internal_error()))),
+        ] {
+            let words = error.to_string();
+            connection.set_next_load_error(error);
+            conversation_view.update_in(cx, |view, window, cx| view.reset(window, cx));
+            cx.run_until_parked();
+            conversation_view.read_with(cx, |view, _| match &view.server_state {
+                ServerState::LoadError {
+                    error: LoadError::Other(message),
+                } => assert_eq!(message.as_ref(), words),
+                _ => panic!("the error is not shown"),
+            });
+        }
+        conversation_view.update_in(cx, |view, window, cx| view.retry_connection(window, cx));
+        cx.run_until_parked();
+        assert_eq!(session_of(&conversation_view, cx), old);
     }
 
     #[gpui::test]

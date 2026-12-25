@@ -7444,6 +7444,45 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn not_found_is_recognised_after_loading(cx: &mut gpui::TestAppContext) {
+        let (connection, project, _, _, _, _, _keep_agent_alive) =
+            connect_fake_agent(None, cx).await;
+        let error = cx
+            .update(|cx| {
+                connection.clone().load_session(
+                    acp_v2::SessionId::new("missing"),
+                    project,
+                    PathList::new(&[std::path::Path::new("/a")]),
+                    None,
+                    cx,
+                )
+            })
+            .await
+            .expect_err("the agent does not have it");
+        // The protocol error is not found at the first look.
+        assert!(error.downcast_ref::<Arc<anyhow::Error>>().is_some());
+        assert!(crate::is_resource_not_found(&error), "{error:?}");
+
+        let not_found = || acp::Error::resource_not_found(None);
+        for (error, is_not_found) in [
+            (anyhow!(not_found()), true),
+            (anyhow!(not_found()).context("loading"), true),
+            (anyhow!(acp_v2::Error::resource_not_found()), true),
+            (
+                anyhow!(Arc::new(anyhow!(acp::Error::internal_error()))),
+                false,
+            ),
+            (anyhow!("Resource not found"), false),
+        ] {
+            assert_eq!(
+                crate::is_resource_not_found(&error),
+                is_not_found,
+                "{error:?}"
+            );
+        }
+    }
+
+    #[gpui::test]
     async fn session_list_delete_does_not_send_when_unsupported(cx: &mut gpui::TestAppContext) {
         let deleted_sessions = Arc::new(std::sync::Mutex::new(Vec::new()));
         let connection = connect_session_delete_test_agent(deleted_sessions.clone(), cx).await;
@@ -8052,6 +8091,11 @@ exit 7
                     let after_load_response = after_load_response.clone();
                     async move |req: acp::LoadSessionRequest, responder, cx| {
                         load_count.fetch_add(1, Ordering::SeqCst);
+                        if req.session_id.0.as_ref() == "missing" {
+                            return responder.respond_with_error(
+                                acp::Error::session_not_found(req.session_id).into(),
+                            );
+                        }
 
                         // Simulate spec-compliant history replay: send
                         // notifications to the client before responding to the
