@@ -43,7 +43,6 @@ impl RowPlace {
 
 struct Array<'a> {
     left: f64,
-    width: f64,
     /// Without the equation numbers.
     inner_width: f64,
     first_column: f64,
@@ -88,7 +87,9 @@ fn places(source: &str, root: &LayoutBox, display_list: &DisplayList) -> Option<
         if !blank {
             let items = display_list.items.iter().filter(|item| {
                 let (x, y) = origin(item);
-                (array.left..array.left + array.width).contains(&x) && (top..bottom).contains(&y)
+                // Not as far as the box, which has the column of the numbers in it.
+                (array.left..array.left + array.inner_width).contains(&x)
+                    && (top..bottom).contains(&y)
             });
             let left = items
                 .clone()
@@ -142,7 +143,6 @@ fn find_arrays<'a>(layout_box: &'a LayoutBox, left: f64, arrays: &mut Vec<Array<
             ..
         } => arrays.push(Array {
             left,
-            width: layout_box.width,
             inner_width: *array_inner_width,
             first_column: content_x_offset + col_widths.first().copied().unwrap_or(0.),
             row_heights,
