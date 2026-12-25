@@ -1,12 +1,16 @@
 //! Draws a single page, for showing it somewhere other than in the viewer.
 
-use std::{fmt, sync::Arc};
+use std::{fmt, ops::Range, sync::Arc};
 
 use anyhow::{Context as _, Result, anyhow, ensure};
 use gpui::RenderImage;
 use hayro::{RenderSettings, hayro_interpret::InterpreterSettings, vello_cpu::color::palette};
 
-use crate::{MAX_GPU_TILE_PX, pdf_item::is_complete_pdf, pdf_renderer};
+use crate::{
+    MAX_GPU_TILE_PX,
+    pdf_item::is_complete_pdf,
+    pdf_renderer::{self, TextGlyph},
+};
 
 pub struct PageImage {
     pub image: Arc<RenderImage>,
@@ -53,16 +57,62 @@ pub fn render_page_image(
 ) -> Result<PageImage> {
     // Cut off, a document can still be read, only with fewer pages.
     ensure!(is_complete_pdf(pdf_bytes), "the document is incomplete");
-    // The interpreter recurses through nested forms and overflows the stack of
-    // an executor's thread, which is why the viewer has a thread of its own too.
+    on_deep_stack("draw the page", || {
+        draw_page(pdf_bytes, page_index, pixel_width)
+    })
+}
+
+/// The text of some pages of a document.
+pub struct ReadPages {
+    pub page_count: usize,
+    pub pages: Vec<PageGlyphs>,
+}
+
+/// The letters of a page and where they stand.
+pub struct PageGlyphs {
+    /// In PDF points, as is `height`.
+    pub width: f32,
+    pub height: f32,
+    /// From top to bottom, and from left to right.
+    pub glyphs: Vec<TextGlyph>,
+}
+
+/// Reads the text of the pages in `range`, counted from 0, as far as the document has them. Blocks
+/// until it is done.
+pub fn page_glyphs(pdf_bytes: &[u8], range: Range<usize>) -> Result<ReadPages> {
+    ensure!(is_complete_pdf(pdf_bytes), "the document is incomplete");
+    on_deep_stack("read the document", || {
+        let pdf = pdf_renderer::open_pdf(pdf_bytes)?;
+        let pages = pdf.pages();
+        let page_count = pages.len();
+        let read = |index: usize| {
+            let (width, height) = pages.get(index)?.render_dimensions();
+            Some(
+                pdf_renderer::extract_page_text(&pdf, index).map(|text| PageGlyphs {
+                    width,
+                    height,
+                    glyphs: text.glyphs,
+                }),
+            )
+        };
+        Ok(ReadPages {
+            page_count,
+            pages: range.map_while(read).collect::<Result<_>>()?,
+        })
+    })
+}
+
+/// The interpreter recurses through nested forms and overflows the stack of an executor's thread,
+/// which is why the viewer has a thread of its own too.
+fn on_deep_stack<T: Send>(purpose: &str, work: impl FnOnce() -> Result<T> + Send) -> Result<T> {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("pdf-page-image".into())
             .stack_size(8 * 1024 * 1024)
-            .spawn_scoped(scope, || draw_page(pdf_bytes, page_index, pixel_width))
-            .context("failed to start a thread to draw the page")?
+            .spawn_scoped(scope, work)
+            .with_context(|| format!("failed to start a thread to {purpose}"))?
             .join()
-            .map_err(|_| anyhow!("drawing page {} panicked", page_index + 1))?
+            .map_err(|_| anyhow!("a panic, while it should {purpose}"))?
     })
 }
 
@@ -154,5 +204,22 @@ mod tests {
             .err()
             .expect("the third page is missing");
         assert!(error.downcast_ref::<NoSuchPage>().is_none(), "{error:#}");
+    }
+
+    #[test]
+    fn the_pages_that_are_there_are_read() {
+        let pdf = blank_pdf(3).replacen("[0 0 612 792]", "[0 0 792 612]", 1);
+        let read = page_glyphs(pdf.as_bytes(), 0..2).expect("the document can be read");
+        assert_eq!(read.page_count, 3);
+        let sizes = |read: &ReadPages| {
+            let pages = read.pages.iter();
+            pages
+                .map(|page| (page.width, page.height, page.glyphs.len()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(sizes(&read), [(792., 612., 0), (612., 792., 0)]);
+        let read = page_glyphs(pdf.as_bytes(), 2..9).expect("the document can be read");
+        assert_eq!(sizes(&read), [(612., 792., 0)]);
+        assert!(page_glyphs(&pdf.as_bytes()[..pdf.len() / 2], 0..2).is_err());
     }
 }

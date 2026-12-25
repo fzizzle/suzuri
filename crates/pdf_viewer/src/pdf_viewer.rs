@@ -17,8 +17,11 @@ mod toolbar;
 
 use hayro::vello_cpu::color::palette::css::WHITE;
 
-pub use page_image::{NoSuchPage, PageImage, render_page_image};
+pub use page_image::{
+    NoSuchPage, PageGlyphs, PageImage, ReadPages, page_glyphs, render_page_image,
+};
 pub use pdf_item::{PdfItem, is_pdf_path};
+pub use pdf_renderer::TextGlyph;
 pub use search::PdfSearchMatch;
 pub use toolbar::PdfViewToolbarControls;
 
