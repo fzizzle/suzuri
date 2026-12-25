@@ -16,7 +16,7 @@ use gpui::{
     Pixels, SharedString, Subscription, WeakEntity, Window,
 };
 use markdown_live_preview::{
-    CoveredFormula, LayerOwner, covered_formula, covered_from, lay_sheet, lift_sheet,
+    CoveredFormula, LayerOwner, bounds_of, covered_formula, covered_from, lay_sheet, lift_sheet,
     reading::is_reading, set_page_layer, thing_containing, uncover_next,
 };
 use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _};
@@ -502,15 +502,34 @@ impl Lines {
         true
     }
 
+    /// Whether what stood over the sheet, or the formula under it when all of the note was out,
+    /// is still in sight.
+    fn is_in_sight(&self, lifted: &Lifted, cx: &App) -> bool {
+        let Some(note) = self.note.upgrade() else {
+            return false;
+        };
+        let at = lifted.below.unwrap_or(lifted.formula.range.start);
+        thing_containing(&note, at..at, cx)
+            .and_then(|thing| bounds_of(&note, &thing, cx))
+            .is_some()
+    }
+
     /// Lays the sheet where Escape lifted it, with its line. Only on a page that is read, as Tab
-    /// writes in the other view.
+    /// writes in the other view, and only while that place is in sight: after reading on, the
+    /// sheet would come where nobody looks.
     fn lay_again(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let is_free = self.paper.is_none() && self.covered_from.is_none();
         let is_read = self
             .note
             .read_with(cx, |note, _| is_reading(note))
             .unwrap_or(false);
-        let Some(lifted) = self.lifted.take_if(|_| is_free && is_read) else {
+        let is_here = is_free
+            && is_read
+            && self
+                .lifted
+                .as_ref()
+                .is_some_and(|lifted| self.is_in_sight(lifted, cx));
+        let Some(lifted) = self.lifted.take_if(|_| is_here) else {
             return false;
         };
         if let Some(below) = lifted.below {

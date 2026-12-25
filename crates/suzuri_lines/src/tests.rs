@@ -145,6 +145,13 @@ impl<'a> Desk<'a> {
         self.rest();
     }
 
+    fn scroll_to(&mut self, row: f64) {
+        self.editor.update_in(self.cx, |editor, window, cx| {
+            editor.set_scroll_position(point(0., row), window, cx);
+        });
+        self.rest();
+    }
+
     fn note(&mut self) -> String {
         self.editor.read_with(self.cx, |editor, cx| editor.text(cx))
     }
@@ -421,6 +428,29 @@ async fn test_the_lines_stay_with_their_formulas(cx: &mut TestAppContext) {
     assert_eq!(typed, None);
     assert!(desk.paper(|paper| paper.is_out));
     assert_eq!(desk.typed().as_deref(), Some("T"));
+}
+
+#[gpui::test]
+async fn test_tab_does_not_lay_a_lifted_sheet_out_of_sight(cx: &mut TestAppContext) {
+    let long = format!("{NOTE}{}", "\nAnd more is said after it.\n".repeat(60));
+    let mut desk = Desk::open(cx, &long).await;
+    desk.cx.dispatch_action(ToggleReadingMode);
+    desk.rest();
+    desk.press("f7");
+    let laid = desk.covered_row();
+    desk.type_line("w = g");
+    desk.press("escape");
+
+    // Read on, far from where the sheet was.
+    desk.scroll_to(80.);
+    desk.press("tab");
+    assert_eq!((desk.typed(), desk.covered_row()), (None, None));
+
+    // Back where it was, it comes again with its line.
+    desk.scroll_to(0.);
+    desk.press("tab");
+    assert_eq!(desk.typed().as_deref(), Some("w = g"));
+    assert_eq!(desk.covered_row(), laid);
 }
 
 #[gpui::test]
