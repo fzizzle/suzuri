@@ -666,6 +666,44 @@ async fn test_only_what_enter_wrote_is_taken_back(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_completions_are_shown_below_the_open_row(cx: &mut TestAppContext) {
+    let mut cx = open(
+        &format!("square\n\n{}", note(DERIVATION).replace('ˇ', "")).replacen(
+            "square",
+            "square ˇ",
+            1,
+        ),
+        cx,
+    )
+    .await;
+    go_behind("7 c", 0, &mut cx);
+    settle(&mut cx);
+    let bounds = |selector: &'static str, cx: &mut EditorTestContext| {
+        cx.cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("no {selector}"))
+    };
+    let line_height = cx.update_editor(|editor, window, cx| {
+        editor
+            .style(cx)
+            .text
+            .line_height_in_pixels(window.rem_size())
+    });
+    // Room for five lines, where twelve would be shown.
+    let source = bounds("open-row-source", &mut cx);
+    assert!(source.top() > line_height * 6., "there is more room above");
+    let height = source.bottom() + line_height * 5.;
+    cx.simulate_window_resize(cx.window, gpui::size(px(900.), height));
+    settle(&mut cx);
+    write(r" \sqr", &mut cx);
+    settle(&mut cx);
+    assert!(cx.update_editor(|editor, _, _| editor.context_menu_visible()));
+    let source = bounds("open-row-source", &mut cx);
+    let menu = bounds("completions-menu", &mut cx);
+    assert!(menu.top() >= source.bottom(), "{menu:?} {source:?}");
+}
+
+#[gpui::test]
 async fn test_what_cannot_be_mapped_opens_as_before(cx: &mut TestAppContext) {
     let mut cx = open(&note(DERIVATION), cx).await;
     for formula in [

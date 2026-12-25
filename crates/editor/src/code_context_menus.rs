@@ -1243,13 +1243,16 @@ impl CompletionsMenu {
 
         Popover::new()
             .child(
-                div().child(list).custom_scrollbars(
-                    Scrollbars::for_settings::<CompletionMenuScrollBarSetting>()
-                        .show_along(ScrollAxes::Vertical)
-                        .tracked_scroll_handle(&self.scroll_handle),
-                    window,
-                    cx,
-                ),
+                div()
+                    .debug_selector(|| "completions-menu".into())
+                    .child(list)
+                    .custom_scrollbars(
+                        Scrollbars::for_settings::<CompletionMenuScrollBarSetting>()
+                            .show_along(ScrollAxes::Vertical)
+                            .tracked_scroll_handle(&self.scroll_handle),
+                        window,
+                        cx,
+                    ),
             )
             .into_any_element()
     }

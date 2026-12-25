@@ -4233,6 +4233,12 @@ impl EditorElement {
 
         let min_height = height_above_menu + min_menu_height + height_below_menu;
         let max_height = height_above_menu + max_menu_height + height_below_menu;
+        // SUZURI: What is above such a cursor belongs to what is being written, so the list goes
+        // there only when not even a short one has room below.
+        let has_room_below = text_hitbox.bottom() - target_position.y >= min_height;
+        let context_menu_placement = context_menu_placement.or_else(|| {
+            (cursor_in_block.is_some() && has_room_below).then_some(ContextMenuPlacement::Below)
+        });
         let (laid_out_popovers, y_flipped) = self.layout_popovers_above_or_below_line(
             target_position,
             cursor_in_block.map_or(line_height, |(cursor, _)| cursor.size.height),
