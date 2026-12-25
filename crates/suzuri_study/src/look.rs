@@ -1950,7 +1950,7 @@ impl NoteStudy {
             None => reason::during(is_still),
         };
         let why_until = look.why.as_ref().map_or(0., |_| why_during.end);
-        let why_opacity = ramp(t, why_during.clone());
+        let why_opacity = ramp(t, why_during);
         let words_lit = why_opacity * presence * move_left;
         let holes = in_place
             .iter()

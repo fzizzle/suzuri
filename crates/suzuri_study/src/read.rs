@@ -589,7 +589,7 @@ fn find_words(text: &str, words: &str, is_below: bool) -> Option<Range<usize>> {
     if is_below {
         places.next()
     } else {
-        places.last()
+        places.next_back()
     }
 }
 
