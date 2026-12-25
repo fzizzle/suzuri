@@ -19,7 +19,7 @@ use gpui::{
 use language::Selection;
 use markdown_live_preview::{
     LayerElements, LayerOwner, LinkedFile, PageLayer, Thing, bounds_of, covered_from,
-    find_linked_file, lay_sheet, lift_sheet,
+    find_linked_file, lay_sheet, leave_table_cell, lift_sheet,
     reading::{is_reading, read, show_text},
     set_layer_formulas, set_page_layer, thing_containing, thing_of_attention,
 };
@@ -157,6 +157,14 @@ pub(crate) fn open(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
+    // Asked in a cell of a table, it is asked at the line of that table.
+    note.update(cx, |editor, cx| {
+        if let Some(cell) = leave_table_cell(editor, window, cx) {
+            editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+                selections.select_anchor_ranges([cell..cell])
+            });
+        }
+    });
     let text = note.read(cx).buffer().read(cx).snapshot(cx).text();
     let mut exercises = exercises(&text);
     // Of a note that is being written, the step with the cursor is the one at work.

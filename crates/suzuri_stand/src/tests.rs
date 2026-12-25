@@ -13,8 +13,9 @@ use gpui::{
 use indoc::indoc;
 use language::{Language, LanguageConfig};
 use markdown_live_preview::{
-    ToggleSheet, cached_display_formula, covered_from,
+    ToggleSheet, bounds_of, cached_display_formula, covered_from,
     reading::{ToggleReadingMode, is_reading},
+    thing_containing,
 };
 use multi_buffer::{MultiBufferOffset, ToOffset as _};
 use pretty_assertions::assert_eq;
@@ -853,4 +854,49 @@ async fn test_a_long_step_keeps_letters_that_can_be_read(cx: &mut TestAppContext
         result.top() >= say.bottom() && result.bottom() <= window.height,
         "{say:?} {result:?}"
     );
+}
+
+/// The keys of a cell are those of the cell, so the stand has to be asked for there as well.
+#[gpui::test]
+async fn test_f9_in_a_cell_of_a_table_opens_the_stand(cx: &mut TestAppContext) {
+    let note_text = ROD.replace(
+        "Steel stretches in proportion to its stress:\n",
+        "Steel stretches in proportion to its stress:\n\n| Steel | Modulus of this |\n| --- | --- |\n| mild | 210 thousand megapascal |\n",
+    );
+    let (desk, cx) = Desk::new(cx).await;
+    desk.write("Table.md", &note_text, cx).await;
+    let note = desk.open("Table.md", cx).await;
+    put_cursor(&note, 0, cx);
+    let start = note_text.find("| Steel |").expect("the table");
+    let range = note.read_with(cx, |note, cx| {
+        let snapshot = note.buffer().read(cx).snapshot(cx);
+        snapshot.anchor_after(MultiBufferOffset(start))
+            ..snapshot.anchor_before(MultiBufferOffset(start + 8))
+    });
+    let table = cx.update(|_, cx| {
+        let thing = thing_containing(&note, range, cx).expect("a table");
+        bounds_of(&note, &thing, cx).expect("it is drawn")
+    });
+    // A press on the last row, somewhere along it.
+    let is_in_note = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| note.focus_handle(cx).is_focused(window))
+    };
+    for step in 1..20 {
+        let at = gpui::point(
+            table.left() + table.size.width * (step as f32 / 20.),
+            table.bottom() - px(12.),
+        );
+        cx.simulate_click(at, gpui::Modifiers::none());
+        draw(cx);
+        if !is_in_note(cx) {
+            break;
+        }
+    }
+    assert!(!is_in_note(cx), "a cell has the keys");
+
+    key("f9", cx);
+    assert!(is_open(cx), "the stand");
+    assert_eq!(shown(cx), (vec![2], false, false));
+    assert!(is_read(&note, cx));
+    assert_eq!(note.read_with(cx, |note, cx| note.text(cx)), note_text);
 }

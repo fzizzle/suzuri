@@ -1961,4 +1961,19 @@
       "f9": "stand::TheStand",
     },
   },
+  // SUZURI: A cell of a table is an editor inside that of the note, with keys of its own.
+  {
+    "context": "(Editor && (markdown_live_preview || extension == md)) > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "f9": ["zed::Unbind", "editor::ToggleBreakpoint"],
+    },
+  },
+  {
+    "context": "(Editor && (markdown_live_preview || extension == md)) > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "f9": "stand::TheStand",
+    },
+  },
 ]
