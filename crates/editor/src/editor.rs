@@ -142,7 +142,7 @@ pub use multi_buffer::{
     MultiBufferOffset, MultiBufferOffsetUtf16, MultiBufferSnapshot, PathKey, RowInfo, ToOffset,
     ToPoint,
 };
-pub use note_place::{FirstTextOnScreen, OpenedText, SettleOpenedPlace}; // SUZURI
+pub use note_place::{FirstTextOnScreen, OpenedText, SettleOpenedPlace, Spot}; // SUZURI
 pub use page::{PageLink, RangeColors}; // SUZURI
 pub use page_column::PageColumn; // SUZURI
 pub use split::{DiffStyleControls, SplittableEditor, ToggleSplitDiff};

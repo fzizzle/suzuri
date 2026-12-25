@@ -483,3 +483,91 @@ async fn test_the_memory_stays_small(cx: &mut TestAppContext) {
     .await
     .expect("nothing to forget");
 }
+
+#[test]
+fn evening_place_uses_the_old_record_format() {
+    let mut record = json!({
+        "cursor": {"row": 4, "column": 2, "lines": []},
+        "something_new": true
+    });
+    let old: super::NotePlace = serde_json::from_value(record.clone()).unwrap();
+    assert!(old.worked_on.is_none() && old.words.is_none());
+    let saved = serde_json::to_value(&old).unwrap();
+    assert!(saved.get("worked_on").is_none() && saved.get("words").is_none());
+
+    record["worked_on"] = json!({"row": 6, "column": 0, "lines": []});
+    record["words"] = json!("Check the last interval.");
+    let today: super::NotePlace = serde_json::from_value(record).unwrap();
+    assert_eq!(today.cursor, old.cursor);
+    assert_eq!(today.worked_on.as_ref().unwrap().row, 6);
+    assert_eq!(today.words.as_deref(), Some("Check the last interval."));
+}
+
+#[gpui::test]
+async fn evening_place_survives_moving_and_reopening(cx: &mut TestAppContext) {
+    let contents = lines(0..32);
+    let mut suzuri = Suzuri::new(json!({ "Note.md": contents }), cx).await;
+    let note = suzuri.open(NOTE).await;
+    let line = note.update_in(suzuri.window().1, |note, window, cx| {
+        let text = note.buffer().read(cx).snapshot(cx);
+        let line = Spot::new(Point::new(8, 0), &text);
+        note.set_evening_place(
+            Some(line.clone()),
+            Some("Continue here.".into()),
+            window,
+            cx,
+        );
+        line
+    });
+    suzuri.select(&note, Point::new(20, 0)..Point::new(20, 0));
+    drop(note);
+    suzuri.close().await;
+    let note = suzuri.open(NOTE).await;
+    note.update_in(suzuri.window().1, |note, window, cx| {
+        assert_eq!(
+            note.evening_place(cx),
+            (Some(line.clone()), Some("Continue here.".into()))
+        );
+        assert_eq!(
+            note.take_evening_words(window, cx).as_deref(),
+            Some("Continue here.")
+        );
+        assert_eq!(note.evening_place(cx), (Some(line), None));
+        assert_eq!(note.text(cx), contents);
+    });
+}
+
+#[gpui::test]
+async fn evening_place_is_written_when_the_window_closes(cx: &mut TestAppContext) {
+    let mut suzuri = Suzuri::new(json!({ "Note.md": lines(0..32) }), cx).await;
+    let note = suzuri.open(NOTE).await;
+    note.update_in(suzuri.window().1, |note, window, cx| {
+        let text = note.buffer().read(cx).snapshot(cx);
+        let line = Spot::new(Point::new(8, 0), &text);
+        note.set_evening_place(Some(line), Some("Compare the slopes.".into()), window, cx);
+    });
+    let when_closed = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let _subscription = cx.update(|cx| {
+        let when_closed = when_closed.clone();
+        cx.on_window_closed(move |cx, _| {
+            let stored = SuzuriNotePlacesDb::global(cx)
+                .place_of_note(NOTE.to_string())
+                .unwrap()
+                .unwrap();
+            *when_closed.borrow_mut() =
+                Some(serde_json::from_str::<super::NotePlace>(&stored).unwrap());
+        })
+    });
+    let window = cx.update(|cx| cx.windows()[0].downcast::<MultiWorkspace>().unwrap());
+    window
+        .update(cx, |workspace, window, cx| {
+            workspace.close_window(&workspace::CloseWindow, window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    let closed = when_closed.borrow();
+    let closed = closed.as_ref().expect("the window closed");
+    assert_eq!(closed.worked_on.as_ref().unwrap().row, 8);
+    assert_eq!(closed.words.as_deref(), Some("Compare the slopes."));
+}

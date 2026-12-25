@@ -146,6 +146,20 @@ pub(super) fn write_place_of_note(path: String, place: NotePlace, cx: &mut App) 
     };
     let unwritten = cx.default_global::<UnwrittenPlaces>().clone();
     unwritten.places.lock().insert(path.clone(), place);
+    flush(path, unwritten, db, cx)
+}
+
+pub(super) fn flush_place_of_note(path: String, cx: &App) -> Option<Task<()>> {
+    let unwritten = cx.try_global::<UnwrittenPlaces>()?;
+    let db = SuzuriNotePlacesDb::try_global(cx)?;
+    unwritten
+        .places
+        .lock()
+        .contains_key(&path)
+        .then(|| flush(path, unwritten.clone(), db, cx))
+}
+
+fn flush(path: String, unwritten: UnwrittenPlaces, db: SuzuriNotePlacesDb, cx: &App) -> Task<()> {
     cx.background_spawn(async move {
         let _writing = unwritten.writing.lock().await;
         let Some(place) = unwritten.places.lock().get(&path).cloned() else {

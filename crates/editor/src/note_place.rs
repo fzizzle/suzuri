@@ -59,6 +59,10 @@ struct NotePlace {
     /// The other end of what is selected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     selected_from: Option<Spot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    worked_on: Option<Spot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    words: Option<String>,
 }
 
 /// What a `ScrollAnchor` says, with text in place of the anchor.
@@ -76,7 +80,7 @@ struct TopOfScreen {
 
 /// A position in a text that can change.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-struct Spot {
+pub struct Spot {
     row: u32,
     column: u32,
     /// The line itself and some around it: how many rows below this one, and a hash of the text.
@@ -85,7 +89,7 @@ struct Spot {
 }
 
 impl Spot {
-    fn new(position: Point, text: &MultiBufferSnapshot) -> Self {
+    pub fn new(position: Point, text: &MultiBufferSnapshot) -> Self {
         let line = |row: u32| Some((row as i32 - position.row as i32, line_hash(row, text)?));
         let above = position.row.saturating_sub(FARTHEST_NEIGHBOR)..position.row;
         let last_below = text.max_row().0.min(position.row + FARTHEST_NEIGHBOR);
@@ -105,7 +109,7 @@ impl Spot {
     }
 
     /// `None` when the text has become so different that there is nothing to go by.
-    fn find(&self, text: &MultiBufferSnapshot) -> Option<Point> {
+    pub fn find(&self, text: &MultiBufferSnapshot) -> Option<Point> {
         let row = self.moved_to(text).unwrap_or(self.row);
         (row <= text.max_row().0).then(|| text.clip_point(Point::new(row, self.column), Bias::Left))
     }
@@ -396,6 +400,52 @@ impl Editor {
         was_scrolled
     }
 
+    /// The line and words left by Good Night. A second tab may have left newer words.
+    pub fn evening_place(&self, cx: &App) -> (Option<Spot>, Option<String>) {
+        let saved = self
+            .note_path(cx)
+            .and_then(|path| store::place_of_note(&path, cx));
+        saved
+            .as_ref()
+            .or(self.place.known.as_ref())
+            .map(|place| (place.worked_on.clone(), place.words.clone()))
+            .unwrap_or_default()
+    }
+
+    /// Replaces the evening's line and words, submitting the write without a scroll debounce.
+    pub fn set_evening_place(
+        &mut self,
+        worked_on: Option<Spot>,
+        words: Option<String>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.place.has_moved = true;
+        self.place.save_soon.take();
+        let first_text = self.first_text_on_screen(window, cx);
+        let mut place = self.current_place(first_text, cx);
+        place.worked_on = worked_on;
+        place.words = words.filter(|words| !words.trim().is_empty());
+        self.place.known = Some(place);
+        self.place.has_moved = false;
+        if self.keeps_place(cx) {
+            self.write_place(cx);
+        }
+    }
+
+    /// Takes the words away, keeping the line where they were left.
+    pub fn take_evening_words(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let (worked_on, words) = self.evening_place(cx);
+        if words.is_some() {
+            self.set_evening_place(worked_on, None, window, cx);
+        }
+        words
+    }
+
     /// Call it when the student has scrolled or moved the cursor.
     pub(crate) fn place_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.keeps_place(cx) {
@@ -424,6 +474,10 @@ impl Editor {
         if !self.take_place(first_text, cx) {
             return;
         }
+        self.write_place(cx);
+    }
+
+    fn write_place(&self, cx: &mut Context<Self>) {
         self.write_place_of_note(cx).detach();
         if let Some(workspace_id) = self.workspace_serialization_id(cx)
             && let Some(place) = &self.place.known
@@ -463,7 +517,13 @@ impl Editor {
             has_moved &= self.take_place(None, cx);
             self.place.has_moved = self.place.save_soon.is_some();
         }
-        let write_note = has_moved.then(|| self.write_place_of_note(cx));
+        let write_note = if has_moved {
+            Some(self.write_place_of_note(cx))
+        } else {
+            // Enter can have queued the write just before the window asked to close.
+            self.note_path(cx)
+                .and_then(|path| store::flush_place_of_note(path, cx))
+        };
         let place = self.place.known.as_ref()?;
         let write_tab = store::write_place_of_tab(item_id, workspace_id, place, cx);
         Some(async move {
@@ -512,18 +572,23 @@ impl Editor {
                 })
             }
         };
+        let (worked_on, words) = self.evening_place(cx);
         let selection = self.selections.newest::<Point>(&map);
         if let Some(cursor) = self.cursor_for_page(selection.head(), scrolled, &map) {
             return NotePlace {
                 top,
                 cursor: Spot::new(cursor, text),
                 selected_from: None,
+                worked_on,
+                words,
             };
         }
         NotePlace {
             top,
             cursor: Spot::new(selection.head(), text),
             selected_from: (!selection.is_empty()).then(|| Spot::new(selection.tail(), text)),
+            worked_on,
+            words,
         }
     }
 
