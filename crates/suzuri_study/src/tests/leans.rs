@@ -290,3 +290,33 @@ async fn without_uses_a_line_of_text_is_nothing_to_look_at(cx: &mut TestAppConte
     desk.down("space", false);
     assert!(desk.scrolled() > scrolled, "the page turns at once");
 }
+
+async fn no_reason_shows_of_what_is_kept(cx: &mut TestAppContext, by: Keeping) {
+    let mut desk = Desk::open(cx, &pump(), Some(&study())).await;
+    desk.cx.simulate_resize(size(px(1300.), px(700.)));
+    desk.go_to(LINE);
+    desk.look();
+    assert!(desk.card().is_some(), "the look is open");
+    assert!(!desk.drawn().is_empty());
+
+    desk.keep_from_view(by);
+    assert_eq!(desk.card(), None);
+    assert!(desk.lit().is_empty());
+    assert!(desk.is_clear());
+    desk.up("space");
+    desk.wait(600);
+    desk.go_to(LINE);
+    desk.look();
+    assert_eq!(desk.card(), None, "and none opens");
+    assert!(desk.is_clear());
+}
+
+#[gpui::test]
+async fn no_reason_shows_during_an_exam(cx: &mut TestAppContext) {
+    no_reason_shows_of_what_is_kept(cx, Keeping::Exam).await;
+}
+
+#[gpui::test]
+async fn no_reason_shows_while_covers_lie(cx: &mut TestAppContext) {
+    no_reason_shows_of_what_is_kept(cx, Keeping::Covers).await;
+}

@@ -7,8 +7,7 @@
 //! Space held means the place where it was found: the page shows that until the key is let go.
 
 use gpui::prelude::FluentBuilder as _;
-use markdown_live_preview::{
-    is_page_on_its_way,reading::show_text, text_on_page};
+use markdown_live_preview::{is_page_on_its_way, reading::show_text, text_on_page};
 use multi_buffer::MultiBufferOffset;
 
 use super::{
@@ -285,7 +284,11 @@ impl NoteStudy {
         let (Some(study), Some(editor)) = (self.study.clone(), self.editor.upgrade()) else {
             return;
         };
-        if !self.is_reading || self.look.is_some() || self.carrying.visit.is_some() {
+        if !self.is_reading
+            || self.look.is_some()
+            || self.carrying.visit.is_some()
+            || self.is_kept_from_view(cx)
+        {
             return;
         }
         // What is by its line stays there as long as that can be read.
@@ -321,6 +324,17 @@ impl NoteStudy {
         if !was_empty {
             self.keep_layer(cx);
         }
+    }
+
+    /// Takes what is carried off the page at once, and a visit to its place with it.
+    pub(super) fn put_down_carried(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.key, Key::Waiting { .. } | Key::Looking) {
+            self.key = Key::Spent;
+        }
+        self.carrying.thing = None;
+        self.carrying.visit = None;
+        self.carrying.settling = None;
+        self.keep_layer(cx);
     }
 
     /// Escape: what is carried goes, and nothing comes in its place in this part.

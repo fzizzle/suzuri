@@ -30,7 +30,8 @@ use gpui::{
 };
 use markdown_live_preview::{
     FormulaOnPage, FormulaSizes, FormulaText, LayerElements, LayerOwner, PageLayer, TextColumn,
-    TextPart, TintedBox, figures_on_page, formula_sizes, formulas_on_page, page_in_sight,
+    TextPart, TintedBox, figures_on_page, formula_sizes, formulas_on_page, is_note_partly_off_page,
+    page_in_sight,
     reading::{WayBack, is_reading, measures::Measures},
     set_layer_formulas, set_page_layer, text_column, text_font, tinted_boxes,
 };
@@ -1050,6 +1051,20 @@ impl NoteStudy {
         self.study = study;
     }
 
+    /// What the looks show is taken from all over the note, so while a part of it is kept from
+    /// the reader, as during an exam, nothing of it is shown.
+    fn is_kept_from_view(&self, cx: &App) -> bool {
+        let editor = self.editor.upgrade();
+        editor.is_some_and(|editor| is_note_partly_off_page(&editor, cx))
+    }
+
+    /// Closes all that is open. What was sent away stays away.
+    fn close_all(&mut self, cx: &mut Context<Self>) {
+        self.stay_here(cx);
+        self.put_down_carried(cx);
+        self.drop_look(cx);
+    }
+
     fn redraw(&self, cx: &mut Context<Self>) {
         self.editor.update(cx, |_, cx| cx.notify()).ok();
     }
@@ -1064,7 +1079,7 @@ impl NoteStudy {
             Key::Waiting { .. } | Key::Looking | Key::Spent => return true,
             Key::Free => {}
         }
-        if self.study.is_none() {
+        if self.study.is_none() || self.is_kept_from_view(cx) {
             return false;
         }
         self.window = Some(window.window_handle());
@@ -1656,6 +1671,13 @@ impl NoteStudy {
             self.lit_words.clear();
             self.reasons_at.clear();
             self.carried_at = None;
+        }
+        if self.is_kept_from_view(cx) {
+            let note = cx.entity();
+            window.defer(cx, move |_, cx| {
+                note.update(cx, |note, cx| note.close_all(cx));
+            });
+            return LayerElements::default();
         }
         if self.carrying.is_visiting() && !matches!(self.key, Key::Waiting { .. }) {
             return self.draw_visit(page, window, cx);

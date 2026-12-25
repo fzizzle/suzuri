@@ -59,6 +59,35 @@ fn long(note: &str) -> String {
     note
 }
 
+#[derive(Clone, Copy)]
+enum Keeping {
+    Exam,
+    Covers,
+}
+
+/// What live preview is told of covers that lie on a note.
+struct CoversLaid;
+
+impl markdown_live_preview::PageLayer for CoversLaid {
+    fn draw(
+        &self,
+        _: &editor::TextOverlayContext,
+        _: &Entity<Editor>,
+        _: &mut gpui::Window,
+        _: &mut gpui::App,
+    ) -> markdown_live_preview::LayerElements {
+        Default::default()
+    }
+
+    fn keeps_from_view(&self, _: &Editor) -> bool {
+        true
+    }
+
+    fn dismiss(&self, _: &mut gpui::Window, _: &mut gpui::App) -> bool {
+        false
+    }
+}
+
 struct Desk<'a> {
     editor: Entity<Editor>,
     pointings: u32,
@@ -137,6 +166,31 @@ impl<'a> Desk<'a> {
         desk.draw();
         desk.draw();
         desk
+    }
+
+    /// Keeps a part of the note from the reader, out of sight at its end, as an exam does it, or
+    /// as the covers of a sheet do.
+    fn keep_from_view(&mut self, by: Keeping) {
+        let editor = self.editor.clone();
+        self.cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| match by {
+                Keeping::Exam => {
+                    let snapshot = editor.buffer().read(cx).snapshot(cx);
+                    let text = snapshot.text();
+                    let last = text.trim_end().rfind('\n').expect("more than a line") + 1;
+                    let last = snapshot.anchor_before(MultiBufferOffset(last))
+                        ..snapshot.anchor_after(MultiBufferOffset(text.len()));
+                    hide_on_page(editor, vec![last], window, cx);
+                }
+                Keeping::Covers => {
+                    let owner = markdown_live_preview::LayerOwner::Paper;
+                    let layer = std::rc::Rc::new(CoversLaid);
+                    markdown_live_preview::set_page_layer(editor, owner, Some(layer), cx);
+                }
+            })
+        });
+        self.draw();
+        self.draw();
     }
 
     fn draw(&mut self) {

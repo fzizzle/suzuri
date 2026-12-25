@@ -298,3 +298,30 @@ async fn with_less_motion_it_is_there_at_once(cx: &mut TestAppContext) {
     desk.wait(300);
     assert!(desk.is_clear());
 }
+
+async fn no_reason_of_a_struck_row_shows_of_what_is_kept(cx: &mut TestAppContext, by: Keeping) {
+    let mut desk = wide(cx).await;
+    desk.at_row_under("The whole balance:", 300.);
+    desk.look();
+    assert_eq!(desk.reasons().len(), 7, "the look is open");
+    assert!(!desk.drawn().is_empty());
+
+    desk.keep_from_view(by);
+    assert!(desk.reasons().is_empty());
+    assert!(desk.is_clear());
+    desk.up("space");
+    desk.wait(600);
+    desk.look();
+    assert!(desk.reasons().is_empty(), "and none opens");
+    assert!(desk.is_clear());
+}
+
+#[gpui::test]
+async fn no_reason_of_a_struck_row_shows_during_an_exam(cx: &mut TestAppContext) {
+    no_reason_of_a_struck_row_shows_of_what_is_kept(cx, Keeping::Exam).await;
+}
+
+#[gpui::test]
+async fn no_reason_of_a_struck_row_shows_while_covers_lie(cx: &mut TestAppContext) {
+    no_reason_of_a_struck_row_shows_of_what_is_kept(cx, Keeping::Covers).await;
+}

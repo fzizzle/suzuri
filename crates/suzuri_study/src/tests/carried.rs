@@ -58,10 +58,7 @@ impl Desk<'_> {
     /// Waits as before, at the top of what is seen, which an edge of the page can have moved.
     fn assert_waits_as(&mut self, before: Bounds<Pixels>) {
         let stands = self.carried().expect("it waits again");
-        assert_eq!(
-            (stands.left(), stands.size),
-            (before.left(), before.size)
-        );
+        assert_eq!((stands.left(), stands.size), (before.left(), before.size));
     }
 
     /// Turns the page with a tap of Space and lets it settle.
@@ -327,4 +324,36 @@ async fn nothing_waits_for_a_line_that_a_tall_callout_has_scrolled_past(cx: &mut
     assert!(desk.words("More about the rest, line 0.").is_empty());
     desk.turn();
     assert_eq!(desk.carried(), None);
+}
+
+async fn nothing_is_carried_of_what_is_kept(cx: &mut TestAppContext, by: Keeping) {
+    let mut desk = wide(cx, 24).await;
+    desk.read_to("More about the answer, line 5.");
+    assert!(desk.carried().is_some(), "it waits");
+
+    desk.keep_from_view(by);
+    assert_eq!(desk.carried(), None);
+    assert!(desk.is_clear());
+    let scrolled = desk.scrolled();
+    desk.look();
+    assert!(desk.is_clear());
+    assert!(
+        desk.words("More about the power, line 0.").is_empty(),
+        "no visit"
+    );
+    desk.up("space");
+    desk.wait(600);
+    assert!(desk.scrolled() >= scrolled);
+    desk.turn();
+    assert_eq!(desk.carried(), None, "and nothing comes by reading on");
+}
+
+#[gpui::test]
+async fn nothing_is_carried_during_an_exam(cx: &mut TestAppContext) {
+    nothing_is_carried_of_what_is_kept(cx, Keeping::Exam).await;
+}
+
+#[gpui::test]
+async fn nothing_is_carried_while_covers_lie(cx: &mut TestAppContext) {
+    nothing_is_carried_of_what_is_kept(cx, Keeping::Covers).await;
 }
