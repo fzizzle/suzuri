@@ -12,7 +12,7 @@ use futures::StreamExt as _;
 use gpui::{App, AppContext as _, Context, Entity, Subscription};
 use project::Project;
 
-use crate::look::NoteStudy;
+use crate::look::{NoteStudy, has_anything};
 
 /// How long after the last edit of a note its second file is read again.
 pub(crate) const AFTER_AN_EDIT: Duration = Duration::from_millis(500);
@@ -86,10 +86,7 @@ impl NoteStudy {
                 .await;
             let has_file = read.is_some();
             note.update(cx, |note, cx| {
-                note.study_read(
-                    read.filter(|study| !study.steps.is_empty()).map(Rc::new),
-                    cx,
-                )
+                note.study_read(read.filter(has_anything).map(Rc::new), cx)
             })
             .ok();
             if !has_file {

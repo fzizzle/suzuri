@@ -22,7 +22,8 @@ use gpui::{
     Task, WeakEntity, Window, WindowId, canvas, div, point, px, size,
 };
 use markdown_live_preview::{
-    FormulaOnPage, FormulaText, LayerElements, LayerOwner, PageLayer, TextPart, formulas_on_page,
+    FormulaOnPage, FormulaSizes, FormulaText, LayerElements, LayerOwner, PageLayer, TextPart,
+    formula_sizes, formulas_on_page,
     reading::{is_reading, measures::Measures},
     set_layer_formulas, set_page_layer, text_column, text_font, tinted_boxes,
 };
@@ -35,6 +36,7 @@ use crate::{
     Formula, KeepLook, LookAtRow, NextRow, RowAt, Study,
     file::{AFTER_AN_EDIT, follow_folder, second_file_of},
     moves::{Colors, Cut, Mark, Plan, Side, Stroke, Tie, WHY, quart_out, ramp},
+    names::{self, Inks, Laid, Light, Next, Setting, Words},
     paint::{self, Bands, ROW_DIM},
 };
 
@@ -227,19 +229,45 @@ impl Presence {
 }
 
 struct Look {
-    /// Its place in [`Study::steps`].
-    step: usize,
-    /// When the move began. `None` while Space has not been down long enough.
+    /// The row that is looked at.
+    at: RowAt,
+    /// The move that ends in it, as a place in [`Study::steps`].
+    step: Option<usize>,
+    /// When it began. `None` while Space has not been down long enough.
     opened: Option<Instant>,
     presence: Presence,
     /// The look stays when the key is let go.
     stays: bool,
-    /// Where the two formulas were when it opened; when they are elsewhere the page has moved.
+    /// Where the formulas were when it opened; when they are elsewhere the page has moved.
     origins: Option<[Point<Pixels>; 2]>,
     plan: Option<(PlanFor, Rc<Plan>)>,
     bands: Bands,
     former: Option<Former>,
     why: Option<Rc<FormulaText>>,
+    /// The words of the names of the row, by their line in the list.
+    words: Rc<HashMap<usize, Words>>,
+    /// Set while the names of the row are up.
+    naming: Option<Naming>,
+    /// What was last drawn over the dimmed page.
+    last: Vec<Stroke>,
+}
+
+struct Naming {
+    /// When they were asked for; `None`: with the look.
+    since: Option<Instant>,
+    /// Which thing of the row is meant, and which was before.
+    lit: Option<usize>,
+    before: Option<usize>,
+    turned: Instant,
+    laid: Option<(NamesFor, Rc<Laid>)>,
+}
+
+/// What names were laid out for.
+#[derive(PartialEq)]
+struct NamesFor {
+    picture: Bounds<Pixels>,
+    scale: u32,
+    formulas: FormulaSizes,
 }
 
 /// What a plan was made for.
@@ -251,11 +279,8 @@ struct PlanFor {
 
 /// The row that Tab left, as it was, on its way out.
 struct Former {
-    plan: Option<Rc<Plan>>,
-    colors: Option<Colors>,
+    strokes: Vec<Stroke>,
     at: Instant,
-    /// How far its move was.
-    t: f32,
     bands: Bands,
 }
 
@@ -293,8 +318,50 @@ pub(crate) struct NoteStudy {
     pub(crate) drawn: Vec<Stroke>,
     #[cfg(test)]
     pub(crate) reason_at: Option<Bounds<Pixels>>,
+    /// Where the names were last put.
+    #[cfg(test)]
+    pub(crate) named_at: Vec<Bounds<Pixels>>,
     #[cfg(test)]
     pub(crate) dropped: Vec<SharedString>,
+}
+
+/// A row there is something to look at.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Stop {
+    at: RowAt,
+    /// The move that ends in it.
+    step: Option<usize>,
+    /// It has signs with names.
+    names: bool,
+}
+
+/// Whether a line of the list has anything to say about its sign.
+fn says(name: &crate::Name) -> bool {
+    !name.means.is_empty() || name.value.is_some() || name.sub.is_some() || name.fig.is_some()
+}
+
+/// The lines of the list that have something to say in a row, each once.
+fn entries_of(study: &Study, at: RowAt) -> Vec<usize> {
+    let mut entries = study
+        .formulas
+        .get(at.formula)
+        .and_then(|formula| formula.rows.get(at.row))
+        .into_iter()
+        .flat_map(|row| &row.marks)
+        .filter_map(|mark| mark.entry)
+        .filter(|&entry| study.names.get(entry).is_some_and(says))
+        .collect::<Vec<_>>();
+    entries.sort_unstable();
+    entries.dedup();
+    entries
+}
+
+/// Whether a second file gives anything to look at.
+pub(crate) fn has_anything(study: &Study) -> bool {
+    !study.steps.is_empty()
+        || study.formulas.iter().enumerate().any(|(formula, read)| {
+            (0..read.rows.len()).any(|row| !entries_of(study, RowAt { formula, row }).is_empty())
+        })
 }
 
 /// Where the rows of a note's formulas are on the page.
@@ -390,18 +457,29 @@ impl Page {
         })
     }
 
-    /// The steps both of whose rows are wholly in sight.
-    fn steps_in_sight<'a>(&'a self, study: &'a Study) -> impl Iterator<Item = usize> + 'a {
-        study
-            .steps
-            .iter()
-            .enumerate()
-            .filter(|(_, step)| self.is_in_sight(step.from) && self.is_in_sight(step.to))
-            .map(|(index, _)| index)
+    /// The rows wholly in sight that there is something to look at, in the order of the note. A
+    /// move is only shown when the row it comes from is in sight too.
+    fn stops_in_sight(&self, study: &Study) -> Vec<Stop> {
+        let mut stops = self
+            .rows
+            .keys()
+            .copied()
+            .filter(|&at| self.is_in_sight(at))
+            .filter_map(|at| {
+                let step = study
+                    .steps
+                    .iter()
+                    .position(|step| step.to == at && self.is_in_sight(step.from));
+                let names = !entries_of(study, at).is_empty();
+                (step.is_some() || names).then_some(Stop { at, step, names })
+            })
+            .collect::<Vec<_>>();
+        stops.sort_by_key(|stop| stop.at);
+        stops
     }
 
-    /// The step of the row at `y` or nearest to it.
-    fn step_near(&self, study: &Study, y: Pixels, reach: Pixels) -> Option<usize> {
+    /// The row at `y` or nearest to it that there is something to look at.
+    fn stop_near(&self, study: &Study, y: Pixels, reach: Pixels) -> Option<Stop> {
         let distance = |bounds: Bounds<Pixels>| {
             let outside = (bounds.top() - y).max(y - bounds.bottom()).max(px(0.));
             // Of two that are as near, the one whose middle is.
@@ -414,18 +492,19 @@ impl Page {
             .enumerate()
             .min_by(|(_, a), (_, b)| nearer(distance(a.picture), distance(b.picture)))
             .map(|(index, _)| index)?;
-        let mut steps = self
-            .steps_in_sight(study)
-            .filter_map(|step| {
-                let row = self.rows.get(&study.steps.get(step)?.to)?;
-                Some((step, row.formula, distance(row.bounds)))
+        let mut stops = self
+            .stops_in_sight(study)
+            .into_iter()
+            .filter_map(|stop| {
+                let row = self.rows.get(&stop.at)?;
+                Some((stop, row.formula, distance(row.bounds)))
             })
             .collect::<Vec<_>>();
-        steps.sort_by(|a, b| nearer(a.2, b.2));
-        let in_nearest = steps.iter().find(|step| step.1 == nearest_formula);
+        stops.sort_by(|a, b| nearer(a.2, b.2));
+        let in_nearest = stops.iter().find(|stop| stop.1 == nearest_formula);
         in_nearest
-            .or_else(|| steps.iter().find(|step| step.2.0 <= reach.as_f32()))
-            .map(|step| step.0)
+            .or_else(|| stops.iter().find(|stop| stop.2.0 <= reach.as_f32()))
+            .map(|stop| stop.0)
     }
 }
 
@@ -450,22 +529,38 @@ fn marks_of(formula: &Formula, drawn: &str) -> Option<Vec<Mark>> {
         let &(end, character) = shown.get(last)?;
         Some(start..end + character.len_utf8())
     };
-    let mut marks = Vec::new();
+    let mut marks: Vec<Mark> = Vec::new();
     for row in &formula.rows {
-        // A sign that the list's tokens found is not written in the file's copy of the row, and
-        // does not move.
-        for mark in row.marks.iter().filter(|mark| !mark.found) {
-            if let Some(range) = place(&mark.range) {
-                marks.push(Mark {
-                    tie: Tie::Name(mark.name.clone()),
+        for mark in &row.marks {
+            let Some(range) = place(&mark.range) else {
+                continue;
+            };
+            // A sign that the list's tokens found is not written in the file's copy of the row,
+            // and does not move.
+            let tie = if mark.found {
+                Tie::Sign
+            } else {
+                Tie::Name(mark.name.clone())
+            };
+            match marks.iter_mut().find(|other| other.range == range) {
+                Some(other) => {
+                    other.entry = other.entry.or(mark.entry);
+                    if matches!(tie, Tie::Name(_)) {
+                        other.tie = tie;
+                    }
+                }
+                None => marks.push(Mark {
+                    tie,
                     range,
-                });
+                    entry: mark.entry,
+                }),
             }
         }
         if let Some(range) = row.equals.as_ref().and_then(place) {
             marks.push(Mark {
                 tie: Tie::Equals,
                 range,
+                entry: None,
             });
         }
     }
@@ -484,20 +579,24 @@ pub(crate) fn cut(source: &str, mut marks: Vec<Mark>) -> Option<Cut> {
             .collect::<Vec<_>>();
         math_render::cut(source, MathStyle::Display, &theme, &ranges)
     };
-    let pieces = match at(&marks) {
-        Some(pieces) => pieces,
-        None => {
-            marks.retain(|mark| mark.tie != Tie::Equals);
-            match at(&marks) {
-                Some(pieces) => pieces,
-                None => {
-                    marks.clear();
-                    at(&marks)?
-                }
-            }
+    // What cannot be told apart is given up bit by bit: first the relation, then the signs that
+    // only have names, then everything.
+    let mut pieces = at(&marks);
+    for keep in [
+        (|mark: &Mark| mark.tie != Tie::Equals) as fn(&Mark) -> bool,
+        |mark| mark.tie != Tie::Sign,
+        |_| false,
+    ] {
+        if pieces.is_some() {
+            break;
         }
-    };
-    Some(Cut { pieces, marks })
+        marks.retain(keep);
+        pieces = at(&marks);
+    }
+    Some(Cut {
+        pieces: pieces?,
+        marks,
+    })
 }
 
 /// The reason with its formulas told apart from its words.
@@ -543,7 +642,15 @@ impl NoteStudy {
     /// The step of the look that is open.
     pub(crate) fn open_step(&self) -> Option<usize> {
         let look = self.look.as_ref()?;
-        look.opened.map(|_| look.step)
+        look.opened.and(look.step)
+    }
+
+    /// The row whose names are open, which of its things is meant, and how many there are.
+    pub(crate) fn open_names(&self) -> Option<(RowAt, Option<usize>, usize)> {
+        let look = self.look.as_ref().filter(|look| look.opened.is_some())?;
+        let naming = look.naming.as_ref()?;
+        let (_, laid) = naming.laid.as_ref()?;
+        Some((look.at, naming.lit, laid.parts.things.len()))
     }
 
     pub(crate) fn presence(&self, now: Instant) -> Option<f32> {
@@ -592,6 +699,8 @@ impl NoteStudy {
             drawn: Vec::new(),
             #[cfg(test)]
             reason_at: None,
+            #[cfg(test)]
+            named_at: Vec::new(),
             #[cfg(test)]
             dropped: Vec::new(),
         }
@@ -651,8 +760,12 @@ impl NoteStudy {
             .look
             .as_ref()
             .filter(|look| look.opened.is_some() && !cx.global::<Keys>().has_pointer_moved)
-            .map(|look| look.step);
-        let Some(step) = fading.or_else(|| self.choose(window, cx)) else {
+            .map(|look| Stop {
+                at: look.at,
+                step: look.step,
+                names: !look.words.is_empty(),
+            });
+        let Some(stop) = fading.or_else(|| self.choose(window, cx)) else {
             self.watch_keys(window, cx);
             self.key = Key::Turning;
             return false;
@@ -660,7 +773,7 @@ impl NoteStudy {
         let now = cx.background_executor().now();
         match &mut self.look {
             // It goes on from where it is.
-            Some(look) if look.step == step => {
+            Some(look) if look.at == stop.at => {
                 look.presence.turn(true, now);
                 look.stays = false;
                 self.leaving = None;
@@ -668,7 +781,8 @@ impl NoteStudy {
             _ => {
                 self.drop_look(cx);
                 self.look = Some(Look {
-                    step,
+                    at: stop.at,
+                    step: stop.step,
                     opened: None,
                     presence: Presence {
                         from: 0.,
@@ -681,6 +795,15 @@ impl NoteStudy {
                     bands: Bands::default(),
                     former: None,
                     why: None,
+                    words: Rc::default(),
+                    naming: (stop.step.is_none() && stop.names).then(|| Naming {
+                        since: None,
+                        lit: None,
+                        before: None,
+                        turned: now,
+                        laid: None,
+                    }),
+                    last: Vec::new(),
                 });
                 self.hang(cx);
             }
@@ -696,7 +819,7 @@ impl NoteStudy {
         true
     }
 
-    fn choose(&self, window: &Window, cx: &App) -> Option<usize> {
+    fn choose(&self, window: &Window, cx: &App) -> Option<Stop> {
         let study = self.study.as_ref().filter(|_| self.is_reading)?;
         let editor = self.editor.upgrade()?;
         let page = Page::new(study, &editor, cx);
@@ -707,10 +830,10 @@ impl NoteStudy {
         } else {
             page.seen.center().y
         };
-        page.step_near(study, y, Measures::new(cx).line_height() * REACH)
+        page.stop_near(study, y, Measures::new(cx).line_height() * REACH)
     }
 
-    /// Puts the layer on the note, has the reason typeset and the two formulas cut.
+    /// Puts the layer on the note, has the words typeset and the formulas cut.
     fn hang(&mut self, cx: &mut Context<Self>) {
         let (Some(study), Some(editor), Some(look)) = (
             self.study.clone(),
@@ -719,21 +842,31 @@ impl NoteStudy {
         ) else {
             return;
         };
-        let Some(step) = study.steps.get(look.step) else {
-            return;
-        };
+        let step = look.step.and_then(|step| study.steps.get(step));
         // A reason that stands in the row is not said twice.
-        let why = (!step.in_row && !step.why.is_empty())
-            .then(|| Rc::new(FormulaText::new(&parts(&step.why))));
+        let why = step
+            .filter(|step| !step.in_row && !step.why.is_empty())
+            .map(|step| Rc::new(FormulaText::new(&parts(&step.why))));
+        let words = entries_of(&study, look.at)
+            .into_iter()
+            .filter_map(|entry| Some((entry, Words::new(study.names.get(entry)?, parts))))
+            .collect::<HashMap<_, _>>();
         look.why = why.clone();
+        look.words = Rc::new(words);
+        let words = look.words.clone();
+        let at = look.at;
         let layer = Rc::new(StudyLayer(cx.weak_entity())) as Rc<dyn PageLayer>;
         editor.update(cx, |editor, cx| {
             set_page_layer(editor, LayerOwner::Study, Some(layer), cx);
-            let texts = why.iter().map(|why| why.as_ref()).collect::<Vec<_>>();
+            let texts = why
+                .iter()
+                .map(|why| why.as_ref())
+                .chain(words.values().flat_map(Words::texts))
+                .collect::<Vec<_>>();
             set_layer_formulas(editor, LayerOwner::Study, &texts, &[], cx);
         });
         let page = Page::new(&study, &editor, cx);
-        for row in [step.from, step.to] {
+        for row in step.map(|step| step.from).into_iter().chain([at]) {
             if let Some(place) = page.rows.get(&row)
                 && let Some(drawn) = page.formulas.get(place.formula)
             {
@@ -829,7 +962,7 @@ impl NoteStudy {
         }
     }
 
-    /// On to the next row with a step that is in sight. The page does not move.
+    /// The next name of the row, or else the next row in sight. The page does not move.
     fn next_row(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let is_held = matches!(self.key, Key::Looking);
         let (Some(study), Some(editor), Some(look)) = (
@@ -840,38 +973,63 @@ impl NoteStudy {
             return false;
         };
         let is_open = look.opened.is_some() && self.leaving.is_none() && (is_held || look.stays);
-        let Some(current) = study.steps.get(look.step).filter(|_| is_open) else {
+        if !is_open {
             return false;
-        };
+        }
+        let now = cx.background_executor().now();
+        match &mut look.naming {
+            Some(naming) => {
+                // Until they are laid out it cannot be told how many there are.
+                let Some((_, laid)) = &naming.laid else {
+                    return true;
+                };
+                if let Next::Thing(next) = names::after(naming.lit, laid.parts.things.len()) {
+                    naming.before = naming.lit;
+                    naming.lit = Some(next);
+                    naming.turned = now;
+                    self.redraw(cx);
+                    return true;
+                }
+            }
+            // The move has played; now the names of its row.
+            None if !look.words.is_empty() => {
+                look.naming = Some(Naming {
+                    since: Some(now),
+                    lit: Some(0),
+                    before: None,
+                    turned: now,
+                    laid: None,
+                });
+                self.redraw(cx);
+                return true;
+            }
+            None => {}
+        }
         let page = Page::new(&study, &editor, cx);
         let next = page
-            .steps_in_sight(&study)
-            .filter_map(|step| Some((study.steps.get(step)?.to, step)))
-            .filter(|(to, _)| *to > current.to)
-            .min();
-        let Some((_, next)) = next else {
+            .stops_in_sight(&study)
+            .into_iter()
+            .find(|stop| stop.at > look.at);
+        let Some(stop) = next else {
             return true;
         };
-        let now = cx.background_executor().now();
-        let opened = look.opened.unwrap_or(now);
-        let plan = look.plan.take().map(|(_, plan)| plan);
         look.former = Some(Former {
-            colors: plan.as_ref().and_then(|_| {
-                let step = study.steps.get(look.step)?;
-                let paper = |row: RowAt| {
-                    let place = page.rows.get(&row)?;
-                    Some(page.formulas.get(place.formula)?.paper)
-                };
-                Some(colors(paper(step.from)?, paper(step.to)?, cx))
-            }),
-            plan,
+            strokes: std::mem::take(&mut look.last),
             at: now,
-            t: milliseconds(now, opened),
             bands: look.bands.clone(),
         });
-        look.step = next;
+        look.at = stop.at;
+        look.step = stop.step;
         look.opened = Some(now + SWITCH);
         look.origins = None;
+        look.plan = None;
+        look.naming = (stop.step.is_none() && stop.names).then(|| Naming {
+            since: None,
+            lit: None,
+            before: None,
+            turned: now,
+            laid: None,
+        });
         self.hang(cx);
         window.refresh();
         self.redraw(cx);
@@ -994,24 +1152,33 @@ impl NoteStudy {
         ) else {
             return nothing;
         };
-        let (Some(opened), Some(step)) = (look.opened, study.steps.get(look.step)) else {
+        let Some(opened) = look.opened else {
             return nothing;
         };
         let layout = Page::new(&study, &editor, cx);
-        let (Some(from), Some(to)) = (
-            layout.rows.get(&step.from).copied(),
-            layout.rows.get(&step.to).copied(),
-        ) else {
+        let step = look.step.and_then(|step| study.steps.get(step));
+        let Some(to) = layout.rows.get(&look.at).copied() else {
             self.drop_after_drawing(window, cx);
             return nothing;
         };
-        let (Some(above), Some(target)) = (
-            layout.formulas.get(from.formula),
-            layout.formulas.get(to.formula),
-        ) else {
+        let from = match step {
+            Some(step) => {
+                let Some(from) = layout.rows.get(&step.from).copied() else {
+                    self.drop_after_drawing(window, cx);
+                    return nothing;
+                };
+                Some(from)
+            }
+            None => None,
+        };
+        let Some(target) = layout.formulas.get(to.formula) else {
             return nothing;
         };
-        let origins = [above.picture.origin, target.picture.origin];
+        let above = from.and_then(|from| layout.formulas.get(from.formula));
+        let origins = [
+            above.unwrap_or(target).picture.origin,
+            target.picture.origin,
+        ];
         let has_moved = look.origins.is_some_and(|before| {
             before
                 .iter()
@@ -1030,20 +1197,24 @@ impl NoteStudy {
         let presence = look.presence.at(now);
         let dimming = 1. - (1. - presence) * (1. - presence);
         let t = milliseconds(now, opened);
-        let colors = colors(above.paper, target.paper, cx);
+        let colors = colors(above.unwrap_or(target).paper, target.paper, cx);
 
-        // The two rows are clear, the others of their formulas a little dimmer.
+        // The rows looked at are clear, the others of their formulas a little dimmer.
         let pixels = |row: Bounds<Pixels>, dim| {
             let at = |y: Pixels| (y.as_f32() * scale).round();
             (at(row.top()), at(row.bottom()), dim)
         };
+        let from_row = step.map(|step| step.from);
         look.bands = Bands(
             layout
                 .rows
                 .iter()
-                .filter(|(at, _)| at.formula == step.from.formula || at.formula == step.to.formula)
+                .filter(|(at, _)| {
+                    at.formula == look.at.formula
+                        || from_row.is_some_and(|from| from.formula == at.formula)
+                })
                 .map(|(at, row)| {
-                    let is_looked_at = *at == step.from || *at == step.to;
+                    let is_looked_at = *at == look.at || Some(*at) == from_row;
                     pixels(row.bounds, if is_looked_at { 0. } else { ROW_DIM })
                 })
                 .collect(),
@@ -1059,95 +1230,192 @@ impl NoteStudy {
             now.saturating_duration_since(former.at).as_secs_f32() / SWITCH.as_secs_f32()
         });
         let text = page.text_bounds;
-        let area = Bounds::from_corners(
-            point(text.left().as_f32() * scale, text.top().as_f32() * scale),
-            point(
-                text.right().as_f32() * scale,
-                text.bottom().as_f32() * scale,
-            ),
-        );
+        let on_screen = |bounds: Bounds<Pixels>| {
+            Bounds::from_corners(
+                point(
+                    bounds.left().as_f32() * scale,
+                    bounds.top().as_f32() * scale,
+                ),
+                point(
+                    bounds.right().as_f32() * scale,
+                    bounds.bottom().as_f32() * scale,
+                ),
+            )
+        };
         let before = look
             .former
             .as_ref()
             .map_or(&look.bands, |former| &former.bands);
+        let boxes = tinted_boxes(&editor, cx);
+        let page_paper = cx.theme().colors().editor_background;
         let mut strokes = paint::dim(
-            area,
+            on_screen(text),
             before,
             &look.bands,
             turned,
             dimming,
-            &tinted_boxes(&editor, cx),
+            &boxes,
             scale,
-            cx.theme().colors().editor_background,
+            page_paper,
         );
-        if let Some(Former {
-            plan: Some(plan),
-            colors: Some(colors),
-            at,
-            t,
-            ..
-        }) = &look.former
-        {
-            let left = 1. - now.saturating_duration_since(*at).as_secs_f32() / FORMER.as_secs_f32();
+        if let Some(former) = &look.former {
+            let left =
+                1. - now.saturating_duration_since(former.at).as_secs_f32() / FORMER.as_secs_f32();
             if left > 0. {
-                strokes.extend(faded(plan.strokes(*t, is_still, *colors), left * presence));
+                strokes.extend(faded(former.strokes.clone(), left * presence));
             }
         }
 
-        let cut_of = |cuts: &HashMap<usize, Cutting>, formula: usize| {
-            cuts.get(&formula)
-                .map(|cutting| (cutting.source.clone(), cutting.cut.clone()))
+        let cut_of = |cuts: &HashMap<usize, Cutting>, formula: usize, source: &SharedString| {
+            let cutting = cuts
+                .get(&formula)
+                .filter(|cutting| cutting.source == *source)?;
+            cutting.cut.clone()
         };
-        let plan_for = PlanFor {
-            pictures: [above.picture, target.picture],
-            scale: scale.to_bits(),
-        };
-        let is_planned = look
-            .plan
-            .as_ref()
-            .is_some_and(|(made, _)| *made == plan_for);
-        if !is_planned
-            && let (
-                Some((above_source, Some(Some(above_cut)))),
-                Some((to_source, Some(Some(to_cut)))),
-            ) = (
-                cut_of(&self.cuts, step.from.formula),
-                cut_of(&self.cuts, step.to.formula),
-            )
-            && above_source == above.source
-            && to_source == target.source
-        {
-            let above_side = Side::new(above_cut, above.picture, from.bounds, from.index, scale);
-            let target_side = Side::new(to_cut, target.picture, to.bounds, to.index, scale);
-            let has_text_between = step.from.formula != step.to.formula;
-            let plan = Plan::new(
-                &above_side,
-                &target_side,
-                study
-                    .formulas
-                    .get(step.to.formula)
-                    .and_then(|formula| formula.rows.get(step.to.row))
-                    .is_some_and(|row| row.leaves_left_unsaid),
-                step.fades,
-                has_text_between,
-                page.line_height.as_f32() * scale,
-            );
-            look.plan = Some((plan_for, Rc::new(plan)));
+        let mut content = Vec::new();
+
+        // The move.
+        if let (Some(step), Some(from), Some(above)) = (step, from, above) {
+            let plan_for = PlanFor {
+                pictures: [above.picture, target.picture],
+                scale: scale.to_bits(),
+            };
+            let is_planned = look
+                .plan
+                .as_ref()
+                .is_some_and(|(made, _)| *made == plan_for);
+            if !is_planned
+                && let (Some(Some(above_cut)), Some(Some(to_cut))) = (
+                    cut_of(&self.cuts, step.from.formula, &above.source),
+                    cut_of(&self.cuts, step.to.formula, &target.source),
+                )
+            {
+                let above_side =
+                    Side::new(above_cut, above.picture, from.bounds, from.index, scale);
+                let target_side = Side::new(to_cut, target.picture, to.bounds, to.index, scale);
+                let plan = Plan::new(
+                    &above_side,
+                    &target_side,
+                    study
+                        .formulas
+                        .get(step.to.formula)
+                        .and_then(|formula| formula.rows.get(step.to.row))
+                        .is_some_and(|row| row.leaves_left_unsaid),
+                    step.fades,
+                    step.from.formula != step.to.formula,
+                    page.line_height.as_f32() * scale,
+                );
+                look.plan = Some((plan_for, Rc::new(plan)));
+            }
         }
+        let naming_since = look
+            .naming
+            .as_ref()
+            .map(|naming| naming.since.unwrap_or(opened));
+        // The move gives way to the names that are asked for after it.
+        let move_left = match naming_since {
+            Some(since) if step.is_some() => {
+                1. - now.saturating_duration_since(since).as_secs_f32() / FORMER.as_secs_f32()
+            }
+            _ => 1.,
+        };
         let mut landed = f32::MAX;
         if let Some((_, plan)) = &look.plan {
             landed = plan.landed(is_still);
-            strokes.extend(faded(plan.strokes(t, is_still, colors), presence));
+            if move_left > 0. {
+                content.extend(faded(plan.strokes(t, is_still, colors), move_left));
+            }
         }
 
+        // The names.
+        let column = text_column(page, &editor, window, cx);
+        let (font, note_size) = text_font(&editor, cx);
+        let words = look.words.clone();
+        let theme = cx.theme().colors();
+        let inks = Inks {
+            ink: theme.editor_foreground,
+            lit: theme.text_accent,
+            words: theme.text,
+            quiet_words: theme.text_muted,
+            paper: target.paper,
+        };
+        let mut naming_until = 0.;
+        let mut labels = Vec::new();
+        let mut label_places = Vec::new();
+        if let (Some(naming), Some(since)) = (&mut look.naming, naming_since) {
+            let texts = words.values().flat_map(Words::texts).collect::<Vec<_>>();
+            let names_for = NamesFor {
+                picture: target.picture,
+                scale: scale.to_bits(),
+                formulas: formula_sizes(&texts, &[], cx),
+            };
+            let is_laid = naming
+                .laid
+                .as_ref()
+                .is_some_and(|(made, _)| *made == names_for);
+            if !is_laid && let Some(cut) = cut_of(&self.cuts, look.at.formula, &target.source) {
+                // A formula that cannot be cut names nothing.
+                let laid = cut.map(|cut| {
+                    let side = Side::new(cut, target.picture, to.bounds, to.index, scale);
+                    let given = |entry: usize| {
+                        study
+                            .names
+                            .get(entry)
+                            .is_some_and(|name| name.written.starts_with('@'))
+                    };
+                    let mut parts = names::parts(&side, given);
+                    names::keep(&mut parts, |entry| words.contains_key(&entry));
+                    Laid::new(
+                        Setting {
+                            side: &side,
+                            parts,
+                            words: &words,
+                            column,
+                            font: font.clone(),
+                            note_size,
+                            area: on_screen(text),
+                            seen: on_screen(target.seen),
+                            scale,
+                        },
+                        window,
+                        cx,
+                    )
+                });
+                naming.laid = laid.map(|laid| (names_for, Rc::new(laid)));
+            }
+            if let Some((_, laid)) = &naming.laid {
+                let t = milliseconds(now, since);
+                let gone = now.saturating_duration_since(naming.turned).as_secs_f32();
+                let light = Light {
+                    lit: naming.lit,
+                    before: naming.before,
+                    turned: (gone / names::TURNS.as_secs_f32()).min(1.),
+                };
+                content.extend(laid.strokes(t, is_still, light, inks, &boxes, page_paper));
+                labels = laid.words(t, is_still, light, inks, presence, &words, window, cx);
+                label_places = laid.places().collect();
+                naming_until = names::landed(laid.parts.labels.len(), is_still) - t;
+                if light.turned < 1. {
+                    naming_until = naming_until.max(1.);
+                }
+            }
+        }
+        look.last.clone_from(&content);
+        strokes.extend(faded(content, presence));
+
         // The pictures of a row that was left are not needed any more.
-        let needed = look
-            .plan
-            .iter()
-            .map(|(_, plan)| plan)
-            .chain(look.former.iter().filter_map(|former| former.plan.as_ref()))
-            .flat_map(|plan| plan.sprite_names().cloned())
-            .collect::<HashSet<_>>();
+        let mut needed = HashSet::new();
+        if let Some((_, plan)) = &look.plan {
+            needed.extend(plan.sprite_names().cloned());
+        }
+        if let Some((_, laid)) = look.naming.as_ref().and_then(|naming| naming.laid.as_ref()) {
+            needed.extend(laid.sprite_names().cloned());
+        }
+        for stroke in look.former.iter().flat_map(|former| &former.strokes) {
+            if let Stroke::Sign { sprite, .. } = stroke {
+                needed.insert(sprite.name.clone());
+            }
+        }
         let unneeded = self
             .painted
             .iter()
@@ -1170,8 +1438,9 @@ impl NoteStudy {
             }
         }
 
-        let is_moving = presence < 1. || self.leaving.is_some() || t < landed.min(100_000.);
-        if (is_moving || look.former.is_some()) && (look.plan.is_some() || presence < 1.) {
+        let is_dimming = presence < 1. || self.leaving.is_some();
+        let is_playing = look.plan.is_some() && t < landed.min(100_000.) && move_left > 0.;
+        if is_dimming || is_playing || look.former.is_some() || naming_until > 0. {
             window.request_animation_frame();
         }
 
@@ -1184,8 +1453,9 @@ impl NoteStudy {
         let reason = look
             .why
             .clone()
+            .zip(from)
             .filter(|_| why_opacity * presence > 0.)
-            .and_then(|why| {
+            .and_then(|(why, from)| {
                 place_reason(
                     &why,
                     page,
@@ -1198,15 +1468,21 @@ impl NoteStudy {
                     window,
                     cx,
                 )
-            });
+            })
+            // Where it stands under or over the row, the names take its place.
+            .filter(|(_, _, is_beside)| *is_beside || look.naming.is_none())
+            .map(|(element, bounds, _)| (element, bounds));
         #[cfg(test)]
         {
             self.drawn.clone_from(&strokes);
             self.reason_at = reason.as_ref().map(|(_, bounds)| *bounds);
+            self.named_at.clone_from(&label_places);
         }
 
-        let mut kept_by = vec![from.bounds, to.bounds];
+        let mut kept_by = vec![to.bounds];
+        kept_by.extend(from.map(|from| from.bounds));
         kept_by.extend(reason.as_ref().map(|(_, bounds)| *bounds));
+        kept_by.extend(label_places);
         let is_kept = look.stays && self.leaving.is_none();
         let note = cx.weak_entity();
         let painting = canvas(
@@ -1227,19 +1503,24 @@ impl NoteStudy {
             },
         )
         .size_full();
+        let at = |bounds: Bounds<Pixels>| {
+            div()
+                .absolute()
+                .left(bounds.left() - text.left())
+                .top(bounds.top() - text.top())
+                .w(bounds.size.width)
+        };
         let over_page = div()
             .relative()
             .w(text.size.width)
             .h(text.size.height)
             .child(painting)
-            .children(reason.map(|(element, bounds)| {
-                div()
-                    .absolute()
-                    .left(bounds.left() - text.left())
-                    .top(bounds.top() - text.top())
-                    .w(bounds.size.width)
-                    .child(element)
-            }));
+            .children(
+                labels
+                    .into_iter()
+                    .map(|(bounds, label)| at(bounds).child(label)),
+            )
+            .children(reason.map(|(element, bounds)| at(bounds).child(element)));
         LayerElements {
             over_page: Some(over_page.into_any_element()),
             foot: None,
@@ -1286,7 +1567,7 @@ fn place_reason(
     slide: Pixels,
     window: &mut Window,
     cx: &mut App,
-) -> Option<(AnyElement, Bounds<Pixels>)> {
+) -> Option<(AnyElement, Bounds<Pixels>, bool)> {
     let column = text_column(page, editor, window, cx);
     let (font, note_size) = text_font(editor, cx);
     let font_size = note_size * 0.92;
@@ -1351,5 +1632,6 @@ fn place_reason(
     Some((
         element,
         Bounds::new(point(origin.x + slide, origin.y), bounds.size),
+        is_beside,
     ))
 }

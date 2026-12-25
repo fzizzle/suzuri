@@ -62,6 +62,8 @@ fn cubic_in_out(x: f32) -> f32 {
 pub(crate) enum Tie {
     /// The name it has in the second file.
     Name(String),
+    /// A sign of the list that was found by its tokens: it has a name, and no part in a move.
+    Sign,
     /// The relation a row is about.
     Equals,
 }
@@ -72,6 +74,8 @@ pub(crate) struct Mark {
     pub(crate) tie: Tie,
     /// In the formula's LaTeX.
     pub(crate) range: Range<usize>,
+    /// Its line in the list of the second file.
+    pub(crate) entry: Option<usize>,
 }
 
 /// A formula cut at its marks.
@@ -141,7 +145,7 @@ impl Side {
         }
     }
 
-    fn sign_box(&self, sign: usize) -> Bounds<f32> {
+    pub(crate) fn sign_box(&self, sign: usize) -> Bounds<f32> {
         let area = self.cut.pieces.signs[sign].area;
         let at = |x: f32, y: f32| {
             point(
@@ -155,7 +159,7 @@ impl Side {
         )
     }
 
-    fn box_of(&self, signs: &[usize]) -> Option<Bounds<f32>> {
+    pub(crate) fn box_of(&self, signs: &[usize]) -> Option<Bounds<f32>> {
         signs
             .iter()
             .map(|&sign| self.sign_box(sign))
@@ -163,7 +167,7 @@ impl Side {
     }
 
     /// The marks around a sign, the innermost first.
-    fn marks_around(&self, sign: usize) -> impl Iterator<Item = usize> {
+    pub(crate) fn marks_around(&self, sign: usize) -> impl Iterator<Item = usize> {
         let marks = &self.cut.marks;
         let innermost = self.cut.pieces.signs[sign].mark;
         let mut around = innermost.map_or_else(Vec::new, |innermost| {
@@ -192,7 +196,7 @@ impl Side {
             .flat_map(|&sign| self.marks_around(sign))
             .filter_map(|mark| match &self.cut.marks[mark].tie {
                 Tie::Name(name) => Some(name.clone()),
-                Tie::Equals => None,
+                Tie::Sign | Tie::Equals => None,
             })
             .collect()
     }
@@ -215,7 +219,7 @@ pub(crate) struct Sprite {
 }
 
 impl Sprite {
-    fn new(side: &Side, signs: &[usize]) -> Option<Self> {
+    pub(crate) fn new(side: &Side, signs: &[usize]) -> Option<Self> {
         let around = side.box_of(signs)?;
         let left = (around.left() - side.origin.x).floor() - 1.;
         let top = (around.top() - side.origin.y).floor() - 1.;
@@ -375,7 +379,7 @@ pub(crate) enum Stroke {
     },
 }
 
-fn mix(from: Hsla, to: Hsla, how_much: f32) -> Hsla {
+pub(crate) fn mix(from: Hsla, to: Hsla, how_much: f32) -> Hsla {
     if how_much <= 0. {
         return from;
     }
@@ -441,7 +445,7 @@ impl Plan {
             for &sign in signs {
                 let name_of = |mark: usize| match &side.cut.marks[mark].tie {
                     Tie::Name(name) => Some((name.clone(), mark)),
-                    Tie::Equals => None,
+                    Tie::Sign | Tie::Equals => None,
                 };
                 let mut names = side.marks_around(sign).filter_map(name_of).peekable();
                 let is_named = names.peek().is_some();
@@ -1062,26 +1066,27 @@ fn trails(
         let points = if has_text_between {
             // Only just above the row, with a small hook up where it came from.
             let run = highest - line_height * 0.12;
-            rounded(&[
+            let corners = [
                 point(start.x, run - line_height * 0.18),
                 point(start.x, run),
                 point(end.x, run),
                 end,
-            ])
+            ];
+            rounded(&corners, 10.)
         } else {
             let lowest = above
                 .box_of(&above.signs)
                 .map_or(start.y, |signs| signs.bottom() + 2.);
             let run = ((lowest + highest) / 2.).clamp(start.y.min(end.y), end.y.max(start.y));
-            rounded(&[start, point(start.x, run), point(end.x, run), end])
+            rounded(&[start, point(start.x, run), point(end.x, run), end], 10.)
         };
         trails.push(points);
     }
     trails
 }
 
-/// The points of a line through `corners`, with each corner rounded.
-fn rounded(corners: &[Point<f32>]) -> Vec<Point<f32>> {
+/// The points of a line through `corners`, with each corner rounded by up to `radius`.
+pub(crate) fn rounded(corners: &[Point<f32>], radius: f32) -> Vec<Point<f32>> {
     let mut points = Vec::new();
     let Some((&first, rest)) = corners.split_first() else {
         return points;
@@ -1096,7 +1101,7 @@ fn rounded(corners: &[Point<f32>]) -> Vec<Point<f32>> {
     for (&corner, &after) in rest.iter().zip(rest.iter().skip(1)) {
         let radius = (length(before, corner))
             .min(length(corner, after) / 2.)
-            .min(10.);
+            .min(radius);
         let (from, to) = (
             toward(corner, before, radius),
             toward(corner, after, radius),
@@ -1116,7 +1121,7 @@ fn rounded(corners: &[Point<f32>]) -> Vec<Point<f32>> {
 }
 
 /// The first `share` of a line, by its length.
-fn part_of(points: &[Point<f32>], share: f32) -> Vec<Point<f32>> {
+pub(crate) fn part_of(points: &[Point<f32>], share: f32) -> Vec<Point<f32>> {
     let length = |pair: &[Point<f32>]| (pair[1].x - pair[0].x).hypot(pair[1].y - pair[0].y);
     let total: f32 = points.windows(2).map(length).sum();
     let mut left = total * share.clamp(0., 1.);

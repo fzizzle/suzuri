@@ -29,63 +29,58 @@ impl Bands {
     }
 }
 
-/// The fills that dim the text area, part way from the bands `before` to the bands `after`. On a
-/// tinted box the dimming is in the colour of the box.
-pub(crate) fn dim(
-    area: Bounds<f32>,
-    before: &Bands,
-    after: &Bands,
-    turned: f32,
-    presence: f32,
-    boxes: &[TintedBox],
-    scale: f32,
-    page: Hsla,
-) -> Vec<Stroke> {
-    let boxes = boxes
+/// A tinted box in pixels of the screen.
+fn on_screen(boxes: &[TintedBox], scale: f32) -> Vec<(Bounds<f32>, Hsla)> {
+    boxes
         .iter()
         .map(|tinted| {
-            let bounds = tinted.bounds;
             let at = |value: Pixels| (value.as_f32() * scale).round();
             let bounds = Bounds::from_corners(
-                point(at(bounds.left()), at(bounds.top())),
-                point(at(bounds.right()), at(bounds.bottom())),
+                point(at(tinted.bounds.left()), at(tinted.bounds.top())),
+                point(at(tinted.bounds.right()), at(tinted.bounds.bottom())),
             );
             (bounds, tinted.color)
         })
+        .collect()
+}
+
+fn edges(from: f32, to: f32, more: impl Iterator<Item = f32>) -> Vec<f32> {
+    let mut edges = more
+        .map(f32::round)
+        .filter(|edge| *edge > from && *edge < to)
+        .chain([from, to])
         .collect::<Vec<_>>();
+    edges.sort_by(f32::total_cmp);
+    edges.dedup();
+    edges
+}
+
+/// Lays over `area` the paper that is there, on a tinted box the colour of the box, as strongly as
+/// `strength` says for each height. `heights` are where that changes.
+fn over(
+    area: Bounds<f32>,
+    heights: impl Iterator<Item = f32>,
+    strength: impl Fn(f32) -> f32,
+    boxes: &[(Bounds<f32>, Hsla)],
+    page: Hsla,
+) -> Vec<Stroke> {
     let (left, right) = (area.left().floor(), area.right().ceil());
     let (top, bottom) = (area.top().floor(), area.bottom().ceil());
-    let edges = |from: f32, to: f32, more: &mut dyn Iterator<Item = f32>| {
-        let mut edges = more
-            .map(f32::round)
-            .filter(|edge| *edge > from && *edge < to)
-            .chain([from, to])
-            .collect::<Vec<_>>();
-        edges.sort_by(f32::total_cmp);
-        edges.dedup();
-        edges
-    };
     let rows = edges(
         top,
         bottom,
-        &mut before
-            .0
-            .iter()
-            .chain(&after.0)
-            .flat_map(|(top, bottom, _)| [*top, *bottom])
-            .chain(boxes.iter().flat_map(|(b, _)| [b.top(), b.bottom()])),
+        heights.chain(boxes.iter().flat_map(|(b, _)| [b.top(), b.bottom()])),
     );
     let columns = edges(
         left,
         right,
-        &mut boxes.iter().flat_map(|(b, _)| [b.left(), b.right()]),
+        boxes.iter().flat_map(|(b, _)| [b.left(), b.right()]),
     );
     let mut fills = Vec::new();
     for row in rows.windows(2) {
         let middle = (row[0] + row[1]) / 2.;
-        let dim = before.at(middle) + (after.at(middle) - before.at(middle)) * turned;
-        let dim = dim * presence;
-        if dim <= 0. {
+        let strength = strength(middle);
+        if strength <= 0. {
             continue;
         }
         for column in columns.windows(2) {
@@ -98,11 +93,44 @@ pub(crate) fn dim(
                 .map_or(page, |(_, color)| *color);
             fills.push(Stroke::Fill {
                 bounds: Bounds::from_corners(point(column[0], row[0]), point(column[1], row[1])),
-                color: paper.opacity(dim),
+                color: paper.opacity(strength),
             });
         }
     }
     fills
+}
+
+/// The fills that dim the text area, part way from the bands `before` to the bands `after`. On a
+/// tinted box the dimming is in the colour of the box.
+pub(crate) fn dim(
+    area: Bounds<f32>,
+    before: &Bands,
+    after: &Bands,
+    turned: f32,
+    presence: f32,
+    boxes: &[TintedBox],
+    scale: f32,
+    page: Hsla,
+) -> Vec<Stroke> {
+    let heights = before
+        .0
+        .iter()
+        .chain(&after.0)
+        .flat_map(|(top, bottom, _)| [*top, *bottom]);
+    let strength = |y: f32| (before.at(y) + (after.at(y) - before.at(y)) * turned) * presence;
+    over(area, heights, strength, &on_screen(boxes, scale), page)
+}
+
+/// The fills that hide `area` under the paper that is there.
+pub(crate) fn cover(
+    area: Bounds<f32>,
+    boxes: &[TintedBox],
+    scale: f32,
+    page: Hsla,
+    strength: f32,
+) -> Vec<Stroke> {
+    let none = std::iter::empty();
+    over(area, none, |_| strength, &on_screen(boxes, scale), page)
 }
 
 /// Paints strokes that are given in pixels of the screen.

@@ -19,6 +19,7 @@ use workspace::MultiWorkspace;
 use crate::{
     look::{self, NoteStudy, StudyAddon},
     moves::{Colors, Mark, Plan, Side, Stroke, Tie},
+    names::Words,
 };
 
 const NOTE: &str = r"# Plates
@@ -534,6 +535,7 @@ fn a_piece_that_crosses_over_goes_through_nothing_that_stands() {
             source.match_indices(piece).map(|(start, _)| Mark {
                 tie: Tie::Name((*piece).into()),
                 range: start..start + piece.len(),
+                entry: None,
             })
         })
         .collect();
@@ -618,6 +620,7 @@ fn only_what_moved_or_came_new_stays_lit() {
         Mark {
             tie,
             range: start..start + piece.len(),
+            entry: None,
         }
     };
     let name = |name: &str| Tie::Name(name.into());
@@ -681,4 +684,216 @@ fn only_what_moved_or_came_new_stays_lit() {
         Vec::new(),
         "a row that gives way has nothing lit"
     );
+}
+
+/// Eight names, a term that holds four of them, and a second formula in a box.
+const FALLING: &str = r"# Falling
+
+$$
+m a = m g - \tfrac{1}{2} \rho C A v^2
+$$
+
+The air pushes back.
+
+> [!note] In a box
+> $$
+> E = \tfrac{1}{2} m v^2
+> $$
+";
+
+const FALLING_NAMES: &str = r#"{"study": 1,
+    "list": [
+        "m  mass of the ball  value: $2$ kg",
+        "a  how fast its speed changes",
+        "g  pull of the earth",
+        "\\rho  how heavy the air is  sub: for each cubic metre",
+        "C  how blunt the shape is",
+        "A  area that meets the air",
+        "v  speed of the ball",
+        "E  energy of its motion",
+        "@drag  push of the air"
+    ],
+    "rows": [{"row": "m a = m g - @drag{\\tfrac{1}{2} \\rho C A v^2}"}]
+}"#;
+
+impl Desk<'_> {
+    fn names(&mut self) -> Option<(usize, Option<usize>, usize)> {
+        let note = self.note();
+        self.cx.read(|cx| {
+            let (at, lit, things) = note.read(cx).open_names()?;
+            Some((at.formula, lit, things))
+        })
+    }
+
+    fn named_at(&mut self) -> Vec<Bounds<Pixels>> {
+        let note = self.note();
+        self.cx.read(|cx| note.read(cx).named_at.clone())
+    }
+
+    /// The place of a formula of the note on the page.
+    fn formula(&mut self, formula: usize) -> Bounds<Pixels> {
+        let editor = self.editor.clone();
+        self.cx
+            .update(|_, cx| formulas_on_page(&editor, cx)[formula].picture)
+    }
+
+    fn point_at_formula(&mut self, formula: usize) {
+        self.pointings += 1;
+        let at = self.formula(formula).center() + point(px((self.pointings % 7) as f32), px(0.));
+        self.cx.simulate_mouse_move(at, None, Modifiers::none());
+        self.draw();
+    }
+
+    /// How wide each picture is that is drawn in the lit colour.
+    fn lit_widths(&mut self) -> Vec<f32> {
+        let lit = self.lit_color();
+        self.drawn()
+            .into_iter()
+            .filter_map(|stroke| match stroke {
+                Stroke::Sign { sprite, color, .. } if color == lit => Some(sprite.place.size.width),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// The names stand under their formula, none over another, and on each line from left to right.
+fn assert_in_order(names: &[Bounds<Pixels>], under: Pixels) {
+    for (index, name) in names.iter().enumerate() {
+        assert!(name.top() > under, "{name:?} is not under the formula");
+        for later in &names[index + 1..] {
+            assert!(!name.intersects(later), "{name:?} and {later:?}");
+            if name.top() == later.top() {
+                assert!(name.right() <= later.left(), "{name:?} and {later:?}");
+            }
+        }
+    }
+}
+
+#[gpui::test]
+async fn names_stand_side_by_side_also_in_a_narrow_window(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, FALLING, Some(FALLING_NAMES)).await;
+    for width in [1100., 560.] {
+        desk.cx.simulate_resize(size(px(width), px(700.)));
+        desk.draw();
+        desk.point_at_formula(0);
+        desk.look();
+        // The term has no name of its own under the formula.
+        let names = desk.named_at();
+        assert_eq!(names.len(), 7, "{width}");
+        assert_in_order(&names, desk.formula(0).bottom());
+        let seen = desk.formula(0);
+        assert!(
+            names.iter().all(|name| name.right() <= px(width)),
+            "{width}: {seen:?} {names:?}"
+        );
+        desk.up("space");
+        desk.wait(200);
+    }
+}
+
+#[gpui::test]
+async fn tab_goes_through_the_names_and_on_to_the_next_formula(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, FALLING, Some(FALLING_NAMES)).await;
+    desk.point_at_formula(0);
+    desk.look();
+    // `m`, `a`, `g` and the term; what the term holds is meant with it.
+    assert_eq!(desk.names(), Some((0, None, 4)));
+    assert_eq!(desk.lit_widths(), Vec::<f32>::new());
+    let mut lit = Vec::new();
+    for thing in 0..4 {
+        desk.press("tab");
+        desk.wait(600);
+        assert_eq!(desk.names(), Some((0, Some(thing), 4)));
+        let widths = desk.lit_widths();
+        assert_eq!(widths.len(), 1, "one thing at a time: {widths:?}");
+        lit.push(widths[0]);
+    }
+    // The picture of `m` reaches to where it stands again, and the term is a fraction and more.
+    assert!(
+        lit[0] > 2. * lit[1] && lit[3] > 4. * lit[2],
+        "from `m` to the term: {lit:?}"
+    );
+
+    desk.press("tab");
+    desk.wait(1500);
+    assert_eq!(desk.names(), Some((1, None, 3)), "the formula in the box");
+    for _ in 0..4 {
+        desk.press("tab");
+        desk.wait(600);
+    }
+    assert_eq!(
+        desk.names(),
+        Some((1, Some(2), 3)),
+        "there is none after it"
+    );
+
+    desk.up("space");
+    desk.wait(200);
+    assert!(desk.drawn().is_empty());
+    let note = desk.note();
+    desk.cx.read(|cx| {
+        let note = note.read(cx);
+        assert!(!note.dropped.is_empty(), "the pictures are thrown away");
+        assert!(note.holds_nothing());
+    });
+}
+
+#[gpui::test]
+async fn after_the_move_come_the_names_of_the_row(cx: &mut TestAppContext) {
+    let study = STUDY.replace(
+        r#""rows""#,
+        r#""list": ["u  the unknown", "c  a factor"], "rows""#,
+    );
+    let mut desk = Desk::open(cx, NOTE, Some(&study)).await;
+    desk.point_at(1);
+    desk.look();
+    assert_eq!((desk.step(), desk.names()), (Some(0), None));
+    desk.press("tab");
+    desk.wait(1000);
+    assert_eq!(
+        (desk.step(), desk.names()),
+        (Some(0), Some((0, Some(0), 1)))
+    );
+    desk.press("tab");
+    desk.wait(2000);
+    assert_eq!((desk.step(), desk.names()), (Some(1), None), "the next row");
+    for thing in 0..2 {
+        desk.press("tab");
+        desk.wait(1000);
+        assert_eq!(desk.names(), Some((0, Some(thing), 2)));
+    }
+    desk.press("tab");
+    desk.wait(1000);
+    assert_eq!(desk.names(), Some((0, Some(1), 2)), "there is no more");
+}
+
+/// The list speaks of signs wherever they stand; a term is only in the copy of its own row.
+#[gpui::test]
+async fn a_formula_that_was_changed_loses_its_term(cx: &mut TestAppContext) {
+    let note = FALLING.replace("m a = m g -", "m a = m g +");
+    let mut desk = Desk::open(cx, &note, Some(FALLING_NAMES)).await;
+    desk.point_at_formula(0);
+    desk.look();
+    assert_eq!(desk.names(), Some((0, None, 7)));
+}
+
+#[test]
+fn a_name_has_its_meaning_its_second_line_and_its_value() {
+    let name = crate::Name {
+        written: "v".into(),
+        means: "speed".into(),
+        sub: Some("local".into()),
+        value: Some("$2$ m/s".into()),
+        fig: None,
+    };
+    let words = |name: &crate::Name| Words::new(name, |_| Vec::new()).texts().count();
+    assert_eq!(words(&name), 3);
+    let bare = crate::Name {
+        means: String::new(),
+        sub: None,
+        value: None,
+        ..name
+    };
+    assert_eq!(words(&bare), 0);
 }

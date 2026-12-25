@@ -10,6 +10,7 @@
 mod file;
 mod look;
 mod moves;
+mod names;
 mod paint;
 mod read;
 #[cfg(test)]
