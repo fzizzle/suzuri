@@ -1994,8 +1994,7 @@ impl NoteStudy {
         });
 
         let beside = look.naming.as_ref().map_or_else(Vec::new, |_| {
-            let beside = reason::beside(&editor, &layout, to, cx);
-            beside.into_iter().map(on_screen).collect()
+            reason::beside(&editor, &layout, to, scale, cx)
         });
 
         let naming_since = look
@@ -2030,7 +2029,7 @@ impl NoteStudy {
             .chain(reason::clear_beside(
                 &beside,
                 on_screen(to.bounds),
-                still_dimmed,
+                still_dimmed.max(1. - turned),
             ))
             .collect::<Vec<_>>();
 
@@ -2109,7 +2108,7 @@ impl NoteStudy {
             paper: target.paper,
         };
         let mut naming_until = 0.;
-        let (mut named_row, mut named) = (Vec::new(), Vec::new());
+        let (mut covers, mut named_row, mut named) = (Vec::new(), Vec::new(), Vec::new());
         let mut labels = Vec::new();
         let mut label_places = Vec::new();
         if let (Some(naming), Some(since)) = (&mut look.naming, naming_since) {
@@ -2177,7 +2176,8 @@ impl NoteStudy {
                 // is still dimmed: there it comes softly.
                 let strength = if step.is_some() { 1. - move_left } else { 1. };
                 named_row = laid.row(t, is_still, light, inks, presence, strength * turned);
-                named = laid.strokes(t, is_still, light, inks, &boxes, page_paper, clear);
+                covers = laid.covers(t, is_still, &boxes, page_paper, clear);
+                named = laid.wires(t, is_still, light, inks);
                 naming.targets.clone_from(&laid.targets);
                 if let Some(shown) = &figure {
                     naming
@@ -2209,8 +2209,9 @@ impl NoteStudy {
                 }
             }
         }
-        look.last = [&*content, &*named_row, &*named].concat();
+        look.last = [&*content, &*covers, &*named_row, &*named].concat();
         strokes.extend(faded(content, presence));
+        strokes.extend(faded(covers, presence));
         // The signs go back to the ink of the page by themselves.
         strokes.extend(named_row);
         strokes.extend(faded(named, presence));

@@ -346,42 +346,85 @@ impl Desk<'_> {
     }
 }
 
+/// Names that need more room than the reason leaves them.
+const LONG_NAMES: &str = r#"{"study": 1, "list": [
+    "R  what each of the walls gives back to the beam from below, also at night  value: $6$ kN",
+    "q  what every single metre of the beam has to carry all day  value: $3$ kN/m",
+    "L  how far it is from the middle of one wall to the middle of the other  value: $4$ m"
+], "rows": []}"#;
+
+const MANY_NAMES: &str = r#"{"study": 1, "list": [
+    "R  push of each wall",
+    "q  load on each metre",
+    "L  from wall to wall",
+    "k  how stiff the wall is",
+    "s  how far it sinks",
+    "t  how long it lies there",
+    "u  what the snow adds in winter"
+], "rows": []}"#;
+
 #[gpui::test]
-async fn text_beside_a_formula_goes_in_whole_lines(cx: &mut TestAppContext) {
-    let mut desk = Desk::open(cx, BESIDE, Some(BEAM_NAMES)).await;
+async fn a_reason_beside_a_formula_stays_whole(cx: &mut TestAppContext) {
+    let only_under = BEAM_NAMES
+        .replace("\"q  ", "\"u  ")
+        .replace("\"L  ", "\"l  ");
+    let few = [BEAM_NAMES, &only_under, LONG_NAMES];
+    let (stays, _) = whole_or_gone(BESIDE, &few, cx).await;
+    assert!(stays > 4, "{stays}");
+}
+
+#[gpui::test]
+async fn a_reason_without_room_goes_whole(cx: &mut TestAppContext) {
+    let many = BESIDE.replace(r"R = \frac{qL}{2}", r"R = \frac{q L}{k} + \frac{s t}{u}");
+    let (_, goes) = whole_or_gone(&many, &[MANY_NAMES], cx).await;
+    assert!(goes > 0, "{goes}");
+}
+
+/// How often the first reason of a note is left alone by the names, and how often it steps aside.
+async fn whole_or_gone(note: &str, names: &[&str], cx: &mut TestAppContext) -> (usize, usize) {
+    let mut desk = Desk::open(cx, note, Some(names[0])).await;
     desk.set_like_a_book(true);
-    // With names on both sides, and only under it.
-    for names in [
-        BEAM_NAMES.to_string(),
-        BEAM_NAMES
-            .replace("\"q  ", "\"u  ")
-            .replace("\"L  ", "\"l  "),
-    ] {
-        desk.write_names(&names).await;
-        for text_size in [16., 19., 24.] {
-            desk.set_text_size(text_size);
-            let formula = desk.formula(0);
-            let rows = desk.words(FIRST_REASON);
-            assert!(rows.len() > 2, "{text_size}: {rows:?}");
-            let is_beside = |row: &Bounds<Pixels>| row.left() > formula.right();
-            assert!(rows.iter().all(is_beside), "{text_size}: {rows:?}");
-            desk.look_at(0);
-            let named = desk.named_at();
-            let (mut gone, mut whole) = (0, 0);
-            for row in rows {
-                let seen = desk.seen_of(row);
-                if seen.1 == 0. {
-                    gone += 1;
-                } else {
-                    whole += 1;
-                    assert_eq!(seen.0, seen.1, "{text_size}: {row:?} by {formula:?}");
-                    assert!(!named.iter().any(|name| name.intersects(&row)));
+    let (mut stays, mut goes) = (0, 0);
+    for width in [1252., 900., 760., 640.] {
+        desk.cx.simulate_resize(size(px(width), px(1300.)));
+        for names in names {
+            desk.write_names(names).await;
+            for text_size in [16., 19., 24.] {
+                desk.set_text_size(text_size);
+                let formula = desk.formula(0);
+                let rows = desk.words(FIRST_REASON);
+                let is_beside = rows.iter().all(|row| row.left() > formula.right());
+                desk.look_at(0);
+                let named = desk.named_at();
+                assert!(!named.is_empty());
+                let looked_at = desk.names().map(|(formula, ..)| formula);
+                assert_eq!(looked_at, Some(0), "{width} {text_size}");
+                let seen = rows
+                    .iter()
+                    .map(|row| desk.seen_of(*row))
+                    .collect::<Vec<_>>();
+                let said = format!("{width} {text_size}: {rows:?} {seen:?} by {formula:?}");
+                assert!(
+                    seen.iter().all(|one| *one == (seen[0].0, seen[0].0)),
+                    "{said}"
+                );
+                if is_beside {
+                    assert!([0., 1.].contains(&seen[0].0), "{said}");
+                    if seen[0].0 == 1. {
+                        stays += 1;
+                        let is_free =
+                            |name: &Bounds<Pixels>| !rows.iter().any(|row| row.intersects(name));
+                        assert!(named.iter().all(is_free), "{said} {named:?}");
+                    } else {
+                        goes += 1;
+                    }
                 }
+                desk.look_away();
+                assert!(rows.iter().all(|row| desk.seen_of(*row) == (1., 1.)));
             }
-            assert!(gone > 0 && whole > 0, "{text_size}: {gone} {whole}");
-            desk.look_away();
         }
     }
+    (stays, goes)
 }
 
 #[gpui::test]
@@ -396,13 +439,203 @@ async fn the_line_at_the_height_of_the_row_stays(cx: &mut TestAppContext) {
     desk.look_away();
 }
 
+const CALLOUTS: &str = r"# A beam
+
+It lies on two walls and carries the same load on each metre.
+
+> [!tip] Over it
+> The walls share the load. They push back from below, and each of them takes one half of it.
+
+$$
+R = \frac{qL}{2}
+$$
+
+> [!warning] Under it
+> Only while the load is the same on each metre.
+>
+> So look at the load first.
+
+And here it ends.
+";
+
+impl Desk<'_> {
+    /// The colour that the last thing has which hides the page at this place.
+    fn cover_at(&mut self, at: Point<Pixels>) -> Option<Hsla> {
+        let scale = self.cx.update(|window, _| window.scale_factor());
+        let at = at.map(|value| value.as_f32() * scale);
+        let drawn = self.drawn().into_iter();
+        let covers = drawn.filter_map(|stroke| match stroke {
+            Stroke::Fill { bounds, color, .. } if color.a == 1. && bounds.contains(&at) => {
+                Some(color)
+            }
+            _ => None,
+        });
+        covers.last()
+    }
+}
+
 #[gpui::test]
-async fn the_words_beside_come_back(cx: &mut TestAppContext) {
-    let mut desk = Desk::open(cx, BESIDE, Some(BEAM_NAMES)).await;
-    desk.set_like_a_book(true);
-    let rows = desk.words(FIRST_REASON);
+async fn a_callout_goes_with_its_colour(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, CALLOUTS, Some(BEAM_NAMES)).await;
+    let page = desk.cx.read(|cx| cx.theme().colors().editor_background);
+    let boxes = desk.boxes();
+    let formula = desk.formula(0);
+    assert_eq!(boxes.len(), 2);
+    assert!(boxes[0].bottom() < formula.top() && formula.bottom() < boxes[1].top());
     desk.look_at(0);
-    assert!(rows.iter().any(|row| desk.seen_of(*row).1 == 0.));
+    let names = desk.named_at();
+    assert_eq!(above(&names, formula), [false, true, true]);
+    for tinted in &boxes {
+        assert!(names.iter().any(|name| name.intersects(tinted)));
+        for at in [
+            tinted.origin + point(px(3.), px(8.)),
+            tinted.center(),
+            tinted.bottom_right() - point(px(8.), px(3.)),
+        ] {
+            assert_eq!(desk.cover_at(at), Some(page), "{tinted:?} at {at:?}");
+        }
+    }
     desk.look_away();
-    assert!(rows.iter().all(|row| desk.seen_of(*row) == (1., 1.)));
+    assert_eq!(desk.boxes(), boxes);
+}
+
+/// Rows close to each other, with marks over their signs and strokes under them.
+const DOTTED: &str = r"$$
+\begin{aligned}
+u &= \frac{a}{b} \\
+\ddot{u} &= \frac{\dot{\bar{p}}'}{\underline{h}_j} + \hat{y}'' + \dot{\Theta} \\
+\dot{w} &= \frac{\bar{c}}{\dot{d}} + \vec{y}
+\end{aligned}
+$$
+
+And here it ends.
+";
+
+const DOTTED_NAMES: &str = r#"{"study": 1, "list": [
+    "u  how far it sinks",
+    "a  the first part",
+    "b  the second part",
+    "\\ddot{u}  how fast that changes",
+    "\\dot{\\bar{p}}'  the push on it",
+    "\\dot{\\Theta}  how fast it turns",
+    "\\dot{w}  the last of it",
+    "\\bar{c}  the third part",
+    "\\dot{d}  what it is shared by"
+], "rows": []}"#;
+
+#[gpui::test]
+async fn nothing_stays_of_the_rows_that_step_aside(cx: &mut TestAppContext) {
+    let filler = "A line before it.\n\n".repeat(6);
+    let mut desk = Desk::open(cx, &format!("{filler}{DOTTED}"), Some(DOTTED_NAMES)).await;
+    let editor = desk.editor.clone();
+    for text_size in [16., 19., 23.] {
+        desk.set_text_size(text_size);
+        let (drawn, scale) = desk.cx.update(|window, cx| {
+            let drawn = formulas_on_page(&editor, cx).remove(0);
+            (drawn, window.scale_factor())
+        });
+        let cut = look::cut(&drawn.source, true, Vec::new()).expect("the formula is cut");
+        let cut = Arc::new(cut);
+        let rows = desk.rows();
+        let signs_of = |row: usize| {
+            let side = Side::new(cut.clone(), drawn.picture, rows[row], row, scale);
+            let signs = side.signs.iter();
+            signs.map(|&sign| ink_of(&side, sign)).collect::<Vec<_>>()
+        };
+        for row in 0..3 {
+            desk.point_at(row);
+            desk.look();
+            assert!(desk.names().is_some(), "{text_size} {row}");
+            let names = desk.named_at();
+            let is_named = |is_above: bool| {
+                let is_there =
+                    |name: &Bounds<Pixels>| (name.center().y < rows[row].center().y) == is_above;
+                names.iter().any(is_there)
+            };
+            for other in (0..3).filter(|&other| other != row && is_named(other < row)) {
+                for ink in signs_of(other) {
+                    for (across, down) in [(0., 0.), (1., 0.), (0.5, 0.5), (0., 1.), (1., 1.)] {
+                        let at =
+                            ink.origin + point(ink.size.width * across, ink.size.height * down);
+                        let at = at.map(|value| px(value / scale));
+                        assert!(
+                            desk.cover_at(at).is_some(),
+                            "{text_size}: {ink:?} of row {other} is seen beside row {row}"
+                        );
+                    }
+                }
+            }
+            desk.look_away();
+        }
+    }
+}
+
+impl Desk<'_> {
+    /// The line beside the chosen row, in the frame that is on the screen.
+    fn line_beside(&mut self, row: usize) -> Option<Bounds<Pixels>> {
+        let row = self.rows()[row];
+        self.cx.update(|window, _| {
+            let scale = window.scale_factor();
+            let quads = window.painted_quads().into_iter();
+            let places = quads.map(|quad| quad.bounds.map(|value| px(value.0 / scale)));
+            places
+                .filter(|place| place.size.width == px(2.) && place.right() <= row.left())
+                .find(|place| (place.center() - row.center()).y.abs() < px(1.))
+        })
+    }
+
+    /// How far the names and their hairlines stay from the line, if both are on the page.
+    fn from_line_to_names(&mut self, row: usize) -> Option<f32> {
+        let line = self.line_beside(row)?;
+        self.names()?;
+        let scale = self.cx.update(|window, _| window.scale_factor());
+        let mut places = self.named_at();
+        for (points, _) in self.hairlines() {
+            places.extend(points.windows(2).map(|ends| {
+                let ends = [ends[0], ends[1]].map(|at| at.map(|value| px(value / scale)));
+                let corner = |of: fn(Pixels, Pixels) -> Pixels| {
+                    point(of(ends[0].x, ends[1].x), of(ends[0].y, ends[1].y))
+                };
+                Bounds::from_corners(corner(Pixels::min), corner(Pixels::max))
+            }));
+        }
+        let apart = places.iter().map(|place| {
+            let across = (line.left() - place.right()).max(place.left() - line.right());
+            let down = (line.top() - place.bottom()).max(place.top() - line.bottom());
+            across.max(down).as_f32()
+        });
+        apart.min_by(f32::total_cmp)
+    }
+}
+
+#[gpui::test]
+async fn the_line_beside_a_chosen_row_touches_no_name(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, DOTTED, Some(DOTTED_NAMES)).await;
+    for width in [1252., 640.] {
+        desk.cx.simulate_resize(size(px(width), px(1300.)));
+        desk.wait(1000);
+        for row in 0..3 {
+            desk.choose(row);
+            assert!(desk.line_beside(row).is_some());
+            let mut times_both = 0;
+            for key in ["space", "tab", ""] {
+                match key {
+                    "space" => desk.down(key, false),
+                    "tab" => desk.press(key),
+                    _ => desk.up("space"),
+                }
+                for _ in 0..20 {
+                    desk.wait(20);
+                    if let Some(apart) = desk.from_line_to_names(row) {
+                        times_both += 1;
+                        assert!(apart >= 6., "{width} {row} {key}: {apart}");
+                    }
+                }
+                let is_open = desk.names().is_some();
+                assert_eq!(is_open, !key.is_empty());
+                assert_eq!(desk.line_beside(row).is_some(), !is_open);
+            }
+            assert!(times_both > 0, "one fades while the other comes");
+        }
+    }
 }
