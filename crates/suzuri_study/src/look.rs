@@ -948,6 +948,12 @@ impl PageLayer for StudyLayer {
             .unwrap_or(false)
     }
 
+    fn drawn_beside(&self, cx: &App) -> Option<Bounds<Pixels>> {
+        self.0
+            .read_with(cx, |note, _| note.carrying.drawn_at())
+            .ok()?
+    }
+
     fn dismiss(&self, window: &mut Window, cx: &mut App) -> bool {
         self.0
             .update(cx, |note, cx| {

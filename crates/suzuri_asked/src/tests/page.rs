@@ -580,12 +580,32 @@ async fn a_click_asks_while_a_result_is_carried(cx: &mut TestAppContext) {
         }
         panic!("no result was carried to a page with a formula");
     };
+    // The line comes up beside what waits there.
+    let note = desk.note.clone();
+    let carried = |desk: &mut Desk| {
+        desk.cx.read(|cx| {
+            let owner = markdown_live_preview::LayerOwner::Study;
+            markdown_live_preview::drawn_beside(note.read(cx), owner, cx)
+        })
+    };
+    let card = carried(&mut desk).expect("a card");
+    assert!(
+        card.top() < picture.bottom() && picture.top() < card.bottom(),
+        "{card:?} beside {picture:?}"
+    );
+
     desk.click(point(picture.left() + px(4.), picture.center().y));
     let asked = desk.asked();
     assert!(
         desk.cx.read(|cx| asked.read(cx).question.is_some()),
         "the sign is asked"
     );
+    desk.wait(Duration::from_secs(1));
+    let card = carried(&mut desk).expect("the card stays");
+    for part in ["asked-question", "asked-answer"] {
+        let bounds = desk.cx.debug_bounds(part).expect(part);
+        assert!(!bounds.intersects(&card), "{part} {bounds:?} on {card:?}");
+    }
 }
 
 /// What has one thing for a line, and says that a click is on it when told so.

@@ -98,6 +98,11 @@ impl Carrying {
         self.thing.is_none() && self.visit.is_none()
     }
 
+    /// Where what is carried stands.
+    pub(super) fn drawn_at(&self) -> Option<Bounds<Pixels>> {
+        self.thing.as_ref()?.drawn_at
+    }
+
     pub(super) fn is_visiting(&self) -> bool {
         self.visit.is_some()
     }
