@@ -2,8 +2,6 @@
 //! stands under the row or over it, and the hairline that leads to it. All places are in pixels of
 //! the screen.
 
-// Until the names are laid out with it.
-#[allow(dead_code)]
 pub(crate) mod ways;
 
 use std::{
@@ -24,8 +22,9 @@ use crate::{
     moves::{Side, Sprite, Stroke, logical, mix, part_of, quart_out, ramp, rounded},
     paint::{self, Hole},
 };
+use ways::{Way, straight, ways};
 
-/// A name as it stands under the row.
+/// A name as it stands under the row or over it.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Label {
     /// Its line in the list of the second file.
@@ -406,7 +405,7 @@ pub(crate) fn wires(
         .collect::<Vec<_>>();
     let deepest = level.iter().copied().max().unwrap_or(0);
     let step = if deepest > 2 {
-        26. / deepest as f32
+        (26. / deepest as f32).max(ways::APART)
     } else {
         13.
     };
@@ -421,22 +420,37 @@ pub(crate) fn wires(
         .zip(centers)
         .zip(way.iter().zip(&level))
         .map(|((foot, &center), (&way, &level))| {
-            let Some(&start) = foot.last() else {
-                return Vec::new();
-            };
-            let mut corners = foot.clone();
-            if way != 0 {
-                let turn = from + direction * (12. + level as f32 * step) * unit;
-                corners.push(point(start.x, turn));
-                corners.push(point(center, turn));
-                corners.push(point(center, end));
-            } else {
-                corners.push(point(start.x, end));
-            }
-            rounded(&corners, 9. * unit)
+            let turn = from + direction * (12. + level as f32 * step) * unit;
+            wire(foot, center, (way != 0).then_some(turn), end, unit)
         })
         .collect();
     (lines, end)
+}
+
+/// The hairline from a foot to `end`, over to `center` at the height of `turn` if it turns.
+fn wire(
+    foot: &[Point<f32>],
+    center: f32,
+    turn: Option<f32>,
+    end: f32,
+    unit: f32,
+) -> Vec<Point<f32>> {
+    let Some(&start) = foot.last() else {
+        return Vec::new();
+    };
+    let mut corners = foot.to_vec();
+    // Where the foot ends it goes on as before. To round that off would take it back a little.
+    if foot.iter().rev().nth(1).is_some_and(|at| at.x == start.x) {
+        corners.pop();
+    }
+    if let Some(turn) = turn {
+        corners.push(point(start.x, turn));
+        corners.push(point(center, turn));
+        corners.push(point(center, end));
+    } else {
+        corners.push(point(start.x, end));
+    }
+    rounded(&corners, 9. * unit)
 }
 
 /// How long the paper under the names takes to cover what stands there.
@@ -506,21 +520,29 @@ pub(crate) struct Setting<'a> {
     pub(crate) scale: f32,
 }
 
+#[derive(Clone)]
 struct LaidLabel {
+    is_above: bool,
     bounds: Bounds<f32>,
     /// The part above the value, the same for all labels of a line.
     means_height: Pixels,
-    /// The hairline to each place where the sign stands, the preferred one first.
+    /// The hairline to each place where the sign stands and can be reached from the side of its
+    /// name, the one that is there at rest first.
     wires: Vec<(usize, Vec<Point<f32>>)>,
+}
+
+/// A side of the row that has names.
+struct LaidSide {
+    is_above: bool,
+    /// What stands on that side of the row is under this.
+    cover: Bounds<f32>,
 }
 
 /// Names that are laid out, for as long as the page does not move.
 pub(crate) struct Laid {
     pub(crate) parts: Parts,
     labels: Vec<LaidLabel>,
-    is_above: bool,
-    /// What stands below the row, or above it, is under this.
-    cover: Bounds<f32>,
+    sides: Vec<LaidSide>,
     /// Around the signs of the row.
     row: Bounds<f32>,
     /// Where a thing can be meant with the mouse: its signs, the smallest first, then the whole of
@@ -602,9 +624,15 @@ fn label(
                 .as_ref()
                 .filter(|_| value_at.is_some())
                 .map(|value| {
+                    // As tall as a line also when it is a formula, or the values of two names
+                    // would not stand at one height.
                     text(value, size, quiet)
                         .mt(size * 0.15)
                         .line_height(size * 1.8)
+                        .min_h(size * 1.8)
+                        .flex()
+                        .flex_col()
+                        .justify_center()
                 }),
         )
 }
@@ -698,6 +726,269 @@ fn targets(
     targets
 }
 
+/// The first place of a label from which a line goes straight out of the row on this side.
+fn straight_of(side: &Side, label: &Label, is_above: bool, unit: f32) -> Option<usize> {
+    let mut places = label.places.iter();
+    places.position(|place| straight(side, place, is_above, unit).is_some())
+}
+
+/// What the names on one side of a row are laid out with.
+struct Bench<'a> {
+    side: &'a Side,
+    parts: &'a Parts,
+    words: &'a HashMap<usize, Words>,
+    look: Look<'a>,
+    /// How wide each label would be.
+    natural: &'a [f32],
+    room: Room,
+    row: Bounds<f32>,
+    area: Bounds<f32>,
+    seen: Bounds<f32>,
+    unit: f32,
+    scale: f32,
+}
+
+/// How tall some labels are, side by side.
+struct Block {
+    /// Of the part above the value, for the two lines of labels.
+    heads: [Pixels; 2],
+    heights: Vec<f32>,
+    tallest: [f32; 2],
+}
+
+/// How far to the side of the middle of a name its line may end.
+const NEAR: f32 = 12.;
+/// The room between two lines of labels.
+const BETWEEN: f32 = 8.;
+
+impl Block {
+    fn deep(&self, unit: f32) -> f32 {
+        let [first, second] = self.tallest;
+        let second = if second > 0. {
+            BETWEEN * unit + second
+        } else {
+            0.
+        };
+        first + second
+    }
+}
+
+/// Labels that are laid out on one side of the row, each with its place in [`Parts::labels`].
+struct OneSide {
+    side: LaidSide,
+    labels: Vec<(usize, LaidLabel)>,
+    /// How far from the row the last of them ends.
+    reach: f32,
+}
+
+impl Bench<'_> {
+    fn natural_of(&self, labels: &[usize]) -> Vec<f32> {
+        labels.iter().map(|&label| self.natural[label]).collect()
+    }
+
+    fn middle_of(&self, label: usize, place: usize) -> f32 {
+        let signs = self.parts.labels[label].places.get(place);
+        let around = signs.and_then(|signs| self.side.box_of(signs));
+        around.map_or(0., |around| around.center().x)
+    }
+
+    /// Where these labels go when their hairlines come out of the row at `anchors`.
+    fn slots(&self, labels: &[usize], anchors: &[f32]) -> Vec<Slot> {
+        arrange(anchors, &self.natural_of(labels), self.room)
+    }
+
+    /// How tall each is at its width, with the values of a line on one line.
+    fn block(&self, labels: &[usize], window: &mut Window, cx: &mut App) -> Block {
+        // How wide each is does not depend on where it goes.
+        let anchors = labels
+            .iter()
+            .map(|&label| self.middle_of(label, 0))
+            .collect::<Vec<_>>();
+        let slots = self.slots(labels, &anchors);
+        let mut height = |label: usize, slot: &Slot, value_at: Option<Pixels>| {
+            let entry = self.parts.labels[label].entry;
+            self.words.get(&entry).map_or(px(0.), |words| {
+                let width = Some(px(slot.width / self.scale));
+                let element = self::label(words, self.look, width, value_at, window, cx);
+                measure(element, width, window, cx).height
+            })
+        };
+        let mut heads = [px(0.); 2];
+        for (&label, slot) in labels.iter().zip(&slots) {
+            heads[slot.line] = heads[slot.line].max(height(label, slot, None));
+        }
+        let heights = labels
+            .iter()
+            .zip(&slots)
+            .map(|(&label, slot)| height(label, slot, Some(heads[slot.line])).as_f32() * self.scale)
+            .collect::<Vec<_>>();
+        let tallest = [0, 1].map(|line| {
+            slots
+                .iter()
+                .zip(&heights)
+                .filter(|(slot, _)| slot.line == line)
+                .map(|(_, height)| *height)
+                .fold(0., f32::max)
+        });
+        Block {
+            heads,
+            heights,
+            tallest,
+        }
+    }
+
+    /// To which place of each label its hairline goes, and the way there. A place from which it
+    /// goes straight out comes before the others.
+    fn ways(&self, labels: &[usize], is_above: bool) -> Vec<(usize, Option<Way>)> {
+        let places_of = |label: usize| &self.parts.labels[label].places;
+        let mut chosen = labels
+            .iter()
+            .map(|&label| {
+                let label = &self.parts.labels[label];
+                straight_of(self.side, label, is_above, self.unit).unwrap_or(0)
+            })
+            .collect::<Vec<_>>();
+        let find = |chosen: &[usize]| {
+            let places = labels
+                .iter()
+                .zip(chosen)
+                .filter_map(|(&label, &place)| Some(places_of(label).get(place)?.as_slice()))
+                .collect::<Vec<_>>();
+            ways(self.side, &places, is_above, self.unit)
+        };
+        let count = |ways: &[Option<Way>]| ways.iter().flatten().count();
+        let mut ways = find(&chosen);
+        for (index, &label) in labels.iter().enumerate() {
+            for place in 0..places_of(label).len() {
+                if ways[index].is_some() {
+                    break;
+                }
+                let before = std::mem::replace(&mut chosen[index], place);
+                let found = find(&chosen);
+                if count(&found) > count(&ways) {
+                    ways = found;
+                } else {
+                    chosen[index] = before;
+                }
+            }
+        }
+        chosen.into_iter().zip(ways).collect()
+    }
+
+    /// Puts these labels on one side of the row.
+    fn lay(&self, labels: &[usize], is_above: bool, window: &mut Window, cx: &mut App) -> OneSide {
+        let unit = self.unit;
+        let direction = if is_above { -1. } else { 1. };
+        let row_end = if is_above {
+            self.row.top()
+        } else {
+            self.row.bottom()
+        };
+        let edge = row_end + direction * 3. * unit;
+
+        // In the order in which the hairlines come out of the row. A name without one goes under
+        // its sign.
+        let mut feet = labels
+            .iter()
+            .zip(self.ways(labels, is_above))
+            .map(|(&label, (place, way))| {
+                let last = way.as_ref().and_then(|way| way.last()).map(|end| end.x);
+                let anchor = last.unwrap_or_else(|| self.middle_of(label, place));
+                (label, place, anchor, way.unwrap_or_default())
+            })
+            .collect::<Vec<_>>();
+        feet.sort_by(|a, b| a.2.total_cmp(&b.2));
+        let labels = feet.iter().map(|foot| foot.0).collect::<Vec<_>>();
+        let anchors = feet.iter().map(|foot| foot.2).collect::<Vec<_>>();
+        let block = self.block(&labels, window, cx);
+        let mut slots = self.slots(&labels, &anchors);
+        if slots.iter().all(|slot| slot.line == 0) {
+            for slot in &mut slots {
+                slot.center = slot.center.round();
+            }
+        }
+        // A line goes straight down to a name that is only a little to the side of it.
+        let hangs_at = |slot: &Slot, x: f32| {
+            let is_near = slot.line == 0 && (slot.center - x).abs() < NEAR * unit;
+            if is_near { x } else { slot.center }
+        };
+        let ends = slots.iter().zip(&anchors);
+        let centers = ends.map(|(slot, &x)| hangs_at(slot, x)).collect::<Vec<_>>();
+        let starts = feet.iter().map(|foot| foot.3.clone()).collect::<Vec<_>>();
+        let (lines, end) = wires(&starts, &centers, edge, direction, unit);
+        // Where each line of labels begins, going out from the row.
+        let first = end + direction * 5. * unit;
+        let second = first + direction * (block.tallest[0] + BETWEEN * unit);
+
+        let mut far = first;
+        let mut laid = Vec::new();
+        for (index, (slot, line)) in slots.iter().zip(lines).enumerate() {
+            let (label, chosen, ..) = feet[index];
+            let height = block.heights[index];
+            let near = if slot.line == 0 { first } else { second };
+            let top = if is_above { near - height } else { near };
+            far = if is_above {
+                far.min(top)
+            } else {
+                far.max(top + height)
+            };
+            // Each of the other lines is there alone.
+            let alone = |place: &[usize]| {
+                let foot = ways(self.side, &[place], is_above, unit).pop()??;
+                let x = foot.last()?.x;
+                let center = hangs_at(slot, x);
+                let turn = (center != x).then_some(edge + direction * 12. * unit);
+                Some(wire(&foot, center, turn, end, unit))
+            };
+            let places = self.parts.labels[label].places.iter().enumerate();
+            let others = places
+                .filter(|(place, _)| *place != chosen)
+                .filter_map(|(place, signs)| Some((place, alone(signs)?)));
+            let mut wires = vec![(chosen, line)];
+            wires.extend(others);
+            wires.retain(|(_, wire)| !wire.is_empty());
+            if slot.line == 1 {
+                for (_, wire) in &mut wires {
+                    wire.push(point(slot.center, near - direction * 5. * unit));
+                }
+            }
+            let bounds = Bounds::new(
+                point((slot.center - slot.width / 2.).round(), top.round()),
+                size(slot.width.round(), height),
+            );
+            laid.push((
+                label,
+                LaidLabel {
+                    is_above,
+                    bounds,
+                    means_height: block.heads[slot.line],
+                    wires,
+                },
+            ));
+        }
+
+        // All that stands on that side of the row steps aside, and whole lines of it. The number
+        // of the row is none of its signs, but it is in the box of the row.
+        let (area, seen, number) = (self.area, self.seen, self.side.row);
+        let cover = if is_above {
+            Bounds::from_corners(
+                point(area.left(), seen.top().min(far - 6. * unit)),
+                point(area.right(), (row_end - unit).min(number.top()).floor()),
+            )
+        } else {
+            Bounds::from_corners(
+                point(area.left(), (row_end + unit).max(number.bottom()).ceil()),
+                point(area.right(), seen.bottom().max(far + 6. * unit)),
+            )
+        };
+        OneSide {
+            side: LaidSide { is_above, cover },
+            labels: laid,
+            reach: (far - row_end).abs(),
+        }
+    }
+}
+
 impl Laid {
     pub(crate) fn new(setting: Setting, window: &mut Window, cx: &mut App) -> Self {
         let Setting {
@@ -735,13 +1026,6 @@ impl Laid {
                 })
             })
             .collect::<Vec<_>>();
-        // As a first guess each under the middle of its first place.
-        let middle = |signs: &[usize]| side.box_of(signs).map_or(0., |b| b.center().x);
-        let anchors = parts
-            .labels
-            .iter()
-            .map(|label| label.places.first().map_or(0., |place| middle(place)))
-            .collect::<Vec<_>>();
         let pad = 8. * unit;
         // Names stay between the sides of a box that their row is in.
         let (left, right) = paint::on_screen(boxes, scale)
@@ -763,160 +1047,49 @@ impl Laid {
             narrowest: 5.5 * name_size.as_f32() * scale,
             gap: 18. * unit,
         };
-        let slots = arrange(&anchors, &natural, room);
+        let bench = Bench {
+            side,
+            parts: &parts,
+            words,
+            look,
+            natural: &natural,
+            room,
+            row,
+            area,
+            seen,
+            unit,
+            scale,
+        };
 
-        // How tall each is at its width, and the values of a line on one line.
-        let mut heads = [px(0.); 2];
-        let widths = slots
-            .iter()
-            .map(|slot| px(slot.width / scale))
-            .collect::<Vec<_>>();
-        for ((one, slot), &width) in parts.labels.iter().zip(&slots).zip(&widths) {
-            if let Some(words) = words.get(&one.entry) {
-                let element = label(words, look, Some(width), None, window, cx);
-                let height = measure(element, Some(width), window, cx).height;
-                heads[slot.line] = heads[slot.line].max(height);
-            }
-        }
-        let heights = parts
-            .labels
-            .iter()
-            .zip(&slots)
-            .zip(&widths)
-            .map(|((one, slot), &width)| {
-                words.get(&one.entry).map_or(0., |words| {
-                    let head = Some(heads[slot.line]);
-                    let element = label(words, look, Some(width), head, window, cx);
-                    measure(element, Some(width), window, cx).height.as_f32() * scale
-                })
-            })
-            .collect::<Vec<_>>();
-        let tallest = [0, 1].map(|line| {
-            slots
-                .iter()
-                .zip(&heights)
-                .filter(|(slot, _)| slot.line == line)
-                .map(|(_, height)| *height)
-                .fold(0., f32::max)
-        });
-        let between = 8. * unit;
-        let block = 61. * unit
-            + tallest[0]
-            + if tallest[1] > 0. {
-                between + tallest[1]
-            } else {
-                0.
-            };
-        // Under the row, unless only over it is there room.
+        // Under the row, unless only over it is there room for all.
         let below = figure.filter(|figure| figure.top() >= row.bottom());
         let above = figure.filter(|figure| figure.bottom() <= row.top());
         let under = below.map_or(seen.bottom(), |figure| figure.top()) - row.bottom();
         let over = row.top() - above.map_or(seen.top(), |figure| figure.bottom());
+        let all = (0..parts.labels.len()).collect::<Vec<_>>();
+        let block = 61. * unit + bench.block(&all, window, cx).deep(unit);
         let is_above = block > under && over > under;
-        let direction = if is_above { -1. } else { 1. };
-        let edge = if is_above { row.top() } else { row.bottom() } + direction * 3. * unit;
-
-        let feet_of = |places: &[Vec<usize>]| {
-            places
-                .iter()
-                .map(|place| foot(side, place, is_above, unit))
-                .collect::<Vec<_>>()
-        };
-        let all_feet = parts
-            .labels
-            .iter()
-            .map(|label| feet_of(&label.places))
-            .collect::<Vec<_>>();
-        // The first place from which the line goes straight out, or else the first.
-        let preferred = all_feet
-            .iter()
-            .map(|feet| feet.iter().position(|foot| foot.len() == 1).unwrap_or(0))
-            .collect::<Vec<_>>();
-        let feet = all_feet
-            .iter()
-            .zip(&preferred)
-            .map(|(feet, &place)| feet.get(place).cloned().unwrap_or_default())
-            .collect::<Vec<_>>();
-        // With the feet known, nearer to them.
-        let anchors = feet
-            .iter()
-            .map(|foot| foot.last().map_or(0., |point| point.x))
-            .collect::<Vec<_>>();
-        let slots = if slots.iter().any(|slot| slot.line > 0) {
-            slots
-        } else {
-            let nearer = arrange(&anchors, &natural, room);
-            nearer
-                .into_iter()
-                .zip(slots)
-                .map(|(new, old)| Slot {
-                    center: new.center.round(),
-                    width: old.width,
-                    ..new
-                })
-                .collect()
-        };
-        let centers = slots.iter().map(|slot| slot.center).collect::<Vec<_>>();
-        let (lines, end) = wires(&feet, &centers, edge, direction, unit);
-        // Where each line of labels begins, going out from the row.
-        let first = end + direction * 5. * unit;
-        let second = first + direction * (tallest[0] + between);
-
-        let mut far = first;
-        let labels = slots
-            .iter()
-            .zip(&heights)
-            .enumerate()
-            .map(|(index, (slot, &height))| {
-                let near = if slot.line == 0 { first } else { second };
-                let top = if is_above { near - height } else { near };
-                far = if is_above {
-                    far.min(top)
-                } else {
-                    far.max(top + height)
-                };
-                let mut wires_to = vec![(preferred[index], lines[index].clone())];
-                for (place, other) in all_feet[index].iter().enumerate() {
-                    if place == preferred[index] {
-                        continue;
-                    }
-                    let mut others = feet.clone();
-                    others[index] = other.clone();
-                    let (mut lines, _) = wires(&others, &centers, edge, direction, unit);
-                    wires_to.push((place, lines.swap_remove(index)));
-                }
-                if slot.line == 1 {
-                    for (_, wire) in &mut wires_to {
-                        wire.push(point(slot.center, near - direction * 5. * unit));
-                    }
-                }
-                LaidLabel {
-                    bounds: Bounds::new(
-                        point((slot.center - slot.width / 2.).round(), top.round()),
-                        size(slot.width.round(), height),
-                    ),
-                    means_height: heads[slot.line],
-                    wires: wires_to,
-                }
-            })
-            .collect::<Vec<_>>();
-
-        // All that stands on that side of the row steps aside, and whole lines of it. The number
-        // of the row is none of its signs, but it is in the box of the row.
-        let cover = if is_above {
-            Bounds::from_corners(
-                point(area.left(), seen.top().min(far - 6. * unit)),
-                point(area.right(), (row.top() - unit).min(side.row.top()).floor()),
-            )
-        } else {
-            Bounds::from_corners(
-                point(
-                    area.left(),
-                    (row.bottom() + unit).max(side.row.bottom()).ceil(),
-                ),
-                point(area.right(), seen.bottom().max(far + 6. * unit)),
-            )
-        };
+        // A sign that is shut in on that side has its name on the other one, if it can be
+        // reached from there and there is room.
+        let (main, other): (Vec<_>, Vec<_>) = all.iter().partition(|&&label| {
+            let is_open =
+                |is_above: bool| straight_of(side, &parts.labels[label], is_above, unit).is_some();
+            is_open(is_above) || !is_open(!is_above)
+        });
+        let mut laid = vec![None; parts.labels.len()];
+        let mut sides = Vec::new();
+        let other_side = (!other.is_empty())
+            .then(|| bench.lay(&other, !is_above, window, cx))
+            .filter(|side| side.reach + 6. * unit <= if is_above { under } else { over });
+        let main = if other_side.is_some() { main } else { all };
+        let main_side = (!main.is_empty()).then(|| bench.lay(&main, is_above, window, cx));
+        for side in [main_side, other_side].into_iter().flatten() {
+            sides.push(side.side);
+            for (index, label) in side.labels {
+                laid[index] = Some(label);
+            }
+        }
+        let labels = laid.into_iter().flatten().collect::<Vec<_>>();
         let targets = targets(side, &parts, &labels, 4. * unit);
         let sprites = parts
             .things
@@ -934,8 +1107,7 @@ impl Laid {
         Self {
             parts,
             labels,
-            is_above,
-            cover,
+            sides,
             row,
             targets,
             sprites,
@@ -980,25 +1152,34 @@ impl Laid {
         clear: Option<Hole>,
     ) -> Vec<Stroke> {
         let covered = ramp(t, if is_still { STILL } else { COVER });
-        // The ground of the boxes around the row goes on under the last name, or over it.
-        let ends = self.labels.iter().map(|label| label.bounds);
-        let foot = if self.is_above {
-            ends.map(|bounds| bounds.top())
-                .fold(self.row.top(), f32::min)
-                - 10. * self.unit
-        } else {
-            ends.map(|bounds| bounds.bottom())
-                .fold(self.row.bottom(), f32::max)
-                + 10. * self.unit
-        };
-        let growth = paint::Growth {
-            row: self.row.center(),
-            foot,
-            is_above: self.is_above,
-            grown: if is_still { 1. } else { covered },
-            margin: 16. * self.unit,
-        };
-        let mut strokes = paint::cover(self.cover, boxes, self.scale, page, covered, clear, growth);
+        let mut strokes = Vec::new();
+        for side in &self.sides {
+            // The ground of the boxes around the row goes on under the last name, or over it.
+            let here = self
+                .labels
+                .iter()
+                .filter(|one| one.is_above == side.is_above);
+            let ends = here.map(|label| label.bounds);
+            let foot = if side.is_above {
+                ends.map(|bounds| bounds.top())
+                    .fold(self.row.top(), f32::min)
+                    - 10. * self.unit
+            } else {
+                ends.map(|bounds| bounds.bottom())
+                    .fold(self.row.bottom(), f32::max)
+                    + 10. * self.unit
+            };
+            let growth = paint::Growth {
+                row: self.row.center(),
+                foot,
+                is_above: side.is_above,
+                grown: if is_still { 1. } else { covered },
+                margin: 16. * self.unit,
+            };
+            strokes.extend(paint::cover(
+                side.cover, boxes, self.scale, page, covered, clear, growth,
+            ));
+        }
         let meant = |lit: Option<usize>| lit.and_then(|lit| self.parts.things.get(lit));
         if let Some((rest, lit)) = light.lit.and_then(|lit| self.sprites.get(lit)) {
             strokes.push(Stroke::Fill {
@@ -1022,13 +1203,12 @@ impl Laid {
             let shown = self.share_of(index, light, 0.);
             // To the place that is meant, where the sign stands more than once.
             let places = &self.parts.labels[index].places;
-            let wire = meant(light.lit)
-                .and_then(|thing| {
-                    label.wires.iter().find(|(place, _)| {
-                        places[*place].iter().all(|sign| thing.signs.contains(sign))
-                    })
-                })
-                .or_else(|| label.wires.first());
+            let wire = match meant(light.lit).filter(|thing| thing.labels.contains(&index)) {
+                Some(thing) => label.wires.iter().find(|(place, _)| {
+                    places[*place].iter().all(|sign| thing.signs.contains(sign))
+                }),
+                None => label.wires.first(),
+            };
             let Some((_, wire)) = wire else {
                 continue;
             };
@@ -1075,7 +1255,7 @@ impl Laid {
                     (ramp(t, STILL), 0.)
                 } else {
                     let come = quart_out(ramp(t, start..start + APPEARS));
-                    let from = if self.is_above { 5. } else { -5. };
+                    let from = if laid.is_above { 5. } else { -5. };
                     (ramp(t, start..start + APPEARS), from * (1. - come))
                 };
                 let opacity = appeared * presence * self.share_of(index, light, QUIET);

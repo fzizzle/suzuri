@@ -11,9 +11,11 @@ use crate::moves::Side;
 /// From the sign outwards; the last point is at the edge of the row.
 pub(crate) type Way = Vec<Point<f32>>;
 
-/// How far from its sign a straight line starts, and one that goes round.
-const BELOW: f32 = 2.;
-const BESIDE: f32 = 3.;
+/// How far from its sign a line starts.
+const START: f32 = 2.;
+/// How far a line that goes round leads away from its sign before it turns, if there is room for
+/// that: without it the lines beside a fraction look like the bars of an absolute value.
+const LEAD: f32 = 3.5;
 /// What a straight line keeps from the ink of other signs, and one that goes round.
 const PAST: f32 = 1.;
 const AROUND: f32 = 3.;
@@ -112,10 +114,10 @@ impl Around {
             .iter()
             .filter(|ink| ink.left() <= x && x <= ink.right());
         let (start, end) = if self.is_above {
-            let start = over.map(|ink| ink.top()).reduce(f32::min)? - BELOW * self.unit;
+            let start = over.map(|ink| ink.top()).reduce(f32::min)? - START * self.unit;
             (start, self.edge().min(start))
         } else {
-            let start = over.map(|ink| ink.bottom()).reduce(f32::max)? + BELOW * self.unit;
+            let start = over.map(|ink| ink.bottom()).reduce(f32::max)? + START * self.unit;
             (start, self.edge().max(start))
         };
         let way = vec![point(x, start), point(x, end)];
@@ -135,7 +137,8 @@ impl Around {
             .collect()
     }
 
-    /// The nearest way out beside the sign, on one side of it, that keeps clear of those `given`.
+    /// The nearest way out beside the sign, on one side of it, that keeps clear of those `given`
+    /// and has its lead.
     fn round(&self, is_right: bool, given: &[Option<Way>]) -> Option<Way> {
         let unit = self.unit;
         let direction = if is_right { 1. } else { -1. };
@@ -144,7 +147,7 @@ impl Around {
         } else {
             (self.all.left(), self.row.left())
         };
-        let start = start + direction * BESIDE * unit;
+        let start = start + direction * START * unit;
         let last = last + direction * OUTSIDE * unit;
         let steps = ((last - start) * direction / (STEP * unit)).floor().max(0.) as usize;
         let is_clear =
@@ -152,24 +155,26 @@ impl Around {
         HEIGHTS.iter().find_map(|height| {
             let y = self.all.top() + height * self.all.size.height;
             let from = point(start, y);
-            (0..=steps)
-                .map(|step| point(start + direction * STEP * unit * step as f32, y))
-                .take_while(|corner| {
-                    let line = stretch(from, *corner);
-                    let mut inks = self.others.iter().chain(&self.frames);
-                    inks.all(|ink| is_clear(line, ink))
-                })
-                .find_map(|corner| {
-                    let out = point(corner.x, self.edge());
-                    let line = stretch(corner, out);
-                    let way = vec![from, corner, out];
-                    let is_free = self.others.iter().all(|ink| is_clear(line, ink))
-                        && given
-                            .iter()
-                            .flatten()
-                            .all(|other| are_apart(&way, other, APART * unit - NEARLY));
-                    is_free.then_some(way)
-                })
+            let corner = |step: usize| point(start + direction * STEP * unit * step as f32, y);
+            let is_level_clear = |step: &usize| {
+                let line = stretch(from, corner(*step));
+                let mut inks = self.others.iter().chain(&self.frames);
+                inks.all(|ink| is_clear(line, ink))
+            };
+            let clear = (0..=steps).take_while(is_level_clear).count();
+            let lead = ((LEAD / STEP) as usize + 1).min(clear);
+            (0..lead).rev().chain(lead..clear).find_map(|step| {
+                let (corner, out) = (corner(step), point(corner(step).x, self.edge()));
+                let line = stretch(corner, out);
+                let way = vec![from, corner, out];
+                let is_free = between(&line, &self.all) >= AROUND * unit - NEARLY
+                    && self.others.iter().all(|ink| is_clear(line, ink))
+                    && given
+                        .iter()
+                        .flatten()
+                        .all(|other| are_apart(&way, other, APART * unit - NEARLY));
+                is_free.then_some(way)
+            })
         })
     }
 }

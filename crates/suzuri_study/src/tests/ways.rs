@@ -174,6 +174,11 @@ fn two_signs_of_a_numerator_leave_on_two_sides() {
     };
     let ink = |at: usize| ink_of(&side, places[at][0]);
     assert!(end(1) < ink(1).left(), "b goes left");
+    // Each leads away from its sign first, or they would look like bars around it.
+    for at in [1, 2] {
+        let way = found[at].as_ref().expect("a way");
+        assert!((way[1].x - way[0].x).abs() > 2.5 * UNIT, "{way:?}");
+    }
     assert!(end(2) > ink(2).right(), "h goes right");
     // The line of h leaves it under the 3.
     let start = found[2].as_ref().expect("a way")[0];
