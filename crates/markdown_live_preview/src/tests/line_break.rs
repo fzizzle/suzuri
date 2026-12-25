@@ -284,6 +284,13 @@ async fn test_br_before_a_formula_in_a_cell(cx: &mut TestAppContext) {
             "{view}: centred, {words:?} is not below {formula:?}"
         );
         assert_near(formula.center().x, f32::from(words.center().x), view);
+        // A line that holds only a formula is as tall as a line of text, and no empty row
+        // stands between two lines.
+        let line = f32::from(piece(&mut cx, "0-0", 0).size.height);
+        for cell in ["0-0", "0-2"] {
+            let apart = piece(&mut cx, cell, 2).center().y - piece(&mut cx, cell, 0).center().y;
+            assert_near(apart, line, view);
+        }
         // Code keeps its letters and the formula beside it.
         let (code, beside) = (piece(&mut cx, "1-2", 0), piece(&mut cx, "1-2", 1));
         assert!(beside.left() >= code.right(), "{view}: {code:?} {beside:?}");

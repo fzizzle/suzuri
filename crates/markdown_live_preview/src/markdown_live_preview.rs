@@ -7741,6 +7741,7 @@ fn render_cell_pieces(
             .child(markdown_element(markdown))
             .into_any_element();
     }
+    let has_breaks = pieces.iter().any(|piece| matches!(piece, CellPiece::Break));
     h_flex()
         .min_w_0()
         .flex_wrap()
@@ -7751,19 +7752,17 @@ fn render_cell_pieces(
             _ => this,
         })
         .children(pieces.iter().enumerate().map(|(index, piece)| {
-            match piece {
+            let begins_line = index
+                .checked_sub(1)
+                .and_then(|before| pieces.get(before))
+                .is_none_or(|before| matches!(before, CellPiece::Break));
+            let element = match piece {
                 // As wide as the cell, it takes a row of the pieces to itself, and what follows
                 // goes below. One at the start or after another one is an empty line.
-                CellPiece::Break => {
-                    let is_empty_line = index
-                        .checked_sub(1)
-                        .and_then(|before| pieces.get(before))
-                        .is_none_or(|before| matches!(before, CellPiece::Break));
-                    div()
-                        .w_full()
-                        .when(is_empty_line, |this| this.child(" "))
-                        .into_any_element()
-                }
+                CellPiece::Break => div()
+                    .w_full()
+                    .when(begins_line, |this| this.child(" "))
+                    .into_any_element(),
                 CellPiece::Text {
                     markdown,
                     space_before,
@@ -7869,7 +7868,25 @@ fn render_cell_pieces(
                     })
                     .into_any_element()
                 }
+            };
+            // A formula is less tall than a line of text. Where a cell has more lines than one,
+            // what begins a line goes with a sign that takes no width, as one item, so that
+            // the line is as tall as one of text.
+            if !has_breaks || !begins_line || matches!(piece, CellPiece::Break) {
+                return element;
             }
+            h_flex()
+                .min_w_0()
+                .child(
+                    div()
+                        .flex_none()
+                        .w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .child("\u{200b}"),
+                )
+                .child(element)
+                .into_any_element()
         }))
         .into_any_element()
 }
