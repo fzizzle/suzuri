@@ -263,6 +263,14 @@ struct Desk {
 
 impl Desk {
     async fn read<'a>(text: &str, cx: &'a mut TestAppContext) -> (Self, &'a mut VisualTestContext) {
+        Self::read_with(text, None, cx).await
+    }
+
+    async fn read_with<'a>(
+        text: &str,
+        second_file: Option<&str>,
+        cx: &'a mut TestAppContext,
+    ) -> (Self, &'a mut VisualTestContext) {
         cx.update(|cx| {
             zlog::init_test();
             let settings = SettingsStore::test(cx);
@@ -274,6 +282,7 @@ impl Desk {
             suzuri_clock::init(cx);
             command_palette_hooks::init(cx);
             suzuri_stand::init(cx);
+            suzuri_study::init(cx);
             crate::init(cx);
             let keys = settings::KeymapFile::load_asset_allow_partial_failure(
                 settings::DEFAULT_KEYMAP_PATH,
@@ -290,6 +299,10 @@ impl Desk {
         file_system
             .insert_file(file, text.as_bytes().to_vec())
             .await;
+        if let Some(second_file) = second_file {
+            let path = file.with_extension("study");
+            file_system.insert_file(path, second_file.into()).await;
+        }
         let project = Project::test(file_system, [path!("/notes").as_ref()], cx).await;
         project.read_with(cx, |project, _| {
             let formulas = LanguageConfig {
@@ -582,4 +595,92 @@ async fn test_covers_lift_a_sheet_of_ones_own(cx: &mut TestAppContext) {
     assert!(!has_sheet(cx), "Space is for the covers");
     tap("space", cx);
     assert_eq!(desk.covered(cx), [false, true, true, true]);
+}
+
+/// A working with a formula of several rows, which study has a look at.
+const DERIVATION: &str = "\
+# A plate
+
+**Step 1, take it across.** It follows.
+
+$$
+\\begin{aligned}
+u + a &= b \\\\
+u &= b - a \\\\
+u c &= (b - a) c
+\\end{aligned}
+$$
+
+Take $a$ across. Then multiply by $c$.
+";
+
+const DERIVATION_STUDY: &str = r#"{"study": 1, "rows": [
+    {"row": "\\begin{aligned} @1{u} + @2{a} &= @3{b}"},
+    {"row": "@1{u} &= @3{b} - @2{a}", "why": "Take $a$ across.", "under": 2},
+    {"row": "@1{u} @4{c} &= (@3{b} - @2{a}) @4{c} \\end{aligned}", "why": "Then multiply by $c$.", "under": 3}
+]}"#;
+
+/// A look that was kept open lies over what is about to be covered, and has Space and Tab.
+#[gpui::test]
+async fn test_laying_covers_closes_a_look(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::read_with(DERIVATION, Some(DERIVATION_STUDY), cx).await;
+    let note = desk.note.clone();
+    let row = cx.update(|_, cx| {
+        let formula = markdown_live_preview::formulas_on_page(&note, cx).remove(0);
+        let em = formula.picture.size.width / formula.width_em;
+        let row = formula.rows.get(1).expect("a second row");
+        point(
+            formula.picture.center().x,
+            formula.picture.top() + em * (row.top_em + row.bottom_em) / 2.,
+        )
+    });
+    let has_look = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            let owner = markdown_live_preview::LayerOwner::Study;
+            markdown_live_preview::dismiss_page_layer(&note, owner, window, cx)
+        })
+    };
+    let wait = |cx: &mut VisualTestContext| {
+        for _ in 0..30 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(100));
+            draw(cx);
+        }
+    };
+    let space = gpui::Keystroke::parse("space").expect("a key");
+    let hold_and_keep = |cx: &mut VisualTestContext| {
+        // Never twice in the same spot, which would not count as having moved.
+        cx.simulate_mouse_move(row - point(px(3.), px(0.)), None, Modifiers::none());
+        wait(cx);
+        cx.simulate_mouse_move(row, None, Modifiers::none());
+        draw(cx);
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: space.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        wait(cx);
+        tap("enter", cx);
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: space.clone(),
+        });
+        wait(cx);
+    };
+    hold_and_keep(cx);
+    assert!(has_look(cx), "the look is kept open");
+    wait(cx);
+    hold_and_keep(cx);
+
+    cx.dispatch_action(CoverThisStep);
+    draw(cx);
+    wait(cx);
+    assert_eq!(desk.covered(cx), [true]);
+    assert!(!has_look(cx), "it is closed");
+    tap("space", cx);
+    assert_eq!(desk.covered(cx), [false], "Space uncovers");
+
+    desk.lay(&[true], cx);
+    tap("space", cx);
+    tap("tab", cx);
+    assert_eq!(desk.covered(cx), [true], "Tab covers it again");
 }

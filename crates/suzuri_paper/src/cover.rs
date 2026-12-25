@@ -215,8 +215,10 @@ pub(crate) fn lay(
     show(editor, window, cx);
 }
 
-/// Closes a stand over the note, which would show what is covered. The keys are for the note then.
-pub(crate) fn close_stand(note: &Entity<Editor>, window: &mut Window, cx: &mut App) {
+/// Closes what reads the whole note and would show what is about to be covered: a look of study,
+/// and a stand over the note. The keys are for the note then.
+pub(crate) fn close_what_reads_all(note: &Entity<Editor>, window: &mut Window, cx: &mut App) {
+    dismiss_page_layer(note, LayerOwner::Study, window, cx);
     if dismiss_page_layer(note, LayerOwner::Stand, window, cx) {
         window.focus(&note.focus_handle(cx), cx);
     }

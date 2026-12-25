@@ -53,7 +53,7 @@ pub fn init(cx: &mut App) {
             }))
             .on_action(cx.listener(|workspace, _: &CoverThisStep, window, cx| {
                 if let Some(note) = note_being_read(workspace, cx) {
-                    cover::close_stand(&note, window, cx);
+                    cover::close_what_reads_all(&note, window, cx);
                     note.update(cx, |note, cx| cover::cover_this_step(note, window, cx));
                 }
             }))

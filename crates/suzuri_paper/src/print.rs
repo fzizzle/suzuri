@@ -160,7 +160,7 @@ fn make(wanted: Wanted, window: &mut Window, cx: &mut Context<Workspace>) {
                 is_reading(note) && !suzuri_clock::is_under_way(note) && note.text(cx) == printed
             };
             if is_as_printed {
-                cover::close_stand(&note, window, cx);
+                cover::close_what_reads_all(&note, window, cx);
                 note.update(cx, |note, cx| {
                     cover::lay(note, &exercise, &is_covered, true, window, cx);
                 });
