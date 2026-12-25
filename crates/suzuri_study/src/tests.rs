@@ -1498,6 +1498,44 @@ async fn names_are_those_of_the_note_where_the_page_cuts_a_row(cx: &mut TestAppC
 }
 
 /// Goes from the first formula to the cut one, and ends as that is drawn.
+/// The brackets of a number go further down than the signs of the row.
+#[gpui::test]
+async fn the_names_of_a_row_leave_its_number_whole(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, TANK, Some(TANK_STUDY)).await;
+    for is_book in [false, true] {
+        desk.set_like_a_book(is_book);
+        desk.point_at_formula(1);
+        desk.look();
+        if desk.names().is_none() {
+            desk.press("tab");
+        }
+        desk.wait(3000);
+        assert!(desk.names().is_some(), "{is_book}");
+        let scale = desk.cx.update(|window, _| window.scale_factor());
+        let formula = desk.formula(1);
+        let bottom = formula.bottom().as_f32() * scale;
+        let below = point(formula.center().x.as_f32() * scale, bottom + 4. * scale);
+        let cover = desk
+            .drawn()
+            .into_iter()
+            .filter_map(|stroke| match stroke {
+                Stroke::Fill { bounds, color, .. } if color.a == 1. => Some(bounds),
+                _ => None,
+            })
+            .filter(|bounds| bounds.contains(&below))
+            .collect::<Vec<_>>();
+        assert!(!cover.is_empty(), "nothing hides what is below: {is_book}");
+        for bounds in cover {
+            assert!(
+                bounds.top() >= bottom - 0.5,
+                "{is_book}: {bounds:?} {bottom}"
+            );
+        }
+        desk.up("space");
+        desk.wait(1000);
+    }
+}
+
 #[gpui::test]
 async fn a_move_to_a_row_that_the_page_has_cut_ends_on_its_lines(cx: &mut TestAppContext) {
     let mut desk = Desk::open(cx, TANK, Some(TANK_STUDY)).await;
