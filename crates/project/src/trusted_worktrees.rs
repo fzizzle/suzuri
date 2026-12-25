@@ -11,6 +11,11 @@
 //! Unless `trust_all_worktrees` auto trust is enabled, does not trust anything that was not persisted before.
 //! When dealing with "restricted" and other related concepts in the API, it means all explicitly restricted, after any of the [`TrustedWorktreesStore::can_trust`] and [`TrustedWorktreesStore::can_trust_global`] calls.
 //!
+//! A worktree is restricted as soon as it is opened, whether or not it holds anything that trust would let run.
+//! Whoever withholds something from a restricted worktree says so with [`TrustedWorktrees::hold_back`], so that
+//! the user need not be asked about a folder that has nothing to ask about. This record only informs the user
+//! interface and never grants or widens trust. A new feature that waits for trust has to report there too.
+//!
 //! Zed does not consider invisible, `worktree.is_visible() == false` worktrees in Zed, as those are programmatically created inside Zed for internal needs, e.g. a tmp dir for `keymap_editor.rs` needs.
 //!
 //!
@@ -163,6 +168,28 @@ impl TrustedWorktrees {
             })
             .unwrap_or(false)
     }
+
+    /// Notes that something in a worktree was kept from running or applying because the worktree is not trusted.
+    /// Does nothing for a trusted worktree. The store notifies its observers on the first note for a worktree.
+    pub(crate) fn hold_back(
+        worktree_store: &Entity<WorktreeStore>,
+        worktree_id: WorktreeId,
+        cx: &mut App,
+    ) {
+        if let Some(trusted_worktrees) = Self::try_get_global(cx) {
+            trusted_worktrees.update(cx, |trusted_worktrees, cx| {
+                if !trusted_worktrees.can_trust(worktree_store, worktree_id, cx)
+                    && trusted_worktrees
+                        .held_back
+                        .entry(worktree_store.downgrade())
+                        .or_default()
+                        .insert(worktree_id)
+                {
+                    cx.notify();
+                }
+            });
+        }
+    }
 }
 
 /// A collection of worktrees that are considered trusted and not trusted.
@@ -176,6 +203,7 @@ pub struct TrustedWorktreesStore {
     db_trusted_paths: DbTrustedPaths,
     trusted_paths: TrustedPaths,
     restricted: HashMap<WeakEntity<WorktreeStore>, HashSet<WorktreeId>>,
+    held_back: HashMap<WeakEntity<WorktreeStore>, HashSet<WorktreeId>>,
     worktree_trust_serialization: Task<()>,
     #[cfg(feature = "test-support")]
     casing_resolution_hold: Option<futures::channel::oneshot::Receiver<()>>,
@@ -246,6 +274,7 @@ impl TrustedWorktreesStore {
             trusted_paths: HashMap::default(),
             worktree_stores: HashMap::default(),
             restricted: HashMap::default(),
+            held_back: HashMap::default(),
             worktree_trust_serialization: Task::ready(()),
             #[cfg(feature = "test-support")]
             casing_resolution_hold: None,
@@ -278,6 +307,25 @@ impl TrustedWorktreesStore {
                         .is_some()
                 })
             })
+    }
+
+    /// Whether anything was actually withheld from a worktree of this store that is still restricted,
+    /// see [`TrustedWorktrees::hold_back`].
+    pub fn holds_something_back(&self, worktree_store: &Entity<WorktreeStore>, cx: &App) -> bool {
+        let weak_worktree_store = worktree_store.downgrade();
+        let Some((restricted, held_back)) = self
+            .restricted
+            .get(&weak_worktree_store)
+            .zip(self.held_back.get(&weak_worktree_store))
+        else {
+            return false;
+        };
+        restricted.intersection(held_back).any(|worktree_id| {
+            worktree_store
+                .read(cx)
+                .worktree_for_id(*worktree_id, cx)
+                .is_some()
+        })
     }
 
     #[cfg(feature = "test-support")]
