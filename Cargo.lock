@@ -18878,12 +18878,22 @@ dependencies = [
 name = "suzuri_study"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "assets",
+ "client",
+ "clock",
  "command_palette_hooks",
  "editor",
  "fs",
  "futures 0.3.34",
  "gpui",
+ "gpui_platform",
+ "gpui_wgpu",
+ "grammars",
+ "http_client",
+ "image",
  "language",
+ "managed_resources",
  "markdown_live_preview",
  "math_render",
  "multi_buffer",
