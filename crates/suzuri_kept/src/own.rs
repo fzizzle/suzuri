@@ -23,23 +23,22 @@ impl Own {
     /// A page here saves `text`, and `expected` is what it took to be in the file. `seen` is what
     /// was noted down of the file last.
     pub fn wrote(&mut self, seen: &str, expected: &str, text: &str) {
-        self.took_in(seen, text);
-        for block in join::new_blocks(text, expected) {
+        if seen != expected {
+            self.took_in(seen, text);
+        }
+        let (gone, new) = join::gone_and_new(expected, text);
+        for block in gone {
             self.0.remove(&of(&block));
         }
-        let new = join::new_blocks(expected, text);
         self.0.extend(new.iter().map(|block| of(block)));
     }
 
     /// `new` came from somewhere else. A paragraph that has one of one's own in it is one's own
     /// too. One that is gone stays in here, as it can come back.
     pub fn took_in(&mut self, seen: &str, new: &str) {
-        let mut gone = join::new_blocks(new, seen);
+        let (mut gone, written) = join::gone_and_new(seen, new);
         gone.retain(|block| self.0.contains(&of(block)));
-        if gone.is_empty() {
-            return;
-        }
-        for written in join::new_blocks(seen, new) {
+        for written in written {
             if gone.iter().any(|block| written.contains(block.as_str())) {
                 self.0.insert(of(&written));
             }

@@ -94,15 +94,23 @@ pub fn blocks(text: &str) -> HashSet<String> {
 
 /// The blocks of `after` that are not in `before`.
 pub fn new_blocks(before: &str, after: &str) -> Vec<String> {
-    let before = Blocks::of(before);
-    let after = Blocks::of(after);
-    let known = texts(&before.blocks);
-    after
-        .blocks
-        .iter()
-        .filter(|block| !known.contains(block.text))
-        .map(|block| block.text.to_string())
-        .collect()
+    gone_and_new(before, after).1
+}
+
+/// The blocks of `before` that are not in `after`, and those of `after` that are not in `before`.
+pub fn gone_and_new(before: &str, after: &str) -> (Vec<String>, Vec<String>) {
+    fn not_in(blocks: &[Block], known: &HashSet<&str>) -> Vec<String> {
+        let blocks = blocks.iter().map(|block| block.text);
+        let blocks = blocks.filter(|text| !known.contains(text));
+        blocks.map(str::to_string).collect()
+    }
+
+    let before = Blocks::of(before).blocks;
+    let after = Blocks::of(after).blocks;
+    (
+        not_in(&before, &texts(&after)),
+        not_in(&after, &texts(&before)),
+    )
 }
 
 /// The blocks of `old` that are not in `new`, as they were or as the beginning, the end or the
