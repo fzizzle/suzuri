@@ -1,6 +1,9 @@
 //! Stills of the moves of an invented note, by day and by night, drawn without any window on the
 //! screen: what only the eye can judge. It also says whether the page is the same after the look
 //! as before it.
+//! With `STILLS_ROWS=1` it draws only the line beside the row that is meant, together with
+//! `STILLS_BOOK=1` on a page that is set like a book: `rows-…` has each row as it is pointed at and
+//! as it is chosen, and `page-…` the whole window.
 //!
 //! `cargo run -p suzuri_study --example study_stills -- FOLDER`, from inside the checkout, which
 //! it reads the assets from. With `STILLS_BOOK=1` it draws a derivation that is set like a page of
@@ -31,13 +34,13 @@ mod stills {
     use futures::FutureExt as _;
     use gpui::{
         AnyWindowHandle, AppContext as _, Bounds, HeadlessAppContext, InputEvent as _,
-        KeyDownEvent, KeyUpEvent, Keystroke, MouseMoveEvent, Pixels, UpdateGlobal as _,
-        WindowHandle, point, px, size,
+        KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent,
+        MouseUpEvent, Pixels, Point, UpdateGlobal as _, WindowHandle, point, px, size,
     };
     use image::{Rgba, RgbaImage, imageops};
     use language::{Language, LanguageRegistry};
     use markdown_live_preview::{
-        FormulaOnPage, figures_on_page, formulas_on_page, reading::ToggleReadingMode,
+        FormulaOnPage, figures_on_page, formulas_on_page, reading::ToggleReadingMode, text_on_page,
     };
     use project::{LocalProjectFlags, Project};
     use settings::SettingsStore;
@@ -295,6 +298,130 @@ $$
     /// Milliseconds after the look opened.
     const TIMES: [u64; 6] = [330, 700, 1060, 1180, 1380, 1900];
 
+    /// Every kind of row that can be chosen.
+    const ROWS: &str = r"# A beam on two walls
+
+Between the walls the beam carries its load alone, and a formula like $w = \frac{F}{b}$ can stand in a paragraph that is long enough for more than one line of the page.
+
+$$
+\begin{aligned}
+T - mg &= ma \\
+T &= ma + mg \\
+\sigma &= \frac{T}{A} + \frac{M h}{2 I}
+\end{aligned}
+$$
+
+Carry $mg$ across. Then what each of the walls has to hold:
+
+$$
+R = \frac{qL}{2}
+$$
+
+- One thing in a list, with $x$ in it
+- and one without
+
+> [!note] In a box
+> The box has $u$ in its words, which are also long enough here to need a second line of the page.
+>
+> $$
+> \begin{aligned}
+> u + \frac{v}{2} &= w \\
+> u &= w - \frac{v}{2}
+> \end{aligned}
+> $$
+";
+
+    const ROWS_STUDY: &str = r#"{"study": 1, "rows": [
+        {"row": "\\begin{aligned} @1{T} - @2{mg} &= @3{ma}"},
+        {"row": "@1{T} &= @3{ma} + @2{mg}", "why": "carry $mg$ across", "under": 2}
+    ]}"#;
+
+    /// Where a row is: by some of its words, or as a row of one of the formulas.
+    enum At {
+        Words(&'static str),
+        Formula(usize, usize),
+    }
+
+    const ROWS_AT: [At; 8] = [
+        At::Words("Between the walls"),
+        At::Formula(0, 0),
+        At::Formula(0, 1),
+        At::Formula(0, 2),
+        At::Formula(1, 0),
+        At::Words("One thing"),
+        At::Words("The box has"),
+        At::Formula(2, 1),
+    ];
+    const BOOK_ROWS_AT: [At; 4] = [
+        At::Formula(0, 0),
+        At::Formula(1, 0),
+        At::Formula(2, 0),
+        At::Formula(3, 0),
+    ];
+
+    /// The line beside the row that is meant.
+    fn rows(
+        theme: &'static str,
+        width: f32,
+        is_book: bool,
+        folder: &Path,
+        file: &str,
+    ) -> Result<()> {
+        let (note, study, places) = if is_book {
+            (BOOK, BOOK_STUDY, &BOOK_ROWS_AT[..])
+        } else {
+            (ROWS, ROWS_STUDY, &ROWS_AT[..])
+        };
+        let mut desk = Desk::open(theme, width, note, study, folder)?;
+        let mut stills = Vec::new();
+        for place in places {
+            let row = desk.place_of(place)?;
+            let around = |shot: &RgbaImage| {
+                let at = |value: Pixels| (value.as_f32().max(0.) * 2.) as u32;
+                let (left, top) = (at(row.left() - px(110.)), at(row.top() - px(26.)));
+                let right = at(row.right() + px(60.)).min(shot.width());
+                let bottom = at(row.bottom() + px(26.)).min(shot.height());
+                imageops::crop_imm(shot, left, top, right - left, bottom - top).to_image()
+            };
+            let middle = point(
+                row.left() + row.size.width.min(px(120.)) / 2.,
+                row.center().y,
+            );
+            desk.point_to(middle)?;
+            let pointed = desk.shot()?;
+            desk.click(middle)?;
+            let chosen = desk.shot()?;
+            stills.push(sheet(&[around(&pointed), around(&chosen)]));
+            if matches!(place, At::Formula(0, 1) | At::Formula(2, 0)) {
+                chosen.save(folder.join(format!("page-{file}.png")))?;
+            }
+            desk.key("escape")?;
+            desk.wait(300)?;
+        }
+        sheet(&stills).save(folder.join(format!("rows-{file}.png")))?;
+        if is_book {
+            return Ok(());
+        }
+
+        // The line is away while Space is held, and back after.
+        let at = desk.place_of(&At::Formula(0, 1))?;
+        let middle = point(at.left() + px(40.), at.center().y);
+        desk.click(middle)?;
+        desk.space(true)?;
+        for _ in 0..130 {
+            desk.wait(16)?;
+        }
+        let held = desk.shot()?;
+        desk.space(false)?;
+        desk.wait(100)?;
+        desk.wait(400)?;
+        let after = desk.shot()?;
+        anyhow::ensure!(held != after, "Space shows nothing");
+        held.save(folder.join(format!("page-{file}-held.png")))?;
+        after.save(folder.join(format!("page-{file}-after.png")))?;
+        Ok(())
+    }
+
     struct Desk {
         cx: HeadlessAppContext,
         window: WindowHandle<MultiWorkspace>,
@@ -316,6 +443,10 @@ $$
         let only = std::env::var("STILLS_THEME").ok();
         for (theme, file) in [("Suzuri Dark", "night"), ("Suzuri Light", "day")] {
             if only.as_ref().is_some_and(|only| only != file) {
+                continue;
+            }
+            if std::env::var_os("STILLS_ROWS").is_some() {
+                rows(theme, width, is_book, &folder, file)?;
                 continue;
             }
             if is_book {
@@ -561,6 +692,92 @@ $$
                 println!("{theme} {name}: after letting go the screen differs in {differs} pixels");
             }
             Ok(())
+        }
+
+        fn place_of(&mut self, place: &At) -> Result<Bounds<Pixels>> {
+            match *place {
+                At::Formula(formula, row) => {
+                    let formulas = self.formulas();
+                    let drawn = formulas
+                        .get(formula)
+                        .with_context(|| format!("{} formulas are in sight", formulas.len()))?;
+                    let picture = drawn.picture;
+                    let Some(place) = drawn.rows.get(row) else {
+                        return Ok(picture);
+                    };
+                    let em = picture.size.width / drawn.width_em;
+                    Ok(Bounds::from_corners(
+                        point(picture.left(), picture.top() + em * place.top_em),
+                        point(picture.right(), picture.top() + em * place.bottom_em),
+                    ))
+                }
+                At::Words(words) => {
+                    let editor = self.editor.clone();
+                    let rows = self.cx.update(|cx| -> Result<_> {
+                        let snapshot = editor.read(cx).buffer().read(cx).snapshot(cx);
+                        let text = snapshot.text();
+                        let start = text.find(words).context("the words are in the note")?;
+                        let end = text[start..]
+                            .find('\n')
+                            .map_or(text.len(), |end| start + end);
+                        let range = snapshot.anchor_after(multi_buffer::MultiBufferOffset(start))
+                            ..snapshot.anchor_before(multi_buffer::MultiBufferOffset(end));
+                        Ok(text_on_page(&editor, &range, cx))
+                    })?;
+                    rows.into_iter()
+                        .map(|row| row.words.bounds)
+                        .reduce(|a, b| a.union(&b))
+                        .context("the words are in sight")
+                }
+            }
+        }
+
+        fn point_to(&mut self, position: Point<Pixels>) -> Result<()> {
+            // From somewhere else, or it would not have moved since the last key.
+            for position in [position + point(px(3.), px(0.)), position] {
+                let moved = MouseMoveEvent {
+                    position,
+                    pressed_button: None,
+                    modifiers: Default::default(),
+                };
+                self.send(moved.to_platform_input())?;
+                self.frame()?;
+            }
+            self.wait(500)
+        }
+
+        fn click(&mut self, position: Point<Pixels>) -> Result<()> {
+            self.point_to(position)?;
+            let (button, modifiers) = (MouseButton::Left, Default::default());
+            let pressed = MouseDownEvent {
+                button,
+                position,
+                modifiers,
+                click_count: 1,
+                first_mouse: false,
+            };
+            self.send(pressed.to_platform_input())?;
+            let released = MouseUpEvent {
+                button,
+                position,
+                modifiers,
+                click_count: 1,
+            };
+            self.send(released.to_platform_input())?;
+            self.wait(500)?;
+            self.wait(500)
+        }
+
+        fn key(&mut self, key: &'static str) -> Result<()> {
+            let keystroke = Keystroke::parse(key)?;
+            let pressed = KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            };
+            self.send(pressed.to_platform_input())?;
+            self.send(KeyUpEvent { keystroke }.to_platform_input())?;
+            self.frame()
         }
 
         fn tab(&mut self) -> Result<()> {
