@@ -51,6 +51,8 @@ pub(crate) const QUESTION: &str = "the-line-question";
 pub(crate) const ROW: &str = "the-line-row";
 pub(crate) const CHOSEN_ROW: &str = "the-line-chosen";
 pub(crate) const FOOT: &str = "the-line-foot";
+/// Where a row is from, written beside it or over it.
+pub(crate) const WHENCE: &str = "the-line-whence";
 pub(crate) const HELP_WORD: &str = "the-line-help-word";
 pub(crate) const HELP_SENTENCE: &str = "the-line-help-sentence";
 pub(crate) const HELP_KEY: &str = "the-line-help-key";
@@ -74,6 +76,8 @@ const BELOW_WISH: Pixels = px(30.);
 /// With less room beside the column, where a piece comes from stands over it.
 const LEAST_MARGIN: Pixels = px(170.);
 const TO_MARGIN: Pixels = px(34.);
+/// What is written in the margin keeps this far from the edge of the page.
+const FROM_EDGE: Pixels = px(16.);
 
 /// How much of the page is taken away while something is looked for.
 const DIMMED: f32 = 0.74;
@@ -1474,6 +1478,7 @@ impl TheLine {
                 above.whence.course.as_ref() != Some(course) || row.file.is_some() && !above.is_way
             })
         });
+        let on_line = (column.line_height(cx) - small_line) / 2. + small * 0.1;
         let colors = cx.theme().colors();
         let whence_color = if is_chosen {
             colors.text_muted
@@ -1482,14 +1487,33 @@ impl TheLine {
         };
         let whence = |lines: Vec<SharedString>| {
             div()
+                .debug_selector(move || format!("{WHENCE}-{index}"))
                 .font(column.font(cx))
                 .italic()
                 .text_size(small)
                 .line_height(small_line)
                 .text_color(whence_color)
-                .children(lines.into_iter().map(|line| div().child(line)))
+                // Where there is no room for a long name, its middle goes, and not its ends.
+                .children(lines.into_iter().map(|line| {
+                    div()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis_middle()
+                        .child(line)
+                }))
         };
-        let on_line = (column.line_height(cx) - small_line) / 2. + small * 0.1;
+        // Of the width of the margin, so that a long name is shortened and does not leave it.
+        let in_margin = |lines: Vec<SharedString>| {
+            div()
+                .flex_none()
+                .w(margin)
+                .pl(FROM_EDGE)
+                .pr(TO_MARGIN)
+                // On the line of the first words beside it.
+                .pt(on_line)
+                .text_align(TextAlign::Right)
+                .child(whence(lines))
+        };
         let content = if let (Target::Help(item), Some(layout)) = (&row.target, help_layout) {
             let is_possible = item.why_not.is_none();
             let dim = |color: Hsla| {
@@ -1653,17 +1677,7 @@ impl TheLine {
                 div()
                     .flex()
                     .items_start()
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(margin)
-                            .pr(TO_MARGIN)
-                            .pt(on_line)
-                            .flex()
-                            .justify_end()
-                            .text_align(TextAlign::Right)
-                            .child(whence(course.into_iter().collect())),
-                    )
+                    .child(in_margin(course.into_iter().collect()))
                     .child(body)
             } else {
                 div()
@@ -1697,18 +1711,7 @@ impl TheLine {
                 div()
                     .flex()
                     .items_start()
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(margin)
-                            .pr(TO_MARGIN)
-                            // On the line of the first words beside it.
-                            .pt(on_line)
-                            .flex()
-                            .justify_end()
-                            .text_align(TextAlign::Right)
-                            .child(whence(lines.collect())),
-                    )
+                    .child(in_margin(lines.collect()))
                     .child(piece)
             } else {
                 let line = lines.map(|line| line.to_string()).collect::<Vec<_>>();
@@ -1717,7 +1720,9 @@ impl TheLine {
                 let width = width_of(&line, column.font(cx).italic(), small, window);
                 let has_room = taken + width <= column.width;
                 let whence = whence(vec![line]);
-                if row.is_way {
+                // How long a heading is, is not known here: its note goes over it, as over a piece
+                // of a page.
+                if row.is_way && !matches!(row.target, Target::Place { .. }) {
                     div().pl(margin).child(
                         div()
                             .relative()
@@ -1728,7 +1733,7 @@ impl TheLine {
                 } else {
                     div()
                         .pl(margin)
-                        .children((!is_empty).then_some(whence))
+                        .children((!is_empty).then(|| whence.w(column.width)))
                         .child(piece)
                 }
             }

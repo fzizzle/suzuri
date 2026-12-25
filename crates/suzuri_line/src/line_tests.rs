@@ -1667,3 +1667,92 @@ async fn test_a_wish_comes_before_a_note_of_its_name(cx: &mut TestAppContext) {
     assert!(desk.line(cx).is_none());
     assert_eq!(exam_calls.get(), 1);
 }
+
+#[gpui::test]
+async fn test_a_long_note_name_stays_inside_the_window(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let name = "A very long name of a note about the heat that goes through the wall of the \
+        old brick kiln and on into the drying hall behind it, part two";
+    let text = "## Marzipan\n\nThe quince stands alone.\n";
+    desk.file_system
+        .insert_file(
+            Path::new(path!("/course")).join(format!("{name}.md")),
+            text.into(),
+        )
+        .await;
+    // A heading with nothing under it is a row of its own.
+    desk.file_system
+        .insert_file(Path::new(path!("/course/Husks.md")), "## Walnut\n".into())
+        .await;
+    wait(3000, cx);
+    desk.open_note(cx).await;
+    cx.dispatch_action(ToggleReadingMode);
+    wait(300, cx);
+    for width in [px(1400.), px(700.)] {
+        cx.simulate_resize(size(width, px(900.)));
+        wait(300, cx);
+        // A heading, and a piece of a page under it.
+        for typed in ["marzipan", "quince"] {
+            ask(&desk, typed, cx);
+            let row = cx.debug_bounds("the-line-row-0").expect("it is found");
+            let whence = cx
+                .debug_bounds("the-line-whence-0")
+                .unwrap_or_else(|| panic!("{typed} at {width}: nothing says where it is from"));
+            assert!(
+                whence.left() > px(0.) && whence.right() <= width,
+                "{typed} at {width}: {whence:?}"
+            );
+            // Shortened, and not broken into lines. In the margin the folder, the note and for a
+            // piece its heading stand under each other, and over the row they are one line.
+            let lines = match (width == px(1400.), typed) {
+                (true, "quince") => 3.,
+                (true, _) => 2.,
+                (false, _) => 1.,
+            };
+            assert!(
+                whence.size.height <= px(18.) * lines && row.size.height < px(150.),
+                "{typed} at {width}: {whence:?} in {row:?}"
+            );
+            close(cx);
+        }
+        // Its note stands beside it in the margin, and without one over it: beside it there, it
+        // would be written over the heading.
+        ask(&desk, "walnut", cx);
+        let row = cx.debug_bounds("the-line-row-0").expect("it is found");
+        let whence = cx.debug_bounds("the-line-whence-0").expect("its note");
+        assert!(
+            whence.left() < width / 3.,
+            "at {width}: {whence:?} in {row:?}"
+        );
+        close(cx);
+    }
+}
+
+/// Where the name of a note is itself the row, in large letters.
+#[gpui::test]
+async fn test_a_long_note_name_as_a_row_is_shortened(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let name = "Quincunx_of_the_old_brick_kiln_and_of_the_drying_hall_behind_it_sheet_three";
+    let path = Path::new(path!("/course")).join(format!("{name}.md"));
+    desk.file_system
+        .insert_file(&path, "Nothing here.\n".into())
+        .await;
+    wait(3000, cx);
+    open_at(&desk, path.to_str().expect("letters"), cx).await;
+    desk.open_note(cx).await;
+    // Among the places that were open, and found by a word of its name.
+    for typed in ["", "quincunx"] {
+        ask(&desk, typed, cx);
+        let line = desk.line(cx).expect("the line is open");
+        let shown = line.read_with(cx, |line, _| {
+            let row = line.rows.first().expect("it is there");
+            let file = row.file.as_ref().expect("one line, of a known width");
+            file.name.to_string()
+        });
+        assert!(
+            shown.chars().count() <= 44 && shown.contains('…') && shown.ends_with("three"),
+            "{typed:?}: {shown}"
+        );
+        close(cx);
+    }
+}
