@@ -1,14 +1,17 @@
-//! What the line shows for what was typed: from the notes what they say, and then the files that
-//! have such a name. These come first only when a name was typed with its ending.
+//! What the line shows for what was typed: the notes and a few files that have such a name, then what
+//! the pages say, and then the other files. A name that was typed with its ending comes first.
 
 use std::{path::Path, sync::Arc};
 
 use crate::{
-    course::{Answer, Course, Said},
+    course::{Answer, Course, FoundPlace, Said},
     files::{Files, FoundFile, Named},
     row::{Row, file_row, found_rows, new_note_row},
     words::OtherWords,
 };
+
+/// More of them would push the pages away.
+const MOST_BEFORE_PAGES: usize = 3;
 
 /// All that a question is put to. Cheap to clone.
 #[derive(Clone)]
@@ -81,9 +84,25 @@ impl Reply {
 
     pub fn rows(&self) -> Vec<Row> {
         let mut rows = found_rows(&self.answer);
-        let is_name = self.names.iter().any(|found| self.named.is_name_of(found));
-        let place = if is_name { 0 } else { rows.len() };
-        rows.splice(place..place, self.name_rows());
+        let mut names = self.name_rows().collect::<Vec<_>>();
+        if self.names.iter().any(|found| self.named.is_name_of(found)) {
+            names.append(&mut rows);
+            rows = names;
+        } else {
+            let is_note = |place| matches!(place, FoundPlace::Note);
+            let found = self.answer.found.iter();
+            let notes = found.take_while(|found| is_note(found.place)).count();
+            // What was typed with a slash may be a formula as well as a name.
+            let before_pages = if self.answer.asked.has_formula() {
+                0
+            } else {
+                let is_whole = self.names.iter().take_while(|found| !found.is_inside);
+                is_whole.count().min(MOST_BEFORE_PAGES)
+            };
+            let after_pages = names.split_off(before_pages);
+            rows.splice(notes..notes, names);
+            rows.extend(after_pages);
+        }
         rows.extend(self.new_note.as_deref().map(new_note_row));
         rows
     }

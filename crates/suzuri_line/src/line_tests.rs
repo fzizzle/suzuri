@@ -505,8 +505,7 @@ async fn test_a_file_that_is_no_note(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::new(cx).await;
     for (name, text) in [
         ("zeppelin list.txt", "one\ntwo\nthree\nfour\n".into()),
-        ("zeppelin-1.dat", vec![0, 159, 146, 150]),
-        ("zeppelin-2.dat", vec![0, 159, 146, 150]),
+        ("zeppelin old.dat", vec![0, 159, 146, 150]),
     ] {
         let path = Path::new(path!("/course/Heat")).join(name);
         desk.file_system.insert_file(path, text).await;
@@ -519,7 +518,7 @@ async fn test_a_file_that_is_no_note(cx: &mut TestAppContext) {
     cx.simulate_input("zeppelin");
     wait(100, cx);
     // A file is there at once, and a new note is offered only when the word seems to be whole.
-    let files = ["zeppelin list", "zeppelin-1"];
+    let files = ["zeppelin list", "zeppelin old"];
     assert_eq!(desk.found(cx), files);
     press("down", cx);
     wait(700, cx);
@@ -555,7 +554,7 @@ async fn test_a_file_that_is_no_note(cx: &mut TestAppContext) {
     // What Suzuri cannot show is told in its place, as it always is.
     cx.simulate_input("zeppelin");
     wait(100, cx);
-    assert_eq!(desk.found(cx), ["zeppelin list", "zeppelin-1"]);
+    assert_eq!(desk.found(cx), ["zeppelin list", "zeppelin old"]);
     press("down", cx);
     press("enter", cx);
     wait(1000, cx);
@@ -564,12 +563,12 @@ async fn test_a_file_that_is_no_note(cx: &mut TestAppContext) {
         .workspace
         .read_with(cx, |workspace, cx| open_file(workspace, cx));
     let open = open.expect("something is open");
-    assert!(open.ends_with("Heat/zeppelin-1.dat"), "{open:?}");
+    assert!(open.ends_with("Heat/zeppelin old.dat"), "{open:?}");
     assert_eq!(before(&note, cx).text, was.text);
 
     // What was open comes first.
     open_line(cx);
     cx.simulate_input("zeppelin");
     wait(100, cx);
-    assert_eq!(desk.found(cx), ["zeppelin-1", "zeppelin list"]);
+    assert_eq!(desk.found(cx), ["zeppelin old", "zeppelin list"]);
 }

@@ -271,15 +271,20 @@ pub fn large_course(notes: usize, formulas: usize) -> Vec<(String, String, Strin
 pub fn files() -> Vec<(String, String)> {
     let file = |folder: &str, name: String| (folder.to_string(), name);
     let settings = (0..=120).map(|setting| format!("fin-{setting:03}.svg"));
+    let sheets = (1..=6).flat_map(|sheet| {
+        [
+            ("Structures", format!("Weld TD {sheet}.pdf")),
+            ("Heat", format!("Calorimeter TD {sheet}.pdf")),
+        ]
+    });
     let loads = (0..=60).map(|load| format!("weld-{load}.svg"));
-    let photos = (1..=9).map(|photo| format!("calorimeter {photo}.jpg"));
+    let photos = (1..=12).map(|photo| format!("calorimeter {photo}.jpg"));
     [
         file("Heat", "Fin efficiency.pdf".into()),
-        file("Structures", "Weld sizes.pdf".into()),
-        file("Heat", "Calorimeter sheet.pdf".into()),
         file("Heat", "Calorimeter readings.csv".into()),
     ]
     .into_iter()
+    .chain(sheets.map(|(folder, name)| file(folder, name)))
     .chain(settings.map(|name| file("Heat/Fin temperature", name)))
     .chain(loads.map(|name| file("Structures/Weld under load", name)))
     .chain(photos.map(|name| file("Heat/Photos", name)))

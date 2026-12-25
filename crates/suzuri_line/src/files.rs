@@ -9,6 +9,10 @@ use collections::HashMap;
 use crate::words::{is_empty, words_of};
 
 const MOST_FILES: usize = 24;
+/// Fewer that differ only in their numbers stand by themselves.
+const LEAST_SERIES: usize = 10;
+/// Sheets with numbers are as many different things, however many there are.
+const SHEET: &str = "pdf";
 /// Fewer letters are in the middle of too many words.
 const LEAST_INSIDE: usize = 3;
 /// Of a study file, which stands beside its note and is found only by somebody who types it.
@@ -29,7 +33,8 @@ struct Folder {
     names: Vec<Name>,
 }
 
-/// One file, or several whose names differ only in their numbers.
+/// One file, or a series whose names differ only in their numbers.
+#[derive(Clone)]
 struct Name {
     is_note: bool,
     /// In the order of their numbers.
@@ -60,6 +65,8 @@ pub struct FoundFile {
     /// How many others have this name with other numbers.
     pub more: usize,
     pub is_note: bool,
+    /// Whether what was typed is only in the middle of its words.
+    pub is_inside: bool,
 }
 
 /// What was typed, read as a name: `kiln 12`, `heat/kiln.pdf`, `kiln:40`.
@@ -156,8 +163,13 @@ impl Named {
     }
 
     /// Those of the files that answer. `is_inside` is for words that are only a part of another
-    /// word: `plan` in `floorplan`.
-    fn files_of<'a>(&self, name: &'a Name, folder: &Folder, is_inside: bool) -> Vec<&'a String> {
+    /// word: `plan` in `floorplan`. Tells too whether a number only begins as it was typed.
+    fn files_of<'a>(
+        &self,
+        name: &'a Name,
+        folder: &Folder,
+        is_inside: bool,
+    ) -> (Vec<&'a String>, bool) {
         let is_in_folder = |word: &str| {
             !self.is_path()
                 && folder
@@ -177,11 +189,12 @@ impl Named {
                     words.any(|known| known.starts_with(word.as_str()))
                 };
             if !is_in_name && !is_in_folder(word) {
-                return Vec::new();
+                return (Vec::new(), false);
             }
             has_own |= is_in_name;
         }
         let mut files = name.files.iter().collect::<Vec<_>>();
+        let mut is_begun = false;
         for (index, number) in self.numbers.iter().enumerate() {
             let with = |has: &dyn Fn(&str) -> bool| {
                 let files = files.iter().copied();
@@ -192,15 +205,19 @@ impl Named {
             let mut fitting = with(&|known| known == number);
             if fitting.is_empty() && self.is_number_begun && index + 1 == self.numbers.len() {
                 fitting = with(&|known| known.starts_with(number.as_str()));
+                is_begun = !fitting.is_empty();
             }
             if !fitting.is_empty() {
                 files = fitting;
                 has_own = true;
             } else if !name.ending.contains(number) && !is_in_folder(number) {
-                return Vec::new();
+                return (Vec::new(), false);
             }
         }
-        if has_own { files } else { Vec::new() }
+        if !has_own {
+            files.clear();
+        }
+        (files, is_begun)
     }
 }
 
@@ -340,25 +357,23 @@ impl Files {
     }
 }
 
-/// Notes, what was open lately, one file before many of a kind, and what has fewer words that were
-/// not typed.
-type Order = (Reverse<bool>, usize, bool, usize);
+/// Notes, the number that was typed before others that begin like it, what was open lately, one file
+/// before many of a kind, and what has fewer words that were not typed.
+type Order = (Reverse<bool>, bool, usize, bool, usize);
 
 impl Folder {
     fn new(root: &Path, folder: &str, entries: Vec<Entry>) -> Self {
         let mut names = Vec::<Name>::new();
-        let mut series = HashMap::<String, usize>::default();
+        let mut kinds = HashMap::<(bool, String), usize>::default();
         for entry in entries {
             let (stem, ending) = stem_and_ending(entry.name);
-            if !entry.is_note {
-                let kind = without_numbers(entry.name);
-                let known = series.get(&kind).and_then(|place| names.get_mut(*place));
-                if let Some(known) = known {
-                    known.files.push(entry.name.to_string());
-                    continue;
-                }
-                series.insert(kind, names.len());
+            let kind = (entry.is_note, without_numbers(entry.name));
+            let known = kinds.get(&kind).and_then(|place| names.get_mut(*place));
+            if let Some(known) = known {
+                known.files.push(entry.name.to_string());
+                continue;
             }
+            kinds.insert(kind, names.len());
             names.push(Name {
                 is_note: entry.is_note,
                 files: vec![entry.name.to_string()],
@@ -369,7 +384,7 @@ impl Folder {
                 ending: plain_words(ending),
             });
         }
-        for name in &mut names {
+        let names = names.into_iter().flat_map(|mut name| {
             if name.files.len() > 1 {
                 name.files.sort_by_cached_key(|file| {
                     let numbers = numbers_of(file);
@@ -378,7 +393,16 @@ impl Folder {
                         .collect::<Vec<_>>()
                 });
             }
-        }
+            if name.is_series() {
+                return vec![name];
+            }
+            let files = std::mem::take(&mut name.files);
+            let by_itself = |file| Name {
+                files: vec![file],
+                ..name.clone()
+            };
+            files.into_iter().map(by_itself).collect()
+        });
         let steps = root.file_name().and_then(OsStr::to_str).into_iter();
         let steps = steps.chain(folder.split('/').filter(|step| !step.is_empty()));
         Self {
@@ -389,7 +413,7 @@ impl Folder {
             },
             shown: folder.to_string(),
             steps: steps.map(plain_words).collect(),
-            names,
+            names: names.collect(),
         }
     }
 
@@ -412,19 +436,32 @@ impl Folder {
             if name.is_note && !with_notes || is_study && named.ending.as_deref() != Some(STUDY) {
                 continue;
             }
-            let files = named.files_of(name, self, is_inside);
-            let last = recent.iter().find_map(|(place, recent)| {
-                let mut files = files.iter();
-                Some((*place, *files.find(|file| file.as_str() == *recent)?))
-            });
-            let Some((place, file)) =
-                last.or_else(|| files.first().map(|first| (usize::MAX, *first)))
-            else {
-                continue;
-            };
+            let (files, is_begun) = named.files_of(name, self, is_inside);
             let others = name.words.len().saturating_sub(named.words.len());
-            let order = (Reverse(name.is_note), place, files.len() > 1, others);
-            found.push((order, self.found(name, file, files.len() - 1)));
+            let mut add = |place, file: &str, more| {
+                let order = (Reverse(name.is_note), is_begun, place, more > 0, others);
+                let file = FoundFile {
+                    is_inside,
+                    ..self.found(name, file, more)
+                };
+                found.push((order, file));
+            };
+            if files.len() >= LEAST_SERIES {
+                let last = recent.iter().find_map(|(place, recent)| {
+                    let mut files = files.iter();
+                    Some((*place, *files.find(|file| file.as_str() == *recent)?))
+                });
+                let first = files.first().map(|first| (usize::MAX, *first));
+                if let Some((place, file)) = last.or(first) {
+                    add(place, file, files.len() - 1);
+                }
+                continue;
+            }
+            for file in files {
+                let mut recent = recent.iter();
+                let last = recent.find(|(_, recent)| file.as_str() == *recent);
+                add(last.map_or(usize::MAX, |(place, _)| *place), file, 0);
+            }
         }
     }
 
@@ -440,7 +477,15 @@ impl Folder {
             folder: self.shown.clone(),
             more,
             is_note: name.is_note,
+            is_inside: false,
         }
+    }
+}
+
+impl Name {
+    fn is_series(&self) -> bool {
+        let is_sheet = matches!(&self.ending[..], [ending] if ending == SHEET);
+        !self.is_note && !is_sheet && self.files.len() >= LEAST_SERIES
     }
 }
 

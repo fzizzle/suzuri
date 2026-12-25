@@ -14,6 +14,11 @@ fn known() -> Known {
         ("Heat", "Walls.pdf"),
         ("Heat", "Zeppelin plan.pdf"),
         ("Vibrations", "Spring.csv"),
+        ("Vibrations", "Pendulum 1.pdf"),
+        ("Vibrations", "Pendulum 2.pdf"),
+        ("Vibrations", "Pendulum 3.pdf"),
+        ("Vibrations", "Pendulum 10.pdf"),
+        ("Fluids", "backflow.csv"),
     ];
     let others = others.map(|(folder, name)| (folder, name.to_string()));
     let settings = (0..=60).map(|setting| ("Heat/diagram", format!("walls-{setting}.svg")));
@@ -63,11 +68,27 @@ fn rows(typed: &str, known: &Known) -> Vec<String> {
 }
 
 #[test]
-fn test_notes_come_first_and_then_other_files() {
+fn test_names_come_first_and_then_pages() {
     let known = known();
     let found = rows("wall", &known);
-    assert_eq!(found.first().map(String::as_str), Some("Walls"));
-    assert_eq!(found[found.len() - 2..], ["Walls.pdf", "walls-0.svg"]);
+    assert_eq!(found[..3], ["Walls", "Walls.pdf", "walls-0.svg"]);
+    assert!(!found[3..].iter().any(|name| name.contains('.')));
+    // Only so many of them.
+    assert_eq!(
+        rows("pendulum", &known),
+        [
+            "Pendulum",
+            "Pendulum 1.pdf",
+            "Pendulum 2.pdf",
+            "Pendulum 3.pdf",
+            "Pendulum",
+            "Pendulum 10.pdf"
+        ]
+    );
+    // What is only in the middle of a word does not come before a page.
+    let found = rows("flow", &known);
+    assert_eq!(found.last().map(String::as_str), Some("backflow.csv"));
+    assert!(found.len() > 1);
     // A formula is no name.
     assert!(
         !rows("T(x) = P", &known)
@@ -94,7 +115,7 @@ fn test_a_name_that_has_all_of_it_comes_before_pages_that_have_a_part() {
 fn test_a_name_with_its_ending_comes_before_a_page_that_has_it() {
     let known = known();
     assert_eq!(rows("walls.pdf", &known), ["Walls.pdf", "Reading"]);
-    assert_eq!(rows("walls pdf", &known), ["Reading", "Walls.pdf"]);
+    assert_eq!(rows("walls pdf", &known), ["Walls.pdf", "Reading"]);
 }
 
 #[test]

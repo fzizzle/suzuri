@@ -366,6 +366,15 @@ impl Search<'_> {
             // Equals stay in the order of the course.
             list.sort_by(|one, other| other.score.total_cmp(&one.score));
         }
+        // Among notes of one folder the second comes before the tenth.
+        notes.sort_by(|one, other| {
+            let (one_note, other_note) = (&one.found.note, &other.found.note);
+            other
+                .score
+                .total_cmp(&one.score)
+                .then_with(|| one_note.folder.cmp(&other_note.folder))
+                .then_with(|| util::paths::natural_sort(&one_note.name, &other_note.name))
+        });
         notes.truncate(MOST_NOTES);
         pieces.truncate(MOST_PIECES);
         // A piece that stands under a heading shows the way there already.

@@ -9,6 +9,7 @@ fn files() -> Files {
         ("Heat", "Kiln plan.pdf"),
         ("Heat", "Kiln photo.jpg"),
         ("Heat/Year 3", "Sheet 1.pdf"),
+        ("Heat/Year 3", "Sheet 10.pdf"),
         ("Heat/Year 3", "Sheet 2.pdf"),
         ("Heat/Year 3", "Sheet 2 answers.pdf"),
         ("Beams", "floorplan.png"),
@@ -23,6 +24,12 @@ fn files() -> Files {
     let settings = (0..=120).map(|setting| format!("kiln-{setting:03}.svg"));
     let settings = settings.collect::<Vec<_>>();
     entries.extend(settings.iter().map(|name| ("Heat/diagram", name.as_str())));
+    let sheets = (1..=12).map(|sheet| format!("Exam {sheet}.pdf"));
+    let sheets = sheets.collect::<Vec<_>>();
+    entries.extend(sheets.iter().map(|name| ("Exams", name.as_str())));
+    let steps = (1..=3).flat_map(|step| (1..=8).map(move |turn| format!("turn-{step}-{turn}.svg")));
+    let steps = steps.collect::<Vec<_>>();
+    entries.extend(steps.iter().map(|name| ("Beams", name.as_str())));
     Files::new(entries.iter().map(|(folder, name)| Entry {
         root: Path::new(ROOT),
         folder,
@@ -96,18 +103,47 @@ fn test_names_that_differ_in_their_numbers_are_one() {
         (
             "year 3 sheet",
             vec![
+                "Heat/Year 3/Sheet 1.pdf",
+                "Heat/Year 3/Sheet 2.pdf",
+                "Heat/Year 3/Sheet 10.pdf",
                 "Heat/Year 3/Sheet 2 answers.pdf",
-                "Heat/Year 3/Sheet 1.pdf +1",
             ],
         ),
-        ("flow", vec!["Beams/flow-2-9.svg +2"]),
+        // The number itself, and then what begins like it.
+        (
+            "sheet 1",
+            vec!["Heat/Year 3/Sheet 1.pdf", "Heat/Year 3/Sheet 10.pdf"],
+        ),
+        // A few are no series.
+        (
+            "flow",
+            vec![
+                "Beams/flow-2-9.svg",
+                "Beams/flow-2-10.svg",
+                "Beams/flow-10-2.svg",
+            ],
+        ),
         ("flow 9", vec!["Beams/flow-2-9.svg"]),
-        ("flow 10", vec!["Beams/flow-2-10.svg +1"]),
-        ("flow 1", vec!["Beams/flow-2-10.svg +1"]),
+        ("turn", vec!["Beams/turn-1-1.svg +23"]),
+        ("turn 1", vec!["Beams/turn-1-1.svg +9"]),
+        (
+            "turn 8",
+            vec![
+                "Beams/turn-1-8.svg",
+                "Beams/turn-2-8.svg",
+                "Beams/turn-3-8.svg",
+            ],
+        ),
         ("kiln 300", vec![]),
     ] {
         assert_eq!(find(typed), names, "{typed}");
     }
+}
+
+#[test]
+fn test_sheets_are_never_one() {
+    let sheets = (1..=12).map(|sheet| format!("Exams/Exam {sheet}.pdf"));
+    assert_eq!(find("exam"), sheets.collect::<Vec<_>>());
 }
 
 #[test]
@@ -125,8 +161,10 @@ fn test_a_way_with_slashes() {
         (
             "he/ye/she",
             vec![
+                "Heat/Year 3/Sheet 1.pdf",
+                "Heat/Year 3/Sheet 2.pdf",
+                "Heat/Year 3/Sheet 10.pdf",
                 "Heat/Year 3/Sheet 2 answers.pdf",
-                "Heat/Year 3/Sheet 1.pdf +1",
             ],
         ),
         (
