@@ -37,18 +37,23 @@ use crate::{
     course::{Asked, Said},
     files::TypedPlace,
     glide::Glide,
+    help,
     note::{Part, parts},
     page::{OpenPage, go_to},
     reader::{CourseReader, open_file, path_of, reader_of},
     reply::Reply,
-    row::{Foot, Row, RowKey, Target, said, visited_row, with_keys, words},
+    row::{Foot, Row, RowKey, Target, help_row, said, visited_row, with_keys, words},
     wishes::{self, Deed, Granted, Outcome, Wish},
     words::words_of,
 };
 
 pub(crate) const QUESTION: &str = "the-line-question";
 pub(crate) const ROW: &str = "the-line-row";
+pub(crate) const CHOSEN_ROW: &str = "the-line-chosen";
 pub(crate) const FOOT: &str = "the-line-foot";
+pub(crate) const HELP_WORD: &str = "the-line-help-word";
+pub(crate) const HELP_SENTENCE: &str = "the-line-help-sentence";
+pub(crate) const HELP_KEY: &str = "the-line-help-key";
 const PLACEHOLDER: &str = "Where to, or what?";
 
 /// The letters of the question beside those of the note, and the height of its line.
@@ -58,6 +63,10 @@ const ABOVE_QUESTION: Pixels = px(34.);
 const ABOVE_ROWS: Pixels = px(34.);
 const BETWEEN_PIECES: Pixels = px(30.);
 const BETWEEN_WAYS: Pixels = px(11.);
+const BETWEEN_HELP: Pixels = px(4.);
+const BETWEEN_HELP_GROUPS: Pixels = px(14.);
+const HELP_SENTENCE_GAP: Pixels = px(24.);
+const HELP_KEY_GAP: Pixels = px(16.);
 const ABOVE_FOOT: Pixels = px(24.);
 const BELOW: Pixels = px(34.);
 /// Before the next paragraph, which goes on under a wish.
@@ -127,6 +136,12 @@ struct RowGlide {
     shown: Glide,
 }
 
+#[derive(Clone, Copy)]
+struct HelpLayout {
+    sentence_x: Pixels,
+    is_stacked: bool,
+}
+
 pub struct TheLine {
     workspace: WeakEntity<Workspace>,
     fs: Arc<dyn Fs>,
@@ -155,6 +170,10 @@ pub struct TheLine {
     going: Option<Task<()>>,
     wish: Option<ShownWish>,
     granted: Option<(Deed, Granted)>,
+    /// What `? xyz` asked for when no entry matched it.
+    help_missing: Option<String>,
+    /// Why a help entry did nothing when Enter was pressed.
+    help_notice: Option<&'static str>,
     formulas: PieceFormulas,
     phase: Phase,
     /// How far the page is open.
@@ -260,6 +279,8 @@ impl TheLine {
             going: None,
             wish: None,
             granted: None,
+            help_missing: None,
+            help_notice: None,
             formulas,
             phase: Phase::Open,
             height: Glide::at(0., now),
@@ -311,6 +332,7 @@ impl TheLine {
         self.is_confirmed = None;
         self.going = None;
         self.waiting = None;
+        self.help_notice = None;
         self.read_wish(window, cx);
         self.ask(window, cx);
         self.tick_soon(window, cx);
@@ -319,6 +341,11 @@ impl TheLine {
 
     fn read_wish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let typed = self.text(cx);
+        if help::asked(&typed).is_some() {
+            self.take_back(window, cx);
+            self.wish = None;
+            return;
+        }
         let reader = self.reader.read(cx);
         let (course, files) = (reader.course(), reader.files().clone());
         let note = self.page.as_ref().map(|page| page.note.clone());
@@ -382,6 +409,36 @@ impl TheLine {
             return;
         }
         let typed = self.text(cx);
+        if let Some(rest) = help::asked(&typed) {
+            let note = self.page.as_ref().map(|page| page.note.clone());
+            let items = help::items(rest, note.as_ref(), window, cx);
+            if !items.is_empty() {
+                self.take_back(window, cx);
+                self.wish = None;
+                self.asking = None;
+                self.is_asking = false;
+                self.waiting = None;
+                self.said = None;
+                self.help_missing = None;
+                let rows = items.into_iter().map(help_row).collect();
+                self.set_rows(rows, cx);
+                return;
+            }
+            if help::is_question(&typed) {
+                self.take_back(window, cx);
+                self.wish = None;
+                self.asking = None;
+                self.is_asking = false;
+                self.waiting = None;
+                self.said = None;
+                self.help_notice = None;
+                self.help_missing = Some(rest.to_string());
+                self.set_rows(Vec::new(), cx);
+                return;
+            }
+        }
+        self.help_missing = None;
+        self.help_notice = None;
         if typed.trim().is_empty() {
             self.asking = None;
             self.is_asking = false;
@@ -530,6 +587,7 @@ impl TheLine {
     // --- Keys ---
 
     fn select_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.help_notice = None;
         if self.wish.is_some() {
             // Down goes on to what the notes have.
             if !self.rows.is_empty() {
@@ -544,6 +602,7 @@ impl TheLine {
     }
 
     fn select_previous(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.help_notice = None;
         self.chosen = self.chosen.saturating_sub(1);
         self.first = self.first.min(self.chosen);
         self.typeset(cx);
@@ -704,6 +763,11 @@ impl TheLine {
         let Some(row) = self.rows.get(index) else {
             return;
         };
+        if let Target::Help(item) = &row.target {
+            let item = item.clone();
+            self.do_item(item, window, cx);
+            return;
+        }
         if opens == Opens::Beside {
             let target = row.target.clone();
             self.go_beside(target, window, cx);
@@ -737,6 +801,7 @@ impl TheLine {
                     new_note(workspace, &name, Opens::Here, window, cx)
                 })
             }
+            Target::Help(_) => return,
         };
         let Some(opened) = opened.log_err() else {
             return;
@@ -769,12 +834,17 @@ impl TheLine {
     /// The page closes first, while it is as wide as it was when it opened. What is found has no way
     /// to go there: it comes in on a page of its own.
     fn go_beside(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        if let Target::Help(item) = target {
+            self.do_item(item, window, cx);
+            return;
+        }
         self.end(window, cx);
         let opened = self.workspace.update(cx, |workspace, cx| match &target {
             Target::Place { path, .. } | Target::File { path, .. } => {
                 workspace.split_abs_path(path.to_path_buf(), true, window, cx)
             }
             Target::NewNote(name) => new_note(workspace, name, Opens::Beside, window, cx),
+            Target::Help(_) => unreachable!(),
         });
         let Some(opened) = opened.log_err() else {
             return;
@@ -798,11 +868,54 @@ impl TheLine {
                     Target::File {
                         place: Some(place), ..
                     } => go_to_line(&text, place, window, cx),
-                    Target::File { place: None, .. } | Target::NewNote(_) => {}
+                    Target::File { place: None, .. } | Target::NewNote(_) | Target::Help(_) => {}
                 })
                 .log_err();
             })
             .detach();
+    }
+
+    fn do_item(&mut self, item: help::Item, window: &mut Window, cx: &mut Context<Self>) {
+        if item.why_not.is_some() {
+            cx.notify();
+            return;
+        }
+        let help::Entry::Wish(wish) = item.entry else {
+            cx.notify();
+            return;
+        };
+        let deed = wish.deed;
+        if wishes::is_seen(deed) {
+            self.wish = Some(ShownWish {
+                wish,
+                rest: String::new(),
+                nothing: None,
+            });
+            self.grant(window, cx);
+            if let Some((deed, granted)) = self.granted.take() {
+                self.wish = None;
+                granted.keep(deed, self.fs.clone(), cx);
+                if let Some(page) = &mut self.page {
+                    page.is_laid_out_anew |= matches!(deed, Deed::Letters(_) | Deed::Width(_));
+                }
+                self.leave(window, cx);
+            } else {
+                self.help_notice = self.wish.take().and_then(|shown| shown.nothing);
+                self.tick_soon(window, cx);
+                cx.notify();
+            }
+        } else if deed == Deed::Uncover {
+            if let Some(page) = &self.page {
+                page.note.update(cx, |note, cx| {
+                    uncover_below(note, window, cx);
+                });
+            }
+            self.leave(window, cx);
+        } else if let Some(action) = wishes::action(deed, cx) {
+            self.end(window, cx);
+            // The keyboard is in the note again by then, and so the note is meant.
+            window.defer(cx, move |window, cx| window.dispatch_action(action, cx));
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1135,17 +1248,31 @@ impl TheLine {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Vec<(RowKey, AnyElement, Pixels)>, Pixels) {
+        let help_layout = self.help_layout(column, window, cx);
         let first_before = self.first;
         let fitted = loop {
             let mut fitted = Vec::new();
             let mut end = px(0.);
             for index in self.first..self.rows.len() {
-                let mut row = self.row(index, column, page, window, cx);
+                let mut row = self.row(index, column, page, help_layout, window, cx);
                 let available = size(page.size.width.into(), AvailableSpace::MinContent);
                 let height = row.layout_as_root(available, window, cx).height;
+                let help_group = |index: usize| match self.rows.get(index).map(|row| &row.target) {
+                    Some(Target::Help(item)) => Some(item.group),
+                    _ => None,
+                };
                 let is_way = |index: usize| self.rows.get(index).is_some_and(|row| row.is_way);
                 let start = if fitted.is_empty() {
                     end
+                } else if let (Some(previous), Some(current)) =
+                    (help_group(index - 1), help_group(index))
+                {
+                    let extra = if previous != current {
+                        BETWEEN_HELP_GROUPS
+                    } else {
+                        px(0.)
+                    };
+                    end + BETWEEN_HELP + extra
                 } else if is_way(index - 1) && is_way(index) {
                     end + BETWEEN_WAYS
                 } else {
@@ -1170,12 +1297,60 @@ impl TheLine {
         fitted
     }
 
+    fn help_layout(&self, column: TextColumn, window: &Window, cx: &App) -> Option<HelpLayout> {
+        let font = column.font(cx);
+        let text_size = column.text_size(cx);
+        let (small, _) = whence_size(column, cx);
+        let mut max_word = px(0.);
+        let mut rows = Vec::new();
+        for row in &self.rows {
+            let Target::Help(item) = &row.target else {
+                continue;
+            };
+            let word = width_of(
+                &SharedString::from(item.word),
+                font.clone(),
+                text_size,
+                window,
+            );
+            let sentence = width_of(
+                &SharedString::from(item.sentence()),
+                font.clone(),
+                small,
+                window,
+            );
+            let key = item
+                .key
+                .as_ref()
+                .map_or(px(0.), |key| width_of(key, font.clone(), small, window));
+            max_word = max_word.max(word);
+            rows.push((sentence, key));
+        }
+        if rows.is_empty() {
+            return None;
+        }
+        let sentence_x = max_word + HELP_SENTENCE_GAP;
+        let is_stacked = rows.iter().any(|&(sentence, key)| {
+            let key_part = if key > px(0.) {
+                HELP_KEY_GAP + key
+            } else {
+                px(0.)
+            };
+            sentence_x + sentence + key_part > column.width
+        });
+        Some(HelpLayout {
+            sentence_x,
+            is_stacked,
+        })
+    }
+
     /// As wide as the page, with where it comes from in the margin.
     fn row(
         &self,
         index: usize,
         column: TextColumn,
         page: Bounds<Pixels>,
+        help_layout: Option<HelpLayout>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1210,65 +1385,248 @@ impl TheLine {
                 .text_color(whence_color)
                 .children(lines.into_iter().map(|line| div().child(line)))
         };
-        let mut piece = row.piece.render(column, ink(is_chosen, cx), window, cx);
         let on_line = (column.line_height(cx) - small_line) / 2. + small * 0.1;
-        // How much of the row is taken by the name and what is said of it.
-        let mut taken = px(0.);
-        if let Some(file) = &row.file {
-            taken = width_of(&file.name, column.font(cx), column.text_size(cx), window) + small;
-            if let Some(beside) = file.beside.clone() {
-                let width = width_of(&beside, column.font(cx).italic(), small, window);
-                let beside = whence(vec![beside])
+        let content = if let (Target::Help(item), Some(layout)) = (&row.target, help_layout) {
+            let is_possible = item.why_not.is_none();
+            let dim = |color: Hsla| {
+                if is_possible {
+                    color
+                } else {
+                    Hsla {
+                        a: color.a * 0.6,
+                        ..color
+                    }
+                }
+            };
+            let word_color = dim(if is_chosen {
+                colors.text
+            } else {
+                colors.text_muted
+            });
+            let sentence_color = dim(colors.text_muted);
+            let key_color = dim(if is_chosen {
+                colors.text
+            } else {
+                colors.text_muted
+            });
+            let font = column.font(cx);
+            let text_size = column.text_size(cx);
+            let line_height = column.line_height(cx);
+            let body = if layout.is_stacked {
+                let word = div()
+                    .debug_selector(move || {
+                        if is_chosen {
+                            HELP_WORD.into()
+                        } else {
+                            format!("{HELP_WORD}-{index}")
+                        }
+                    })
+                    .max_w(column.width)
+                    .font(font.clone())
+                    .text_size(text_size)
+                    .line_height(line_height)
+                    .text_color(word_color)
+                    .child(item.word);
+                let key = item.key.clone().map(|key| {
+                    div()
+                        .debug_selector(move || {
+                            if is_chosen {
+                                HELP_KEY.into()
+                            } else {
+                                format!("{HELP_KEY}-{index}")
+                            }
+                        })
+                        .flex_none()
+                        .ml_auto()
+                        .pt(on_line)
+                        .font(font.clone())
+                        .text_size(small)
+                        .line_height(small_line)
+                        .text_color(key_color)
+                        .child(key)
+                });
+                let sentence = div()
+                    .debug_selector(move || {
+                        if is_chosen {
+                            HELP_SENTENCE.into()
+                        } else {
+                            format!("{HELP_SENTENCE}-{index}")
+                        }
+                    })
+                    .w(column.width)
+                    .font(font)
+                    .text_size(small)
+                    .line_height(small_line)
+                    .text_color(sentence_color)
+                    .child(item.sentence());
+                div()
+                    .debug_selector(move || {
+                        if is_chosen {
+                            CHOSEN_ROW.into()
+                        } else {
+                            format!("{CHOSEN_ROW}-{index}")
+                        }
+                    })
+                    .w(column.width)
+                    .child(
+                        div()
+                            .w(column.width)
+                            .flex()
+                            .flex_wrap()
+                            .items_start()
+                            .justify_between()
+                            .gap_x(HELP_KEY_GAP)
+                            .child(word)
+                            .children(key),
+                    )
+                    .child(sentence)
+            } else {
+                let word = div()
+                    .debug_selector(move || {
+                        if is_chosen {
+                            HELP_WORD.into()
+                        } else {
+                            format!("{HELP_WORD}-{index}")
+                        }
+                    })
+                    .font(font.clone())
+                    .text_size(text_size)
+                    .line_height(line_height)
+                    .text_color(word_color)
+                    .child(item.word);
+                let sentence = div()
+                    .debug_selector(move || {
+                        if is_chosen {
+                            HELP_SENTENCE.into()
+                        } else {
+                            format!("{HELP_SENTENCE}-{index}")
+                        }
+                    })
                     .absolute()
                     .top(on_line)
-                    .left(taken)
-                    .whitespace_nowrap();
-                piece = div()
+                    .left(layout.sentence_x)
+                    .font(font.clone())
+                    .text_size(small)
+                    .line_height(small_line)
+                    .text_color(sentence_color)
+                    .whitespace_nowrap()
+                    .child(item.sentence());
+                let key = item.key.clone().map(|key| {
+                    div()
+                        .debug_selector(move || {
+                            if is_chosen {
+                                HELP_KEY.into()
+                            } else {
+                                format!("{HELP_KEY}-{index}")
+                            }
+                        })
+                        .absolute()
+                        .top(on_line)
+                        .right_0()
+                        .font(font)
+                        .text_size(small)
+                        .line_height(small_line)
+                        .text_color(key_color)
+                        .whitespace_nowrap()
+                        .child(key)
+                });
+                div()
+                    .debug_selector(move || {
+                        if is_chosen {
+                            CHOSEN_ROW.into()
+                        } else {
+                            format!("{CHOSEN_ROW}-{index}")
+                        }
+                    })
                     .relative()
-                    .child(piece)
-                    .child(beside)
-                    .into_any_element();
-                taken += width + small;
-            }
-        }
-        let lines = course.into_iter().chain(row.whence.place.iter().cloned());
-        let content = if has_margin(column, page) {
-            div()
-                .flex()
-                .items_start()
-                .child(
-                    div()
-                        .flex_none()
-                        .w(margin)
-                        .pr(TO_MARGIN)
-                        // On the line of the first words beside it.
-                        .pt(on_line)
-                        .flex()
-                        .justify_end()
-                        .text_align(TextAlign::Right)
-                        .child(whence(lines.collect())),
-                )
-                .child(piece)
-        } else {
-            let line = lines.map(|line| line.to_string()).collect::<Vec<_>>();
-            let line = SharedString::from(line.join(" · "));
-            let is_empty = line.is_empty();
-            let width = width_of(&line, column.font(cx).italic(), small, window);
-            let has_room = taken + width <= column.width;
-            let whence = whence(vec![line]);
-            if row.is_way {
-                div().pl(margin).child(
-                    div()
-                        .relative()
-                        .w(column.width)
-                        .child(piece)
-                        .children(has_room.then(|| whence.absolute().right_0().top(on_line))),
-                )
+                    .w(column.width)
+                    .min_h(line_height)
+                    .child(word)
+                    .child(sentence)
+                    .children(key)
+            };
+            if has_margin(column, page) {
+                div()
+                    .flex()
+                    .items_start()
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(margin)
+                            .pr(TO_MARGIN)
+                            .pt(on_line)
+                            .flex()
+                            .justify_end()
+                            .text_align(TextAlign::Right)
+                            .child(whence(course.into_iter().collect())),
+                    )
+                    .child(body)
             } else {
                 div()
                     .pl(margin)
-                    .children((!is_empty).then_some(whence))
+                    .children(course.map(|group| div().w(column.width).child(whence(vec![group]))))
+                    .child(body)
+            }
+        } else {
+            let mut piece = row.piece.render(column, ink(is_chosen, cx), window, cx);
+            // How much of the row is taken by the name and what is said of it.
+            let mut taken = px(0.);
+            if let Some(file) = &row.file {
+                taken = width_of(&file.name, column.font(cx), column.text_size(cx), window) + small;
+                if let Some(beside) = file.beside.clone() {
+                    let width = width_of(&beside, column.font(cx).italic(), small, window);
+                    let beside = whence(vec![beside])
+                        .absolute()
+                        .top(on_line)
+                        .left(taken)
+                        .whitespace_nowrap();
+                    piece = div()
+                        .relative()
+                        .child(piece)
+                        .child(beside)
+                        .into_any_element();
+                    taken += width + small;
+                }
+            }
+            let lines = course.into_iter().chain(row.whence.place.iter().cloned());
+            if has_margin(column, page) {
+                div()
+                    .flex()
+                    .items_start()
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(margin)
+                            .pr(TO_MARGIN)
+                            // On the line of the first words beside it.
+                            .pt(on_line)
+                            .flex()
+                            .justify_end()
+                            .text_align(TextAlign::Right)
+                            .child(whence(lines.collect())),
+                    )
                     .child(piece)
+            } else {
+                let line = lines.map(|line| line.to_string()).collect::<Vec<_>>();
+                let line = SharedString::from(line.join(" · "));
+                let is_empty = line.is_empty();
+                let width = width_of(&line, column.font(cx).italic(), small, window);
+                let has_room = taken + width <= column.width;
+                let whence = whence(vec![line]);
+                if row.is_way {
+                    div().pl(margin).child(
+                        div()
+                            .relative()
+                            .w(column.width)
+                            .child(piece)
+                            .children(has_room.then(|| whence.absolute().right_0().top(on_line))),
+                    )
+                } else {
+                    div()
+                        .pl(margin)
+                        .children((!is_empty).then_some(whence))
+                        .child(piece)
+                }
             }
         };
         // A row that is new is not there yet, and it is measured only once.
@@ -1307,6 +1665,21 @@ impl TheLine {
             }
             return Some(foot);
         }
+        if let Some(missing) = &self.help_missing {
+            return Some(words(format!("There is no word for “{missing}” here.")));
+        }
+        if let Some(notice) = self.help_notice {
+            return Some(words(notice));
+        }
+        if let Some(Target::Help(item)) = self.rows.get(self.chosen).map(|row| &row.target) {
+            if let Some(why) = item.why_not {
+                return Some(words(why));
+            }
+            return Some(match item.entry {
+                help::Entry::Hint(_) => words("Close this, click a row, then press the key."),
+                help::Entry::Wish(_) => with_keys("**Enter** does it."),
+            });
+        }
         if let Some(what) = &self.said {
             let has_rows = self
                 .rows
@@ -1317,7 +1690,14 @@ impl TheLine {
         if self.rows.is_empty() && self.reader.read(cx).is_reading() && !self.text(cx).is_empty() {
             return Some(words("Your notes are still being read."));
         }
-        (self.first + self.fitting < self.rows.len()).then(|| with_keys("**↓** shows the rest."))
+        let has_more = self.first + self.fitting < self.rows.len();
+        let is_empty = self.text(cx).trim().is_empty();
+        match (has_more, is_empty) {
+            (true, true) => Some(with_keys("**↓** shows the rest. **?** for help.")),
+            (false, true) => Some(with_keys("**?** for help.")),
+            (true, false) => Some(with_keys("**↓** shows the rest.")),
+            (false, false) => None,
+        }
     }
 
     fn draw_foot(&self, foot: Foot, column: TextColumn, cx: &App) -> AnyElement {
@@ -1627,6 +2007,19 @@ fn new_note(
             })?
             .await
     })
+}
+
+#[cfg(test)]
+impl TheLine {
+    pub(crate) fn help_items(&self) -> Vec<help::Item> {
+        self.rows
+            .iter()
+            .filter_map(|row| match &row.target {
+                Target::Help(item) => Some(item.clone()),
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]

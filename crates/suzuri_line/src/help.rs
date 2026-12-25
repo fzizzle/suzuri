@@ -1,9 +1,6 @@
 //! What the line can tell about itself: its wishes and the keys that belong to a row of a page,
 //! grouped, narrowed by what is typed, and paired with the keys of this computer.
 
-// Wired into `line.rs` in the following task.
-#![allow(dead_code)]
-
 use editor::Editor;
 use gpui::{
     Action, App, Entity, Focusable as _, KeyBinding, KeybindingKeystroke, SharedString, Window,
@@ -278,20 +275,54 @@ fn binding_for(
     cx: &App,
 ) -> Option<KeyBinding> {
     let here = match note {
-        Some(note) => {
-            window.highest_precedence_binding_for_action_in(action, &note.focus_handle(cx))
-        }
-        None => window.highest_precedence_binding_for_action(action),
+        Some(note) => window.bindings_for_action_in(action, &note.focus_handle(cx)),
+        None => window.bindings_for_action(action),
     };
-    here.or_else(|| {
-        (!is_possible).then(|| {
-            cx.key_bindings()
-                .borrow()
-                .bindings_for_action(action)
-                .next_back()
-                .cloned()
-        })?
+    if let Some(binding) = first_ordinary(here.iter().cloned()) {
+        return Some(binding);
+    }
+    let keymap = cx.key_bindings();
+    let keymap = keymap.borrow();
+    if (!is_possible || !here.is_empty())
+        && let Some(binding) = first_ordinary(keymap.bindings_for_action(action).cloned())
+    {
+        return Some(binding);
+    }
+    here.into_iter().next_back().or_else(|| {
+        (!is_possible)
+            .then(|| keymap.bindings_for_action(action).next_back().cloned())
+            .flatten()
     })
+}
+
+/// Prefers ordinary keyboard shortcuts over dedicated hardware keys (like X11 `new`, `find`,
+/// `save`, `back`).
+fn first_ordinary(bindings: impl DoubleEndedIterator<Item = KeyBinding>) -> Option<KeyBinding> {
+    bindings.rev().find(|binding| {
+        !binding
+            .keystrokes()
+            .iter()
+            .any(|stroke| is_hardware_key(stroke.key()))
+    })
+}
+
+fn is_hardware_key(key: &str) -> bool {
+    matches!(
+        key,
+        "new"
+            | "save"
+            | "find"
+            | "undo"
+            | "redo"
+            | "open"
+            | "close"
+            | "cut"
+            | "copy"
+            | "paste"
+            | "back"
+            | "forward"
+            | "print"
+    )
 }
 
 fn why_not_wish(

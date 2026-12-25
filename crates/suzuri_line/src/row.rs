@@ -9,6 +9,7 @@ use markdown_live_preview::{FoundPiece, Lights};
 use crate::{
     course::{Answer, Asked, Found, FoundPlace, Said},
     files::{FoundFile, Named, TypedPlace},
+    help,
     reader::Visited,
 };
 
@@ -35,6 +36,7 @@ pub enum RowKey {
     Found(Arc<Path>, FoundPlace, usize),
     File(Arc<Path>),
     Visited(Arc<Path>),
+    Help(usize),
     NewNote,
 }
 
@@ -50,6 +52,7 @@ pub enum Target {
         path: Arc<Path>,
         place: Option<TypedPlace>,
     },
+    Help(help::Item),
     NewNote(String),
 }
 
@@ -202,6 +205,23 @@ pub fn new_note_row(name: &str) -> Row {
         target: Target::NewNote(name.to_string()),
         piece: FoundPiece::plain(&format!("Begin a note called “{name}”"), &Lights::NONE),
         whence: Whence::default(),
+        is_way: true,
+        file: None,
+    }
+}
+
+pub fn help_row(item: help::Item) -> Row {
+    let key = RowKey::Help(item.id());
+    let group = SharedString::from(item.group.name());
+    let word = item.word;
+    Row {
+        key,
+        target: Target::Help(item),
+        piece: FoundPiece::plain(word, &Lights::NONE),
+        whence: Whence {
+            course: Some(group),
+            place: Vec::new(),
+        },
         is_way: true,
         file: None,
     }
