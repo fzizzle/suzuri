@@ -1,10 +1,10 @@
 //! Draw the real Good Night action in a headless workspace backed by an invented note.
-//! Give the program an output directory. It saves the steps with a sheet and on a full page.
+//! Give the program an output directory. It saves dusk and morning with and without a sheet.
 
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use anyhow::{Context as _, Result};
@@ -22,7 +22,7 @@ use settings::SettingsStore;
 use suzuri_evening::GoodNight;
 use theme::ActiveTheme as _;
 use util::path;
-use workspace::{AppState, MultiWorkspace, Workspace};
+use workspace::{AppState, CloseActiveItem, MultiWorkspace, Workspace};
 
 const NOTE: &str = r"# A pendulum
 
@@ -141,6 +141,14 @@ fn main() -> Result<()> {
                 row: 6,
                 column: 130,
             },
+        },
+        Sample {
+            name: "quiet",
+            theme: "Suzuri Light",
+            size: wide,
+            note: FULL_PAGE,
+            words: "",
+            at: At::Line { row: 4, column: 8 },
         },
         Sample {
             name: "list",
@@ -354,9 +362,87 @@ fn row(sample: Sample, output: &Path) -> Result<()> {
                 "expected row {row} in {name}, found {actual:?}"
             );
         }
-        anyhow::ensure!(saved.as_deref() == Some(words), "the words were not kept");
+        anyhow::ensure!(
+            saved.as_deref().unwrap_or_default() == words,
+            "the words were not kept"
+        );
         Ok(())
-    })
+    })?;
+
+    if name != "night" && !words.is_empty() {
+        // Keep the real Good Night path for the first row. Give the other rows dates
+        // that show the labels at different distances from today.
+        cx.update_window(window.into(), |_, window, cx| {
+            note.update(cx, |note, cx| {
+                let mut work = note.note_work(cx);
+                let days = if name == "day" {
+                    1
+                } else if name == "narrow" {
+                    3
+                } else {
+                    40
+                };
+                work.worked_at = Some(SystemTime::now() - Duration::from_secs(days * 86_400));
+                note.set_note_work(work, window, cx);
+            });
+        })?;
+    }
+    let close = cx.update_window(window.into(), |_, window, cx| {
+        let pane = workspace.read(cx).active_pane().clone();
+        pane.update(cx, |pane, cx| {
+            pane.close_active_item(&CloseActiveItem::default(), window, cx)
+        })
+    })?;
+    executor.block_test(close)?;
+    drop(note);
+    cx.run_until_parked();
+    let opened = cx.update_window(window.into(), |_, window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.open_abs_path(PathBuf::from(NOTE_PATH), Default::default(), window, cx)
+        })
+    })?;
+    let reopened = executor
+        .block_test(opened)?
+        .downcast::<Editor>()
+        .context("reopen the note")?;
+    let covered = reopened.read_with(&cx, |note, _| markdown_live_preview::sheet_is_laid(note));
+    anyhow::ensure!(
+        covered == matches!(at, At::Sheet(_)),
+        "the sheet did not keep its place in {name}"
+    );
+
+    let first = |cx: &mut HeadlessAppContext| -> Result<()> {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        })?;
+        cx.capture_screenshot(window.into())?
+            .save(output.join(format!("{name}-morning-00.png")))?;
+        Ok(())
+    };
+    first(&mut cx)?;
+    for (index, millis) in [100, 100, 100, 100, 100, 100, 450, 1400, 360, 380]
+        .into_iter()
+        .enumerate()
+    {
+        cx.advance_clock(Duration::from_millis(millis));
+        draw(window, &mut cx)?;
+        cx.capture_screenshot(window.into())?
+            .save(output.join(format!("{name}-morning-{:02}.png", index + 1)))?;
+    }
+    cx.update_window(window.into(), |_, window, cx| -> Result<()> {
+        let key = Keystroke::parse("right")?;
+        window.dispatch_keystroke(key.clone(), cx);
+        window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: key }), cx);
+        Ok(())
+    })??;
+    for (name_suffix, millis) in [("hand", 32), ("gone", 120)] {
+        cx.advance_clock(Duration::from_millis(millis));
+        draw(window, &mut cx)?;
+        cx.capture_screenshot(window.into())?
+            .save(output.join(format!("{name}-morning-{name_suffix}.png")))?;
+    }
+    Ok(())
 }
 
 fn draw(window: WindowHandle<MultiWorkspace>, cx: &mut HeadlessAppContext) -> Result<()> {
