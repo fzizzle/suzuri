@@ -8,7 +8,7 @@ use gpui::{
 };
 use pdf_viewer::lamp_pictures::{self, Lines};
 use project::Project;
-use settings::{DEFAULT_KEYMAP_PATH, KeymapFile, SettingsStore};
+use settings::{DEFAULT_KEYMAP_PATH, KeymapFile, Settings as _, SettingsStore};
 use theme::{ActiveTheme as _, LoadThemes, Theme, ThemeRegistry};
 use workspace::MultiWorkspace;
 
@@ -424,4 +424,94 @@ async fn test_the_light_goes_with_the_hand_and_rests_beside_the_passage(cx: &mut
     assert!(!page.is_in_passage());
     let rest = page.at();
     assert!(rest == DAY_EDGE || rest == NIGHT_EDGE, "{rest}");
+}
+
+/// Text on each selection of `theme` can be read, and the selection is seen on the page.
+fn assert_selections_read(theme: &Theme, what: &str) {
+    let colors = theme.colors();
+    let ground = Hsla {
+        a: 1.,
+        ..colors.editor_background
+    };
+    let selections = [
+        theme.players().local().selection,
+        colors.element_selection_background,
+    ];
+    for selection in selections {
+        let shown = ground.blend(selection);
+        for ink in [colors.editor_foreground, colors.text] {
+            let ratio = contrast_ratio(shown.blend(ink), shown);
+            assert!(ratio >= 4.5, "text on a selection of {what}: {ratio:.2}");
+        }
+        let seen = contrast_ratio(shown, ground);
+        assert!(seen >= 1.2, "a selection of {what} on the page: {seen:.2}");
+    }
+}
+
+/// Every place of the lamp between the two themes, and each theme by itself.
+fn assert_selections_read_everywhere(day: Arc<Theme>, night: Arc<Theme>) {
+    let pair = ThemePair { day, night };
+    assert_selections_read(&pair.day, &pair.day.name);
+    assert_selections_read(&pair.night, &pair.night.name);
+    for index in 0..40 {
+        let at = index as f32 / 39.;
+        if DAY_EDGE < at && at < NIGHT_EDGE {
+            continue;
+        }
+        let what = format!("{} or {} at {at}", pair.day.name, pair.night.name);
+        assert_selections_read(&pair.theme_at(at), &what);
+    }
+}
+
+#[gpui::test]
+fn test_selected_text_can_be_read_in_every_theme_at_every_place(cx: &mut TestAppContext) {
+    init(LIGHT, cx);
+    cx.update(|cx| {
+        let registry = ThemeRegistry::global(cx);
+        let get = |name: &str| registry.get(name).expect("a theme");
+        let themes = registry.list();
+        assert!(themes.len() >= 13, "the built-in themes: {}", themes.len());
+        for theme in themes {
+            assert_selections_read(&get(&theme.name), &theme.name);
+        }
+        for (day, night) in [
+            ("Suzuri Light", "Suzuri Dark"),
+            ("One Light", "One Dark"),
+            ("Gruvbox Light", "Gruvbox Dark"),
+            ("Gruvbox Light Hard", "Gruvbox Dark Hard"),
+            ("Gruvbox Light Soft", "Gruvbox Dark Soft"),
+            ("Ayu Light", "Ayu Dark"),
+            ("Ayu Light", "Ayu Mirage"),
+        ] {
+            assert_selections_read_everywhere(get(day), get(night));
+        }
+    });
+}
+
+#[gpui::test]
+fn test_a_solid_selection_of_a_theme_or_of_the_settings_is_made_readable(cx: &mut TestAppContext) {
+    let solid = r##"{ "theme": "Violet Day", "theme_overrides": {
+        "Suzuri Dark": { "players": [{ "selection": "#d9d4ffff" }] } } }"##;
+    init(LIGHT, cx);
+    cx.update(|cx| {
+        let registry = ThemeRegistry::global(cx);
+        let theme = r##"{ "name": "Violet", "author": "test", "themes": [{
+            "name": "Violet Day", "appearance": "light", "style": {
+                "editor.background": "#eeeff8", "editor.foreground": "#141423",
+                "text": "#141423",
+                "players": [{ "selection": "#6b5abeff" }] } }] }"##;
+        theme_settings::load_user_theme(&registry, theme.as_bytes()).expect("a theme");
+        choose(solid, cx);
+        let violet = registry.get("Violet Day").expect("the theme");
+        assert_selections_read(&violet, "a theme with a solid selection");
+        // Still the colour of the theme, only weaker.
+        let selection = violet.players().local().selection;
+        assert!(selection.a < 1., "{selection:?}");
+        let hue = Hsla::from(gpui::rgb(0x6b5abe)).h;
+        assert!((selection.h - hue).abs() < 0.01, "{selection:?}");
+
+        let settings = theme_settings::ThemeSettings::get_global(cx);
+        let night = settings.apply_theme_overrides(registry.get("Suzuri Dark").expect("a theme"));
+        assert_selections_read(&night, "a solid selection of the settings");
+    });
 }

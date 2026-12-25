@@ -716,12 +716,11 @@ impl OpenFormula {
                 continue;
             };
             let is_row_open = index == self.open;
-            if is_row_open
-                && is_open
-                && is_selected
-                && row.is_drawn_as_written()
-                && let Some([from, above, to, below]) = drawing.area_of(selected.clone())
-            {
+            let selected_area =
+                (is_row_open && is_open && is_selected && row.is_drawn_as_written())
+                    .then(|| drawing.area_of(selected.clone()))
+                    .flatten();
+            if let Some([from, above, to, below]) = selected_area {
                 content.push(
                     div()
                         .debug_selector(|| "open-row-selection".into())
@@ -745,7 +744,8 @@ impl OpenFormula {
                 let old = pictures.replace(RowPictures::new(drawing.clone(), row_lit));
                 motion.throw_away(old);
             }
-            let color = if unwritten == Some(index) {
+            // Muted ink cannot be read on a selection.
+            let color = if unwritten == Some(index) && selected_area.is_none() {
                 colors.text_muted
             } else {
                 colors.editor_foreground

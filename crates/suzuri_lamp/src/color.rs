@@ -444,6 +444,8 @@ impl ThemePair {
             shade.ink(&mut player.background, Role::Sign);
         }
         theme.styles.syntax = shade.syntax(&own.styles.syntax);
+        // The ground and the ink have moved, the selections have not.
+        theme_settings::keep_selections_readable(&mut theme);
         Arc::new(theme)
     }
 
