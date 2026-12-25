@@ -1,0 +1,503 @@
+use std::{path::Path, sync::Arc, time::Duration};
+
+use editor::Editor;
+use fs::{FakeFs, Fs as _};
+use gpui::{
+    Bounds, Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, Pixels,
+    TestAppContext, UpdateGlobal as _, VisualTestContext, point, px, size,
+};
+use language::{Language, LanguageConfig};
+use markdown_live_preview::{formulas_on_page, reading::ToggleReadingMode};
+use multi_buffer::MultiBufferOffset;
+use project::Project;
+use serde_json::json;
+use settings::SettingsStore;
+use util::path;
+use workspace::MultiWorkspace;
+
+use crate::{
+    look::{NoteStudy, StudyAddon},
+    moves::Stroke,
+};
+
+const NOTE: &str = r"# Plates
+
+The first line.
+
+$$
+\begin{aligned}
+u + a &= b \\
+u &= b - a \\
+u c &= (b - a) c
+\end{aligned}
+$$
+
+Take $a$ across. Then multiply by $c$.
+";
+
+const STUDY: &str = r#"{"study": 1, "rows": [
+    {"row": "\\begin{aligned} @1{u} + @2{a} &= @3{b}"},
+    {"row": "@1{u} &= @3{b} - @2{a}", "why": "Take $a$ across.", "under": 2},
+    {"row": "@1{u} @4{c} &= (@3{b} - @2{a}) @4{c} \\end{aligned}", "why": "Then multiply by $c$.", "under": 3}
+]}"#;
+
+/// Enough more of the note that there is a page to turn to.
+fn long(note: &str) -> String {
+    let mut note = note.to_string();
+    for line in 0..60 {
+        note.push_str(&format!("\nLine {line} of what follows.\n"));
+    }
+    note
+}
+
+struct Desk<'a> {
+    editor: Entity<Editor>,
+    pointings: u32,
+    file_system: Arc<FakeFs>,
+    cx: &'a mut VisualTestContext,
+}
+
+impl<'a> Desk<'a> {
+    /// A note that is being read, with its second file if there is one.
+    async fn open(cx: &'a mut TestAppContext, note: &str, study: Option<&str>) -> Self {
+        cx.update(|cx| {
+            zlog::init_test();
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            command_palette_hooks::init(cx);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+            markdown_live_preview::init(cx);
+            crate::init(cx);
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.workspace.autosave = Some(settings::AutosaveSetting::Off);
+                });
+            });
+        });
+        let file_system = FakeFs::new(cx.executor());
+        let mut files = json!({ "rod.md": note });
+        if let Some(study) = study {
+            files["rod.study"] = json!(study);
+        }
+        file_system.insert_tree(path!("/notes"), files).await;
+        let project = Project::test(file_system.clone(), [path!("/notes").as_ref()], cx).await;
+        project.read_with(cx, |project, _| {
+            project.languages().add(language::markdown_lang());
+            project.languages().add(Arc::new(Language::new(
+                LanguageConfig {
+                    name: "Markdown-Inline".into(),
+                    hidden: true,
+                    ..LanguageConfig::default()
+                },
+                Some(tree_sitter_md::INLINE_LANGUAGE.into()),
+            )));
+        });
+        let (root, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        cx.update(|_, cx| {
+            let bindings = settings::KeymapFile::load_asset_allow_partial_failure(
+                settings::DEFAULT_KEYMAP_PATH,
+                cx,
+            )
+            .expect("the default keymap");
+            cx.bind_keys(bindings);
+        });
+        cx.simulate_resize(size(px(1100.), px(700.)));
+        let workspace = root.read_with(cx, |root, _| root.workspace().clone());
+        let item = workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.open_abs_path(
+                    Path::new(path!("/notes/rod.md")).to_path_buf(),
+                    workspace::OpenOptions::default(),
+                    window,
+                    cx,
+                )
+            })
+            .await
+            .expect("the note opens");
+        let editor = item.downcast::<Editor>().expect("in an editor");
+        let mut desk = Self {
+            editor,
+            pointings: 0,
+            file_system,
+            cx,
+        };
+        desk.draw();
+        desk.cx.dispatch_action(ToggleReadingMode);
+        desk.draw();
+        desk.draw();
+        desk
+    }
+
+    fn draw(&mut self) {
+        for _ in 0..3 {
+            self.cx.run_until_parked();
+            self.cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                window.simulate_next_frame(cx);
+            });
+        }
+        self.cx.run_until_parked();
+    }
+
+    fn wait(&mut self, milliseconds: u64) {
+        self.cx
+            .executor()
+            .advance_clock(Duration::from_millis(milliseconds));
+        self.draw();
+    }
+
+    fn down(&mut self, key: &'static str, is_held: bool) {
+        self.cx.simulate_event(KeyDownEvent {
+            keystroke: Keystroke::parse(key).expect("a key"),
+            is_held,
+            prefer_character_input: false,
+        });
+        self.draw();
+    }
+
+    fn up(&mut self, key: &'static str) {
+        self.cx.simulate_event(KeyUpEvent {
+            keystroke: Keystroke::parse(key).expect("a key"),
+        });
+        self.draw();
+    }
+
+    fn press(&mut self, key: &'static str) {
+        self.down(key, false);
+        self.up(key);
+    }
+
+    /// Space down for long enough, and the move done.
+    fn look(&mut self) {
+        self.down("space", false);
+        self.wait(200);
+        self.wait(3000);
+    }
+
+    fn note(&mut self) -> Entity<NoteStudy> {
+        self.cx.read(|cx| {
+            let addon = self.editor.read(cx).addon::<StudyAddon>();
+            addon.expect("the note is studied").note.clone()
+        })
+    }
+
+    fn step(&mut self) -> Option<usize> {
+        let note = self.note();
+        self.cx.read(|cx| note.read(cx).open_step())
+    }
+
+    fn drawn(&mut self) -> Vec<Stroke> {
+        let note = self.note();
+        self.cx.read(|cx| note.read(cx).drawn.clone())
+    }
+
+    fn scrolled(&mut self) -> f64 {
+        let editor = self.editor.clone();
+        self.cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.snapshot(window, cx).scroll_position().y
+            })
+        })
+    }
+
+    /// The boxes of the rows of the first formula, as they are on the page.
+    fn rows(&mut self) -> Vec<Bounds<Pixels>> {
+        let editor = self.editor.clone();
+        self.cx.update(|_, cx| {
+            let formula = formulas_on_page(&editor, cx).remove(0);
+            let em = formula.picture.size.width / formula.width_em;
+            formula
+                .rows
+                .iter()
+                .map(|row| {
+                    let picture = formula.picture;
+                    Bounds::from_corners(
+                        point(picture.left(), picture.top() + em * row.top_em),
+                        point(picture.right(), picture.top() + em * row.bottom_em),
+                    )
+                })
+                .collect()
+        })
+    }
+
+    fn point_at(&mut self, row: usize) {
+        // Never twice in the same spot, which would not count as having moved.
+        self.pointings += 1;
+        let at = self.rows()[row].center() + point(px((self.pointings % 7) as f32), px(0.));
+        self.cx.simulate_mouse_move(at, None, Modifiers::none());
+        self.draw();
+    }
+
+    fn click(&mut self, x: Pixels, y: Pixels) {
+        let at = point(x, y);
+        self.cx
+            .simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        self.cx
+            .simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        self.draw();
+    }
+
+    /// Whether anything is painted over this box.
+    fn is_painted_over(&mut self, row: Bounds<Pixels>) -> bool {
+        let scale = self.cx.update(|window, _| window.scale_factor());
+        let inside = row.map(|value| value.as_f32() * scale).dilate(-2.);
+        self.drawn().iter().any(|stroke| match stroke {
+            Stroke::Fill { bounds, color } => color.a > 0. && bounds.intersects(&inside),
+            Stroke::Sign { sprite, offset, .. } => {
+                Bounds::new(sprite.place.origin + *offset, sprite.place.size).intersects(&inside)
+            }
+            Stroke::Line { .. } => false,
+        })
+    }
+}
+
+#[gpui::test]
+async fn a_tap_turns_the_page_and_a_held_key_opens_the_look(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, &long(NOTE), Some(STUDY)).await;
+    desk.down("space", false);
+    desk.wait(150);
+    assert_eq!((desk.scrolled(), desk.step()), (0., None));
+    desk.up("space");
+    // The page comes to rest.
+    desk.wait(1000);
+    let turned = desk.scrolled();
+    assert!(turned > 0., "a tap turns the page");
+    assert_eq!(desk.step(), None);
+
+    desk.press("shift-space");
+    desk.wait(1000);
+    assert_eq!(desk.scrolled(), 0.);
+    desk.down("space", false);
+    desk.wait(200);
+    assert!(desk.step().is_some(), "held long enough");
+    for _ in 0..3 {
+        desk.down("space", true);
+        desk.wait(30);
+    }
+    desk.wait(600);
+    assert!(
+        desk.drawn()
+            .iter()
+            .any(|s| matches!(s, Stroke::Sign { .. }))
+    );
+    desk.up("space");
+    desk.wait(200);
+    assert_eq!((desk.scrolled(), desk.step()), (0., None));
+}
+
+#[gpui::test]
+async fn a_note_without_a_second_file_turns_at_once(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, &long(NOTE), None).await;
+    desk.down("space", false);
+    assert!(desk.scrolled() > 0.);
+    let note = desk.note();
+    assert!(desk.cx.read(|cx| note.read(cx).study.is_none()));
+}
+
+#[gpui::test]
+async fn a_row_that_was_changed_stays_quiet(cx: &mut TestAppContext) {
+    let note = NOTE.replace("u &= b - a", "u &= b - 2a");
+    let mut desk = Desk::open(cx, &long(&note), Some(STUDY)).await;
+    desk.down("space", false);
+    assert!(desk.scrolled() > 0.);
+}
+
+#[gpui::test]
+async fn the_last_picture_of_a_move_is_the_row_and_nothing_is_left_behind(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE, Some(STUDY)).await;
+    desk.point_at(1);
+    let target = desk.rows()[1];
+    desk.down("space", false);
+    desk.wait(200);
+    desk.wait(1000);
+    assert_eq!(desk.step(), Some(0));
+    assert!(desk.is_painted_over(target), "a piece is on its way");
+    desk.wait(2000);
+    assert!(!desk.is_painted_over(target), "what is seen is the row");
+
+    desk.up("space");
+    desk.wait(200);
+    assert!(desk.drawn().is_empty());
+    let note = desk.note();
+    desk.cx.read(|cx| {
+        let note = note.read(cx);
+        assert!(!note.dropped.is_empty(), "the pictures are thrown away");
+        assert!(note.holds_nothing());
+    });
+}
+
+#[gpui::test]
+async fn the_look_is_of_the_row_at_the_pointer_or_in_the_middle(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE, Some(STUDY)).await;
+    for (row, step) in [(2, 1), (1, 0), (0, 0)] {
+        desk.point_at(row);
+        desk.look();
+        assert_eq!(desk.step(), Some(step), "the pointer is on row {row}");
+        desk.up("space");
+        desk.wait(200);
+    }
+    // The pointer has not moved since, so the middle of the page counts. Both rows are above it.
+    desk.look();
+    assert_eq!(desk.step(), Some(1));
+}
+
+#[gpui::test]
+async fn enter_keeps_the_look_until_space_escape_or_a_click(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, &long(NOTE), Some(STUDY)).await;
+    desk.point_at(1);
+    let row = desk.rows()[1].center();
+    for send_away in ["space", "escape", "click"] {
+        desk.look();
+        desk.press("enter");
+        desk.up("space");
+        desk.wait(1000);
+        assert_eq!(desk.step(), Some(0), "it stays");
+        desk.click(row.x, row.y);
+        desk.wait(200);
+        assert_eq!(desk.step(), Some(0), "a click on the row is not outside");
+        match send_away {
+            "click" => desk.click(px(20.), px(600.)),
+            key => desk.press(key),
+        }
+        desk.wait(200);
+        assert_eq!((desk.step(), desk.scrolled()), (None, 0.), "{send_away}");
+        desk.point_at(1);
+    }
+}
+
+#[gpui::test]
+async fn after_escape_the_key_that_is_down_does_nothing_more(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, &long(NOTE), Some(STUDY)).await;
+    // Also before the look has opened.
+    for waited in [50, 400] {
+        desk.down("space", false);
+        desk.wait(waited);
+        desk.press("escape");
+        desk.wait(300);
+        desk.down("space", true);
+        desk.wait(300);
+        assert_eq!((desk.step(), desk.scrolled()), (None, 0.));
+        desk.up("space");
+        assert_eq!(desk.scrolled(), 0.);
+    }
+}
+
+#[gpui::test]
+async fn tab_goes_to_the_next_row_and_the_page_stays(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, &long(NOTE), Some(STUDY)).await;
+    desk.point_at(1);
+    desk.look();
+    assert_eq!(desk.step(), Some(0));
+    desk.press("tab");
+    desk.wait(1000);
+    assert_eq!((desk.step(), desk.scrolled()), (Some(1), 0.));
+    let note = desk.note();
+    assert!(desk.cx.read(|cx| !note.read(cx).dropped.is_empty()));
+    // There is none after the last.
+    desk.press("tab");
+    desk.wait(1000);
+    assert_eq!(desk.step(), Some(1));
+}
+
+#[gpui::test]
+async fn space_again_while_the_look_fades_goes_on_from_there(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, &long(NOTE), Some(STUDY)).await;
+    desk.point_at(1);
+    desk.look();
+    desk.up("space");
+    desk.wait(75);
+    let note = desk.note();
+    let presence = |desk: &mut Desk| {
+        desk.cx
+            .read(|cx| note.read(cx).presence(cx.background_executor().now()))
+    };
+    let left = presence(&mut desk).expect("it is fading");
+    assert!(left > 0.2 && left < 0.8, "{left}");
+    desk.down("space", false);
+    assert_eq!(presence(&mut desk), Some(left), "no jump");
+    desk.wait(400);
+    assert_eq!(presence(&mut desk), Some(1.));
+    // The move is not played again.
+    let target = desk.rows()[1];
+    assert!(!desk.is_painted_over(target));
+}
+
+#[gpui::test]
+async fn the_look_ends_with_the_window_an_edit_and_reading(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, &long(NOTE), Some(STUDY)).await;
+    desk.point_at(1);
+
+    desk.look();
+    desk.cx.deactivate_window();
+    desk.wait(200);
+    assert_eq!(desk.step(), None, "the window lost the keys");
+    desk.cx.update(|window, _| window.activate_window());
+    desk.draw();
+
+    desk.point_at(1);
+    desk.look();
+    assert_eq!(desk.step(), Some(0), "and nothing hangs");
+    let editor = desk.editor.clone();
+    desk.cx.update(|_, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.buffer().update(cx, |buffer, cx| {
+                buffer.edit(
+                    [(MultiBufferOffset(0)..MultiBufferOffset(0), "> ")],
+                    None,
+                    cx,
+                )
+            })
+        })
+    });
+    desk.draw();
+    assert_eq!(desk.step(), None, "the note was edited");
+    desk.up("space");
+    desk.wait(600);
+
+    desk.point_at(1);
+    desk.look();
+    assert_eq!(desk.step(), Some(0), "the second file was read again");
+    desk.cx.dispatch_action(ToggleReadingMode);
+    desk.draw();
+    assert_eq!(desk.step(), None, "the note is written again");
+    assert_eq!(desk.scrolled(), 0.);
+}
+
+#[gpui::test]
+async fn a_change_of_the_second_file_is_read(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, &long(NOTE), Some("{}")).await;
+    desk.file_system
+        .atomic_write(path!("/notes/rod.study").into(), STUDY.to_string())
+        .await
+        .expect("written");
+    desk.wait(300);
+    desk.point_at(1);
+    desk.look();
+    assert_eq!(desk.step(), Some(0));
+}
+
+#[gpui::test]
+async fn with_less_motion_nothing_travels(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE, Some(STUDY)).await;
+    desk.cx.update(|_, cx| cx.set_reduce_motion(true));
+    desk.point_at(1);
+    desk.down("space", false);
+    desk.wait(200);
+    let mut places = Vec::new();
+    for _ in 0..24 {
+        desk.wait(50);
+        for stroke in desk.drawn() {
+            if let Stroke::Sign { offset, scale, .. } = stroke {
+                assert_eq!(scale, 1.);
+                if !places.contains(&offset) {
+                    places.push(offset);
+                }
+            }
+        }
+    }
+    // Where the row above stands, and where this row stands: nothing in between.
+    assert_eq!(places.len(), 2, "{places:?}");
+}

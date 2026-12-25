@@ -18878,9 +18878,26 @@ dependencies = [
 name = "suzuri_study"
 version = "0.1.0"
 dependencies = [
+ "command_palette_hooks",
+ "editor",
+ "fs",
+ "futures 0.3.34",
+ "gpui",
+ "language",
+ "markdown_live_preview",
+ "math_render",
+ "multi_buffer",
  "pretty_assertions",
+ "project",
  "serde",
  "serde_json",
+ "settings",
+ "theme",
+ "theme_settings",
+ "tree-sitter-md",
+ "util",
+ "workspace",
+ "zlog",
 ]
 
 [[package]]
@@ -24412,6 +24429,7 @@ dependencies = [
  "suzuri_migration",
  "suzuri_recent_files",
  "suzuri_recovery",
+ "suzuri_study",
  "suzuri_sync",
  "suzuri_update",
  "suzuri_voice_ui",

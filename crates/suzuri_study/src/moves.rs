@@ -1,0 +1,1046 @@
+//! What is drawn while a row turns into the next: which piece of the row above becomes which
+//! piece of the row, the way each takes, and the picture at a time.
+//!
+//! Only names tie two rows. A piece with the same name in both travels, one in only one of the
+//! two leaves or comes, and everything without a name, the equals sign too, goes first with the
+//! old row and comes last with the new one. Where it cannot be told what became what, the piece
+//! fades. All places are in pixels of the screen, so that a sign is drawn from the same dots as
+//! in the page's own picture of the formula.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    hash::{DefaultHasher, Hash as _, Hasher as _},
+    ops::Range,
+    sync::Arc,
+};
+
+use gpui::{Bounds, Hsla, Pixels, Point, SharedString, point, px, size};
+use math_render::{Area, Pieces};
+
+/// Times in milliseconds from when the look opened, or turned to another row.
+const COVER: Range<f32> = 0.0..120.;
+const LIGHT: Range<f32> = 0.0..170.;
+/// How long the row above takes to come down, and to appear once it is clear of itself.
+const DOWN: f32 = 500.;
+const APPEAR: f32 = 135.;
+/// When the row begins to turn into the next.
+const GO: f32 = 730.;
+const OUT: Range<f32> = GO..GO + 150.;
+const TRAVEL: Range<f32> = GO + 150.0..GO + 710.;
+const NEW: Range<f32> = GO + 480.0..GO + 700.;
+const IN: Range<f32> = GO + 710.0..GO + 890.;
+/// The same when nothing travels.
+const GIVEN_WAY: Range<f32> = GO + 150.0..GO + 380.;
+/// And with the system asking for less motion.
+const STILL_APPEAR: Range<f32> = 100.0..300.;
+const STILL_GO: f32 = 600.;
+const STILL_OUT: Range<f32> = STILL_GO..STILL_GO + 200.;
+const STILL_IN: Range<f32> = STILL_GO + 200.0..STILL_GO + 400.;
+
+/// The reason comes in while the row above is standing.
+pub(crate) const WHY: Range<f32> = 615.0..832.;
+
+/// How far `t` is through `during`, from 0 to 1.
+pub(crate) fn ramp(t: f32, during: Range<f32>) -> f32 {
+    ((t - during.start) / (during.end - during.start)).clamp(0., 1.)
+}
+
+pub(crate) fn quart_out(x: f32) -> f32 {
+    1. - (1. - x).powi(4)
+}
+
+fn cubic_in_out(x: f32) -> f32 {
+    if x < 0.5 {
+        4. * x * x * x
+    } else {
+        1. - (-2. * x + 2.).powi(3) / 2.
+    }
+}
+
+/// What a mark of the cut formula stands for.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Tie {
+    /// The name it has in the second file.
+    Name(String),
+    /// The relation a row is about.
+    Equals,
+}
+
+/// A mark that the formula was cut at.
+#[derive(Clone, Debug)]
+pub(crate) struct Mark {
+    pub(crate) tie: Tie,
+    /// In the formula's LaTeX.
+    pub(crate) range: Range<usize>,
+}
+
+/// A formula cut at its marks.
+pub(crate) struct Cut {
+    pub(crate) pieces: Pieces,
+    pub(crate) marks: Vec<Mark>,
+}
+
+/// One of the two rows of a step, where the page has it.
+#[derive(Clone)]
+pub(crate) struct Side {
+    pub(crate) cut: Arc<Cut>,
+    /// Where the first dot of the page's picture of the formula is.
+    pub(crate) origin: Point<f32>,
+    pub(crate) per_em: f32,
+    /// The box of the row.
+    pub(crate) row: Bounds<f32>,
+    /// Which signs are the row's.
+    pub(crate) signs: Vec<usize>,
+}
+
+impl Side {
+    /// A side of a picture that is drawn at `picture`, on a screen of `scale` pixels to a pixel
+    /// of the layout.
+    pub(crate) fn new(
+        cut: Arc<Cut>,
+        picture: Bounds<Pixels>,
+        row: Bounds<Pixels>,
+        row_index: usize,
+        scale: f32,
+    ) -> Self {
+        let snap = |at: Pixels| round_half_toward_zero(at.as_f32() * scale);
+        let (left, right) = (snap(picture.left()), snap(picture.right()));
+        let (top, bottom) = (snap(picture.top()), snap(picture.bottom()));
+        let pieces = &cut.pieces;
+        let width = (right - left).max(1.);
+        // As the window places the picture it makes of an SVG.
+        let tile_height = (2. * width * (pieces.height_em + pieces.depth_em) / pieces.width_em)
+            .floor()
+            .max(1.);
+        let origin = point(
+            left,
+            round_half_toward_zero((top + bottom) / 2. - tile_height / 4.),
+        );
+        let signs = (0..pieces.signs.len())
+            .filter(|&sign| {
+                if pieces.rows.is_empty() {
+                    return true;
+                }
+                let area = pieces.signs[sign].area;
+                let middle = (area.top_em + area.bottom_em) / 2.;
+                pieces
+                    .rows
+                    .get(row_index)
+                    .is_some_and(|row| (row.top_em..row.bottom_em).contains(&middle))
+            })
+            .collect();
+        Self {
+            origin,
+            per_em: width / pieces.width_em,
+            row: Bounds::from_corners(
+                point(row.left().as_f32() * scale, row.top().as_f32() * scale),
+                point(row.right().as_f32() * scale, row.bottom().as_f32() * scale),
+            ),
+            signs,
+            cut,
+        }
+    }
+
+    fn sign_box(&self, sign: usize) -> Bounds<f32> {
+        let area = self.cut.pieces.signs[sign].area;
+        let at = |x: f32, y: f32| {
+            point(
+                self.origin.x + x * self.per_em,
+                self.origin.y + y * self.per_em,
+            )
+        };
+        Bounds::from_corners(
+            at(area.left_em, area.top_em),
+            at(area.right_em, area.bottom_em),
+        )
+    }
+
+    fn box_of(&self, signs: &[usize]) -> Option<Bounds<f32>> {
+        signs
+            .iter()
+            .map(|&sign| self.sign_box(sign))
+            .reduce(|all, one| all.union(&one))
+    }
+
+    /// The marks around a sign, the innermost first.
+    fn marks_around(&self, sign: usize) -> impl Iterator<Item = usize> {
+        let marks = &self.cut.marks;
+        let innermost = self.cut.pieces.signs[sign].mark;
+        let mut around = innermost.map_or_else(Vec::new, |innermost| {
+            let inner = marks[innermost].range.clone();
+            (0..marks.len())
+                .filter(|&mark| {
+                    let outer = &marks[mark].range;
+                    outer.start <= inner.start && inner.end <= outer.end
+                })
+                .collect::<Vec<_>>()
+        });
+        around.sort_by_key(|&mark| marks[mark].range.len());
+        around.into_iter()
+    }
+
+    fn is_equals(&self, sign: usize) -> bool {
+        self.cut.pieces.signs[sign]
+            .mark
+            .is_some_and(|mark| self.cut.marks[mark].tie == Tie::Equals)
+    }
+
+    /// The names written in this row.
+    fn names(&self) -> BTreeSet<String> {
+        self.signs
+            .iter()
+            .flat_map(|&sign| self.marks_around(sign))
+            .filter_map(|mark| match &self.cut.marks[mark].tie {
+                Tie::Name(name) => Some(name.clone()),
+                Tie::Equals => None,
+            })
+            .collect()
+    }
+}
+
+fn round_half_toward_zero(value: f32) -> f32 {
+    if value >= 0. {
+        (value - 0.5).ceil()
+    } else {
+        (value + 0.5).floor()
+    }
+}
+
+/// A picture of some signs, which is where they are on the page when drawn at `place`.
+#[derive(Clone, Debug)]
+pub(crate) struct Sprite {
+    pub(crate) name: SharedString,
+    pub(crate) data: Arc<[u8]>,
+    pub(crate) place: Bounds<f32>,
+}
+
+impl Sprite {
+    fn new(side: &Side, signs: &[usize]) -> Option<Self> {
+        let around = side.box_of(signs)?;
+        let left = (around.left() - side.origin.x).floor() - 1.;
+        let top = (around.top() - side.origin.y).floor() - 1.;
+        let width = (around.right() - side.origin.x).ceil() + 1. - left;
+        let height = (around.bottom() - side.origin.y).ceil() + 1. - top;
+        let frame = Area {
+            left_em: left / side.per_em,
+            top_em: top / side.per_em,
+            right_em: (left + width) / side.per_em,
+            // The window cuts the height of its picture off to whole dots.
+            bottom_em: (top + height + 0.01) / side.per_em,
+        };
+        let svg = side.cut.pieces.svg(signs, frame);
+        let mut hasher = DefaultHasher::new();
+        svg.hash(&mut hasher);
+        Some(Self {
+            name: format!("study-piece-{:016x}.svg", hasher.finish()).into(),
+            data: svg.into_bytes().into(),
+            place: Bounds::new(
+                point(side.origin.x + left, side.origin.y + top),
+                size(width, height),
+            ),
+        })
+    }
+}
+
+/// How a piece gets from its place to the next.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Way {
+    Straight,
+    /// To the side first and then up or down, or the other way round.
+    Legs {
+        across_first: bool,
+    },
+    /// Straight, but lifted this far above its line, or dipped below it.
+    Round(f32),
+    /// There is no clear way: it fades here and comes there.
+    Fade,
+}
+
+impl Way {
+    /// How much of the way across and up or down is done at `e`, and the lift.
+    fn at(self, e: f32) -> (f32, f32, f32) {
+        match self {
+            Way::Straight | Way::Fade => (e, e, 0.),
+            Way::Legs { across_first: true } => (ramp(e, 0.0..0.62), ramp(e, 0.62..1.), 0.),
+            Way::Legs {
+                across_first: false,
+            } => (ramp(e, 0.38..1.), ramp(e, 0.0..0.38), 0.),
+            Way::Round(lift) => {
+                let smooth = |x: f32| x * x * (3. - 2. * x);
+                let raised = smooth(ramp(e, 0.0..0.3)) * (1. - smooth(ramp(e, 0.7..1.)));
+                (ramp(e, 0.1..0.9), ramp(e, 0.1..0.9), lift * raised)
+            }
+        }
+    }
+}
+
+struct Traveller {
+    from: Sprite,
+    /// What it has become, when that looks different.
+    to: Option<Sprite>,
+    /// From where it starts, under the row it came down to, to where it ends.
+    by: Point<f32>,
+    /// How much larger it ends than it began.
+    grows: f32,
+    start: Bounds<f32>,
+    end: Bounds<f32>,
+    way: Way,
+    /// It goes into another one, and is gone there.
+    is_merged: bool,
+}
+
+impl Traveller {
+    fn stands(&self) -> bool {
+        self.to.is_none() && self.by.x.abs() <= 1. && self.by.y.abs() <= 1.
+    }
+
+    /// Its box part of the way there.
+    fn at(&self, e: f32) -> Bounds<f32> {
+        let (across, down, lift) = self.way.at(e);
+        let middle = |a: f32, b: f32, x: f32| a + (b - a) * x;
+        let (start, end) = (self.start.center(), self.end.center());
+        let width = middle(self.start.size.width, self.end.size.width, e);
+        let height = middle(self.start.size.height, self.end.size.height, e);
+        Bounds::new(
+            point(
+                middle(start.x, end.x, across) - width / 2.,
+                middle(start.y, end.y, down) + lift - height / 2.,
+            ),
+            size(width, height),
+        )
+    }
+}
+
+/// Everything that is drawn for one step, as long as the page does not move.
+pub(crate) struct Plan {
+    /// How far the row above comes down.
+    down: Point<f32>,
+    /// When it is clear of the row it left.
+    appears: f32,
+    above_cover: Bounds<f32>,
+    target_cover: Bounds<f32>,
+    /// The row above where it stands: what is lit, and the rest.
+    above_lit: Option<Sprite>,
+    above_rest: Option<Sprite>,
+    /// All of the copy, for when nothing has happened to it yet.
+    copy_lit: Option<Sprite>,
+    copy_rest: Option<Sprite>,
+    /// The parts of the copy that go first.
+    leaving: Option<Sprite>,
+    plain_out: Option<Sprite>,
+    travellers: Vec<Traveller>,
+    /// The parts of the row that come.
+    new: Option<Sprite>,
+    plain_in: Option<Sprite>,
+    all_in: Option<Sprite>,
+    trails: Vec<Vec<Point<f32>>>,
+    /// Nothing travels: the row above gives way to the row.
+    fades: bool,
+}
+
+/// The colours a plan is drawn in.
+#[derive(Clone, Copy)]
+pub(crate) struct Colors {
+    pub(crate) ink: Hsla,
+    pub(crate) lit: Hsla,
+    /// Behind each of the two rows.
+    pub(crate) above_paper: Hsla,
+    pub(crate) target_paper: Hsla,
+}
+
+/// One thing to paint.
+#[derive(Clone, Debug)]
+pub(crate) enum Stroke {
+    Fill {
+        bounds: Bounds<f32>,
+        color: Hsla,
+    },
+    Sign {
+        sprite: Sprite,
+        /// From where the sprite belongs, in whole pixels.
+        offset: Point<f32>,
+        /// Around its middle.
+        scale: f32,
+        color: Hsla,
+    },
+    /// A hairline through these points.
+    Line {
+        points: Vec<Point<f32>>,
+        color: Hsla,
+    },
+}
+
+fn mix(from: Hsla, to: Hsla, how_much: f32) -> Hsla {
+    if how_much <= 0. {
+        return from;
+    }
+    if how_much >= 1. {
+        return to;
+    }
+    let (a, b) = (from.to_rgb(), to.to_rgb());
+    let channel = |a: f32, b: f32| a + (b - a) * how_much;
+    gpui::Rgba {
+        r: channel(a.r, b.r),
+        g: channel(a.g, b.g),
+        b: channel(a.b, b.b),
+        a: channel(a.a, b.a),
+    }
+    .into()
+}
+
+impl Plan {
+    /// `leaves_left_unsaid`: the row begins with its equals sign, so what stands left of it in
+    /// the row above stays there. `fades`: nothing may travel. `has_text_between`: something of
+    /// the note stands between the two rows.
+    pub(crate) fn new(
+        above: &Side,
+        target: &Side,
+        leaves_left_unsaid: bool,
+        fades: bool,
+        has_text_between: bool,
+        line_height: f32,
+    ) -> Self {
+        let equals_of = |side: &Side| {
+            side.signs
+                .iter()
+                .copied()
+                .filter(|&sign| side.is_equals(sign))
+                .collect::<Vec<_>>()
+        };
+        let above_equals = equals_of(above);
+        let target_equals = equals_of(target);
+        let above_axis = above.box_of(&above_equals);
+        let target_axis = target.box_of(&target_equals);
+
+        let copied = match above_axis {
+            Some(axis) if leaves_left_unsaid => above
+                .signs
+                .iter()
+                .copied()
+                .filter(|&sign| above.sign_box(sign).right() > axis.left())
+                .collect(),
+            _ => above.signs.clone(),
+        };
+
+        // Where each sign goes: with the innermost piece around it that has its name in both
+        // rows, or else with what leaves or comes.
+        let above_names = above.names();
+        let target_names = target.names();
+        let travels = |name: &str| {
+            !fades && name != "new" && above_names.contains(name) && target_names.contains(name)
+        };
+        let sort = |side: &Side, signs: &[usize]| {
+            let mut instances: BTreeMap<String, BTreeMap<usize, Vec<usize>>> = BTreeMap::new();
+            let mut named = Vec::new();
+            let mut plain = Vec::new();
+            for &sign in signs {
+                let name_of = |mark: usize| match &side.cut.marks[mark].tie {
+                    Tie::Name(name) => Some((name.clone(), mark)),
+                    Tie::Equals => None,
+                };
+                let mut names = side.marks_around(sign).filter_map(name_of).peekable();
+                let is_named = names.peek().is_some();
+                match names.find(|(name, _)| travels(name)) {
+                    Some((name, mark)) => instances
+                        .entry(name)
+                        .or_default()
+                        .entry(mark)
+                        .or_default()
+                        .push(sign),
+                    None if is_named => named.push(sign),
+                    None => plain.push(sign),
+                }
+            }
+            (instances, named, plain)
+        };
+        let (from_instances, mut leaving, plain_out) = sort(above, &copied);
+        let (mut to_instances, mut new, plain_in) = sort(target, &target.signs);
+
+        // Which becomes which: as many as there were, one that parts, or several that meet.
+        let mut pairs = Vec::new();
+        let left_to_right = |side: &Side, instances: BTreeMap<usize, Vec<usize>>| {
+            let mut instances = instances.into_values().collect::<Vec<_>>();
+            instances.sort_by(|a, b| {
+                let left = |signs: &Vec<usize>| side.box_of(signs).map_or(0., |b| b.left());
+                left(a).total_cmp(&left(b))
+            });
+            instances
+        };
+        for (name, from) in from_instances {
+            let from = left_to_right(above, from);
+            let to = to_instances.remove(&name).unwrap_or_default();
+            let to = left_to_right(target, to);
+            let is_told = from.len() == to.len() || from.len() == 1 || to.len() == 1;
+            if to.is_empty() || !is_told {
+                leaving.extend(from.into_iter().flatten());
+                new.extend(to.into_iter().flatten());
+                continue;
+            }
+            for index in 0..from.len().max(to.len()) {
+                let a = from[index.min(from.len() - 1)].clone();
+                let b = to[index.min(to.len() - 1)].clone();
+                let is_merged = index > 0 && to.len() == 1 && from.len() > 1;
+                pairs.push((name.clone(), a, b, is_merged));
+            }
+        }
+        new.extend(
+            to_instances
+                .into_values()
+                .flat_map(BTreeMap::into_values)
+                .flatten(),
+        );
+
+        let down = how_far_down(above, target, above_axis, target_axis, &pairs);
+
+        let looks = |side: &Side, signs: &[usize]| {
+            let mut looks = signs
+                .iter()
+                .map(|&sign| side.cut.pieces.signs[sign].look)
+                .collect::<Vec<_>>();
+            looks.sort_unstable();
+            looks
+        };
+        let mut travellers = Vec::new();
+        let mut lit_above = leaving.clone();
+        let mut moves = Vec::new();
+        for (name, a, b, is_merged) in &pairs {
+            let (Some(from), Some(start), Some(end)) =
+                (Sprite::new(above, a), above.box_of(a), target.box_of(b))
+            else {
+                continue;
+            };
+            let start = start + down;
+            let is_same =
+                looks(above, a) == looks(target, b) && (above.per_em - target.per_em).abs() < 0.01;
+            let to = if is_same {
+                None
+            } else {
+                Sprite::new(target, b)
+            };
+            let grows = if a.len() == b.len() && !is_same {
+                (end.size.height / start.size.height.max(1.)).clamp(0.5, 2.)
+            } else {
+                1.
+            };
+            let by = end.center() - start.center();
+            let traveller = Traveller {
+                from,
+                to,
+                by: point(by.x.round(), by.y.round()),
+                grows,
+                start,
+                end,
+                way: Way::Straight,
+                is_merged: *is_merged,
+            };
+            if !traveller.stands() {
+                lit_above.extend(a.iter().copied());
+                moves.push((name.clone(), a.clone(), b.clone()));
+            }
+            travellers.push(traveller);
+        }
+        find_ways(&mut travellers, above.per_em);
+
+        let trails = trails(
+            above,
+            target,
+            above_axis,
+            target_axis,
+            &moves,
+            has_text_between,
+            line_height,
+        );
+
+        lit_above.sort_unstable();
+        lit_above.dedup();
+        let without = |signs: &[usize], these: &[usize]| {
+            signs
+                .iter()
+                .copied()
+                .filter(|sign| !these.contains(sign))
+                .collect::<Vec<_>>()
+        };
+        let cover = |side: &Side| {
+            let row = side
+                .box_of(&side.signs)
+                .map_or(side.row, |signs| side.row.union(&signs));
+            Bounds::from_corners(
+                point(row.left().floor() - 1., row.top().floor()),
+                point(row.right().ceil() + 1., row.bottom().ceil()),
+            )
+        };
+        let clear = above
+            .box_of(&copied)
+            .map_or(0., |copy| (copy.size.height + 3.) / down.y.abs().max(1.))
+            .min(0.86);
+        Self {
+            down,
+            appears: DOWN * (1. - (1. - clear).powf(0.25)),
+            above_cover: cover(above),
+            target_cover: cover(target),
+            above_lit: Sprite::new(above, &lit_above),
+            above_rest: Sprite::new(above, &without(&above.signs, &lit_above)),
+            copy_lit: Sprite::new(above, &lit_above),
+            copy_rest: Sprite::new(above, &without(&copied, &lit_above)),
+            leaving: Sprite::new(above, &leaving),
+            plain_out: Sprite::new(above, &plain_out),
+            travellers,
+            new: Sprite::new(target, &new),
+            plain_in: Sprite::new(target, &plain_in),
+            all_in: Sprite::new(target, &target.signs),
+            trails,
+            fades,
+        }
+    }
+
+    /// When the picture is the row itself, and nothing is painted over it any more.
+    pub(crate) fn landed(&self, is_still: bool) -> f32 {
+        if is_still {
+            STILL_IN.end
+        } else if self.fades {
+            GIVEN_WAY.end
+        } else {
+            IN.end
+        }
+    }
+
+    pub(crate) fn sprite_names(&self) -> impl Iterator<Item = &SharedString> {
+        [
+            &self.above_lit,
+            &self.above_rest,
+            &self.copy_lit,
+            &self.copy_rest,
+            &self.leaving,
+            &self.plain_out,
+            &self.new,
+            &self.plain_in,
+            &self.all_in,
+        ]
+        .into_iter()
+        .flatten()
+        .chain(
+            self.travellers.iter().flat_map(|traveller| {
+                std::iter::once(&traveller.from).chain(traveller.to.as_ref())
+            }),
+        )
+        .map(|sprite| &sprite.name)
+    }
+
+    /// The picture at `t`. `is_still`: the system asks for less motion.
+    pub(crate) fn strokes(&self, t: f32, is_still: bool, colors: Colors) -> Vec<Stroke> {
+        let mut strokes = Vec::new();
+        if t < 0. {
+            return strokes;
+        }
+        let ink = colors.ink;
+        let lit = |how_much: f32| mix(colors.ink, colors.lit, how_much);
+        let draw = |strokes: &mut Vec<Stroke>,
+                    sprite: &Option<Sprite>,
+                    offset: Point<f32>,
+                    color: Hsla,
+                    opacity: f32| {
+            if let Some(sprite) = sprite
+                && opacity > 0.
+            {
+                strokes.push(Stroke::Sign {
+                    sprite: sprite.clone(),
+                    offset,
+                    scale: 1.,
+                    color: color.opacity(opacity),
+                });
+            }
+        };
+        let here = point(0., 0.);
+        let light = ramp(t, LIGHT);
+
+        if self.above_lit.is_some() {
+            strokes.push(Stroke::Fill {
+                bounds: self.above_cover,
+                color: colors.above_paper,
+            });
+            draw(&mut strokes, &self.above_rest, here, ink, 1.);
+            draw(&mut strokes, &self.above_lit, here, lit(light), 1.);
+        }
+        let drawn = match (is_still, self.fades) {
+            (true, _) => ramp(t, STILL_GO..STILL_GO + 1.),
+            (false, true) => 0.,
+            (false, false) => cubic_in_out(ramp(t, TRAVEL)),
+        };
+        if drawn > 0. {
+            for trail in &self.trails {
+                strokes.push(Stroke::Line {
+                    points: part_of(trail, drawn),
+                    color: colors.lit,
+                });
+            }
+        }
+        if t >= self.landed(is_still) {
+            return strokes;
+        }
+
+        strokes.push(Stroke::Fill {
+            bounds: self.target_cover,
+            color: colors.target_paper.opacity(ramp(t, COVER)),
+        });
+        let (go, out, plain_in) = if is_still {
+            (STILL_GO, STILL_OUT, STILL_IN)
+        } else if self.fades {
+            (GO, OUT, GIVEN_WAY)
+        } else {
+            (GO, OUT, IN)
+        };
+        let appears = if is_still {
+            ramp(t, STILL_APPEAR)
+        } else {
+            ramp(t, self.appears..self.appears + APPEAR)
+        };
+        let come = if is_still {
+            1.
+        } else {
+            quart_out(ramp(t, 0.0..DOWN))
+        };
+        let offset = point((self.down.x * come).round(), (self.down.y * come).round());
+        if t < go {
+            draw(&mut strokes, &self.copy_rest, offset, ink, appears);
+            draw(&mut strokes, &self.copy_lit, offset, lit(light), appears);
+            return strokes;
+        }
+
+        let gone = 1. - ramp(t, out);
+        let arrived = ramp(t, plain_in.clone());
+        // The lit pieces are ink again when the equals sign is back.
+        let still_lit = 1. - arrived;
+        draw(&mut strokes, &self.plain_out, self.down, ink, gone);
+        draw(&mut strokes, &self.leaving, self.down, lit(1.), gone);
+        if is_still || self.fades {
+            // The row above gives way to the row, all of it at once.
+            for traveller in &self.travellers {
+                let from = Some(traveller.from.clone());
+                draw(&mut strokes, &from, self.down, lit(1.), gone);
+            }
+            draw(&mut strokes, &self.all_in, here, ink, arrived);
+            return strokes;
+        }
+        let e = cubic_in_out(ramp(t, TRAVEL));
+        for traveller in &self.travellers {
+            self.draw_traveller(&mut strokes, traveller, t, e, colors, still_lit);
+        }
+        draw(&mut strokes, &self.new, here, lit(still_lit), ramp(t, NEW));
+        draw(&mut strokes, &self.plain_in, here, ink, arrived);
+        strokes
+    }
+
+    fn draw_traveller(
+        &self,
+        strokes: &mut Vec<Stroke>,
+        traveller: &Traveller,
+        t: f32,
+        e: f32,
+        colors: Colors,
+        still_lit: f32,
+    ) {
+        let mut push = |sprite: &Sprite, offset: Point<f32>, scale: f32, light: f32, opacity| {
+            if opacity > 0. {
+                strokes.push(Stroke::Sign {
+                    sprite: sprite.clone(),
+                    offset: point(offset.x.round(), offset.y.round()),
+                    scale,
+                    color: mix(colors.ink, colors.lit, light).opacity(opacity),
+                });
+            }
+        };
+        if traveller.stands() {
+            push(&traveller.from, self.down, 1., 0., 1.);
+            return;
+        }
+        if traveller.way == Way::Fade {
+            push(&traveller.from, self.down, 1., 1., 1. - ramp(t, OUT));
+            let come = traveller.to.as_ref().unwrap_or(&traveller.from);
+            let offset = match traveller.to {
+                Some(_) => point(0., 0.),
+                None => self.down + traveller.by,
+            };
+            push(come, offset, 1., still_lit, ramp(t, NEW));
+            return;
+        }
+        let (across, down, lift) = traveller.way.at(e);
+        let moved = point(traveller.by.x * across, traveller.by.y * down + lift);
+        let left = if traveller.is_merged {
+            1. - ramp(e, 0.75..1.)
+        } else {
+            1.
+        };
+        let scale = 1. + (traveller.grows - 1.) * e;
+        match &traveller.to {
+            None => push(&traveller.from, self.down + moved, scale, still_lit, left),
+            Some(to) => {
+                let turned = ramp(e, 0.35..0.65);
+                push(
+                    &traveller.from,
+                    self.down + moved,
+                    scale,
+                    still_lit,
+                    (1. - turned) * left,
+                );
+                push(
+                    to,
+                    moved - traveller.by,
+                    scale / traveller.grows,
+                    still_lit,
+                    turned * left,
+                );
+            }
+        }
+    }
+}
+
+/// How far the row above comes down: so that its equals sign comes to stand where that of the
+/// row is, or else what both have, or else its middle.
+fn how_far_down(
+    above: &Side,
+    target: &Side,
+    above_axis: Option<Bounds<f32>>,
+    target_axis: Option<Bounds<f32>>,
+    pairs: &[(String, Vec<usize>, Vec<usize>, bool)],
+) -> Point<f32> {
+    let by = match (above_axis, target_axis) {
+        (Some(above), Some(target)) => target.center() - above.center(),
+        _ => {
+            let paired = pairs.first().and_then(|(_, a, b, _)| {
+                Some(target.box_of(b)?.center() - above.box_of(a)?.center())
+            });
+            paired.unwrap_or_else(|| {
+                let middle = |side: &Side| {
+                    side.box_of(&side.signs)
+                        .map_or(side.row.center(), |signs| signs.center())
+                };
+                middle(target) - middle(above)
+            })
+        }
+    };
+    point(by.x.round(), by.y.round())
+}
+
+/// Gives each piece a way that goes through no sign: straight if that is clear, one direction
+/// after the other into or out of a power, or else over or under what stands there.
+fn find_ways(travellers: &mut [Traveller], per_em: f32) {
+    let distance = |traveller: &Traveller| traveller.by.x.hypot(traveller.by.y);
+    let mut order = (0..travellers.len()).collect::<Vec<_>>();
+    order.sort_by(|&a, &b| distance(&travellers[a]).total_cmp(&distance(&travellers[b])));
+    let mut settled: Vec<usize> = Vec::new();
+    for index in order {
+        if travellers[index].stands() {
+            settled.push(index);
+            continue;
+        }
+        let traveller = &travellers[index];
+        let by = traveller.by;
+        let lift = traveller.start.size.height.max(traveller.end.size.height) + 3.;
+        let mut ways = Vec::new();
+        if by.x.abs() > 0.2 * per_em && by.y.abs() > 0.2 * per_em {
+            // Up into a power: across first. Down out of one: down first.
+            ways.push(Way::Legs {
+                across_first: by.y < 0.,
+            });
+            ways.push(Way::Legs {
+                across_first: by.y >= 0.,
+            });
+        }
+        ways.extend([Way::Straight, Way::Round(-lift), Way::Round(lift)]);
+        let way = ways.into_iter().find(|&way| {
+            (1..24).all(|step| {
+                let e = step as f32 / 24.;
+                let mine = shrunk(at_with(traveller, way, e));
+                settled.iter().all(|&other| {
+                    travellers[other].way == Way::Fade
+                        || !mine.intersects(&shrunk(travellers[other].at(e)))
+                })
+            })
+        });
+        travellers[index].way = way.unwrap_or(Way::Fade);
+        settled.push(index);
+    }
+}
+
+fn at_with(traveller: &Traveller, way: Way, e: f32) -> Bounds<f32> {
+    let (across, down, lift) = way.at(e);
+    let (start, end) = (traveller.start.center(), traveller.end.center());
+    let width =
+        traveller.start.size.width + (traveller.end.size.width - traveller.start.size.width) * e;
+    let height =
+        traveller.start.size.height + (traveller.end.size.height - traveller.start.size.height) * e;
+    Bounds::new(
+        point(
+            start.x + (end.x - start.x) * across - width / 2.,
+            start.y + (end.y - start.y) * down + lift - height / 2.,
+        ),
+        size(width, height),
+    )
+}
+
+/// Boxes include the margin of the picture, which may touch.
+fn shrunk(bounds: Bounds<f32>) -> Bounds<f32> {
+    let by = |length: f32| (length * 0.12).min(3.);
+    let (x, y) = (by(bounds.size.width), by(bounds.size.height));
+    Bounds::new(
+        bounds.origin + point(x, y),
+        size(bounds.size.width - 2. * x, bounds.size.height - 2. * y),
+    )
+}
+
+/// A hairline from under each piece that moved to above where it now is.
+fn trails(
+    above: &Side,
+    target: &Side,
+    above_axis: Option<Bounds<f32>>,
+    target_axis: Option<Bounds<f32>>,
+    moves: &[(String, Vec<usize>, Vec<usize>)],
+    has_text_between: bool,
+    line_height: f32,
+) -> Vec<Vec<Point<f32>>> {
+    // What is only carried along with the whole row did not move.
+    let drift = {
+        let mut drifts = moves
+            .iter()
+            .filter_map(|(_, a, b)| {
+                Some(target.box_of(b)?.center().x - above.box_of(a)?.center().x)
+            })
+            .collect::<Vec<_>>();
+        drifts.sort_by(f32::total_cmp);
+        drifts.get(drifts.len() / 2).copied().unwrap_or(0.)
+    };
+    let drift = match (above_axis, target_axis) {
+        (Some(above), Some(target)) => target.center().x - above.center().x,
+        _ => drift,
+    };
+    let place = |side: &Side, axis: Option<Bounds<f32>>, signs: &[usize]| {
+        let around = side.box_of(signs)?;
+        let axis_of = axis.map(|axis| (axis.center().x, axis.center().y));
+        let is_right = axis_of.map(|(x, _)| around.center().x > x);
+        // Above the line of the row, on it or below it.
+        let level = axis_of.map(|(_, y)| {
+            if around.bottom() < y {
+                -1
+            } else if around.top() > y {
+                1
+            } else {
+                0
+            }
+        });
+        Some((around, is_right, level))
+    };
+    let mut trails = Vec::new();
+    let mut taken: Vec<Bounds<f32>> = Vec::new();
+    for (_, a, b) in moves {
+        let (Some(from), Some(to)) = (place(above, above_axis, a), place(target, target_axis, b))
+        else {
+            continue;
+        };
+        let is_over = from.1 != to.1;
+        let is_raised = from.2 != to.2;
+        let is_far = (to.0.center().x - from.0.center().x - drift).abs() > 1.2 * above.per_em;
+        if !(is_over || is_raised || is_far) {
+            continue;
+        }
+        // Pieces that went together have one line.
+        let is_told = taken.iter().any(|other| {
+            other.intersects(&to.0) || (other.center().x - to.0.center().x).abs() < 4.
+        });
+        if is_told {
+            continue;
+        }
+        taken.push(to.0);
+        let column = |side: &Side, around: Bounds<f32>| {
+            side.signs
+                .iter()
+                .map(|&sign| side.sign_box(sign))
+                .filter(|sign| sign.left() < around.right() && sign.right() > around.left())
+                .fold(around, |all, sign| all.union(&sign))
+        };
+        let start = point(from.0.center().x, column(above, from.0).bottom() + 2.);
+        let end = point(to.0.center().x, column(target, to.0).top() - 2.);
+        let highest = target
+            .box_of(&target.signs)
+            .map_or(end.y, |signs| signs.top() - 2.);
+        let points = if has_text_between {
+            // Only just above the row, with a small hook up where it came from.
+            let run = highest - line_height * 0.12;
+            rounded(&[
+                point(start.x, run - line_height * 0.18),
+                point(start.x, run),
+                point(end.x, run),
+                end,
+            ])
+        } else {
+            let lowest = above
+                .box_of(&above.signs)
+                .map_or(start.y, |signs| signs.bottom() + 2.);
+            let run = ((lowest + highest) / 2.).clamp(start.y.min(end.y), end.y.max(start.y));
+            rounded(&[start, point(start.x, run), point(end.x, run), end])
+        };
+        trails.push(points);
+    }
+    trails
+}
+
+/// The points of a line through `corners`, with each corner rounded.
+fn rounded(corners: &[Point<f32>]) -> Vec<Point<f32>> {
+    let mut points = Vec::new();
+    let Some((&first, rest)) = corners.split_first() else {
+        return points;
+    };
+    points.push(first);
+    let length = |a: Point<f32>, b: Point<f32>| (b.x - a.x).hypot(b.y - a.y);
+    let toward = |a: Point<f32>, b: Point<f32>, far: f32| {
+        let share = far / length(a, b).max(0.001);
+        point(a.x + (b.x - a.x) * share, a.y + (b.y - a.y) * share)
+    };
+    let mut before = first;
+    for (&corner, &after) in rest.iter().zip(rest.iter().skip(1)) {
+        let radius = (length(before, corner))
+            .min(length(corner, after) / 2.)
+            .min(10.);
+        let (from, to) = (
+            toward(corner, before, radius),
+            toward(corner, after, radius),
+        );
+        for step in 0..=8 {
+            let e = step as f32 / 8.;
+            let lerp =
+                |a: Point<f32>, b: Point<f32>| point(a.x + (b.x - a.x) * e, a.y + (b.y - a.y) * e);
+            points.push(lerp(lerp(from, corner), lerp(corner, to)));
+        }
+        before = corner;
+    }
+    if let Some(&last) = rest.last() {
+        points.push(last);
+    }
+    points
+}
+
+/// The first `share` of a line, by its length.
+fn part_of(points: &[Point<f32>], share: f32) -> Vec<Point<f32>> {
+    let length = |pair: &[Point<f32>]| (pair[1].x - pair[0].x).hypot(pair[1].y - pair[0].y);
+    let total: f32 = points.windows(2).map(length).sum();
+    let mut left = total * share.clamp(0., 1.);
+    let mut part = points.first().map_or_else(Vec::new, |&first| vec![first]);
+    for pair in points.windows(2) {
+        let long = length(pair);
+        if long >= left {
+            let along = left / long.max(0.001);
+            part.push(point(
+                pair[0].x + (pair[1].x - pair[0].x) * along,
+                pair[0].y + (pair[1].y - pair[0].y) * along,
+            ));
+            break;
+        }
+        left -= long;
+        part.push(pair[1]);
+    }
+    part
+}
+
+/// Pixels of the screen as the layout counts them.
+pub(crate) fn logical(bounds: Bounds<f32>, scale: f32) -> Bounds<Pixels> {
+    bounds.map(|value| px(value / scale))
+}
