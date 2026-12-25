@@ -494,12 +494,13 @@ fn start_next_row(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edi
     };
     let scroll = editor.scroll_position(cx);
     let inserted_at = replaced.start;
+    let replaced = MultiBufferOffset(replaced.start)..MultiBufferOffset(replaced.end);
+    let replaced_text = snapshot.text_for_range(replaced.clone()).collect();
 
     // Undo takes the row away in a step of its own, and not what was typed before it along.
     editor.finalize_last_transaction(cx);
     let transaction = editor.transact(window, cx, |editor, window, cx| {
-        let range = MultiBufferOffset(replaced.start)..MultiBufferOffset(replaced.end);
-        editor.edit([(range, inserted.clone())], cx);
+        editor.edit([(replaced, inserted.clone())], cx);
         let from = inserted_at + carried_at;
         let selected =
             MultiBufferOffset(from + written_over)..MultiBufferOffset(from + carried.len());
@@ -513,6 +514,10 @@ fn start_next_row(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edi
     editor.suspend_auto_surround();
 
     let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let Some(note) = editor.buffer().read(cx).as_singleton() else {
+        return true;
+    };
+    let version = note.read(cx).version();
     let from = inserted_at + carried_at;
     let Some(formula) = editor
         .addon_mut::<LivePreviewAddon>()
@@ -522,8 +527,11 @@ fn start_next_row(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edi
     };
     formula.motion.get_mut().scrolls_to_cursor = true;
     formula.carried = Some(Carried {
-        inserted: snapshot.anchor_after(MultiBufferOffset(inserted_at))
+        range: snapshot.anchor_after(MultiBufferOffset(inserted_at))
             ..snapshot.anchor_before(MultiBufferOffset(inserted_at + inserted.len())),
+        written: inserted,
+        replaced: replaced_text,
+        version,
         text_start: snapshot.anchor_before(MultiBufferOffset(from)),
         text: carried,
         transaction,

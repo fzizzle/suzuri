@@ -587,6 +587,84 @@ async fn test_enter_makes_a_derivation_of_one_formula(cx: &mut TestAppContext) {
     assert_eq!(now(&mut cx).map(|open| open.row), Some(1));
 }
 
+/// What another program does to the row that Enter made while nobody has written in it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Meanwhile {
+    Nothing,
+    AWordInTheFormula,
+    AWordInTheRow,
+    ABlankBesideTheRow,
+    /// Taken out and written again, so that the same is there in other letters.
+    TheSame,
+}
+
+#[gpui::test]
+async fn test_only_what_enter_wrote_is_taken_back(cx: &mut TestAppContext) {
+    use Meanwhile::*;
+    let mut cx = open(&note(DERIVATION), cx).await;
+    for (formula, behind) in [("Q = m c", "m c"), (DERIVATION, "2 c H")] {
+        for meanwhile in [
+            Nothing,
+            AWordInTheFormula,
+            AWordInTheRow,
+            ABlankBesideTheRow,
+            TheSame,
+        ] {
+            for is_step_gone in [false, true] {
+                let case = format!("{formula}: {meanwhile:?}, {is_step_gone}");
+                cx.set_state(&note(formula));
+                settle(&mut cx);
+                let before = text(&mut cx);
+                go_behind(behind, 0, &mut cx);
+                act(Newline, &mut cx);
+                let entered = text(&mut cx);
+                assert_ne!(entered, before, "{case}");
+                let row = entered.rfind(behind).expect("it is carried down");
+                let row = entered[..row].rfind('\n').expect("it is a line") + 1;
+                cx.update_buffer(|buffer, cx| {
+                    if is_step_gone {
+                        let step = buffer.peek_undo_stack().expect("Enter is a step");
+                        let step = step.transaction_id();
+                        buffer.forget_transaction(step);
+                    }
+                    let place = match meanwhile {
+                        Nothing => return,
+                        AWordInTheFormula => entered.find(behind).expect("it is there"),
+                        AWordInTheRow => entered.rfind(behind).expect("it is there"),
+                        ABlankBesideTheRow => row,
+                        TheSame => {
+                            let start = entered.rfind(behind).expect("it is there");
+                            buffer.edit([(start..start + behind.len(), "")], None, cx);
+                            buffer.edit([(start..start, behind)], None, cx);
+                            return;
+                        }
+                    };
+                    let word = if meanwhile == ABlankBesideTheRow {
+                        " "
+                    } else {
+                        "9 "
+                    };
+                    buffer.edit([(place..place, word)], None, cx);
+                });
+                draw(&mut cx);
+                let changed = text(&mut cx);
+                act(Cancel, &mut cx);
+                settle(&mut cx);
+                assert!(now(&mut cx).is_none(), "{case}");
+                let expected = match meanwhile {
+                    Nothing | TheSame => before,
+                    // It is in the row above, which Enter wrote only for a single formula.
+                    AWordInTheFormula if formula == DERIVATION => {
+                        before.replacen(behind, &format!("9 {behind}"), 1)
+                    }
+                    _ => changed,
+                };
+                assert_eq!(text(&mut cx), expected, "{case}");
+            }
+        }
+    }
+}
+
 #[gpui::test]
 async fn test_what_cannot_be_mapped_opens_as_before(cx: &mut TestAppContext) {
     let mut cx = open(&note(DERIVATION), cx).await;
