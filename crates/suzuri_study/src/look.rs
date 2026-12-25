@@ -12,7 +12,7 @@ use std::{
     path::Path,
     rc::Rc,
     sync::Arc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use editor::{Addon, Editor, EditorEvent, TextOverlayContext};
@@ -335,10 +335,12 @@ struct Former {
 }
 
 /// A figure that is read when first it is in sight of a look, and kept while the note stays as it
-/// is.
+/// is. It is read again when a look opens on it after the file was saved anew.
 struct Reading {
-    /// `None` while it is being read, or when it cannot be.
+    /// `None` until it is read, or when it cannot be.
     figure: Option<Arc<Figure>>,
+    /// When the file that was read had last been changed.
+    changed: Option<SystemTime>,
     _task: Task<()>,
 }
 
@@ -1002,7 +1004,8 @@ impl NoteStudy {
         }
     }
 
-    /// Reads the figures in sight that have not been read, away from the page's thread.
+    /// Reads the figures in sight that have not been read, or were saved since, away from the
+    /// page's thread. What was read before is shown until then.
     fn read_figures(&mut self, study: &Study, editor: &Entity<Editor>, cx: &mut Context<Self>) {
         let Some(file_system) = editor
             .read(cx)
@@ -1017,34 +1020,45 @@ impl NoteStudy {
             .filter_map(|name| name.fig.clone())
             .collect::<Vec<_>>();
         for figure in figures_on_page(editor, cx) {
-            let is_seen = figure.seen.intersects(&figure.picture);
-            if !is_seen || self.figures.contains_key(&figure.file) {
+            if !figure.seen.intersects(&figure.picture) {
                 continue;
             }
+            let reading = self
+                .figures
+                .entry(figure.file.clone())
+                .or_insert_with(|| Reading {
+                    figure: None,
+                    changed: None,
+                    _task: Task::ready(()),
+                });
+            let last = reading.changed;
             let read = cx.background_spawn({
                 let (file, ids, file_system) =
                     (figure.file.clone(), ids.clone(), file_system.clone());
                 async move {
+                    let metadata = file_system.metadata(&file).await.ok()??;
+                    let changed = metadata.mtime.timestamp_for_user();
+                    if last == Some(changed) {
+                        return None;
+                    }
                     let text = file_system.load(&file).await.ok()?;
-                    Some(Arc::new(figure::read(&text, &ids)))
+                    Some((changed, Arc::new(figure::read(&text, &ids))))
                 }
             });
-            let file = figure.file.clone();
-            let task = cx.spawn(async move |note, cx| {
-                let read = read.await;
+            let file = figure.file;
+            reading._task = cx.spawn(async move |note, cx| {
+                let Some((changed, read)) = read.await else {
+                    return;
+                };
                 note.update(cx, |note, cx| {
                     if let Some(reading) = note.figures.get_mut(&file) {
-                        reading.figure = read;
+                        reading.figure = Some(read);
+                        reading.changed = Some(changed);
                         note.redraw(cx);
                     }
                 })
                 .ok();
             });
-            let reading = Reading {
-                figure: None,
-                _task: task,
-            };
-            self.figures.insert(figure.file, reading);
         }
     }
 

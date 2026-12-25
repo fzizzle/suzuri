@@ -1082,6 +1082,41 @@ async fn the_part_of_the_figure_that_a_sign_speaks_of_is_lit(cx: &mut TestAppCon
     });
 }
 
+#[gpui::test]
+async fn a_figure_that_was_saved_anew_is_read_again(cx: &mut TestAppContext) {
+    let (mut desk, folder, figure) = open_block(cx).await;
+    // The first name is picked, and then the look ends.
+    let look = |desk: &mut Desk| {
+        desk.point_at_formula(0);
+        desk.look();
+        desk.press("tab");
+        desk.wait(600);
+        let lit = desk.drawn().into_iter().find_map(|stroke| match stroke {
+            Stroke::Sign { sprite, .. } if sprite.name.starts_with("study-figure:") => {
+                Some(sprite.name)
+            }
+            _ => None,
+        });
+        let note = desk.note();
+        let said = desk.cx.read(|cx| note.read(cx).said_at);
+        desk.up("space");
+        desk.wait(200);
+        let said = said.expect("the figure says it").center() - figure.origin;
+        (lit.expect("the part is lit"), said.x)
+    };
+    let first = look(&mut desk);
+    assert!((first.1 - px(90.)).abs() < px(2.), "{first:?}");
+    assert_eq!(look(&mut desk), first, "the file is as it was");
+
+    let moved = FIGURE.replace(r#"x="90""#, r#"x="210""#);
+    desk.file_system
+        .insert_file(folder.path().join("block.svg"), moved.into_bytes())
+        .await;
+    let after = look(&mut desk);
+    assert!((after.1 - px(210.)).abs() < px(2.), "{after:?}");
+    assert_ne!(after.0, first.0);
+}
+
 #[test]
 fn a_part_that_two_names_claim_is_quiet() {
     let name = |id: Option<&str>| crate::Name {
