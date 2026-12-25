@@ -826,6 +826,42 @@ async fn test_a_long_question_can_be_read_to_its_end(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_a_wrapped_question_hangs_under_its_words(cx: &mut TestAppContext) {
+    let words = "Compute how far it comes, and say what that has to do with the angle at \
+                 which it left the ground and with the speed it had there.";
+    let text = LIST.replace("Compute how far it comes.", words);
+    let (desk, cx) = Desk::new(&[("note.md", &text)], cx).await;
+    cx.simulate_resize(size(px(500.), px(600.)));
+    let note = desk.read("note.md", cx).await;
+    // The rows the question is drawn in: the first, and the one it goes on in.
+    let rows = |cx: &mut VisualTestContext| {
+        let shown = note.update(cx, |note, cx| note.display_text(cx));
+        let mut rows = shown.lines().skip_while(|row| !row.contains("Compute"));
+        let first = rows.next().expect("the question is drawn").to_owned();
+        let next = rows.next().expect("it is wrapped").to_owned();
+        (first, next)
+    };
+    let under_words = |(first, next): (String, String)| {
+        let mark = first.find("Compute").expect("its words");
+        let mark = first[..mark]
+            .chars()
+            .filter(|&character| character == ' ')
+            .count();
+        assert!(mark > 0, "{first:?}");
+        assert_eq!(
+            next.len() - next.trim_start().len(),
+            mark,
+            "{first:?} {next:?}"
+        );
+    };
+    under_words(rows(cx));
+    begin(cx);
+    tap("down", cx);
+    draw(cx);
+    under_words(rows(cx));
+}
+
+#[gpui::test]
 async fn test_the_stand_is_not_there_with_an_exam(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
     let note = desk.read("note.md", cx).await;

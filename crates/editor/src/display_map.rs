@@ -97,6 +97,9 @@ pub use invisibles::{is_invisible, is_wide_space, replacement};
 pub use row_layout::{RowSpace, RowsId}; // SUZURI
 pub use wrap_map::{WrapPoint, WrapRow, WrapSnapshot};
 
+/// SUZURI: What a concealment of nothing puts in its place, so that it has a column of its own.
+pub(crate) const UNSEEN: &str = "\u{200b}";
+
 use collections::{HashMap, HashSet, IndexSet};
 use gpui::{
     App, Context, Entity, EntityId, Font, HighlightStyle, Hsla, LineLayout, Pixels, UnderlineStyle,

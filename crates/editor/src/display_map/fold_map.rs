@@ -773,7 +773,7 @@ impl FoldMap {
                         // and `cc` lost a heading's hidden prefix. Keep concealments visually
                         // empty (the renderer draws nothing) but never zero-width.
                         let placeholder_text = if is_concealment && placeholder_text.is_empty() {
-                            SharedString::new_static("\u{200b}")
+                            SharedString::new_static(crate::display_map::UNSEEN)
                         } else {
                             placeholder_text
                         };

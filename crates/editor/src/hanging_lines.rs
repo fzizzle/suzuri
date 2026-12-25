@@ -55,3 +55,21 @@ pub(crate) fn indentation(
     };
     IndentAdjustment::ExtraColumns(columns.saturating_sub(leading_spaces as u32))
 }
+
+/// The indentation of the rows after the first of a line that is indented behind a concealment of
+/// nothing, as text off the page leaves at the start of the line after it. The wrapper takes it
+/// for the line's first letter, so the spaces after it are added here.
+pub(crate) fn behind_unseen(line: &str, adjustment: IndentAdjustment) -> IndentAdjustment {
+    let seen = line.trim_start_matches(crate::display_map::UNSEEN);
+    let spaces = (seen.len() - seen.trim_start_matches(' ').len()) as u32;
+    if seen.len() == line.len() || spaces == 0 {
+        return adjustment;
+    }
+    match adjustment {
+        IndentAdjustment::NoIndent => adjustment,
+        IndentAdjustment::SameIndent => IndentAdjustment::ExtraColumns(spaces),
+        IndentAdjustment::ExtraColumns(extra) => {
+            IndentAdjustment::ExtraColumns(extra.saturating_add(spaces))
+        }
+    }
+}
