@@ -406,3 +406,63 @@ async fn the_words_beside_come_back(cx: &mut TestAppContext) {
     desk.look_away();
     assert!(rows.iter().all(|row| desk.seen_of(*row) == (1., 1.)));
 }
+
+const CALLOUTS: &str = r"# A beam
+
+It lies on two walls and carries the same load on each metre.
+
+> [!tip] Over it
+> The walls share the load. They push back from below, and each of them takes one half of it.
+
+$$
+R = \frac{qL}{2}
+$$
+
+> [!warning] Under it
+> Only while the load is the same on each metre.
+>
+> So look at the load first.
+
+And here it ends.
+";
+
+impl Desk<'_> {
+    /// The colour that the last thing has which hides the page at this place.
+    fn cover_at(&mut self, at: Point<Pixels>) -> Option<Hsla> {
+        let scale = self.cx.update(|window, _| window.scale_factor());
+        let at = at.map(|value| value.as_f32() * scale);
+        let drawn = self.drawn().into_iter();
+        let covers = drawn.filter_map(|stroke| match stroke {
+            Stroke::Fill { bounds, color, .. } if color.a == 1. && bounds.contains(&at) => {
+                Some(color)
+            }
+            _ => None,
+        });
+        covers.last()
+    }
+}
+
+#[gpui::test]
+async fn a_callout_goes_with_its_colour(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, CALLOUTS, Some(BEAM_NAMES)).await;
+    let page = desk.cx.read(|cx| cx.theme().colors().editor_background);
+    let boxes = desk.boxes();
+    let formula = desk.formula(0);
+    assert_eq!(boxes.len(), 2);
+    assert!(boxes[0].bottom() < formula.top() && formula.bottom() < boxes[1].top());
+    desk.look_at(0);
+    let names = desk.named_at();
+    assert_eq!(above(&names, formula), [false, true, true]);
+    for tinted in &boxes {
+        assert!(names.iter().any(|name| name.intersects(tinted)));
+        for at in [
+            tinted.origin + point(px(3.), px(8.)),
+            tinted.center(),
+            tinted.bottom_right() - point(px(8.), px(3.)),
+        ] {
+            assert_eq!(desk.cover_at(at), Some(page), "{tinted:?} at {at:?}");
+        }
+    }
+    desk.look_away();
+    assert_eq!(desk.boxes(), boxes);
+}

@@ -1318,6 +1318,20 @@ impl Laid {
         clear: Option<Hole>,
     ) -> Vec<Stroke> {
         let covered = ramp(t, if is_still { STILL } else { COVER });
+        // What a box says steps aside with its colour. Only the boxes that hold the row stay, and
+        // those of the figure.
+        let kept = [
+            Some(self.row.center()),
+            clear.map(|hole| hole.bounds.center()),
+        ];
+        let boxes = boxes
+            .iter()
+            .filter(|one| {
+                let mut kept = kept.iter().flatten();
+                kept.any(|at| one.bounds.contains(&at.map(|value| px(value / self.scale))))
+            })
+            .copied()
+            .collect::<Vec<_>>();
         let mut strokes = Vec::new();
         for side in &self.sides {
             // The ground of the boxes around the row goes on under the last name, or over it.
@@ -1344,7 +1358,7 @@ impl Laid {
             };
             strokes.extend(paint::cover(
                 &side.covers,
-                boxes,
+                &boxes,
                 self.scale,
                 page,
                 covered,
