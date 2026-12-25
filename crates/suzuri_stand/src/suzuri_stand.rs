@@ -7,6 +7,7 @@
 //!
 //! [`PageLayer`]: markdown_live_preview::PageLayer
 
+mod book;
 mod draw;
 mod fit;
 mod motion;

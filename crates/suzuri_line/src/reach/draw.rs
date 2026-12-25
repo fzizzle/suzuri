@@ -17,7 +17,7 @@ use gpui::{
     IntoElement as _, ParentElement as _, Pixels, Point, SharedString, Size, Styled as _, Window,
     div, point, px, size,
 };
-use markdown_live_preview::{FormulaText, PieceInk, TextColumn, text_column};
+use markdown_live_preview::{FormulaText, PieceInk, TextColumn, picture_source, text_column};
 use theme::ActiveTheme as _;
 use ui::prelude::FluentBuilder as _;
 
@@ -250,7 +250,11 @@ pub fn draw(
             let Some(book) = book.as_ref().filter(|_| !is_covered) else {
                 continue;
             };
-            let drawn = scene.book(book, area, book_scrolled, now, window, cx);
+            let picture = book
+                .drawing
+                .as_ref()
+                .map(|file| picture_source(&editor, file, cx));
+            let drawn = scene.book(book, picture, area, book_scrolled, now, window, cx);
             ("within-reach-book", drawn)
         } else {
             let Some(sheet) = &sheet else { continue };

@@ -1,0 +1,96 @@
+//! The pictures that a formula book keeps its formulas as, for what a step needs from it.
+
+use std::{collections::HashMap, ops::Range, path::PathBuf};
+
+use editor::Editor;
+use gpui::{App, Entity, Task};
+use markdown_live_preview::{LinkedFile, find_linked_file, find_picture_of, only_picture};
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+
+use crate::needs::book_links;
+
+/// For each link of the second file into a book, the picture that stands there for the formula.
+pub(crate) fn find_pictures(
+    note: &Entity<Editor>,
+    file: &str,
+    cx: &mut App,
+) -> Task<HashMap<String, PathBuf>> {
+    let links = book_links(file);
+    let project = note.read(cx).project().cloned();
+    let Some(fs) = project.map(|project| project.read(cx).fs().clone()) else {
+        return Task::ready(HashMap::new());
+    };
+    let note = note.clone();
+    cx.spawn(async move |cx| {
+        let mut pictures = HashMap::new();
+        for link in links {
+            let Some((name, heading)) = link.split_once('#') else {
+                continue;
+            };
+            let name = LinkedFile::Note(name.to_string());
+            let Some(book) = cx.update(|cx| find_linked_file(&note, name, cx)).await else {
+                continue;
+            };
+            let Ok(text) = fs.load(&book).await else {
+                continue;
+            };
+            // In "Book#Chapter#Section" the last one is meant.
+            let heading = heading.rsplit('#').next().unwrap_or(heading);
+            let Some(picture) =
+                section(&text, heading).and_then(|section| only_picture(text.get(section)?))
+            else {
+                continue;
+            };
+            let found = cx.update(|cx| find_picture_of(&note, &book, &picture, cx));
+            if let Some(file) = found.await {
+                pictures.insert(link, file);
+            }
+        }
+        pictures
+    })
+}
+
+/// What stands under a heading, up to the next one that is not smaller. None if no heading is
+/// called that, or two are.
+fn section(book: &str, heading: &str) -> Option<Range<usize>> {
+    let key = |title: &str| {
+        title
+            .chars()
+            .filter(|character| character.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect::<String>()
+    };
+    let mut headings = Vec::new();
+    let mut title = None;
+    let options = Options::ENABLE_MATH | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
+    for (event, range) in Parser::new_ext(book, options).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Heading { level, .. }) => {
+                title = Some(String::new());
+                headings.push((level, range, String::new()));
+            }
+            Event::Text(text) | Event::Code(text) | Event::InlineMath(text) => {
+                if let Some(title) = &mut title {
+                    title.push_str(&text);
+                }
+            }
+            Event::End(TagEnd::Heading(_)) => {
+                if let (Some(title), Some(last)) = (title.take(), headings.last_mut()) {
+                    last.2 = key(&title);
+                }
+            }
+            _ => {}
+        }
+    }
+    let wanted = key(heading);
+    let mut named = headings
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, _, title))| !wanted.is_empty() && *title == wanted);
+    let (index, (level, range, _)) = named.next().filter(|_| named.next().is_none())?;
+    let end = headings[index + 1..]
+        .iter()
+        .find(|(next, _, _)| next <= level)
+        .map_or(book.len(), |(_, next, _)| next.start);
+    Some(range.end..end)
+}

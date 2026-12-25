@@ -37,7 +37,7 @@ const NOTE: &str = indoc! {r"
 
 fn captions(file: serde_json::Value) -> Vec<Vec<(String, bool)>> {
     let exercise = exercises(NOTE).remove(0);
-    needs(NOTE, &file.to_string(), &exercise)
+    needs(NOTE, &file.to_string(), &exercise, &Default::default())
         .into_iter()
         .map(|needs| {
             let needs = needs.into_iter();
@@ -140,7 +140,7 @@ fn test_a_result_in_a_box_is_the_result() {
         );
         let file = json!({ "list": ["u  movement", "v  twice it"] });
         let exercise = exercises(&note).remove(0);
-        let needs = needs(&note, &file.to_string(), &exercise);
+        let needs = needs(&note, &file.to_string(), &exercise, &Default::default());
         let third = needs[2]
             .iter()
             .map(|need| (need.caption.as_str(), need.content.clone()))
@@ -205,7 +205,7 @@ fn taken(uses: serde_json::Value, step: usize) -> Vec<(String, NeedContent, bool
     let file = json!({ "uses": uses }).to_string();
     let needs = exercises(TAKEN)
         .iter()
-        .flat_map(|exercise| needs(TAKEN, &file, exercise))
+        .flat_map(|exercise| needs(TAKEN, &file, exercise, &Default::default()))
         .nth(step - 1)
         .expect("the step");
     needs
@@ -318,12 +318,40 @@ fn test_what_says_a_boxed_result_comes_with_it() {
         { "at": "Take the law:" },
     ] }] });
     let exercise = exercises(note).remove(0);
-    let needs = needs(note, &file.to_string(), &exercise);
+    let needs = needs(note, &file.to_string(), &exercise, &Default::default());
     assert_eq!(
         needs[1]
             .iter()
             .map(|need| need.with_result)
             .collect::<Vec<_>>(),
         [true]
+    );
+}
+
+#[test]
+fn test_a_picture_of_the_book_stands_in_for_the_formula() {
+    let file = json!({ "beside": [
+        { "at": "Spread the force:", "book": "Book#2. Stress", "formula": r"\sigma = N / A" },
+    ] });
+    let exercise = exercises(NOTE).remove(0);
+    let of = |pictures: &[(&str, &str)]| {
+        let pictures = pictures
+            .iter()
+            .map(|(link, file)| (link.to_string(), file.into()))
+            .collect();
+        needs(NOTE, &file.to_string(), &exercise, &pictures)
+            .into_iter()
+            .flatten()
+            .map(|need| (need.caption, need.content))
+            .collect::<Vec<_>>()
+    };
+    let caption = "2. Stress".to_string();
+    assert_eq!(
+        of(&[("Book#2. Stress", "stress.svg")]),
+        [(caption.clone(), NeedContent::Picture("stress.svg".into()))]
+    );
+    assert_eq!(
+        of(&[]),
+        [(caption, NeedContent::Formula(r"\sigma = N / A".into()))]
     );
 }

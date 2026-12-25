@@ -19,7 +19,7 @@ use gpui::{
 use language::Selection;
 use markdown_live_preview::{
     LayerElements, LayerOwner, LinkedFile, MeantBy, PageLayer, RowLine, Thing, bounds_of,
-    covered_from, find_linked_file, lay_sheet, leave_table_cell, lift_sheet,
+    covered_from, find_linked_file, lay_sheet, leave_table_cell, lift_sheet, picture_source,
     reading::{is_reading, read, show_text},
     row_meant, set_layer_formulas, set_page_layer, thing_containing, thing_of_attention,
 };
@@ -28,6 +28,7 @@ use util::ResultExt as _;
 use workspace::{Toast, Workspace, notifications::NotificationId};
 
 use crate::{
+    book,
     draw::{Drawn, StepTexts},
     fit::Fit,
     motion::{Tween, UNSEEN},
@@ -457,16 +458,22 @@ impl Stand {
         let buffer = editor.buffer().read(cx).as_singleton()?;
         let path = buffer.read(cx).file()?.as_local()?.abs_path(cx);
         let fs = editor.project()?.read(cx).fs().clone();
+        let note = note.clone();
         Some(cx.spawn(async move |stand, cx| {
             // Most notes have none.
             let Ok(file) = fs.load(&path.with_extension("study")).await else {
                 return;
             };
+            let Ok(pictures) = stand.update(cx, |_, cx| book::find_pictures(&note, &file, cx))
+            else {
+                return;
+            };
+            let pictures = pictures.await;
             stand
                 .update(cx, |stand, cx| {
-                    let needs = needs(&text, &file, &stand.exercise);
+                    let needs = needs(&text, &file, &stand.exercise, &pictures);
                     for (texts, needs) in stand.texts.iter_mut().zip(needs) {
-                        texts.set_needs(needs);
+                        texts.set_needs(needs, |file| picture_source(&note, file, cx));
                     }
                     stand.fit = None;
                     stand.ask_for_formulas(cx);

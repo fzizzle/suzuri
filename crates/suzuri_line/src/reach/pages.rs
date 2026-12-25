@@ -1,10 +1,15 @@
 //! What is drawn of a note and of its formula book beside a line, cut into pieces that are ready to
 //! be laid out in another measure.
 
-use std::{path::Path, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use gpui::SharedString;
-use markdown_live_preview::{FormulaOnPage, FormulaText, FoundPiece, Lights, TextPart};
+use markdown_live_preview::{
+    FormulaOnPage, FormulaText, FoundPiece, Lights, TextPart, only_picture,
+};
 use suzuri_study::Study;
 
 use super::{
@@ -72,6 +77,10 @@ pub struct BookPage {
     pub whence: SharedString,
     pub above: Vec<Piece>,
     pub place: Line,
+    /// The picture that the book keeps the formula as, by its name there. `place` is empty then.
+    pub picture: Option<String>,
+    /// The file of that picture, once it has been found.
+    pub drawing: Option<PathBuf>,
     pub callout: Option<Callout>,
     /// What the parts of the formula are called.
     pub parts: Vec<FormulaText>,
@@ -155,6 +164,10 @@ impl BookPage {
             Some(number) => format!("{}, {number}", note.name),
             None => note.name.clone(),
         };
+        let source = note.text.get(block.range.clone())?;
+        let picture = (block.kind == Kind::Other)
+            .then(|| only_picture(source))
+            .flatten();
         let marked = marked(study, block, None);
         let parts = marked.as_ref().map(Marked::parts).unwrap_or_default();
         // A place that is a heading goes on to the end of its section.
@@ -163,12 +176,17 @@ impl BookPage {
         Some(Self {
             path: note.path.clone(),
             start: block.range.start,
-            source: note.text.get(block.range.clone())?.to_string(),
+            source: source.to_string(),
             whence: whence.into(),
             above: above(&note.text, blocks, chapter, at, |index| {
                 over.contains(&index)
             }),
-            place: Line::new(&note.text, block, marked.as_ref(), &parts),
+            place: match picture {
+                Some(_) => Line::Piece(words("")),
+                None => Line::new(&note.text, block, marked.as_ref(), &parts),
+            },
+            picture,
+            drawing: None,
             callout: callout(blocks, block),
             line: own.and_then(|own| own.typeset(&parts)),
             parts: parts.iter().map(|part| text(&part.means)).collect(),

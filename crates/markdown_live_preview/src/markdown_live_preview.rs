@@ -57,6 +57,7 @@ use aim::{DrawnFormula, OnFormulaPress, PressedSign};
 pub use ask_again::{AskMeLater, LineMark};
 use before_edit::SourceForCommand;
 use beside::Beside;
+pub use book_picture::only_picture;
 use callout_title::CalloutTitle;
 use column::TextRoom;
 pub use formula_text::{
@@ -66,7 +67,7 @@ pub use formula_text::{
 pub use found_piece::{FoundPiece, Lights, PieceFormulas, PieceInk, drawn_line};
 pub use frames_page::{ExportedPage, brackets_on_paper, words_on_paper};
 use note_files::OpenIn;
-pub use note_files::{LinkedFile, find_linked_file};
+pub use note_files::{LinkedFile, find_linked_file, find_picture_of};
 pub use page::{
     BookStep, FigureOnPage, FormulaOnPage, TextOnPage, Thing, ThingKind, TintedBox, book_step,
     bounds_of, evening_line, evening_line_at, evening_line_bounds, figures_on_page,
@@ -15360,6 +15361,7 @@ mod aim;
 mod ask_again;
 mod before_edit;
 mod beside;
+mod book_picture;
 mod callout_title;
 mod column;
 mod comments;
