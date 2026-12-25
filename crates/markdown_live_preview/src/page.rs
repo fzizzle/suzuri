@@ -117,6 +117,20 @@ pub fn thing_nearest(editor: &Entity<Editor>, window_y: Pixels, cx: &App) -> Opt
         .map(|(thing, _, _)| thing)
 }
 
+/// All that was drawn, each with the part of it that is in sight. A derivation is there row by row.
+pub fn things_on_page(editor: &Entity<Editor>, cx: &App) -> Vec<(Thing, Bounds<Pixels>)> {
+    let Some(page) = Page::new(editor, cx) else {
+        return Vec::new();
+    };
+    let things = page.things_on_screen().into_iter();
+    things
+        .filter_map(|thing| {
+            let bounds = page.visible_bounds(&thing)?;
+            Some((thing, bounds))
+        })
+        .collect()
+}
+
 /// What the reader is at: the selected picture, else the table with the
 /// selected cell, else what the cursor is in or the selection covers. A note
 /// that is read shows no cursor, so there it is the chosen row, or what is selected

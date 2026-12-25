@@ -383,6 +383,52 @@ $$
 And that is all.
 ";
 
+    /// What no name reaches stays, on the page and in a box around the row.
+    const LONG_PAGE: &str = r"# A shelf between two walls
+
+The shelf lies on two brackets, one at each wall.
+
+> [!tip] Far above
+> Neither bracket is nearer to the books than the other.
+
+It carries books along all of its length, about as many on each metre as on the next.
+
+So each of them carries half.
+
+$$
+R = \frac{qL}{2}
+$$
+
+A board on its edge bends far less than the same board laid flat, although it is no heavier.
+
+$$
+\begin{aligned}
+c &= d \\
+e &= f \\
+a &= b c \\
+g &= h \\
+i &= j
+\end{aligned}
+$$
+
+> [!note] In a box
+> What counts is how high it stands, and that three times over.
+>
+> $$
+> I = \frac{b h^3}{12}
+> $$
+>
+> The first line under it says how wide the board is.
+>
+> The second one says how high it is.
+>
+> The third one says that this is all.
+>
+> The fourth one is far from the row.
+
+What is left is shared out once more.
+";
+
     /// Rows close to each other, with marks over their signs.
     const DOTS: &str = r"# A board that swings
 
@@ -679,6 +725,7 @@ $$
                 ["two-lines", "three-lines"].as_slice(),
             ),
             (BOXES, SHELF_NAMES, &["boxes"]),
+            (LONG_PAGE, SHELF_NAMES, &["long", "among", "in-a-box"]),
         ] {
             let mut desk = Desk::open(theme, width, note, study, folder)?;
             for (formula, name) in names.iter().enumerate() {
