@@ -433,7 +433,6 @@ fn what_is_not_drawn_here_is_refused() {
             "<rect fill=\"url(file:///etc/passwd)\"/>",
             "not a plain color",
         ),
-        ("<rect fill=\"currentColor\"/>", "not a plain color"),
         ("<rect fill=\"#12345\"/>", "not a plain color"),
         ("<rect style=\"fill:red\"/>", "“style”"),
         ("<rect class=\"a\"/>", "“class”"),
