@@ -7,6 +7,7 @@
 //! surface. hayro text-extraction support comes from the same author's
 //! hayro fork.
 
+pub mod lamp_pictures;
 mod page_image;
 mod pdf_item;
 mod pdf_renderer;
@@ -1002,7 +1003,7 @@ impl PdfViewer {
         dimensions: &PageDimensions,
         container_width: f32,
         in_view: bool,
-        cx: &App,
+        cx: &mut App,
     ) -> AnyElement {
         let fit_scale = if dimensions.width > 0.0 {
             container_width / dimensions.width
@@ -1012,23 +1013,32 @@ impl PdfViewer {
         let scale = fit_scale * self.zoom_level;
         let display_width = px(dimensions.width * scale);
         let display_height = px(dimensions.height * scale);
+        let paper = lamp_pictures::sheet_paper(cx);
+        let rim = lamp_pictures::sheet_rim(cx).unwrap_or_else(|| cx.theme().colors().border);
 
         let page_content = if let Some((_scale, image)) = self.rendered_pages.get(&index) {
-            img(image.clone())
-                .id(("pdf-page", index))
-                .w(display_width)
-                .h(display_height)
-                .into_any_element()
+            let resolved = lamp_pictures::resolve(image, cx);
+            if let Some(image) = resolved.image {
+                img(image)
+                    .id(("pdf-page", index))
+                    .w(display_width)
+                    .h(display_height)
+                    .opacity(resolved.opacity)
+                    .into_any_element()
+            } else {
+                div()
+                    .id(("pdf-page-mapping", index))
+                    .w(display_width)
+                    .h(display_height)
+                    .bg(paper)
+                    .into_any_element()
+            }
         } else {
             div()
                 .id(("pdf-page-placeholder", index))
                 .w(display_width)
                 .h(display_height)
-                // Rendered pages arrive white (hayro rasterises onto WHITE),
-                // so the placeholder is white too, not a theme colour: it is
-                // standing in for a sheet of paper, and on the grey canvas it
-                // should read as one.
-                .bg(gpui::white())
+                .bg(paper)
                 .flex()
                 .justify_center()
                 .items_center()
@@ -1051,8 +1061,9 @@ impl PdfViewer {
             .relative()
             .w(display_width)
             .h(display_height)
+            .bg(paper)
             // Word/Preview-style page framing: the scroll container paints a
-            // grey canvas, so each white page reads as a sheet of paper and
+            // grey canvas, so each page reads as a sheet of paper and
             // the gaps between pages read as breaks. The shadow lifts the
             // page off the canvas; the hairline crisps its edge.
             .shadow_md()
@@ -1083,7 +1094,7 @@ impl PdfViewer {
                     .absolute()
                     .inset_0()
                     .border_1()
-                    .border_color(cx.theme().colors().border),
+                    .border_color(rim),
             )
             .into_any_element()
     }
