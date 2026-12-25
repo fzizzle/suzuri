@@ -3058,6 +3058,10 @@ impl GitStore {
                 })
             })
             .unwrap_or(false);
+        if !is_trusted {
+            // Its hooks, ssh command, credential helpers and external diff stay off.
+            TrustedWorktrees::hold_back(&self.worktree_store, repository.worktree_id, cx);
+        }
 
         let id = RepositoryId(next_repository_id.fetch_add(1, atomic::Ordering::Release));
         let git_store = cx.weak_entity();

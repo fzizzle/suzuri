@@ -1154,8 +1154,11 @@ impl Item for Editor {
     }
 
     // SUZURI
-    fn give_up_unsaved(&mut self, cx: &mut Context<Self>) {
+    fn give_up_unsaved(&mut self, is_thrown_away: bool, cx: &mut Context<Self>) {
         if let Some(buffer) = self.buffer.read(cx).as_singleton() {
+            if is_thrown_away {
+                buffer.update(cx, |buffer, _| buffer.give_up_unsaved());
+            }
             let workspace_id = self.workspace.as_ref().and_then(|(_, id)| *id);
             crate::unsaved::give_up(cx.entity_id(), &buffer, workspace_id, cx);
         }

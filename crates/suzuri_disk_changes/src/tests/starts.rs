@@ -314,6 +314,7 @@ async fn what_is_closed_without_saving_stays_gone(cx: &mut TestAppContext) {
         closed.await.unwrap();
         wait(SETTLED, &window);
     }
+    assert_eq!(kept_lines(&window), []);
     let saved = quit(&workspace, &mut window).await;
     program.start(Start::Folder, &saved, cx).await;
     for words in [MINE, PAGE] {
@@ -321,9 +322,126 @@ async fn what_is_closed_without_saving_stays_gone(cx: &mut TestAppContext) {
     }
     let (store, fs) = cx.update(|cx| KeptVersions::store(cx)).unwrap();
     let note = path!("/notes/note.md").as_ref();
-    for kept in store.versions(fs.as_ref(), note).await.unwrap() {
-        assert_ne!(kept.why(), Some(Why::NotOpened));
+    assert_eq!(store.versions(fs.as_ref(), note).await.unwrap(), []);
+}
+
+#[gpui::test]
+async fn discarding_several_notes_says_nothing_and_keeps_nothing(cx: &mut TestAppContext) {
+    let program = Program::new(cx).await;
+    let (workspace, mut window) = program.open(&[path!("/notes")], cx).await;
+    let other = open_file(&workspace, path!("/notes/other.md"), &mut window).await;
+    write(&other, "Second.", OTHER, &mut window);
+    let note = open_file(&workspace, path!("/notes/note.md"), &mut window).await;
+    write(&note, "First.", MINE, &mut window);
+    wait(SETTLED, &window);
+
+    let pane = workspace.read_with(&window, |workspace, _| workspace.active_pane().clone());
+    let closed = pane.update_in(&mut window, |pane, window, cx| {
+        pane.close_items(window, cx, SaveIntent::Close, &|_| true)
+    });
+    window.run_until_parked();
+    window.simulate_prompt_answer("Discard all");
+    closed.await.unwrap();
+    wait(SETTLED, &window);
+
+    assert_eq!(kept_lines(&window), []);
+    let (store, fs) = cx.update(|cx| KeptVersions::store(cx)).unwrap();
+    for path in [path!("/notes/note.md"), path!("/notes/other.md")] {
+        let versions = store.versions(fs.as_ref(), path.as_ref()).await.unwrap();
+        assert_eq!(versions, []);
     }
+}
+
+#[gpui::test]
+async fn discarding_a_tab_that_came_back_says_nothing(cx: &mut TestAppContext) {
+    let program = Program::new(cx).await;
+    let (workspace, mut window) = program.open(&[path!("/notes")], cx).await;
+    let note = open_file(&workspace, path!("/notes/note.md"), &mut window).await;
+    write(&note, "First.", MINE, &mut window);
+    let saved = quit(&workspace, &mut window).await;
+    program.start(Start::Folder, &saved, cx).await;
+    assert!(is_on_a_page(MINE, cx));
+
+    let window = cx.windows()[0].downcast::<MultiWorkspace>().unwrap();
+    let mut window = VisualTestContext::from_window(window.into(), cx);
+    let workspace = window.update(|window, cx| {
+        let window = window.root::<MultiWorkspace>().unwrap().unwrap();
+        window.read(cx).workspace().clone()
+    });
+    let pane = workspace.read_with(&window, |workspace, _| workspace.active_pane().clone());
+    let closed = pane.update_in(&mut window, |pane, window, cx| {
+        let note = pane.active_item().unwrap().item_id();
+        pane.close_item_by_id(note, SaveIntent::Close, window, cx)
+    });
+    window.run_until_parked();
+    window.simulate_prompt_answer("Don't Save");
+    closed.await.unwrap();
+    wait(SETTLED, &window);
+
+    assert_eq!(kept_lines(&window), []);
+    let (store, fs) = cx.update(|cx| KeptVersions::store(cx)).unwrap();
+    let note = path!("/notes/note.md").as_ref();
+    assert_eq!(store.versions(fs.as_ref(), note).await.unwrap(), []);
+}
+
+#[gpui::test]
+async fn text_changed_by_another_program_is_still_kept_after_discarding(cx: &mut TestAppContext) {
+    let program = Program::new(cx).await;
+    let (workspace, mut window) = program.open(&[path!("/notes")], cx).await;
+    let note = open_file(&workspace, path!("/notes/note.md"), &mut window).await;
+    write(&note, "First.", MINE, &mut window);
+    let pane = workspace.read_with(&window, |workspace, _| workspace.active_pane().clone());
+    let closed = pane.update_in(&mut window, |pane, window, cx| {
+        pane.close_item_by_id(note.entity_id(), SaveIntent::Close, window, cx)
+    });
+    window.run_until_parked();
+    // While the question is there, another program writes over a saved paragraph.
+    program
+        .fs
+        .save(
+            path!("/notes/note.md").as_ref(),
+            &NOTE.replace("Second.", "Theirs.").as_str().into(),
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    window.simulate_prompt_answer("Don't Save");
+    closed.await.unwrap();
+    wait(SETTLED, &window);
+
+    let (store, fs) = cx.update(|cx| KeptVersions::store(cx)).unwrap();
+    let path = path!("/notes/note.md").as_ref();
+    let kept = store.versions(fs.as_ref(), path).await.unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(fs.load(&kept[0].path).await.unwrap(), NOTE);
+    let lines = kept_lines(&window);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].why(), Some(Why::GaveWay));
+}
+
+/// The tab that was closed said nothing about the other one, which shows the same note.
+#[gpui::test]
+async fn discarding_one_of_two_tabs_of_a_note_keeps_the_text(cx: &mut TestAppContext) {
+    let program = Program::new(cx).await;
+    let (workspace, mut window) = program.open(&[path!("/notes")], cx).await;
+    let note = open_file(&workspace, path!("/notes/note.md"), &mut window).await;
+    write(&note, "First.", MINE, &mut window);
+    let pane = workspace.read_with(&window, |workspace, _| workspace.active_pane().clone());
+    workspace
+        .update_in(&mut window, |workspace, window, cx| {
+            workspace.split_and_clone(pane.clone(), workspace::SplitDirection::Right, window, cx)
+        })
+        .await
+        .unwrap();
+    wait(SETTLED, &window);
+
+    let closed = pane.update_in(&mut window, |pane, window, cx| {
+        pane.close_item_by_id(note.entity_id(), SaveIntent::Skip, window, cx)
+    });
+    closed.await.unwrap();
+    wait(SETTLED, &window);
+
+    assert!(program.is_in_a_kept_version(MINE, cx).await);
 }
 
 /// How a note is left right after its last letters.

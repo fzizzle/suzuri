@@ -2083,7 +2083,7 @@ impl Pane {
                             should_close = matches!(answer.await, Ok(1));
                             // SUZURI
                             if should_close {
-                                cx.update(|_window, cx| item_to_close.give_up_unsaved(cx))?;
+                                cx.update(|_window, cx| item_to_close.give_up_unsaved(false, cx))?;
                             }
                         }
                     }
@@ -2093,7 +2093,7 @@ impl Pane {
                 if should_close {
                     // SUZURI: what is not saved here is in another tab.
                     if !should_save {
-                        cx.update(|_window, cx| item_to_close.give_up_unsaved(cx))?;
+                        cx.update(|_window, cx| item_to_close.give_up_unsaved(false, cx))?;
                     }
                     pane.update_in(cx, |pane, window, cx| {
                         pane.remove_item(item_to_close.item_id(), false, true, window, cx);
@@ -2282,10 +2282,17 @@ impl Pane {
 
         let path_style = project.read_with(cx, |project, cx| project.path_style(cx));
         if save_intent == SaveIntent::Skip {
-            cx.update(|_window, cx| item.give_up_unsaved(cx))?; // SUZURI
             let is_saveable_singleton = cx.update(|_window, cx| {
                 item.can_save(cx) && item.buffer_kind(cx) == ItemBufferKind::Singleton
             })?;
+            // SUZURI: begin. In another tab too, the text was perhaps not meant, so it is kept.
+            let workspace = pane.read_with(cx, |pane, _| pane.workspace.clone());
+            let is_in_another_tab = workspace.update(cx, |workspace, cx| {
+                Self::skip_save_on_close(item, workspace, cx)
+            });
+            let is_thrown_away = is_saveable_singleton && !is_in_another_tab.unwrap_or(true);
+            cx.update(|_window, cx| item.give_up_unsaved(is_thrown_away, cx))?;
+            // SUZURI: end
             if is_saveable_singleton {
                 pane.update_in(cx, |_, window, cx| item.reload(project, window, cx))?
                     .await
@@ -2383,7 +2390,7 @@ impl Pane {
                         .await?
                     }
                     Ok(1) => {
-                        cx.update(|_window, cx| item.give_up_unsaved(cx))?; // SUZURI
+                        cx.update(|_window, cx| item.give_up_unsaved(false, cx))?; // SUZURI
                         pane.update_in(cx, |pane, window, cx| {
                             pane.remove_item(item.item_id(), false, true, window, cx)
                         })?;
@@ -2477,14 +2484,15 @@ impl Pane {
                             Ok(0) => {}
                             Ok(1) => {
                                 // Don't save this file - reload from disk to discard changes
-                                cx.update(|_window, cx| item.give_up_unsaved(cx))?; // SUZURI
+                                let is_reloaded = can_save && is_singleton;
+                                cx.update(|_window, cx| item.give_up_unsaved(is_reloaded, cx))?; // SUZURI
                                 pane.update_in(cx, |pane, _, cx| {
                                     if pane.is_tab_pinned(item_ix) && !item.can_save(cx) {
                                         pane.pinned_tab_count -= 1;
                                     }
                                 })
                                 .log_err();
-                                if can_save && is_singleton {
+                                if is_reloaded {
                                     pane.update_in(cx, |_, window, cx| {
                                         item.reload(project.clone(), window, cx)
                                     })?

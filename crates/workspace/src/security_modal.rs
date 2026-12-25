@@ -741,4 +741,295 @@ mod tests {
             );
         }
     }
+
+    /// When the window opens by itself. Tests open a folder as the app does: they ask for it unasked.
+    mod unasked {
+        use std::{
+            any::Any,
+            cell::Cell,
+            path::{Path, PathBuf},
+            rc::Rc,
+            sync::Arc,
+        };
+
+        use fs::{FakeFs, Fs};
+        use futures::{FutureExt as _, StreamExt as _};
+        use gpui::{
+            AnyElement, Entity, FocusHandle, Subscription, TestAppContext, VisualTestContext,
+        };
+        use language::{FakeLspAdapter, markdown_lang, rust_lang};
+        use project::{Project, project_settings::ProjectSettings, trusted_worktrees::*};
+        use serde_json::{Value, json};
+        use settings::{Settings as _, SettingsLocation, SettingsStore};
+        use ui::{App, IntoElement as _, Window};
+        use ui_input::{ErasedEditor, ErasedEditorEvent};
+        use util::{path, rel_path::RelPath};
+
+        use crate::{
+            MultiWorkspace, SERIALIZATION_THROTTLE_TIME, Workspace, WorkspaceDb,
+            security_modal::SecurityModal,
+        };
+
+        const SETTINGS: &str = r#"{
+            "lsp": { "rust-analyzer": { "binary": { "path": "/bin/anything" } } },
+            "context_servers": { "anything": { "command": "/bin/anything", "args": [] } }
+        }"#;
+
+        /// The window holds a text field, and the real editor cannot be had in this crate.
+        struct NoEditor(FocusHandle);
+
+        impl ErasedEditor for NoEditor {
+            fn text(&self, _: &App) -> String {
+                String::new()
+            }
+            fn set_text(&self, _: &str, _: &mut Window, _: &mut App) {}
+            fn clear(&self, _: &mut Window, _: &mut App) {}
+            fn set_placeholder_text(&self, _: &str, _: &mut Window, _: &mut App) {}
+            fn move_selection_to_end(&self, _: &mut Window, _: &mut App) {}
+            fn select_all(&self, _: &mut Window, _: &mut App) {}
+            fn set_masked(&self, _: bool, _: &mut Window, _: &mut App) {}
+            fn set_read_only(&self, _: bool, _: &mut App) {}
+            fn set_multiline(&self, _: Option<usize>, _: &mut Window, _: &mut App) {}
+            fn focus_handle(&self, _: &App) -> FocusHandle {
+                self.0.clone()
+            }
+            fn subscribe(
+                &self,
+                _: Box<dyn FnMut(ErasedEditorEvent, &mut Window, &mut App) + 'static>,
+                _: &mut Window,
+                _: &mut App,
+            ) -> Subscription {
+                Subscription::new(|| {})
+            }
+            fn render(&self, _: &mut Window, _: &App) -> AnyElement {
+                gpui::Empty.into_any_element()
+            }
+            fn as_any(&self) -> &dyn Any {
+                self
+            }
+        }
+
+        fn init_test(cx: &mut TestAppContext) -> Arc<FakeFs> {
+            ui_input::ERASED_EDITOR_FACTORY
+                .get_or_init(|| |_, cx| Arc::new(NoEditor(cx.focus_handle())));
+            let fs = FakeFs::new(cx.executor());
+            cx.update(|cx| {
+                let settings_store = SettingsStore::test(cx);
+                cx.set_global(settings_store);
+                theme_settings::init(theme::LoadThemes::JustBase, cx);
+                cx.set_global(db::AppDatabase::test_new());
+                <dyn Fs>::set_global(fs.clone(), cx);
+                init(DbTrustedPaths::default(), cx);
+            });
+            fs
+        }
+
+        /// Opens the folder in a window of its own and asks for the trust window as opening a folder does.
+        async fn open_folder<'a>(
+            fs: &Arc<FakeFs>,
+            root: &Path,
+            cx: &'a mut TestAppContext,
+        ) -> (
+            Entity<Project>,
+            Entity<Workspace>,
+            &'a mut VisualTestContext,
+        ) {
+            let project = Project::test_with_worktree_trust(fs.clone(), [root], cx).await;
+            let (multi_workspace, cx) = cx.add_window_view(|window, cx| {
+                MultiWorkspace::test_new(project.clone(), window, cx)
+            });
+            let workspace = multi_workspace
+                .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace.show_worktree_trust_security_modal(false, window, cx);
+            });
+            cx.run_until_parked();
+            (project, workspace, cx)
+        }
+
+        fn asks(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+            workspace.read_with(cx, |workspace, cx| {
+                workspace.active_modal::<SecurityModal>(cx).is_some()
+            })
+        }
+
+        /// The folder is restricted and untrusted, and none of its settings apply.
+        fn assert_restricted(project: &Entity<Project>, cx: &mut VisualTestContext) {
+            cx.update(|_, cx| {
+                let worktree_store = project.read(cx).worktree_store();
+                assert!(TrustedWorktrees::has_restricted_worktrees(
+                    &worktree_store,
+                    cx
+                ));
+                let worktree_id = project
+                    .read(cx)
+                    .visible_worktrees(cx)
+                    .next()
+                    .expect("the folder is open")
+                    .read(cx)
+                    .id();
+                let trusted_worktrees =
+                    TrustedWorktrees::try_get_global(cx).expect("trust is initialized");
+                assert!(!trusted_worktrees.update(cx, |trusted_worktrees, cx| {
+                    trusted_worktrees.can_trust(&worktree_store, worktree_id, cx)
+                }));
+                let settings = ProjectSettings::get(
+                    Some(SettingsLocation {
+                        worktree_id,
+                        path: RelPath::empty(),
+                    }),
+                    cx,
+                );
+                assert!(settings.lsp.is_empty());
+                assert!(settings.context_servers.is_empty());
+            });
+        }
+
+        #[gpui::test]
+        async fn a_folder_of_notes_does_not_open_the_window(cx: &mut TestAppContext) {
+            let fs = init_test(cx);
+            let root = PathBuf::from(path!("/notes"));
+            fs.insert_tree(
+                &root,
+                json!({
+                    "note.md": "# Beams",
+                    "note.study": "M",
+                    "beam.svg": "<svg/>",
+                    "paper.pdf": "%PDF-1.7",
+                }),
+            )
+            .await;
+            let trusted = Rc::new(Cell::new(false));
+            cx.update(|cx| {
+                let trusted_worktrees =
+                    TrustedWorktrees::try_get_global(cx).expect("trust is initialized");
+                let trusted = trusted.clone();
+                cx.subscribe(&trusted_worktrees, move |_, event, _| {
+                    if matches!(event, TrustedWorktreesEvent::Trusted(..)) {
+                        trusted.set(true);
+                    }
+                })
+                .detach();
+            });
+
+            let (project, workspace, cx) = open_folder(&fs, &root, cx).await;
+            // As in the app, which brings a language server of its own for every note.
+            let mut notes_servers = project.read_with(cx, |project, _| {
+                project.languages().add(markdown_lang());
+                project.languages().register_fake_lsp(
+                    "Markdown",
+                    FakeLspAdapter {
+                        name: "markdown-oxide",
+                        ..FakeLspAdapter::default()
+                    },
+                )
+            });
+            let mut buffers = Vec::new();
+            // Every file that opens as text. The PDF has a viewer of its own.
+            for file in ["note.md", "note.study", "beam.svg"] {
+                let buffer = project.update(cx, |project, cx| {
+                    project.open_local_buffer_with_lsp(root.join(file), cx)
+                });
+                buffers.push(buffer.await.expect("the file opens"));
+            }
+            cx.run_until_parked();
+            cx.executor().advance_clock(SERIALIZATION_THROTTLE_TIME * 2);
+            cx.run_until_parked();
+
+            assert!(!asks(&workspace, cx));
+            assert_restricted(&project, cx);
+            assert!(!trusted.get());
+            assert!(notes_servers.next().now_or_never().is_none());
+            let listed = cx.update(|_, cx| WorkspaceDb::global(cx).fetch_trusted_worktrees());
+            assert!(listed.expect("the trusted list is readable").is_empty());
+
+            // The reader can still ask for the window.
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace.show_worktree_trust_security_modal(true, window, cx);
+            });
+            cx.run_until_parked();
+            assert!(asks(&workspace, cx));
+        }
+
+        #[gpui::test]
+        async fn what_is_held_back_opens_the_window(cx: &mut TestAppContext) {
+            let fs = init_test(cx);
+            let cases: [(&str, Value); 7] = [
+                ("settings", json!({ ".zed": { "settings.json": SETTINGS } })),
+                ("tasks", json!({ ".zed": { "tasks.json": "[]" } })),
+                ("debug", json!({ ".zed": { "debug.json": "[]" } })),
+                (
+                    "vscode-tasks",
+                    json!({ ".vscode": { "tasks.json": r#"{"version":"2.0.0","tasks":[]}"# } }),
+                ),
+                (
+                    "skill",
+                    json!({ ".agents": { "skills": { "draw": { "SKILL.md": "---" } } } }),
+                ),
+                (
+                    "ignored-skills",
+                    json!({
+                        ".gitignore": ".agents",
+                        ".agents": { "skills": { "draw": { "SKILL.md": "---" } } },
+                    }),
+                ),
+                ("repository", json!({ ".git": {} })),
+            ];
+            for (name, mut tree) in cases {
+                tree["note.md"] = json!("# Beams");
+                let root = PathBuf::from(path!("/folders")).join(name);
+                fs.insert_tree(&root, tree).await;
+
+                let (project, workspace, cx) = open_folder(&fs, &root, cx).await;
+
+                assert!(asks(&workspace, cx), "{name}");
+                assert_restricted(&project, cx);
+            }
+        }
+
+        #[gpui::test]
+        async fn the_window_opens_when_settings_appear_later(cx: &mut TestAppContext) {
+            let fs = init_test(cx);
+            let root = PathBuf::from(path!("/notes"));
+            fs.insert_tree(&root, json!({ "note.md": "# Beams" })).await;
+            let (project, workspace, cx) = open_folder(&fs, &root, cx).await;
+            assert!(!asks(&workspace, cx));
+
+            fs.create_dir(&root.join(".zed"))
+                .await
+                .expect("the folder can be made");
+            fs.insert_file(root.join(".zed/settings.json"), SETTINGS.into())
+                .await;
+            cx.run_until_parked();
+
+            assert!(asks(&workspace, cx));
+            assert_restricted(&project, cx);
+        }
+
+        #[gpui::test]
+        async fn a_waiting_language_server_opens_the_window(cx: &mut TestAppContext) {
+            let fs = init_test(cx);
+            let root = PathBuf::from(path!("/code"));
+            fs.insert_tree(&root, json!({ "main.rs": "fn main() {}" }))
+                .await;
+            let (project, workspace, cx) = open_folder(&fs, &root, cx).await;
+            let mut servers = project.read_with(cx, |project, _| {
+                project.languages().add(rust_lang());
+                project
+                    .languages()
+                    .register_fake_lsp("Rust", FakeLspAdapter::default())
+            });
+            assert!(!asks(&workspace, cx));
+
+            let buffer = project.update(cx, |project, cx| {
+                project.open_local_buffer_with_lsp(root.join("main.rs"), cx)
+            });
+            let _buffer = buffer.await.expect("the file opens");
+            cx.run_until_parked();
+
+            assert!(asks(&workspace, cx));
+            assert_restricted(&project, cx);
+            assert!(servers.next().now_or_never().is_none());
+        }
+    }
 }

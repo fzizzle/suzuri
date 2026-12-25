@@ -1753,6 +1753,8 @@ pub struct Workspace {
     _schedule_serialize_workspace: Option<Task<()>>,
     _serialize_workspace_task: Option<Task<()>>,
     worktree_trust_prompt_check: Option<Task<()>>,
+    /// The trust window was due, but nothing was held back yet.
+    trust_prompt_withheld: bool,
     _schedule_serialize_ssh_paths: Option<Task<()>>,
     pane_history_timestamp: Arc<AtomicUsize>,
     bounds: Bounds<Pixels>,
@@ -1863,6 +1865,13 @@ impl Workspace {
                             )
                         });
                     }
+                }
+            })
+            .detach();
+
+            cx.observe_in(&trusted_worktrees, window, |workspace, _, window, cx| {
+                if workspace.trust_prompt_withheld {
+                    workspace.check_worktree_trust_prompt(window, cx);
                 }
             })
             .detach();
@@ -2271,6 +2280,7 @@ impl Workspace {
             _schedule_serialize_workspace: None,
             _serialize_workspace_task: None,
             worktree_trust_prompt_check: None,
+            trust_prompt_withheld: false,
             _schedule_serialize_ssh_paths: None,
             leader_updates_tx,
             _subscriptions: subscriptions,
@@ -9723,11 +9733,18 @@ impl Workspace {
         Some((restricted_paths, connection_identity))
     }
 
+    /// Opens the trust window unasked, once something is really held back from a restricted worktree
+    /// that the user has not decided about.
     fn check_worktree_trust_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.trust_prompt_withheld = false;
         let Some((restricted_paths, connection_identity)) = self.restricted_worktree_paths(cx)
         else {
             return;
         };
+        if !self.restriction_holds_something_back(cx) {
+            self.trust_prompt_withheld = true;
+            return;
+        }
 
         let db = WorkspaceDb::global(cx);
         self.worktree_trust_prompt_check = Some(cx.spawn_in(window, async move |workspace, cx| {
@@ -9746,6 +9763,17 @@ impl Workspace {
                     .ok();
             }
         }));
+    }
+
+    fn restriction_holds_something_back(&self, cx: &App) -> bool {
+        let project = self.project().read(cx);
+        // A remote host withholds on its own side and only tells what it restricted.
+        !project.is_local()
+            || TrustedWorktrees::try_get_global(cx).is_some_and(|trusted_worktrees| {
+                trusted_worktrees
+                    .read(cx)
+                    .holds_something_back(&project.worktree_store(), cx)
+            })
     }
 
     fn open_worktree_trust_security_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {

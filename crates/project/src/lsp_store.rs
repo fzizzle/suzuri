@@ -172,6 +172,9 @@ pub use worktree::{
     UpdatedEntriesSet, UpdatedGitRepositoriesSet, Worktree, WorktreeId, WorktreeSettings,
 };
 
+/// The language server Suzuri ships for Markdown, see the `languages` crate.
+const NOTES_LANGUAGE_SERVER: &str = "markdown-oxide";
+
 const SERVER_LAUNCHING_BEFORE_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 pub const SERVER_PROGRESS_THROTTLE_TIMEOUT: Duration = Duration::from_millis(100);
 const WORKSPACE_DIAGNOSTICS_TOKEN_START: &str = "id:";
@@ -531,6 +534,12 @@ impl LocalLspStore {
                     self.restricted_worktrees_tasks.remove(&worktree_id);
                     None
                 } else {
+                    // The app starts this one by itself for every note, so its wait says nothing
+                    // about the folder. Were it reported, no open note would be spared the trust
+                    // window. It waits for trust like any other server.
+                    if adapter.name.0.as_ref() != NOTES_LANGUAGE_SERVER {
+                        TrustedWorktrees::hold_back(&self.worktree_store, worktree_id, cx);
+                    }
                     match self.restricted_worktrees_tasks.entry(worktree_id) {
                         hash_map::Entry::Occupied(o) => Some(o.get().1.clone()),
                         hash_map::Entry::Vacant(v) => {

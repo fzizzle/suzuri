@@ -117,6 +117,8 @@ pub struct Buffer {
     transaction_depth: usize,
     was_dirty_before_starting_transaction: Option<bool>,
     reload_task: Option<Task<Result<()>>>,
+    /// SUZURI: The version whose unsaved text is not wanted.
+    given_up: Option<clock::Global>,
     language: Option<Arc<Language>>,
     content_language_detection_enabled: bool,
     autoindent_requests: Vec<Arc<AutoindentRequest>>,
@@ -1147,6 +1149,7 @@ impl Buffer {
             saved_version: buffer.version(),
             preview_version: buffer.version(),
             reload_task: None,
+            given_up: None,
             transaction_depth: 0,
             was_dirty_before_starting_transaction: None,
             has_unsaved_edits: Cell::new((buffer.version(), false)),
@@ -1595,6 +1598,12 @@ impl Buffer {
         self.reload_impl(None, cx)
     }
 
+    /// SUZURI: The student does not want what is unsaved. A reload that follows, with nothing
+    /// typed in between, does not keep it.
+    pub fn give_up_unsaved(&mut self) {
+        self.given_up = Some(self.version());
+    }
+
     /// Reloads the contents of the buffer from disk using the specified encoding.
     ///
     /// This bypasses automatic encoding detection heuristics (like BOM checks) for non-Unicode encodings,
@@ -1669,9 +1678,16 @@ impl Buffer {
             // SUZURI: Of a note, what goes from the page by this is kept first. If that fails the
             // page stays as it is.
             let (keep, diff) = this.update(cx, |this, cx| {
+                // What was given up is not kept. What was saved is, as ever.
+                let given_up = this.given_up.take();
+                let is_given_up = given_up.is_some_and(|version| version == this.version());
                 let file = this.file.as_ref().and_then(|file| file.as_local());
                 let keep = file.map_or(Task::ready(Ok(None)), |file| {
-                    let (path, page) = (file.abs_path(cx), this.as_rope().clone());
+                    let path = file.abs_path(cx);
+                    let page = match is_given_up {
+                        true => this.rope_for_version(&this.saved_version),
+                        false => this.as_rope().clone(),
+                    };
                     KeptVersions::keep_before_reload(path, page, new_text.clone(), cx)
                 });
                 (keep, this.diff(new_text, cx))

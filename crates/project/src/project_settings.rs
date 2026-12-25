@@ -29,7 +29,7 @@ use settings::{
 use std::{cell::OnceCell, collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
 use task::{DebugTaskFile, TaskTemplates, VsCodeDebugTaskFile, VsCodeTaskFile};
 use util::{ResultExt, rel_path::RelPath, serde::default_true};
-use worktree::{PathChange, UpdatedEntriesSet, Worktree, WorktreeId};
+use worktree::{EntryKind, PathChange, UpdatedEntriesSet, Worktree, WorktreeId};
 
 use crate::{
     task_store::{TaskSettingsLocation, TaskStore},
@@ -1261,6 +1261,14 @@ impl SettingsObserver {
             return;
         };
 
+        // The agent leaves the skills of a restricted worktree out of its catalog.
+        let holds_skills = changes.iter().any(|(path, _, change)| {
+            change != &PathChange::Removed && may_be_project_skill(worktree.read(cx), path)
+        });
+        if holds_skills {
+            TrustedWorktrees::hold_back(&self.worktree_store, worktree.read(cx).id(), cx);
+        }
+
         let mut settings_contents = Vec::new();
         for (path, _, change) in changes.iter() {
             let (settings_dir, kind) = if path.ends_with(local_settings_file_relative_path()) {
@@ -1464,6 +1472,10 @@ impl SettingsObserver {
                 })
             {
                 if let LocalSettingsPath::InWorktree(directory) = directory_path {
+                    // A removed file has no content and leaves nothing waiting.
+                    if file_content.is_some() {
+                        TrustedWorktrees::hold_back(&self.worktree_store, worktree_id, cx);
+                    }
                     self.pending_local_settings
                         .entry(PathTrust::Worktree(worktree_id))
                         .or_default()
@@ -1687,6 +1699,29 @@ fn apply_local_settings(
             }
         }
     })
+}
+
+/// Whether `path` is a skill the agent would load from a trusted worktree, or a folder on the way to one
+/// that was not looked into (ignored, or a link), so that it may hold one.
+/// The layout is the one of the `agent_skills` crate.
+fn may_be_project_skill(worktree: &Worktree, path: &RelPath) -> bool {
+    let mut components = path.components();
+    if components.next() != Some(".agents") {
+        return false;
+    }
+    let second = components.next();
+    if second.is_some_and(|name| name != "skills") {
+        return false;
+    }
+    let skill_directory = components.next();
+    let file_name = components.next();
+    if skill_directory.is_some() && file_name == Some("SKILL.md") {
+        return components.next().is_none();
+    }
+    file_name.is_none()
+        && worktree
+            .entry_for_path(path)
+            .is_some_and(|entry| entry.kind == EntryKind::UnloadedDir)
 }
 
 pub fn local_settings_kind_from_proto(kind: proto::LocalSettingsKind) -> LocalSettingsKind {
