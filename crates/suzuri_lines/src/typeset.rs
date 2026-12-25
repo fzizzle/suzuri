@@ -64,10 +64,12 @@ impl Typeset {
             }));
             parts.sort_by_key(|part| part.typed.start);
         }
+        // The line draws all of the picture, a number behind the formula too.
+        let width_em = picture.picture_width_em();
         Some(Self {
             path: format!("suzuri-line:{latex}").into(),
             svg: picture.svg,
-            width_em: picture.width_em,
+            width_em,
             height_em: picture.height_em,
             depth_em: picture.depth_em,
             relation_em,
@@ -280,5 +282,12 @@ mod tests {
                 "{line}: {caret:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_number_is_drawn_with_the_line() {
+        let width = |line: &str| Typeset::new(line).expect("it is drawn").width_em;
+        let numbered = width(r"a = \frac{b}{c} \tag{7}");
+        assert!(numbered > width(r"a = \frac{b}{c}") + 2., "{numbered}");
     }
 }
