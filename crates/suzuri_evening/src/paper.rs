@@ -8,8 +8,8 @@ use gpui::{
     AnyElement, App, AvailableSpace, BorderStyle, Bounds, ContentMask, DispatchPhase, Entity, Font,
     FontStyle, Hsla, InteractiveElement as _, IntoElement as _, MouseDownEvent, ParentElement as _,
     Pixels, Point, ScrollEvent, SharedString, Size, Styled as _, Subscription, TextAlign, TextRun,
-    Window, WrappedLine, canvas, div, fill, linear_color_stop, linear_gradient, point, px, quad,
-    size, transparent_black,
+    WeakEntity, Window, WrappedLine, canvas, div, fill, linear_color_stop, linear_gradient, point,
+    px, quad, size, transparent_black,
 };
 use markdown_live_preview::{
     BookStep, LayerElements, PageLayer, Thing, TintedBox, book_step, evening_line_bounds,
@@ -19,7 +19,9 @@ use multi_buffer::ToOffset as _;
 use theme::ActiveTheme as _;
 use util::ResultExt as _;
 
-const GAP: Pixels = px(10.);
+use crate::room;
+
+pub(super) const GAP: Pixels = px(10.);
 const INSET: Pixels = px(3.);
 const BAND_FADE: Pixels = px(40.);
 const CORNER: Pixels = px(16.);
@@ -46,10 +48,12 @@ pub(super) struct Placement {
     ground: Hsla,
     tint: Option<TintedBox>,
     has_sheet: bool,
+    /// Room was opened in the page for the words.
+    has_room: bool,
     /// The line, and with it all of its step on a page set like a book.
     pub(super) lit: Bounds<Pixels>,
     /// Set for a line of such a step, of which the words cover nothing.
-    step: Option<BookStep>,
+    pub(super) step: Option<BookStep>,
     is_left_out: bool,
     /// There was no room for what is being typed, so it lies on what is dimmed below the step.
     is_over_the_page: bool,
@@ -57,6 +61,12 @@ pub(super) struct Placement {
 }
 
 impl Placement {
+    /// Whether the page is to be opened for the words. On a page set like a book they stand in a
+    /// free place if there is one.
+    pub(super) fn wants_room(self) -> bool {
+        !self.is_left_out && (self.step.is_none() || self.is_over_the_page || self.has_room)
+    }
+
     pub(super) fn pen(self) -> Bounds<Pixels> {
         let end = self.line.left() - px(10.);
         let length = px(21.).min((end - self.page.left() + px(12.)).max(px(8.)));
@@ -138,6 +148,7 @@ impl Placement {
 }
 
 pub(super) struct Paper {
+    note: WeakEntity<Editor>,
     line: Thing,
     line_removed: Cell<bool>,
     place: Cell<Option<Placement>>,
@@ -152,8 +163,9 @@ pub(super) struct Paper {
 }
 
 impl Paper {
-    pub fn new(line: Thing, original_scroll: Point<f64>) -> Self {
+    pub fn new(note: &Entity<Editor>, line: Thing, original_scroll: Point<f64>) -> Self {
         Self {
+            note: note.downgrade(),
             line,
             line_removed: Cell::new(false),
             place: Cell::new(None),
@@ -208,13 +220,16 @@ impl Paper {
         self.stop();
         self.resting_words.replace(Some(words));
         let words = Rc::downgrade(&self.resting_words);
+        let note = self.note.clone();
         let id = window.window_handle();
         self.dawn_keys
-            .replace(Some(cx.intercept_keystrokes(move |_, window, _| {
+            .replace(Some(cx.intercept_keystrokes(move |_, window, cx| {
                 if window.window_handle() == id
                     && let Some(words) = words.upgrade()
                     && words.take().is_some()
                 {
+                    // At once: what the key opens may want the room in the page.
+                    note.update(cx, room::give_back).ok();
                     window.refresh();
                 }
             })));
@@ -280,6 +295,15 @@ impl Paper {
                     )
                     .height;
                 field.prepaint_at(place.field.origin, window, cx);
+                // On a page set like a book the words stand in a free place, if there is one.
+                if let Some(note) = self.note.upgrade()
+                    && place.wants_room()
+                {
+                    let active = self.active.clone();
+                    let height = place.field.size.height;
+                    let is_wanted = move || active.get();
+                    room::make(&note, &self.line, place.step, height, is_wanted, window, cx);
+                }
                 if let Some(text) = input.read(cx).drawn_text() {
                     let caret = input
                         .read(cx)
@@ -362,6 +386,7 @@ impl PageLayer for Paper {
     ) -> LayerElements {
         let resting = self.resting_words.borrow().clone();
         if self.line_removed.get() || (!self.active.get() && resting.is_none()) {
+            room::give_back_soon(note, window, cx);
             self.place.set(None);
             self.dawn_keys.take();
             return LayerElements::default();
@@ -390,6 +415,16 @@ impl PageLayer for Paper {
                 (layout, height)
             })
             .unwrap_or_default();
+        if place.wants_room() {
+            let resting = Rc::downgrade(&self.resting_words);
+            let is_wanted = move || {
+                resting
+                    .upgrade()
+                    .is_some_and(|words| words.borrow().is_some())
+            };
+            let height = place.field.size.height;
+            room::make(note, &self.line, place.step, height, is_wanted, window, cx);
+        }
         let words = self.resting_words.clone();
         LayerElements {
             over_page: Some(
@@ -461,6 +496,7 @@ pub(super) fn placement(
         ground: tint.map_or_else(|| cx.theme().colors().editor_background, |tint| tint.color),
         tint,
         has_sheet: sheet_is_laid(note.read(cx)),
+        has_room: room::is_made(note, cx),
     }
 }
 
@@ -664,7 +700,8 @@ pub(super) fn night_ground(ground: Hsla, ink: Hsla) -> Hsla {
 }
 
 pub(super) fn paint_band(place: Placement, opacity: f32, window: &mut Window) {
-    if place.is_left_out {
+    // With room of their own the words need nothing dimmed under them.
+    if place.is_left_out || place.has_room && place.step.is_none() {
         return;
     }
     let (top, bottom, right) = match place.step {
