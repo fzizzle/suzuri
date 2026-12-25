@@ -7,7 +7,7 @@
 mod exam;
 mod paint;
 mod prompt;
-mod questions;
+pub mod questions;
 mod storage;
 #[cfg(test)]
 mod tests;
@@ -20,6 +20,8 @@ use gpui::{App, Context, Entity, Focusable as _, Window, actions};
 use markdown_live_preview::{LayerOwner, dismiss_page_layer, reading::is_reading};
 use workspace::Workspace;
 
+pub use exam::is_under_way;
+pub use paint::{background, line_of_keys, window_y_below};
 pub use time::SetClock;
 
 actions!(

@@ -2,10 +2,15 @@
 
 use std::ops::Range;
 
-use gpui::{
-    AnyElement, App, Bounds, Hsla, PathBuilder, Pixels, Point, StyledText, Window, canvas, fill,
-    linear_color_stop, linear_gradient, point, px, relative, size,
+use editor::{
+    Editor,
+    display_map::{DisplaySnapshot, ToDisplayPoint as _},
 };
+use gpui::{
+    AnyElement, App, Bounds, Context, Hsla, PathBuilder, Pixels, Point, StyledText, Window, canvas,
+    fill, linear_color_stop, linear_gradient, point, px, relative, size,
+};
+use multi_buffer::{Anchor, ToPoint as _};
 use ui::prelude::*;
 use util::ResultExt as _;
 
@@ -35,7 +40,7 @@ const KNOT_OF_PART: f32 = 7.;
 const WICK: f32 = 0.22;
 
 /// A see-through theme must not let the page show through.
-pub(crate) fn background(cx: &App) -> Hsla {
+pub fn background(cx: &App) -> Hsla {
     Hsla {
         a: 1.,
         ..cx.theme().colors().editor_background
@@ -43,7 +48,7 @@ pub(crate) fn background(cx: &App) -> Hsla {
 }
 
 /// `text` in the colour of a remark, with the keys between `**` in that of the text.
-pub(crate) fn line_of_keys(text: &str, cx: &App) -> gpui::Div {
+pub fn line_of_keys(text: &str, cx: &App) -> gpui::Div {
     let colors = cx.theme().colors();
     let mut line = String::new();
     let mut keys = Vec::new();
@@ -442,4 +447,32 @@ pub(crate) fn words_at_foot(words: SharedString, margin: Pixels, cx: &App) -> gp
         .italic()
         .text_color(cx.theme().colors().text)
         .child(words)
+}
+
+/// Where what ends at `end` is over, from the top of the window. A formula or a table takes several
+/// rows, and the place of its last character is only the first of them.
+pub fn window_y_below(
+    editor: &mut Editor,
+    end: Anchor,
+    map: &DisplaySnapshot,
+    window: &Window,
+    cx: &mut Context<Editor>,
+) -> Option<Pixels> {
+    let last = editor.window_y_of_text(end, map, window, cx)?;
+    let snapshot = map.buffer_snapshot();
+    let row = end.to_display_point(map).row();
+    let next = (end.to_point(snapshot).row + 1..=snapshot.max_point().row)
+        .map(|line| snapshot.anchor_before(text::Point::new(line, 0)))
+        .find(|line| line.to_display_point(map).row() > row);
+    if let Some(next) = next {
+        let next = editor.window_y_of_text(next, map, window, cx)?;
+        return Some(next.start.max(last.end));
+    }
+    let line_height = editor
+        .style(cx)
+        .text
+        .line_height_in_pixels(window.rem_size());
+    let rows = map.visual_y_for_row(f64::from(map.max_point().row().0) + 1.)
+        - map.visual_y_for_row(f64::from(row.0) + 1.);
+    Some(last.end + line_height * rows.max(0.) as f32)
 }

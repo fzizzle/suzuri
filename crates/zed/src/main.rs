@@ -804,6 +804,7 @@ fn main() {
         suzuri_clock::init(cx); // SUZURI
         suzuri_study::init(cx); // SUZURI
         suzuri_evening::init(cx); // SUZURI
+        suzuri_paper::init(cx); // SUZURI
         tabular_data_preview::init(cx);
         svg_preview::init(cx);
         onboarding::init(cx);

@@ -43,7 +43,7 @@ const GIVENS: &[&str] = &[
 const MOST_STEPS: usize = 12;
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ExamQuestion {
+pub struct ExamQuestion {
     /// As the note numbers it, or how many questions come before it and one.
     pub number: String,
     /// The name of the part it is of a question.
@@ -85,24 +85,25 @@ impl ExamQuestion {
     }
 }
 
-struct Line<'a> {
-    start: usize,
+/// A line of a note.
+pub struct Line<'a> {
+    pub start: usize,
     /// Without the line break.
-    end: usize,
+    pub end: usize,
     /// How deep in quotes it is.
-    depth: usize,
+    pub depth: usize,
     /// Without its quote marks.
-    content: &'a str,
+    pub content: &'a str,
     /// Whether it is inside code or a displayed formula, or opens or closes one.
-    is_inside: bool,
+    pub is_inside: bool,
 }
 
 impl Line<'_> {
-    fn is_blank(&self) -> bool {
+    pub fn is_blank(&self) -> bool {
         self.content.trim().is_empty()
     }
 
-    fn heading(&self) -> Option<(usize, &str)> {
+    pub fn heading(&self) -> Option<(usize, &str)> {
         (self.depth == 0 && !self.is_inside)
             .then(|| heading(self.content))
             .flatten()
@@ -193,7 +194,7 @@ fn opens_answer(text: &str) -> bool {
     names_solution(word) && (is_marked || after.is_empty() || after.trim_start().starts_with(':'))
 }
 
-fn lines(text: &str) -> Vec<Line<'_>> {
+pub fn lines(text: &str) -> Vec<Line<'_>> {
     let mut lines = Vec::new();
     let mut start = 0;
     let mut fence: Option<&str> = None;
@@ -244,7 +245,7 @@ struct Note<'a> {
     lines: Vec<Line<'a>>,
 }
 
-pub(crate) fn find(text: &str) -> Vec<ExamQuestion> {
+pub fn find(text: &str) -> Vec<ExamQuestion> {
     let note = Note {
         text,
         lines: lines(text),

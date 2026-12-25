@@ -23,6 +23,8 @@ pub enum LayerOwner {
     Study,
     /// A practice exam.
     Exam,
+    /// The covers over what a sheet leaves empty.
+    Paper,
     /// The stand: one step at a time over the note.
     Stand,
     /// The voice mode, below Evening.
@@ -57,6 +59,12 @@ pub struct LayerElements {
 
 /// Something drawn over a note that moves none of its text.
 pub trait PageLayer: 'static {
+    /// Whether what it draws over the note keeps a part of it from view now. See
+    /// [`is_partly_off_page`]. `editor` is its note.
+    fn keeps_from_view(&self, _editor: &Editor) -> bool {
+        false
+    }
+
     /// Called on every layout of the note, with a page that ends where a question asked again
     /// begins. The feet of other layers are not taken off it. Must not notify.
     fn draw(
@@ -93,11 +101,16 @@ pub fn set_page_layer(
     cx.notify();
 }
 
-/// Whether a layer keeps a part of the note off the page now. See [`hide_on_page`].
+/// Whether a layer keeps a part of the note from the reader now: off the page, see
+/// [`hide_on_page`], or under what it draws, see [`PageLayer::keeps_from_view`].
 pub fn is_partly_off_page(editor: &Editor) -> bool {
-    editor
-        .addon::<LivePreviewAddon>()
-        .is_some_and(|addon| !addon.hidden_by_layer.is_empty())
+    editor.addon::<LivePreviewAddon>().is_some_and(|addon| {
+        !addon.hidden_by_layer.is_empty()
+            || addon
+                .page_layer
+                .lowest_first()
+                .any(|layer| layer.keeps_from_view(editor))
+    })
 }
 
 /// The editors of notes, open or gone, for [`note_editors`].

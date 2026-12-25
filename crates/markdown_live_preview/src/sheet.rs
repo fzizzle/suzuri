@@ -245,11 +245,11 @@ pub(crate) fn register(
 
 /// Covers what is below the cursor, or uncovers the note.
 pub(crate) fn toggle(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
-    // What a layer keeps off the page is covered already, and the keys are the layer's.
-    if page_layer::is_partly_off_page(editor) {
-        return;
-    }
     if !lift_sheet(editor, window, cx) {
+        // What a layer keeps from view is covered already, and the keys are the layer's.
+        if page_layer::is_partly_off_page(editor) {
+            return;
+        }
         reading::settle_cursor(editor, window, cx);
         let cursor = editor.selections.newest_anchor().head();
         lay_sheet(editor, cursor, window, cx);

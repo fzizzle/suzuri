@@ -150,6 +150,11 @@ pub fn render_to_svg(source: &str, style: MathStyle, theme: &MathTheme) -> Resul
     render_weighted(source, style, theme, GLYPH_WEIGHT_EM)
 }
 
+/// [`render_to_svg`] for paper, where nothing is lost that thicker outlines would have to make up.
+pub fn render_for_paper(source: &str, style: MathStyle, theme: &MathTheme) -> Result<RenderedMath> {
+    render_weighted(source, style, theme, 0.)
+}
+
 /// [`render_to_svg`] with the outline thickening left open, so a test can
 /// measure what the compensation is worth against the raw engine output.
 fn render_weighted(
