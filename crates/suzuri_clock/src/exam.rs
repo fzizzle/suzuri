@@ -60,6 +60,13 @@ pub(crate) const PAPER: &str = "suzuri-exam-paper";
 pub(crate) const LINE: &str = "suzuri-exam-line";
 /// The sign that what is asked goes on below the page.
 pub(crate) const MORE: &str = "suzuri-exam-more";
+
+/// A MacBook has no key of its own for a page down.
+const REST: &str = if cfg!(target_os = "macos") {
+    "**Fn+Down** shows the rest."
+} else {
+    "**Page Down** shows the rest."
+};
 pub(crate) const FOOT: &str = "suzuri-exam-foot";
 /// The keys of an exam are bound in this context.
 const KEY_CONTEXT: &str = "markdown_exam";
@@ -1173,12 +1180,7 @@ impl PageLayer for ExamLayer {
             div()
                 .relative()
                 .w_full()
-                .child(line_at_foot(
-                    "**Page Down** shows the rest.",
-                    MORE,
-                    column,
-                    cx,
-                ))
+                .child(line_at_foot(REST, MORE, column, cx))
                 .child(measure.absolute().inset_0())
         });
         let has_foot = has_foot || sign.is_some();
