@@ -152,3 +152,178 @@ fn test_a_result_in_a_box_is_the_result() {
         );
     }
 }
+
+/// Two questions, so that the third step is of another exercise than the others.
+const TAKEN: &str = indoc! {r"
+    ## Question (a)
+
+    A beam carries its own weight. Find the moment.
+
+    ### Step 1: Load
+
+    Assume the beam stays straight across.
+
+    $$
+    q = \rho g A
+    $$
+
+    ### Step 2: Moment
+
+    $$
+    \begin{aligned}
+    M(x) &= \frac{q x^2}{2} \\
+    V(x) &= q x
+    \end{aligned}
+    $$
+
+    ## Question (b)
+
+    Find how far it bends.
+
+    ### Step 3: Curve
+
+    Start from the moment found above, with the beam straight.
+
+    $$
+    \begin{aligned}
+    EI v'' &= -M(x) \\
+    EI v &= -\frac{q x^4}{24}
+    \end{aligned}
+    $$
+
+    ### Step 4: Check
+
+    At the wall it is what was found.
+
+    $$
+    M(x) = \frac{q x^2}{2}
+    $$
+"};
+
+/// What the stand puts beside `step` of `TAKEN`, counted through both questions.
+fn taken(uses: serde_json::Value, step: usize) -> Vec<(String, NeedContent, bool)> {
+    let file = json!({ "uses": uses }).to_string();
+    let needs = exercises(TAKEN)
+        .iter()
+        .flat_map(|exercise| needs(TAKEN, &file, exercise))
+        .nth(step - 1)
+        .expect("the step");
+    needs
+        .into_iter()
+        .map(|need| (need.caption, need.content, need.with_result))
+        .collect()
+}
+
+fn formula(caption: &str, latex: &str, with_result: bool) -> (String, NeedContent, bool) {
+    let content = NeedContent::Formula(latex.to_string());
+    (caption.to_string(), content, with_result)
+}
+
+#[test]
+fn test_what_a_step_takes_over_is_shown_as_the_reading_view_calls_it() {
+    // The first row of such a block is quoted with its opening, the last with its end.
+    let moment = r"\begin{aligned} M(x) &= \frac{q x^2}{2}";
+    let shown = r"M(x) = \frac{q x^2}{2}";
+    let uses = json!([
+        { "from": moment, "name": "the moment", "at": [
+            { "at": "Start from the moment", "by": "the moment found above" },
+        ] },
+        { "from": "Assume the beam stays straight across.", "at": [{ "at": "Start from the moment" }] },
+    ]);
+    // The row alone, as it is brought to the page, and not the formula it stands in.
+    assert_eq!(
+        taken(uses, 3),
+        [
+            (
+                "from Step 1".to_string(),
+                NeedContent::Lines(vec!["Assume the beam stays straight across.".to_string()]),
+                false,
+            ),
+            formula("the moment", shown, false),
+        ]
+    );
+    // Without a name of its own it has the heading above it, as on the page.
+    let unnamed = json!([{ "from": moment, "at": [{ "at": "Start from the moment" }] }]);
+    assert_eq!(taken(unnamed, 3), [formula("Step 2: Moment", shown, false)]);
+    // Two rows of one formula are one thing to read.
+    let both = json!([
+        { "from": moment, "name": "both", "at": [{ "at": "Start from the moment" }] },
+        { "from": r"V(x) &= q x \end{aligned}", "name": "shear", "at": [{ "at": "Start from the moment" }] },
+    ]);
+    assert_eq!(
+        taken(both, 3),
+        [formula(
+            "both",
+            "\\begin{gathered}\nM(x) = \\frac{q x^2}{2} \\\\\nV(x) = q x\n\\end{gathered}",
+            false
+        )]
+    );
+}
+
+#[test]
+fn test_nothing_is_taken_over_that_the_file_does_not_say() {
+    let at_third = json!([{ "at": "Start from the moment" }]);
+    let gone = json!([
+        { "from": r"M(x) = q x^3", "at": at_third },
+        { "from": "Words that are not there.", "at": at_third },
+        { "from": r"V(x) &= q x \end{aligned}", "at": [{ "at": "No such line" }] },
+    ]);
+    assert_eq!(taken(gone, 3), []);
+    // Nor what a step has itself, or finds only later.
+    let own = json!([
+        { "from": r"\begin{aligned} EI v'' &= -M(x)", "at": at_third },
+        { "from": r"\begin{aligned} EI v'' &= -M(x)", "at": [{ "at": "Assume the beam" }] },
+    ]);
+    assert_eq!(taken(own.clone(), 3), []);
+    assert_eq!(taken(own, 1), []);
+}
+
+#[test]
+fn test_what_says_the_result_comes_with_it() {
+    let uses = json!([{ "from": r"\begin{aligned} M(x) &= \frac{q x^2}{2}", "name": "the moment", "at": [
+        { "at": "At the wall it is" },
+    ] }]);
+    assert_eq!(
+        taken(uses, 4),
+        [formula("the moment", r"M(x) = \frac{q x^2}{2}", true)]
+    );
+}
+
+#[test]
+fn test_what_says_a_boxed_result_comes_with_it() {
+    let note = indoc! {r"
+        ## Question
+
+        Find the movement.
+
+        ### Step 1: Law
+
+        $$
+        u = \frac{F L}{E S}
+        $$
+
+        ### Step 2: Solve
+
+        Take the law:
+
+        $$
+        \begin{aligned}
+        \\
+        \boxed{u = \frac{F L}{E S}} \\
+        F &= 0
+        \end{aligned}
+        $$
+    "};
+    let file = json!({ "uses": [{ "from": r"u = \frac{F L}{E S}", "nth": [1, 1], "at": [
+        { "at": "Take the law:" },
+    ] }] });
+    let exercise = exercises(note).remove(0);
+    let needs = needs(note, &file.to_string(), &exercise);
+    assert_eq!(
+        needs[1]
+            .iter()
+            .map(|need| need.with_result)
+            .collect::<Vec<_>>(),
+        [true]
+    );
+}

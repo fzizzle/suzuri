@@ -199,12 +199,7 @@ pub(super) struct Card {
 
 impl Card {
     pub(super) fn new(lean: &Lean) -> Self {
-        let number = lean.number.as_ref().map(|number| format!("({number})"));
-        let name = number
-            .into_iter()
-            .chain(lean.name.clone())
-            .collect::<Vec<_>>()
-            .join(" · ");
+        let name = lean.called();
         Self {
             body: match &lean.shown {
                 Shown::Formula(latex) => Body::Formula(latex.clone().into()),

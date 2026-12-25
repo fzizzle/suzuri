@@ -7,9 +7,9 @@ mod tests;
 use std::{collections::HashSet, ops::Range};
 
 use serde::Deserialize;
-use suzuri_study::{Row, Study, read};
+use suzuri_study::{Place, Row, Shown, Study, read};
 
-use crate::steps::{Block, Exercise, Piece, PieceKind, Step, blocks};
+use crate::steps::{Block, Exercise, Piece, PieceKind, Step, blocks, exercises};
 
 /// More than this is another page to read.
 const MOST: usize = 3;
@@ -30,6 +30,9 @@ pub enum NeedKey {
     /// What was found in a step: its place, and that of the piece in
     /// [`Step::worked`].
     Found(usize, usize),
+    /// Less or other than such a piece, or from another exercise: its place in
+    /// the note.
+    Taken(usize),
     /// A formula of the formula book.
     Formula(String),
     /// Signs with their values, as places in the list of names.
@@ -76,6 +79,10 @@ pub fn needs(note: &str, file: &str, exercise: &Exercise) -> Vec<Vec<Need>> {
     let file = file.strip_prefix('\u{feff}').unwrap_or(file);
     let file = serde_json::from_str::<File>(file).unwrap_or_default();
     let blocks = blocks(note);
+    let all_steps = exercises(note)
+        .into_iter()
+        .flat_map(|exercise| exercise.steps)
+        .collect::<Vec<_>>();
     let signs = exercise
         .steps
         .iter()
@@ -83,10 +90,23 @@ pub fn needs(note: &str, file: &str, exercise: &Exercise) -> Vec<Vec<Need>> {
         .collect::<Vec<_>>();
     (0..exercise.steps.len())
         .map(|step| {
-            let mut found = rows_before(exercise, step, &study);
-            found.extend(from_book(&exercise.steps[step], &file.beside, &blocks));
-            found.extend(signs_before(exercise, step, &signs));
-            found.extend(given(step, &signs, &study));
+            let taken = taken(exercise, step, &all_steps, &study);
+            // A formula of which a part is taken over is not brought whole as well.
+            let has_part = |need: &Need| match need.key {
+                NeedKey::Found(earlier, piece) => {
+                    let range = &exercise.steps[earlier].worked[piece].range;
+                    let mut taken = taken.iter();
+                    taken.any(|(_, place)| range.contains(place))
+                }
+                _ => false,
+            };
+            let mut others = rows_before(exercise, step, &study);
+            others.extend(from_book(&exercise.steps[step], &file.beside, &blocks));
+            others.extend(signs_before(exercise, step, &signs));
+            others.extend(given(step, &signs, &study));
+            others.retain(|need| !has_part(need));
+            let mut found = taken.into_iter().map(|(need, _)| need).collect::<Vec<_>>();
+            found.extend(others);
             let mut seen = HashSet::new();
             found.retain(|need| seen.insert(need.key.clone()));
             found.truncate(MOST);
@@ -247,6 +267,15 @@ fn rows_unboxed(file: &str) -> String {
     value.to_string()
 }
 
+/// "Step 3" or "3", and the title of a part of an exercise.
+fn name_of(step: &Step) -> &str {
+    if step.label.is_empty() {
+        &step.title
+    } else {
+        step.label.trim_end_matches('.')
+    }
+}
+
 fn piece_at(step: &Step, place: usize) -> Option<usize> {
     step.worked
         .iter()
@@ -258,17 +287,182 @@ fn found_in(exercise: &Exercise, step: usize, piece: usize) -> Option<Need> {
     let PieceKind::Formula(latex) = &from.worked.get(piece)?.kind else {
         return None;
     };
-    let name = if from.label.is_empty() {
-        &from.title
-    } else {
-        from.label.trim_end_matches('.')
-    };
     Some(Need {
         key: NeedKey::Found(step, piece),
         content: NeedContent::Formula(latex.clone()),
-        caption: format!("from {name}"),
+        caption: format!("from {}", name_of(from)),
         with_result: false,
     })
+}
+
+/// A thing that lines of a step take from an earlier one.
+struct TakenThing<'a> {
+    key: NeedKey,
+    /// Where the first part of it that is taken stands.
+    place: usize,
+    caption: String,
+    parts: Vec<&'a Shown>,
+}
+
+/// What the file says that lines of this step take from an earlier step of the
+/// note, each with its place there.
+fn taken(
+    exercise: &Exercise,
+    step: usize,
+    all_steps: &[Step],
+    study: &Study,
+) -> Vec<(Need, usize)> {
+    let this = &exercise.steps[step];
+    let mut things: Vec<TakenThing> = Vec::new();
+    for lean in &study.leans {
+        if !this.range.contains(&lean.line.range(&study.formulas).start) {
+            continue;
+        }
+        let place = lean.from.range(&study.formulas).start;
+        let Some(from) = all_steps
+            .iter()
+            .find(|from| from.range.end <= this.range.start && from.range.contains(&place))
+        else {
+            continue;
+        };
+        // Found on the ledge as it is taken, so that it can go from there to its place.
+        let whole = exercise.steps[..step]
+            .iter()
+            .enumerate()
+            .find_map(|(earlier, step)| {
+                let piece = piece_at(step, place)?;
+                let is_it = matches!(
+                    (&step.worked[piece].kind, &lean.shown),
+                    (PieceKind::Formula(written), Shown::Formula(shown))
+                        if written.trim() == shown.trim()
+                );
+                is_it.then_some(NeedKey::Found(earlier, piece))
+            });
+        // Rows of one formula are one thing to read.
+        let formula = match &lean.from {
+            Place::Row(at) => study.formulas.get(at.formula),
+            _ => None,
+        };
+        let key =
+            whole.unwrap_or_else(|| NeedKey::Taken(formula.map_or(place, |at| at.range.start)));
+        let caption = match lean.called() {
+            called if called.is_empty() => format!("from {}", name_of(from)),
+            called => called,
+        };
+        match things.iter_mut().find(|thing| thing.key == key) {
+            Some(thing) => {
+                if !thing.parts.contains(&&lean.shown) {
+                    thing.parts.push(&lean.shown);
+                }
+            }
+            None => things.push(TakenThing {
+                key,
+                place,
+                caption,
+                parts: vec![&lean.shown],
+            }),
+        }
+    }
+    things
+        .into_iter()
+        .map(|thing| {
+            let need = Need {
+                with_result: thing.parts.iter().any(|part| says_result(part, this)),
+                content: content_of(&thing.parts),
+                key: thing.key,
+                caption: thing.caption,
+            };
+            (need, thing.place)
+        })
+        .collect()
+}
+
+fn content_of(parts: &[&Shown]) -> NeedContent {
+    let formulas = parts
+        .iter()
+        .filter_map(|part| match part {
+            Shown::Formula(latex) => Some(latex.as_str()),
+            Shown::Text(_) => None,
+        })
+        .collect::<Vec<_>>();
+    if formulas.len() == parts.len() {
+        return NeedContent::Formula(match formulas.as_slice() {
+            [only] => only.to_string(),
+            several => format!(
+                "\\begin{{gathered}}\n{}\n\\end{{gathered}}",
+                several.join(" \\\\\n")
+            ),
+        });
+    }
+    let lines = parts.iter().map(|part| match part {
+        Shown::Formula(latex) => format!("${latex}$"),
+        Shown::Text(text) => text.clone(),
+    });
+    NeedContent::Lines(lines.collect())
+}
+
+/// Whether a thing says what the step ends with, or sets in a box, so that
+/// seeing it would be seeing the result.
+fn says_result(shown: &Shown, step: &Step) -> bool {
+    let said = match shown {
+        Shown::Formula(latex) => latex,
+        Shown::Text(text) => text,
+    };
+    let formulas = step.worked.iter().filter_map(|piece| match &piece.kind {
+        PieceKind::Formula(latex) => Some(latex),
+        _ => None,
+    });
+    let last = formulas
+        .clone()
+        .next_back()
+        .and_then(|latex| rows_of(latex).into_iter().rfind(|row| !row.is_empty()));
+    let is_boxed = |written: &str| {
+        let mut boxes = BOXES.iter();
+        boxes.any(|(name, _)| written.contains(&format!("\\{name}")))
+    };
+    let boxed = formulas
+        .flat_map(|latex| rows_of(latex).into_iter().zip(latex.split(r"\\")))
+        .filter(|(_, written)| is_boxed(written))
+        .map(|(row, _)| row);
+    let said = rows_of(said);
+    last.into_iter().chain(boxed).any(|result| {
+        // A row without a relation says no result that could be told again.
+        let Some((_, value)) = result.rsplit_once('=') else {
+            return false;
+        };
+        let is_telling = !matches!(value, "" | "0" | "1");
+        said.iter().any(|row| {
+            row.contains(&result)
+                || is_telling
+                    && row
+                        .rsplit_once('=')
+                        .is_some_and(|(_, other)| other == value)
+        })
+    })
+}
+
+/// The rows of a formula with only the signs that say something, also the empty
+/// ones.
+fn rows_of(latex: &str) -> Vec<String> {
+    let rows = unboxed(latex);
+    let rows = rows.split(r"\\").map(|row| {
+        let mut row = row.to_string();
+        for layout in [
+            r"\begin{aligned}",
+            r"\end{aligned}",
+            r"\begin{gathered}",
+            r"\end{gathered}",
+            r"\qquad",
+            r"\quad",
+            r"\,",
+            r"\;",
+        ] {
+            row = row.replace(layout, "");
+        }
+        row.retain(|character| !character.is_whitespace() && !matches!(character, '&' | '$'));
+        row.trim_end_matches(['.', ',']).to_string()
+    });
+    rows.collect()
 }
 
 /// Lines of earlier steps that a row of this one comes from.
