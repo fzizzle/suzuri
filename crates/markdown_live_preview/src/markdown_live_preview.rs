@@ -3436,8 +3436,16 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         let start = applied.range.start.to_offset(&snapshot).0;
         let end = applied.range.end.to_offset(&snapshot).0;
         let key = (start, end);
+        // A widget that was made for a sheet shows the first rows alone, and cannot stay once
+        // the sheet is gone, open row or not.
+        let shows_covered_rows = matches!(
+            &applied.kind,
+            BlockRenderKind::Math { source }
+                if applied.math_keys.iter().any(|key| key.source.as_ref() != source.as_str())
+        );
         let is_open = desired_blocks.get(&key).is_some_and(|desired| {
             desired.is_open
+                && !shows_covered_rows
                 && !applied.below
                 && matches!(
                     applied.kind,
