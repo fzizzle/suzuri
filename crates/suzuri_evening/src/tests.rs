@@ -23,6 +23,13 @@ struct Desk {
 
 impl Desk {
     async fn new(cx: &mut TestAppContext) -> (Self, &mut VisualTestContext) {
+        Self::with_note(NOTE, cx).await
+    }
+
+    async fn with_note<'a>(
+        source: &str,
+        cx: &'a mut TestAppContext,
+    ) -> (Self, &'a mut VisualTestContext) {
         cx.update(|cx| {
             zlog::init_test();
             let settings = SettingsStore::test(cx);
@@ -38,7 +45,7 @@ impl Desk {
         let fs = FakeFs::new(cx.executor());
         fs.insert_tree(
             path!("/notes"),
-            json!({ "Intervals.md": NOTE, "Other.txt": "Plain text" }),
+            json!({ "Intervals.md": source, "Other.txt": "Plain text" }),
         )
         .await;
         let project = Project::test(fs.clone(), [path!("/notes").as_ref()], cx).await;
@@ -336,4 +343,192 @@ async fn evening_stays_dark_when_the_file_changes(cx: &mut TestAppContext) {
         assert!(evening.paper.line().is_none());
         assert_eq!(desk.note.read(cx).text(cx), removed);
     });
+}
+
+fn pen_is_drawn(cx: &mut VisualTestContext) -> bool {
+    use theme::ActiveTheme as _;
+    cx.update(|window, cx| {
+        let pen = cx.theme().colors().text_accent.opacity(0.85);
+        window.painted_quads().iter().any(|quad| {
+            quad.background == pen.into()
+                && quad.bounds.size.height == px(2.).scale(window.scale_factor())
+        })
+    })
+}
+
+impl Desk {
+    async fn open(&self, name: &str, cx: &mut VisualTestContext) -> Entity<Editor> {
+        self.workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.open_abs_path(PathBuf::from(name), Default::default(), window, cx)
+            })
+            .await
+            .unwrap()
+            .downcast::<Editor>()
+            .unwrap()
+    }
+
+    async fn close(&self, cx: &mut VisualTestContext) {
+        self.workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.active_pane().update(cx, |pane, cx| {
+                    pane.close_active_item(&workspace::CloseActiveItem::default(), window, cx)
+                })
+            })
+            .await
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    fn keep_words(&self, cx: &mut VisualTestContext) {
+        self.at(4, cx);
+        self.note.update_in(cx, |note, window, cx| {
+            let text = note.buffer().read(cx).snapshot(cx);
+            let line = Spot::new(Point::new(4, 2), &text);
+            note.set_evening_place(Some(line), Some("Check the sum.".into()), window, cx);
+        });
+    }
+}
+
+#[gpui::test]
+async fn morning_fades_but_leaves_the_words_until_the_first_key(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    assert!(!pen_is_drawn(cx));
+    desk.keep_words(cx);
+    desk.close(cx).await;
+    let note = desk.open(path!("/notes/Intervals.md"), cx).await;
+    draw(cx);
+    assert!(pen_is_drawn(cx));
+
+    cx.executor().advance_clock(Duration::from_secs(4));
+    draw(cx);
+    assert!(!pen_is_drawn(cx));
+    assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
+
+    cx.update(|_, cx| {
+        cx.bind_keys([gpui::KeyBinding::new(
+            "left",
+            editor::actions::MoveLeft,
+            None,
+        )])
+    });
+    cx.simulate_keystrokes("left");
+    cx.executor().advance_clock(Duration::from_millis(120));
+    draw(cx);
+    assert_eq!(
+        note.read_with(cx, |note, cx| note.note_work(cx).words)
+            .as_deref(),
+        Some("Check the sum.")
+    );
+    cx.simulate_keystrokes("x");
+    assert_eq!(
+        note.read_with(cx, |note, cx| note.text(cx)),
+        NOTE.replacen("Compare", "Cxompare", 1)
+    );
+    assert_eq!(
+        note.read_with(cx, |note, cx| note.note_work(cx).words),
+        None
+    );
+}
+
+#[gpui::test]
+async fn morning_opens_twice_but_does_not_restart_when_a_tab_is_selected(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.keep_words(cx);
+    desk.close(cx).await;
+    let note = desk.open(path!("/notes/Intervals.md"), cx).await;
+    draw(cx);
+    assert!(pen_is_drawn(cx));
+    desk.open(path!("/notes/Other.txt"), cx).await;
+    let same_note = desk.open(path!("/notes/Intervals.md"), cx).await;
+    assert_eq!(same_note.entity_id(), note.entity_id());
+    draw(cx);
+    assert!(!pen_is_drawn(cx));
+    desk.close(cx).await;
+    let reopened = desk.open(path!("/notes/Intervals.md"), cx).await;
+    assert_ne!(reopened.entity_id(), note.entity_id());
+    draw(cx);
+    assert!(pen_is_drawn(cx));
+    cx.simulate_keystrokes("x");
+    assert_eq!(
+        reopened.read_with(cx, |note, cx| note.text(cx)),
+        NOTE.replacen("Compare", "Coxmpare", 1)
+    );
+}
+
+#[gpui::test]
+async fn morning_restores_the_sheet_before_drawing_and_covers_more_if_the_line_went(
+    cx: &mut TestAppContext,
+) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.at(4, cx);
+    cx.dispatch_action(ToggleSheet);
+    draw(cx);
+    let covered = |note: &Entity<Editor>, cx: &mut VisualTestContext| {
+        note.update_in(cx, |note, _, cx| {
+            markdown_live_preview::covered_from(note, cx)
+        })
+    };
+    assert_eq!(covered(&desk.note, cx), Some(Point::new(6, 0)));
+    desk.close(cx).await;
+    let reopened = desk.open(path!("/notes/Intervals.md"), cx).await;
+    assert_eq!(covered(&reopened, cx), Some(Point::new(6, 0)));
+    assert!(reopened.read_with(cx, |note, _| {
+        !note
+            .drawn_text()
+            .unwrap()
+            .snapshot()
+            .text()
+            .contains("Leave the last one")
+    }));
+
+    desk.close(cx).await;
+    desk.fs
+        .insert_file(
+            path!("/notes/Intervals.md"),
+            NOTE.replace("Compare the two readings.\n\n", "")
+                .into_bytes(),
+        )
+        .await;
+    cx.run_until_parked();
+    let reopened = desk.open(path!("/notes/Intervals.md"), cx).await;
+    assert_eq!(covered(&reopened, cx), Some(Point::new(4, 0)));
+    cx.dispatch_action(ToggleSheet);
+    draw(cx);
+    assert_eq!(covered(&reopened, cx), None);
+    desk.close(cx).await;
+    let reopened = desk.open(path!("/notes/Intervals.md"), cx).await;
+    assert_eq!(covered(&reopened, cx), None);
+}
+
+#[gpui::test]
+async fn morning_cost_of_opening_a_long_note(cx: &mut TestAppContext) {
+    let source = (0..5_000)
+        .map(|index| format!("Paragraph {index} from a long notebook.\n\n"))
+        .collect::<String>();
+    let (desk, cx) = Desk::with_note(&source, cx).await;
+    let mut notes = [Vec::new(), Vec::new()];
+    let mut note = desk.note.clone();
+    for _ in 0..3 {
+        for (marked, times) in notes.iter_mut().enumerate() {
+            note.update_in(cx, |note, window, cx| {
+                let text = note.buffer().read(cx).snapshot(cx);
+                let work = (marked != 0).then(|| Spot::new(Point::new(4, 0), &text));
+                note.set_evening_place(work, None, window, cx);
+            });
+            desk.close(cx).await;
+            let start = Instant::now();
+            note = desk.open(path!("/notes/Intervals.md"), cx).await;
+            draw(cx);
+            times.push(start.elapsed());
+            assert_eq!(pen_is_drawn(cx), marked != 0);
+        }
+    }
+    for times in &mut notes {
+        times.sort();
+    }
+    println!(
+        "Morning 10,000 rows, median warm reopen and draw: {:?} without work, {:?} with work",
+        notes[0][1], notes[1][1]
+    );
 }

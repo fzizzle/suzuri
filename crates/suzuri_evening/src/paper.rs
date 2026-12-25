@@ -5,11 +5,11 @@ use std::{
 
 use editor::{Editor, TextOverlayContext, display_map::ToDisplayPoint as _};
 use gpui::{
-    AnyElement, App, AvailableSpace, BorderStyle, Bounds, ContentMask, DispatchPhase, Entity, Font, FontStyle,
-    Hsla, InteractiveElement as _, IntoElement as _, MouseDownEvent, ParentElement as _, Pixels,
-    Point, ScrollEvent, SharedString, Size, Styled as _, Subscription, TextAlign, TextRun, Window,
-    WrappedLine, canvas, div, fill, linear_color_stop, linear_gradient, point, px, quad, size,
-    transparent_black,
+    AnyElement, App, AvailableSpace, BorderStyle, Bounds, ContentMask, DispatchPhase, Entity, Font,
+    FontStyle, Hsla, InteractiveElement as _, IntoElement as _, MouseDownEvent, ParentElement as _,
+    Pixels, Point, ScrollEvent, SharedString, Size, Styled as _, Subscription, TextAlign, TextRun,
+    Window, WrappedLine, canvas, div, fill, linear_color_stop, linear_gradient, point, px, quad,
+    size, transparent_black,
 };
 use markdown_live_preview::{
     LayerElements, PageLayer, Thing, TintedBox, evening_line_bounds, sheet_is_laid, text_column,
@@ -35,17 +35,17 @@ pub(super) enum Scene {
 }
 
 #[derive(Clone, Copy)]
-struct Placement {
-    page: Bounds<Pixels>,
-    line: Bounds<Pixels>,
-    field: Bounds<Pixels>,
+pub(super) struct Placement {
+    pub(super) page: Bounds<Pixels>,
+    pub(super) line: Bounds<Pixels>,
+    pub(super) field: Bounds<Pixels>,
     column_left: Pixels,
     ground: Hsla,
     has_sheet: bool,
 }
 
 impl Placement {
-    fn pen(self) -> Bounds<Pixels> {
+    pub(super) fn pen(self) -> Bounds<Pixels> {
         let end = self.line.left() - px(10.);
         let length = px(21.).min((end - self.page.left() + px(12.)).max(px(8.)));
         Bounds::new(
@@ -272,38 +272,15 @@ impl PageLayer for Paper {
             self.dawn_keys.take();
             return LayerElements::default();
         }
-        let column = text_column(page, note, window, cx);
         let (font, font_size) = text_font(note, cx);
         self.face.replace(Some((font.clone(), font_size)));
-        let bounds = page.text_bounds;
         let line = evening_line_bounds(note, &self.line, cx);
         if self.active.get() {
             self.keep_visible(page, line, note, window);
         }
         let boxes = tinted_boxes(note, cx);
-        let place = line.map(|line| {
-            let column_left = bounds.left() + column.left;
-            let right = (column_left + column.width).min(bounds.right() - INSET);
-            let em = window
-                .text_system()
-                .em_layout_width(window.text_system().resolve_font(&font), font_size);
-            let left = line.left().min(right - em * 28.).max(column_left);
-            let ground = boxes
-                .iter()
-                .rfind(|tinted| tinted.bounds.contains(&line.center()))
-                .map_or_else(|| cx.theme().colors().editor_background, |tinted| tinted.color);
-            Placement {
-                page: bounds,
-                line: line.intersect(&bounds),
-                field: Bounds::new(
-                    point(left, line.bottom() + GAP),
-                    size((right - left).max(px(1.)), font_size * 1.28),
-                ),
-                column_left,
-                ground,
-                has_sheet: sheet_is_laid(note.read(cx)),
-            }
-        });
+        let place =
+            line.map(|line| placement(page, line, note, &boxes, &font, font_size, window, cx));
         self.place.set(place);
         self.boxes.replace(boxes);
         let Some((words, mut place)) = resting.zip(place) else {
@@ -318,7 +295,7 @@ impl PageLayer for Paper {
                 canvas(
                     |_, _, _| {},
                     move |_, _, window, cx| {
-                        paint_band(place, window);
+                        paint_band(place, 1., window);
                         layout.paint(place.field.origin, window, cx);
                         let on_click = words.clone();
                         window.on_mouse_event(move |_: &MouseDownEvent, phase, window, _| {
@@ -341,6 +318,44 @@ impl PageLayer for Paper {
     }
 }
 
+pub(super) fn placement(
+    page: &TextOverlayContext,
+    line: Bounds<Pixels>,
+    note: &Entity<Editor>,
+    boxes: &[TintedBox],
+    font: &Font,
+    font_size: Pixels,
+    window: &Window,
+    cx: &App,
+) -> Placement {
+    let column = text_column(page, note, window, cx);
+    let bounds = page.text_bounds;
+    let column_left = bounds.left() + column.left;
+    let right = (column_left + column.width).min(bounds.right() - INSET);
+    let em = window
+        .text_system()
+        .em_layout_width(window.text_system().resolve_font(font), font_size);
+    let left = line.left().min(right - em * 28.).max(column_left);
+    let ground = boxes
+        .iter()
+        .rfind(|tinted| tinted.bounds.contains(&line.center()))
+        .map_or_else(
+            || cx.theme().colors().editor_background,
+            |tinted| tinted.color,
+        );
+    Placement {
+        page: bounds,
+        line: line.intersect(&bounds),
+        field: Bounds::new(
+            point(left, line.bottom() + GAP),
+            size((right - left).max(px(1.)), font_size * 1.28),
+        ),
+        column_left,
+        ground,
+        has_sheet: sheet_is_laid(note.read(cx)),
+    }
+}
+
 fn clear_on_hand(words: &RefCell<Option<SharedString>>, phase: DispatchPhase, window: &mut Window) {
     if phase == DispatchPhase::Capture && words.take().is_some() {
         window.refresh();
@@ -348,13 +363,13 @@ fn clear_on_hand(words: &RefCell<Option<SharedString>>, phase: DispatchPhase, wi
 }
 
 #[derive(Default)]
-struct Words {
+pub(super) struct Words {
     lines: Vec<WrappedLine>,
     line_height: Pixels,
 }
 
 impl Words {
-    fn shape(
+    pub(super) fn shape(
         text: SharedString,
         place: &Placement,
         mut font: Font,
@@ -392,7 +407,7 @@ impl Words {
         }
     }
 
-    fn height(&self) -> Pixels {
+    pub(super) fn height(&self) -> Pixels {
         self.lines
             .iter()
             .map(|line| line.size(self.line_height).height)
@@ -409,7 +424,7 @@ impl Words {
         Bounds::new(origin, size(width, self.height()))
     }
 
-    fn paint(&self, mut origin: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    pub(super) fn paint(&self, mut origin: Point<Pixels>, window: &mut Window, cx: &mut App) {
         for line in &self.lines {
             line.paint(origin, self.line_height, TextAlign::Left, None, window, cx)
                 .log_err();
@@ -442,7 +457,7 @@ impl Frame {
         };
         match self.scene {
             Scene::Ask => {
-                paint_band(place, window);
+                paint_band(place, 1., window);
                 if let Some(field) = &mut self.field {
                     field.paint(window, cx);
                 }
@@ -460,7 +475,7 @@ impl Frame {
                     px(22.) + px(198.) * (1. - dusk)
                 };
                 if !place.has_sheet && !self.words.lines.is_empty() {
-                    paint_band(place, window);
+                    paint_band(place, 1., window);
                 }
                 if dusk > 0. {
                     self.paint_plates(place, dusk, window);
@@ -503,10 +518,9 @@ impl Frame {
             });
         }
     }
-
 }
 
-fn ease(t: f32) -> f32 {
+pub(super) fn ease(t: f32) -> f32 {
     t * t * (3. - 2. * t)
 }
 
@@ -525,7 +539,7 @@ fn snap(bounds: Bounds<Pixels>, window: &Window) -> Bounds<Pixels> {
     )
 }
 
-fn night_ground(ground: Hsla, ink: Hsla) -> Hsla {
+pub(super) fn night_ground(ground: Hsla, ink: Hsla) -> Hsla {
     if ground.l > ink.l {
         Hsla {
             l: (ink.l * 0.62).clamp(0.075, 0.19),
@@ -541,12 +555,12 @@ fn night_ground(ground: Hsla, ink: Hsla) -> Hsla {
     }
 }
 
-fn paint_band(place: Placement, window: &mut Window) {
+pub(super) fn paint_band(place: Placement, opacity: f32, window: &mut Window) {
     let bottom = place.field.bottom().min(place.page.bottom());
     let top = place.line.bottom();
     let left = place.column_left - INSET;
     let right = place.field.right() + INSET;
-    let ground = place.ground;
+    let ground = place.ground.opacity(opacity);
     if bottom > top {
         window.paint_quad(fill(box_at(left, top, right, bottom), ground));
     }
@@ -574,7 +588,7 @@ fn around(outer: Bounds<Pixels>, inner: Bounds<Pixels>) -> [Bounds<Pixels>; 4] {
     ]
 }
 
-fn paint_night(
+pub(super) fn paint_night(
     viewport: Bounds<Pixels>,
     patch: Bounds<Pixels>,
     feather: Pixels,

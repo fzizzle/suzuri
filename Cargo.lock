@@ -18814,6 +18814,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "assets",
+ "chrono",
  "command_palette_hooks",
  "db",
  "editor",

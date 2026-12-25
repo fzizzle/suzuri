@@ -1,5 +1,6 @@
 //! Good Night leaves a line and a few words with the place in the note.
 
+mod morning;
 mod paper;
 
 #[cfg(test)]
@@ -12,7 +13,7 @@ use std::{
 };
 
 use command_palette_hooks::CommandPaletteFilter;
-use editor::{Editor, EditorEvent, Spot};
+use editor::{Editor, EditorEvent, NoteWork, Spot};
 use gpui::{
     App, AppContext as _, Context, DismissEvent, DispatchPhase, Entity, EventEmitter, FocusHandle,
     Focusable, FontStyle, InteractiveElement as _, KeyUpEvent, MouseDownEvent, ParentElement as _,
@@ -39,6 +40,7 @@ const FALL: Duration = Duration::from_millis(950);
 const CROSS_FADE: Duration = Duration::from_millis(240);
 
 pub fn init(cx: &mut App) {
+    morning::init(cx);
     CommandPaletteFilter::update_global(cx, |filter, _| {
         filter.show_action_types([&TypeId::of::<GoodNight>()]);
     });
@@ -88,8 +90,8 @@ enum Phase {
 }
 
 struct Confirmation {
-    previous: (Option<Spot>, Option<String>),
-    line: Spot,
+    previous: NoteWork,
+    left: NoteWork,
 }
 
 struct Evening {
@@ -244,11 +246,12 @@ impl Evening {
         note.update(cx, |note, cx| {
             let text = note.buffer().read(cx).snapshot(cx);
             let line = Spot::new(line.range.start.to_point(&text), &text);
-            self.before = Some(Confirmation {
-                previous: note.evening_place(cx),
-                line: line.clone(),
-            });
+            let previous = note.note_work(cx);
             note.set_evening_place(Some(line), Some(words.clone()), window, cx);
+            self.before = Some(Confirmation {
+                previous,
+                left: note.note_work(cx),
+            });
         });
         self.words = words.into();
         self.phase = Phase::Falling(cx.background_executor().now());
@@ -261,13 +264,9 @@ impl Evening {
             && let Some(note) = self.note.upgrade()
         {
             note.update(cx, |note, cx| {
-                let (line, words) = note.evening_place(cx);
-                // A Good Night in another tab may already have replaced this one.
-                if line.as_ref() == Some(&confirmation.line)
-                    && words.as_deref().unwrap_or_default() == self.words.as_str()
-                {
-                    let (line, words) = confirmation.previous;
-                    note.set_evening_place(line, words, window, cx);
+                // A Good Night or a local edit in another tab may have replaced this one.
+                if note.note_work(cx) == confirmation.left {
+                    note.set_note_work(confirmation.previous, window, cx);
                 }
             });
         }
