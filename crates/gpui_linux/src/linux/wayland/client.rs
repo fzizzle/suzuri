@@ -402,6 +402,7 @@ pub(crate) struct WaylandClientState {
     vertical_modifier: f32,
     horizontal_modifier: f32,
     scroll_event_received: bool,
+    scroll_has_ended: bool, // SUZURI: the fingers left the touchpad
     enter_token: Option<()>,
     button_pressed: Option<MouseButton>,
     mouse_focused_window: Option<WaylandWindowStatePtr>,
@@ -1119,6 +1120,7 @@ impl WaylandConnection {
             },
             capslock: Capslock { on: false },
             scroll_event_received: false,
+            scroll_has_ended: false, // SUZURI
             axis_source: AxisSource::Wheel,
             mouse_location: None,
             continuous_scroll_delta: None,
@@ -2720,10 +2722,22 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                     _ => unreachable!(),
                 }
             }
+            // SUZURI: Zed drops this, and then nobody knows when a scroll is over.
+            wl_pointer::Event::AxisStop { .. } => {
+                if state.axis_source != AxisSource::Wheel {
+                    state.scroll_event_received = true;
+                    state.scroll_has_ended = true;
+                }
+            }
             wl_pointer::Event::Frame => {
                 if state.scroll_event_received {
                     state.scroll_event_received = false;
-                    let continuous = state.continuous_scroll_delta.take();
+                    // SUZURI
+                    let has_ended = std::mem::take(&mut state.scroll_has_ended);
+                    let continuous = state
+                        .continuous_scroll_delta
+                        .take()
+                        .or_else(|| has_ended.then(Default::default));
                     let discrete = state.discrete_scroll_delta.take();
                     if let Some(continuous) = continuous {
                         if let Some(window) = state.mouse_focused_window.clone() {
@@ -2731,7 +2745,12 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                                 position: state.mouse_location.unwrap(),
                                 delta: ScrollDelta::Pixels(continuous),
                                 modifiers: state.modifiers,
-                                touch_phase: TouchPhase::Moved,
+                                // SUZURI
+                                touch_phase: if has_ended {
+                                    TouchPhase::Ended
+                                } else {
+                                    TouchPhase::Moved
+                                },
                                 source: ScrollSource::Pointer,
                             });
                             drop(state);
