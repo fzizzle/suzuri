@@ -367,8 +367,8 @@ impl<'a> Reader<'a> {
             self.piece(&lines[..count], false);
             return count;
         }
-        if trimmed.starts_with("$$") {
-            let is_closed = trimmed[2..].contains("$$");
+        if let Some(formula) = trimmed.strip_prefix("$$") {
+            let is_closed = formula.contains("$$");
             let end = lines
                 .iter()
                 .skip(1)

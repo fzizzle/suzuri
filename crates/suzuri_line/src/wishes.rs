@@ -583,8 +583,7 @@ pub fn grant(
             granted(Before::Letters((now != normal).then_some(now)))
         }
         Deed::Width(step) => {
-            let settings = MarkdownLivePreviewSettings::get_global(cx).clone();
-            let before = settings.reading.clone();
+            let before = MarkdownLivePreviewSettings::get_global(cx).reading.clone();
             let normal = SettingsStore::global(cx)
                 .raw_default_settings()
                 .markdown_live_preview
