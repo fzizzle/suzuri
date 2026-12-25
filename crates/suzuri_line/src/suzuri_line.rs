@@ -1,9 +1,11 @@
 //! The line: one line in the page that finds an exercise from its question, and grants a wish.
 //!
-//! `course` holds the notes and answers a question, `reader` reads the notes and follows them,
+//! `course` holds the notes and answers a question, `files` knows the names of all other files,
+//! `reply` is what both say, `reader` reads the notes and follows them,
 //! `wishes` is what the line can do beside finding, and `line` is what is seen of it.
 
 mod course;
+mod files;
 mod glide;
 #[cfg(test)]
 mod invented;
@@ -12,6 +14,7 @@ mod note;
 mod page;
 mod reach;
 mod reader;
+mod reply;
 mod row;
 mod signs;
 mod wishes;

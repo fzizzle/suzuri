@@ -1,6 +1,7 @@
 //! Reads the notes of the folders that are open, and reads again what changes. All of it runs
 //! beside the window at the lowest priority, a few notes at a time, and anew at each start: only
-//! which notes were open is kept in Suzuri's own data folder, and nothing of what stands in them.
+//! which files were open is kept in Suzuri's own data folder, and nothing of what stands in them.
+//! Of files that are no notes it knows the names that the project has, and does not open them.
 
 use std::{
     path::{Path, PathBuf},
@@ -22,7 +23,13 @@ use util::ResultExt as _;
 use workspace::Workspace;
 use worktree::Snapshot;
 
-use crate::{course::Course, note::Note, words::OtherWords};
+use crate::{
+    course::Course,
+    files::{Entry, Files},
+    note::Note,
+    reply::Known,
+    words::OtherWords,
+};
 
 /// A window that has just opened has better things to do.
 const BEFORE_FIRST: Duration = Duration::from_secs(2);
@@ -60,7 +67,7 @@ impl Kept {
     }
 }
 
-/// A note that was open.
+/// A file that was open.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Visited {
     pub path: Arc<Path>,
@@ -81,10 +88,13 @@ pub struct CourseReader {
     fs: Arc<dyn Fs>,
     course: Course,
     others: Arc<OtherWords>,
+    files: Files,
+    /// Changes with the names, and not with what stands in the files.
+    names: u64,
     stamps: HashMap<Arc<Path>, Stamp>,
     /// The last first.
     visited: Vec<Visited>,
-    /// Whether a note was open since the places were written down.
+    /// Whether a file was open since the places were written down.
     has_new_place: bool,
     kept_in: Option<PathBuf>,
     is_reading: bool,
@@ -113,7 +123,7 @@ pub fn reader_of(project: &Entity<Project>, cx: &mut App) -> Entity<CourseReader
     reader
 }
 
-/// Begins to read a while after a window has opened, and remembers which notes were looked at.
+/// Begins to read a while after a window has opened, and remembers what was looked at.
 pub fn follow(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
     let reader = reader_of(workspace.project(), cx);
     let entity = cx.entity();
@@ -121,14 +131,19 @@ pub fn follow(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
         if !matches!(event, workspace::Event::ActiveItemChanged) {
             return;
         }
-        let path = workspace
-            .active_item_as::<Editor>(cx)
-            .and_then(|note| path_of(&note, cx));
-        if let Some(path) = path {
+        if let Some(path) = open_file(workspace, cx) {
             reader.update(cx, |reader, cx| reader.visit(path, cx));
         }
     })
     .detach();
+}
+
+/// The file that is looked at, a note or not, if it is in one of the folders.
+pub fn open_file(workspace: &Workspace, cx: &App) -> Option<Arc<Path>> {
+    let place = workspace.active_item(cx)?.project_path(cx)?;
+    let project = workspace.project().read(cx);
+    let folder = project.worktree_for_id(place.worktree_id, cx)?.read(cx);
+    (folder.is_visible() && !folder.is_single_file()).then(|| folder.absolutize(&place.path).into())
 }
 
 /// Where the note is that an editor shows. None if it is no note of its own.
@@ -166,6 +181,8 @@ impl CourseReader {
             fs: project.read(cx).fs().clone(),
             course: Course::default(),
             others: Arc::default(),
+            files: Files::default(),
+            names: 0,
             stamps: HashMap::default(),
             visited: Vec::new(),
             has_new_place: false,
@@ -184,8 +201,19 @@ impl CourseReader {
         self.course.clone()
     }
 
-    pub fn others(&self) -> Arc<OtherWords> {
-        self.others.clone()
+    pub fn files(&self) -> &Files {
+        &self.files
+    }
+
+    /// All that a question is put to, as it is now.
+    pub fn known(&self) -> Known {
+        let recent = self.visited.iter();
+        Known {
+            course: self.course.clone(),
+            files: self.files.clone(),
+            others: self.others.clone(),
+            recent: recent.map(|visited| visited.path.clone()).collect(),
+        }
     }
 
     /// Whether some notes were not read yet.
@@ -193,7 +221,7 @@ impl CourseReader {
         self.is_reading
     }
 
-    /// The notes that were open, the last one first.
+    /// The files that were open, the last one first.
     pub fn visited(&self) -> &[Visited] {
         &self.visited
     }
@@ -263,8 +291,17 @@ impl CourseReader {
             Self::take_kept(&this, kept_in, &fs, cx).await?;
         }
 
-        let files = low(&executor, async move { notes_in(&snapshots) }).await;
+        let before = this.read_with(cx, |this, _| this.names)?;
+        let (files, names) = low(&executor, async move {
+            (notes_in(&snapshots), names_in(&snapshots, before))
+        })
+        .await;
         let to_read = this.update(cx, |this, cx| {
+            if let Some((sum, files)) = names {
+                this.names = sum;
+                this.files = files;
+                cx.notify();
+            }
             let there = files
                 .iter()
                 .map(|file| file.path.clone())
@@ -457,25 +494,60 @@ fn kept_in(snapshots: &[Snapshot]) -> Option<PathBuf> {
     Some(folder().join(format!("{:016x}.json", hasher.finish())))
 }
 
+/// The files of a folder, without those that the project leaves out.
+fn files_in(snapshot: &Snapshot) -> impl Iterator<Item = &worktree::Entry> {
+    snapshot
+        .files(false, 0)
+        .filter(|entry| !entry.is_hidden && !entry.is_external)
+}
+
+/// A note that is too long is found by its name only.
+fn is_read(entry: &worktree::Entry) -> bool {
+    entry.size <= LONGEST && is_note(Path::new(entry.path.as_unix_str()))
+}
+
+fn folder_of(entry: &worktree::Entry) -> &str {
+    let folder = entry.path.parent();
+    folder
+        .map(|folder| folder.as_unix_str())
+        .unwrap_or_default()
+}
+
+/// The names of all files, and what they add up to. None if they still add up to `before`: a note
+/// that is written every second changes no name.
+fn names_in(snapshots: &[Snapshot], before: u64) -> Option<(u64, Files)> {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = collections::FxHasher::default();
+    for snapshot in snapshots {
+        snapshot.abs_path().hash(&mut hasher);
+        for entry in files_in(snapshot) {
+            (entry.path.as_unix_str(), is_read(entry)).hash(&mut hasher);
+        }
+    }
+    let sum = hasher.finish();
+    if sum == before {
+        return None;
+    }
+    let entries = snapshots.iter().flat_map(|snapshot| {
+        files_in(snapshot).filter_map(|entry| {
+            Some(Entry {
+                root: snapshot.abs_path(),
+                folder: folder_of(entry),
+                name: entry.path.file_name()?,
+                is_note: is_read(entry),
+            })
+        })
+    });
+    Some((sum, Files::new(entries)))
+}
+
 fn notes_in(snapshots: &[Snapshot]) -> Vec<File> {
     let mut files = Vec::new();
     for snapshot in snapshots {
-        for entry in snapshot.files(false, 0) {
-            if entry.is_hidden || entry.is_external || entry.size > LONGEST {
-                continue;
-            }
-            let path = snapshot.absolutize(&entry.path);
-            if !is_note(&path) {
-                continue;
-            }
-            let folder = entry
-                .path
-                .parent()
-                .map(|folder| folder.as_unix_str().to_string())
-                .unwrap_or_default();
+        for entry in files_in(snapshot).filter(|entry| is_read(entry)) {
             files.push(File {
-                path: path.into(),
-                folder,
+                path: snapshot.absolutize(&entry.path).into(),
+                folder: folder_of(entry).to_string(),
                 stamp: Stamp {
                     modified: entry.mtime,
                     length: entry.size,

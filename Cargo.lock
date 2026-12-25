@@ -19013,6 +19013,7 @@ dependencies = [
  "gpui_platform",
  "grammars",
  "image",
+ "image_viewer",
  "language",
  "markdown_live_preview",
  "math_render",
