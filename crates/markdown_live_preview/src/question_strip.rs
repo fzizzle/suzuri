@@ -128,6 +128,7 @@ pub(crate) fn attach(editor: &mut Editor, cx: &mut Context<Editor>) -> Subscript
             move |context, window, cx| {
                 let editor = weak_editor.upgrade()?;
                 page::finish_frame(&editor, cx);
+                heights::follow_layout(&editor, context, window, cx);
                 sheet::keep_piece_in_view(&editor, window, cx);
                 let mut covered = px(0.);
                 let strip = render(&editor, context, &mut covered, window, cx);
