@@ -5,6 +5,7 @@
 //! and turns into it. A tap turns the page as it did, and where there is nothing to look at the
 //! page turns at once. Nothing of the note moves: all is drawn over it, in a layer of its own.
 
+mod carried;
 mod leans;
 
 use std::{
@@ -36,7 +37,10 @@ use multi_buffer::ToOffset as _;
 use theme::ActiveTheme as _;
 use util::ResultExt as _;
 
-use self::leans::{Leaning, Stage};
+use self::{
+    carried::Carrying,
+    leans::{Leaning, Stage},
+};
 use crate::{
     Formula, KeepLook, LookAtRow, NextRow, RowAt, Study,
     figure::{self, Anchor, Figure},
@@ -262,6 +266,33 @@ struct Look {
     last: Vec<Stroke>,
 }
 
+impl Look {
+    fn new(study: &Study, stop: Stop, now: Instant) -> Self {
+        let stage = Stage::first(&stop);
+        Self {
+            stop,
+            stage,
+            step: stop.step.filter(|_| stage == Stage::Step),
+            opened: None,
+            presence: Presence {
+                from: 0.,
+                since: now,
+                is_rising: true,
+            },
+            stays: false,
+            origins: None,
+            plan: None,
+            bands: Bands::default(),
+            former: None,
+            why: None,
+            words: Rc::default(),
+            naming: (stage == Stage::Names).then(|| Naming::new(None, None, now)),
+            leaning: (stage == Stage::Leans).then(|| Leaning::new(study, stop.line)),
+            last: Vec::new(),
+        }
+    }
+}
+
 struct Naming {
     /// When they were asked for; `None`: with the look.
     since: Option<Instant>,
@@ -387,6 +418,8 @@ pub(crate) struct NoteStudy {
     ways_back: Vec<WayBack>,
     /// What they went to last, and when, which is lit for a moment.
     arrived: Option<(crate::Place, Instant)>,
+    /// What one part of the note hands to the next.
+    carrying: Carrying,
     /// Watches the window while a key is down or a look is open.
     watching_keys: Vec<Subscription>,
     /// The pictures of pieces that the window may hold.
@@ -410,6 +443,9 @@ pub(crate) struct NoteStudy {
     pub(crate) card_at: Option<Bounds<Pixels>>,
     #[cfg(test)]
     pub(crate) lit_words: Vec<Bounds<Pixels>>,
+    /// Where what is handed to this part was last put.
+    #[cfg(test)]
+    pub(crate) carried_at: Option<Bounds<Pixels>>,
 }
 
 /// What a look is at.
@@ -886,7 +922,7 @@ impl PageLayer for StudyLayer {
     fn dismiss(&self, window: &mut Window, cx: &mut App) -> bool {
         self.0
             .update(cx, |note, cx| {
-                note.dismiss(cx) || note.come_back(window, cx)
+                note.dismiss(cx) || note.come_back(window, cx) || note.send_away(cx)
             })
             .unwrap_or(false)
     }
@@ -949,6 +985,7 @@ impl NoteStudy {
             leaving: None,
             ways_back: Vec::new(),
             arrived: None,
+            carrying: Carrying::default(),
             watching_keys: Vec::new(),
             painted: HashSet::new(),
             window: None,
@@ -967,6 +1004,8 @@ impl NoteStudy {
             card_at: None,
             #[cfg(test)]
             lit_words: Vec::new(),
+            #[cfg(test)]
+            carried_at: None,
         }
     }
 
@@ -974,6 +1013,7 @@ impl NoteStudy {
         self.is_reading = is_reading;
         if !is_reading {
             self.stay_here(cx);
+            self.carry_nothing(cx);
             self.drop_look(cx);
             self.cuts.clear();
         } else if self.study.is_none() {
@@ -994,6 +1034,7 @@ impl NoteStudy {
             return;
         }
         self.stay_here(cx);
+        self.carry_nothing(cx);
         self.drop_look(cx);
         self.cuts.clear();
         self.figures.clear();
@@ -1007,7 +1048,10 @@ impl NoteStudy {
     /// Returns false when the key is to do what it did before.
     fn space_down(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match self.key {
-            Key::Turning => return false,
+            Key::Turning => {
+                self.has_read_on(cx);
+                return false;
+            }
             Key::Waiting { .. } | Key::Looking | Key::Spent => return true,
             Key::Free => {}
         }
@@ -1028,10 +1072,18 @@ impl NoteStudy {
             .as_ref()
             .filter(|look| look.opened.is_some() && !cx.global::<Keys>().has_pointer_moved)
             .map(|look| look.stop);
-        let Some(stop) = fading.or_else(|| self.choose(window, cx)) else {
+        let stop = fading.or_else(|| self.choose(window, cx));
+        if self.means_carried(stop.as_ref(), window, cx) {
+            self.drop_look(cx);
+            self.prepare_visit();
+            self.wait_for_hold(window, cx);
+            return true;
+        }
+        let Some(stop) = stop else {
             self.watch_keys(window, cx);
             self.key = Key::Turning;
             self.stay_here(cx);
+            self.has_read_on(cx);
             return false;
         };
         let now = cx.background_executor().now();
@@ -1047,31 +1099,17 @@ impl NoteStudy {
                 let Some(study) = self.study.clone() else {
                     return false;
                 };
-                let stage = Stage::first(&stop);
-                self.look = Some(Look {
-                    stop,
-                    stage,
-                    step: stop.step.filter(|_| stage == Stage::Step),
-                    opened: None,
-                    presence: Presence {
-                        from: 0.,
-                        since: now,
-                        is_rising: true,
-                    },
-                    stays: false,
-                    origins: None,
-                    plan: None,
-                    bands: Bands::default(),
-                    former: None,
-                    why: None,
-                    words: Rc::default(),
-                    naming: (stage == Stage::Names).then(|| Naming::new(None, None, now)),
-                    leaning: (stage == Stage::Leans).then(|| Leaning::new(&study, stop.line)),
-                    last: Vec::new(),
-                });
+                self.look = Some(Look::new(&study, stop, now));
                 self.hang(cx);
             }
         }
+        self.wait_for_hold(window, cx);
+        self.redraw(cx);
+        true
+    }
+
+    /// Tells a tap from a key that is held.
+    fn wait_for_hold(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.watch_keys(window, cx);
         self.key = Key::Waiting {
             _timer: cx.spawn(async move |note, cx| {
@@ -1079,8 +1117,22 @@ impl NoteStudy {
                 note.update(cx, |note, cx| note.held_long_enough(cx)).ok();
             }),
         };
-        self.redraw(cx);
-        true
+    }
+
+    /// Opens a look at what a line leans on besides `thing`, while Space is still held.
+    fn look_at_others(&mut self, stop: Stop, thing: usize, cx: &mut Context<Self>) {
+        let Some(study) = self.study.clone() else {
+            return;
+        };
+        let now = cx.background_executor().now();
+        let mut look = Look::new(&study, stop, now);
+        look.stage = Stage::Leans;
+        look.step = None;
+        look.naming = None;
+        look.leaning = Some(Leaning::new(&study, stop.line).without(thing));
+        look.opened = Some(now);
+        self.look = Some(look);
+        self.hang(cx);
     }
 
     fn choose(&self, window: &Window, cx: &App) -> Option<Stop> {
@@ -1116,24 +1168,12 @@ impl NoteStudy {
             .into_iter()
             .filter_map(|entry| Some((entry, Words::new(study.names.get(entry)?, parts))))
             .collect::<HashMap<_, _>>();
-        look.why = why.clone();
+        look.why = why;
         look.words = Rc::new(words);
-        let words = look.words.clone();
         let line = look.stop.line;
-        let leaning = look.leaning.as_ref();
-        let layer = Rc::new(StudyLayer(cx.weak_entity())) as Rc<dyn PageLayer>;
-        editor.update(cx, |editor, cx| {
-            set_page_layer(editor, LayerOwner::Study, Some(layer), cx);
-            let texts = why
-                .iter()
-                .map(|why| why.as_ref())
-                .chain(words.values().flat_map(Words::texts))
-                .chain(leaning.into_iter().flat_map(Leaning::texts))
-                .collect::<Vec<_>>();
-            let display = leaning.map_or_else(Vec::new, Leaning::formulas);
-            set_layer_formulas(editor, LayerOwner::Study, &texts, &display, cx);
-        });
+        self.keep_layer(cx);
         let page = Page::new(&study, &editor, cx);
+        let leaning = self.look.as_ref().and_then(|look| look.leaning.as_ref());
         let leant_on = leaning.map_or_else(Vec::new, |leaning| leaning.rows(&study, &page));
         let rows = step.map(|step| step.from).into_iter().chain(line.row());
         for row in rows.chain(leant_on) {
@@ -1146,6 +1186,43 @@ impl NoteStudy {
         if !part_ids(&study, &entries_at(&study, line)).is_empty() {
             self.read_figures(&study, &editor, cx);
         }
+    }
+
+    /// The layer hangs on the note as long as there is something to draw or Escape has something
+    /// to do, with all that is typeset for it.
+    fn keep_layer(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.upgrade() else {
+            return;
+        };
+        if self.look.is_none() && self.ways_back.is_empty() && self.carrying.is_empty() {
+            editor.update(cx, |editor, cx| {
+                set_page_layer(editor, LayerOwner::Study, None, cx)
+            });
+            self.throw_away(cx);
+            #[cfg(test)]
+            {
+                self.carried_at = None;
+            }
+            return;
+        }
+        let layer = Rc::new(StudyLayer(cx.weak_entity())) as Rc<dyn PageLayer>;
+        let look = self.look.as_ref();
+        let leaning = look.and_then(|look| look.leaning.as_ref());
+        let texts = look
+            .into_iter()
+            .flat_map(|look| {
+                let words = look.words.values().flat_map(Words::texts);
+                look.why.iter().map(|why| why.as_ref()).chain(words)
+            })
+            .chain(leaning.into_iter().flat_map(Leaning::texts))
+            .chain(self.carrying.texts())
+            .collect::<Vec<_>>();
+        let mut display = leaning.map_or_else(Vec::new, Leaning::formulas);
+        display.extend(self.carrying.formulas());
+        editor.update(cx, |editor, cx| {
+            set_page_layer(editor, LayerOwner::Study, Some(layer), cx);
+            set_layer_formulas(editor, LayerOwner::Study, &texts, &display, cx);
+        });
     }
 
     /// Reads the figures in sight that have not been read, away from the page's thread.
@@ -1237,6 +1314,11 @@ impl NoteStudy {
             return;
         }
         self.key = Key::Looking;
+        if self.carrying.is_visiting() {
+            self.begin_visit(cx);
+            self.redraw(cx);
+            return;
+        }
         let now = cx.background_executor().now();
         if let Some(look) = &mut self.look
             && look.opened.is_none()
@@ -1259,10 +1341,13 @@ impl NoteStudy {
             // A tap turns the page.
             Key::Waiting { .. } => {
                 self.stay_here(cx);
+                self.drop_visit();
                 self.drop_look(cx);
                 window.dispatch_action(editor::actions::MovePageDown::default().boxed_clone(), cx);
+                self.has_read_on(cx);
             }
             Key::Looking => {
+                self.end_visit(false, cx);
                 if self.look.as_ref().is_some_and(|look| !look.stays) {
                     self.leave(cx);
                 }
@@ -1274,6 +1359,9 @@ impl NoteStudy {
     /// Enter has the look stay, or goes to what the line leans on.
     fn keep(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let is_open = matches!(self.key, Key::Looking) && self.leaving.is_none();
+        if self.stay_at_visit(cx) {
+            return true;
+        }
         if self.leaving.is_none() && self.go_there(window, cx) {
             return true;
         }
@@ -1290,6 +1378,10 @@ impl NoteStudy {
     /// not move.
     fn next_row(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let is_held = matches!(self.key, Key::Looking);
+        if is_held && self.carrying.is_visiting() {
+            self.visit_others(cx);
+            return true;
+        }
         let (Some(study), Some(editor), Some(look)) = (
             self.study.clone(),
             self.editor.upgrade(),
@@ -1422,6 +1514,11 @@ impl NoteStudy {
 
     /// Escape.
     fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.carrying.is_visiting() && matches!(self.key, Key::Waiting { .. } | Key::Looking) {
+            self.key = Key::Spent;
+            self.end_visit(false, cx);
+            return true;
+        }
         if self.look.is_none() || self.leaving.is_some() {
             return false;
         }
@@ -1460,12 +1557,7 @@ impl NoteStudy {
         }
         #[cfg(test)]
         self.drawn.clear();
-        self.editor
-            .update(cx, |editor, cx| {
-                set_page_layer(editor, LayerOwner::Study, None, cx)
-            })
-            .ok();
-        self.wait_for_escape(cx);
+        self.keep_layer(cx);
         self.throw_away(cx);
     }
 
@@ -1505,6 +1597,7 @@ impl NoteStudy {
 
     fn lose_keys(&mut self, cx: &mut Context<Self>) {
         self.key = Key::Free;
+        self.end_visit(false, cx);
         if self.look.is_some() && self.leaving.is_none() {
             self.leave(cx);
         }
@@ -1530,7 +1623,39 @@ impl NoteStudy {
             self.reason_at = None;
             self.card_at = None;
             self.lit_words.clear();
+            self.carried_at = None;
         }
+        if self.carrying.is_visiting() && !matches!(self.key, Key::Waiting { .. }) {
+            return self.draw_visit(page, window, cx);
+        }
+        let now = cx.background_executor().now();
+        let look = self.look.as_ref().filter(|look| look.opened.is_some());
+        let presence = look.map_or(0., |look| look.presence.at(now));
+        let under = self.draw_carried(page, presence, window, cx);
+        let over = self.draw_look(page, window, cx);
+        LayerElements {
+            over_page: match (under.over_page, over.over_page) {
+                (Some(under), Some(over)) => Some(
+                    div()
+                        .relative()
+                        .w(page.text_bounds.size.width)
+                        .h(page.text_bounds.size.height)
+                        .child(div().absolute().inset_0().child(under))
+                        .child(div().absolute().inset_0().child(over))
+                        .into_any_element(),
+                ),
+                (under, over) => under.or(over),
+            },
+            foot: over.foot.or(under.foot),
+        }
+    }
+
+    fn draw_look(
+        &mut self,
+        page: &TextOverlayContext,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> LayerElements {
         let nothing = LayerElements::default();
         if self.look.is_none() {
             return self.draw_arrival(page, window, cx);

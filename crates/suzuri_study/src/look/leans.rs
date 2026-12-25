@@ -67,7 +67,7 @@ const GAP: Pixels = px(34.);
 /// Between a formula wider than the text and what stands beside that.
 const FORMULA_GAP: Pixels = px(24.);
 /// What stands beside the text keeps this far from the top and the foot of the page.
-const EDGE: Pixels = px(18.);
+pub(super) const EDGE: Pixels = px(18.);
 /// Around what stands at the foot or the top.
 const ABOVE: Pixels = px(17.);
 const BELOW: Pixels = px(20.);
@@ -75,7 +75,7 @@ const BELOW: Pixels = px(20.);
 const SIZES: [f32; 4] = [1., 0.9, 0.8, 0.72];
 
 /// The places in [`Study::leans`] of what a line leans on, in the order in which it comes.
-fn leans_at(study: &Study, line: Line) -> Vec<usize> {
+pub(super) fn leans_at(study: &Study, line: Line) -> Vec<usize> {
     let of = |place: &Place| {
         let leans = study.leans.iter().enumerate();
         let place = place.clone();
@@ -114,24 +114,31 @@ pub(super) fn cited_in(study: &Study, formula: usize) -> Vec<Range<usize>> {
         .collect()
 }
 
-fn anchors(snapshot: &MultiBufferSnapshot, range: &Range<usize>) -> Range<multi_buffer::Anchor> {
+pub(super) fn anchors(
+    snapshot: &MultiBufferSnapshot,
+    range: &Range<usize>,
+) -> Range<multi_buffer::Anchor> {
     let clip = |at: usize| MultiBufferOffset(at.min(snapshot.len().0));
     snapshot.anchor_after(clip(range.start))..snapshot.anchor_before(clip(range.end))
 }
 
 /// The rows of a part of the note's text that are in sight.
-fn rows_of_text(editor: &Entity<Editor>, range: &Range<usize>, cx: &App) -> Vec<TextOnPage> {
+pub(super) fn rows_of_text(
+    editor: &Entity<Editor>,
+    range: &Range<usize>,
+    cx: &App,
+) -> Vec<TextOnPage> {
     let snapshot = editor.read(cx).buffer().read(cx).snapshot(cx);
     text_on_page(editor, &anchors(&snapshot, range), cx)
 }
 
-fn bounds_of_rows(rows: &[TextOnPage]) -> Option<Bounds<Pixels>> {
+pub(super) fn bounds_of_rows(rows: &[TextOnPage]) -> Option<Bounds<Pixels>> {
     rows.iter()
         .map(|row| row.words.bounds)
         .reduce(|all, one| all.union(&one))
 }
 
-fn is_within(bounds: Bounds<Pixels>, seen: Bounds<Pixels>) -> bool {
+pub(super) fn is_within(bounds: Bounds<Pixels>, seen: Bounds<Pixels>) -> bool {
     bounds.top() >= seen.top() - px(0.5) && bounds.bottom() <= seen.bottom() + px(0.5)
 }
 
@@ -179,13 +186,13 @@ enum Body {
 }
 
 /// A thing that comes, with its words ready to be typeset.
-struct Card {
+pub(super) struct Card {
     body: Body,
     name: Option<FormulaText>,
 }
 
 impl Card {
-    fn new(lean: &Lean) -> Self {
+    pub(super) fn new(lean: &Lean) -> Self {
         let number = lean.number.as_ref().map(|number| format!("({number})"));
         let name = number
             .into_iter()
@@ -201,12 +208,12 @@ impl Card {
         }
     }
 
-    fn sizes(&self, cx: &App) -> FormulaSizes {
+    pub(super) fn sizes(&self, cx: &App) -> FormulaSizes {
         let texts = self.texts().collect::<Vec<_>>();
         formula_sizes(&texts, &self.formula(), cx)
     }
 
-    fn texts(&self) -> impl Iterator<Item = &FormulaText> {
+    pub(super) fn texts(&self) -> impl Iterator<Item = &FormulaText> {
         let body = match &self.body {
             Body::Text(text) => Some(text),
             Body::Formula(_) => None,
@@ -214,7 +221,7 @@ impl Card {
         body.into_iter().chain(&self.name)
     }
 
-    fn formula(&self) -> Vec<SharedString> {
+    pub(super) fn formula(&self) -> Vec<SharedString> {
         match &self.body {
             Body::Formula(latex) => vec![latex.clone()],
             Body::Text(_) => Vec::new(),
@@ -224,16 +231,16 @@ impl Card {
 
 /// Where a thing stands once it has come.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Laid {
+pub(super) struct Laid {
     /// All of it, with the room around it when it is at the foot or the top of the page.
-    bounds: Bounds<Pixels>,
-    side: Where,
+    pub(super) bounds: Bounds<Pixels>,
+    pub(super) side: Where,
     /// Of the size it has at best.
-    share: f32,
+    pub(super) share: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Where {
+pub(super) enum Where {
     Beside,
     Foot,
     Top,
@@ -296,6 +303,15 @@ impl Leaning {
             .collect()
     }
 
+    /// All but one of them, which has been seen.
+    pub(super) fn without(mut self, thing: usize) -> Self {
+        if let Some(at) = self.things.iter().position(|other| *other == thing) {
+            self.things.remove(at);
+            self.cards.remove(at);
+        }
+        self
+    }
+
     /// Goes on to the next thing, if there is one.
     pub(super) fn next(&mut self, now: Instant) -> bool {
         if self.at + 1 >= self.things.len() {
@@ -315,12 +331,16 @@ impl Leaning {
 
 /// Something of the page that is lit: its signs, or its words.
 #[derive(Default)]
-struct Lit {
-    strokes: Vec<Stroke>,
-    words: Vec<(DrawnWords, Hsla)>,
+pub(super) struct Lit {
+    pub(super) strokes: Vec<Stroke>,
+    pub(super) words: Vec<(DrawnWords, Hsla)>,
 }
 
 impl Lit {
+    pub(super) fn is_empty(&self) -> bool {
+        self.strokes.is_empty() && self.words.is_empty()
+    }
+
     /// The words of the note once more in the accent colour, `strength` of the way there.
     fn add_words(&mut self, rows: Vec<TextOnPage>, strength: f32, scale: f32, accent: Hsla) {
         for row in rows {
@@ -384,26 +404,7 @@ impl NoteStudy {
             return;
         }
         self.ways_back.clear();
-        if self.look.is_none() {
-            self.editor
-                .update(cx, |editor, cx| {
-                    set_page_layer(editor, LayerOwner::Study, None, cx)
-                })
-                .ok();
-        }
-    }
-
-    /// Without a look the layer only stays to hear of Escape.
-    pub(super) fn wait_for_escape(&mut self, cx: &mut Context<Self>) {
-        if self.ways_back.is_empty() {
-            return;
-        }
-        let layer = Rc::new(StudyLayer(cx.weak_entity())) as Rc<dyn PageLayer>;
-        self.editor
-            .update(cx, |editor, cx| {
-                set_page_layer(editor, LayerOwner::Study, Some(layer), cx)
-            })
-            .ok();
+        self.keep_layer(cx);
     }
 
     /// Goes to the thing that is shown, and says whether there is one.
@@ -444,14 +445,7 @@ impl NoteStudy {
                 cx.notify();
             })
             .ok();
-        if self.ways_back.is_empty() && self.look.is_none() {
-            self.editor
-                .update(cx, |editor, cx| {
-                    set_page_layer(editor, LayerOwner::Study, None, cx)
-                })
-                .ok();
-            self.throw_away(cx);
-        }
+        self.keep_layer(cx);
         true
     }
 
@@ -504,7 +498,7 @@ impl NoteStudy {
         }
     }
 
-    fn remember_pictures(&mut self, strokes: &[Stroke]) {
+    pub(super) fn remember_pictures(&mut self, strokes: &[Stroke]) {
         for stroke in strokes {
             if let Stroke::Sign { sprite, .. } = stroke
                 && !self.painted.contains(&sprite.name)
@@ -730,29 +724,13 @@ impl NoteStudy {
                 });
             },
         );
-        // What comes in over an edge of the page is cut off there.
-        let in_page = div()
-            .absolute()
-            .left(seen.left() - text.left())
-            .top(seen.top() - text.top())
-            .w(seen.size.width)
-            .h(seen.size.height)
-            .overflow_hidden()
-            .children(cards.into_iter().map(|(element, bounds)| {
-                div()
-                    .absolute()
-                    .left(bounds.left() - seen.left())
-                    .top(bounds.top() - seen.top())
-                    .w(bounds.size.width)
-                    .child(element)
-            }));
         let over_page = div()
             .relative()
             .w(text.size.width)
             .h(text.size.height)
             .child(lit.painted().size_full())
             .child(listening.absolute().inset_0())
-            .child(in_page);
+            .child(in_page(text, seen, cards));
         LayerElements {
             over_page: Some(over_page.into_any_element()),
             foot: None,
@@ -778,7 +756,7 @@ fn bounds_of_line(
 }
 
 /// Where a thing stands when all of it is in sight.
-fn in_sight(
+pub(super) fn in_sight(
     place: &Place,
     study: &Study,
     layout: &Page,
@@ -808,7 +786,7 @@ fn in_sight(
 }
 
 /// The row of a formula on the page that a place is, or one of its rows.
-fn row_of(place: &Place, layout: &Page) -> Option<RowAt> {
+pub(super) fn row_of(place: &Place, layout: &Page) -> Option<RowAt> {
     match place {
         Place::Row(at) => layout.rows.contains_key(at).then_some(*at),
         Place::Formula(formula) => {
@@ -867,8 +845,48 @@ fn bands(
     )
 }
 
+/// Where something can stand beside the text and beside its formulas, and how wide it may be.
+pub(super) fn room_beside(
+    text: Bounds<Pixels>,
+    column: &TextColumn,
+    widest: Pixels,
+) -> Option<(Pixels, Pixels)> {
+    let end = text.left() + column.left + column.width;
+    let left = if widest > end + px(8.) {
+        (end + GAP).max(widest + FORMULA_GAP)
+    } else {
+        end + GAP
+    };
+    let beside = text.right() - left;
+    (beside >= LEAST_ROOM).then(|| (left, WIDEST.min(beside - EDGE)))
+}
+
+/// Puts cards over the page, each where it is in the window. What goes over an edge of the page is
+/// cut off there.
+pub(super) fn in_page(
+    text: Bounds<Pixels>,
+    seen: Bounds<Pixels>,
+    cards: Vec<(Div, Bounds<Pixels>)>,
+) -> Div {
+    div()
+        .absolute()
+        .left(seen.left() - text.left())
+        .top(seen.top() - text.top())
+        .w(seen.size.width)
+        .h(seen.size.height)
+        .overflow_hidden()
+        .children(cards.into_iter().map(|(element, bounds)| {
+            div()
+                .absolute()
+                .left(bounds.left() - seen.left())
+                .top(bounds.top() - seen.top())
+                .w(bounds.size.width)
+                .child(element)
+        }))
+}
+
 /// How far to the right the formulas in sight go.
-fn widest_in_sight(layout: &Page) -> Pixels {
+pub(super) fn widest_in_sight(layout: &Page) -> Pixels {
     layout
         .formulas
         .iter()
@@ -879,7 +897,7 @@ fn widest_in_sight(layout: &Page) -> Pixels {
 
 impl Lit {
     /// Lights a thing where it stands. A formula is only lit once it has been cut.
-    fn add_place(
+    pub(super) fn add_place(
         &mut self,
         place: &Place,
         strength: f32,
@@ -907,7 +925,7 @@ impl Lit {
 
     /// Lights the words of the line that point to a thing, or the piece of the row that it
     /// belongs to. Returns where that is.
-    fn add_pointing(
+    pub(super) fn add_pointing(
         &mut self,
         lean: &Lean,
         line: Line,
@@ -950,7 +968,7 @@ impl Lit {
         None
     }
 
-    fn painted(self) -> gpui::Canvas<()> {
+    pub(super) fn painted(self) -> gpui::Canvas<()> {
         canvas(
             |_, _, _| {},
             move |_, (), window, cx| {
@@ -999,18 +1017,23 @@ struct Room {
 }
 
 /// What a card is drawn with.
-struct CardLook {
-    column: TextColumn,
+pub(super) struct CardLook {
+    pub(super) column: TextColumn,
     font: Font,
-    note_size: Pixels,
-    words: Hsla,
+    pub(super) note_size: Pixels,
+    pub(super) words: Hsla,
     quiet: Hsla,
     hairline: Hsla,
     paper: Hsla,
 }
 
 impl CardLook {
-    fn new(page: &TextOverlayContext, editor: &Entity<Editor>, window: &Window, cx: &App) -> Self {
+    pub(super) fn new(
+        page: &TextOverlayContext,
+        editor: &Entity<Editor>,
+        window: &Window,
+        cx: &App,
+    ) -> Self {
         let (font, note_size) = text_font(editor, cx);
         let theme = cx.theme().colors();
         Self {
@@ -1075,6 +1098,35 @@ impl Card {
             .children(name)
     }
 
+    /// The share of its best size at which it goes into such a room, its height then, and that of
+    /// its first line. `None` when it could not be read well any more.
+    pub(super) fn fit(
+        &self,
+        width: Pixels,
+        height: Pixels,
+        look: &CardLook,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<(f32, Pixels, Pixels)> {
+        SIZES.into_iter().find_map(|share| {
+            let formula = match &self.body {
+                Body::Formula(latex) => {
+                    let formula = display_formula(latex, look.column, look.words);
+                    let formula = div().text_size(look.size(share)).child(formula);
+                    names::measure(formula, None, window, cx)
+                }
+                Body::Text(_) => size(px(0.), look.line_height(share)),
+            };
+            let said = self.said(share, 1., look, window, cx).w(width);
+            let all = names::measure(said, Some(width), window, cx);
+            (formula.width <= width && all.height <= height).then_some((
+                share,
+                all.height,
+                formula.height,
+            ))
+        })
+    }
+
     /// Beside the text, on the height of what points there; or at the foot of the page, or at its
     /// top when the line is down there. `None` when there is no room for it.
     fn lay_out(
@@ -1091,40 +1143,9 @@ impl Card {
             pointing,
             widest,
         } = room;
-        let mut fitting = |width: Pixels, height: Pixels| {
-            SIZES.into_iter().find_map(|share| {
-                let formula = match &self.body {
-                    Body::Formula(latex) => {
-                        let formula = div().text_size(look.size(share)).child(display_formula(
-                            latex,
-                            look.column,
-                            look.words,
-                        ));
-                        names::measure(formula, None, window, cx)
-                    }
-                    Body::Text(_) => size(px(0.), look.line_height(share)),
-                };
-                let said = self.said(share, 1., look, window, cx).w(width);
-                let all = names::measure(said, Some(width), window, cx);
-                (formula.width <= width && all.height <= height).then_some((
-                    share,
-                    all.height,
-                    formula.height,
-                ))
-            })
-        };
-
-        let end = text.left() + look.column.left + look.column.width;
-        let left = if *widest > end + px(8.) {
-            (end + GAP).max(*widest + FORMULA_GAP)
-        } else {
-            end + GAP
-        };
-        let beside = text.right() - left;
-        if beside >= LEAST_ROOM {
-            let width = WIDEST.min(beside - EDGE);
+        if let Some((left, width)) = room_beside(*text, &look.column, *widest) {
             let (top, foot) = (seen.top() + EDGE, seen.bottom() - EDGE);
-            if let Some((share, height, first)) = fitting(width, foot - top) {
+            if let Some((share, height, first)) = self.fit(width, foot - top, look, window, cx) {
                 // Its first line, or its formula, is level with the words that point to it.
                 let top = (pointing.center().y - first / 2.)
                     .min(foot - height)
@@ -1143,7 +1164,8 @@ impl Card {
             line.top() - seen.top() - px(8.),
         );
         for (side, height) in [(Where::Foot, under), (Where::Top, over)] {
-            let Some((share, height, _)) = fitting(look.column.width, height - around) else {
+            let fit = self.fit(look.column.width, height - around, look, window, cx);
+            let Some((share, height, _)) = fit else {
                 continue;
             };
             let height = height + around;
@@ -1160,7 +1182,14 @@ impl Card {
         None
     }
 
-    fn element(&self, laid: Laid, opacity: f32, look: &CardLook, window: &Window, cx: &App) -> Div {
+    pub(super) fn element(
+        &self,
+        laid: Laid,
+        opacity: f32,
+        look: &CardLook,
+        window: &Window,
+        cx: &App,
+    ) -> Div {
         let said = self.said(laid.share, opacity, look, window, cx);
         if laid.side == Where::Beside {
             return said.w(laid.bounds.size.width);

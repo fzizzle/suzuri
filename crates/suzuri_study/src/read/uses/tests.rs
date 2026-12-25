@@ -260,3 +260,28 @@ fn an_entry_of_another_shape_does_no_harm() {
     assert_eq!(read.len(), 1);
     assert!(read[0].cited.is_empty());
 }
+
+#[test]
+fn a_result_is_handed_on_to_a_later_part() {
+    let note = "## 1\n\n$$a = b$$\n\nBy a first word (1).\n\n## 2\n\nNow (1) and the word.\n\n\
+        $$c = d$$\n\n### 3\n\nHere is (2).\n";
+    let uses = json!([
+        {"from": "a = b", "at": [{"at": "By a first word"}, {"at": "Now (1) and"}]},
+        {"from": "By a first word", "at": [{"at": "Now (1) and"}]},
+        {"from": "c = d", "at": [{"at": "Here is (2)."}, {"at": "Now (1) and"}]},
+    ]);
+    let leans = leans(note, uses);
+    let handed = leans
+        .iter()
+        .filter_map(|lean| Some((lean.handed?, texts(&[lean])[0].to_string())))
+        .collect::<Vec<_>>();
+    let part = |heading: &str| note.find(heading).expect("the heading") + heading.len() - 1;
+    // Not in its own part, not to a line above it, and only formulas.
+    assert_eq!(
+        handed,
+        [
+            (part("## 2"), "a = b".to_string()),
+            (part("### 3"), "c = d".to_string()),
+        ]
+    );
+}
