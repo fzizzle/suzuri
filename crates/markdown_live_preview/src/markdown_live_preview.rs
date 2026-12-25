@@ -69,7 +69,8 @@ pub use page::{
     formulas_on_page, thing_at, thing_containing, thing_nearest, thing_of_attention, tinted_boxes,
 };
 pub use page_layer::{
-    LayerElements, LayerOwner, PageLayer, TextColumn, set_page_layer, text_column, text_font,
+    LayerElements, LayerOwner, PageLayer, TextColumn, light_formulas, set_page_layer, text_column,
+    text_font,
 };
 use reading::{
     measures::{CODE_SCALE, Measures, TABLE_HEADER_WEIGHT},
@@ -955,6 +956,7 @@ fn attach_live_preview(
         page_layer: Default::default(),
         covered_foot: Default::default(),
         layer_formulas: HashSet::default(),
+        lit_formulas: Vec::new(),
         callout,
         _subscriptions: subscriptions,
     });
@@ -1068,6 +1070,8 @@ struct LivePreviewAddon {
     /// The formulas those layers show, which the note keeps typeset for them,
     /// each under the owner that asked.
     layer_formulas: HashSet<(LayerOwner, MathKey)>,
+    /// Where the formulas in the text begin that a layer has lit.
+    lit_formulas: Vec<Anchor>,
     /// Set on an editor that draws a callout's body: where its text really
     /// lives. See [`callout_body_editor`].
     callout: Option<CalloutParent>,
@@ -5250,8 +5254,8 @@ fn fold_placeholder(
                 let editor = editor.clone();
                 let range = range.clone();
                 let is_read = reading::is_read(&editor, cx);
+                let text_color = page_layer::formula_color(&editor, &range, cx);
                 at_editor_font_size(move |font_size, cx| {
-                    let text_color = cx.theme().colors().editor_foreground;
                     let key = MathKey {
                         source: source.clone(),
                         style,

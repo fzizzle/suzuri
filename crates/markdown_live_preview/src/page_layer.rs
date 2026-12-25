@@ -15,13 +15,15 @@ use reading::page::Look;
 pub enum LayerOwner {
     /// The look at a formula while a note is studied.
     Study,
+    /// A question about a sign of a line, and the answers that were kept.
+    Asked,
     /// The voice mode, on top.
     Voice,
 }
 
 /// The layers of a note, each in the place of its owner.
 #[derive(Clone, Default)]
-pub(crate) struct PageLayers([Option<Rc<dyn PageLayer>>; 2]);
+pub(crate) struct PageLayers([Option<Rc<dyn PageLayer>>; 3]);
 
 impl PageLayers {
     pub(crate) fn is_none(&self) -> bool {
@@ -79,6 +81,39 @@ pub fn set_page_layer(
     }
     addon.page_layer.0[owner as usize] = layer;
     cx.notify();
+}
+
+/// Has the formulas in the text that begin at these places drawn in the colour of what is meant,
+/// instead of those that were before.
+pub fn light_formulas(editor: &mut Editor, starts: Vec<Anchor>, cx: &mut Context<Editor>) {
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
+        && addon.lit_formulas != starts
+    {
+        addon.lit_formulas = starts;
+        cx.notify();
+    }
+}
+
+/// The colour of a formula in the text of `editor`.
+pub(crate) fn formula_color(editor: &WeakEntity<Editor>, range: &Range<Anchor>, cx: &App) -> Hsla {
+    let is_lit = editor.upgrade().is_some_and(|editor| {
+        let editor = editor.read(cx);
+        let lit = editor
+            .addon::<LivePreviewAddon>()
+            .map_or([].as_slice(), |addon| &addon.lit_formulas);
+        if lit.is_empty() {
+            return false;
+        }
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let start = range.start.to_offset(&snapshot);
+        lit.iter().any(|lit| lit.to_offset(&snapshot) == start)
+    });
+    let colors = cx.theme().colors();
+    if is_lit {
+        colors.text_accent
+    } else {
+        colors.editor_foreground
+    }
 }
 
 /// Where the lines of a note are drawn, and what they look like.
