@@ -20,7 +20,7 @@ use gpui::{
 use language::TransactionId;
 use markdown_live_preview::{
     FormulaText, LayerElements, LayerOwner, PageLayer, TextPart, Thing, formulas_on_page,
-    has_page_layer, is_note_partly_off_page, light_formulas, reading::is_reading,
+    is_note_partly_off_page, layer_takes_click, light_formulas, reading::is_reading,
     set_layer_formulas, set_page_layer,
 };
 use math_render::MathStyle;
@@ -1119,8 +1119,8 @@ impl NoteAsked {
         let is_on_page = self
             .editor
             .read_with(cx, |editor, _| {
-                // With a look of study open, the click is the look's.
-                !has_page_layer(editor, LayerOwner::Study)
+                // An open look of study, or what it carries under the pointer, has the click.
+                !layer_takes_click(editor, LayerOwner::Study, event.position, cx)
                     && editor
                         .drawn_text()
                         .is_some_and(|drawn| drawn.is_hovered(window))

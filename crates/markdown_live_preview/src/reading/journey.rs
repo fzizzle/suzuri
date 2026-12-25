@@ -281,7 +281,6 @@ pub(crate) fn covers_lines(editor: &Editor) -> bool {
         .is_some_and(|addon| addon.reading.edge.travel.left.is_some())
 }
 
-/// Where the page is, or will be when it has arrived.
 /// Whether the page is still on its way somewhere, as after a key turned it. What is drawn then
 /// is not yet what will be read.
 pub fn is_page_on_its_way(editor: &Editor) -> bool {
@@ -290,6 +289,7 @@ pub fn is_page_on_its_way(editor: &Editor) -> bool {
         .is_some_and(|addon| addon.reading.edge.travel.journey.is_some())
 }
 
+/// Where the page is, or will be when it has arrived.
 pub(super) fn bound_for(editor: &Editor, cx: &mut Context<Editor>) -> f64 {
     let aim = editor
         .addon::<LivePreviewAddon>()

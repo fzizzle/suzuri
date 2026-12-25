@@ -102,6 +102,18 @@ impl Carrying {
         self.visit.is_some()
     }
 
+    /// The place of a visit is a look over the page; the card only takes what is on it.
+    pub(super) fn takes_click(&self, position: Point<Pixels>) -> bool {
+        self.visit
+            .as_ref()
+            .is_some_and(|visit| visit.opened.is_some())
+            || self
+                .thing
+                .as_ref()
+                .and_then(|thing| thing.drawn_at)
+                .is_some_and(|card| card.contains(&position))
+    }
+
     pub(super) fn texts(&self) -> impl Iterator<Item = &FormulaText> {
         self.thing.iter().flat_map(|thing| thing.card.texts())
     }

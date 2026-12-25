@@ -927,6 +927,12 @@ impl PageLayer for StudyLayer {
             .unwrap_or_default()
     }
 
+    fn takes_click(&self, position: Point<Pixels>, cx: &App) -> bool {
+        self.0
+            .read_with(cx, |note, _| note.takes_click(position))
+            .unwrap_or(false)
+    }
+
     fn dismiss(&self, window: &mut Window, cx: &mut App) -> bool {
         self.0
             .update(cx, |note, cx| {
@@ -1556,6 +1562,13 @@ impl NoteStudy {
         look.stays = true;
         self.redraw(cx);
         true
+    }
+
+    /// Whether a click there is one for what study has on the page: any click while a look is
+    /// open, and one on what is carried to a line.
+    fn takes_click(&self, position: Point<Pixels>) -> bool {
+        self.look.as_ref().is_some_and(|look| look.opened.is_some())
+            || self.carrying.takes_click(position)
     }
 
     /// Escape.

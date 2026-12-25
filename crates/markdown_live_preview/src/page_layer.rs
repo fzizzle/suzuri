@@ -83,6 +83,12 @@ pub trait PageLayer: 'static {
         cx: &mut App,
     ) -> LayerElements;
 
+    /// Whether a click at `position` is one for this layer, so that nothing under it answers it
+    /// too. No view of the note may be in an update.
+    fn takes_click(&self, _position: gpui::Point<Pixels>, _cx: &App) -> bool {
+        false
+    }
+
     /// Escape was pressed. Returns whether that put something away.
     fn dismiss(&self, window: &mut Window, cx: &mut App) -> bool;
 }
@@ -149,6 +155,18 @@ pub fn is_note_partly_off_page(editor: &Entity<Editor>, cx: &App) -> bool {
                 let other = other.read(cx);
                 buffer(other) == own && is_partly_off_page(other)
             })
+}
+
+/// Whether the layer of `owner` takes a click at `position`, see [`PageLayer::takes_click`].
+pub fn layer_takes_click(
+    editor: &Editor,
+    owner: LayerOwner,
+    position: gpui::Point<Pixels>,
+    cx: &App,
+) -> bool {
+    layers(editor).0[owner as usize]
+        .as_ref()
+        .is_some_and(|layer| layer.takes_click(position, cx))
 }
 
 /// Whether the layer of `owner` has something on the note now.

@@ -530,3 +530,59 @@ async fn a_click_with_a_look_open_is_the_looks(cx: &mut TestAppContext) {
     desk.click(sign);
     assert!(!is_asking(&mut desk), "only the look answers");
 }
+
+/// A result that is carried to a line is no look: a sign beside it still answers.
+#[gpui::test]
+async fn a_click_asks_while_a_result_is_carried(cx: &mut TestAppContext) {
+    let filler = |what: &str| {
+        (0..30)
+            .map(|line| format!("More about the {what}, line {line}.\n\n"))
+            .collect::<String>()
+    };
+    let note = format!(
+        "# Plates\n\n## 1. Arm\n\n$$M = b P \\tag{{1}}$$\n\n{}## 2. Push\n\n{}We use (1) here.\n\n{}",
+        filler("arm"),
+        filler("push").replace("line 8.\n\n", "line 8.\n\n$$\nb + P\n$$\n\n"),
+        filler("end"),
+    );
+    let study = json!({"study": 1, "list": ["b  arm of the push", "P  push of the hand"], "uses": [
+        {"from": r"M = b P \tag{1}", "at": [{"at": "We use (1)", "by": "(1)"}]}
+    ]})
+    .to_string();
+    let mut desk = Desk::open_with(cx, &note, &study).await;
+    desk.cx.simulate_resize(size(px(1300.), px(700.)));
+    desk.draw();
+    let note = desk.note.clone();
+    let is_carried = |desk: &mut Desk| {
+        note.read_with(desk.cx, |note, _| {
+            markdown_live_preview::has_page_layer(note, markdown_live_preview::LayerOwner::Study)
+        })
+    };
+    // On until the second part has begun, with its formula on the page.
+    let picture = 'found: {
+        for _ in 0..40 {
+            desk.space(true);
+            desk.space(false);
+            desk.wait(Duration::from_secs(2));
+            let drawn = desk.cx.update(|_, cx| {
+                formulas_on_page(&desk.note, cx)
+                    .first()
+                    .map(|it| it.picture)
+            });
+            if let Some(picture) = drawn
+                && picture.top() > px(0.)
+                && picture.bottom() < px(650.)
+                && is_carried(&mut desk)
+            {
+                break 'found picture;
+            }
+        }
+        panic!("no result was carried to a page with a formula");
+    };
+    desk.click(point(picture.left() + px(4.), picture.center().y));
+    let asked = desk.asked();
+    assert!(
+        desk.cx.read(|cx| asked.read(cx).question.is_some()),
+        "the sign is asked"
+    );
+}
