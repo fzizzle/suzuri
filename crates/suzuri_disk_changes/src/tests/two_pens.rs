@@ -24,7 +24,7 @@ use std::ops::Range;
 /// `each_care_is_needed` shows.
 #[derive(Clone, Copy, Debug)]
 struct Care {
-    /// Before a text gives way to one that lacks some of its words, it is kept.
+    /// Before a text gives way to one that lacks some of its paragraphs, it is kept.
     keeps_what_goes: bool,
     /// Formulas changed on both sides are never joined without asking.
     asks_about_formulas: bool,
@@ -231,10 +231,11 @@ fn formulas(text: &str) -> Vec<String> {
     parts.map(str::to_string).collect()
 }
 
-/// Whether `new` lacks a word of `old`.
-fn loses_words(old: &str, new: &str) -> bool {
-    let new = new.split_whitespace().collect::<HashSet<_>>();
-    old.split_whitespace().any(|word| !new.contains(word))
+/// Whether `new` lacks a paragraph of `old` as it was. Single words are not enough to go by: a "not"
+/// that goes from one sentence can stand in another.
+fn gives_way(old: &str, new: &str) -> bool {
+    let new = blocks(new);
+    blocks(old).iter().any(|block| !new.contains(block))
 }
 
 fn half(text: &str) -> String {
@@ -422,7 +423,7 @@ impl World {
         let before = page.text.clone();
         if was_other
             && care.keeps_what_is_undone
-            && loses_words(&before, &text)
+            && gives_way(&before, &text)
             && !self.keep(side, before.clone())
         {
             return;
@@ -494,7 +495,7 @@ impl World {
             self.check_joined(&base, &ours, &theirs, &joined.text);
             (joined.text, true)
         };
-        if care.keeps_what_goes && loses_words(&ours, &text) && !self.keep(side, ours) {
+        if care.keeps_what_goes && gives_way(&ours, &text) && !self.keep(side, ours) {
             return;
         }
         self.take_in(side, text, theirs, time, is_told);
@@ -580,7 +581,7 @@ impl World {
         };
         if keeps {
             for one in [&ours, &theirs] {
-                if loses_words(one, &text) && !self.keep(side, one.clone()) {
+                if gives_way(one, &text) && !self.keep(side, one.clone()) {
                     return;
                 }
             }
@@ -626,7 +627,7 @@ impl World {
             if care.looks_at_what_comes_out
                 && let Some(file) = &pen.file
                 && file.text != page.saved
-                && loses_words(&file.text, &text)
+                && gives_way(&file.text, &text)
             {
                 pen.kept.push(file.text.clone());
             }
@@ -712,7 +713,7 @@ impl World {
         let unsaved = pen.unsaved.clone();
         if unsaved.is_none()
             && let Some(last) = &last
-            && loses_words(last, &file)
+            && gives_way(last, &file)
             && !self.keep(side, last.clone())
         {
             return;
@@ -1320,6 +1321,15 @@ fn words_that_rest_on_a_formula_are_not_seen() {
     };
     let joined = join::join(Some(base), &ours, &theirs);
     assert!(joined.is_clean && may_join(&joined.text, &ours, &theirs));
+}
+
+/// The words of the model are all different, so its runs cannot show this.
+#[test]
+fn a_small_word_that_stands_elsewhere_is_missed() {
+    let old = "It does not hold.\n\nThis is not the end.\n";
+    let new = old.replace("does not hold", "does hold");
+    assert!(gives_way(old, &new));
+    assert!(!gives_way(old, &format!("New.\n\n{old}")));
 }
 
 /// Two versions joined letter by letter, as some sync programs do it: every change that does not
