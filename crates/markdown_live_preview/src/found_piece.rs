@@ -6,7 +6,7 @@ use gpui::{Bounds, FontStyle, TextRun};
 
 use super::*;
 use callout_title::Marks;
-use question_strip::{Piece, PieceStyle, Word, WordWriter, draw_piece, unquoted, words};
+use question_strip::{Piece, PieceStyle, Word, WordWriter, draw_piece, unquoted};
 use still_page::FormulaDrawing;
 
 /// Which words and which LaTeX were asked for.
@@ -57,7 +57,19 @@ enum FoundBlock {
 }
 
 impl FoundPiece {
+    /// Of a long paragraph only the beginning, as there is room for on another page.
     pub fn new(markdown: &str, lights: &Lights) -> Self {
+        Self::with_words(markdown, lights, question_strip::words)
+    }
+
+    /// To the end, however long its paragraphs are.
+    pub fn whole(markdown: &str) -> Self {
+        Self::with_words(markdown, &Lights::NONE, |text| {
+            question_strip::first_words(text, usize::MAX)
+        })
+    }
+
+    fn with_words(markdown: &str, lights: &Lights, words: impl Fn(&str) -> Vec<Word>) -> Self {
         let lines = markdown
             .lines()
             .map(|line| unquoted(line, usize::MAX).1)
@@ -599,5 +611,16 @@ mod tests {
         assert_eq!(blocks("$$x"), ["$$x$$"]);
         assert_eq!(blocks("```\na"), ["code: a"]);
         assert!(blocks("\n\n").is_empty());
+    }
+
+    #[test]
+    fn test_a_whole_piece_has_all_words_of_a_long_paragraph() {
+        let text = "word ".repeat(3000);
+        let word_count = |piece: FoundPiece| match piece.blocks.as_slice() {
+            [FoundBlock::Text { cells, .. }] => cells.iter().map(Vec::len).sum::<usize>(),
+            _ => 0,
+        };
+        assert_eq!(word_count(FoundPiece::whole(&text)), 3000);
+        assert!(word_count(FoundPiece::new(&text, &Lights::NONE)) < 3000);
     }
 }

@@ -1221,7 +1221,12 @@ const FORMULA_MARKS: RangeInclusive<char> = '\u{e000}'..='\u{f8ff}';
 /// A question as words that flow one after the other. The strip has room for
 /// two rows, so paragraphs, lists and displayed formulas all run on.
 pub(crate) fn words(markdown: &str) -> Vec<Word> {
-    let text = on_one_line(markdown);
+    first_words(markdown, MAX_WORDS)
+}
+
+/// Not more of them than `most`.
+pub(crate) fn first_words(markdown: &str, most: usize) -> Vec<Word> {
+    let text = on_one_line(markdown, most);
     let mut formulas = Vec::new();
     let mut prose = String::new();
     let mut copied = 0;
@@ -1283,7 +1288,7 @@ pub(crate) fn words(markdown: &str) -> Vec<Word> {
         }
     }
     let mut words = writer.words;
-    words.truncate(MAX_WORDS);
+    words.truncate(most);
     words
 }
 
@@ -1335,7 +1340,7 @@ impl WordWriter {
 
 /// Joins the lines of a question, leaving out what has no place in a line of
 /// text: figures, tables, and callouts inside it, which can hold the answer.
-fn on_one_line(markdown: &str) -> String {
+fn on_one_line(markdown: &str, most: usize) -> String {
     let mut joined = String::new();
     let mut word_count = 0;
     let mut lines = markdown.lines().peekable();
@@ -1388,7 +1393,7 @@ fn on_one_line(markdown: &str) -> String {
         }
         // Text under the note's last heading can be the rest of the note.
         word_count += line.split_whitespace().count();
-        if word_count > MAX_WORDS * 2 {
+        if word_count > most.saturating_mul(2) {
             break;
         }
     }
