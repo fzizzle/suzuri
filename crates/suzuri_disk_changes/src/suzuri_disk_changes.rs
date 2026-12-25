@@ -30,7 +30,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use suzuri_kept::{
     Kept, KeptVersions, Why,

@@ -412,6 +412,62 @@ async fn half_of_a_note_from_elsewhere_is_told(cx: &mut TestAppContext) {
     }
 }
 
+/// While changes go on coming, the line is there once, for as long as it takes to read it.
+#[gpui::test]
+async fn one_line_is_enough_while_changes_go_on(cx: &mut TestAppContext) {
+    let (fs, _workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let cx = &mut cx;
+    let second = Duration::from_secs(1);
+    let mut seen = Vec::new();
+    let paragraphs = ["First.", "Second.", "Third."];
+    for time in 0..75 {
+        // Every five seconds something goes that can be the student's own.
+        if time % 5 == 0 {
+            let mut text = NOTE.replace("Fourth.", &format!("Number {time}."));
+            for gone in paragraphs.iter().take(time / 5) {
+                text = text.replace(gone, "Theirs.");
+            }
+            write_elsewhere(&fs, &text, cx).await;
+        }
+        wait(second, cx);
+        draw(cx);
+        if cx.debug_bounds("suzuri-kept").is_some() {
+            seen.push(time);
+        }
+    }
+    let (first, last) = (seen[0], seen[seen.len() - 1]);
+    assert_eq!(seen, (first..=last).collect::<Vec<_>>(), "one line");
+    assert!((18..=22).contains(&seen.len()), "{seen:?}");
+
+    // Something else happens while the line is there, and it can be read for as long.
+    wait(second * 90, cx);
+    write(&editor, "Number 70.", "Mine.", cx);
+    wait(SETTLED, cx);
+    let mine = page(&editor, cx);
+    write_elsewhere(&fs, &mine.replace("Mine.", "Not mine."), cx).await;
+    wait(second * 3, cx);
+    draw(cx);
+    assert_eq!(kept_lines(cx).len(), 1);
+    wait(second * 15, cx);
+    fs.write(
+        Path::new(path!(
+            "/notes/note.sync-conflict-20261225-101010-ABCDEFG.md"
+        )),
+        b"Second file.\n",
+    )
+    .await
+    .unwrap();
+    cx.run_until_parked();
+    wait(second * 3, cx);
+    draw(cx);
+    assert_eq!(kept_lines(cx).len(), 2);
+    wait(second * 15, cx);
+    draw(cx);
+    assert_eq!(kept_lines(cx).len(), 2);
+    wait(second * 6, cx);
+    assert_eq!(kept_lines(cx), []);
+}
+
 /// The versions of a note are found under its new name too.
 #[gpui::test]
 async fn what_is_kept_goes_along_with_a_renamed_note(cx: &mut TestAppContext) {
