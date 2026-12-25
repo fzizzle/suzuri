@@ -281,3 +281,128 @@ async fn tab_goes_from_left_to_right_over_both_sides(cx: &mut TestAppContext) {
     }
     assert!(feet.is_sorted_by(|a, b| a < b), "{feet:?}");
 }
+
+/// Set like a book, where each reason stands beside its formula.
+const BESIDE: &str = r"# A beam
+
+It lies on two walls. Each metre of it carries the same.
+
+**Step 1, share the load.** By symmetry each wall pushes back with one half of all that lies on the beam, and no more:
+
+$$
+R = \frac{qL}{2}
+$$
+
+**Step 2, name the rest.** What is left has a name:
+
+$$
+R = m v
+$$
+
+**Step 3.** And so it ends:
+
+$$
+R = b
+$$
+
+That is all there is to it.
+";
+
+const FIRST_REASON: &str = "Step 1, share the load.** By symmetry each wall pushes back with one half of all that lies on the beam, and no more:";
+const SECOND_REASON: &str = "Step 2, name the rest.** What is left has a name:";
+
+impl Desk<'_> {
+    /// How much is to be seen of the letters of a row of text: the least and the most.
+    fn seen_of(&mut self, text: Bounds<Pixels>) -> (f32, f32) {
+        let mut seen = (1f32, 0f32);
+        for across in [0.02, 0.3, 0.6, 0.98] {
+            for down in [0.14, 0.3, 0.5, 0.7, 0.86] {
+                let at = text.origin + point(text.size.width * across, text.size.height * down);
+                let through = self.seen_through(at);
+                seen = (seen.0.min(through), seen.1.max(through));
+            }
+        }
+        seen
+    }
+
+    async fn write_names(&mut self, names: &str) {
+        self.file_system
+            .atomic_write(path!("/notes/rod.study").into(), names.to_string())
+            .await
+            .expect("written");
+        self.wait(300);
+    }
+
+    fn set_text_size(&mut self, text_size: f32) {
+        self.cx.update(|_, cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    let page = settings.markdown_live_preview.get_or_insert_default();
+                    page.reading.get_or_insert_default().font_size = Some(text_size);
+                });
+            });
+        });
+        self.wait(300);
+    }
+}
+
+#[gpui::test]
+async fn text_beside_a_formula_goes_in_whole_lines(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, BESIDE, Some(BEAM_NAMES)).await;
+    desk.set_like_a_book(true);
+    // With names on both sides, and only under it.
+    for names in [
+        BEAM_NAMES.to_string(),
+        BEAM_NAMES
+            .replace("\"q  ", "\"u  ")
+            .replace("\"L  ", "\"l  "),
+    ] {
+        desk.write_names(&names).await;
+        for text_size in [16., 19., 24.] {
+            desk.set_text_size(text_size);
+            let formula = desk.formula(0);
+            let rows = desk.words(FIRST_REASON);
+            assert!(rows.len() > 2, "{text_size}: {rows:?}");
+            let is_beside = |row: &Bounds<Pixels>| row.left() > formula.right();
+            assert!(rows.iter().all(is_beside), "{text_size}: {rows:?}");
+            desk.look_at(0);
+            let named = desk.named_at();
+            let (mut gone, mut whole) = (0, 0);
+            for row in rows {
+                let seen = desk.seen_of(row);
+                if seen.1 == 0. {
+                    gone += 1;
+                } else {
+                    whole += 1;
+                    assert_eq!(seen.0, seen.1, "{text_size}: {row:?} by {formula:?}");
+                    assert!(!named.iter().any(|name| name.intersects(&row)));
+                }
+            }
+            assert!(gone > 0 && whole > 0, "{text_size}: {gone} {whole}");
+            desk.look_away();
+        }
+    }
+}
+
+#[gpui::test]
+async fn the_line_at_the_height_of_the_row_stays(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, BESIDE, Some(BEAM_NAMES)).await;
+    desk.set_like_a_book(true);
+    let formula = desk.formula(1);
+    let row = desk.words(SECOND_REASON)[0];
+    assert!(row.left() > formula.right() && (row.center() - formula.center()).y.abs() < px(4.));
+    desk.look_at(1);
+    assert_eq!(desk.seen_of(row), (1., 1.), "nothing lies on it");
+    desk.look_away();
+}
+
+#[gpui::test]
+async fn the_words_beside_come_back(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, BESIDE, Some(BEAM_NAMES)).await;
+    desk.set_like_a_book(true);
+    let rows = desk.words(FIRST_REASON);
+    desk.look_at(0);
+    assert!(rows.iter().any(|row| desk.seen_of(*row).1 == 0.));
+    desk.look_away();
+    assert!(rows.iter().all(|row| desk.seen_of(*row) == (1., 1.)));
+}

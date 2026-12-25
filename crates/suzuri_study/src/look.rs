@@ -1930,13 +1930,19 @@ impl NoteStudy {
             .then(|| part_ids(&study, &look.words.keys().copied().collect::<Vec<_>>()))
             .unwrap_or_default();
         let figure = figure_shown(&self.figures, &editor, &part_ids, to.bounds, scale, cx);
+        // It was dimmed with the page while the move was looked at.
+        let still_dimmed = match look.naming.as_ref().and_then(|naming| naming.since) {
+            Some(since) if step.is_some() => 1. - ramp(milliseconds(now, since), 0.0..200.),
+            _ => 0.,
+        };
         let clear = figure.as_ref().map(|shown| Hole {
             bounds: shown.picture,
-            // It was dimmed with the page while the move was looked at.
-            left: match look.naming.as_ref().and_then(|naming| naming.since) {
-                Some(since) if step.is_some() => 1. - ramp(milliseconds(now, since), 0.0..200.),
-                _ => 0.,
-            },
+            left: still_dimmed,
+        });
+
+        let beside = look.naming.as_ref().map_or_else(Vec::new, |_| {
+            let beside = reason::beside(&editor, &layout, to, cx);
+            beside.into_iter().map(on_screen).collect()
         });
 
         let naming_since = look
@@ -1968,6 +1974,11 @@ impl NoteStudy {
             .iter()
             .flat_map(|words| words.holes(words_lit, scale))
             .chain(clear)
+            .chain(reason::clear_beside(
+                &beside,
+                on_screen(to.bounds),
+                still_dimmed,
+            ))
             .collect::<Vec<_>>();
 
         let mut strokes = paint::dim(
@@ -2092,6 +2103,7 @@ impl NoteStudy {
                             note_size,
                             area: on_screen(text),
                             seen: on_screen(target.seen),
+                            beside: &beside,
                             figure: figure.as_ref().map(|shown| shown.picture),
                             scale,
                         },

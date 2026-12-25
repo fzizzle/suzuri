@@ -515,6 +515,8 @@ pub(crate) struct Setting<'a> {
     /// The text area of the page, and what of it is in sight.
     pub(crate) area: Bounds<f32>,
     pub(crate) seen: Bounds<f32>,
+    /// The rows of text to the left and the right of the formula.
+    pub(crate) beside: &'a [Bounds<f32>],
     /// A figure that the names are not to lie on.
     pub(crate) figure: Option<Bounds<f32>>,
     pub(crate) scale: f32,
@@ -534,8 +536,8 @@ struct LaidLabel {
 /// A side of the row that has names.
 struct LaidSide {
     is_above: bool,
-    /// What stands on that side of the row is under this.
-    cover: Bounds<f32>,
+    /// What stands on that side of the row is under these.
+    covers: Vec<Bounds<f32>>,
 }
 
 /// Names that are laid out, for as long as the page does not move.
@@ -744,9 +746,23 @@ struct Bench<'a> {
     row: Bounds<f32>,
     area: Bounds<f32>,
     seen: Bounds<f32>,
+    beside: &'a [Bounds<f32>],
     unit: f32,
     scale: f32,
 }
+
+/// The letters of a row of text do not fill it.
+pub(crate) fn letters_of(text: Bounds<f32>) -> Bounds<f32> {
+    let air = text.size.height * 0.12;
+    Bounds::from_corners(
+        point(text.left(), text.top() + air),
+        point(text.right(), text.bottom() - air),
+    )
+}
+
+/// How far the letters of a row of text beside a formula may reach out of the formula's row
+/// without having to go with what is under it or over it.
+const REACHES: f32 = 8.;
 
 /// How tall some labels are, side by side.
 struct Block {
@@ -875,6 +891,71 @@ impl Bench<'_> {
         chosen.into_iter().zip(ways).collect()
     }
 
+    /// All that stands on one side of the row steps aside for names that end at `far`, and whole
+    /// lines of it: a row of text beside the formula goes with all of its letters, or stays.
+    fn covers(&self, is_above: bool, far: f32) -> Vec<Bounds<f32>> {
+        let (unit, row, area) = (self.unit, self.row, self.area);
+        // From the page's edge to the row. The number of the row is none of its signs, but it is
+        // in the box of the row.
+        let (end, start) = if is_above {
+            (
+                self.seen.top().min(far - 6. * unit),
+                (row.top() - unit).min(self.side.row.top()).floor(),
+            )
+        } else {
+            (
+                self.seen.bottom().max(far + 6. * unit),
+                (row.bottom() + unit).max(self.side.row.bottom()).ceil(),
+            )
+        };
+        let from_to = |left: f32, right: f32, start: f32| {
+            Bounds::from_corners(point(left, start.min(end)), point(right, start.max(end)))
+        };
+        // Where the cover begins over some rows of text: between the last that stays and the
+        // first that goes, as near to `start` as that allows.
+        let between = |text: &[Bounds<f32>]| {
+            let stays = |text: &Bounds<f32>| {
+                let letters = letters_of(*text);
+                (row.top()..=row.bottom()).contains(&text.center().y)
+                    && letters.top() >= row.top() - REACHES * unit
+                    && letters.bottom() <= row.bottom() + REACHES * unit
+            };
+            let (staying, going): (Vec<_>, Vec<_>) = text.iter().copied().partition(stays);
+            let going = going
+                .into_iter()
+                .filter(|text| (text.center().y < row.center().y) == is_above)
+                .map(letters_of);
+            let staying = staying.into_iter().map(letters_of);
+            if is_above {
+                let first = going.map(|text| text.bottom()).fold(f32::MIN, f32::max);
+                let last = staying.map(|text| text.top()).fold(f32::MAX, f32::min);
+                start.max(first.ceil()).min(last.floor())
+            } else {
+                let first = going.map(|text| text.top()).fold(f32::MAX, f32::min);
+                let last = staying.map(|text| text.bottom()).fold(f32::MIN, f32::max);
+                start.min(first.floor()).max(last.ceil())
+            }
+        };
+        let (before, after): (Vec<_>, Vec<_>) = self
+            .beside
+            .iter()
+            .copied()
+            .partition(|text| text.center().x < row.center().x);
+        let left = before.iter().map(|text| text.right()).reduce(f32::max);
+        let right = after.iter().map(|text| text.left()).reduce(f32::min);
+        let left = left.map(|at| (at + 2. * unit).round());
+        let right = right.map(|at| (at - 2. * unit).round());
+        let middle = from_to(
+            left.unwrap_or(area.left()),
+            right.unwrap_or(area.right()),
+            start,
+        );
+        let mut covers = vec![middle];
+        covers.extend(left.map(|left| from_to(area.left(), left, between(&before))));
+        covers.extend(right.map(|right| from_to(right, area.right(), between(&after))));
+        covers
+    }
+
     /// Puts these labels on one side of the row.
     fn lay(&self, labels: &[usize], is_above: bool, window: &mut Window, cx: &mut App) -> OneSide {
         let unit = self.unit;
@@ -967,22 +1048,11 @@ impl Bench<'_> {
             ));
         }
 
-        // All that stands on that side of the row steps aside, and whole lines of it. The number
-        // of the row is none of its signs, but it is in the box of the row.
-        let (area, seen, number) = (self.area, self.seen, self.side.row);
-        let cover = if is_above {
-            Bounds::from_corners(
-                point(area.left(), seen.top().min(far - 6. * unit)),
-                point(area.right(), (row_end - unit).min(number.top()).floor()),
-            )
-        } else {
-            Bounds::from_corners(
-                point(area.left(), (row_end + unit).max(number.bottom()).ceil()),
-                point(area.right(), seen.bottom().max(far + 6. * unit)),
-            )
-        };
         OneSide {
-            side: LaidSide { is_above, cover },
+            side: LaidSide {
+                is_above,
+                covers: self.covers(is_above, far),
+            },
             labels: laid,
             reach: (far - row_end).abs(),
         }
@@ -1001,6 +1071,7 @@ impl Laid {
             note_size,
             area,
             seen,
+            beside,
             figure,
             scale,
         } = setting;
@@ -1057,6 +1128,7 @@ impl Laid {
             row,
             area,
             seen,
+            beside,
             unit,
             scale,
         };
@@ -1177,7 +1249,13 @@ impl Laid {
                 margin: 16. * self.unit,
             };
             strokes.extend(paint::cover(
-                side.cover, boxes, self.scale, page, covered, clear, growth,
+                &side.covers,
+                boxes,
+                self.scale,
+                page,
+                covered,
+                clear,
+                growth,
             ));
         }
         let meant = |lit: Option<usize>| lit.and_then(|lit| self.parts.things.get(lit));
