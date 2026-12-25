@@ -1251,3 +1251,119 @@ async fn test_the_talk_ends_with_its_note(cx: &mut TestAppContext) {
     desk.close_tab(&pane).await;
     assert!(desk.is_dropped(1));
 }
+
+/// Its first question is what an exam asks, and its step what a sheet covers.
+const EXAM: &str = "\
+# Beam
+
+A beam rests on two walls.
+
+## Question 1
+
+What holds the beam up?
+
+### Answer
+
+The walls hold namely-1 it up.
+
+## Question 2
+
+How long is it?
+
+**Step 1, measure it.** Take a rule.
+
+It is namely-2 long.
+";
+
+/// A note that is being read, with a talk about it already going on.
+async fn talk_about_the_beam(cx: &mut TestAppContext) -> Desk<'_> {
+    let mut desk = Desk::new(cx).await;
+    desk.cx.update(|_, cx| {
+        let keys = settings::KeymapFile::load_asset_allow_partial_failure(
+            settings::DEFAULT_KEYMAP_PATH,
+            cx,
+        );
+        cx.bind_keys(keys.expect("the shipped keys are read"));
+    });
+    desk.note = desk.desk.open_text("Beam.md", EXAM, desk.cx).await;
+    desk.cx
+        .dispatch_action(markdown_live_preview::reading::ToggleReadingMode);
+    for _ in 0..6 {
+        draw(desk.cx);
+    }
+    desk.write("Why?");
+    desk.answer("Because.\n");
+    desk
+}
+
+/// The row that `text` stands on.
+fn row_of(text: &str) -> u32 {
+    let before = EXAM.split(text).next().expect("it is in the note");
+    before.matches('\n').count() as u32
+}
+
+/// Asks, and returns what was sent. Then has the line pointed at what is kept, which it must not.
+fn ask_about_what_is_kept(desk: &mut Desk, kept: &str) -> String {
+    desk.write("And now?");
+    let (_, message) = desk.asked().pop().expect("it was asked");
+    let row = row_of(kept);
+    desk.answer(&format!("@at {}\nIt is kept from you.\n", row + 1));
+    let beside = desk.beside();
+    assert!(!beside.contains(kept), "it points at {beside:?}");
+    message
+}
+
+#[gpui::test]
+async fn test_what_an_exam_keeps_is_covered_for_the_partner(cx: &mut TestAppContext) {
+    let mut desk = talk_about_the_beam(cx).await;
+    desk.cx.dispatch_action(suzuri_clock::AnExam);
+    draw(desk.cx);
+    desk.cx.simulate_keystrokes("enter");
+    for _ in 0..6 {
+        draw(desk.cx);
+    }
+    let note = desk.note.clone();
+    let kept = desk.cx.update(|_, cx| {
+        note.update(cx, |note, cx| {
+            crate::gather::rows_kept_from_view(note, cx.entity_id(), cx)
+        })
+    });
+    let is_kept = |row: u32| kept.iter().any(|kept| kept.contains(&row));
+    assert!(
+        is_kept(row_of("namely-1")) && is_kept(row_of("namely-2")),
+        "{kept:?}"
+    );
+    assert!(!is_kept(row_of("What holds")), "{kept:?}");
+    let on_screen = desk.cx.update(|_, cx| {
+        note.update(cx, |note, cx| {
+            crate::gather::note_view(note, None, cx).situation.on_screen
+        })
+    });
+    let on_screen = on_screen.expect("the question shows");
+    assert!(
+        !is_kept(*on_screen.start()) && !is_kept(*on_screen.end()),
+        "{on_screen:?}"
+    );
+    let message = ask_about_what_is_kept(&mut desk, "namely-1");
+    assert!(message.contains("Covered: "), "{message}");
+}
+
+#[gpui::test]
+async fn test_what_the_covers_of_a_sheet_keep_is_covered_for_the_partner(cx: &mut TestAppContext) {
+    let mut desk = talk_about_the_beam(cx).await;
+    desk.put_cursor("Step 1");
+    desk.cx.dispatch_action(suzuri_paper::CoverThisStep);
+    for _ in 0..6 {
+        draw(desk.cx);
+    }
+    let note = desk.note.clone();
+    assert!(
+        note.read_with(
+            desk.cx,
+            |note, _| markdown_live_preview::is_partly_off_page(note)
+        ),
+        "a cover lies there"
+    );
+    let message = ask_about_what_is_kept(&mut desk, "namely-2");
+    assert!(message.contains("Covered: line"), "{message}");
+}

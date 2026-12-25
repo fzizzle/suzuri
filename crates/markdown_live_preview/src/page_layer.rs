@@ -65,6 +65,12 @@ pub trait PageLayer: 'static {
         false
     }
 
+    /// The parts of the note that it covers now, besides what it keeps off the page with
+    /// [`hide_on_page`]. See [`ranges_kept_from_view`].
+    fn covered_ranges(&self, _editor: &Editor) -> Vec<Range<Anchor>> {
+        Vec::new()
+    }
+
     /// Called on every layout of the note, with a page that ends where a question asked again
     /// begins. The feet of other layers are not taken off it. Must not notify.
     fn draw(
@@ -111,6 +117,22 @@ pub fn is_partly_off_page(editor: &Editor) -> bool {
                 .lowest_first()
                 .any(|layer| layer.keeps_from_view(editor))
     })
+}
+
+/// Which parts of the note are kept from the reader now, off the page or under what a layer
+/// draws. See [`is_partly_off_page`].
+pub fn ranges_kept_from_view(editor: &Editor) -> Vec<Range<Anchor>> {
+    let Some(addon) = editor.addon::<LivePreviewAddon>() else {
+        return Vec::new();
+    };
+    let layers = addon.page_layer.lowest_first();
+    let covered = layers.flat_map(|layer| layer.covered_ranges(editor));
+    addon
+        .hidden_by_layer
+        .iter()
+        .cloned()
+        .chain(covered)
+        .collect()
 }
 
 /// The editors of notes, open or gone, for [`note_editors`].

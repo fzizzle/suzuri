@@ -500,6 +500,14 @@ impl PageLayer for PaperLayer {
         covers(editor).is_some_and(|covers| covers.steps.iter().any(|step| step.is_laid))
     }
 
+    fn covered_ranges(&self, editor: &Editor) -> Vec<Range<Anchor>> {
+        let steps = covers(editor).into_iter().flat_map(|covers| &covers.steps);
+        steps
+            .filter(|step| step.is_laid)
+            .map(|step| step.working.clone())
+            .collect()
+    }
+
     fn draw(
         &self,
         page: &TextOverlayContext,

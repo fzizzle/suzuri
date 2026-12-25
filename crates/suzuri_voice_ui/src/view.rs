@@ -15,14 +15,15 @@ use markdown_live_preview::{
     set_layer_formulas, set_page_layer, text_column, thing_at, thing_containing, thing_nearest,
     thing_of_attention,
 };
-use multi_buffer::{MultiBufferSnapshot, ToOffset as _};
-use suzuri_voice::claude_code::INSTALL_PAGE;
+use multi_buffer::{MultiBufferSnapshot, ToOffset as _, ToPoint as _};
+use suzuri_voice::{claude_code::INSTALL_PAGE, context::Rows};
 use ui::{ActiveTheme as _, v_flex};
 use util::ResultExt as _;
 
 use crate::{
     drafts::{Drafts, NoteKey},
     follow::is_same_note,
+    gather::rows_kept_from_view,
     line::{Line, LineDrawing, LineLook, LinePlace},
     question_field::{self, FieldPlace},
     sentences::{NoticeAction, StripNotice},
@@ -400,6 +401,12 @@ impl TalkView {
             && let Some(beside) = &self.subject.beside
             // Until the page has settled it can be scrolled away.
             && bounds_of(&note, beside, cx).is_some()
+            && !is_in(
+                &note,
+                beside,
+                &rows_kept_from_view(note.read(cx), note.entity_id(), cx),
+                cx,
+            )
         {
             return Some(beside.clone());
         }
@@ -869,11 +876,12 @@ impl TalkView {
     /// nearest to where one reads. While Claude speaks, what it points at comes
     /// before all of them.
     fn find_subject(&self, note: &Entity<Editor>, cx: &mut App) -> Option<Thing> {
-        let attention = thing_of_attention(note, cx);
+        let kept = rows_kept_from_view(note.read(cx), note.entity_id(), cx);
+        let attention = thing_of_attention(note, cx).filter(|thing| !is_in(note, thing, &kept, cx));
         let on_screen = |thing: &Option<Thing>| {
-            thing
-                .clone()
-                .filter(|thing| bounds_of(note, thing, cx).is_some())
+            thing.clone().filter(|thing| {
+                bounds_of(note, thing, cx).is_some() && !is_in(note, thing, &kept, cx)
+            })
         };
         let pointed_at = on_screen(&self.subject.pointed_at);
         if self.line.look() == Some(LineLook::Speaking) && pointed_at.is_some() {
@@ -891,6 +899,7 @@ impl TalkView {
             .or_else(|| {
                 let page = note.read(cx).drawn_text()?.bounds();
                 thing_nearest(note, page.top() + page.size.height * READING_HEIGHT, cx)
+                    .filter(|thing| !is_in(note, thing, &kept, cx))
             })
     }
 
@@ -1186,6 +1195,18 @@ impl PageLayer for TalkLayer {
     }
 }
 
+/// Whether some of a thing stands on one of these rows.
+fn is_in(note: &Entity<Editor>, thing: &Thing, rows: &[Rows], cx: &App) -> bool {
+    if rows.is_empty() {
+        return false;
+    }
+    let snapshot = note.read(cx).buffer().read(cx).snapshot(cx);
+    let start = thing.range.start.to_point(&snapshot).row;
+    let end = thing.range.end.to_point(&snapshot).row;
+    rows.iter()
+        .any(|rows| *rows.start() <= end && start <= *rows.end())
+}
+
 #[cfg(test)]
 mod tests {
     use std::{cell::Cell, ops::Range, time::Duration};
@@ -1193,7 +1214,7 @@ mod tests {
     use editor::SelectionEffects;
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
     use markdown_live_preview::reading::ToggleReadingMode;
-    use multi_buffer::{Anchor, MultiBufferOffset, ToPoint as _};
+    use multi_buffer::{Anchor, MultiBufferOffset};
 
     use super::*;
     use crate::{

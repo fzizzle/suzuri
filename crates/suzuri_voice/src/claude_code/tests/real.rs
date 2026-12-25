@@ -316,6 +316,7 @@ async fn ask(
             text: Some(text.into()),
         }),
         covered_from: case.covered.then(|| solution(note)),
+        kept_from_view: Vec::new(),
     };
     let turn = TurnId(number);
     let message = session.context.question(note, &situation, question);

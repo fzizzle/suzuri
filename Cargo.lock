@@ -19291,6 +19291,8 @@ dependencies = [
  "serde_json",
  "settings",
  "smol",
+ "suzuri_clock",
+ "suzuri_paper",
  "suzuri_voice",
  "suzuri_voice_helper",
  "task",

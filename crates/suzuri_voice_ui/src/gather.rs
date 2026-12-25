@@ -11,14 +11,15 @@ use editor::{DisplayPoint, Editor, display_map::DisplayRow};
 use fs::Fs;
 use futures::{FutureExt as _, StreamExt as _, stream};
 use gpui::{
-    App, AppContext as _, Asset as _, Context, Entity, ImageAssetLoader, RenderImage, Resource,
-    Task,
+    App, AppContext as _, Asset as _, Context, Entity, EntityId, ImageAssetLoader, RenderImage,
+    Resource, Task,
 };
 use markdown_live_preview::{
-    LinkedFile, covered_from, find_linked_file, is_note_extension,
+    LinkedFile, covered_from, find_linked_file, is_note_extension, note_editors,
+    ranges_kept_from_view,
     reading::{is_reading, selected_on_page},
 };
-use multi_buffer::MultiBufferRow;
+use multi_buffer::{MultiBufferRow, ToPoint as _};
 use suzuri_voice::{
     context::{
         Figure, MAX_PICTURES, NoteSource, OtherNote, Rows, Selected, Situation, picture,
@@ -43,15 +44,62 @@ pub struct NoteView {
 /// Copies the whole text, so only for a question.
 pub fn note_view(editor: &mut Editor, beside: Option<Rows>, cx: &mut Context<Editor>) -> NoteView {
     let covered_from = covered_from(editor, cx).map(|start| start.row);
+    let kept_from_view = rows_kept_from_view(editor, cx.entity_id(), cx);
     NoteView {
         text: editor.buffer().read(cx).snapshot(cx).text(),
         situation: Situation {
-            on_screen: rows_on_screen(editor, covered_from, cx),
+            on_screen: rows_on_screen(editor, covered_from, &kept_from_view, cx),
             beside,
             selected: selected(editor, cx),
             covered_from,
+            kept_from_view,
         },
     }
+}
+
+/// The rows of this note that an exam or the covers of a sheet keep from the student, here or in
+/// another view of the note, in the order of the note. `id` is that of `editor`, which may be in
+/// an update.
+pub(crate) fn rows_kept_from_view(editor: &Editor, id: EntityId, cx: &App) -> Vec<Rows> {
+    let buffer = editor.buffer().read(cx).as_singleton();
+    let mut rows = rows_kept_in(editor, cx);
+    for other in note_editors(cx) {
+        if other.entity_id() == id {
+            continue;
+        }
+        let other = other.read(cx);
+        if buffer.is_some() && other.buffer().read(cx).as_singleton() == buffer {
+            rows.extend(rows_kept_in(other, cx));
+        }
+    }
+    rows.sort_by_key(|rows| *rows.start());
+    rows
+}
+
+fn rows_kept_in(editor: &Editor, cx: &App) -> Vec<Rows> {
+    let ranges = ranges_kept_from_view(editor);
+    if ranges.is_empty() {
+        return Vec::new();
+    }
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    ranges
+        .into_iter()
+        .filter_map(|range| {
+            let mut start = range.start.to_point(&snapshot);
+            let mut end = range.end.to_point(&snapshot);
+            if start >= end {
+                return None;
+            }
+            // A line of which only the line break or nothing is kept shows.
+            if start.column > 0 && start.column == snapshot.line_len(MultiBufferRow(start.row)) {
+                start = Point::new(start.row + 1, 0);
+            }
+            if end.column == 0 {
+                end.row = end.row.saturating_sub(1);
+            }
+            (start.row <= end.row).then_some(start.row..=end.row)
+        })
+        .collect()
 }
 
 /// The open note with its figures and the notes it links to. Files are found the
@@ -247,6 +295,7 @@ fn as_picture(image: &RenderImage) -> anyhow::Result<Picture> {
 fn rows_on_screen(
     editor: &Editor,
     covered_from: Option<u32>,
+    kept_from_view: &[Rows],
     cx: &mut Context<Editor>,
 ) -> Option<Rows> {
     let visible_lines = editor.visible_line_count()?;
@@ -268,6 +317,10 @@ fn rows_on_screen(
         // The covered text hangs on the last row that shows.
         last = last.min(covered_from.checked_sub(1)?);
     }
+    // Nor at either end what is kept from view. What is so in between is left out in words.
+    let is_kept = |row: u32| kept_from_view.iter().any(|kept| kept.contains(&row));
+    let first = (first..=last).find(|row| !is_kept(*row))?;
+    let last = (first..=last).rev().find(|row| !is_kept(*row))?;
     (first <= last).then_some(first..=last)
 }
 

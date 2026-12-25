@@ -40,6 +40,7 @@ use crate::{
     StartedBy, TalkView, UserRequest, VoiceSettings,
     apply::{Page, input_of, tell},
     follow::{call_is_running, note_to_start_with},
+    gather::rows_kept_from_view,
     question_field, remember_quiet,
     sentences::{Condition, Readiness, next_step},
 };
@@ -672,7 +673,10 @@ impl Talking {
             return;
         };
         let covered_from = note.update(cx, |note, cx| covered_from(note, cx));
-        if covered_from.is_some_and(|covered_from| covered_from.row <= row) {
+        let kept = rows_kept_from_view(note.read(cx), note.entity_id(), cx);
+        if covered_from.is_some_and(|covered_from| covered_from.row <= row)
+            || kept.iter().any(|kept| kept.contains(&row))
+        {
             return;
         }
         let end = Point::new(row, snapshot.line_len(MultiBufferRow(row)));

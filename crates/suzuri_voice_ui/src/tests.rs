@@ -54,6 +54,9 @@ impl TestDesk {
             editor::init(cx);
             markdown_live_preview::init(cx);
             crate::init_page(cx);
+            // Their actions are of the workspace, which has to be made after them.
+            suzuri_clock::init(cx);
+            suzuri_paper::init(cx);
         });
         let file_system = FakeFs::new(cx.executor());
         file_system

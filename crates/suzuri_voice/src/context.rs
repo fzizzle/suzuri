@@ -101,6 +101,8 @@ pub struct Situation {
     pub selected: Option<Selected>,
     /// From this row to the end of the note.
     pub covered_from: Option<u32>,
+    /// Other rows that are kept from the student, in the order of the note.
+    pub kept_from_view: Vec<Rows>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -272,9 +274,17 @@ impl TalkContext {
         }
 
         let place = |rows: &Rows| lines.describe(rows);
-        let covered = situation
-            .covered_from
-            .and_then(|row| place(&(row..=u32::MAX)));
+        let kept = &situation.kept_from_view;
+        let under_sheet = situation.covered_from.map(|row| row..=u32::MAX);
+        let covered = together(kept.iter().cloned().chain(under_sheet));
+        let covered = covered.iter().filter_map(place).collect::<Vec<_>>();
+        let selected = selected.filter(|selected| {
+            // What is selected would be said, also where the student cannot see it.
+            let rows = &selected.rows;
+            !kept
+                .iter()
+                .any(|kept| kept.start() <= rows.end() && rows.start() <= kept.end())
+        });
         let selected = selected.and_then(|selected| {
             let place = place(&selected.rows)?;
             Some(match &selected.text {
@@ -285,19 +295,18 @@ impl TalkContext {
                 None => format!("Selected: {place}."),
             })
         });
+        let on_screen = situation.on_screen.as_ref().map(|rows| without(rows, kept));
+        let on_screen = on_screen.unwrap_or_default();
+        let on_screen = on_screen.iter().filter_map(place).collect::<Vec<_>>();
         let screen = [
-            situation
-                .on_screen
-                .as_ref()
-                .and_then(place)
-                .map(|place| format!("On screen: {place}.")),
+            (!on_screen.is_empty()).then(|| format!("On screen: {}.", on_screen.join(", "))),
             situation
                 .beside
                 .as_ref()
                 .and_then(place)
                 .map(|place| format!("Beside: {place}.")),
             selected,
-            covered.map(|place| format!("Covered: {place}.")),
+            (!covered.is_empty()).then(|| format!("Covered: {}.", covered.join(", "))),
         ];
         let screen = screen.into_iter().flatten().collect::<Vec<_>>();
         if !screen.is_empty() {
@@ -335,6 +344,41 @@ impl TalkContext {
     pub fn row_of(&self, label: LineLabel, note_now: &str) -> Option<u32> {
         self.sent.row_now(label, note_now)
     }
+}
+
+/// These rows in the order of the note, with what touches joined.
+fn together(rows: impl Iterator<Item = Rows>) -> Vec<Rows> {
+    let mut rows = rows.collect::<Vec<_>>();
+    rows.sort_by_key(|rows| *rows.start());
+    let mut joined: Vec<Rows> = Vec::new();
+    for next in rows {
+        match joined.last_mut() {
+            Some(last) if *next.start() <= last.end().saturating_add(1) => {
+                *last = *last.start()..=(*last.end()).max(*next.end());
+            }
+            _ => joined.push(next),
+        }
+    }
+    joined
+}
+
+/// What is left of `rows` without `taken`, which is in the order of the note.
+fn without(rows: &Rows, taken: &[Rows]) -> Vec<Rows> {
+    let mut left = Vec::new();
+    let mut start = *rows.start();
+    for taken in taken {
+        if taken.end() < &start || taken.start() > rows.end() {
+            continue;
+        }
+        if *taken.start() > start {
+            left.push(start..=taken.start() - 1);
+        }
+        start = taken.end().saturating_add(1);
+    }
+    if start <= *rows.end() {
+        left.push(start..=*rows.end());
+    }
+    left
 }
 
 /// The whole note, or of a very long one the part around the screen.
@@ -790,6 +834,7 @@ mod tests {
                     text: Some("C_1 = 0".into()),
                 }),
                 covered_from: Some(140),
+                kept_from_view: Vec::new(),
             },
             &spoken("Why is that zero?"),
         );
@@ -798,6 +843,28 @@ mod tests {
             ["[On screen: lines 91 to 102. Beside: line 98. \
               Selected on line 98: \"C_1 = 0\". Covered: lines 141 to 240.]\n\
               Why is that zero?"]
+        );
+    }
+
+    /// What an exam or the covers of a sheet keep from the student is said as what lies under
+    /// the sheet is.
+    #[test]
+    fn what_is_kept_from_view_is_said_to_be_covered() {
+        let text = numbered_lines(20, 2);
+        let (mut context, _) = opened(note(&text));
+        let situation = Situation {
+            on_screen: Some(0..=11),
+            selected: Some(Selected {
+                rows: 5..=5,
+                text: Some("C".into()),
+            }),
+            kept_from_view: vec![4..=6, 9..=19],
+            covered_from: Some(15),
+            ..Situation::default()
+        };
+        assert_eq!(
+            ask(&mut context, &text, &situation),
+            "[On screen: lines 1 to 4, lines 8 to 9. Covered: lines 5 to 7, lines 10 to 20.]\nWhy?"
         );
     }
 
@@ -832,6 +899,7 @@ mod tests {
                 text: None,
             }),
             covered_from: Some(3),
+            kept_from_view: Vec::new(),
         };
         assert_eq!(
             ask(&mut context, "a\n\nb\n", &blank),

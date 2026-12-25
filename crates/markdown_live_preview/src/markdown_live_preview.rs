@@ -74,8 +74,8 @@ pub use page::{
 };
 pub use page_layer::{
     LayerElements, LayerOwner, PageLayer, TextColumn, dismiss_page_layer, drawn_column,
-    empty_column, formula_em, hide_on_page, is_partly_off_page, note_editors, set_page_layer,
-    text_column, text_font,
+    empty_column, formula_em, hide_on_page, is_partly_off_page, note_editors,
+    ranges_kept_from_view, set_page_layer, text_column, text_font,
 };
 pub use question_strip::{Question, questions as note_questions};
 pub use reading::uncover;
