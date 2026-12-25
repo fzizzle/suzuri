@@ -765,14 +765,16 @@ mod tests {
                 let cache = self.cache.clone();
                 let file = Arc::clone(&self.file);
                 let loaded = Rc::clone(&self.loaded);
-                img(ImageSource::Custom(Arc::new(move |window, cx| {
-                    let page = page_colors(cx);
-                    let res = cache.update(cx, |cache, cx| cache.load(&file, page, window, cx));
-                    if let Some(Ok(image)) = &res {
-                        *loaded.borrow_mut() = Some(image.clone());
-                    }
-                    res
-                })))
+                img(ImageSource::from(
+                    move |window: &mut Window, cx: &mut App| {
+                        let page = page_colors(cx);
+                        let res = cache.update(cx, |cache, cx| cache.load(&file, page, window, cx));
+                        if let Some(Ok(image)) = &res {
+                            *loaded.borrow_mut() = Some(image.clone());
+                        }
+                        res
+                    },
+                ))
             }
         }
 

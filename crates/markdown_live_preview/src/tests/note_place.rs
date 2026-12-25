@@ -450,7 +450,7 @@ async fn test_a_note_emptied_for_a_moment_stays_at_its_place(cx: &mut TestAppCon
         put_cursor(&mut vault, 64);
         let cursor = cursor_row(&mut vault);
         let top = first_visible(&mut vault);
-        assert!(top > "para020".to_string(), "{top}");
+        assert!(*top > *"para020", "{top}");
 
         for (again, lines_more) in [
             (note.clone(), 0),

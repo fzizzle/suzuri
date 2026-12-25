@@ -5706,7 +5706,7 @@ fn fold_placeholder(
                                         .w(layout.width),
                                 )
                                 .children(number_check::unknown_word(
-                                    fold_id.clone(),
+                                    fold_id,
                                     unknown.as_ref().filter(|_| !is_read),
                                     layout.pad_top + layout.height,
                                 ))

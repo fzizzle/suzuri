@@ -78,9 +78,9 @@ fn load_source_in_draw(
     let source = vault.cx.update(|_, cx| picture_source(&editor, path, cx));
     let observed: Rc<RefCell<Option<Result<Arc<RenderImage>, ImageCacheError>>>> =
         Rc::new(RefCell::new(None));
-    let probe = ImageSource::Custom(Arc::new({
+    let probe = ImageSource::from({
         let observed = Rc::clone(&observed);
-        move |window, cx| {
+        move |window: &mut Window, cx: &mut App| {
             let res = match &source {
                 ImageSource::Custom(load) => load(window, cx),
                 _ => None,
@@ -88,7 +88,7 @@ fn load_source_in_draw(
             *observed.borrow_mut() = res.clone();
             res
         }
-    }));
+    });
 
     struct Probe(ImageSource);
     impl Render for Probe {
