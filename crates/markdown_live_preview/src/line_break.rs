@@ -1,0 +1,144 @@
+//! `<br>`, `<br/>` and `<br />` in a note begin a new line where they stand, also in a list or a
+//! box. While the page is read, or written elsewhere, nothing of the mark is seen. On the line that
+//! is being edited it shows, and its last sign ends the row, so that nothing below moves.
+
+use std::{any::TypeId, ops::Range, sync::Arc};
+
+use editor::display_map::{Concealment, FoldPlaceholder};
+use gpui::{App, SharedString};
+use multi_buffer::{MultiBufferOffset, ToOffset as _};
+use theme::ActiveTheme as _;
+use ui::prelude::*;
+
+use crate::{
+    Extraction, InlineKind, InlineMarker, LivePreviewFoldTag, at_editor_font_size,
+    reading::page::Look,
+};
+
+/// Apart from every other key of a concealment, which are small numbers or hashes.
+pub(crate) const BREAKS_CONTENT_KEY: u64 = u64::MAX - 1;
+pub(crate) const HIDDEN_CONTENT_KEY: u64 = u64::MAX - 2;
+const SHOWN_CONTENT_KEY: u64 = u64::MAX - 3;
+
+/// Whether `tag` is `<br>`, in any case, with or without a slash, spaces and attributes. As the
+/// `markdown` crate reads it in a table.
+pub(crate) fn is_line_break(tag: &str) -> bool {
+    let Some(inner) = tag
+        .trim()
+        .strip_prefix('<')
+        .and_then(|rest| rest.strip_suffix('>'))
+    else {
+        return false;
+    };
+    inner
+        .strip_suffix('/')
+        .unwrap_or(inner)
+        .split_ascii_whitespace()
+        .next()
+        .is_some_and(|name| name.eq_ignore_ascii_case("br"))
+}
+
+/// Whether a line, without the space after it, ends in the mark.
+pub(crate) fn ends_with_line_break(line: &str) -> bool {
+    line.ends_with('>')
+        && line
+            .rfind('<')
+            .and_then(|start| line.get(start..))
+            .is_some_and(is_line_break)
+}
+
+impl Extraction<'_> {
+    /// Claims an `html_tag` that is a break. Code, formulas and comments never get here, because
+    /// they are other nodes, and a row of a table stays one row where its source shows.
+    pub(crate) fn line_break(&mut self, node: tree_sitter::Node) {
+        let tag = node.byte_range();
+        if !self.text.get(tag.clone()).is_some_and(is_line_break) || self.is_in_table(tag.start) {
+            return;
+        }
+        let line_start = self.text[..tag.start].rfind('\n').map_or(0, |end| end + 1);
+        let line_end = self.text[tag.end..]
+            .find('\n')
+            .map_or(self.text.len(), |end| tag.end + end);
+        let after = &self.text[tag.end..line_end];
+        let rest = after.trim_start_matches([' ', '\t']);
+        let end = tag.end + after.len() - rest.len();
+        self.inline.push(InlineMarker {
+            range: self.anchor_range(tag.start..end),
+            kind: InlineKind::LineBreak {
+                reveal_span: self.anchor_range(line_start..line_end),
+                // The `>`.
+                close: self.anchor_range(tag.end - 1..tag.end),
+                // The end of the line of the file does it where nothing else follows.
+                breaks: !rest.is_empty(),
+            },
+        });
+    }
+
+    fn is_in_table(&self, offset: usize) -> bool {
+        let offset = MultiBufferOffset(offset);
+        self.blocks.iter().any(|block| {
+            matches!(block.kind, crate::BlockRenderKind::Table(_))
+                && block.range.start.to_offset(self.snapshot) <= offset
+                && offset < block.range.end.to_offset(self.snapshot)
+        })
+    }
+}
+
+/// What stands in for the whole mark where it does not show: nothing that is seen.
+pub(crate) fn hidden_placeholder(breaks: bool) -> FoldPlaceholder {
+    FoldPlaceholder {
+        render: Arc::new(|_, _, _| gpui::Empty.into_any_element()),
+        constrain_width: false,
+        merge_adjacent: false,
+        type_tag: Some(TypeId::of::<LivePreviewFoldTag>()),
+        collapsed_text: Some(SharedString::new_static("")),
+        breaks_line: breaks,
+        ..FoldPlaceholder::default()
+    }
+}
+
+/// On the line that is edited the mark shows as it is written. Its `>` is drawn here, to end the
+/// row, so that all below stays where it was.
+pub(crate) fn shown(marker: &InlineMarker, look: Look) -> Option<Concealment> {
+    let InlineKind::LineBreak {
+        close,
+        breaks: true,
+        ..
+    } = &marker.kind
+    else {
+        return None;
+    };
+    Some(Concealment {
+        range: close.clone(),
+        placeholder: FoldPlaceholder {
+            render: Arc::new(move |_, _, _| {
+                at_editor_font_size(move |font_size, cx| {
+                    div()
+                        .font(look.font(cx))
+                        .text_size(font_size)
+                        .text_color(mark_color(cx))
+                        .child(">")
+                        .into_any_element()
+                })
+                .into_any_element()
+            }),
+            constrain_width: false,
+            merge_adjacent: false,
+            type_tag: Some(TypeId::of::<LivePreviewFoldTag>()),
+            collapsed_text: Some(SharedString::new_static(">")),
+            breaks_line: true,
+            ..FoldPlaceholder::default()
+        },
+        content_key: look.content_key(SHOWN_CONTENT_KEY),
+    })
+}
+
+/// The colour that the highlighting gives the `<` of a tag.
+fn mark_color(cx: &App) -> gpui::Hsla {
+    cx.theme()
+        .syntax()
+        .style_for_name("punctuation.bracket.html")
+        .or_else(|| cx.theme().syntax().style_for_name("punctuation.bracket"))
+        .and_then(|style| style.color)
+        .unwrap_or(cx.theme().colors().text_muted)
+}

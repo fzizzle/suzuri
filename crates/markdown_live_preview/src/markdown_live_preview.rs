@@ -1731,7 +1731,9 @@ impl InlineMarker {
     /// the rest of the line rendered.
     fn reveal_span(&self) -> &Range<Anchor> {
         match &self.kind {
-            InlineKind::Hide { reveal_span } => reveal_span,
+            InlineKind::Hide { reveal_span } | InlineKind::LineBreak { reveal_span, .. } => {
+                reveal_span
+            }
             // Math reveals when the selection touches the formula, so putting
             // the cursor in it hands back the LaTeX to edit.
             InlineKind::Bullet
@@ -1753,6 +1755,15 @@ enum InlineKind {
         /// The whole construct (e.g. `**bold**` including delimiters); the
         /// marker reveals when the selection touches this span.
         reveal_span: Range<Anchor>,
+    },
+    /// `<br>` and the space after it, which ends its row. See `line_break`.
+    LineBreak {
+        /// The line of the file: the mark shows while that one is edited.
+        reveal_span: Range<Anchor>,
+        /// Its `>`, which ends the row where the mark shows.
+        close: Range<Anchor>,
+        /// Not where the line of the file ends right after it anyway.
+        breaks: bool,
     },
     /// An unordered list marker, rendered as a bullet glyph.
     Bullet,
@@ -3067,6 +3078,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             continue;
         }
         if reveal.reveals_inline(index) {
+            concealments.extend(line_break::shown(marker, look));
             inline_math.extend(math_rows::InlineMath::shown_as_source(marker));
             continue;
         }
@@ -5413,7 +5425,9 @@ fn fold_placeholder(
     // default placeholder text, whose visual is replaced by the rendered
     // element at its measured width.
     let collapsed_text = match &marker.kind {
-        InlineKind::Hide { .. } => Some(SharedString::new_static("")),
+        InlineKind::Hide { .. } | InlineKind::LineBreak { .. } => {
+            Some(SharedString::new_static(""))
+        }
         // The label stands in for the link in the display text, so soft
         // wrapping and the cursor's column math see the width that is drawn.
         InlineKind::Link { label, .. } => Some(placeholder_display_text(label)),
@@ -5423,8 +5437,13 @@ fn fold_placeholder(
         | InlineKind::Footnote { .. }
         | InlineKind::Math { .. } => None,
     };
+    if let InlineKind::LineBreak { breaks, .. } = marker.kind {
+        return line_break::hidden_placeholder(breaks);
+    }
     let render: Arc<dyn Send + Sync + Fn(_, _, &mut App) -> gpui::AnyElement> = match &marker.kind {
-        InlineKind::Hide { .. } => Arc::new(|_, _, _| Empty.into_any_element()),
+        InlineKind::Hide { .. } | InlineKind::LineBreak { .. } => {
+            Arc::new(|_, _, _| Empty.into_any_element())
+        }
         InlineKind::Bullet => Arc::new(|_, _, _| {
             at_editor_font_size(|font_size, cx| {
                 div()
@@ -5665,6 +5684,8 @@ fn hidden_placeholder() -> FoldPlaceholder {
 fn marker_content_key(kind: &InlineKind) -> u64 {
     match kind {
         InlineKind::Hide { .. } => 0,
+        InlineKind::LineBreak { breaks: true, .. } => line_break::BREAKS_CONTENT_KEY,
+        InlineKind::LineBreak { breaks: false, .. } => line_break::HIDDEN_CONTENT_KEY,
         InlineKind::Bullet => 1,
         InlineKind::Checkbox { checked, .. } => 2 + u64::from(*checked),
         // The label is what the placeholder draws, so a `[^1]` edited into
@@ -12758,7 +12779,10 @@ impl Extraction<'_> {
                 let before = &prose[..index];
                 let trimmed = before.trim_end_matches([' ', '\t']);
                 let trailing = before.len() - trimmed.len();
-                if trailing >= 2 || trimmed.ends_with('\\') {
+                if trailing >= 2
+                    || trimmed.ends_with('\\')
+                    || line_break::ends_with_line_break(trimmed)
+                {
                     continue;
                 }
                 let after = &prose[index + 1..];
@@ -13482,6 +13506,7 @@ impl Extraction<'_> {
                 "latex_block" => {
                     self.latex(node);
                 }
+                "html_tag" => self.line_break(node),
                 "code_span" => {
                     self.code_spans.push(node.byte_range());
                     let mut content = node.byte_range();
@@ -15153,6 +15178,7 @@ mod found_piece;
 mod frames_page;
 mod heights;
 mod level_text;
+mod line_break;
 mod list_hang;
 mod math_rows;
 mod note_files;

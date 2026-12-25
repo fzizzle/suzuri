@@ -26,6 +26,7 @@ mod equation_numbers;
 mod frames_page;
 mod heights;
 mod lamp_cost;
+mod line_break;
 mod mouse_before_paint;
 mod note_files;
 mod note_menu;

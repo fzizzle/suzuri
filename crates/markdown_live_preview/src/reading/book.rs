@@ -1403,6 +1403,13 @@ impl<'a> Paragraphs<'a> {
             position = marker.end;
             match kind {
                 InlineKind::Hide { .. } => {}
+                InlineKind::LineBreak { breaks, .. } => {
+                    // A reason goes on below, as the text does.
+                    if *breaks {
+                        seen.push(' ');
+                        lines.push(Vec::new());
+                    }
+                }
                 InlineKind::Math { source, style } => {
                     let key = MathKey {
                         source: source.clone(),
