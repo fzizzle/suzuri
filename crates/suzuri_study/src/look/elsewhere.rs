@@ -571,7 +571,7 @@ impl NoteStudy {
             &boxes,
             scale,
             cx.theme().colors().editor_background,
-            None,
+            &[],
         );
         strokes.append(&mut lit.strokes);
         if let Some(former) = before {
