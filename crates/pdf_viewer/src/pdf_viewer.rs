@@ -7,6 +7,7 @@
 //! surface. hayro text-extraction support comes from the same author's
 //! hayro fork.
 
+pub mod lamp_pictures;
 mod page_image;
 mod pdf_item;
 mod pdf_renderer;
@@ -426,14 +427,19 @@ impl PdfViewer {
     /// paper" — the closest, `element_background`, is a button colour that
     /// some themes tint — and deriving keeps the theme's own hue while
     /// guaranteeing contrast against a white page in every theme.
-    fn canvas_color(cx: &App) -> gpui::Hsla {
-        let mut canvas = cx.theme().colors().editor_background;
+    pub fn canvas_color(editor_background: gpui::Hsla) -> gpui::Hsla {
+        let mut canvas = editor_background;
         if canvas.l > 0.5 {
             canvas.l = (canvas.l - 0.07).max(0.0);
         } else {
             canvas.l = (canvas.l + 0.05).min(1.0);
         }
         canvas
+    }
+
+    /// Where the pages are shown in the window.
+    pub fn desk_bounds(&self) -> Bounds<Pixels> {
+        self.scroll_handle.bounds()
     }
 
     /// The width pages are fit to at zoom 1.0: the viewport minus the canvas
@@ -1002,7 +1008,7 @@ impl PdfViewer {
         dimensions: &PageDimensions,
         container_width: f32,
         in_view: bool,
-        cx: &App,
+        cx: &mut App,
     ) -> AnyElement {
         let fit_scale = if dimensions.width > 0.0 {
             container_width / dimensions.width
@@ -1012,23 +1018,24 @@ impl PdfViewer {
         let scale = fit_scale * self.zoom_level;
         let display_width = px(dimensions.width * scale);
         let display_height = px(dimensions.height * scale);
+        let paper = lamp_pictures::paper(cx);
+        let rim = lamp_pictures::rim(cx, cx.theme().colors().border);
+        // A shadow would show through paper that is not white.
+        let is_white = paper.a >= 1.;
 
         let page_content = if let Some((_scale, image)) = self.rendered_pages.get(&index) {
-            img(image.clone())
+            let shown = lamp_pictures::show(image, cx);
+            img(shown.image)
                 .id(("pdf-page", index))
                 .w(display_width)
                 .h(display_height)
+                .opacity(shown.opacity)
                 .into_any_element()
         } else {
             div()
                 .id(("pdf-page-placeholder", index))
                 .w(display_width)
                 .h(display_height)
-                // Rendered pages arrive white (hayro rasterises onto WHITE),
-                // so the placeholder is white too, not a theme colour: it is
-                // standing in for a sheet of paper, and on the grey canvas it
-                // should read as one.
-                .bg(gpui::white())
                 .flex()
                 .justify_center()
                 .items_center()
@@ -1051,11 +1058,16 @@ impl PdfViewer {
             .relative()
             .w(display_width)
             .h(display_height)
+            // Rendered pages arrive white (hayro rasterises onto WHITE), so
+            // what stands in for one is white too, not a theme colour: it is a
+            // sheet of paper, and on the grey canvas it should read as one.
+            // Only the lamp makes it another.
+            .bg(paper)
             // Word/Preview-style page framing: the scroll container paints a
             // grey canvas, so each white page reads as a sheet of paper and
             // the gaps between pages read as breaks. The shadow lifts the
             // page off the canvas; the hairline crisps its edge.
-            .shadow_md()
+            .when(is_white, |this| this.shadow_md())
             .child(page_content)
             .child(
                 canvas(
@@ -1078,13 +1090,7 @@ impl PdfViewer {
             // The outline is an overlay rather than a border on this div so
             // the page box keeps the exact size the rendered bitmap and the
             // selection highlights are positioned against.
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .border_1()
-                    .border_color(cx.theme().colors().border),
-            )
+            .child(div().absolute().inset_0().border_1().border_color(rim))
             .into_any_element()
     }
 
@@ -1391,7 +1397,7 @@ impl Render for PdfViewer {
                             // canvas have no visible edges, so breaks and
                             // margins disappear — Word and Preview grey the
                             // desk for the same reason.
-                            .bg(Self::canvas_color(cx))
+                            .bg(Self::canvas_color(cx.theme().colors().editor_background))
                             .overflow_y_scroll()
                             // `handle_scroll_wheel` pans on horizontal deltas. Without
                             // this, GPUI also feeds them to the vertical scroll, since
