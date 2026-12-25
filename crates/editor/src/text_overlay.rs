@@ -75,13 +75,7 @@ impl DrawnText {
         if !map.visible_row_range.contains(&row) || snapshot.is_block_line(row) {
             return None;
         }
-        let indent = snapshot
-            .text_chunks(row)
-            .flat_map(str::chars)
-            .take_while(|character| *character != '\n' && character.is_whitespace())
-            .map(char::len_utf8)
-            .sum::<usize>();
-        let first_sign = line.x_for_index(indent);
+        let first_sign = line.x_for_index(self.indent(row));
         let row_y = |row: DisplayRow| {
             snapshot.visual_viewport_y(row.as_f64(), map.scroll_position.y, map.line_height)
         };
@@ -93,6 +87,16 @@ impl DrawnText {
             point(left + first_sign, self.bounds().top() + top),
             size(line.width - first_sign, bottom - top),
         ))
+    }
+
+    /// How many bytes of a row stand before its first sign.
+    fn indent(&self, row: DisplayRow) -> usize {
+        let chunks = self.0.snapshot.text_chunks(row);
+        chunks
+            .flat_map(str::chars)
+            .take_while(|character| *character != '\n' && character.is_whitespace())
+            .map(char::len_utf8)
+            .sum()
     }
 
     /// The row drawn at a height in the window. `None` outside the text area and below the
@@ -125,7 +129,8 @@ impl DrawnText {
                 let start = if row == range.start.row() {
                     range.start.column() as usize
                 } else {
-                    0
+                    // Something else may be drawn where the line stands in.
+                    self.indent(row)
                 };
                 let end = if row == range.end.row() {
                     range.end.column() as usize
