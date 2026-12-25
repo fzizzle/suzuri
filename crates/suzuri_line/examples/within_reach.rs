@@ -41,13 +41,27 @@ const LONG_LINES: [(&str, &str); 3] = [
     ("in-callout", "So nothing was forgotten."),
     ("formula-in-callout", "$$[m c"),
 ];
+const STEP_LINES: [(&str, &str); 1] = [("cut", "$$\nq = a + b = 1000")];
 /// When each of these keys goes down in the film, and up again if it is Space.
 const FILM: [(u64, &str); 4] = [(0, "space"), (1000, "tab"), (2000, "tab"), (3000, "space")];
 const FRAME: u64 = 16;
 
 /// The names that the note has for signs of a line come before what is from elsewhere.
 fn names_before(line: &str) -> usize {
-    if line == LINES[0].1 { 4 } else { 0 }
+    match line {
+        _ if line == LINES[0].1 => 4,
+        _ if line == STEP_LINES[0].1 => 2,
+        _ => 0,
+    }
+}
+
+/// Which note is open.
+#[derive(Clone, Copy, PartialEq)]
+enum Note {
+    Exercise,
+    Long,
+    /// Set like a page of a book.
+    Steps,
 }
 
 fn main() -> Result<()> {
@@ -62,33 +76,61 @@ fn main() -> Result<()> {
     paths::set_custom_data_dir(&data.path().to_string_lossy());
     let wide = size(px(1280.), px(800.));
     let narrow = size(px(560.), px(800.));
-    for (name, theme, dimensions, is_long) in [
-        ("night", "Suzuri Dark", wide, false),
-        ("day", "Suzuri Light", wide, false),
-        ("narrow", "Suzuri Dark", narrow, false),
-        ("long", "Suzuri Dark", wide, true),
-        ("long-day", "Suzuri Light", wide, true),
-        ("long-narrow", "Suzuri Dark", narrow, true),
+    for (name, theme, dimensions, note) in [
+        ("night", "Suzuri Dark", wide, Note::Exercise),
+        ("day", "Suzuri Light", wide, Note::Exercise),
+        ("narrow", "Suzuri Dark", narrow, Note::Exercise),
+        ("long", "Suzuri Dark", wide, Note::Long),
+        ("long-day", "Suzuri Light", wide, Note::Long),
+        ("long-narrow", "Suzuri Dark", narrow, Note::Long),
+        (
+            "steps",
+            "Suzuri Dark",
+            size(px(1320.), px(800.)),
+            Note::Steps,
+        ),
     ] {
         if only.as_ref().is_some_and(|only| only != name) {
             continue;
         }
-        let mut stage = Stage::new(name, theme, dimensions, is_long, &output)?;
-        let lines = if is_long { LONG_LINES } else { LINES };
+        let mut stage = Stage::new(name, theme, dimensions, note, &output)?;
+        let lines = match note {
+            Note::Exercise => LINES.as_slice(),
+            Note::Long => &LONG_LINES,
+            Note::Steps => &STEP_LINES,
+        };
         for (line, begins) in lines {
             stage.play(line, begins)?;
         }
     }
-    for (name, theme, dimensions, is_long, begins) in [
-        ("film", "Suzuri Dark", wide, false, LINES[0].1),
-        ("film-words", "Suzuri Light", wide, false, LINES[1].1),
-        ("film-narrow", "Suzuri Dark", narrow, false, LINES[0].1),
-        ("film-callout", "Suzuri Dark", wide, true, LONG_LINES[2].1),
+    for (name, theme, dimensions, note, begins) in [
+        ("film", "Suzuri Dark", wide, Note::Exercise, LINES[0].1),
+        (
+            "film-words",
+            "Suzuri Light",
+            wide,
+            Note::Exercise,
+            LINES[1].1,
+        ),
+        (
+            "film-narrow",
+            "Suzuri Dark",
+            narrow,
+            Note::Exercise,
+            LINES[0].1,
+        ),
+        (
+            "film-callout",
+            "Suzuri Dark",
+            wide,
+            Note::Long,
+            LONG_LINES[2].1,
+        ),
     ] {
         if only.as_ref().is_some_and(|only| only != name) {
             continue;
         }
-        Stage::new(name, theme, dimensions, is_long, &output)?.film(begins)?;
+        Stage::new(name, theme, dimensions, note, &output)?.film(begins)?;
     }
     Ok(())
 }
@@ -109,13 +151,17 @@ impl Stage {
         name: &'static str,
         theme: &str,
         dimensions: Size<Pixels>,
-        is_long: bool,
+        note: Note,
         output: &Path,
     ) -> Result<Self> {
-        let (text, study) = if is_long {
-            (invented::LONG_NOTE, "{}")
-        } else {
-            (invented::NOTE, invented::NOTE_STUDY)
+        let (text, study) = match note {
+            Note::Exercise => (invented::NOTE, invented::NOTE_STUDY),
+            Note::Long => (invented::LONG_NOTE, "{}"),
+            Note::Steps => (invented::STEPS, invented::STEPS_STUDY),
+        };
+        let (book, book_study) = match note {
+            Note::Steps => (invented::PIPES, invented::PIPES_STUDY),
+            Note::Exercise | Note::Long => (invented::BOOK, invented::BOOK_STUDY),
         };
         let mut cx = HeadlessAppContext::with_platform(
             gpui_platform::bench_text_system(),
@@ -127,6 +173,8 @@ impl Stage {
             cx.set_global(db::AppDatabase::test_new());
             AppState::set_global(state.clone(), cx);
             cx.update_global::<SettingsStore, _>(|store, cx| {
+                // The steps have room beside their reasons only in a wide one.
+                let column = if note == Note::Steps { "40" } else { "30" };
                 let settings = r#"{
                     "theme": "THEME",
                     "scrollbar": { "show": "never" },
@@ -139,11 +187,12 @@ impl Stage {
                         "bookmarks": false
                     },
                     "markdown_live_preview": {
-                        "reading": { "font_family": "Crimson", "font_size": 21, "column_width": 30 }
+                        "reading": { "font_family": "Crimson", "font_size": 21, "column_width": COLUMN }
                     }
                 }"#;
+                let settings = settings.replace("THEME", theme);
                 store
-                    .set_user_settings(&settings.replace("THEME", theme), cx)
+                    .set_user_settings(&settings.replace("COLUMN", column), cx)
                     .result()
             })?;
             theme_settings::init(theme::LoadThemes::All(Box::new(Assets)), cx);
@@ -195,11 +244,8 @@ impl Stage {
             for (name, content) in [
                 ("Note.md", text.as_bytes().to_vec()),
                 ("Note.study", study.as_bytes().to_vec()),
-                ("Formula Book.md", invented::BOOK.as_bytes().to_vec()),
-                (
-                    "Formula Book.study",
-                    invented::BOOK_STUDY.as_bytes().to_vec(),
-                ),
+                ("Formula Book.md", book.as_bytes().to_vec()),
+                ("Formula Book.study", book_study.as_bytes().to_vec()),
                 ("Kilns.pdf", invented::sheet()),
                 ("Sauna.pdf", invented::long_sheet()),
             ] {

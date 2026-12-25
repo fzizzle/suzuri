@@ -15,7 +15,10 @@ use super::*;
 use crate::reach::{
     find::SheetExercise,
     hold::Last,
-    invented::{BOOK, BOOK_STUDY, LONG_NOTE, NOTE, NOTE_STUDY, long_sheet, sheet},
+    invented::{
+        BOOK, BOOK_STUDY, LONG_NOTE, NOTE, NOTE_STUDY, PIPES, PIPES_STUDY, STEPS, STEPS_STUDY,
+        long_sheet, sheet,
+    },
 };
 
 const BALANCE: &str = "$$\\rho c";
@@ -305,46 +308,6 @@ async fn test_a_held_space_shows_each_thing_beside_its_line(cx: &mut TestAppCont
     // The same picture is not drawn a second time.
     assert_eq!(kept(desk.cx), 1);
 }
-
-const STEPS: &str = r"# Exercise 4
-
-**Step 1.** Both pipes count:
-
-$$
-q = a + b
-$$
-
-**Step 2.** Put in what each of the two is:
-
-$$
-q = a + b = 1000 k + 2000 k + 3000 k + 4000 k = r + 5000 s + 6000 s + 7000 s + 8000 s
-$$
-
-**Step 3.** Only this is left:
-
-$$
-\boxed{q = 9 t}
-$$
-
-That is enough for the garden.
-";
-
-const STEPS_STUDY: &str = r#"{"study": 1,
-    "list": ["@leak  what leaks", "@second  the second pipe"],
-    "rows": [{"row": "q = a + b = 1000 k + 2000 k + 3000 k + 4000 k = @leak{r} + @second{5000 s + 6000 s + 7000 s + 8000 s}"}]
-}"#;
-
-const PIPES: &str = r"# Formula Book
-
-## 1. Pipes
-
-$$q = r + 5000 s + 6000 s + 7000 s + 8000 s$$
-";
-
-const PIPES_STUDY: &str = r#"{"study": 1,
-    "list": ["@leak  what leaks", "@second  the second pipe"],
-    "rows": [{"row": "q = @leak{r} + @second{5000 s + 6000 s + 7000 s + 8000 s}"}]
-}"#;
 
 /// The line goes aside from where the page has it, which may have cut it into rows.
 #[gpui::test]
