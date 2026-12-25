@@ -1935,6 +1935,7 @@ pub struct MarkdownElement {
     on_checkbox_toggle: Option<CheckboxToggleCallback>,
     on_mermaid_zoom: Option<MermaidZoomCallback>,
     image_resolver: Option<Box<dyn Fn(&str, &App) -> Option<ImageSource>>>,
+    paint_images_as: Option<gpui::PaintImageAs>,
     show_root_block_markers: bool,
     autoscroll: AutoscrollBehavior,
     /// Test-only hook to observe the laid-out text when this element is
@@ -1962,6 +1963,7 @@ impl MarkdownElement {
             on_checkbox_toggle: None,
             on_mermaid_zoom: None,
             image_resolver: None,
+            paint_images_as: None,
             show_root_block_markers: false,
             autoscroll: AutoscrollBehavior::Propagate,
             #[cfg(test)]
@@ -2061,6 +2063,13 @@ impl MarkdownElement {
         resolver: impl Fn(&str, &App) -> Option<ImageSource> + 'static,
     ) -> Self {
         self.image_resolver = Some(Box::new(resolver));
+        self
+    }
+
+    // SUZURI: For the lamp.
+    /// Sets what is painted in the place of each image, wherever it comes from.
+    pub fn paint_images_as(mut self, paint_as: gpui::PaintImageAs) -> Self {
+        self.paint_images_as = Some(paint_as);
         self
     }
 
@@ -2184,6 +2193,9 @@ impl MarkdownElement {
                     .min_w_0()
                     .max_w_full()
                     .when(self.style.rounded_images, |this| this.rounded_md())
+                    .when_some(self.paint_images_as.clone(), |this, paint_as| {
+                        this.paint_as(paint_as)
+                    })
                     .mr_1()
                     .mb_1()
                     .when_some(height, |this, height| this.h(height))

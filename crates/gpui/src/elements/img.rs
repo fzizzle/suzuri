@@ -1,9 +1,9 @@
 use crate::{
-    AnyElement, AnyImageCache, App, Asset, AssetLogger, Bounds, DefiniteLength, Element, ElementId,
-    Entity, GlobalElementId, Hitbox, Image, ImageCache, InspectorElementId, InteractiveElement,
-    Interactivity, LayoutId, Length, ObjectFit, Pixels, RenderImage, Resource, SharedString,
-    SharedUri, StyleRefinement, Styled, Task, Window, decode_gif_image, decode_static_image,
-    decode_webp_image, px,
+    AnyElement, AnyImageCache, App, Asset, AssetLogger, Bounds, Corners, DefiniteLength, Element,
+    ElementId, Entity, GlobalElementId, Hitbox, Image, ImageCache, InspectorElementId,
+    InteractiveElement, Interactivity, LayoutId, Length, ObjectFit, Pixels, RenderImage, Resource,
+    SharedString, SharedUri, StyleRefinement, Styled, Task, Window, decode_gif_image,
+    decode_static_image, decode_webp_image, px,
 };
 use anyhow::{Result, anyhow};
 
@@ -20,6 +20,7 @@ use std::{
     io::{self, Read as _},
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
+    rc::Rc,
     str::FromStr,
     sync::Arc,
     time::Duration,
@@ -136,8 +137,22 @@ where
     }
 }
 
+// SUZURI: The lamp shows drawings in other colors and dims photos, wherever they come from.
+/// Paints what belongs behind an image, and gives the image to paint there and its opacity.
+/// It is asked in every frame, with the image that was loaded.
+pub type PaintImageAs = Rc<
+    dyn Fn(
+        Arc<RenderImage>,
+        Bounds<Pixels>,
+        Corners<Pixels>,
+        &mut Window,
+        &mut App,
+    ) -> (Arc<RenderImage>, f32),
+>;
+
 /// The style of an image element.
 pub struct ImageStyle {
+    paint_as: Option<PaintImageAs>,
     grayscale: bool,
     object_fit: ObjectFit,
     loading: Option<Box<dyn Fn() -> AnyElement>>,
@@ -147,6 +162,7 @@ pub struct ImageStyle {
 impl Default for ImageStyle {
     fn default() -> Self {
         Self {
+            paint_as: None,
             grayscale: false,
             object_fit: ObjectFit::Contain,
             loading: None,
@@ -163,6 +179,13 @@ pub trait StyledImage: Sized {
     /// Set the image to be displayed in grayscale.
     fn grayscale(mut self, grayscale: bool) -> Self {
         self.image_style().grayscale = grayscale;
+        self
+    }
+
+    // SUZURI: See `PaintImageAs`.
+    /// Set what is painted in the place of the image, which must have the same size.
+    fn paint_as(mut self, paint_as: PaintImageAs) -> Self {
+        self.image_style().paint_as = Some(paint_as);
         self
     }
 
@@ -503,16 +526,26 @@ impl Element for Img {
                         .object_fit
                         .get_bounds(bounds, data.size(layout_state.frame_index));
                     let corner_radii = style.corner_radii.to_pixels(window.rem_size());
-                    window
-                        .paint_image(
-                            bounds,
-                            new_bounds,
-                            corner_radii,
-                            data,
-                            layout_state.frame_index,
-                            self.style.grayscale,
-                        )
-                        .log_err();
+                    // SUZURI: See `PaintImageAs`.
+                    let (data, opacity) = match &self.style.paint_as {
+                        Some(paint_as) => {
+                            let (data, opacity) = paint_as(data, bounds, corner_radii, window, cx);
+                            (data, Some(opacity))
+                        }
+                        None => (data, None),
+                    };
+                    window.with_element_opacity(opacity, |window| {
+                        window
+                            .paint_image(
+                                bounds,
+                                new_bounds,
+                                corner_radii,
+                                data,
+                                layout_state.frame_index,
+                                self.style.grayscale,
+                            )
+                            .log_err();
+                    });
                 } else if let Some(replacement) = &mut layout_state.replacement {
                     replacement.paint(window, cx);
                 }
@@ -867,6 +900,31 @@ mod tests {
             .draw(point(px(0.), px(0.)), size(px(100.), px(100.)), |_, _| {
                 img(ImageSource::Render(test_image(0))).into_any_element()
             });
+    }
+
+    #[gpui::test]
+    fn test_image_is_painted_as_another_one(cx: &mut TestAppContext) {
+        let window = cx.add_empty_window();
+        let [loaded, painted] = [(); 2].map(|_| test_image_with_size(200, 100));
+        let paint_as: PaintImageAs = Rc::new({
+            let (loaded, painted) = (loaded.clone(), painted.clone());
+            move |image, _, _, _, _| {
+                assert_eq!(image.id, loaded.id);
+                (painted.clone(), 0.4)
+            }
+        });
+        window.draw(point(px(0.), px(0.)), size(px(100.), px(100.)), |_, _| {
+            img(ImageSource::Render(loaded.clone()))
+                .paint_as(paint_as)
+                .into_any_element()
+        });
+        window.update(|window, _| {
+            assert!(window.has_image_atlas_entry(&painted));
+            assert!(!window.has_image_atlas_entry(&loaded));
+            let sprites = &window.rendered_frame.scene.polychrome_sprites;
+            let opacities = sprites.iter().map(|sprite| sprite.opacity);
+            assert_eq!(opacities.collect::<Vec<_>>(), [0.4]);
+        });
     }
 
     #[gpui::test]

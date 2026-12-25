@@ -5812,19 +5812,9 @@ fn render_markdown_block(
             .child(
                 MarkdownElement::new(markdown.clone(), style)
                     .image_resolver(move |destination, _cx| {
-                        let base_directory = base_directory.as_deref();
-                        let source =
-                            resolve_image_source(destination, base_directory, &image_cache)?;
-                        let ImageSource::Custom(load) = source else {
-                            return Some(source);
-                        };
-                        Some(ImageSource::from(
-                            move |window: &mut Window, cx: &mut App| {
-                                let image = load(window, cx)?;
-                                Some(image.map(|image| lamp_pictures::show(&image, cx).image))
-                            },
-                        ))
+                        resolve_image_source(destination, base_directory.as_deref(), &image_cache)
                     })
+                    .paint_images_as(Rc::new(lamp_pictures::paint_figure))
                     // A click on the widget's own text never reaches the
                     // wrapper's mouse-down handler: `MarkdownElement` claims
                     // it for text selection and prevents default, which the
@@ -9147,12 +9137,9 @@ fn render_image_block(
                 } else {
                     alt.clone()
                 };
-                let (source, opacity) = in_lamp_light(source, block_cx.window, block_cx.app);
-                let card = lamp_pictures::light(block_cx.app).map(|light| light.card);
                 gpui::img(source)
                     .id(("mdlp-image", f32::from(max_width) as u64))
-                    .opacity(opacity)
-                    .when_some(card, |this, card| this.bg(card))
+                    .paint_as(Rc::new(lamp_pictures::paint_figure))
                     // Not `max_w_full`: a share of its container makes a picture
                     // narrower and leaves its box as tall as the file, with the
                     // difference as empty room under it.
@@ -12174,19 +12161,6 @@ fn cached_image_source(path: &Path, image_cache: &Entity<RetainAllImageCache>) -
             image_cache.load(&resource, window, cx)
         })
     }))
-}
-
-/// A local image as the lamp lights it, and how strongly to paint it. Any other image, and all
-/// of them without the lamp, stay as they are.
-fn in_lamp_light(source: ImageSource, window: &mut Window, cx: &mut App) -> (ImageSource, f32) {
-    if lamp_pictures::light(cx).is_some()
-        && let ImageSource::Custom(load) = &source
-        && let Some(Ok(image)) = load(window, cx)
-    {
-        let shown = lamp_pictures::show(&image, cx);
-        return (shown.image.into(), shown.opacity);
-    }
-    (source, 1.)
 }
 
 /// An image's destination as written, or the one its label is defined with.

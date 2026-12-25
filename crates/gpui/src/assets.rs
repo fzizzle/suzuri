@@ -68,6 +68,7 @@ impl RenderImage {
         }
     }
 
+    // SUZURI: For the lamp, which gives drawings other colors.
     /// The first frame of this image with other pixels, in BGRA like its own. It is shown
     /// as large as this one. `None` if they are not as many.
     pub fn with_pixels(&self, pixels: Vec<u8>) -> Option<Self> {
@@ -129,6 +130,17 @@ impl fmt::Debug for RenderImage {
 mod tests {
     use super::*;
     use smallvec::SmallVec;
+
+    #[test]
+    fn test_an_image_with_other_pixels_is_shown_as_large() {
+        let frame = Frame::new(image::ImageBuffer::new(4, 2));
+        let mut image = RenderImage::new([frame]);
+        image.scale_factor = 2.;
+        let other = image.with_pixels(vec![7; 4 * 2 * 4]).expect("as many");
+        assert_eq!(other.render_size(0), image.render_size(0));
+        assert_ne!(other.id, image.id);
+        assert!(image.with_pixels(vec![7; 4]).is_none());
+    }
 
     #[test]
     fn empty_render_image_does_not_panic() {

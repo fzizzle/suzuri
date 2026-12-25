@@ -60,6 +60,30 @@ After the picture the note goes on.
 ![[sheet.pdf#page=1]]
 ";
 
+/// Pictures that are not on a line of their own.
+const PICTURES: &str = r#"# Pictures among words
+
+> [!note] In a callout
+> A ball that is lit from one side.
+>
+> ![[ball.png|250]]
+>
+> Among words ![small](small.png) it is one too.
+
+| Seen from | Photo | Drawing |
+| --- | --- | --- |
+| the left | ![small](small.png) | ![wall](wall.svg) |
+
+- In a list ![small](small.png) as well.
+
+<table>
+<tr><td>In a table of HTML</td><td><img src="small.png"></td><td><img src="wall.svg" width="200"></td></tr>
+</table>
+
+> A quote with a picture
+> ![[ball.png|150]]
+"#;
+
 const WALL_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="760" height="190" viewBox="-40 0 760 190">
 <rect x="-40" y="0" width="760" height="190" fill="white"/>
 <rect x="140" y="34" width="190" height="116" fill="#e6ecf8" stroke="#222222" stroke-width="2"/>
@@ -177,9 +201,12 @@ fn main() -> Result<()> {
     std::fs::write(notes.join("Wall.md"), NOTE)?;
     std::fs::write(notes.join("wall.svg"), WALL_SVG)?;
     std::fs::write(notes.join("sheet.pdf"), sheet())?;
-    photo().save(notes.join("ball.png"))?;
+    let ball = photo();
+    ball.save(notes.join("ball.png"))?;
+    image::imageops::thumbnail(&ball, 180, 110).save(notes.join("small.png"))?;
+    std::fs::write(notes.join("Pictures.md"), PICTURES)?;
 
-    let mut page = Page::open(&notes, 1280., 820.)?;
+    let mut page = Page::open(&notes, "Wall.md", 1280., 820.)?;
     page.open_sheet_beside()?;
     page.save(&output, "00-day-without-the-lamp")?;
     page.open_lamp()?;
@@ -219,7 +246,24 @@ fn main() -> Result<()> {
     page.scroll_down(24.)?;
     page.save(&output, "10-photo-and-sheet-in-the-note")?;
 
-    let mut page = Page::open(&notes, 560., 820.)?;
+    let mut page = Page::open(&notes, "Pictures.md", 760., 900.)?;
+    page.save(&output, "13-pictures-among-words-by-day")?;
+    page.open_lamp()?;
+    page.wait(600)?;
+    for _ in 0..7 {
+        page.press("down")?;
+        page.wait(1600)?;
+    }
+    page.key("space", true)?;
+    page.wait(500)?;
+    page.save(&output, "14-pictures-among-words-as-printed")?;
+    page.key("space", false)?;
+    page.wait(500)?;
+    page.press("enter")?;
+    page.wait(1000)?;
+    page.save(&output, "15-pictures-among-words-at-night")?;
+
+    let mut page = Page::open(&notes, "Wall.md", 560., 820.)?;
     page.open_lamp()?;
     page.wait(600)?;
     page.drag(0.42)?;
@@ -239,7 +283,7 @@ struct Page {
 }
 
 impl Page {
-    fn open(notes: &Path, width: f32, height: f32) -> Result<Self> {
+    fn open(notes: &Path, note: &str, width: f32, height: f32) -> Result<Self> {
         let mut cx = HeadlessAppContext::with_platform(
             gpui_platform::bench_text_system(),
             Arc::new(Assets),
@@ -329,7 +373,7 @@ impl Page {
             workspace,
             notes: notes.into(),
         };
-        page.open_file("Wall.md")?;
+        page.open_file(note)?;
         page.act(ToggleReadingMode)?;
         page.wait(600)?;
         Ok(page)
