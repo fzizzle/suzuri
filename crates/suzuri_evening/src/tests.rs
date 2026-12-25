@@ -1,7 +1,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use editor::SelectionEffects;
-use fs::FakeFs;
+use fs::{FakeFs, Fs as _};
 use gpui::{KeyUpEvent, Keystroke, PlatformInput, TestAppContext, VisualTestContext, px, size};
 use language::Point;
 use markdown_live_preview::{ToggleLivePreview, ToggleSheet, reading::ToggleReadingMode};
@@ -16,6 +16,7 @@ use super::*;
 const NOTE: &str = "# Intervals\n\nMeasure the first interval.\n\nCompare the two readings.\n\nLeave the last one for later.\n";
 
 struct Desk {
+    fs: Arc<FakeFs>,
     workspace: Entity<Workspace>,
     note: Entity<Editor>,
 }
@@ -40,7 +41,7 @@ impl Desk {
             json!({ "Intervals.md": NOTE, "Other.txt": "Plain text" }),
         )
         .await;
-        let project = Project::test(fs, [path!("/notes").as_ref()], cx).await;
+        let project = Project::test(fs.clone(), [path!("/notes").as_ref()], cx).await;
         project.read_with(cx, |project, _| {
             project.languages().add(language::markdown_lang());
             project.languages().add(Arc::new(language::Language::new(
@@ -70,7 +71,14 @@ impl Desk {
             .unwrap();
         cx.update(|window, _| window.resize(size(px(900.), px(650.))));
         draw(cx);
-        (Self { workspace, note }, cx)
+        (
+            Self {
+                fs,
+                workspace,
+                note,
+            },
+            cx,
+        )
     }
 
     fn evening(&self, cx: &mut VisualTestContext) -> Option<Entity<Evening>> {
@@ -230,4 +238,102 @@ async fn evening_chooses_attention_or_the_sheet_edge(cx: &mut TestAppContext) {
     cx.dispatch_action(GoodNight);
     draw(cx);
     assert!(desk.evening(cx).is_none(), "Good Night is for Markdown");
+}
+
+#[gpui::test]
+async fn evening_survives_window_activation_changes(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.at(4, cx);
+    let reactivate = |cx: &mut VisualTestContext| {
+        cx.deactivate_window();
+        draw(cx);
+        cx.update(|window, _| {
+            assert!(!window.is_window_active());
+            window.activate_window();
+        });
+        draw(cx);
+        cx.update(|window, _| assert!(window.is_window_active()));
+    };
+    cx.dispatch_action(GoodNight);
+    draw(cx);
+    cx.simulate_input("compare");
+    reactivate(cx);
+    let evening = desk.evening(cx).unwrap();
+    evening.read_with(cx, |evening, cx| {
+        assert!(matches!(evening.phase, Phase::Asking));
+        assert_eq!(evening.input.read(cx).text(cx), "compare");
+    });
+
+    cx.simulate_input(" the slopes");
+    cx.simulate_keystrokes("enter enter");
+    draw(cx);
+    reactivate(cx);
+    evening.read_with(cx, |evening, _| {
+        assert!(matches!(evening.phase, Phase::Dark))
+    });
+
+    cx.simulate_keystrokes("x");
+    cx.deactivate_window();
+    draw(cx);
+    evening.read_with(cx, |evening, _| {
+        assert!(matches!(evening.phase, Phase::Returning(_)))
+    });
+    cx.update(|window, _| window.activate_window());
+    draw(cx);
+    evening.read_with(cx, |evening, _| {
+        assert!(matches!(evening.phase, Phase::Returning(_)))
+    });
+    cx.executor().advance_clock(CROSS_FADE);
+    draw(cx);
+    assert!(desk.evening(cx).is_none());
+    assert_eq!(desk.words(cx).as_deref(), Some("compare the slopes"));
+    assert_eq!(desk.note.read_with(cx, |note, cx| note.text(cx)), NOTE);
+}
+
+#[gpui::test]
+async fn evening_stays_dark_when_the_file_changes(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.at(4, cx);
+    cx.dispatch_action(GoodNight);
+    draw(cx);
+    cx.simulate_keystrokes("enter enter");
+    draw(cx);
+    let file = std::path::Path::new(path!("/notes/Intervals.md"));
+    let moved = format!("New introduction.\n\n{NOTE}");
+    desk.fs
+        .save(file, &moved.clone().into(), Default::default())
+        .await
+        .unwrap();
+    draw(cx);
+    let evening = desk.evening(cx).unwrap();
+    evening.read_with(cx, |evening, cx| {
+        assert!(matches!(evening.phase, Phase::Dark));
+        let note = desk.note.read(cx);
+        assert_eq!(note.text(cx), moved);
+        let text = note.buffer().read(cx).snapshot(cx);
+        assert_eq!(
+            evening
+                .paper
+                .line()
+                .unwrap()
+                .range
+                .start
+                .to_point(&text)
+                .row,
+            6
+        );
+    });
+
+    let removed = moved.replace("Compare the two readings.\n\n", "");
+    desk.fs
+        .save(file, &removed.clone().into(), Default::default())
+        .await
+        .unwrap();
+    draw(cx);
+    assert!(desk.evening(cx).is_some());
+    evening.read_with(cx, |evening, cx| {
+        assert!(matches!(evening.phase, Phase::Dark));
+        assert!(evening.paper.line().is_none());
+        assert_eq!(desk.note.read(cx).text(cx), removed);
+    });
 }

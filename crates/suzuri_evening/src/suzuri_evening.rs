@@ -114,7 +114,11 @@ impl Evening {
         cx: &mut Context<Self>,
     ) -> Self {
         let input = cx.new(|cx| {
-            let mut input = Editor::single_line(window, cx);
+            let mut input = Editor::auto_height(1, 3, window, cx);
+            input.set_soft_wrap();
+            input.set_show_gutter(false, cx);
+            input.set_offset_content(false, cx);
+            input.set_show_vertical_scrollbar(false, cx);
             input.set_placeholder_text(QUESTION, window, cx);
             input
         });
@@ -134,12 +138,27 @@ impl Evening {
                     this.update(cx, |evening, cx| evening.key(&event.keystroke, window, cx));
                 }
             }),
-            cx.subscribe(&note, |_, _, event, cx| {
+            cx.subscribe(&note, |evening, note, event, cx| {
                 if matches!(
                     event,
                     EditorEvent::BufferEdited | EditorEvent::FileHandleChanged
                 ) {
-                    cx.emit(DismissEvent);
+                    evening.settle(cx);
+                    match evening.phase {
+                        Phase::Dark => {
+                            evening.paper.note_edited(&note, cx);
+                            cx.notify();
+                        }
+                        Phase::Asking | Phase::Falling(_) => cx.emit(DismissEvent),
+                        Phase::Returning(_) | Phase::Dawn => {}
+                    }
+                }
+            }),
+            cx.observe_window_activation(window, |evening, window, cx| {
+                if !window.is_window_active() && evening.wake_key.take().is_some() {
+                    // A key released in another window never sends us its key-up.
+                    evening.settle(cx);
+                    cx.notify();
                 }
             }),
             cx.subscribe(&workspace, |evening, workspace, event, cx| {
@@ -218,13 +237,13 @@ impl Evening {
 
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let words = self.input.read(cx).text(cx).trim().to_owned();
-        let Some(note) = self.note.upgrade() else {
+        let Some((note, line)) = self.note.upgrade().zip(self.paper.line()) else {
             cx.emit(DismissEvent);
             return;
         };
         note.update(cx, |note, cx| {
             let text = note.buffer().read(cx).snapshot(cx);
-            let line = Spot::new(self.paper.line.range.start.to_point(&text), &text);
+            let line = Spot::new(line.range.start.to_point(&text), &text);
             self.before = Some(Confirmation {
                 previous: note.evening_place(cx),
                 line: line.clone(),
@@ -404,9 +423,8 @@ impl Render for Evening {
                 canvas(
                     move |_, window, cx| paper.prepaint(scene, words, input, window, cx),
                     move |_, frame, window, cx| {
-                        if let Some(mut frame) = frame {
-                            frame.paint(window, cx);
-                        }
+                        let mut frame = frame;
+                        frame.paint(window, cx);
                         if matches!(scene, Scene::Wash { .. }) {
                             window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| {
                                 if phase == DispatchPhase::Capture
