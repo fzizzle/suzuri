@@ -641,6 +641,56 @@ async fn test_what_a_step_needs_stands_at_the_side_or_at_the_foot(cx: &mut TestA
 }
 
 #[gpui::test]
+async fn test_the_stand_brings_what_a_step_takes_over(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let strain = r"\varepsilon = \frac{\sigma}{E} = \frac{120}{210\,000} = 5.7 \cdot 10^{-4} = 0.57 \text{ per thousand of the length of the whole rod}";
+    let study = json!({ "uses": [{ "from": strain, "at": [{ "at": "Every millimetre" }] }] });
+    desk.write("Rod.study", &study.to_string(), cx).await;
+    desk.read("Rod.md", cx).await;
+    open_stand(cx);
+    while shown(cx).0 != [3] {
+        tap(cx);
+    }
+    assert!(cx.debug_bounds("stand-need-1").is_some());
+}
+
+/// What says the result of a step does not walk over to it before the result is asked for.
+#[gpui::test]
+async fn test_what_says_the_result_does_not_walk_over_before_it(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let note = "# Rod\n\n## Question\n\nFind the end.\n\n### Step 1: End\n\nStretch it:\n\n\
+        $$\nu = \\varepsilon L\n$$\n\n### Step 2: Check\n\nSo once more:\n\n$$\nu = \\varepsilon L\n$$\n";
+    let study = json!({ "uses": [{ "from": r"u = \varepsilon L", "nth": [1, 2], "at": [
+        { "at": "So once more:" },
+    ] }] });
+    desk.write("Lecture.md", note, cx).await;
+    desk.write("Lecture.study", &study.to_string(), cx).await;
+    desk.read("Lecture.md", cx).await;
+    cx.update(|_, cx| cx.set_reduce_motion(false));
+    cx.update(|window, cx| window.dispatch_action(Box::new(TheStand), cx));
+    let settle = |cx: &mut VisualTestContext| {
+        for _ in 0..80 {
+            frame(cx);
+        }
+    };
+    settle(cx);
+    // The result of the first step, and on to the second.
+    tap(cx);
+    settle(cx);
+    press(cx);
+    release(cx);
+    for _ in 0..80 {
+        frame(cx);
+        assert_eq!(cx.debug_bounds("stand-walk"), None);
+        assert_eq!(cx.debug_bounds("stand-need-1"), None);
+    }
+    assert!(cx.debug_bounds("stand-step-2").is_some());
+    tap(cx);
+    settle(cx);
+    assert!(cx.debug_bounds("stand-need-1").is_some());
+}
+
+#[gpui::test]
 async fn test_another_text_puts_the_stand_away(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::new(cx).await;
     let note = desk.read("Rod.md", cx).await;

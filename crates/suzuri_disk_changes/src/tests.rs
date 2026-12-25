@@ -1587,3 +1587,59 @@ async fn one_key_opens_what_was_kept_last(cx: &mut TestAppContext) {
     let opened = opened.downcast::<Editor>().unwrap();
     assert_eq!(page(&opened, cx), NOTE);
 }
+
+/// An older version is drawn as the note is drawn, at what is not in the note any more, and nothing
+/// can be written in it: not by the keys that take out what is drawn either.
+async fn older_version_after_a_change(is_read: bool, cx: &mut TestAppContext) {
+    let filler = |from: usize| {
+        (from..from + 40)
+            .map(|row| format!("Paragraph {row}.\n\n"))
+            .collect::<String>()
+    };
+    let formula = "$$\nq = 1200\n$$\n";
+    let note = format!("# Kiln\n\n{}{formula}\n{}", filler(0), filler(40));
+    let mut desk = arrivals::Desk::new(&note, cx).await;
+    if is_read {
+        desk.cx
+            .dispatch_action(markdown_live_preview::reading::ToggleReadingMode);
+        desk.frames(1000);
+    }
+    let changed = note.replace(formula, "The brick holds.\n");
+    write_elsewhere(&desk.fs, &changed, &desk.cx).await;
+    wait(SETTLED, &desk.cx);
+    desk.cx.dispatch_action(kept::OpenLast);
+    desk.frames(1000);
+
+    let opened = desk.workspace.read_with(&desk.cx, |workspace, cx| {
+        workspace.active_item(cx).unwrap().downcast::<Editor>()
+    });
+    let opened = opened.unwrap();
+    assert_eq!(page(&opened, &desk.cx), note);
+    let formulas = desk.cx.update(|_, cx| {
+        let formulas = markdown_live_preview::formulas_on_page(&opened, cx);
+        formulas.len()
+    });
+    assert_eq!(formulas, 1, "drawn, and on screen; read: {is_read}");
+    assert!(opened.read_with(&desk.cx, |editor, cx| editor.read_only(cx)));
+
+    // Just behind the formula, where one key would take all of it out.
+    opened.update_in(&mut desk.cx, |editor, window, cx| {
+        let end = editor.text(cx).find(formula).unwrap() + formula.len() - 1;
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([MultiBufferOffset(end)..MultiBufferOffset(end)])
+        });
+    });
+    desk.cx.dispatch_action(editor::actions::Backspace);
+    desk.cx.run_until_parked();
+    assert_eq!(page(&opened, &desk.cx), note, "read: {is_read}");
+}
+
+#[gpui::test]
+async fn an_older_version_is_shown_as_the_note_is(cx: &mut TestAppContext) {
+    older_version_after_a_change(false, cx).await;
+}
+
+#[gpui::test]
+async fn in_a_window_that_reads_an_older_version_is_read(cx: &mut TestAppContext) {
+    older_version_after_a_change(true, cx).await;
+}

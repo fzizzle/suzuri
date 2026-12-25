@@ -3,9 +3,10 @@
 use editor::{
     Editor, SelectionEffects,
     actions::{
-        Backspace, Cancel, Delete, MoveLeft, MoveRight, MoveToBeginningOfLine, MoveToEndOfLine,
-        MoveToNextWordEnd, MoveToPreviousWordStart, Newline, SelectLeft, SelectRight,
-        SelectToBeginningOfLine, SelectToEndOfLine, SelectToNextWordEnd, SelectToPreviousWordStart,
+        Backspace, Backtab, Cancel, Delete, MoveLeft, MoveRight, MoveToBeginningOfLine,
+        MoveToEndOfLine, MoveToNextWordEnd, MoveToPreviousWordStart, Newline, SelectLeft,
+        SelectRight, SelectToBeginningOfLine, SelectToEndOfLine, SelectToNextWordEnd,
+        SelectToPreviousWordStart, Tab,
     },
     display_map::ToDisplayPoint as _,
     movement,
@@ -64,6 +65,12 @@ pub(crate) fn register(editor: &mut Editor, cx: &mut Context<Editor>) -> Vec<Sub
         }),
         on::<MoveDown>(editor, cx, |editor, window, cx| {
             go_to_row_beside(editor, true, window, cx) || enter_from_text(editor, true, window, cx)
+        }),
+        on::<Tab>(editor, cx, |editor, window, cx| {
+            go_along_rows(editor, true, window, cx)
+        }),
+        on::<Backtab>(editor, cx, |editor, window, cx| {
+            go_along_rows(editor, false, window, cx)
         }),
         on::<Newline>(editor, cx, start_next_row),
         on::<Backspace>(editor, cx, delete_back),
@@ -216,6 +223,32 @@ fn go_to_row_beside(
     let offset = formula.offset_beside(target);
     go_to(editor, target, offset, false, window, cx);
     true
+}
+
+/// Tab and Shift+Tab: to the end of the row below or above, and from the last row or the first out
+/// into the text, as from the cells of a table. Nothing is written.
+fn go_along_rows(
+    editor: &mut Editor,
+    is_down: bool,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> bool {
+    let Some(formula) = open(editor) else {
+        return false;
+    };
+    let target = if is_down {
+        Some(formula.open + 1)
+    } else {
+        formula.open.checked_sub(1)
+    };
+    let beside = target.and_then(|target| Some((target, formula.rows.get(target)?.text.len())));
+    match beside {
+        Some((row, end)) => {
+            go_to(editor, row, end, false, window, cx);
+            true
+        }
+        None => leave_to(editor, is_down, window, cx),
+    }
 }
 
 impl OpenFormula {

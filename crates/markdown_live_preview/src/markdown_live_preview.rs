@@ -986,6 +986,7 @@ fn attach_live_preview(
         math_keys: HashSet::default(),
         math_line_styles: BTreeMap::new(),
         reveal_requires_focus: callout.is_some(),
+        version_of: None,
         focused: false,
         focus_awaits_mouse_up: false,
         question_strip: Default::default(),
@@ -1104,6 +1105,8 @@ struct LivePreviewAddon {
     /// source only while `focused`, so the editor reads as a rendered
     /// document until it is clicked into.
     reveal_requires_focus: bool,
+    /// The note that this editor shows an older version of. See [`show_version_of`].
+    version_of: Option<PathBuf>,
     /// Tracked from the editor's focus events, and only while
     /// `reveal_requires_focus` is set.
     focused: bool,
@@ -2323,6 +2326,15 @@ pub fn reveal_source_only_while_focused(
     });
 }
 
+/// Draws an older version of `note` as the note is drawn, in an editor that takes no writing.
+/// Its pictures and links are those of the note, and no source opens at the cursor.
+pub fn show_version_of(editor: &mut Editor, note: PathBuf, cx: &mut Context<Editor>) {
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.version_of = Some(note);
+    }
+    recompute(editor, cx);
+}
+
 fn is_enabled(addon: &LivePreviewAddon, cx: &App) -> bool {
     addon
         .enabled_override
@@ -2337,7 +2349,9 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
     // A callout's body is a read-only copy of part of the note, and drawing
     // it rendered is all it is for. A note whose file cannot be written is drawn as well, as
     // the copy of somebody else's note is not.
-    let renders = addon.callout.is_some() || editor.capability(cx) != Capability::ReadOnly;
+    let renders = addon.callout.is_some()
+        || addon.version_of.is_some()
+        || editor.capability(cx) != Capability::ReadOnly;
     let is_callout_body = addon.callout.is_some();
     let outer_definitions = addon
         .callout
@@ -5780,6 +5794,12 @@ fn buffer_base_directory(editor: &Editor, cx: &App) -> Option<PathBuf> {
         .and_then(|addon| addon.callout.as_ref())
     {
         return callout.base_directory.clone();
+    }
+    if let Some(note) = editor
+        .addon::<LivePreviewAddon>()
+        .and_then(|addon| addon.version_of.as_deref())
+    {
+        return note.parent().map(Path::to_path_buf);
     }
     let buffer = editor.buffer().read(cx).as_singleton()?;
     let file = buffer.read(cx).file()?;
