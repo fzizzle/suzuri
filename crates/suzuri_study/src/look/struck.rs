@@ -937,7 +937,7 @@ impl Struck {
             grown: covered,
             margin: 16. * laid.unit,
         };
-        let mut strokes = paint::cover(laid.cover, boxes, scale, page, covered, None, growth);
+        let mut strokes = paint::cover(&[laid.cover], boxes, scale, page, covered, None, growth);
         strokes.push(Stroke::Fill {
             corners: Corners::default(),
             bounds: laid.row.dilate(1.),
