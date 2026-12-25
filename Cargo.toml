@@ -225,6 +225,7 @@ members = [
     "crates/suzuri_line",
     "crates/suzuri_lines",
     "crates/suzuri_evening",
+    "crates/suzuri_lamp",
     "crates/suzuri_migration",
     "crates/suzuri_notes",
     "crates/suzuri_paper",
@@ -531,6 +532,7 @@ suzuri_disk_changes = { path = "crates/suzuri_disk_changes" }
 suzuri_line = { path = "crates/suzuri_line" }
 suzuri_lines = { path = "crates/suzuri_lines" }
 suzuri_evening = { path = "crates/suzuri_evening" }
+suzuri_lamp = { path = "crates/suzuri_lamp" }
 suzuri_migration = { path = "crates/suzuri_migration" }
 suzuri_notes = { path = "crates/suzuri_notes" }
 suzuri_paper = { path = "crates/suzuri_paper" }

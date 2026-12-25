@@ -22,6 +22,7 @@ mod comments;
 mod edge;
 mod frames_page;
 mod heights;
+mod lamp_cost;
 mod mouse_before_paint;
 mod note_files;
 mod note_menu;

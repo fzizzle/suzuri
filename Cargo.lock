@@ -18884,6 +18884,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "suzuri_lamp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "assets",
+ "db",
+ "editor",
+ "fs",
+ "gpui",
+ "gpui_platform",
+ "grammars",
+ "image",
+ "language",
+ "markdown_live_preview",
+ "paths",
+ "pdf_viewer",
+ "project",
+ "serde",
+ "serde_json",
+ "settings",
+ "tempfile",
+ "theme",
+ "theme_settings",
+ "tree-sitter-md",
+ "util",
+ "workspace",
+ "zlog",
+]
+
+[[package]]
 name = "suzuri_line"
 version = "0.1.0"
 dependencies = [
@@ -24665,6 +24695,7 @@ dependencies = [
  "suzuri_clock",
  "suzuri_disk_changes",
  "suzuri_evening",
+ "suzuri_lamp",
  "suzuri_line",
  "suzuri_lines",
  "suzuri_migration",

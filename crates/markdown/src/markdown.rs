@@ -61,6 +61,8 @@ const MERMAID_MAX_ZOOM: f32 = 2.0;
 /// can easily return to the default size.
 const MERMAID_ZOOM_SNAP_TOLERANCE: f32 = 0.05;
 const MERMAID_ZOOM_DEBOUNCE: Duration = Duration::from_millis(300);
+// SUZURI: The theme changes with every frame while the light of the page glides.
+const MERMAID_THEME_DEBOUNCE: Duration = Duration::from_millis(100);
 
 /// A callback function that can be used to customize the style of links based on the destination URL.
 /// If the callback returns `None`, the default link style will be used.
@@ -528,6 +530,7 @@ pub struct Markdown {
     options: MarkdownOptions,
     mermaid_state: MermaidState,
     _mermaid_theme_subscription: Option<Subscription>,
+    mermaid_recolor: Option<Task<()>>,
     /// Per-diagram view state (current tab, zoom, scroll position, and pending
     /// debounced re-raster) keyed by source offset. Distinct from
     /// [`MermaidState`], which caches the rendered diagrams themselves keyed by
@@ -724,7 +727,14 @@ impl Markdown {
         let theme_subscription = if options.render_mermaid_diagrams {
             Some(
                 cx.observe_global::<theme::GlobalTheme>(|this: &mut Self, cx| {
-                    this.invalidate_mermaid_cache(cx);
+                    if this.parsed_markdown.mermaid_diagrams.is_empty() {
+                        return;
+                    }
+                    this.mermaid_recolor = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(MERMAID_THEME_DEBOUNCE).await;
+                        this.update(cx, |this, cx| this.invalidate_mermaid_cache(cx))
+                            .ok();
+                    }));
                 }),
             )
         } else {
@@ -749,6 +759,7 @@ impl Markdown {
             options,
             mermaid_state: MermaidState::default(),
             _mermaid_theme_subscription: theme_subscription,
+            mermaid_recolor: None,
             mermaid_views: HashMap::default(),
             copied_code_blocks: HashSet::default(),
             wrapped_code_blocks: HashSet::default(),
@@ -806,9 +817,8 @@ impl Markdown {
             return;
         }
 
-        self.mermaid_state.clear(cx);
         let mermaid_views = &self.mermaid_views;
-        self.mermaid_state.update(
+        self.mermaid_state.render_again(
             &self.parsed_markdown,
             |source_offset| {
                 mermaid_views

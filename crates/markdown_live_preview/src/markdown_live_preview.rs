@@ -45,6 +45,7 @@ use multi_buffer::{
     Anchor, MultiBuffer, MultiBufferOffset, MultiBufferRow, MultiBufferSnapshot, ToOffset as _,
     ToPoint as _,
 };
+use pdf_viewer::lamp_pictures;
 use project::{PathChange, Project, ProjectPath};
 use sections::OwnSection;
 use settings::{IntoGpui as _, RegisterSetting, Settings, SettingsStore};
@@ -474,14 +475,7 @@ fn attach_live_preview(
     ));
 
     subscriptions.push(cx.observe_global::<theme::GlobalTheme>(|editor, cx| {
-        let markers = editor
-            .addon::<LivePreviewAddon>()
-            .and_then(|addon| addon.markers.clone());
-        apply_emphasis_highlights(editor, markers.as_deref(), cx);
-        if let Some(markers) = &markers {
-            reading::page::mark_done_tasks(editor, markers, cx);
-        }
-        apply_heading_line_styles(editor, markers.as_deref(), cx);
+        recolor_highlights(editor, cx);
     }));
 
     subscriptions.push(cx.observe_global::<SettingsStore>(|editor, cx| {
@@ -944,6 +938,12 @@ fn attach_live_preview(
         last_pass_at: cx.background_executor().now(),
         #[cfg(test)]
         decoration_passes: 0,
+        #[cfg(test)]
+        emphasis_passes: 0,
+        #[cfg(test)]
+        heading_passes: 0,
+        #[cfg(test)]
+        math_blocks_rendered: Rc::new(Cell::new(0)),
         markdown_blocks: HashMap::default(),
         callout_bodies: Vec::new(),
         heights: Default::default(),
@@ -1013,6 +1013,12 @@ struct LivePreviewAddon {
     last_pass_at: std::time::Instant,
     #[cfg(test)]
     decoration_passes: usize,
+    #[cfg(test)]
+    emphasis_passes: usize,
+    #[cfg(test)]
+    heading_passes: usize,
+    #[cfg(test)]
+    math_blocks_rendered: Rc<Cell<usize>>,
     markdown_blocks: HashMap<(usize, usize), (String, Entity<Markdown>, Subscription)>,
     callout_bodies: Vec<Arc<CalloutBody>>,
     /// The Markdown of the text in each table's cells, by where the table
@@ -2390,6 +2396,97 @@ const CODE: usize = 11;
 const HEADING_STYLE_BASE: usize = 100;
 const QUOTE_PARAGRAPH_GAP: usize = 199;
 
+/// The colours the theme gives to what the preview marks in the text.
+struct HighlightColors {
+    text: Hsla,
+    muted: Hsla,
+    accent: Hsla,
+    error: Hsla,
+    citation_background: Hsla,
+    highlight_background: Hsla,
+    tag_background: Hsla,
+    code_background: Hsla,
+    headings: [Hsla; 6],
+}
+
+impl HighlightColors {
+    fn of(editor: &Editor, cx: &App) -> Self {
+        let muted_text = editor
+            .addon::<LivePreviewAddon>()
+            .and_then(|addon| addon.callout.as_ref())
+            .is_some_and(|parent| parent.muted_text());
+        let look = Look::of(editor);
+        let colors = cx.theme().colors();
+        let status = cx.theme().status();
+        Self {
+            text: if muted_text {
+                colors.text_muted
+            } else {
+                colors.text
+            },
+            muted: colors.text_muted,
+            accent: colors.text_accent,
+            error: status.error,
+            citation_background: colors.editor_document_highlight_read_background,
+            // A highlighter mark reads as a wash of color behind the text rather than
+            // a chip, so it is the one decoration that wants a warm, saturated
+            // background; deriving it from the theme's warning hue keeps it legible
+            // in both Suzuri Light and Dark instead of pinning a yellow that only
+            // works in one.
+            highlight_background: status.warning.opacity(0.28),
+            tag_background: status.info_background,
+            // Same pill the markdown preview draws for inline code.
+            code_background: colors.editor_foreground.opacity(0.08),
+            headings: [1, 2, 3, 4, 5, 6].map(|level| look.heading_color(level, cx)),
+        }
+    }
+
+    /// Gives a mark of this kind its colours, and changes nothing else of it.
+    fn paint(&self, kind: usize, style: &mut HighlightStyle) {
+        let (color, background) = match kind {
+            PLAIN | ITALIC | BOLD | ORDERED_MARKER => (self.text, None),
+            LINK => (self.accent, None),
+            DEFINITION | reading::page::DONE => (self.muted, None),
+            CITATION => (self.accent, Some(self.citation_background)),
+            CITATION_UNKNOWN => (self.error, Some(self.citation_background)),
+            HIGHLIGHT => (self.text, Some(self.highlight_background)),
+            TAG => (self.accent, Some(self.tag_background)),
+            CODE => (self.text, Some(self.code_background)),
+            _ => {
+                let level = kind.checked_sub(HEADING_STYLE_BASE + 1);
+                match level.and_then(|level| self.headings.get(level)) {
+                    Some(color) => (*color, None),
+                    None => return,
+                }
+            }
+        };
+        style.color = Some(color);
+        style.background_color = background;
+        if let Some(underline) = &mut style.underline
+            && kind == CITATION_UNKNOWN
+        {
+            underline.color = Some(color);
+        }
+        if let Some(strikethrough) = &mut style.strikethrough {
+            strikethrough.color = Some(color);
+        }
+    }
+}
+
+/// Gives the marks in the text the colours of the theme, and leaves alone where they stand. A
+/// pass over the whole note would find them where they are, as no theme moves them.
+fn recolor_highlights(editor: &mut Editor, cx: &mut Context<Editor>) {
+    let colors = HighlightColors::of(editor, cx);
+    editor.recolor_text_highlights(
+        |key, style| {
+            if let HighlightKey::MarkdownLivePreview(kind) = key {
+                colors.paint(kind, style);
+            }
+        },
+        cx,
+    );
+}
+
 /// Emphasis spans get preview-like typography: the plain text color with true
 /// bold/italic styling, overriding the theme's source-mode markup colors
 /// (e.g. blue non-slanted italics, orange bold), plus a real line-through for
@@ -2399,32 +2496,12 @@ fn apply_emphasis_highlights(
     markers: Option<&MarkerSet>,
     cx: &mut Context<Editor>,
 ) {
-    let muted_text = editor
-        .addon::<LivePreviewAddon>()
-        .and_then(|addon| addon.callout.as_ref())
-        .is_some_and(|parent| parent.muted_text());
+    #[cfg(test)]
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.emphasis_passes += 1;
+    }
     let look = Look::of(editor);
-    let muted_color = cx.theme().colors().text_muted;
-    let text_color = if muted_text {
-        muted_color
-    } else {
-        cx.theme().colors().text
-    };
-    let accent_color = cx.theme().colors().text_accent;
-    let citation_background = cx
-        .theme()
-        .colors()
-        .editor_document_highlight_read_background;
-    // A highlighter mark reads as a wash of color behind the text rather than
-    // a chip, so it is the one decoration that wants a warm, saturated
-    // background; deriving it from the theme's warning hue keeps it legible
-    // in both Suzuri Light and Dark instead of pinning a yellow that only
-    // works in one.
-    let highlight_background = cx.theme().status().warning.opacity(0.28);
-    let tag_background = cx.theme().status().info_background;
-    // Same pill the markdown preview draws for inline code.
-    let code_background = cx.theme().colors().editor_foreground.opacity(0.08);
-    let error_color = cx.theme().status().error;
+    let colors = HighlightColors::of(editor, cx);
 
     // A cite key that resolves to no `.bib` entry is the kind of silent error
     // a submitted paper pays for, so it gets diagnostic styling. Only once
@@ -2469,7 +2546,6 @@ fn apply_emphasis_highlights(
             PLAIN,
             markers.map(|markers| markers.false_emphasis.clone()),
             HighlightStyle {
-                color: Some(text_color),
                 font_style: Some(gpui::FontStyle::Normal),
                 font_weight: Some(FontWeight::NORMAL),
                 ..Default::default()
@@ -2490,7 +2566,6 @@ fn apply_emphasis_highlights(
             ITALIC,
             markers.map(|markers| markers.italic.clone()),
             HighlightStyle {
-                color: Some(text_color),
                 font_style: Some(gpui::FontStyle::Italic),
                 ..Default::default()
             },
@@ -2499,7 +2574,6 @@ fn apply_emphasis_highlights(
             BOLD,
             markers.map(|markers| markers.bold.clone()),
             HighlightStyle {
-                color: Some(text_color),
                 font_weight: Some(FontWeight::BOLD),
                 ..Default::default()
             },
@@ -2515,7 +2589,6 @@ fn apply_emphasis_highlights(
                 }
             }),
             HighlightStyle {
-                color: Some(accent_color),
                 font_style: Some(gpui::FontStyle::Normal),
                 underline: look.is_reading().then_some(UnderlineStyle {
                     thickness: gpui::px(1.),
@@ -2528,7 +2601,6 @@ fn apply_emphasis_highlights(
             DEFINITION,
             markers.map(|markers| markers.definition_ranges.clone()),
             HighlightStyle {
-                color: Some(muted_color),
                 font_style: Some(gpui::FontStyle::Normal),
                 ..Default::default()
             },
@@ -2536,17 +2608,12 @@ fn apply_emphasis_highlights(
         (
             ORDERED_MARKER,
             markers.map(|markers| markers.ordered_markers.clone()),
-            HighlightStyle {
-                color: Some(text_color),
-                ..Default::default()
-            },
+            HighlightStyle::default(),
         ),
         (
             CITATION,
             resolved_citations,
             HighlightStyle {
-                color: Some(accent_color),
-                background_color: Some(citation_background),
                 font_style: Some(gpui::FontStyle::Normal),
                 ..Default::default()
             },
@@ -2555,12 +2622,10 @@ fn apply_emphasis_highlights(
             CITATION_UNKNOWN,
             unknown_citations,
             HighlightStyle {
-                color: Some(error_color),
-                background_color: Some(citation_background),
                 font_style: Some(gpui::FontStyle::Normal),
                 underline: Some(UnderlineStyle {
                     thickness: gpui::px(1.),
-                    color: Some(error_color),
+                    color: None,
                     wavy: true,
                 }),
                 ..Default::default()
@@ -2569,18 +2634,12 @@ fn apply_emphasis_highlights(
         (
             HIGHLIGHT,
             markers.map(|markers| markers.highlights.clone()),
-            HighlightStyle {
-                color: Some(text_color),
-                background_color: Some(highlight_background),
-                ..Default::default()
-            },
+            HighlightStyle::default(),
         ),
         (
             TAG,
             markers.map(|markers| markers.tags.clone()),
             HighlightStyle {
-                color: Some(accent_color),
-                background_color: Some(tag_background),
                 font_style: Some(gpui::FontStyle::Normal),
                 ..Default::default()
             },
@@ -2589,14 +2648,13 @@ fn apply_emphasis_highlights(
             CODE,
             markers.map(|markers| markers.code.clone()),
             HighlightStyle {
-                color: Some(text_color),
-                background_color: Some(code_background),
                 font_family: inline_code_font_family(look, cx),
                 ..Default::default()
             },
         ),
     ];
-    for (key, ranges, style) in sets {
+    for (key, ranges, mut style) in sets {
+        colors.paint(key, &mut style);
         match ranges {
             Some(ranges) if !ranges.is_empty() => {
                 editor.highlight_text(HighlightKey::MarkdownLivePreview(key), ranges, style, cx);
@@ -2611,6 +2669,10 @@ fn apply_heading_line_styles(
     markers: Option<&MarkerSet>,
     cx: &mut Context<Editor>,
 ) {
+    #[cfg(test)]
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.heading_passes += 1;
+    }
     // Every covered row is drawn on the last one showing, which would take the
     // size of a covered heading.
     let sheet = editor
@@ -5706,7 +5768,18 @@ fn render_markdown_block(
             .child(
                 MarkdownElement::new(markdown.clone(), style)
                     .image_resolver(move |destination, _cx| {
-                        resolve_image_source(destination, base_directory.as_deref(), &image_cache)
+                        let base_directory = base_directory.as_deref();
+                        let source =
+                            resolve_image_source(destination, base_directory, &image_cache)?;
+                        let ImageSource::Custom(load) = source else {
+                            return Some(source);
+                        };
+                        Some(ImageSource::from(
+                            move |window: &mut Window, cx: &mut App| {
+                                let image = load(window, cx)?;
+                                Some(image.map(|image| lamp_pictures::show(&image, cx).image))
+                            },
+                        ))
                     })
                     // A click on the widget's own text never reaches the
                     // wrapper's mouse-down handler: `MarkdownElement` claims
@@ -9030,8 +9103,12 @@ fn render_image_block(
                 } else {
                     alt.clone()
                 };
+                let (source, opacity) = in_lamp_light(source, block_cx.window, block_cx.app);
+                let card = lamp_pictures::light(block_cx.app).map(|light| light.card);
                 gpui::img(source)
                     .id(("mdlp-image", f32::from(max_width) as u64))
+                    .opacity(opacity)
+                    .when_some(card, |this, card| this.bg(card))
                     // Not `max_w_full`: a share of its container makes a picture
                     // narrower and leaves its box as tall as the file, with the
                     // difference as empty room under it.
@@ -11053,6 +11130,14 @@ fn render_math_block(
         let horizontal_padding = block_cx.em_width;
         let available_width = text_width - horizontal_padding * 2.0;
         let cx = &mut *block_cx.app;
+        #[cfg(test)]
+        if let Some(editor) = editor.upgrade()
+            && let Some(addon) = editor.read(cx).addon::<LivePreviewAddon>()
+        {
+            addon
+                .math_blocks_rendered
+                .set(addon.math_blocks_rendered.get() + 1);
+        }
         let look = Look::of_weak(&editor, cx);
         let font_size = look.text_size(cx);
         let text_color = cx.theme().colors().editor_foreground;
@@ -12013,6 +12098,19 @@ fn cached_image_source(path: &Path, image_cache: &Entity<RetainAllImageCache>) -
             image_cache.load(&resource, window, cx)
         })
     }))
+}
+
+/// A local image as the lamp lights it, and how strongly to paint it. Any other image, and all
+/// of them without the lamp, stay as they are.
+fn in_lamp_light(source: ImageSource, window: &mut Window, cx: &mut App) -> (ImageSource, f32) {
+    if lamp_pictures::light(cx).is_some()
+        && let ImageSource::Custom(load) = &source
+        && let Some(Ok(image)) = load(window, cx)
+    {
+        let shown = lamp_pictures::show(&image, cx);
+        return (shown.image.into(), shown.opacity);
+    }
+    (source, 1.)
 }
 
 /// An image's destination as written, or the one its label is defined with.

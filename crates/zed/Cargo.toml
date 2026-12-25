@@ -213,6 +213,7 @@ suzuri_clock.workspace = true
 suzuri_disk_changes.workspace = true
 suzuri_line.workspace = true
 suzuri_lines.workspace = true
+suzuri_lamp.workspace = true
 suzuri_migration.workspace = true
 suzuri_paper.workspace = true
 suzuri_recent_files.workspace = true

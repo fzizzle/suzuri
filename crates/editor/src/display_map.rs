@@ -1235,6 +1235,29 @@ impl DisplayMap {
         }
     }
 
+    // SUZURI: A theme gives highlights other colors and nothing else.
+    /// Changes the colors of highlights where they are, and says whether any changed. Their fonts
+    /// stay as they are, so nothing has to be wrapped again.
+    pub fn recolor_text_highlights(
+        &mut self,
+        mut recolor: impl FnMut(HighlightKey, &mut HighlightStyle),
+    ) -> bool {
+        let mut changed = false;
+        for (&key, highlight) in Arc::make_mut(&mut self.text_highlights) {
+            let old = highlight.0;
+            let mut new = old;
+            recolor(key, &mut new);
+            new.font_family = old.font_family;
+            new.font_weight = old.font_weight;
+            new.font_style = old.font_style;
+            if new != old {
+                Arc::make_mut(highlight).0 = new;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     // SUZURI: Native line typography must share row geometry with editor input and painting.
     pub fn style_lines(
         &mut self,
@@ -6040,6 +6063,48 @@ pub mod tests {
         //   would produce an offset exceeding the buffer length
         let snapshot = map.update(cx, |map, cx| map.snapshot(cx));
         assert_eq!(snapshot.text(), "prefix more initial");
+    }
+
+    #[gpui::test]
+    fn test_recolored_highlights_keep_their_ranges_and_wrapping(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| init_test(cx, &|_| {}));
+        let buffer = cx.update(|cx| MultiBuffer::build_simple("alpha beta gamma\n", cx));
+        let font = font("Helvetica");
+        let map =
+            cx.update(|cx| inlay_test_map(buffer.clone(), font, px(14.0), Some(px(200.0)), cx));
+        let key = HighlightKey::MarkdownLivePreview(1);
+        let range = buffer.read_with(cx, |buffer, cx| {
+            let snapshot = buffer.snapshot(cx);
+            snapshot.anchor_before(MultiBufferOffset(0))
+                ..snapshot.anchor_after(MultiBufferOffset(5))
+        });
+        let style = HighlightStyle {
+            color: Some(gpui::red()),
+            font_weight: Some(gpui::FontWeight::BOLD),
+            ..Default::default()
+        };
+
+        map.update(cx, |map, cx| {
+            map.highlight_text(key, vec![range.clone()], style, false, cx);
+            let before = map.snapshot(cx);
+            let rewraps = map.rewrap_count(cx);
+            let changed = map.recolor_text_highlights(|_, style| {
+                style.color = Some(gpui::blue());
+                style.font_weight = Some(gpui::FontWeight::THIN);
+            });
+            assert!(changed);
+
+            let color = |snapshot: &DisplaySnapshot| {
+                let highlight = snapshot.text_highlight_ranges(key).expect("a highlight");
+                assert_eq!(highlight.1, vec![range.clone()]);
+                assert_eq!(highlight.0.font_weight, style.font_weight);
+                highlight.0.color
+            };
+            assert_eq!(color(&map.snapshot(cx)), Some(gpui::blue()));
+            assert_eq!(color(&before), Some(gpui::red()));
+            assert_eq!(map.rewrap_count(cx), rewraps);
+            assert!(!map.recolor_text_highlights(|_, _| {}));
+        });
     }
 
     fn inlay_test_map(

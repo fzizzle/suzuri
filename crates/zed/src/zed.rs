@@ -6384,6 +6384,7 @@ mod tests {
                 "json_canvas",
                 "keymap_editor",
                 "keystroke_input",
+                "lamp",
                 "language_selector",
                 "markdown_export",
                 "note_graph",

@@ -639,6 +639,17 @@
       "shift-f7": "markdown::AskMeLater",
     },
   },
+  // SUZURI: the line of the lamp, while it is open.
+  {
+    "context": "Lamp",
+    "bindings": {
+      "up": "lamp::Lighter",
+      "down": "lamp::Darker",
+      "enter": "lamp::Keep",
+      "escape": "lamp::Dismiss",
+      "space": "lamp::ShowPrinted",
+    },
+  },
   // SUZURI: reading mode. The extension also counts while a diagram in the note has the keys.
   {
     "context": "Editor && (markdown_live_preview || extension == md)",
