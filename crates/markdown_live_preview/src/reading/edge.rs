@@ -77,6 +77,8 @@ const LEAST_SCREENS: f64 = 1.5;
 /// The edge of a note, and what moves its page.
 #[derive(Default)]
 pub(super) struct Edge {
+    /// What covered the top and the foot of the page when it was drawn last.
+    pub(super) covered: Option<[Bounds<Pixels>; 2]>,
     pub(super) screens: Option<Screens>,
     pub(super) travel: Travel,
     pub(super) light: Option<Light>,
@@ -807,6 +809,7 @@ pub(crate) fn draw(
                 names: names.clone(),
             })
         });
+        edge.covered = covered.map(|covered| covered.areas(bounds));
         Some((covered, drawing.flatten(), is_long))
     });
     let (covered, drawing, is_long) = layout?;

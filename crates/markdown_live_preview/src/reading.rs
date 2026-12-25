@@ -39,6 +39,11 @@ pub(crate) use behaviour::{
     register as register_keys, selected_for_search,
 };
 pub(crate) use edge::{draw as draw_edge, register as register_edge};
+
+/// The parts of the page that belong to other screens and are covered, at its top and its foot.
+pub(crate) fn covered_by_edge(addon: &LivePreviewAddon) -> Option<[gpui::Bounds<gpui::Pixels>; 2]> {
+    addon.reading.edge.covered.filter(|_| addon.reading.on)
+}
 #[cfg(test)]
 pub(crate) use journey::covers_lines;
 pub(crate) use links::{jump_to, link_at, link_in_text, link_text, passes_over_missing};

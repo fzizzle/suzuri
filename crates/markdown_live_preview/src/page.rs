@@ -881,6 +881,12 @@ impl<'a> Page<'a> {
         seen.origin.y += top;
         seen.size.height -= top;
         seen.size.height -= self.addon.covered_foot.get().min(seen.size.height);
+        if let Some([above, below]) = crate::reading::covered_by_edge(self.addon) {
+            let top = above.bottom().max(seen.top());
+            let bottom = below.top().min(seen.bottom()).max(top);
+            seen.origin.y = top;
+            seen.size.height = bottom - top;
+        }
         Some(seen)
     }
 

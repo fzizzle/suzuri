@@ -7,7 +7,10 @@ use gpui::{
     Point, TestAppContext, UpdateGlobal as _, VisualTestContext, point, px, size,
 };
 use language::{Language, LanguageConfig};
-use markdown_live_preview::{figures_on_page, formulas_on_page, reading::ToggleReadingMode};
+use markdown_live_preview::{
+    figures_on_page, formulas_on_page, hide_on_page, lay_sheet, lift_sheet,
+    reading::ToggleReadingMode,
+};
 use multi_buffer::MultiBufferOffset;
 use project::Project;
 use serde_json::json;
@@ -1116,4 +1119,77 @@ async fn with_less_motion_the_names_only_fade_in(cx: &mut TestAppContext) {
         assert_eq!(early.0, late.0, "nothing grows");
         assert!(early.1 < late.1, "it fades in: {} {}", early.1, late.1);
     }
+}
+
+/// Whole screens cover the lines of the next one where the window has room for them.
+#[gpui::test]
+async fn the_look_opens_on_nothing_that_the_edge_covers(cx: &mut TestAppContext) {
+    // Enough lines above that the formula goes to the second screen, and is still in the window.
+    let before = "A line before it.\n\n".repeat(12);
+    let note = long(&NOTE.replace("The first line.\n\n", &before));
+    let mut desk = Desk::open(cx, &note, Some(STUDY)).await;
+    let editor = desk.editor.clone();
+    // Only a page that has been turned has covers.
+    desk.press("pagedown");
+    desk.wait(1000);
+    desk.press("shift-space");
+    desk.wait(2000);
+    assert_eq!(desk.scrolled(), 0.);
+    let formula = desk
+        .cx
+        .update(|_, cx| formulas_on_page(&editor, cx).remove(0));
+    let window = desk.cx.update(|window, _| window.viewport_size());
+    assert!(formula.picture.bottom() < window.height);
+
+    desk.point_at(1);
+    desk.down("space", false);
+    desk.wait(400);
+    assert_eq!(desk.step(), None);
+    // It was not for want of a formula there: the edge covers it.
+    assert!(formula.picture.top() > formula.seen.bottom());
+}
+
+#[gpui::test]
+async fn the_look_opens_on_nothing_under_a_sheet_or_kept_off_the_page(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, &long(NOTE), Some(STUDY)).await;
+    let editor = desk.editor.clone();
+    desk.point_at(1);
+    let row = desk.rows()[1].center();
+    let looks = |desk: &mut Desk| {
+        desk.cx.simulate_mouse_move(row, None, Modifiers::none());
+        desk.down("space", false);
+        desk.wait(400);
+        let step = desk.step();
+        desk.up("space");
+        desk.wait(1000);
+        desk.press("shift-space");
+        desk.wait(1000);
+        step.is_some()
+    };
+    assert!(looks(&mut desk));
+
+    desk.cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            let start = editor.buffer().read(cx).snapshot(cx);
+            let below = start.anchor_before(MultiBufferOffset(0));
+            lay_sheet(editor, below, window, cx);
+        })
+    });
+    desk.draw();
+    assert!(!looks(&mut desk), "under a sheet");
+
+    desk.cx.update(|_, cx| {
+        editor.update(cx, |editor, cx| {
+            lift_sheet(editor, cx);
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let text = snapshot.text();
+            let from = text.find("$$").expect("a formula");
+            let to = text.find("Take $a$").expect("the line after it");
+            let formula = snapshot.anchor_before(MultiBufferOffset(from))
+                ..snapshot.anchor_after(MultiBufferOffset(to));
+            hide_on_page(editor, vec![formula], cx);
+        })
+    });
+    desk.draw();
+    assert!(!looks(&mut desk), "kept off the page");
 }
