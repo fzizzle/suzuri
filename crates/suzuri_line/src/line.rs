@@ -3,6 +3,7 @@
 
 use std::{
     ops::Range,
+    path::Path,
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -12,11 +13,11 @@ use editor::{Editor, EditorEvent, HighlightKey};
 use fs::Fs;
 use gpui::{
     AnyElement, App, AppContext as _, AvailableSpace, Bounds, ContentMask, Context, DismissEvent,
-    Entity, EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight, HighlightStyle, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task, TaskExt as _,
-    TextAlign, TextRun, TextStyleRefinement, WeakEntity, Window, canvas, div, fill, point, px,
-    size,
+    Entity, EventEmitter, FocusHandle, Focusable, Font, FontStyle, FontWeight, HighlightStyle,
+    Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task,
+    TaskExt as _, TextAlign, TextRun, TextStyleRefinement, WeakEntity, Window, canvas, div, fill,
+    point, px, size,
 };
 use markdown_live_preview::{
     PieceFormulas, PieceInk, TextColumn, empty_column, is_live_preview_enabled, uncover,
@@ -25,18 +26,21 @@ use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
 use project::ProjectPath;
 use ui::ActiveTheme as _;
 use util::{ResultExt as _, rel_path::RelPath};
-use workspace::{DismissDecision, ItemHandle, ModalView, OpenOptions, Workspace};
+use workspace::{
+    DismissDecision, ItemHandle, ModalView, OpenOptions, Workspace,
+    notifications::NotifyResultExt as _,
+};
 use zed_actions::editor::{MoveDown, MoveUp};
 
 use crate::{
-    course::{Answer, Asked, Said},
+    course::{Asked, Said},
+    files::TypedPlace,
     glide::Glide,
     note::{Part, parts},
     page::{OpenPage, go_to},
-    reader::{CourseReader, path_of, reader_of},
-    row::{
-        Foot, Row, RowKey, Target, found_rows, new_note_row, said, visited_row, with_keys, words,
-    },
+    reader::{CourseReader, open_file, path_of, reader_of},
+    reply::Reply,
+    row::{Foot, Row, RowKey, Target, said, visited_row, with_keys, words},
     wishes::{self, Deed, Granted, Outcome, Wish},
     words::words_of,
 };
@@ -118,6 +122,8 @@ pub struct TheLine {
     workspace: WeakEntity<Workspace>,
     fs: Arc<dyn Fs>,
     page: Option<OpenPage>,
+    /// The file that is open, a note or not.
+    here: Option<Arc<Path>>,
     input: Entity<Editor>,
     reader: Entity<CourseReader>,
     rows: Vec<Row>,
@@ -129,11 +135,13 @@ pub struct TheLine {
     /// How many are shown.
     fitting: usize,
     /// What may be told too early.
-    waiting: Option<Reply>,
+    waiting: Option<(Reply, Vec<Row>)>,
     /// Enter was pressed before there was an answer.
     is_confirmed: bool,
     is_asking: bool,
     asking: Option<Task<()>>,
+    /// What was chosen is being opened.
+    going: Option<Task<()>>,
     wish: Option<ShownWish>,
     granted: Option<(Deed, Granted)>,
     formulas: PieceFormulas,
@@ -152,12 +160,6 @@ pub struct TheLine {
     _subscriptions: [Subscription; 3],
 }
 
-struct Reply {
-    typed: String,
-    answer: Answer,
-    rows: Vec<Row>,
-}
-
 /// What one frame draws, each at its place in the window.
 struct Drawing {
     veils: Vec<(Bounds<Pixels>, Hsla)>,
@@ -170,11 +172,12 @@ pub fn open(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Wor
     let note = workspace
         .active_item_as::<Editor>(cx)
         .filter(|note| is_live_preview_enabled(note.read(cx), cx) || path_of(note, cx).is_some());
+    let here = open_file(workspace, cx);
     let reader = reader_of(workspace.project(), cx);
     let fs = workspace.app_state().fs.clone();
     let weak_workspace = cx.weak_entity();
     workspace.toggle_modal(window, cx, |window, cx| {
-        TheLine::new(weak_workspace, note, reader, fs, window, cx)
+        TheLine::new(weak_workspace, note, here, reader, fs, window, cx)
     });
 }
 
@@ -182,6 +185,7 @@ impl TheLine {
     fn new(
         workspace: WeakEntity<Workspace>,
         note: Option<Entity<Editor>>,
+        here: Option<Arc<Path>>,
         reader: Entity<CourseReader>,
         fs: Arc<dyn Fs>,
         window: &mut Window,
@@ -207,7 +211,11 @@ impl TheLine {
             // Formulas that are ready, and the blinking of the cursor.
             cx.observe(&input, |_, _, cx| cx.notify()),
             // The notes may still be read while something is asked.
-            cx.observe_in(&reader, window, |this, _, window, cx| this.ask(window, cx)),
+            cx.observe_in(&reader, window, |this, _, window, cx| {
+                if this.going.is_none() {
+                    this.ask(window, cx);
+                }
+            }),
         ];
         let now = cx.background_executor().now();
         let y_before = page.as_ref().map_or(px(0.), |page| page.y_before);
@@ -215,6 +223,7 @@ impl TheLine {
         let mut this = Self {
             workspace,
             fs,
+            here,
             input,
             reader,
             rows: Vec::new(),
@@ -227,6 +236,7 @@ impl TheLine {
             is_confirmed: false,
             is_asking: false,
             asking: None,
+            going: None,
             wish: None,
             granted: None,
             formulas,
@@ -278,6 +288,7 @@ impl TheLine {
             return;
         }
         self.is_confirmed = false;
+        self.going = None;
         self.waiting = None;
         self.read_wish(window, cx);
         self.ask(window, cx);
@@ -287,12 +298,13 @@ impl TheLine {
 
     fn read_wish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let typed = self.text(cx);
-        let course = self.reader.read(cx).course();
+        let reader = self.reader.read(cx);
+        let (course, files) = (reader.course(), reader.files().clone());
         let note = self.page.as_ref().map(|page| page.note.clone());
         let read = wishes::read(
             &typed,
             note.is_some(),
-            |start| course.has_word_beginning(start),
+            |start| course.has_word_beginning(start) || files.has_word_beginning(start),
             |deed| wishes::is_possible(deed, note.as_ref(), window, cx),
         );
         let Some(read) = read else {
@@ -355,26 +367,22 @@ impl TheLine {
             self.show_last_places(cx);
             return;
         }
-        let reader = self.reader.read(cx);
-        let (course, others) = (reader.course(), reader.others());
-        let here = self.page.as_ref().and_then(|page| path_of(&page.note, cx));
+        let known = self.reader.read(cx).known();
+        let here = self.here.clone();
         self.is_asking = true;
         self.asking = Some(cx.spawn_in(window, async move |this, cx| {
             let reply = cx
                 .background_spawn(async move {
-                    let answer = course.ask(&typed, here.as_deref(), &others);
-                    let rows = found_rows(&answer);
-                    Reply {
-                        typed,
-                        answer,
-                        rows,
-                    }
+                    let reply = Reply::find(&typed, here.as_deref(), &known);
+                    let rows = reply.rows();
+                    (reply, rows)
                 })
                 .await;
-            let is_open = reply.answer.is_open;
+            let is_open = reply.0.is_open();
             let shown = this.update_in(cx, |this, window, cx| {
                 this.is_asking = false;
                 if is_open && !this.is_confirmed {
+                    this.show_names(&reply.0, cx);
                     this.waiting = Some(reply);
                 } else {
                     this.show(reply, window, cx);
@@ -393,22 +401,25 @@ impl TheLine {
         }));
     }
 
-    fn show(&mut self, reply: Reply, window: &mut Window, cx: &mut Context<Self>) {
-        let Reply {
-            typed,
-            answer,
-            mut rows,
-        } = reply;
-        if answer.found.is_empty() && answer.said.is_none() {
+    /// What has the name is there, whatever else is typed.
+    fn show_names(&mut self, reply: &Reply, cx: &mut Context<Self>) {
+        if !reply.names.is_empty() {
+            self.said = None;
+            self.set_rows(reply.name_rows().collect(), cx);
+        }
+    }
+
+    fn show(
+        &mut self,
+        (reply, rows): (Reply, Vec<Row>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if reply.is_nothing() {
             return;
         }
-        if matches!(answer.said, Some(Said::Missing(_) | Said::NotTogether))
-            && let Some(name) = suzuri_notes::name_from_line(&typed)
-        {
-            rows.push(new_note_row(&name));
-        }
-        self.said = answer.said;
-        self.asked = answer.asked;
+        self.said = reply.answer.said;
+        self.asked = reply.answer.asked;
         self.set_rows(rows, cx);
         if std::mem::take(&mut self.is_confirmed) && self.said.is_none() {
             self.go(0, window, cx);
@@ -440,20 +451,19 @@ impl TheLine {
 
     /// With nothing asked, the way back is there.
     fn show_last_places(&mut self, cx: &mut Context<Self>) {
-        let here = self.page.as_ref().and_then(|page| path_of(&page.note, cx));
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
         let reader = self.reader.read(cx);
-        let course = reader.course();
+        let files = reader.files();
         let rows = reader
             .visited()
             .iter()
-            .filter(|visited| Some(&visited.path) != here.as_ref())
+            .filter(|visited| Some(&visited.path) != self.here.as_ref())
             .filter_map(|visited| {
-                let note = course.get(&visited.path)?;
-                Some(visited_row(visited, &note.name, now))
+                let file = files.get(&visited.path)?;
+                Some(visited_row(visited, &file.name, now))
             })
             .take(LAST_PLACES)
             .collect();
@@ -521,7 +531,11 @@ impl TheLine {
         }
         if let Some(reply) = self.waiting.take() {
             // Enter says that the word is whole. What is not there is told, and not begun.
+            let has_name = !reply.0.names.is_empty();
             self.show(reply, window, cx);
+            if has_name {
+                self.go(self.chosen, window, cx);
+            }
             self.tick_soon(window, cx);
             return;
         }
@@ -584,6 +598,7 @@ impl TheLine {
         self.height.go(0., now, lasts);
         self.dimmed.go(0., now, lasts);
         self.asking = None;
+        self.going = None;
         self.phase = Phase::Leaving;
         if lasts.is_zero() {
             self.end(window, cx);
@@ -602,6 +617,7 @@ impl TheLine {
     fn put_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.take_back(window, cx);
         self.asking = None;
+        self.going = None;
         self.formulas.show([], cx);
         let phase = std::mem::replace(&mut self.phase, Phase::Over);
         if let Some(page) = &self.page {
@@ -632,7 +648,7 @@ impl TheLine {
         let y = top + px(row_y) + over_piece;
         let target = row.target.clone();
         let opened = match &target {
-            Target::Place { path, .. } | Target::Note(path) => {
+            Target::Place { path, .. } | Target::File { path, .. } => {
                 let path = path.to_path_buf();
                 self.workspace.update(cx, |workspace, cx| {
                     workspace.open_abs_path(path, OpenOptions::default(), window, cx)
@@ -647,18 +663,26 @@ impl TheLine {
         let Some(opened) = opened.log_err() else {
             return;
         };
-        self.asking = Some(cx.spawn_in(window, async move |this, cx| {
-            let opened = opened.await.log_err();
+        let workspace = self.workspace.clone();
+        self.going = Some(cx.spawn_in(window, async move |this, cx| {
+            let opened = opened.await.notify_workspace_async_err(workspace, cx);
             this.update_in(cx, |this, window, cx| {
-                let note = opened.and_then(|item| item.downcast::<Editor>());
-                match (note, target) {
+                let Some(item) = opened else {
+                    this.leave(window, cx);
+                    return;
+                };
+                match (item.downcast::<Editor>(), target) {
                     (Some(note), Target::Place { source, start, .. }) => {
-                        this.arrive(note, index, &source, start, y, window, cx)
+                        return this.arrive(note, index, &source, start, y, window, cx);
                     }
-                    (Some(_), _) => this.end(window, cx),
-                    // It is told by whoever could not open it.
-                    (None, _) => this.leave(window, cx),
+                    (Some(text), Target::File { place, .. }) => {
+                        if let Some(place) = place {
+                            go_to_line(&text, place, window, cx);
+                        }
+                    }
+                    _ => {}
                 }
+                this.end(window, cx);
             })
             .log_err();
         }));
@@ -950,19 +974,12 @@ impl TheLine {
             .filter(|wish| !wish.rest.is_empty())
             .map(|wish| {
                 let typed = SharedString::from(self.text(cx));
-                let run = TextRun {
-                    len: typed.len(),
-                    font: column.font(cx),
-                    ..TextRun::default()
-                };
-                let line = window
-                    .text_system()
-                    .shape_line(typed, font_size, &[run], None);
+                let width = width_of(&typed, column.font(cx), font_size, window);
                 div()
                     .absolute()
                     .top_0()
                     // The cursor stands between them.
-                    .left(line.width + px(3.))
+                    .left(width + px(3.))
                     .font(column.font(cx))
                     .text_size(font_size)
                     .text_color(cx.theme().colors().text_placeholder)
@@ -1047,13 +1064,15 @@ impl TheLine {
         let is_chosen = index == self.chosen;
         let (small, small_line) = whence_size(column, cx);
         let margin = column.left - page.left();
-        // The folder is told where it changes.
+        // The folder is told where it changes, and of files that stand under a page.
+        let above = index
+            .checked_sub(1)
+            .filter(|_| index != self.first)
+            .and_then(|above| self.rows.get(above));
         let course = row.whence.course.clone().filter(|course| {
-            index == self.first
-                || self
-                    .rows
-                    .get(index - 1)
-                    .is_none_or(|above| above.whence.course.as_ref() != Some(course))
+            above.is_none_or(|above| {
+                above.whence.course.as_ref() != Some(course) || row.file.is_some() && !above.is_way
+            })
         });
         let colors = cx.theme().colors();
         let whence_color = if is_chosen {
@@ -1070,7 +1089,27 @@ impl TheLine {
                 .text_color(whence_color)
                 .children(lines.into_iter().map(|line| div().child(line)))
         };
-        let piece = row.piece.render(column, ink(is_chosen, cx), window, cx);
+        let mut piece = row.piece.render(column, ink(is_chosen, cx), window, cx);
+        let on_line = (column.line_height(cx) - small_line) / 2. + small * 0.1;
+        // How much of the row is taken by the name and what is said of it.
+        let mut taken = px(0.);
+        if let Some(file) = &row.file {
+            taken = width_of(&file.name, column.font(cx), column.text_size(cx), window) + small;
+            if let Some(beside) = file.beside.clone() {
+                let width = width_of(&beside, column.font(cx).italic(), small, window);
+                let beside = whence(vec![beside])
+                    .absolute()
+                    .top(on_line)
+                    .left(taken)
+                    .whitespace_nowrap();
+                piece = div()
+                    .relative()
+                    .child(piece)
+                    .child(beside)
+                    .into_any_element();
+                taken += width + small;
+            }
+        }
         let lines = course.into_iter().chain(row.whence.place.iter().cloned());
         let content = if has_margin(column, page) {
             div()
@@ -1082,7 +1121,7 @@ impl TheLine {
                         .w(margin)
                         .pr(TO_MARGIN)
                         // On the line of the first words beside it.
-                        .pt((column.line_height(cx) - small_line) / 2. + small * 0.1)
+                        .pt(on_line)
                         .flex()
                         .justify_end()
                         .text_align(TextAlign::Right)
@@ -1093,15 +1132,16 @@ impl TheLine {
             let line = lines.map(|line| line.to_string()).collect::<Vec<_>>();
             let line = SharedString::from(line.join(" · "));
             let is_empty = line.is_empty();
+            let width = width_of(&line, column.font(cx).italic(), small, window);
+            let has_room = taken + width <= column.width;
             let whence = whence(vec![line]);
             if row.is_way {
                 div().pl(margin).child(
-                    div().relative().w(column.width).child(piece).child(
-                        whence
-                            .absolute()
-                            .right_0()
-                            .top((column.line_height(cx) - small_line) / 2. + small * 0.1),
-                    ),
+                    div()
+                        .relative()
+                        .w(column.width)
+                        .child(piece)
+                        .children(has_room.then(|| whence.absolute().right_0().top(on_line))),
                 )
             } else {
                 div()
@@ -1208,6 +1248,17 @@ fn whence_size(column: TextColumn, cx: &App) -> (Pixels, Pixels) {
     (small, (small * 1.3).round())
 }
 
+fn width_of(text: &SharedString, font: Font, size: Pixels, window: &Window) -> Pixels {
+    let run = TextRun {
+        len: text.len(),
+        font,
+        ..TextRun::default()
+    };
+    let text = text.clone();
+    let line = window.text_system().shape_line(text, size, &[run], None);
+    line.width
+}
+
 fn has_margin(column: TextColumn, page: Bounds<Pixels>) -> bool {
     column.left - page.left() >= LEAST_MARGIN
 }
@@ -1290,6 +1341,22 @@ impl Render for TheLine {
             },
         )
     }
+}
+
+fn go_to_line(
+    text: &Entity<Editor>,
+    place: TypedPlace,
+    window: &mut Window,
+    cx: &mut Context<TheLine>,
+) {
+    text.update(cx, |text, cx| {
+        let Some(buffer) = text.buffer().read(cx).as_singleton() else {
+            return;
+        };
+        let (line, letter) = (place.line.saturating_sub(1), place.letter.saturating_sub(1));
+        let place = buffer.read(cx).point_from_external_input(line, letter);
+        text.go_to_singleton_buffer_point(place, window, cx);
+    });
 }
 
 /// Lets the words that were asked for shine for a while on the page they were found on.

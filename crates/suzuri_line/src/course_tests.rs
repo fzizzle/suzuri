@@ -67,7 +67,7 @@ const QUESTIONS: [(&str, &str, &str); 30] = [
 ];
 
 fn ask(course: &Course, typed: &str) -> Answer {
-    course.ask(typed, None, &OtherWords::default())
+    course.ask(typed, None, &[], &OtherWords::default())
 }
 
 fn first_piece(answer: &Answer) -> Option<(&str, &str)> {
@@ -230,7 +230,7 @@ fn test_what_was_asked_is_lit() {
 #[test]
 fn test_other_words_find_the_same() {
     let others = OtherWords::parse(r#"{"girder": ["cantilever"]}"#).expect("it is a list");
-    let answer = course().ask("free end of the girder", None, &others);
+    let answer = course().ask("free end of the girder", None, &[], &others);
     assert_eq!(first_piece(&answer).map(|(name, _)| name), Some("Beams 2"));
 }
 

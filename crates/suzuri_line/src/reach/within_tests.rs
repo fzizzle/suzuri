@@ -590,6 +590,28 @@ async fn test_enter_goes_there_and_escape_comes_back(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_a_pdf_that_is_found_by_its_name(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let on_disk = tempfile::tempdir().expect("a folder");
+    let folder = on_disk.path().canonicalize().expect("it is there");
+    std::fs::write(folder.join("Kilns.pdf"), sheet()).expect("it is written");
+    let mut desk = Desk::new_in(&folder, NOTE, &all_files(), 1280., cx).await;
+    desk.cx.dispatch_action(crate::Open);
+    desk.wait(700);
+    // The note names it too.
+    desk.cx.simulate_input("kilns.pdf");
+    desk.wait(100);
+    desk.press("enter");
+    desk.wait(700);
+    desk.workspace.update_in(desk.cx, |workspace, window, cx| {
+        let viewer = workspace.active_item_as::<PdfViewer>(cx);
+        let viewer = viewer.expect("it is open in the viewer");
+        assert!(gpui::Focusable::focus_handle(&viewer, cx).contains_focused(window, cx));
+        assert!(!workspace.has_active_modal(window, cx));
+    });
+}
+
+#[gpui::test]
 fn test_the_pictures_keep_within_their_limit(cx: &mut TestAppContext) {
     let cx = cx.add_empty_window();
     let ink = Ink {

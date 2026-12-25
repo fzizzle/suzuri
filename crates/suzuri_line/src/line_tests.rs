@@ -134,7 +134,7 @@ impl Desk {
         let line = self.line(cx).expect("the line is open");
         line.read_with(cx, |line, _| {
             let names = line.rows.iter().map(|row| match &row.target {
-                Target::Place { path, .. } | Target::Note(path) => path
+                Target::Place { path, .. } | Target::File { path, .. } => path
                     .file_stem()
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_default(),
@@ -498,4 +498,78 @@ async fn test_without_motion_all_is_there_at_once(cx: &mut TestAppContext) {
     press("escape", cx);
     assert!(desk.line(cx).is_none());
     assert_eq!(before(&note, cx), was);
+}
+
+#[gpui::test]
+async fn test_a_file_that_is_no_note(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    for (name, text) in [
+        ("zeppelin list.txt", "one\ntwo\nthree\nfour\n".into()),
+        ("zeppelin-1.dat", vec![0, 159, 146, 150]),
+        ("zeppelin-2.dat", vec![0, 159, 146, 150]),
+    ] {
+        let path = Path::new(path!("/course/Heat")).join(name);
+        desk.file_system.insert_file(path, text).await;
+    }
+    wait(3000, cx);
+    let note = desk.open_note(cx).await;
+    let was = before(&note, cx);
+
+    open_line(cx);
+    cx.simulate_input("zeppelin");
+    wait(100, cx);
+    // A file is there at once, and a new note is offered only when the word seems to be whole.
+    let files = ["zeppelin list", "zeppelin-1"];
+    assert_eq!(desk.found(cx), files);
+    press("down", cx);
+    wait(700, cx);
+    assert_eq!(desk.found(cx), [files[0], files[1], "new: zeppelin"]);
+    assert_eq!(desk.foot(cx), "");
+    let chosen = desk.line(cx).expect("the line is open");
+    assert_eq!(chosen.read_with(cx, |line, _| line.chosen), 1);
+
+    // To a line of it.
+    press("secondary-a backspace", cx);
+    cx.simulate_input("zep lis:3:2");
+    press("enter", cx);
+    wait(700, cx);
+    assert!(desk.line(cx).is_none());
+    let text = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.active_item_as::<Editor>(cx).expect("a text")
+    });
+    assert_ne!(text, note);
+    let there = before(&text, cx);
+    assert!(there.is_focused);
+    assert_eq!(there.cursor, TextPoint::new(2, 1));
+    assert_eq!(before(&note, cx).text, was.text);
+
+    // The way back leads to both, and not to where one is.
+    open_line(cx);
+    assert_eq!(desk.found(cx), ["Kiln"]);
+    press("enter", cx);
+    wait(700, cx);
+    assert_eq!(before(&note, cx), was);
+    open_line(cx);
+    assert_eq!(desk.found(cx), ["zeppelin list"]);
+
+    // What Suzuri cannot show is told in its place, as it always is.
+    cx.simulate_input("zeppelin");
+    wait(100, cx);
+    assert_eq!(desk.found(cx), ["zeppelin list", "zeppelin-1"]);
+    press("down", cx);
+    press("enter", cx);
+    wait(1000, cx);
+    assert!(desk.line(cx).is_none());
+    let open = desk
+        .workspace
+        .read_with(cx, |workspace, cx| open_file(workspace, cx));
+    let open = open.expect("something is open");
+    assert!(open.ends_with("Heat/zeppelin-1.dat"), "{open:?}");
+    assert_eq!(before(&note, cx).text, was.text);
+
+    // What was open comes first.
+    open_line(cx);
+    cx.simulate_input("zeppelin");
+    wait(100, cx);
+    assert_eq!(desk.found(cx), ["zeppelin-1", "zeppelin list"]);
 }

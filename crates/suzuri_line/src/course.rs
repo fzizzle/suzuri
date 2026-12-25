@@ -154,10 +154,6 @@ impl Course {
         self.notes.contains_key(path) && Arc::make_mut(&mut self.notes).remove(path).is_some()
     }
 
-    pub fn get(&self, path: &Path) -> Option<&Arc<Note>> {
-        self.notes.get(path)
-    }
-
     pub fn notes(&self) -> impl Iterator<Item = &Arc<Note>> {
         self.notes.values()
     }
@@ -179,8 +175,14 @@ impl Course {
     }
 
     /// What answers `typed`, the best first. `here` is the note that is open: among equals its own
-    /// places come first.
-    pub fn ask(&self, typed: &str, here: Option<&Path>, others: &OtherWords) -> Answer {
+    /// places come first, and then the notes of `recent`, which were open lately.
+    pub fn ask(
+        &self,
+        typed: &str,
+        here: Option<&Path>,
+        recent: &[Arc<Path>],
+        others: &OtherWords,
+    ) -> Answer {
         let mut asked = Asked::new(typed, others);
         if asked.is_nothing() {
             return Answer {
@@ -224,6 +226,7 @@ impl Course {
             counts: &counts,
             formula: asked.formula.as_ref().filter(|_| has_formula),
             here,
+            recent,
         };
         let mut found = Vec::new();
         for need in [Need::EveryWord, Need::EveryTellingWord] {
@@ -298,6 +301,8 @@ struct Search<'a> {
     counts: &'a [usize],
     formula: Option<&'a Formula>,
     here: Option<&'a Path>,
+    /// The last first.
+    recent: &'a [Arc<Path>],
 }
 
 /// A word that is looked for.
@@ -435,9 +440,13 @@ impl Search<'_> {
             // The shorter a name is, the more of it was asked for.
             let share = |text: &str| wanted.len() as f32 / words_of(text).len().max(1) as f32;
             if is_by_own_name && has_every(&|index| in_name[index]) {
+                // It decides only between notes that are as good.
+                let mut recent = self.recent.iter();
+                let recent = recent.position(|path| *path == note.path);
+                let recent = recent.map_or(0., |place| 0.05 / (place + 1) as f32);
                 lists.notes.push(Scored {
                     found: found(FoundPlace::Note),
-                    score: share(&note.name) + is_here * 0.1,
+                    score: share(&note.name) + is_here * 0.1 + recent,
                 });
             }
             for (heading, has) in in_headings.iter().enumerate() {
@@ -576,6 +585,10 @@ impl Asked {
 
     pub fn is_nothing(&self) -> bool {
         self.words.is_empty() && self.formula.is_none()
+    }
+
+    pub fn has_formula(&self) -> bool {
+        self.formula.is_some()
     }
 
     /// Whether a word that stands in a note was asked for.
