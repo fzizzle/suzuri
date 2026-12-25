@@ -23,6 +23,8 @@ use crate::{
     read::Answer,
 };
 
+mod margin;
+
 const NOTE: &str = indoc! {r"
     # Swing
 
@@ -638,7 +640,8 @@ async fn a_click_asks_while_a_result_is_carried(cx: &mut TestAppContext) {
     let carried = |desk: &mut Desk| {
         desk.cx.read(|cx| {
             let owner = markdown_live_preview::LayerOwner::Study;
-            markdown_live_preview::drawn_beside(note.read(cx), owner, cx)
+            let drawn = markdown_live_preview::drawn_beside(note.read(cx), owner, cx);
+            drawn.first().copied()
         })
     };
     let card = carried(&mut desk).expect("a card");

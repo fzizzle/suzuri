@@ -93,8 +93,8 @@ pub trait PageLayer: 'static {
 
     /// What it has drawn in the margin of the page, in the window, for a layer above to stand
     /// clear of. See [`drawn_beside`].
-    fn drawn_beside(&self, _cx: &App) -> Option<gpui::Bounds<Pixels>> {
-        None
+    fn drawn_beside(&self, _cx: &App) -> Vec<gpui::Bounds<Pixels>> {
+        Vec::new()
     }
 
     /// Escape was pressed. Returns whether that put something away.
@@ -179,8 +179,9 @@ pub fn layer_takes_click(
 
 /// Where the layer of `owner` stands in the margin, see [`PageLayer::drawn_beside`]. No view of
 /// the note may be in an update.
-pub fn drawn_beside(editor: &Editor, owner: LayerOwner, cx: &App) -> Option<gpui::Bounds<Pixels>> {
-    layers(editor).0[owner as usize].as_ref()?.drawn_beside(cx)
+pub fn drawn_beside(editor: &Editor, owner: LayerOwner, cx: &App) -> Vec<gpui::Bounds<Pixels>> {
+    let layer = layers(editor).0[owner as usize].clone();
+    layer.map_or_else(Vec::new, |layer| layer.drawn_beside(cx))
 }
 
 /// Whether the layer of `owner` has something on the note now.
