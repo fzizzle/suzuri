@@ -89,6 +89,17 @@ impl NoteAsked {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> LayerElements {
+        if self.is_kept_from_view(cx) {
+            // Nothing of it shows, and an open question gives the note its keys back.
+            self.going = None;
+            if self.question.is_some() {
+                let note = cx.weak_entity();
+                window.defer(cx, move |window, cx| {
+                    note.update(cx, |note, cx| note.go_home(window, cx)).ok();
+                });
+            }
+            return LayerElements::default();
+        }
         let now = cx.background_executor().now();
         let room = page.text_bounds;
         let column = text_column(page, editor, window, cx);

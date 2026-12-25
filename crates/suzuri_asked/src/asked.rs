@@ -20,7 +20,8 @@ use gpui::{
 use language::TransactionId;
 use markdown_live_preview::{
     FormulaText, LayerElements, LayerOwner, PageLayer, TextPart, Thing, formulas_on_page,
-    light_formulas, reading::is_reading, set_layer_formulas, set_page_layer,
+    is_note_partly_off_page, light_formulas, reading::is_reading, set_layer_formulas,
+    set_page_layer,
 };
 use math_render::MathStyle;
 use multi_buffer::{Anchor, ToOffset as _};
@@ -378,11 +379,21 @@ impl NoteAsked {
         self.find_kept(cx);
     }
 
+    /// An answer quotes the note, so while a part of it is kept from the reader, as during an
+    /// exam, nothing is asked and nothing that was kept is shown.
+    pub(crate) fn is_kept_from_view(&self, cx: &App) -> bool {
+        let editor = self.editor.upgrade();
+        editor.is_some_and(|editor| is_note_partly_off_page(&editor, cx))
+    }
+
     // --- The question ---
 
     /// The key: a question at the line one is at. With one open already it asks
     /// for another sign of the same line.
     pub(crate) fn ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_kept_from_view(cx) {
+            return;
+        }
         if let Some(question) = &mut self.question
             && question.visit.is_none()
         {
@@ -515,7 +526,12 @@ impl NoteAsked {
                 })
                 .await;
             in_window(&note, cx, |note, window, cx| {
-                then(note, Rc::new(reading), window, cx)
+                // It can have begun while the note was read.
+                if note.is_kept_from_view(cx) {
+                    note.go_home(window, cx);
+                } else {
+                    then(note, Rc::new(reading), window, cx)
+                }
             });
         }));
     }
@@ -1117,7 +1133,10 @@ impl NoteAsked {
             return;
         };
         let slipped = event.position - pressed;
-        if slipped.x.abs().max(slipped.y.abs()) > px(SLIP) || self.question.is_some() {
+        if slipped.x.abs().max(slipped.y.abs()) > px(SLIP)
+            || self.question.is_some()
+            || self.is_kept_from_view(cx)
+        {
             return;
         }
         let Some(editor) = self.editor.upgrade() else {
@@ -1203,6 +1222,9 @@ impl NoteAsked {
         let Some(editor) = self.editor.upgrade() else {
             return;
         };
+        if self.is_kept_from_view(cx) {
+            return;
+        }
         // The note was edited while its formula was looked at.
         if editor.read(cx).buffer().read(cx).snapshot(cx).text() != reading.text {
             return;

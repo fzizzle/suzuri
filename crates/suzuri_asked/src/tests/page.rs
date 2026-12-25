@@ -58,7 +58,11 @@ impl<'a> Desk<'a> {
             theme_settings::init(theme::LoadThemes::JustBase, cx);
             editor::init(cx);
             markdown_live_preview::init(cx);
+            cx.set_global(db::AppDatabase::test_new());
+            command_palette_hooks::init(cx);
             suzuri_study::init(cx);
+            suzuri_clock::init(cx);
+            suzuri_paper::init(cx);
             crate::init(cx);
             cx.set_reduce_motion(true);
         });
@@ -397,4 +401,72 @@ async fn in_a_narrow_window_the_question_stands_at_the_foot(cx: &mut TestAppCont
     assert!(desk.formula().bottom() <= foot.top());
     desk.keys("escape");
     assert_eq!(desk.scrolled(), before);
+}
+
+/// Keeps an answer beside its line and opens a question. Then `keep_from_view` covers a part of
+/// the note, and neither may be seen or asked for.
+async fn nothing_is_said_of_what_is_kept(
+    cx: &mut TestAppContext,
+    keep_from_view: impl FnOnce(&mut Desk),
+) {
+    // The step is part of the answer to the question, which an exam keeps from view.
+    let note = NOTE
+        .replace("## Question", "## Question 1\n\nState how it moves.")
+        .replace("## Step 1", "### Step 1: Moments");
+    let mut desk = Desk::open(cx, &note).await;
+    let formula = desk.formula();
+    desk.point_at(formula.center());
+    desk.keys("? enter enter");
+    assert!(desk.is_shown("asked-kept"), "the answer is kept");
+    desk.keys("? enter");
+    assert!(desk.is_shown("asked-answer"));
+
+    keep_from_view(&mut desk);
+    desk.draw();
+    desk.draw();
+    let note = desk.note.clone();
+    assert!(
+        note.read_with(
+            desk.cx,
+            |note, _| markdown_live_preview::is_partly_off_page(note)
+        ),
+        "a part is kept"
+    );
+    assert!(!desk.is_shown("asked-question"), "the open one closes");
+    assert!(!desk.is_shown("asked-kept"), "the kept ones go");
+    desk.keys("?");
+    assert!(!desk.is_shown("asked-question"), "nothing is asked");
+    let asked = desk.asked();
+    let is_asking = |desk: &mut Desk| {
+        let asked = asked.clone();
+        desk.cx.read(|cx| asked.read(cx).question.is_some())
+    };
+    assert!(!is_asking(&mut desk));
+    let drawn = desk
+        .cx
+        .update(|_, cx| formulas_on_page(&note, cx).first().map(|it| it.picture));
+    if let Some(picture) = drawn {
+        desk.click(point(picture.left() + px(4.), picture.center().y));
+        assert!(!is_asking(&mut desk), "nor by a click");
+    }
+}
+
+#[gpui::test]
+async fn nothing_is_asked_during_an_exam(cx: &mut TestAppContext) {
+    nothing_is_said_of_what_is_kept(cx, |desk| {
+        desk.cx.dispatch_action(suzuri_clock::AnExam);
+        desk.draw();
+        desk.keys("enter");
+        desk.draw();
+    })
+    .await;
+}
+
+#[gpui::test]
+async fn nothing_is_asked_while_covers_lie(cx: &mut TestAppContext) {
+    nothing_is_said_of_what_is_kept(cx, |desk| {
+        desk.cx.dispatch_action(suzuri_paper::CoverThisStep);
+        desk.draw();
+    })
+    .await;
 }

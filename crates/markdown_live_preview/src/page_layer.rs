@@ -137,6 +137,20 @@ pub fn ranges_kept_from_view(editor: &Editor) -> Vec<Range<Anchor>> {
         .collect()
 }
 
+/// Whether the note of `editor` is partly kept from the reader, in this view of it or in another.
+/// What quotes a note asks this, since what it shows could be what is kept. No view of the note may
+/// be in an update.
+pub fn is_note_partly_off_page(editor: &Entity<Editor>, cx: &App) -> bool {
+    let buffer = |editor: &Editor| editor.buffer().read(cx).as_singleton();
+    let own = buffer(editor.read(cx));
+    is_partly_off_page(editor.read(cx))
+        || own.is_some()
+            && note_editors(cx).iter().any(|other| {
+                let other = other.read(cx);
+                buffer(other) == own && is_partly_off_page(other)
+            })
+}
+
 /// The editors of notes, open or gone, for [`note_editors`].
 #[derive(Default)]
 pub(crate) struct NoteEditors(Vec<WeakEntity<Editor>>);
