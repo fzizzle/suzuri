@@ -96,6 +96,66 @@ The area under the curve is a plain number: do the integral from $0$ to $1$ and 
         {"row": "@7{u} &= @9{w} - @8{\\frac{v}{2}} \\end{aligned}", "why": "take the half of $v$ across", "under": 2}
     ]}"#;
 
+    const NAMED: &str = r"# A falling ball
+
+## The forces on it
+
+$$
+m a = m g - \tfrac{1}{2} \rho C_d A v^2
+$$
+
+The air pushes back harder the faster the ball falls, until the two sides are even.
+
+## How much it warms
+
+$$
+Q = m c \, \Delta T
+$$
+
+A kilogram of water asks for more heat than a kilogram of iron.
+
+## In a box
+
+> [!note] Its energy
+> $$
+> E = \tfrac{1}{2} m v^2
+> $$
+>
+> Twice as fast is four times as much.
+";
+
+    const NAMES: &str = r#"{"study": 1,
+    "list": [
+        "m  mass of the ball  value: $2\\,\\text{kg}$",
+        "a  how fast its speed changes",
+        "g  pull of the earth  value: $9.8\\,\\text{m/s}^2$",
+        "\\rho  how heavy the air is  sub: for each cubic metre",
+        "C_d  how blunt the shape is",
+        "A  area it shows the wind",
+        "v  its speed  value: $12\\,\\text{m/s}$",
+        "@drag  push of the air, upward  sub: grows with the square of the speed",
+        "Q  heat that goes in",
+        "c  heat that one kilogram takes to get one degree warmer",
+        "\\Delta T  how much warmer it gets",
+        "E  energy of its motion"
+    ],
+    "rows": [
+        {"row": "m a = m g - @drag{\\tfrac{1}{2} \\rho C_d A v^2}"}
+    ]}"#;
+
+    /// What is looked at of the note of names.
+    const NAMED_ROWS: [&str; 3] = ["forces", "heat", "boxed"];
+    /// Milliseconds after the look opened; Tab is pressed where it says so.
+    const NAMED_TIMES: [(u64, bool); 7] = [
+        (260, false),
+        (420, false),
+        (900, false),
+        (980, true),
+        (1400, false),
+        (1480, true),
+        (1900, false),
+    ];
+
     /// The names of the moves, in the order of the note.
     const MOVES: [&str; 4] = ["crosses", "power", "fades", "callout"];
     /// Milliseconds after the look opened.
@@ -119,18 +179,30 @@ The area under the curve is a plain number: do the integral from $0$ to $1$ and 
             .and_then(|width| width.parse().ok())
             .unwrap_or(1180.);
         for (theme, file) in [("Suzuri Dark", "night"), ("Suzuri Light", "day")] {
-            let mut desk = Desk::open(theme, width)?;
+            let mut desk = Desk::open(theme, width, NOTE, STUDY)?;
             let mut rows = Vec::new();
             for (formula, name) in MOVES.iter().enumerate() {
                 rows.push(desk.stills(width, formula, name, &folder, file)?);
             }
             sheet(&rows).save(folder.join(format!("moves-{file}.png")))?;
+
+            let mut desk = Desk::open(theme, width, NAMED, NAMES)?;
+            let mut rows = Vec::new();
+            for (formula, name) in NAMED_ROWS.iter().enumerate() {
+                rows.push(desk.named(width, formula, name, file)?);
+            }
+            sheet(&rows).save(folder.join(format!("names-{file}.png")))?;
         }
         Ok(())
     }
 
     impl Desk {
-        fn open(theme: &'static str, width: f32) -> Result<Self> {
+        fn open(
+            theme: &'static str,
+            width: f32,
+            note: &'static str,
+            study: &'static str,
+        ) -> Result<Self> {
             let mut cx = HeadlessAppContext::with_platform(
                 Arc::new(gpui_wgpu::CosmicTextSystem::new("IBM Plex Sans")),
                 Arc::new(Assets),
@@ -185,7 +257,7 @@ The area under the curve is a plain number: do the integral from $0$ to $1$ and 
                 );
                 Ok((project, fs))
             })?;
-            let files = serde_json::json!({ "moves.md": NOTE, "moves.study": STUDY });
+            let files = serde_json::json!({ "moves.md": note, "moves.study": study });
             let task = cx
                 .foreground_executor()
                 .spawn(async move { fs.insert_tree("/notes", files).await });
@@ -261,6 +333,115 @@ The area under the curve is a plain number: do the integral from $0$ to $1$ and 
         fn formulas(&mut self) -> Vec<FormulaOnPage> {
             let editor = self.editor.clone();
             self.cx.update(|cx| formulas_on_page(&editor, cx))
+        }
+
+        fn space(&mut self, is_down: bool) -> Result<()> {
+            let keystroke = Keystroke::parse("space")?;
+            self.send(if is_down {
+                KeyDownEvent {
+                    keystroke,
+                    is_held: false,
+                    prefer_character_input: false,
+                }
+                .to_platform_input()
+            } else {
+                KeyUpEvent { keystroke }.to_platform_input()
+            })
+        }
+
+        /// The names of one formula, moment by moment.
+        fn named(
+            &mut self,
+            width: f32,
+            formula: usize,
+            name: &str,
+            theme: &str,
+        ) -> Result<RgbaImage> {
+            let formulas = self.formulas();
+            let drawn = formulas
+                .get(formula)
+                .with_context(|| format!("{} formulas are in sight", formulas.len()))?
+                .clone();
+            self.send(
+                MouseMoveEvent {
+                    position: drawn.picture.center(),
+                    pressed_button: None,
+                    modifiers: Default::default(),
+                }
+                .to_platform_input(),
+            )?;
+            self.frame()?;
+            let page = self.shot()?;
+            let scale = 2.;
+            let crop = |shot: &RgbaImage| {
+                let left = (drawn.seen.left().as_f32() - 8.).max(0.) * scale;
+                let right = (width - 8.) * scale;
+                let top = (drawn.picture.top().as_f32() - 60.).max(0.) * scale;
+                let bottom = (drawn.picture.bottom().as_f32() + 250.) * scale;
+                imageops::crop_imm(
+                    shot,
+                    left as u32,
+                    top as u32,
+                    (right as u32).min(shot.width()) - left as u32,
+                    (bottom as u32).min(shot.height()) - top as u32,
+                )
+                .to_image()
+            };
+            let mut stills = vec![crop(&page)];
+            self.space(true)?;
+            self.wait(180)?;
+            let mut at = 0;
+            for (time, is_tab) in NAMED_TIMES {
+                while at < time {
+                    let step = (time - at).min(16);
+                    self.wait(step)?;
+                    at += step;
+                }
+                if is_tab {
+                    let tab = Keystroke::parse("tab")?;
+                    self.send(
+                        KeyDownEvent {
+                            keystroke: tab.clone(),
+                            is_held: false,
+                            prefer_character_input: false,
+                        }
+                        .to_platform_input(),
+                    )?;
+                    self.send(KeyUpEvent { keystroke: tab }.to_platform_input())?;
+                    self.frame()?;
+                } else {
+                    stills.push(crop(&self.shot()?));
+                }
+            }
+            self.space(false)?;
+            for _ in 0..30 {
+                self.wait(16)?;
+            }
+            let differs = self
+                .shot()?
+                .pixels()
+                .zip(page.pixels())
+                .filter(|(a, b)| a != b)
+                .count();
+            println!("{theme} {name}: after letting go the screen differs in {differs} pixels");
+            let lines = stills
+                .chunks(3)
+                .map(|line| {
+                    let line = line
+                        .iter()
+                        .map(|still| {
+                            imageops::resize(
+                                still,
+                                still.width() / 2,
+                                still.height() / 2,
+                                imageops::FilterType::Lanczos3,
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    side_by_side(&line)
+                })
+                .collect::<Vec<_>>();
+            Ok(sheet(&lines))
         }
 
         /// The stills of one move, side by side.
