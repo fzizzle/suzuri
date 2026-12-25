@@ -53,6 +53,8 @@ pub struct Note {
     words: Vec<(Box<str>, Box<[Place]>)>,
     /// The same by their roots, each with its places in `words`.
     roots: Vec<(Box<str>, u32)>,
+    /// Only what may be seen of it now is here, see [`Note::uncovered_headings`].
+    pub is_in_part: bool,
 }
 
 /// More of one paragraph than anybody reads in a list.
@@ -134,6 +136,45 @@ impl Note {
             formulas,
             words,
             roots,
+            is_in_part: false,
+        }
+    }
+
+    /// The note as if it had only the headings that no range of `covered` reaches into: its name
+    /// and those headings, at their places, and not a byte of what stands under them.
+    pub fn uncovered_headings(
+        path: Arc<Path>,
+        folder: String,
+        text: &str,
+        covered: &[Range<usize>],
+    ) -> Self {
+        let mut reader = Reader {
+            text,
+            pieces: Vec::new(),
+            headings: Vec::new(),
+            is_open: false,
+        };
+        reader.read();
+        let mut left = text
+            .bytes()
+            .map(|byte| if byte == b'\n' { b'\n' } else { b' ' })
+            .collect::<Vec<_>>();
+        for heading in reader.headings {
+            let range = heading.range;
+            let is_covered = covered
+                .iter()
+                .any(|kept| kept.start < range.end && range.start < kept.end);
+            if !is_covered
+                && let Some(into) = left.get_mut(range.clone())
+                && let Some(from) = text.as_bytes().get(range)
+            {
+                into.copy_from_slice(from);
+            }
+        }
+        let text = String::from_utf8_lossy(&left).into_owned();
+        Self {
+            is_in_part: true,
+            ..Self::read(path, folder, text.into())
         }
     }
 

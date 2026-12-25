@@ -20,7 +20,7 @@ pub struct Row {
     pub whence: Whence,
     /// A name or a heading, and not a piece of a page.
     pub is_way: bool,
-    /// Of a file that was found by its name.
+    /// Of a row that is the name of a file.
     pub file: Option<FileName>,
 }
 
@@ -86,15 +86,21 @@ fn found_row(found: &Found, asked: &Asked) -> Row {
     let course = last_folder(&note.folder);
     let (path, place, start) = found.key();
     let name = SharedString::from(note.name.clone());
+    let mut file = None;
     let (piece, places, target) = match found.place {
-        FoundPlace::Note => (
-            FoundPiece::plain(&note.name, &lights),
-            Vec::new(),
-            Target::File {
+        FoundPlace::Note => {
+            let name = shortened(&note.name);
+            let piece = FoundPiece::plain(&name, &lights);
+            file = Some(FileName {
+                name: name.into(),
+                beside: None,
+            });
+            let target = Target::File {
                 path: path.clone(),
                 place: None,
-            },
-        ),
+            };
+            (piece, Vec::new(), target)
+        }
         FoundPlace::Heading(heading) => {
             let range = note
                 .headings
@@ -139,7 +145,7 @@ fn found_row(found: &Found, asked: &Asked) -> Row {
             place: places,
         },
         is_way: !matches!(found.place, FoundPlace::Piece(_)),
-        file: None,
+        file,
     }
 }
 
@@ -229,19 +235,23 @@ pub fn help_row(item: help::Item) -> Row {
 
 pub fn visited_row(visited: &Visited, name: &str, now: u64) -> Row {
     let ago = Duration::from_secs(now.saturating_sub(visited.seconds));
+    let name = shortened(name);
     Row {
         key: RowKey::Visited(visited.path.clone()),
         target: Target::File {
             path: visited.path.clone(),
             place: None,
         },
-        piece: FoundPiece::plain(name, &Lights::NONE),
+        piece: FoundPiece::plain(&name, &Lights::NONE),
         whence: Whence {
             course: None,
             place: vec![when(ago).into()],
         },
         is_way: true,
-        file: None,
+        file: Some(FileName {
+            name: name.into(),
+            beside: None,
+        }),
     }
 }
 

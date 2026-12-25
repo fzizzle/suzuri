@@ -21,7 +21,7 @@ use gpui::{
 };
 use markdown_live_preview::{
     PieceFormulas, PieceInk, TextColumn, empty_column, is_live_preview_enabled, is_partly_off_page,
-    note_editors, uncover_below,
+    note_editors, ranges_kept_from_view, uncover_below,
 };
 use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
 use project::ProjectPath;
@@ -34,11 +34,11 @@ use workspace::{
 use zed_actions::editor::{MoveDown, MoveUp};
 
 use crate::{
-    course::{Asked, Said},
+    course::{Asked, Course, Said},
     files::TypedPlace,
     glide::Glide,
     help,
-    note::{Part, parts},
+    note::{Note, Part, parts},
     page::{OpenPage, go_to},
     reader::{CourseReader, open_file, path_of, reader_of},
     reply::Reply,
@@ -51,6 +51,8 @@ pub(crate) const QUESTION: &str = "the-line-question";
 pub(crate) const ROW: &str = "the-line-row";
 pub(crate) const CHOSEN_ROW: &str = "the-line-chosen";
 pub(crate) const FOOT: &str = "the-line-foot";
+/// Where a row is from, written beside it or over it.
+pub(crate) const WHENCE: &str = "the-line-whence";
 pub(crate) const HELP_WORD: &str = "the-line-help-word";
 pub(crate) const HELP_SENTENCE: &str = "the-line-help-sentence";
 pub(crate) const HELP_KEY: &str = "the-line-help-key";
@@ -74,6 +76,8 @@ const BELOW_WISH: Pixels = px(30.);
 /// With less room beside the column, where a piece comes from stands over it.
 const LEAST_MARGIN: Pixels = px(170.);
 const TO_MARGIN: Pixels = px(34.);
+/// What is written in the margin keeps this far from the edge of the page.
+const FROM_EDGE: Pixels = px(16.);
 
 /// How much of the page is taken away while something is looked for.
 const DIMMED: f32 = 0.74;
@@ -153,9 +157,15 @@ pub struct TheLine {
     rows: Vec<Row>,
     /// The notes that answer nothing now, as they were when the rows were asked for.
     kept_off: HashSet<Arc<Path>>,
+    /// The ranges covered in the open note now, if a part of it is kept off the page.
+    kept_here: Option<Vec<Range<usize>>>,
     asked: Arc<Asked>,
     said: Option<Said>,
     chosen: usize,
+    /// The offer of a new note is not chosen and Enter does nothing: Down chooses it.
+    new_note_waits: bool,
+    /// Down or Up was pressed onto that offer since the last letter was typed.
+    new_note_chosen: bool,
     /// The first row that is shown.
     first: usize,
     /// How many are shown.
@@ -267,9 +277,12 @@ impl TheLine {
             reader,
             rows: Vec::new(),
             kept_off: HashSet::default(),
+            kept_here: None,
             asked: Arc::default(),
             said: None,
             chosen: 0,
+            new_note_waits: false,
+            new_note_chosen: false,
             first: 0,
             fitting: 0,
             waiting: None,
@@ -333,6 +346,11 @@ impl TheLine {
         self.going = None;
         self.waiting = None;
         self.help_notice = None;
+        self.new_note_chosen = false;
+        // The offer was chosen for the word as it was then.
+        if self.is_new_note(self.chosen) {
+            self.chosen = 0;
+        }
         self.read_wish(window, cx);
         self.ask(window, cx);
         self.tick_soon(window, cx);
@@ -346,8 +364,10 @@ impl TheLine {
             self.wish = None;
             return;
         }
-        let reader = self.reader.read(cx);
-        let (course, files) = (reader.course(), reader.files().clone());
+        let kept_off = notes_kept_off(cx);
+        let kept_here = self.here_covered(cx);
+        let course = self.searchable_course(&kept_off, kept_here.as_deref(), cx);
+        let files = self.reader.read(cx).files().clone();
         let note = self.page.as_ref().map(|page| page.note.clone());
         let read = wishes::read(
             &typed,
@@ -446,9 +466,13 @@ impl TheLine {
             return;
         }
         self.kept_off = notes_kept_off(cx);
+        self.kept_here = self.here_covered(cx);
         let mut known = self.reader.read(cx).known();
-        known.course = known.course.without(&self.kept_off);
-        let here = self.here.clone();
+        known.course = self.searchable_course(&self.kept_off, self.kept_here.as_deref(), cx);
+        let here = self
+            .here
+            .clone()
+            .or_else(|| self.page.as_ref().and_then(|page| path_of(&page.note, cx)));
         self.is_asking = true;
         self.asking = Some(cx.spawn_in(window, async move |this, cx| {
             let reply = cx
@@ -495,8 +519,8 @@ impl TheLine {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // An exam may have begun while this was asked.
-        if notes_kept_off(cx) != self.kept_off {
+        // An exam or cover may have begun or changed while this was asked.
+        if notes_kept_off(cx) != self.kept_off || self.here_covered(cx) != self.kept_here {
             self.ask_anew(window, cx);
             return;
         }
@@ -509,7 +533,7 @@ impl TheLine {
         if let Some(opens) = self.is_confirmed.take()
             && self.said.is_none()
         {
-            self.go(0, opens, window, cx);
+            self.enter(0, opens, window, cx);
         }
     }
 
@@ -530,9 +554,58 @@ impl TheLine {
         };
         self.chosen = chosen.unwrap_or_else(first_choice);
         self.rows = rows;
+        self.new_note_waits =
+            !self.new_note_chosen && self.is_new_note(self.chosen) && self.should_wait_new_note(cx);
         self.first = self.first.min(self.chosen);
         self.typeset(cx);
         cx.notify();
+    }
+
+    fn is_new_note(&self, index: usize) -> bool {
+        self.rows
+            .get(index)
+            .is_some_and(|row| row.key == RowKey::NewNote)
+    }
+
+    /// Whether one Enter may not make a note of what was typed: something is covered, so that it
+    /// may be on the page, or it is a wish or a heading of the open note, or begins one.
+    fn should_wait_new_note(&self, cx: &App) -> bool {
+        let typed = self.text(cx);
+        !self.kept_off.is_empty()
+            || self.kept_here.is_some()
+            || wishes::is_wish_or_prefix(&typed)
+            // A note from outside the folder is not among what was read, so ask it itself.
+            || self.page.as_ref().is_some_and(|page| {
+                let text = page.note.read(cx).buffer().read(cx).snapshot(cx).text();
+                begins_heading(&typed, &text)
+            })
+    }
+
+    fn here_covered(&self, cx: &App) -> Option<Vec<Range<usize>>> {
+        let note = &self.page.as_ref()?.note;
+        here_covered(note, cx)
+    }
+
+    fn searchable_course(
+        &self,
+        kept_off: &HashSet<Arc<Path>>,
+        kept_here: Option<&[Range<usize>]>,
+        cx: &App,
+    ) -> Course {
+        let reader = self.reader.read(cx);
+        let mut course = reader.course().without(kept_off);
+        if let (Some(page), Some(covered)) = (&self.page, kept_here)
+            && let Some(path) = path_of(&page.note, cx)
+        {
+            let folder = reader
+                .course()
+                .note(&path)
+                .map(|note| note.folder.clone())
+                .unwrap_or_default();
+            let text = page.note.read(cx).buffer().read(cx).snapshot(cx).text();
+            course.put(Note::uncovered_headings(path, folder, &text, covered));
+        }
+        course
     }
 
     fn typeset(&mut self, cx: &mut Context<Self>) {
@@ -576,7 +649,8 @@ impl TheLine {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let has_changed = notes_kept_off(cx) != self.kept_off;
+        let has_changed =
+            notes_kept_off(cx) != self.kept_off || self.here_covered(cx) != self.kept_here;
         if has_changed {
             self.ask_anew(window, cx);
         }
@@ -585,6 +659,7 @@ impl TheLine {
 
     fn ask_anew(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.kept_off = notes_kept_off(cx);
+        self.kept_here = self.here_covered(cx);
         self.waiting = None;
         self.said = None;
         self.row_glides.clear();
@@ -602,8 +677,11 @@ impl TheLine {
                 self.take_back(window, cx);
                 self.wish = None;
             }
-        } else if self.chosen + 1 < self.rows.len() {
-            self.chosen += 1;
+        } else {
+            if !self.new_note_waits && self.chosen + 1 < self.rows.len() {
+                self.chosen += 1;
+            }
+            self.choose_new_note();
         }
         self.tick_soon(window, cx);
         cx.notify();
@@ -612,10 +690,19 @@ impl TheLine {
     fn select_previous(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.help_notice = None;
         self.chosen = self.chosen.saturating_sub(1);
+        self.choose_new_note();
         self.first = self.first.min(self.chosen);
         self.typeset(cx);
         self.tick_soon(window, cx);
         cx.notify();
+    }
+
+    /// The offer of a new note is meant once an arrow has gone to it.
+    fn choose_new_note(&mut self) {
+        if self.is_new_note(self.chosen) {
+            self.new_note_waits = false;
+            self.new_note_chosen = true;
+        }
     }
 
     fn move_down(&mut self, _: &MoveDown, window: &mut Window, cx: &mut Context<Self>) {
@@ -670,7 +757,7 @@ impl TheLine {
             let has_name = !reply.0.names.is_empty();
             self.show(reply, window, cx);
             if has_name {
-                self.go(self.chosen, opens, window, cx);
+                self.enter(self.chosen, opens, window, cx);
             }
             self.tick_soon(window, cx);
             return;
@@ -679,7 +766,14 @@ impl TheLine {
             self.is_confirmed = Some(opens);
             return;
         }
-        self.go(self.chosen, opens, window, cx);
+        self.enter(self.chosen, opens, window, cx);
+    }
+
+    /// Goes where Enter leads, which is not to a new note that waits for Down.
+    fn enter(&mut self, index: usize, opens: Opens, window: &mut Window, cx: &mut Context<Self>) {
+        if !(self.new_note_waits && self.is_new_note(index)) {
+            self.go(index, opens, window, cx);
+        }
     }
 
     fn confirm_wish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1371,7 +1465,7 @@ impl TheLine {
         let Some(row) = self.rows.get(index) else {
             return div().into_any_element();
         };
-        let is_chosen = index == self.chosen;
+        let is_chosen = index == self.chosen && !(self.new_note_waits && self.is_new_note(index));
         let (small, small_line) = whence_size(column, cx);
         let margin = column.left - page.left();
         // The folder is told where it changes, and of files that stand under a page.
@@ -1384,6 +1478,7 @@ impl TheLine {
                 above.whence.course.as_ref() != Some(course) || row.file.is_some() && !above.is_way
             })
         });
+        let on_line = (column.line_height(cx) - small_line) / 2. + small * 0.1;
         let colors = cx.theme().colors();
         let whence_color = if is_chosen {
             colors.text_muted
@@ -1392,14 +1487,33 @@ impl TheLine {
         };
         let whence = |lines: Vec<SharedString>| {
             div()
+                .debug_selector(move || format!("{WHENCE}-{index}"))
                 .font(column.font(cx))
                 .italic()
                 .text_size(small)
                 .line_height(small_line)
                 .text_color(whence_color)
-                .children(lines.into_iter().map(|line| div().child(line)))
+                // Where there is no room for a long name, its middle goes, and not its ends.
+                .children(lines.into_iter().map(|line| {
+                    div()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis_middle()
+                        .child(line)
+                }))
         };
-        let on_line = (column.line_height(cx) - small_line) / 2. + small * 0.1;
+        // Of the width of the margin, so that a long name is shortened and does not leave it.
+        let in_margin = |lines: Vec<SharedString>| {
+            div()
+                .flex_none()
+                .w(margin)
+                .pl(FROM_EDGE)
+                .pr(TO_MARGIN)
+                // On the line of the first words beside it.
+                .pt(on_line)
+                .text_align(TextAlign::Right)
+                .child(whence(lines))
+        };
         let content = if let (Target::Help(item), Some(layout)) = (&row.target, help_layout) {
             let is_possible = item.why_not.is_none();
             let dim = |color: Hsla| {
@@ -1563,17 +1677,7 @@ impl TheLine {
                 div()
                     .flex()
                     .items_start()
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(margin)
-                            .pr(TO_MARGIN)
-                            .pt(on_line)
-                            .flex()
-                            .justify_end()
-                            .text_align(TextAlign::Right)
-                            .child(whence(course.into_iter().collect())),
-                    )
+                    .child(in_margin(course.into_iter().collect()))
                     .child(body)
             } else {
                 div()
@@ -1607,18 +1711,7 @@ impl TheLine {
                 div()
                     .flex()
                     .items_start()
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(margin)
-                            .pr(TO_MARGIN)
-                            // On the line of the first words beside it.
-                            .pt(on_line)
-                            .flex()
-                            .justify_end()
-                            .text_align(TextAlign::Right)
-                            .child(whence(lines.collect())),
-                    )
+                    .child(in_margin(lines.collect()))
                     .child(piece)
             } else {
                 let line = lines.map(|line| line.to_string()).collect::<Vec<_>>();
@@ -1627,7 +1720,9 @@ impl TheLine {
                 let width = width_of(&line, column.font(cx).italic(), small, window);
                 let has_room = taken + width <= column.width;
                 let whence = whence(vec![line]);
-                if row.is_way {
+                // How long a heading is, is not known here: its note goes over it, as over a piece
+                // of a page.
+                if row.is_way && !matches!(row.target, Target::Place { .. }) {
                     div().pl(margin).child(
                         div()
                             .relative()
@@ -1638,7 +1733,7 @@ impl TheLine {
                 } else {
                     div()
                         .pl(margin)
-                        .children((!is_empty).then_some(whence))
+                        .children((!is_empty).then(|| whence.w(column.width)))
                         .child(piece)
                 }
             }
@@ -1698,12 +1793,30 @@ impl TheLine {
                 help::Entry::Wish(_) => with_keys("**Enter** does it."),
             });
         }
+        let has_rows = self
+            .rows
+            .first()
+            .is_some_and(|row| row.key != RowKey::NewNote);
+        let is_short = matches!(self.said, Some(Said::Missing(_) | Said::NotTogether));
+        // Nothing of this note may mean that it is under the cover, and no more than that is said.
+        if self.kept_here.is_some()
+            && !self.text(cx).trim().is_empty()
+            && (is_short || !self.has_row_of_page(cx))
+        {
+            let mut foot = words("A part of this note is covered.");
+            if self.new_note_waits {
+                foot.extend(with_keys(" **↓** to begin a new note."));
+            } else if is_short && has_rows {
+                foot.extend(words(" This has the rest."));
+            }
+            return Some(foot);
+        }
         if let Some(what) = &self.said {
-            let has_rows = self
-                .rows
-                .first()
-                .is_some_and(|row| row.key != RowKey::NewNote);
-            return Some(said(what, has_rows));
+            let mut foot = said(what, has_rows);
+            if self.new_note_waits {
+                foot.extend(with_keys(" **↓** to begin a new note."));
+            }
+            return Some(foot);
         }
         if self.rows.is_empty() && self.reader.read(cx).is_reading() && !self.text(cx).is_empty() {
             return Some(words("Your notes are still being read."));
@@ -1716,6 +1829,18 @@ impl TheLine {
             (true, false) => Some(with_keys("**↓** shows the rest.")),
             (false, false) => None,
         }
+    }
+
+    /// Whether something of the note on the page was found.
+    fn has_row_of_page(&self, cx: &App) -> bool {
+        let page = self.page.as_ref();
+        let Some(own) = page.and_then(|page| path_of(&page.note, cx)) else {
+            return false;
+        };
+        self.rows.iter().any(|row| {
+            matches!(&row.target, Target::Place { path, .. } | Target::File { path, .. }
+                if *path == own)
+        })
     }
 
     fn draw_foot(&self, foot: Foot, column: TextColumn, cx: &App) -> AnyElement {
@@ -1756,6 +1881,69 @@ fn notes_kept_off(cx: &App) -> HashSet<Arc<Path>> {
         .filter(|note| is_partly_off_page(note.read(cx)))
         .filter_map(|note| path_of(note, cx))
         .collect()
+}
+
+/// The byte ranges kept from view in `note` (and any other open view of the same buffer).
+/// `None` when nothing in the note is kept from view.
+fn here_covered(note: &Entity<Editor>, cx: &App) -> Option<Vec<Range<usize>>> {
+    let buffer = note.read(cx).buffer().read(cx).as_singleton();
+    let len = note.read(cx).buffer().read(cx).snapshot(cx).len().0;
+    let mut is_covered = false;
+    let mut ranges = Vec::new();
+    let mut collect = |editor: &Editor| {
+        if !is_partly_off_page(editor) {
+            return;
+        }
+        is_covered = true;
+        let kept = ranges_kept_from_view(editor);
+        if kept.is_empty() {
+            ranges.push(0..len);
+            return;
+        }
+        let own = editor.buffer().read(cx).snapshot(cx);
+        for range in kept {
+            let start = range.start.to_offset(&own).0.min(len);
+            let end = range.end.to_offset(&own).0.min(len);
+            if start < end {
+                ranges.push(start..end);
+            }
+        }
+    };
+    collect(note.read(cx));
+    if buffer.is_some() {
+        for other in note_editors(cx) {
+            if other != *note && other.read(cx).buffer().read(cx).as_singleton() == buffer {
+                collect(other.read(cx));
+            }
+        }
+    }
+    if !is_covered {
+        return None;
+    }
+    ranges.sort_by_key(|range| (range.start, range.end));
+    Some(ranges)
+}
+
+/// Whether `typed` is how a heading of `text` begins, or all of it.
+fn begins_heading(typed: &str, text: &str) -> bool {
+    let typed_words = words_of(typed);
+    let Some(((_, last), before)) = typed_words.split_last() else {
+        return false;
+    };
+    let is_whole = typed.ends_with(char::is_whitespace);
+    text.lines()
+        .filter(|line| line.starts_with('#'))
+        .any(|line| {
+            let title = words_of(line);
+            title.len() > before.len()
+                && title
+                    .iter()
+                    .zip(before)
+                    .all(|((_, one), (_, other))| one == other)
+                && title.get(before.len()).is_some_and(|(_, word)| {
+                    word == last || !is_whole && word.starts_with(last.as_str())
+                })
+        })
 }
 
 /// A note that is kept off may be opened by its name, and no more: not at a line of it, and not

@@ -179,6 +179,10 @@ impl Course {
         self
     }
 
+    pub fn note(&self, path: &Path) -> Option<&Arc<Note>> {
+        self.notes.get(path)
+    }
+
     pub fn notes(&self) -> impl Iterator<Item = &Arc<Note>> {
         self.notes.values()
     }
@@ -465,6 +469,8 @@ impl Search<'_> {
             }
         }
         let is_here = f32::from(self.here == Some(&*note.path));
+        // While a part of this note is covered, a heading of it that shows is what is meant.
+        let here_heading = is_here * if note.is_in_part { 1. } else { 0.1 };
 
         if self.formula.is_none() {
             let has_every = |has: &dyn Fn(usize) -> bool| {
@@ -492,7 +498,7 @@ impl Search<'_> {
                 {
                     lists.headings.push(Scored {
                         found: found(FoundPlace::Heading(heading as u32)),
-                        score: share(title) + is_here * 0.1,
+                        score: share(title) + here_heading,
                     });
                 }
             }
