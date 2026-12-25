@@ -9175,6 +9175,19 @@ impl Repository {
         remote: SharedString,
         rebase: bool,
         askpass: AskPassDelegate,
+        cx: &mut App,
+    ) -> oneshot::Receiver<Result<RemoteCommandOutput>> {
+        self.pull_with(branch, remote, rebase, HashMap::default(), askpass, cx)
+    }
+
+    /// SUZURI: `more` is added to the environment of git, for this one pull.
+    pub fn pull_with(
+        &mut self,
+        branch: Option<SharedString>,
+        remote: SharedString,
+        rebase: bool,
+        more: HashMap<String, String>,
+        askpass: AskPassDelegate,
         _cx: &mut App,
     ) -> oneshot::Receiver<Result<RemoteCommandOutput>> {
         let askpass_delegates = self.askpass_delegates.clone();
@@ -9200,13 +9213,15 @@ impl Repository {
                         environment,
                         ..
                     }) => {
+                        let mut environment = environment.as_ref().clone();
+                        environment.extend(more);
                         backend
                             .pull(
                                 branch.as_ref().map(|b| b.to_string()),
                                 remote.to_string(),
                                 rebase,
                                 askpass,
-                                environment.clone(),
+                                Arc::new(environment),
                                 cx,
                             )
                             .await

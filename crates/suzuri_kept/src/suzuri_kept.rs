@@ -25,7 +25,8 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use text::{LineEnding, Rope};
+pub use text::LineEnding;
+use text::Rope;
 
 const SOON: Duration = Duration::from_secs(3);
 

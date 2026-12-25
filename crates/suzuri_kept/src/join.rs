@@ -50,6 +50,44 @@ pub fn join(base: Option<Base>, ours: &str, theirs: &str) -> Joined {
     page.finish(&ours, &theirs)
 }
 
+/// Git takes these for the marks of a conflict, and a sync waits until they are gone.
+pub const HERE: &str = "<<<<<<< this computer";
+pub const MIDDLE: &str = "=======";
+pub const THERE: &str = ">>>>>>> the other computer";
+
+/// What both versions have is there once, and where they differ both are, with marks around them.
+pub fn with_marks(ours: &str, theirs: &str) -> String {
+    /// With a blank line below, so that two blocks stay two when the marks are taken out.
+    fn place(blocks: &[Block], text: &mut String) {
+        for block in blocks {
+            text.push_str(block.text);
+            text.push_str(block.gap);
+        }
+        while !blocks.is_empty() && !text.ends_with("\n\n") {
+            text.push('\n');
+        }
+    }
+
+    let ours = Blocks::of(ours);
+    let theirs = Blocks::of(theirs);
+    let mut text = ours.lead.to_string();
+    let mut in_ours = 0;
+    for change in changes(&ours.blocks, &theirs.blocks) {
+        place(&ours.blocks[in_ours..change.old.start], &mut text);
+        in_ours = change.old.end;
+        text.push_str(&format!("{HERE}\n"));
+        place(&ours.blocks[change.old], &mut text);
+        text.push_str(&format!("{MIDDLE}\n"));
+        place(&theirs.blocks[change.new], &mut text);
+        text.push_str(&format!("{THERE}\n"));
+    }
+    if in_ours < ours.blocks.len() {
+        place(&ours.blocks[in_ours..], &mut text);
+        text.truncate(text.trim_end_matches('\n').len() + 1);
+    }
+    text
+}
+
 pub fn blocks(text: &str) -> HashSet<String> {
     new_blocks("", text).into_iter().collect()
 }
@@ -575,6 +613,38 @@ mod tests {
     fn assert_asks(base: &str, ours: &str, theirs: &str) {
         assert!(!join(Some(base), ours, theirs).is_clean);
         assert!(!join(Some(base), theirs, ours).is_clean);
+    }
+
+    /// With either side taken everywhere, the text is that version again.
+    #[test]
+    fn marks_have_both_versions_whole() {
+        let versions = [
+            "One.\n\nTwo.\n\nThree.\n",
+            "One.\n\nTwo, changed.\n\nThree.\n\nFour.",
+            "Zero.\n\n$$\na\n\nb\n$$\n\nThree.\n",
+            "",
+        ];
+        for ours in versions {
+            for theirs in versions {
+                let marked = with_marks(ours, theirs);
+                assert_eq!(marked.contains(HERE), ours != theirs);
+                for (version, skips, ends) in [(ours, MIDDLE, THERE), (theirs, HERE, MIDDLE)] {
+                    let mut is_skipped = false;
+                    let mut text = String::new();
+                    for line in marked.lines() {
+                        if line == skips {
+                            is_skipped = true;
+                        } else if line == ends {
+                            is_skipped = false;
+                        } else if !is_skipped && ![HERE, MIDDLE, THERE].contains(&line) {
+                            text.push_str(line);
+                            text.push('\n');
+                        }
+                    }
+                    assert_eq!(new_blocks("", &text), new_blocks("", version), "{marked}");
+                }
+            }
+        }
     }
 
     #[test]

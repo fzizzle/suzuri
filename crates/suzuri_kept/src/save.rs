@@ -30,8 +30,18 @@ pub struct Format {
     pub has_bom: bool,
 }
 
+impl Default for Format {
+    fn default() -> Self {
+        Self {
+            line_ending: LineEnding::Unix,
+            encoding: encoding_rs::UTF_8,
+            has_bom: false,
+        }
+    }
+}
+
 impl Format {
-    fn write(self, text: &str) -> Vec<u8> {
+    pub fn write(self, text: &str) -> Vec<u8> {
         let text = match self.line_ending {
             LineEnding::Unix => text.to_string(),
             LineEnding::Windows => text.replace('\n', "\r\n"),

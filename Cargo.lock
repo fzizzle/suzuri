@@ -18934,6 +18934,7 @@ dependencies = [
  "serde",
  "serde_json",
  "settings",
+ "suzuri_kept",
  "tempfile",
  "util",
  "workspace",
