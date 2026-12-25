@@ -1543,3 +1543,55 @@ fn test_a_plan_ends_the_question_before_it() {
     let questions = crate::question_strip::questions(note);
     assert_eq!(texts(&questions), ["How?"]);
 }
+
+/// Turning the page moves by a whole screen, so what was at the foot would come under the pinned
+/// question. It comes to stand right below it instead.
+#[gpui::test]
+async fn test_a_turned_page_hides_nothing_under_the_question(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    set_pinned_question(true, &mut cx);
+    let work = (0..120)
+        .map(|index| format!("work {index}.\n"))
+        .collect::<String>();
+    cx.set_state(&format!(
+        "## Exercise 1\n\nFind the force.\n\n### Step\nˇ\n{work}"
+    ));
+    let turn = |cx: &mut EditorTestContext| {
+        for _ in 0..3 {
+            draw_frame(cx);
+            cx.cx.update(|window, cx| window.simulate_next_frame(cx));
+        }
+    };
+    let place = |line: u32, cx: &mut EditorTestContext| {
+        cx.update_editor(|editor, window, cx| {
+            let map = editor.display_snapshot(cx);
+            let start = map.buffer_snapshot().anchor_after(Point::new(line, 0));
+            editor.window_y_of_text(start, &map, window, cx)
+        })
+        .expect("the note is drawn")
+    };
+    cx.update_editor(|editor, window, cx| {
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            // With the cursor at the foot, Page Down turns the whole page.
+            selections.select_ranges([Point::new(54, 0)..Point::new(54, 0)]);
+        });
+        editor.set_scroll_position(gpui::point(0., 10.), window, cx);
+    });
+    turn(&mut cx);
+    let text = cx.update_editor(|editor, _, _| *editor.last_bounds().expect("drawn"));
+    // The last line that is all on the page.
+    let last = (10..120)
+        .take_while(|&line| place(line, &mut cx).end <= text.bottom())
+        .last()
+        .expect("some are drawn");
+
+    cx.dispatch_action(editor::actions::MovePageDown::default());
+    turn(&mut cx);
+    let strip = cx.cx.debug_bounds(STRIP).expect("the question is pinned");
+    let seen = place(last, &mut cx);
+    assert!(
+        seen.start >= strip.bottom() - gpui::px(1.)
+            && seen.start < strip.bottom() + (seen.end - seen.start),
+        "{seen:?} {strip:?}"
+    );
+}
