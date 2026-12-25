@@ -754,3 +754,22 @@ $$
         assert!(all.top() >= name, "the name of a step stays");
     }
 }
+
+#[gpui::test]
+async fn test_text_from_elsewhere_leaves_the_covers(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::read(ROD, cx).await;
+    desk.lay(&[true; 4], cx);
+    for (from, to) in [("# ", "# A "), ("namely-1", "namely-9")] {
+        desk.note.update(cx, |note, cx| {
+            let buffer = note.buffer().read(cx).as_singleton().expect("one file");
+            buffer.update(cx, |buffer, cx| {
+                let at = buffer.text().find(from).expect("it is in the note");
+                buffer.edit([(at..at + from.len(), to)], None, cx);
+                buffer.did_reload(buffer.version(), buffer.line_ending(), None, cx);
+            });
+        });
+        draw(cx);
+        assert!(cx.debug_bounds(COVER).is_some(), "{to}");
+        assert_eq!(desk.covered(cx), [true; 4], "{to}");
+    }
+}

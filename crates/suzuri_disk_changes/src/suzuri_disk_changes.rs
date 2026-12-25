@@ -1205,6 +1205,8 @@ impl Versions {
                 buffer.edit(self.edits.iter().cloned(), None, cx);
                 buffer.end_transaction(cx);
                 buffer.finalize_last_transaction();
+                let (id, version) = (cx.entity_id(), buffer.version());
+                markdown_live_preview::came_from_elsewhere(id, version, cx);
             }
             true
         })

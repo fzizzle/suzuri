@@ -238,6 +238,46 @@ pub fn evening_line_bounds(
     })
 }
 
+/// A step of a derivation set like a book, as it was drawn last.
+#[derive(Clone, Copy, Debug)]
+pub struct BookStep {
+    /// Its reason and its formula.
+    pub bounds: Bounds<Pixels>,
+    /// Where the next thing on the page begins, if it is on the page.
+    pub next_top: Option<Pixels>,
+}
+
+/// The step of a book that `line` belongs to, if it is one.
+pub fn book_step(editor: &Entity<Editor>, line: &Thing, cx: &App) -> Option<BookStep> {
+    let page = Page::new(editor, cx)?;
+    let line = page.whole_formula(line.clone());
+    let book = &page.addon.reading.book;
+    let (reason, formula) = book.step_around(&line.range.start, &page.snapshot)?;
+    let (bounds, formula_end) = page.step_bounds(&reason, formula)?;
+    let after = MultiBufferOffset(formula_end).to_point(&page.snapshot).row + 1;
+    let next_top = (after..=page.snapshot.max_row().0)
+        .filter(|row| !page.snapshot.is_line_blank(MultiBufferRow(*row)))
+        // Some lines show nothing.
+        .take(8)
+        .find_map(|row| {
+            let start = text::Point::new(row, 0).to_offset(&page.snapshot).0;
+            let end = text::Point::new(row, page.snapshot.line_len(MultiBufferRow(row)))
+                .to_offset(&page.snapshot)
+                .0;
+            let thing = page.containing(start..end)?;
+            // The formula of a step can be drawn higher than its reason.
+            let step = book
+                .step_around(&thing.range.start, &page.snapshot)
+                .and_then(|(reason, formula)| page.step_bounds(&reason, formula));
+            let next = step.map(|(bounds, _)| bounds);
+            Some(next.or_else(|| page.visible_bounds(&thing))?.top())
+        });
+    Some(BookStep {
+        bounds,
+        next_top: next_top.map(|top| top.max(bounds.bottom())),
+    })
+}
+
 /// The smallest thing that holds all of `range`, or the things it runs over as
 /// one. It need not be on screen, but of a callout that is out of sight or open
 /// as text only the paragraphs are told apart, and a collapsed one is one
@@ -362,12 +402,22 @@ pub fn page_in_sight(editor: &Entity<Editor>, cx: &App) -> Option<Bounds<Pixels>
     Page::new(editor, cx)?.seen()
 }
 
-/// The tinted boxes that were drawn last, an outer one before those in it.
+/// The tinted boxes that were drawn last, an outer one before those in it. Where other screens
+/// cover the page, only what is in sight of them.
 pub fn tinted_boxes(editor: &Entity<Editor>, cx: &App) -> Vec<TintedBox> {
-    editor
-        .read(cx)
-        .addon::<LivePreviewAddon>()
-        .map_or_else(Vec::new, |addon| addon.places.lock().drawn.boxes.clone())
+    let Some(addon) = editor.read(cx).addon::<LivePreviewAddon>() else {
+        return Vec::new();
+    };
+    let mut boxes = addon.places.lock().drawn.boxes.clone();
+    if reading::covered(addon) != [px(0.); 2]
+        && let Some(seen) = page_in_sight(editor, cx)
+    {
+        boxes.retain_mut(|tinted| {
+            tinted.bounds = tinted.bounds.intersect(&seen);
+            tinted.bounds.size.height > px(0.) && tinted.bounds.size.width > px(0.)
+        });
+    }
+    boxes
 }
 
 /// Goes into a tinted box, over all of it, and records where the box is drawn. `editor` draws the
@@ -1483,6 +1533,30 @@ impl<'a> Page<'a> {
         } else {
             thing
         }
+    }
+
+    /// What a step of a book takes of the page, and where its formula ends in the note.
+    fn step_bounds(
+        &self,
+        reason: &Range<Anchor>,
+        formula: Anchor,
+    ) -> Option<(Bounds<Pixels>, usize)> {
+        let start = formula.to_offset(&self.snapshot).0;
+        let block = self
+            .markers()
+            .iter()
+            .map(|marker| self.offsets(&marker.range))
+            .find(|block| block.start == start)?;
+        let end = block.end;
+        let parts = [
+            self.thing(self.offsets(reason), ThingKind::Text),
+            self.thing(block, ThingKind::Formula),
+        ];
+        let bounds = parts
+            .iter()
+            .filter_map(|part| self.visible_bounds(part))
+            .reduce(|all, part| all.union(&part))?;
+        Some((bounds, end))
     }
 
     fn whole_formula(&self, line: Thing) -> Thing {

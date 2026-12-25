@@ -962,3 +962,27 @@ async fn test_a_note_left_during_an_exam_keeps_the_readers_sheet(cx: &mut TestAp
     assert!(!takes_exam(&note, cx));
     assert_eq!(sheet_from(&note, cx), laid);
 }
+
+#[gpui::test]
+async fn test_text_from_elsewhere_brings_no_answer(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    assert!(!page(&note, cx).contains("namely"));
+    let rewritten = |text: &str, cx: &mut VisualTestContext| {
+        note.update(cx, |note, cx| {
+            let buffer = note.buffer().read(cx).as_singleton().expect("one file");
+            buffer.update(cx, |buffer, cx| {
+                buffer.set_text(text, cx);
+                buffer.did_reload(buffer.version(), buffer.line_ending(), None, cx);
+            });
+        });
+        draw(cx);
+    };
+    rewritten(&HEADINGS.replace("namely", "namely the"), cx);
+    assert!(takes_exam(&note, cx));
+    assert!(!page(&note, cx).contains("namely"), "{}", page(&note, cx));
+    // Nothing says any more what is asked.
+    rewritten("namely all of it", cx);
+    assert!(!page(&note, cx).contains("namely"), "{}", page(&note, cx));
+}

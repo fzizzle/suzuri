@@ -23,7 +23,7 @@ use gpui::{
 };
 use markdown_live_preview::{
     LayerElements, LayerOwner, LineMark, PageLayer, TextColumn, covered_from, hide_on_page,
-    is_live_preview_enabled, lay_sheet_again,
+    is_live_preview_enabled, is_text_from_elsewhere, lay_sheet_again,
     reading::{is_reading, read},
     set_page_layer, show_and_cover_below, text_column,
 };
@@ -712,6 +712,10 @@ pub(crate) fn register(
                 find_again(editor, window, cx);
                 look_up(editor, window, cx);
             }
+            // Before a frame is drawn, and not only once the text is parsed.
+            editor::EditorEvent::BufferEdited if is_text_from_elsewhere(editor, cx) => {
+                find_again(editor, window, cx);
+            }
             _ => {}
         }),
         cx.on_blur(&focus_handle, window, |editor, window, cx| {
@@ -855,6 +859,16 @@ fn find_again(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>
     }
     let questions = questions::find(&editor.text(cx));
     if questions.is_empty() {
+        // What came from elsewhere takes no cover away: all of it is kept off the page.
+        if is_text_from_elsewhere(editor, cx) {
+            if exam(editor).is_some_and(|exam| exam.is_on_page) {
+                let snapshot = editor.buffer().read(cx).snapshot(cx);
+                let start = snapshot.anchor_before(MultiBufferOffset(0));
+                let all = start..snapshot.anchor_after(snapshot.len());
+                hide_on_page(editor, vec![all], window, cx);
+            }
+            return;
+        }
         end(editor, window, cx);
         return;
     }

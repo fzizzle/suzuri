@@ -68,9 +68,10 @@ pub use frames_page::{ExportedPage, brackets_on_paper, words_on_paper};
 use note_files::OpenIn;
 pub use note_files::{LinkedFile, find_linked_file};
 pub use page::{
-    FigureOnPage, FormulaOnPage, TextOnPage, Thing, ThingKind, TintedBox, bounds_of, evening_line,
-    evening_line_at, evening_line_bounds, figures_on_page, formulas_on_page, page_in_sight,
-    text_on_page, thing_at, thing_containing, thing_nearest, thing_of_attention, tinted_boxes,
+    BookStep, FigureOnPage, FormulaOnPage, TextOnPage, Thing, ThingKind, TintedBox, book_step,
+    bounds_of, evening_line, evening_line_at, evening_line_bounds, figures_on_page,
+    formulas_on_page, page_in_sight, text_on_page, thing_at, thing_containing, thing_nearest,
+    thing_of_attention, tinted_boxes,
 };
 pub use page_layer::{
     LayerElements, LayerOwner, PageLayer, TextColumn, dismiss_page_layer, drawn_beside,
@@ -87,9 +88,9 @@ use reading::{
     page::{Look, Typesetting},
 };
 pub use sheet::{
-    CoveredFormula, cover_below, covered_formula, covered_from, is_laid as sheet_is_laid,
-    lay_sheet, lay_sheet_again, lift_sheet, put_sheet_aside, show_and_cover_below, uncover_below,
-    uncover_next,
+    CoveredFormula, came_from_elsewhere, cover_below, covered_formula, covered_from,
+    is_laid as sheet_is_laid, is_text_from_elsewhere, lay_sheet, lay_sheet_again, lift_sheet,
+    put_sheet_aside, show_and_cover_below, uncover_below, uncover_next,
 };
 
 actions!(
@@ -924,6 +925,7 @@ fn attach_live_preview(
         hidden_by_layer: Vec::new(),
         sheet: None,
         sheet_aside: None,
+        sheet_text: None,
         restoring_sheet: None,
         last_piece: None,
         uncovered_piece: None,
@@ -1129,6 +1131,8 @@ struct LivePreviewAddon {
     sheet: Option<Sheet>,
     /// The reader's sheet while another covers the note. See [`sheet::put_sheet_aside`].
     sheet_aside: Option<Sheet>,
+    /// The text that the boundary of the sheet, laid or aside, was last found in.
+    sheet_text: Option<MultiBufferSnapshot>,
     restoring_sheet: Option<(Anchor, Sheet)>,
     last_piece: Option<LastPiece>,
     uncovered_piece: Option<UncoveredPiece>,

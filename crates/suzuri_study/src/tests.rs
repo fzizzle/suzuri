@@ -14,7 +14,7 @@ use gpui::{
 };
 use language::{Language, LanguageConfig};
 use markdown_live_preview::{
-    figures_on_page, formulas_on_page, hide_on_page, lay_sheet, lift_sheet,
+    figures_on_page, formulas_on_page, hide_on_page, lay_sheet, lift_sheet, page_in_sight,
     reading::ToggleReadingMode, text_on_page, tinted_boxes,
 };
 use multi_buffer::MultiBufferOffset;
@@ -1645,4 +1645,56 @@ fn what_the_page_carries_to_a_further_line_did_not_move() {
     assert_eq!(lit[0].len(), 2, "{lit:?}");
     assert!(lit[0][0] < 40. && lit[0][1] < 140., "{lit:?}");
     assert_eq!(lit[0], lit[1], "the same signs in both");
+}
+
+#[gpui::test]
+async fn a_look_paints_nothing_of_a_box_on_the_next_screen(cx: &mut TestAppContext) {
+    let callout = format!(
+        "> [!note] What comes after\n{}",
+        "> A line of it.\n>\n".repeat(8)
+    );
+    let note = long(&format!(
+        "{NOTE}\n{}{callout}",
+        "A line before it.\n\n".repeat(5)
+    ));
+    let mut desk = Desk::open(cx, &note, Some(STUDY)).await;
+    // Only a page that has been turned has covers.
+    desk.press("pagedown");
+    desk.wait(1000);
+    desk.press("shift-space");
+    desk.wait(2000);
+    assert_eq!(desk.scrolled(), 0.);
+    let editor = desk.editor.clone();
+    let seen = desk
+        .cx
+        .update(|_, cx| page_in_sight(&editor, cx).expect("it is drawn"));
+    let window = desk.cx.update(|window, _| window.viewport_size());
+    assert!(seen.bottom() < window.height - px(60.), "{seen:?}");
+
+    desk.point_at(1);
+    desk.look();
+    assert_eq!(desk.step(), Some(0));
+    for tinted in desk.boxes() {
+        assert!(
+            tinted.bottom() <= seen.bottom() + px(0.5),
+            "{tinted:?} {seen:?}"
+        );
+    }
+    let paper = desk
+        .cx
+        .update(|_, cx| cx.theme().colors().editor_background);
+    let scale = desk.cx.update(|window, _| window.scale_factor());
+    for stroke in desk.drawn() {
+        if let Stroke::Fill { bounds, color, .. } = stroke
+            && color.a > 0.
+            && bounds.bottom() > (seen.bottom().as_f32() * scale).round()
+        {
+            // The page dimmed with its own colour does not show.
+            assert_eq!(
+                (color.h, color.s, color.l),
+                (paper.h, paper.s, paper.l),
+                "{bounds:?}"
+            );
+        }
+    }
 }

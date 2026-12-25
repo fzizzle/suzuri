@@ -14,8 +14,8 @@ use gpui::{
 };
 use markdown_live_preview::{
     FormulaOnPage, LayerElements, LayerOwner, LineMark, PageLayer, TextColumn, dismiss_page_layer,
-    formulas_on_page, hide_on_page, lay_sheet_again, put_sheet_aside, reading::is_reading,
-    set_page_layer, text_column,
+    formulas_on_page, hide_on_page, is_text_from_elsewhere, lay_sheet_again, put_sheet_aside,
+    reading::is_reading, set_page_layer, text_column,
 };
 use multi_buffer::{Anchor, AnchorRangeExt as _, MultiBufferOffset, ToOffset as _, ToPoint as _};
 use suzuri_clock::{background, line_of_keys, window_y_below};
@@ -25,7 +25,7 @@ use workspace::notifications::NotificationId;
 
 use crate::{
     print::SheetToast,
-    steps::{Exercise, exercise_at},
+    steps::{self, Exercise, exercise_at},
     storage::SheetsDb,
 };
 
@@ -85,6 +85,8 @@ impl Line {
 
 struct Covers {
     steps: Vec<Cover>,
+    /// The line that the exercise begins with.
+    begins_with: String,
     current: Option<usize>,
     /// The one that is seen to come or go.
     moving: Option<usize>,
@@ -203,17 +205,90 @@ pub(crate) fn lay(
             went_wrong: false,
         })
         .collect();
+    let begins_with = editor
+        .text(cx)
+        .get(exercise.range.start..)
+        .and_then(|from_here| from_here.lines().next())
+        .unwrap_or_default()
+        .to_string();
     let Some(sheets) = editor.addon_mut::<Sheets>() else {
         return;
     };
     sheets.covers = Some(Covers {
         steps,
+        begins_with,
         current: None,
         moving: None,
         line: is_for_checking.then_some(Line::HowToCheck),
     });
     let layer = Rc::new(PaperLayer(cx.weak_entity()));
     set_page_layer(editor, LayerOwner::Paper, Some(layer), cx);
+    show(editor, window, cx);
+}
+
+/// Lays the covers on a text that came from elsewhere. Unless its exercise is in the same steps,
+/// all of them are covered.
+fn cover_anew(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let Some(covers) = covers(editor) else {
+        return;
+    };
+    let Some(first_laid) = covers.steps.iter().find(|step| step.is_laid) else {
+        return;
+    };
+    let first_laid = first_laid.named_at.to_offset(&snapshot).0;
+    let text = editor.text(cx);
+    let heading = text
+        .match_indices(covers.begins_with.as_str())
+        .map(|(at, _)| at)
+        .find(|at| *at == 0 || text[..*at].ends_with('\n'));
+    let exercise = exercise_at(&text, heading.unwrap_or(first_laid));
+    let is_same_steps = exercise.steps.len() == covers.steps.len()
+        && exercise
+            .steps
+            .iter()
+            .zip(&covers.steps)
+            .all(|(now, before)| {
+                // The line that names it is where it was.
+                now.named_at == before.named_at.to_offset(&snapshot).0
+            });
+    let cover = |step: &steps::Step, is_laid, went_wrong| Cover {
+        named_at: snapshot.anchor_before(MultiBufferOffset(step.named_at)),
+        working: snapshot.anchor_after(MultiBufferOffset(step.working.start))
+            ..snapshot.anchor_before(MultiBufferOffset(step.working.end)),
+        is_in_quote: step.is_in_quote,
+        is_laid,
+        went_wrong,
+    };
+    let mut steps = exercise
+        .steps
+        .iter()
+        .enumerate()
+        .map(|(index, step)| {
+            let before = covers.steps.get(index).filter(|_| is_same_steps);
+            cover(
+                step,
+                before.is_none_or(|before| before.is_laid),
+                before.is_some_and(|before| before.went_wrong),
+            )
+        })
+        .collect::<Vec<_>>();
+    if steps.is_empty() {
+        // Nothing says where the working is now.
+        let start = MultiBufferOffset(first_laid);
+        steps.push(Cover {
+            named_at: snapshot.anchor_before(start),
+            working: snapshot.anchor_before(start)..snapshot.anchor_after(snapshot.len()),
+            is_in_quote: true,
+            is_laid: true,
+            went_wrong: false,
+        });
+    }
+    if let Some(covers) = covers_mut(editor) {
+        covers.current = covers.current.filter(|_| is_same_steps);
+        covers.moving = None;
+        covers.steps = steps;
+    }
     show(editor, window, cx);
 }
 
@@ -465,7 +540,11 @@ pub(crate) fn register(
         }),
         cx.subscribe_in(&this, window, |editor, _, event, window, cx| {
             if matches!(event, EditorEvent::BufferEdited) {
-                give_page_back(editor, window, cx);
+                if is_text_from_elsewhere(editor, cx) {
+                    cover_anew(editor, window, cx);
+                } else {
+                    give_page_back(editor, window, cx);
+                }
             }
         }),
         editor.register_action_renderer(move |editor, window, _| {
