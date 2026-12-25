@@ -1400,7 +1400,7 @@ fn what_the_page_carries_to_a_further_line_did_not_move() {
         let letters = source.char_indices().filter_map(|(start, sign)| {
             let tie = match sign {
                 '=' if source.find('=') == Some(start) => Tie::Equals,
-                letter if letter.is_alphabetic() => Tie::Name(letter.to_string().into()),
+                letter if letter.is_alphabetic() => Tie::Name(letter.to_string()),
                 _ => return None,
             };
             Some(Mark {
