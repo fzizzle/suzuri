@@ -261,10 +261,7 @@ impl World {
         let ours = computer.head.clone();
         let both = format!("{HERE}\n{ours}\n{BEFORE}\n{base}\n{MIDDLE}\n{theirs}\n{THERE}\n");
         let joined = Versions::in_file(&both).unwrap().joined();
-        computer
-            .fs
-            .insert_file(NOTE, both.clone().into_bytes())
-            .await;
+        computer.fs.insert_file(NOTE, both.into_bytes()).await;
         computer.joining = Some(last);
         let has_questions = computer.has_questions;
         self.follow(index).await;

@@ -310,7 +310,7 @@ async fn a_page_that_is_open_shows_nothing_of_the_marks(cx: &mut TestAppContext)
     clones.sync(0, cx);
     clones.come_to_rest(cx);
     page.read_with(cx, |page, _| assert_eq!(page.text(), second));
-    assert!(seen.borrow().iter().any(|text| *text == second));
+    assert!(seen.borrow().contains(&second));
     assert!(!seen.borrow().iter().any(|text| join::has_marks(text)));
     // The change that this test makes in the file is not one of the page. Of the join there is
     // nothing to tell but the question.
