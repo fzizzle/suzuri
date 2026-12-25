@@ -719,7 +719,7 @@ impl Granted {
             Before::Cover(selections) => {
                 if let Some(note) = &self.note {
                     note.update(cx, |note, cx| {
-                        uncover_below(note, cx);
+                        uncover_below(note, window, cx);
                         note.change_selections(SelectionEffects::no_scroll(), window, cx, |all| {
                             all.select_anchors(selections.to_vec())
                         });

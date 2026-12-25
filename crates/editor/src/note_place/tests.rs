@@ -483,3 +483,346 @@ async fn test_the_memory_stays_small(cx: &mut TestAppContext) {
     .await
     .expect("nothing to forget");
 }
+
+#[test]
+fn evening_place_uses_the_old_record_format() {
+    let mut record = json!({
+        "cursor": {"row": 4, "column": 2, "lines": []},
+        "something_new": true
+    });
+    let old: super::NotePlace = serde_json::from_value(record.clone()).unwrap();
+    assert!(old.marks.work.worked_on.is_none() && old.marks.work.words.is_none());
+    let saved = serde_json::to_value(&old).unwrap();
+    assert!(saved.get("worked_on").is_none() && saved.get("words").is_none());
+
+    record["worked_on"] = json!({"row": 6, "column": 0, "lines": []});
+    record["words"] = json!("Check the last interval.");
+    let today: super::NotePlace = serde_json::from_value(record).unwrap();
+    assert_eq!(today.cursor, old.cursor);
+    assert!(today.marks.work.worked_at.is_none());
+    assert_eq!(today.marks.work.worked_on.as_ref().unwrap().row, 6);
+    assert_eq!(
+        today.marks.work.words.as_deref(),
+        Some("Check the last interval.")
+    );
+}
+
+#[gpui::test]
+async fn evening_place_survives_moving_and_reopening(cx: &mut TestAppContext) {
+    let contents = lines(0..32);
+    let mut suzuri = Suzuri::new(json!({ "Note.md": contents }), cx).await;
+    let note = suzuri.open(NOTE).await;
+    let line = note.update_in(suzuri.window().1, |note, window, cx| {
+        let text = note.buffer().read(cx).snapshot(cx);
+        let line = Spot::new(Point::new(8, 0), &text);
+        note.set_evening_place(
+            Some(line.clone()),
+            Some("Continue here.".into()),
+            window,
+            cx,
+        );
+        line
+    });
+    suzuri.select(&note, Point::new(20, 0)..Point::new(20, 0));
+    drop(note);
+    suzuri.close().await;
+    let note = suzuri.open(NOTE).await;
+    note.update_in(suzuri.window().1, |note, window, cx| {
+        assert_eq!(
+            note.evening_place(cx),
+            (Some(line.clone()), Some("Continue here.".into()))
+        );
+        assert_eq!(
+            note.take_evening_words(window, cx).as_deref(),
+            Some("Continue here.")
+        );
+        assert_eq!(note.evening_place(cx), (Some(line), None));
+        assert_eq!(note.text(cx), contents);
+    });
+}
+
+#[gpui::test]
+async fn evening_place_is_written_when_the_window_closes(cx: &mut TestAppContext) {
+    let mut suzuri = Suzuri::new(json!({ "Note.md": lines(0..32) }), cx).await;
+    let note = suzuri.open(NOTE).await;
+    note.update_in(suzuri.window().1, |note, window, cx| {
+        let text = note.buffer().read(cx).snapshot(cx);
+        let line = Spot::new(Point::new(8, 0), &text);
+        note.set_evening_place(Some(line), Some("Compare the slopes.".into()), window, cx);
+    });
+    let when_closed = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let _subscription = cx.update(|cx| {
+        let when_closed = when_closed.clone();
+        cx.on_window_closed(move |cx, _| {
+            let stored = SuzuriNotePlacesDb::global(cx)
+                .place_of_note(NOTE.to_string())
+                .unwrap()
+                .unwrap();
+            *when_closed.borrow_mut() =
+                Some(serde_json::from_str::<super::NotePlace>(&stored).unwrap());
+        })
+    });
+    let window = cx.update(|cx| cx.windows()[0].downcast::<MultiWorkspace>().unwrap());
+    window
+        .update(cx, |workspace, window, cx| {
+            workspace.close_window(&workspace::CloseWindow, window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    let closed = when_closed.borrow();
+    let closed = closed.as_ref().expect("the window closed");
+    assert_eq!(closed.marks.work.worked_on.as_ref().unwrap().row, 8);
+    assert_eq!(
+        closed.marks.work.words.as_deref(),
+        Some("Compare the slopes.")
+    );
+}
+
+const DERIVATION: &str = r"# Bending
+
+The load is known.
+
+##### Step 1
+
+$$
+\begin{aligned}
+M &= \int_0^L q x \, dx \\
+  &= q \frac{L^2}{2} \\
+  &= 45 \\
+  &= 45 \text{ kNm}
+\end{aligned}
+$$
+
+So the moment is known.
+
+##### Step 2
+
+$$
+\begin{aligned}
+\sigma &= \frac{M}{W} \\
+  &= 12 \text{ MPa}
+\end{aligned}
+$$
+
+So the stress is known.
+
+##### Step 3
+
+$$
+\begin{aligned}
+v &= \frac{q L^4}{8 E I} \\
+  &= 45 \\
+  &= 45 \text{ mm}
+\end{aligned}
+$$
+
+So the moment is known.
+
+The end.
+";
+
+/// The lines of the note after somebody else had it, and where the line is that was in `row`.
+type Change = fn(&[&str], usize) -> (Vec<String>, Option<usize>);
+
+fn step(lines: &[&str], number: usize) -> std::ops::Range<usize> {
+    let heading = |number: usize| {
+        let heading = format!("##### Step {number}");
+        lines.iter().position(|line| *line == heading).unwrap()
+    };
+    heading(number)..heading(number + 1)
+}
+
+fn owned(lines: &[&str]) -> Vec<String> {
+    lines.iter().map(|line| line.to_string()).collect()
+}
+
+/// 01. A line of a derivation has look-alikes in every other step, and some lines are only `&= 45`.
+#[gpui::test]
+fn morning_finds_only_certain_lines(cx: &mut TestAppContext) {
+    let changes: [(&str, Change); 9] = [
+        ("nothing", |lines, row| (owned(lines), Some(row))),
+        ("ten lines above", |lines, row| {
+            let mut changed = owned(lines);
+            changed.splice(2..2, (0..10).map(|index| format!("New sentence {index}.")));
+            (changed, Some(row + 10))
+        }),
+        ("the step goes below the next", |lines, row| {
+            let (one, two) = (step(lines, 1), step(lines, 2));
+            let order = [
+                &lines[..one.start],
+                &lines[two.clone()],
+                &lines[one],
+                &lines[two.end..],
+            ];
+            (owned(&order.concat()), Some(row + two.len()))
+        }),
+        ("put in other words", |lines, row| {
+            let mut changed = owned(lines);
+            changed[row] = "  &= \\text{as in the table} \\\\".to_string();
+            (changed, Some(row))
+        }),
+        ("a line above it", |lines, row| {
+            let mut changed = owned(lines);
+            changed.insert(row, "  &= \\text{one more step} \\\\".to_string());
+            (changed, Some(row + 1))
+        }),
+        ("a line below it", |lines, row| {
+            let mut changed = owned(lines);
+            changed.insert(row + 1, "  &= \\text{one more step} \\\\".to_string());
+            (changed, Some(row))
+        }),
+        ("taken out", |lines, row| {
+            let mut changed = owned(lines);
+            changed.remove(row);
+            (changed, None)
+        }),
+        ("the step taken out", |lines, _| {
+            let mut changed = owned(lines);
+            changed.drain(step(lines, 1));
+            (changed, None)
+        }),
+        ("a new note", |_, _| {
+            (owned(&["# Another", "", "Words of another day.", ""]), None)
+        }),
+    ];
+    let lines = DERIVATION.split('\n').collect::<Vec<_>>();
+    let before = text(DERIVATION, cx);
+    let (mut found, mut standing, mut gone) = (0, 0, 0);
+    let mut wrong_today = Vec::new();
+    let mut wrong = Vec::new();
+    let mut silent = Vec::new();
+    for worked_on in [
+        "  &= q \\frac{L^2}{2} \\\\",
+        "  &= 45 \\\\",
+        "So the moment is known.",
+    ] {
+        let row = lines.iter().position(|line| *line == worked_on).unwrap();
+        let spot = Spot::new(Point::new(row as u32, 2), &before);
+        for (name, change) in &changes {
+            let (changed, expected) = change(&lines, row);
+            let after = text(&changed.join("\n"), cx);
+            let expected = expected.map(|row| row as u32);
+            let what = (worked_on.trim(), *name);
+            if spot.find(&after).map(|place| place.row) != expected {
+                wrong_today.push(what);
+            }
+            standing += usize::from(expected.is_some());
+            gone += usize::from(expected.is_none());
+            match spot.find_for_certain(&after).map(|point| point.row) {
+                Some(row) if Some(row) == expected => found += 1,
+                Some(_) => wrong.push(what),
+                None if expected.is_some() => silent.push(what),
+                None => {}
+            }
+        }
+    }
+    println!(
+        "Morning line: {standing} lines still there and {gone} gone; as it is found today {} \
+         would be lit wrongly {wrong_today:?}; found for certain {found}, not lit {} {silent:?}, \
+         lit wrongly {} {wrong:?}",
+        wrong_today.len(),
+        silent.len(),
+        wrong.len(),
+    );
+    assert!(wrong.is_empty());
+    assert!(
+        found * 4 >= standing * 3,
+        "a light that is seldom there is no use"
+    );
+}
+
+#[gpui::test]
+fn morning_leaves_identical_moved_twins_unlit(cx: &mut TestAppContext) {
+    let source = lines(0..7);
+    let at = Point::new(3, 5);
+    let spot = Spot::new(at, &text(&source, cx));
+    assert_eq!(spot.find_for_certain(&text(&source, cx)), Some(at));
+    let twins = format!("New introduction.\n\n{source}\n{source}");
+    assert!(spot.find_for_certain(&text(&twins, cx)).is_none());
+}
+
+#[gpui::test]
+fn morning_cost_of_finding_unchanged_work(cx: &mut TestAppContext) {
+    let text = text(&lines(0..15_000), cx);
+    let spot = Spot::new(Point::new(7_500, 5), &text);
+    let iterations = 1_000;
+    let start = std::time::Instant::now();
+    for _ in 0..iterations {
+        assert_eq!(spot.find_for_certain(&text), Some(Point::new(7_500, 5)));
+    }
+    println!(
+        "Morning 15,000 lines: {:?} per unchanged match",
+        start.elapsed() / iterations
+    );
+}
+
+#[gpui::test]
+async fn morning_remembers_local_typing_after_good_night(cx: &mut TestAppContext) {
+    let mut suzuri = Suzuri::new(json!({ "Note.md": lines(0..200) }), cx).await;
+    let note = suzuri.open(NOTE).await;
+    assert!(note.read_with(suzuri.window().1, |note, cx| {
+        note.note_work(cx).worked_on.is_none()
+    }));
+    note.update_in(suzuri.window().1, |note, window, cx| {
+        let text = note.buffer().read(cx).snapshot(cx);
+        note.set_evening_place(
+            Some(Spot::new(Point::new(8, 0), &text)),
+            Some("Read the margin first.".into()),
+            window,
+            cx,
+        );
+    });
+    let evening = note.read_with(suzuri.window().1, |note, cx| note.note_work(cx));
+    assert!(evening.worked_at.is_some());
+    suzuri.select(&note, Point::new(150, 4)..Point::new(150, 4));
+    note.update_in(suzuri.window().1, |note, window, cx| {
+        note.handle_input("typed ", window, cx)
+    });
+    let (typed, edit) = note.read_with(suzuri.window().1, |note, cx| {
+        let work = note.note_work(cx);
+        let text = note.buffer().read(cx).snapshot(cx);
+        assert!(work.worked_at >= evening.worked_at);
+        assert!(work.words.is_none());
+        assert_eq!(
+            work.worked_on
+                .as_ref()
+                .unwrap()
+                .find_for_certain(&text)
+                .unwrap()
+                .row,
+            150
+        );
+        (work, note.text(cx))
+    });
+    let (workspace, window) = suzuri.window();
+    let project = workspace.read_with(window, |workspace, _| workspace.project().clone());
+    note.update_in(window, |note, window, cx| {
+        workspace::Item::save(note, Default::default(), project, window, cx)
+    })
+    .await
+    .unwrap();
+    suzuri.select(&note, Point::new(20, 0)..Point::new(20, 0));
+    suzuri.scroll(&note, 10.);
+    let external = format!("One.\n\nTwo.\n\n{edit}");
+    suzuri
+        .fs()
+        .insert_file(NOTE, external.clone().into_bytes())
+        .await;
+    cx.run_until_parked();
+    note.read_with(suzuri.window().1, |note, cx| {
+        assert_eq!(note.text(cx), external)
+    });
+    drop(note);
+    suzuri.close().await;
+    let reopened = suzuri.open(NOTE).await;
+    reopened.read_with(suzuri.window().1, |note, cx| {
+        let work = note.note_work(cx);
+        assert_eq!(work, typed);
+        let text = note.buffer().read(cx).snapshot(cx);
+        assert_eq!(
+            work.worked_on.unwrap().find_for_certain(&text).unwrap().row,
+            154
+        );
+    });
+}

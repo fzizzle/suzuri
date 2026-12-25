@@ -7,7 +7,7 @@
 use std::{any::TypeId, ops::Range, sync::Arc};
 
 use editor::{
-    DisplayPoint, Editor, EditorEvent, SelectionEffects,
+    DisplayPoint, Editor, EditorEvent, SavedSheet, SelectionEffects, Spot,
     display_map::{Concealment, DisplayRow, DisplaySnapshot, ToDisplayPoint as _},
     scroll::{Autoscroll, AutoscrollStrategy},
 };
@@ -34,6 +34,10 @@ pub(crate) struct Sheet {
     /// How many rows show of the formula just above `from`, while some of
     /// them are still covered.
     pub shown_rows: Option<usize>,
+    /// A block that crosses an uncertain boundary cannot be rendered as a single widget.
+    conservative: bool,
+    /// Laid by another, such as an exam, and so not kept with the note as the reader's own.
+    is_lent: bool,
 }
 
 /// The cursor as it was put on the last piece of a note when that was
@@ -80,6 +84,23 @@ pub(crate) fn keeps_page_drawn(editor: &Editor) -> bool {
 impl Sheet {
     pub(crate) fn covers(&self, position: &Anchor, snapshot: &MultiBufferSnapshot) -> bool {
         position.to_offset(snapshot) >= self.from.to_offset(snapshot)
+    }
+
+    pub(crate) fn covers_block(
+        &self,
+        range: &Range<Anchor>,
+        snapshot: &MultiBufferSnapshot,
+    ) -> bool {
+        if self.covers(&range.start, snapshot) {
+            return true;
+        }
+        let from = self.from.to_offset(snapshot);
+        let end = range.end.to_offset(snapshot);
+        self.conservative
+            && from < end
+            && snapshot
+                .text_for_range(from..end)
+                .any(|chunk| !chunk.trim().is_empty())
     }
 
     pub(crate) fn first_covered(&self, snapshot: &MultiBufferSnapshot) -> usize {
@@ -155,6 +176,7 @@ pub(crate) fn register(
         &this,
         window,
         |editor, _, event: &EditorEvent, window, cx| match event {
+            EditorEvent::NotePlaceOpened => restore(editor, window, cx),
             EditorEvent::BufferEdited => put_sheet_away(editor, cx),
             EditorEvent::SelectionsChanged { .. } => follow_selections(editor, window, cx),
             EditorEvent::ScrollPositionChanged { .. } => leave_piece_when_scrolled(editor, cx),
@@ -208,9 +230,9 @@ pub(crate) fn register(
 
     let weak_editor = cx.weak_entity();
     subscriptions.push(
-        editor.register_action::<editor::actions::Cancel>(move |_, _, cx| {
+        editor.register_action::<editor::actions::Cancel>(move |_, window, cx| {
             let lifted = weak_editor
-                .update(cx, |editor, cx| lift_sheet(editor, cx))
+                .update(cx, |editor, cx| lift_sheet(editor, window, cx))
                 .unwrap_or(false);
             if !lifted {
                 cx.propagate();
@@ -227,7 +249,7 @@ pub(crate) fn toggle(editor: &mut Editor, window: &mut Window, cx: &mut Context<
     if page_layer::is_partly_off_page(editor) {
         return;
     }
-    if !lift_sheet(editor, cx) {
+    if !lift_sheet(editor, window, cx) {
         reading::settle_cursor(editor, window, cx);
         let cursor = editor.selections.newest_anchor().head();
         lay_sheet(editor, cursor, window, cx);
@@ -242,13 +264,13 @@ pub fn cover_below(
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
-    lift_sheet(editor, cx);
+    lift_sheet(editor, window, cx);
     lay_sheet(editor, below, window, cx);
 }
 
 /// Takes the sheet away. Returns whether there was one.
-pub fn uncover_below(editor: &mut Editor, cx: &mut Context<Editor>) -> bool {
-    lift_sheet(editor, cx)
+pub fn uncover_below(editor: &mut Editor, window: &Window, cx: &mut Context<Editor>) -> bool {
+    lift_sheet(editor, window, cx)
 }
 
 /// Covers everything after the piece that holds `below`. In a formula of
@@ -259,19 +281,31 @@ pub fn lay_sheet(
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
+    lay(editor, below, false, window, cx);
+}
+
+fn lay(
+    editor: &mut Editor,
+    below: Anchor,
+    is_lent: bool,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
     if page_layer::is_partly_off_page(editor) {
         return;
     }
-    if let Some(sheet) = sheet_below(editor, below, cx) {
+    if let Some(mut sheet) = sheet_below(editor, below, cx) {
+        sheet.is_lent = is_lent;
         let snapshot = editor.buffer().read(cx).snapshot(cx);
         let from = sheet.from.to_offset(&snapshot).0;
+        remember(editor, Some(&sheet), window, cx);
         set_sheet(editor, Some(sheet), None, cx);
         keep_selections_before(editor, from, window, cx);
     }
 }
 
 /// Shows the text at `from` at the top of the page, with the sheet on everything after the piece
-/// that holds `below`.
+/// that holds `below`. The sheet is not remembered with the note.
 pub fn show_and_cover_below(
     editor: &mut Editor,
     from: Anchor,
@@ -284,7 +318,7 @@ pub fn show_and_cover_below(
     editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
         selections.select_anchor_ranges([cursor])
     });
-    lay_sheet(editor, below, window, cx);
+    lay(editor, below, true, window, cx);
     editor.request_autoscroll(
         Autoscroll::Strategy(AutoscrollStrategy::Top, Some(from)),
         cx,
@@ -319,6 +353,8 @@ pub(crate) fn sheet_below(
     Some(Sheet {
         from: snapshot.anchor_after(MultiBufferOffset(from)),
         shown_rows,
+        conservative: false,
+        is_lent: false,
     })
 }
 
@@ -334,6 +370,7 @@ pub fn uncover_next(editor: &mut Editor, window: &mut Window, cx: &mut Context<E
     let snapshot = editor.buffer().read(cx).snapshot(cx);
     let text = snapshot.text();
     let from = sheet.from.to_offset(&snapshot).0;
+    let is_lent = sheet.is_lent;
 
     let hidden = hidden_ranges(&markers, &snapshot);
     let mut below = pieces_below(from, &text, &hidden, &markers, &snapshot);
@@ -353,6 +390,9 @@ pub fn uncover_next(editor: &mut Editor, window: &mut Window, cx: &mut Context<E
         // Uncovering a piece inside the reader's own fold shows nothing.
         let next = below.find(|piece| !is_within_any(piece, &folds));
         let Some(Range { start, end }) = next else {
+            if !is_lent {
+                remember(editor, None, window, cx);
+            }
             set_sheet(editor, None, Some(LastPiece::at_cursor(editor)), cx);
             return true;
         };
@@ -364,21 +404,29 @@ pub fn uncover_next(editor: &mut Editor, window: &mut Window, cx: &mut Context<E
     let sheet = covers_something.then(|| Sheet {
         from: snapshot.anchor_after(MultiBufferOffset(from)),
         shown_rows,
+        conservative: false,
+        is_lent,
     });
     let cursor = MultiBufferOffset(cursor);
     editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
         selections.select_ranges([cursor..cursor]);
     });
     let last_piece = sheet.is_none().then(|| LastPiece::at_cursor(editor));
+    if !is_lent {
+        remember(editor, sheet.as_ref(), window, cx);
+    }
     set_sheet(editor, sheet, last_piece, cx);
     scroll_to_piece(editor, window, cx);
     true
 }
 
 /// Uncovers the whole note. False when there is no sheet.
-pub fn lift_sheet(editor: &mut Editor, cx: &mut Context<Editor>) -> bool {
-    if sheet(editor).is_none() {
+pub fn lift_sheet(editor: &mut Editor, window: &Window, cx: &mut Context<Editor>) -> bool {
+    let Some(laid) = sheet(editor) else {
         return false;
+    };
+    if !laid.is_lent {
+        remember(editor, None, window, cx);
     }
     set_sheet(editor, None, None, cx);
     true
@@ -403,10 +451,12 @@ fn put_sheet_away(editor: &mut Editor, cx: &mut Context<Editor>) {
 /// widget stands in for is on one line in the same way.
 pub(crate) fn prepare_edit(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     follow_selections(editor, window, cx);
+    lift_sheet(editor, window, cx);
     put_sheet_away(editor, cx);
 }
 
-pub(crate) fn is_laid(editor: &Editor) -> bool {
+/// Whether a sheet is covering part of this note.
+pub fn is_laid(editor: &Editor) -> bool {
     sheet(editor).is_some()
 }
 
@@ -428,12 +478,163 @@ fn set_sheet(
         return;
     };
     addon.sheet = sheet;
+    addon.restoring_sheet = None;
     addon.last_piece = last_piece;
     addon.uncovered_piece = None;
     let markers = addon.markers.clone();
     apply_heading_line_styles(editor, markers.as_deref(), cx);
     apply_decorations(editor, cx);
     ask_again::sheet_changed(editor, cx);
+}
+
+fn remember(editor: &mut Editor, sheet: Option<&Sheet>, window: &Window, cx: &mut Context<Editor>) {
+    if sheet.is_some_and(|sheet| sheet.is_lent) {
+        return;
+    }
+    let saved = sheet.map(|sheet| {
+        let text = editor.buffer().read(cx).snapshot(cx);
+        let before_formula = sheet.shown_rows.and_then(|_| {
+            let from = sheet.from.to_offset(&text).0;
+            let markers = markers(editor)?;
+            let formula = markers.blocks.iter().find(|marker| {
+                matches!(marker.kind, BlockRenderKind::Math { .. })
+                    && marker.range.end.to_offset(&text).0 == from
+            })?;
+            Some(Spot::new(formula.range.start.to_point(&text), &text))
+        });
+        SavedSheet {
+            from: Spot::new(sheet.from.to_point(&text), &text),
+            shown_rows: sheet.shown_rows,
+            before_formula,
+        }
+    });
+    editor.remember_sheet(saved, window, cx);
+}
+
+pub(crate) fn restore(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    let Some(saved) = editor.take_opened_sheet() else {
+        return;
+    };
+    // What a layer keeps off the page is covered already, and the keys are the layer's.
+    if page_layer::is_partly_off_page(editor) {
+        return;
+    }
+    let text = editor.buffer().read(cx).snapshot(cx);
+    let known = saved.from.find_cover_boundary(&text);
+    let mut partial = None;
+    let from = if let Some(rows) = saved.shown_rows {
+        let before = saved.before_formula.as_ref();
+        let start = before.and_then(|spot| spot.find_cover_boundary(&text));
+        if let Some((start, end)) = start.zip(known) {
+            partial = Some((
+                text.anchor_before(start),
+                Sheet {
+                    from: text.anchor_after(end),
+                    shown_rows: Some(rows),
+                    conservative: false,
+                    is_lent: false,
+                },
+            ));
+        }
+        start.or_else(|| before.and_then(|spot| spot.known_line_above(&text)))
+    } else {
+        known.or_else(|| saved.from.known_line_above(&text))
+    };
+    let from = from.map(|point| point.to_offset(&text).0);
+    let from = match from {
+        Some(0) if partial.is_some() => {
+            // A formula may be the very first piece. Leave its opening character visible
+            // while the saved rows are being typeset, with the derivation itself covered.
+            text.chars_at(MultiBufferOffset(0))
+                .next()
+                .map(char::len_utf8)
+        }
+        None | Some(0) => first_piece_end(&text.text()),
+        boundary => boundary,
+    };
+    let Some(from) = from.filter(|from| {
+        partial.is_some()
+            || text
+                .chars_at(MultiBufferOffset(*from))
+                .any(|ch| !ch.is_whitespace())
+    }) else {
+        return;
+    };
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.sheet = Some(conservative_sheet(from, &text));
+        addon.restoring_sheet = partial;
+    }
+    finish_restore(editor, cx);
+    apply_decorations(editor, cx);
+    let through = sheet(editor).map_or(from, |sheet| sheet.first_covered(&text));
+    if editor
+        .addon::<LivePreviewAddon>()
+        .is_some_and(|addon| addon.restoring_sheet.is_none())
+    {
+        keep_selections_before(editor, through, window, cx);
+    }
+}
+
+fn conservative_sheet(from: usize, text: &MultiBufferSnapshot) -> Sheet {
+    Sheet {
+        from: text.anchor_after(MultiBufferOffset(from)),
+        shown_rows: None,
+        conservative: true,
+        is_lent: false,
+    }
+}
+
+fn first_piece_end(text: &str) -> Option<usize> {
+    use pulldown_cmark::{Event, Options, Parser, Tag};
+
+    // The fallback is needed before the note's syntax tree or preview is ready.
+    let body = crate::without_properties(text);
+    let options = Options::ENABLE_TABLES | Options::ENABLE_MATH;
+    let mut pieces = Parser::new_ext(body, options)
+        .into_offset_iter()
+        .filter_map(|(event, range)| match event {
+            Event::Start(Tag::List(_)) => None,
+            Event::Start(Tag::HtmlBlock)
+                if body[range.clone()].trim_start().starts_with("<!--") =>
+            {
+                None
+            }
+            Event::Start(_) | Event::Rule => Some(range),
+            _ => None,
+        });
+    let first = pieces.next()?;
+    pieces.find(|piece| piece.start >= first.end)?;
+    let first = text.len() - body.len() + first.end;
+    Some(text[..first].trim_end().len())
+}
+
+/// Keeps the derivation covered until live preview can safely render the saved rows.
+pub(crate) fn finish_restore(editor: &mut Editor, cx: &mut Context<Editor>) {
+    let Some(markers) = markers(editor) else {
+        return;
+    };
+    let Some((start, partial)) = editor
+        .addon_mut::<LivePreviewAddon>()
+        .and_then(|addon| addon.restoring_sheet.take())
+    else {
+        return;
+    };
+    let text = editor.buffer().read(cx).snapshot(cx);
+    let from = partial.first_covered(&text);
+    let start = start.to_offset(&text);
+    let proven = markers.blocks.iter().any(|marker| {
+        marker.range.start.to_offset(&text) == start
+            && marker.range.end.to_offset(&text).0 == from
+            && !marker.held
+            && partial.covered_math(marker, &text, cx).is_some()
+    });
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        if proven {
+            addon.sheet = Some(partial);
+        } else if start.0 == 0 {
+            addon.sheet = first_piece_end(&text.text()).map(|from| conservative_sheet(from, &text));
+        }
+    }
 }
 
 /// What live preview hides.
@@ -506,8 +707,12 @@ fn follow_selections(editor: &mut Editor, window: &mut Window, cx: &mut Context<
     let Some(sheet) = sheet(editor) else {
         return;
     };
-    // The mouse is still down.
-    if editor.selections.pending_anchor().is_some() {
+    // Initial cursor restoration must not lift a provisional cover.
+    if editor
+        .addon::<LivePreviewAddon>()
+        .is_some_and(|addon| addon.restoring_sheet.is_some())
+        || editor.selections.pending_anchor().is_some()
+    {
         return;
     }
     let snapshot = editor.buffer().read(cx).snapshot(cx);
@@ -537,7 +742,7 @@ fn follow_selections(editor: &mut Editor, window: &mut Window, cx: &mut Context<
             covered.contains(&start) || covered_rows.contains(&start)
         });
     if jumped {
-        lift_sheet(editor, cx);
+        lift_sheet(editor, window, cx);
     } else {
         keep_selections_before(editor, from.0, window, cx);
     }

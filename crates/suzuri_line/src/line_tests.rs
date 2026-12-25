@@ -510,13 +510,13 @@ async fn test_without_motion_all_is_there_at_once(cx: &mut TestAppContext) {
 
 /// Keeps the question of the note about pipes off its page, as an exam does, or gives it back.
 fn keep_off(note: &Entity<Editor>, is_kept: bool, cx: &mut VisualTestContext) {
-    note.update(cx, |note, cx| {
+    note.update_in(cx, |note, window, cx| {
         let snapshot = note.buffer().read(cx).snapshot(cx);
         let from = snapshot.text().find("Is the flow").expect("the question");
         let ranges = is_kept.then(|| {
             snapshot.anchor_before(MultiBufferOffset(from))..snapshot.anchor_after(snapshot.len())
         });
-        hide_on_page(note, ranges.into_iter().collect(), cx);
+        hide_on_page(note, ranges.into_iter().collect(), window, cx);
     });
     wait(100, cx);
 }

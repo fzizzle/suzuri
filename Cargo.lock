@@ -11147,6 +11147,7 @@ dependencies = [
  "serde",
  "serde_json",
  "settings",
+ "strum 0.28.0",
  "suzuri_recovery",
  "tempfile",
  "text",
@@ -18851,6 +18852,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "suzuri_evening"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "assets",
+ "chrono",
+ "command_palette_hooks",
+ "db",
+ "editor",
+ "fs",
+ "gpui",
+ "gpui_platform",
+ "grammars",
+ "language",
+ "markdown_live_preview",
+ "menu",
+ "multi_buffer",
+ "paths",
+ "project",
+ "serde_json",
+ "settings",
+ "tempfile",
+ "theme",
+ "theme_settings",
+ "tree-sitter-md",
+ "util",
+ "workspace",
+ "zed_actions",
+ "zlog",
+]
+
+[[package]]
 name = "suzuri_line"
 version = "0.1.0"
 dependencies = [
@@ -24585,6 +24618,7 @@ dependencies = [
  "snippets_ui",
  "suzuri_clock",
  "suzuri_disk_changes",
+ "suzuri_evening",
  "suzuri_line",
  "suzuri_lines",
  "suzuri_migration",

@@ -848,7 +848,7 @@ impl Stand {
         if !is_unchanged {
             self.editor
                 .update(cx, |editor, cx| {
-                    lift_sheet(editor, cx);
+                    lift_sheet(editor, window, cx);
                     if let Some(place) = last_shown.filter(|_| !(is_done && self.is_last)) {
                         let below = anchor(editor, place, cx);
                         lay_sheet(editor, below, window, cx);

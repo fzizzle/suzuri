@@ -1046,14 +1046,14 @@ async fn test_a_layer_can_keep_a_part_of_the_note_off_the_page(cx: &mut TestAppC
     assert!(body.contains("Why") && body.contains("It loses heat."));
 
     let hide = |ranges: &[Range<usize>], cx: &mut EditorTestContext| {
-        cx.update_editor(|editor, _, cx| {
+        cx.update_editor(|editor, window, cx| {
             let snapshot = editor.buffer().read(cx).snapshot(cx);
             let anchors = |range: &Range<usize>| {
                 snapshot.anchor_before(MultiBufferOffset(range.start))
                     ..snapshot.anchor_after(MultiBufferOffset(range.end))
             };
             let hidden = ranges.iter().map(anchors).collect();
-            crate::hide_on_page(editor, hidden, cx);
+            crate::hide_on_page(editor, hidden, window, cx);
         });
         draw(cx);
     };

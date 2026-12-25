@@ -6,6 +6,7 @@ use std::borrow::Cow;
 
 use editor::{SoftWrap, TextOverlayContext};
 use gpui::{Bounds, canvas, px};
+use strum::EnumCount as _;
 
 use super::*;
 use math_rows::InlineMath;
@@ -14,7 +15,7 @@ use reading::{measures::Measures, page::Look};
 
 /// Whose layer it is. Each owner has one place on a note, and the layers lie
 /// over each other in this order, the lowest first.
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, strum::EnumCount)]
 pub enum LayerOwner {
     /// The sheet of paper with the line that is typed on it.
     Lines,
@@ -24,13 +25,15 @@ pub enum LayerOwner {
     Exam,
     /// The stand: one step at a time over the note.
     Stand,
-    /// The voice mode, on top.
+    /// The voice mode, below Evening.
     Voice,
+    /// Good Night, on top.
+    Evening,
 }
 
 /// The layers of a note, each in the place of its owner.
 #[derive(Clone, Default)]
-pub(crate) struct PageLayers([Option<Rc<dyn PageLayer>>; 5]);
+pub(crate) struct PageLayers([Option<Rc<dyn PageLayer>>; LayerOwner::COUNT]);
 
 impl PageLayers {
     pub(crate) fn is_none(&self) -> bool {
@@ -134,7 +137,12 @@ pub fn dismiss_page_layer(
 /// Keeps `ranges` off the page until the next call, for a layer that shows only a part of the
 /// note. The text, its folds and what is saved stay as they are. A sheet on the page is lifted,
 /// since it would cover the part that shows.
-pub fn hide_on_page(editor: &mut Editor, ranges: Vec<Range<Anchor>>, cx: &mut Context<Editor>) {
+pub fn hide_on_page(
+    editor: &mut Editor,
+    ranges: Vec<Range<Anchor>>,
+    window: &Window,
+    cx: &mut Context<Editor>,
+) {
     let Some(addon) = editor
         .addon_mut::<LivePreviewAddon>()
         .filter(|addon| addon.callout.is_none() && addon.hidden_by_layer != ranges)
@@ -143,7 +151,7 @@ pub fn hide_on_page(editor: &mut Editor, ranges: Vec<Range<Anchor>>, cx: &mut Co
     };
     addon.hidden_by_layer = ranges;
     let markers = addon.markers.clone();
-    sheet::lift_sheet(editor, cx);
+    sheet::lift_sheet(editor, window, cx);
     apply_heading_line_styles(editor, markers.as_deref(), cx);
     apply_decorations(editor, cx);
     cx.notify();

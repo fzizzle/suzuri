@@ -394,8 +394,8 @@ impl Lines {
             match self.next.clone() {
                 Some(next) => self.go_to(next, false, cx),
                 None => {
-                    self.move_sheet(window, cx, |note, _, cx| {
-                        lift_sheet(note, cx);
+                    self.move_sheet(window, cx, |note, window, cx| {
+                        lift_sheet(note, window, cx);
                     });
                     self.focus_note(window, cx);
                     self.put_paper_away(cx);
@@ -494,8 +494,8 @@ impl Lines {
         };
         self.focus_note(window, cx);
         self.put_paper_away(cx);
-        self.move_sheet(window, cx, |note, _, cx| {
-            lift_sheet(note, cx);
+        self.move_sheet(window, cx, |note, window, cx| {
+            lift_sheet(note, window, cx);
         });
         self.lifted = Some(lifted);
         self.show_layer(cx);

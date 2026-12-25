@@ -220,6 +220,7 @@ suzuri_stand.workspace = true
 suzuri_study.workspace = true
 suzuri_sync.workspace = true
 suzuri_update.workspace = true
+suzuri_evening.workspace = true
 suzuri_voice_ui.workspace = true
 svg_preview.workspace = true
 sysinfo.workspace = true

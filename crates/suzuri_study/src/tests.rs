@@ -1178,16 +1178,16 @@ async fn the_look_opens_on_nothing_under_a_sheet_or_kept_off_the_page(cx: &mut T
     desk.draw();
     assert!(!looks(&mut desk), "under a sheet");
 
-    desk.cx.update(|_, cx| {
+    desk.cx.update(|window, cx| {
         editor.update(cx, |editor, cx| {
-            lift_sheet(editor, cx);
+            lift_sheet(editor, window, cx);
             let snapshot = editor.buffer().read(cx).snapshot(cx);
             let text = snapshot.text();
             let from = text.find("$$").expect("a formula");
             let to = text.find("Take $a$").expect("the line after it");
             let formula = snapshot.anchor_before(MultiBufferOffset(from))
                 ..snapshot.anchor_after(MultiBufferOffset(to));
-            hide_on_page(editor, vec![formula], cx);
+            hide_on_page(editor, vec![formula], window, cx);
         })
     });
     desk.draw();

@@ -598,7 +598,7 @@ impl TheLine {
         } else if deed == Deed::Uncover {
             if let Some(page) = &self.page {
                 page.note.update(cx, |note, cx| {
-                    uncover_below(note, cx);
+                    uncover_below(note, window, cx);
                 });
             }
             self.leave(window, cx);

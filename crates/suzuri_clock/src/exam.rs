@@ -349,7 +349,7 @@ fn show(editor: &mut Editor, from_its_top: bool, window: &mut Window, cx: &mut C
                 ..snapshot.anchor_after(MultiBufferOffset(range.end))
         })
         .collect();
-    hide_on_page(editor, hidden, cx);
+    hide_on_page(editor, hidden, window, cx);
     hang_layer(editor, cx);
     if from_its_top {
         editor.leave_opened_place();
@@ -493,7 +493,7 @@ fn end(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     };
     forget_under_way(editor, cx);
     set_page_layer(editor, LayerOwner::Exam, None, cx);
-    hide_on_page(editor, Vec::new(), cx);
+    hide_on_page(editor, Vec::new(), window, cx);
     exam.place_before.restore(editor, window, cx);
 }
 
@@ -832,7 +832,7 @@ fn follow(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
             show(editor, true, window, cx);
         } else {
             set_page_layer(editor, LayerOwner::Exam, None, cx);
-            hide_on_page(editor, Vec::new(), cx);
+            hide_on_page(editor, Vec::new(), window, cx);
         }
     }
     let has_come_back = editor

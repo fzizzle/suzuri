@@ -7,7 +7,12 @@ mod store;
 #[cfg(test)]
 mod tests;
 
-use std::{cmp::Reverse, future::Future, mem, time::Duration};
+use std::{
+    cmp::Reverse,
+    future::Future,
+    mem,
+    time::{Duration, SystemTime},
+};
 
 use anyhow::Result;
 use collections::HashMap;
@@ -21,7 +26,7 @@ use util::ResultExt as _;
 use workspace::{ItemId, WorkspaceId, WorkspaceSettings};
 
 use crate::{
-    DisplayPoint, Editor, RowExt as _, SelectionEffects, SelectionHistoryMode,
+    DisplayPoint, Editor, EditorEvent, RowExt as _, SelectionEffects, SelectionHistoryMode,
     display_map::{DisplayRow, DisplaySnapshot, ToDisplayPoint as _},
     scroll::{ScrollAnchor, ScrollOffset, WasScrolled},
 };
@@ -59,6 +64,36 @@ struct NotePlace {
     /// The other end of what is selected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     selected_from: Option<Spot>,
+    #[serde(flatten)]
+    marks: PageMarks,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct PageMarks {
+    #[serde(flatten)]
+    work: NoteWork,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sheet: Option<SavedSheet>,
+}
+
+/// The last line worked on and anything deliberately left there for the next opening.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct NoteWork {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worked_on: Option<Spot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worked_at: Option<SystemTime>,
+}
+
+/// The last visible piece and any visible rows of the formula at its foot.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedSheet {
+    pub from: Spot,
+    pub shown_rows: Option<usize>,
+    /// A boundary before the whole formula, safe even without the preview.
+    pub before_formula: Option<Spot>,
 }
 
 /// What a `ScrollAnchor` says, with text in place of the anchor.
@@ -76,7 +111,7 @@ struct TopOfScreen {
 
 /// A position in a text that can change.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-struct Spot {
+pub struct Spot {
     row: u32,
     column: u32,
     /// The line itself and some around it: how many rows below this one, and a hash of the text.
@@ -85,7 +120,7 @@ struct Spot {
 }
 
 impl Spot {
-    fn new(position: Point, text: &MultiBufferSnapshot) -> Self {
+    pub fn new(position: Point, text: &MultiBufferSnapshot) -> Self {
         let line = |row: u32| Some((row as i32 - position.row as i32, line_hash(row, text)?));
         let above = position.row.saturating_sub(FARTHEST_NEIGHBOR)..position.row;
         let last_below = text.max_row().0.min(position.row + FARTHEST_NEIGHBOR);
@@ -105,28 +140,153 @@ impl Spot {
     }
 
     /// `None` when the text has become so different that there is nothing to go by.
-    fn find(&self, text: &MultiBufferSnapshot) -> Option<Point> {
+    pub fn find(&self, text: &MultiBufferSnapshot) -> Option<Point> {
         let row = self.moved_to(text).unwrap_or(self.row);
         (row <= text.max_row().0).then(|| text.clip_point(Point::new(row, self.column), Bias::Left))
     }
 
-    /// The row it is in now, or `None` when it is where it was or nothing of it is left.
-    fn moved_to(&self, text: &MultiBufferSnapshot) -> Option<u32> {
-        let last_row = text.max_row().0;
-        let is_there = self.lines.iter().all(|(below, hash)| {
+    /// Finds a place for a visual cue only with enough surviving context to identify its line.
+    pub fn find_for_certain(&self, text: &MultiBufferSnapshot) -> Option<Point> {
+        let row = if self.lines_match_at(self.row, text) {
             self.row
-                .checked_add_signed(*below)
-                .filter(|row| *row <= last_row)
+        } else {
+            let votes = self.votes(text);
+            let (&row, &count) = votes.iter().max_by_key(|(_, count)| *count)?;
+            if votes
+                .values()
+                .filter(|votes| **votes == count)
+                .nth(1)
+                .is_some()
+            {
+                return None;
+            }
+            row
+        };
+        let stands = |(below, hash): &(i32, u32)| {
+            row.checked_add_signed(*below)
+                .filter(|row| *row <= text.max_row().0)
                 .and_then(|row| line_hash(row, text))
                 == Some(*hash)
+        };
+        let own = self.lines.iter().find(|(below, _)| *below == 0);
+        let around = self.lines.iter().filter(|(below, _)| *below != 0);
+        let certain = if own.is_some_and(stands) {
+            let count = around.clone().count();
+            around.filter(|line| stands(line)).count() * 2 >= count
+        } else {
+            let above = around.clone().find(|(below, _)| *below < 0);
+            let below = around.clone().find(|(below, _)| *below > 0);
+            above.is_some_and(stands)
+                && below.is_some_and(stands)
+                && row <= text.max_row().0
+                && text
+                    .text_for_range(
+                        Point::new(row, 0)..Point::new(row, text.line_len(MultiBufferRow(row))),
+                    )
+                    .any(|chunk| !chunk.trim().is_empty())
+        };
+        certain.then(|| text.clip_point(Point::new(row, self.column), Bias::Left))
+    }
+
+    /// One exact line can carry the words without being a reliable destination for a light.
+    pub fn same_line_at(&self, at: Point, text: &MultiBufferSnapshot) -> bool {
+        let Some((_, hash)) = self.lines.iter().find(|(below, _)| *below == 0) else {
+            return false;
+        };
+        if text.len().0 > LONGEST_SEARCHED || line_hash(at.row, text) != Some(*hash) {
+            return false;
+        }
+        let neighbor_stands = self.lines.iter().any(|(below, hash)| {
+            *below != 0
+                && at
+                    .row
+                    .checked_add_signed(*below)
+                    .filter(|row| *row <= text.max_row().0)
+                    .and_then(|row| line_hash(row, text))
+                    == Some(*hash)
         });
-        if is_there || text.len().0 > LONGEST_SEARCHED {
+        if !neighbor_stands {
+            return false;
+        }
+        let mut repeated = false;
+        for_each_line(text, |row, known| {
+            repeated |= row != at.row && known == *hash
+        });
+        !repeated
+    }
+
+    /// Finds the precise boundary of a saved cover, falling back when its line was replaced.
+    pub fn find_cover_boundary(&self, text: &MultiBufferSnapshot) -> Option<Point> {
+        if self.row <= text.max_row().0
+            && !self.lines.is_empty()
+            && self.lines_match_at(self.row, text)
+            && self.column <= text.line_len(MultiBufferRow(self.row))
+        {
+            return Some(text.clip_point(Point::new(self.row, self.column), Bias::Left));
+        }
+        let point = self.find_for_certain(text)?;
+        let own = self.lines.iter().find(|(below, _)| *below == 0);
+        let same = if let Some((_, hash)) = own {
+            line_hash(point.row, text) == Some(*hash)
+        } else {
+            // Formula delimiters have too few letters to contribute a hash.
+            self.lines_match_at(point.row, text)
+                && self.column <= text.line_len(MultiBufferRow(point.row))
+        };
+        same.then_some(point)
+    }
+
+    /// The nearest surviving line from before this spot. A repeated line is unsafe as a cover.
+    pub fn known_line_above(&self, text: &MultiBufferSnapshot) -> Option<Point> {
+        if text.len().0 > LONGEST_SEARCHED {
             return None;
         }
+        let mut matches = [None; NEIGHBORS];
+        let mut repeated = [false; NEIGHBORS];
+        let above = self.lines.iter().filter(|(below, _)| *below < 0);
+        for_each_line(text, |row, hash| {
+            for (index, (_, original)) in above.clone().enumerate() {
+                if hash == *original {
+                    repeated[index] |= matches[index].replace(row).is_some();
+                }
+            }
+        });
+        matches
+            .into_iter()
+            .zip(repeated)
+            .find_map(|(row, repeated)| {
+                let row = row.filter(|_| !repeated)?;
+                Some(Point::new(row, text.line_len(MultiBufferRow(row))))
+            })
+    }
 
+    fn lines_match_at(&self, at: u32, text: &MultiBufferSnapshot) -> bool {
+        self.lines.iter().all(|(below, hash)| {
+            at.checked_add_signed(*below)
+                .filter(|row| *row <= text.max_row().0)
+                .and_then(|row| line_hash(row, text))
+                == Some(*hash)
+        })
+    }
+
+    /// The row it is in now, or `None` when it is where it was or nothing of it is left.
+    fn moved_to(&self, text: &MultiBufferSnapshot) -> Option<u32> {
+        if self.lines_match_at(self.row, text) {
+            return None;
+        }
+        self.votes(text)
+            .into_iter()
+            .max_by_key(|(row, votes)| (*votes, Reverse((row.abs_diff(self.row), *row))))
+            .map(|(row, _)| row)
+    }
+
+    fn votes(&self, text: &MultiBufferSnapshot) -> HashMap<u32, usize> {
+        let mut votes = HashMap::default();
+        if text.len().0 > LONGEST_SEARCHED {
+            return votes;
+        }
         // Every line that is still in the note says where the spot would be. The line itself
         // counts as much as all on one side of it.
-        let mut votes = HashMap::<u32, usize>::default();
         for_each_line(text, |row, hash| {
             for (below, _) in self.lines.iter().filter(|(_, line)| *line == hash) {
                 if let Some(row) = row.checked_add_signed(-below) {
@@ -135,9 +295,6 @@ impl Spot {
             }
         });
         votes
-            .into_iter()
-            .max_by_key(|(row, votes)| (*votes, Reverse((row.abs_diff(self.row), *row))))
-            .map(|(row, _)| row)
     }
 }
 
@@ -224,6 +381,7 @@ pub(crate) struct PlaceMemory {
     known: Option<NotePlace>,
     has_moved: bool,
     save_soon: Option<Task<()>>,
+    opened: Option<PageMarks>,
 }
 
 impl Editor {
@@ -249,10 +407,18 @@ impl Editor {
     /// Opens a note where it was left, whichever way it is opened. What leads to a place of its
     /// own, such as a link to a heading, scrolls there afterwards.
     pub(crate) fn open_note_at_kept_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(path) = self.note_path(cx)
-            && let Some(place) = store::place_of_note(&path, cx)
-        {
+        let Some(path) = self.note_path(cx) else {
+            return;
+        };
+        let staged = store::staged_marks(&path, cx).cloned();
+        if let Some(mut place) = store::place_of_note(&path, cx) {
+            if let Some(staged) = staged {
+                place.marks = staged;
+            }
             self.open_at(place, window, cx);
+        } else if let Some(staged) = staged {
+            self.place.opened = Some(staged);
+            cx.emit(EditorEvent::NotePlaceOpened);
         }
     }
 
@@ -264,7 +430,10 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(place) = store::place_of_tab(item_id, workspace_id, cx) {
+        if let Some(mut place) = store::place_of_tab(item_id, workspace_id, cx) {
+            if let Some(latest) = self.page_marks(cx) {
+                place.marks = latest;
+            }
             self.open_at(place, window, cx);
         } else if self.scroll_position(cx).y == 0. {
             self.open_note_at_kept_place(window, cx);
@@ -309,7 +478,9 @@ impl Editor {
         let scroll = opened_at.map_or_else(ScrollAnchor::new, |opened_at| opened_at.scroll);
         self.set_scroll_anchor(scroll, window, cx);
         self.scroll_manager.opened_at = opened_at;
+        self.place.opened = Some(place.marks.clone());
         self.place.known = Some(place);
+        cx.emit(EditorEvent::NotePlaceOpened);
     }
 
     /// The text the note was opened at, or `None` once somebody has moved the page. A widget is
@@ -396,6 +567,130 @@ impl Editor {
         was_scrolled
     }
 
+    /// The line and words last left in the note, including work from another tab.
+    pub fn evening_place(&self, cx: &App) -> (Option<Spot>, Option<String>) {
+        let work = self.note_work(cx);
+        (work.worked_on, work.words)
+    }
+
+    pub fn note_work(&self, cx: &App) -> NoteWork {
+        self.page_marks(cx).unwrap_or_default().work
+    }
+
+    pub fn take_opened_work(&mut self) -> Option<NoteWork> {
+        let work = &mut self.place.opened.as_mut()?.work;
+        work.worked_on.as_ref()?;
+        Some(mem::take(work))
+    }
+
+    pub fn take_opened_sheet(&mut self) -> Option<SavedSheet> {
+        self.place.opened.as_mut()?.sheet.take()
+    }
+
+    fn page_marks(&self, cx: &App) -> Option<PageMarks> {
+        if let Some(path) = self.note_path(cx) {
+            if let Some(marks) = store::staged_marks(&path, cx) {
+                return Some(marks.clone());
+            }
+            if let Some(place) = store::place_of_note(&path, cx) {
+                return Some(place.marks);
+            }
+        }
+        self.place.known.as_ref().map(|place| place.marks.clone())
+    }
+
+    pub fn set_evening_place(
+        &mut self,
+        worked_on: Option<Spot>,
+        words: Option<String>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_note_work(
+            NoteWork {
+                worked_at: worked_on.as_ref().map(|_| SystemTime::now()),
+                worked_on,
+                words: words.filter(|words| !words.trim().is_empty()),
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Replaces the work without a scroll debounce. Also used to undo a tentative Good Night.
+    pub fn set_note_work(&mut self, work: NoteWork, window: &Window, cx: &mut Context<Self>) {
+        self.place.save_soon.take();
+        let first_text = self.first_text_on_screen(window, cx);
+        let mut place = self.current_place(first_text, cx);
+        place.marks.work = work;
+        self.place.known = Some(place);
+        self.place.has_moved = false;
+        if self.keeps_place(cx) {
+            self.write_place(cx);
+        }
+    }
+
+    pub fn take_evening_words(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let mut work = self.note_work(cx);
+        let words = work.words.take()?;
+        self.set_note_work(work, window, cx);
+        Some(words)
+    }
+
+    pub fn remember_sheet(
+        &mut self,
+        sheet: Option<SavedSheet>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.keeps_place(cx) {
+            return;
+        }
+        let first_text = self.first_text_on_screen(window, cx);
+        let mut place = self.current_place(first_text, cx);
+        place.marks.sheet = sheet;
+        self.place.known = Some(place);
+        self.place.has_moved = false;
+        self.place.save_soon.take();
+        self.write_place(cx);
+    }
+
+    pub(crate) fn typed_in_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.keeps_place(cx) {
+            return;
+        }
+        let Some(path) = self.note_path(cx) else {
+            return;
+        };
+        let is_markdown = self
+            .buffer
+            .read(cx)
+            .as_singleton()
+            .and_then(|buffer| buffer.read(cx).language())
+            .is_some_and(|language| language.name().as_ref() == "Markdown")
+            || std::path::Path::new(&path).extension().is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown")
+            });
+        if !is_markdown {
+            return;
+        }
+        let map = self.display_snapshot(cx);
+        let cursor = self.selections.newest::<Point>(&map).head();
+        let mut marks = self.page_marks(cx).unwrap_or_default();
+        marks.work = NoteWork {
+            worked_on: Some(Spot::new(cursor, map.buffer_snapshot())),
+            words: None,
+            worked_at: Some(SystemTime::now()),
+        };
+        store::stage_marks(path, marks, cx);
+        self.place.save_soon.take();
+        self.place_changed(window, cx);
+    }
+
     /// Call it when the student has scrolled or moved the cursor.
     pub(crate) fn place_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.keeps_place(cx) {
@@ -424,6 +719,10 @@ impl Editor {
         if !self.take_place(first_text, cx) {
             return;
         }
+        self.write_place(cx);
+    }
+
+    fn write_place(&self, cx: &mut Context<Self>) {
         self.write_place_of_note(cx).detach();
         if let Some(workspace_id) = self.workspace_serialization_id(cx)
             && let Some(place) = &self.place.known
@@ -463,7 +762,13 @@ impl Editor {
             has_moved &= self.take_place(None, cx);
             self.place.has_moved = self.place.save_soon.is_some();
         }
-        let write_note = has_moved.then(|| self.write_place_of_note(cx));
+        let write_note = if has_moved {
+            Some(self.write_place_of_note(cx))
+        } else {
+            // Enter can have queued the write just before the window asked to close.
+            self.note_path(cx)
+                .and_then(|path| store::flush_place_of_note(path, cx))
+        };
         let place = self.place.known.as_ref()?;
         let write_tab = store::write_place_of_tab(item_id, workspace_id, place, cx);
         Some(async move {
@@ -512,18 +817,21 @@ impl Editor {
                 })
             }
         };
+        let marks = self.page_marks(cx).unwrap_or_default();
         let selection = self.selections.newest::<Point>(&map);
         if let Some(cursor) = self.cursor_for_page(selection.head(), scrolled, &map) {
             return NotePlace {
                 top,
                 cursor: Spot::new(cursor, text),
                 selected_from: None,
+                marks,
             };
         }
         NotePlace {
             top,
             cursor: Spot::new(selection.head(), text),
             selected_from: (!selection.is_empty()).then(|| Spot::new(selection.tail(), text)),
+            marks,
         }
     }
 

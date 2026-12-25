@@ -1,0 +1,672 @@
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+use editor::{Editor, TextOverlayContext, display_map::ToDisplayPoint as _};
+use gpui::{
+    AnyElement, App, AvailableSpace, BorderStyle, Bounds, ContentMask, DispatchPhase, Entity, Font,
+    FontStyle, Hsla, InteractiveElement as _, IntoElement as _, MouseDownEvent, ParentElement as _,
+    Pixels, Point, ScrollEvent, SharedString, Size, Styled as _, Subscription, TextAlign, TextRun,
+    Window, WrappedLine, canvas, div, fill, linear_color_stop, linear_gradient, point, px, quad,
+    size, transparent_black,
+};
+use markdown_live_preview::{
+    LayerElements, PageLayer, Thing, TintedBox, evening_line_bounds, sheet_is_laid, text_column,
+    text_font, tinted_boxes,
+};
+use multi_buffer::ToOffset as _;
+use theme::ActiveTheme as _;
+use util::ResultExt as _;
+
+const GAP: Pixels = px(10.);
+const INSET: Pixels = px(3.);
+const BAND_FADE: Pixels = px(40.);
+const CORNER: Pixels = px(16.);
+
+#[derive(Clone, Copy)]
+pub(super) enum Scene {
+    Ask,
+    Wash {
+        pen: f32,
+        dusk: f32,
+        cross_fade: bool,
+    },
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Placement {
+    pub(super) page: Bounds<Pixels>,
+    pub(super) line: Bounds<Pixels>,
+    pub(super) field: Bounds<Pixels>,
+    column_left: Pixels,
+    ground: Hsla,
+    tint: Option<TintedBox>,
+    has_sheet: bool,
+}
+
+impl Placement {
+    pub(super) fn pen(self) -> Bounds<Pixels> {
+        let end = self.line.left() - px(10.);
+        let length = px(21.).min((end - self.page.left() + px(12.)).max(px(8.)));
+        Bounds::new(
+            point(end - length, self.line.bottom()),
+            size(length, px(2.)),
+        )
+    }
+
+    fn patch(self, words: Bounds<Pixels>, window: &Window) -> Bounds<Pixels> {
+        let light = self.line.union(&self.pen()).union(&words);
+        let patch = box_at(
+            light.left() - px(28.),
+            light.top() - px(18.),
+            light.right() + px(28.),
+            light.bottom() + px(18.),
+        );
+        snap(patch.intersect(&self.page), window)
+    }
+}
+
+pub(super) struct Paper {
+    line: Thing,
+    line_removed: Cell<bool>,
+    place: Cell<Option<Placement>>,
+    boxes: RefCell<Vec<TintedBox>>,
+    pen_from: Cell<Option<Point<Pixels>>>,
+    face: RefCell<Option<(Font, Pixels)>>,
+    tried_scroll: Cell<Option<Size<Pixels>>>,
+    active: Rc<Cell<bool>>,
+    original_scroll: Point<f64>,
+    resting_words: Rc<RefCell<Option<SharedString>>>,
+    dawn_keys: RefCell<Option<Subscription>>,
+}
+
+impl Paper {
+    pub fn new(line: Thing, original_scroll: Point<f64>) -> Self {
+        Self {
+            line,
+            line_removed: Cell::new(false),
+            place: Cell::new(None),
+            boxes: RefCell::default(),
+            pen_from: Cell::new(None),
+            face: RefCell::default(),
+            tried_scroll: Cell::new(None),
+            active: Rc::new(Cell::new(true)),
+            original_scroll,
+            resting_words: Rc::default(),
+            dawn_keys: RefCell::default(),
+        }
+    }
+
+    pub fn stop(&self) {
+        self.active.set(false);
+    }
+
+    pub fn line(&self) -> Option<&Thing> {
+        (!self.line_removed.get()).then_some(&self.line)
+    }
+
+    pub fn note_edited(&self, note: &Entity<Editor>, cx: &App) {
+        self.tried_scroll.set(None);
+        let text = note.read(cx).buffer().read(cx).snapshot(cx);
+        let range = &self.line.range;
+        let start = range.start.to_offset(&text);
+        let end = range.end.to_offset(&text);
+        if start >= end
+            || (!range.start.is_valid(&text) && !range.end.is_valid(&text))
+            || text
+                .text_for_range(start..end)
+                .all(|part| part.trim().is_empty())
+        {
+            self.line_removed.set(true);
+            self.place.set(None);
+        }
+    }
+
+    pub fn put_page_back(
+        &self,
+        note: &mut Editor,
+        window: &mut Window,
+        cx: &mut gpui::Context<Editor>,
+    ) {
+        if self.tried_scroll.get().is_some() {
+            note.set_scroll_position(self.original_scroll, window, cx);
+        }
+    }
+
+    pub fn leave_words(&self, words: SharedString, window: &Window, cx: &mut App) {
+        self.stop();
+        self.resting_words.replace(Some(words));
+        let words = Rc::downgrade(&self.resting_words);
+        let id = window.window_handle();
+        self.dawn_keys
+            .replace(Some(cx.intercept_keystrokes(move |_, window, _| {
+                if window.window_handle() == id
+                    && let Some(words) = words.upgrade()
+                    && words.take().is_some()
+                {
+                    window.refresh();
+                }
+            })));
+    }
+
+    pub fn prepaint(
+        &self,
+        scene: Scene,
+        words: SharedString,
+        input: Option<Entity<Editor>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Frame {
+        let viewport = Bounds::new(Point::default(), window.viewport_size());
+        let colors = cx.theme().colors();
+        let ground = colors.editor_background;
+        let ink = colors.editor_foreground;
+        let accent = colors.text_accent;
+        let mut frame = Frame {
+            scene,
+            viewport,
+            place: None,
+            ground,
+            boxes: self.boxes.borrow().clone(),
+            night: night_ground(ground, ink),
+            light_page: ground.l > ink.l,
+            accent,
+            field: None,
+            words: Words::default(),
+            pen_from: self.pen_from.get(),
+        };
+        if let Some(mut place) = self.place.get()
+            && let Some((font, font_size)) = self.face.borrow().clone()
+        {
+            if let Some(input) = input {
+                let mut field = div()
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .occlude()
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(input.clone())
+                    .into_any_element();
+                place.field.size.height = field
+                    .layout_as_root(
+                        size(
+                            AvailableSpace::Definite(place.field.size.width),
+                            AvailableSpace::MaxContent,
+                        ),
+                        window,
+                        cx,
+                    )
+                    .height;
+                field.prepaint_at(place.field.origin, window, cx);
+                if let Some(text) = input.read(cx).drawn_text() {
+                    let caret = input
+                        .read(cx)
+                        .selections
+                        .newest_anchor()
+                        .head()
+                        .to_display_point(text.snapshot());
+                    if let Some(row) = text.row_bounds(caret.row()) {
+                        self.pen_from.set(Some(point(row.right(), row.top())));
+                    }
+                }
+                frame.field = Some(field);
+            } else {
+                frame.words = Words::shape(words, &place, font, font_size, ink, window);
+                place.field.size.height = frame.words.height();
+            }
+            frame.place = Some(place);
+        }
+        frame
+    }
+
+    fn keep_visible(
+        &self,
+        page: &TextOverlayContext,
+        line: Option<Bounds<Pixels>>,
+        note: &Entity<Editor>,
+        window: &Window,
+    ) {
+        if self.line_removed.get()
+            || line.is_some_and(|line| {
+                line.top() > page.text_bounds.top()
+                    && line.bottom() + GAP + page.line_height * 3 <= page.text_bounds.bottom()
+            })
+            || self.tried_scroll.get() == Some(page.text_bounds.size)
+        {
+            return;
+        }
+        self.tried_scroll.set(Some(page.text_bounds.size));
+        let note = note.downgrade();
+        let line = self.line.range.start;
+        let room = f64::from(page.text_bounds.size.height / page.line_height);
+        let active = self.active.clone();
+        window.on_next_frame(move |window, cx| {
+            if active.get()
+                && let Some(note) = note.upgrade()
+            {
+                note.update(cx, |note, cx| {
+                    let map = note.display_snapshot(cx);
+                    let row = f64::from(line.to_display_point(&map).row().0);
+                    let top =
+                        map.row_for_visual_y((map.visual_y_for_row(row) - room * 0.38).max(0.));
+                    let mut scroll = note.scroll_position(cx);
+                    scroll.y = top;
+                    note.set_scroll_position(scroll, window, cx);
+                });
+            }
+        });
+    }
+}
+
+impl PageLayer for Paper {
+    fn draw(
+        &self,
+        page: &TextOverlayContext,
+        note: &Entity<Editor>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> LayerElements {
+        let resting = self.resting_words.borrow().clone();
+        if self.line_removed.get() || (!self.active.get() && resting.is_none()) {
+            self.place.set(None);
+            self.dawn_keys.take();
+            return LayerElements::default();
+        }
+        let (font, font_size) = text_font(note, cx);
+        self.face.replace(Some((font.clone(), font_size)));
+        let line = evening_line_bounds(note, &self.line, cx);
+        if self.active.get() {
+            self.keep_visible(page, line, note, window);
+        }
+        let boxes = tinted_boxes(note, cx);
+        let place =
+            line.map(|line| placement(page, line, note, &boxes, &font, font_size, window, cx));
+        self.place.set(place);
+        self.boxes.replace(boxes);
+        let Some((words, mut place)) = resting.zip(place) else {
+            return LayerElements::default();
+        };
+        let ink = cx.theme().colors().editor_foreground;
+        let layout = Words::shape(words, &place, font, font_size, ink, window);
+        place.field.size.height = layout.height();
+        let words = self.resting_words.clone();
+        LayerElements {
+            over_page: Some(
+                canvas(
+                    |_, _, _| {},
+                    move |_, _, window, cx| {
+                        paint_band(place, 1., window);
+                        layout.paint(place.field.origin, window, cx);
+                        let on_click = words.clone();
+                        window.on_mouse_event(move |_: &MouseDownEvent, phase, window, _| {
+                            clear_on_hand(&on_click, phase, window);
+                        });
+                        window.on_mouse_event(move |_: &ScrollEvent, phase, window, _| {
+                            clear_on_hand(&words, phase, window);
+                        });
+                    },
+                )
+                .size_full()
+                .into_any_element(),
+            ),
+            foot: None,
+        }
+    }
+
+    fn dismiss(&self, _: &mut Window, _: &mut App) -> bool {
+        false
+    }
+}
+
+pub(super) fn placement(
+    page: &TextOverlayContext,
+    line: Bounds<Pixels>,
+    note: &Entity<Editor>,
+    boxes: &[TintedBox],
+    font: &Font,
+    font_size: Pixels,
+    window: &Window,
+    cx: &App,
+) -> Placement {
+    let column = text_column(page, note, window, cx);
+    let bounds = page.text_bounds;
+    let column_left = bounds.left() + column.left;
+    let right = (column_left + column.width).min(bounds.right() - INSET);
+    let em = window
+        .text_system()
+        .em_layout_width(window.text_system().resolve_font(font), font_size);
+    let left = line.left().min(right - em * 28.).max(column_left);
+    let tint = boxes
+        .iter()
+        .rfind(|tinted| tinted.bounds.contains(&line.center()))
+        .copied();
+    Placement {
+        page: bounds,
+        line: line.intersect(&bounds),
+        field: Bounds::new(
+            point(left, line.bottom() + GAP),
+            size((right - left).max(px(1.)), font_size * 1.28),
+        ),
+        column_left,
+        ground: tint.map_or_else(|| cx.theme().colors().editor_background, |tint| tint.color),
+        tint,
+        has_sheet: sheet_is_laid(note.read(cx)),
+    }
+}
+
+fn clear_on_hand(words: &RefCell<Option<SharedString>>, phase: DispatchPhase, window: &mut Window) {
+    if phase == DispatchPhase::Capture && words.take().is_some() {
+        window.refresh();
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Words {
+    lines: Vec<WrappedLine>,
+    line_height: Pixels,
+}
+
+impl Words {
+    pub(super) fn shape(
+        text: SharedString,
+        place: &Placement,
+        mut font: Font,
+        size: Pixels,
+        ink: Hsla,
+        window: &Window,
+    ) -> Self {
+        if text.is_empty() {
+            return Self::default();
+        }
+        font.style = FontStyle::Italic;
+        let text_system = window.text_system();
+        let em = text_system
+            .em_width(text_system.resolve_font(&font), size)
+            .log_err()
+            .unwrap_or(size);
+        let runs = [TextRun {
+            len: text.len(),
+            font,
+            color: ink,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        }];
+        let lines = window.text_system().shape_text(
+            text,
+            size,
+            &runs,
+            Some((place.field.size.width - 2 * em).max(px(1.))),
+            None,
+        );
+        Self {
+            lines: lines.log_err().unwrap_or_default().into_vec(),
+            line_height: size * 1.28,
+        }
+    }
+
+    pub(super) fn height(&self) -> Pixels {
+        self.lines
+            .iter()
+            .map(|line| line.size(self.line_height).height)
+            .sum()
+    }
+
+    fn bounds(&self, origin: Point<Pixels>) -> Bounds<Pixels> {
+        let width = self
+            .lines
+            .iter()
+            .map(|line| line.width())
+            .max()
+            .unwrap_or(px(0.));
+        Bounds::new(origin, size(width, self.height()))
+    }
+
+    pub(super) fn paint(&self, mut origin: Point<Pixels>, window: &mut Window, cx: &mut App) {
+        for line in &self.lines {
+            line.paint(origin, self.line_height, TextAlign::Left, None, window, cx)
+                .log_err();
+            origin.y += line.size(self.line_height).height;
+        }
+    }
+}
+
+pub(super) struct Frame {
+    scene: Scene,
+    viewport: Bounds<Pixels>,
+    place: Option<Placement>,
+    ground: Hsla,
+    boxes: Vec<TintedBox>,
+    night: Hsla,
+    light_page: bool,
+    accent: Hsla,
+    field: Option<AnyElement>,
+    words: Words,
+    pen_from: Option<Point<Pixels>>,
+}
+
+impl Frame {
+    pub fn paint(&mut self, window: &mut Window, cx: &mut App) {
+        let Some(place) = self.place else {
+            if let Scene::Wash { dusk, .. } = self.scene {
+                window.paint_quad(fill(self.viewport, self.night.opacity(ease(dusk))));
+            }
+            return;
+        };
+        match self.scene {
+            Scene::Ask => {
+                paint_band(place, 1., window);
+                if let Some(field) = &mut self.field {
+                    field.paint(window, cx);
+                }
+            }
+            Scene::Wash {
+                pen,
+                dusk,
+                cross_fade,
+            } => {
+                let dusk = ease(dusk);
+                let patch = place.patch(self.words.bounds(place.field.origin), window);
+                let feather = if cross_fade {
+                    px(22.)
+                } else {
+                    px(22.) + px(198.) * (1. - dusk)
+                };
+                if !place.has_sheet && !self.words.lines.is_empty() {
+                    paint_band(place, 1., window);
+                }
+                if dusk > 0. {
+                    self.paint_plates(place, dusk, window);
+                }
+                self.words.paint(place.field.origin, window, cx);
+                paint_pen(
+                    place,
+                    self.pen_from,
+                    pen,
+                    dusk,
+                    cross_fade,
+                    self.accent,
+                    window,
+                );
+                if dusk > 0. {
+                    if self.light_page {
+                        window.paint_quad(fill(self.viewport, self.night.opacity(dusk * 0.10)));
+                    }
+                    paint_night(self.viewport, patch, feather, self.night, dusk, window);
+                }
+            }
+        }
+    }
+    fn paint_plates(&self, place: Placement, dusk: f32, window: &mut Window) {
+        let line = snap(place.line, window);
+        for plate in around(self.viewport, line) {
+            if plate.is_empty() {
+                continue;
+            }
+            window.paint_quad(fill(plate, self.ground.opacity(dusk)));
+            window.with_content_mask(Some(ContentMask { bounds: plate }), |window| {
+                for tinted in &self.boxes {
+                    if !plate.intersect(&tinted.bounds).is_empty() {
+                        window.paint_quad(
+                            fill(tinted.bounds, tinted.color.opacity(dusk))
+                                .corner_radii(tinted.corner),
+                        );
+                    }
+                }
+            });
+        }
+    }
+}
+
+pub(super) fn ease(t: f32) -> f32 {
+    t * t * (3. - 2. * t)
+}
+
+fn box_at(left: Pixels, top: Pixels, right: Pixels, bottom: Pixels) -> Bounds<Pixels> {
+    Bounds::from_corners(point(left, top), point(right, bottom))
+}
+
+fn snap(bounds: Bounds<Pixels>, window: &Window) -> Bounds<Pixels> {
+    let scale = window.scale_factor();
+    let snap = |value: Pixels| (value * scale).round() / scale;
+    box_at(
+        snap(bounds.left()),
+        snap(bounds.top()),
+        snap(bounds.right()),
+        snap(bounds.bottom()),
+    )
+}
+
+pub(super) fn night_ground(ground: Hsla, ink: Hsla) -> Hsla {
+    if ground.l > ink.l {
+        Hsla {
+            l: (ink.l * 0.62).clamp(0.075, 0.19),
+            a: 1.,
+            ..ink
+        }
+    } else {
+        Hsla {
+            l: ground.l * 0.63,
+            a: 1.,
+            ..ground
+        }
+    }
+}
+
+pub(super) fn paint_band(place: Placement, opacity: f32, window: &mut Window) {
+    let bottom = place.field.bottom().min(place.page.bottom());
+    let top = place.line.bottom();
+    let left = place.column_left - INSET;
+    let right = place.field.right() + INSET;
+    let ground = place.ground.opacity(opacity);
+    let paint = |window: &mut Window, strip: Bounds<Pixels>, background: gpui::Background| {
+        if let Some(tint) = place.tint {
+            // Paint the original silhouette through the strip to preserve the callout's corners.
+            let bounds = strip.intersect(&tint.bounds);
+            if !bounds.is_empty() {
+                window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                    window.paint_quad(fill(tint.bounds, background).corner_radii(tint.corner));
+                });
+            }
+        } else {
+            window.paint_quad(fill(strip, background));
+        }
+    };
+    if bottom > top {
+        paint(window, box_at(left, top, right, bottom), ground.into());
+    }
+    if !place.has_sheet {
+        let end = (bottom + BAND_FADE).min(place.page.bottom());
+        let visible_end = place.tint.map_or(end, |tint| end.min(tint.bounds.bottom()));
+        if visible_end > bottom {
+            let at = |y: Pixels| {
+                place.tint.map_or((y - bottom) / (end - bottom), |tint| {
+                    (y - tint.bounds.top()) / tint.bounds.size.height
+                })
+            };
+            let remaining = (end - visible_end) / (end - bottom);
+            paint(
+                window,
+                box_at(left, bottom, right, visible_end),
+                linear_gradient(
+                    180.,
+                    linear_color_stop(ground, at(bottom)),
+                    linear_color_stop(ground.opacity(remaining), at(visible_end)),
+                ),
+            );
+        }
+    }
+}
+
+fn around(outer: Bounds<Pixels>, inner: Bounds<Pixels>) -> [Bounds<Pixels>; 4] {
+    [
+        box_at(outer.left(), outer.top(), outer.right(), inner.top()),
+        box_at(outer.left(), inner.bottom(), outer.right(), outer.bottom()),
+        box_at(outer.left(), inner.top(), inner.left(), inner.bottom()),
+        box_at(inner.right(), inner.top(), outer.right(), inner.bottom()),
+    ]
+}
+
+pub(super) fn paint_night(
+    viewport: Bounds<Pixels>,
+    patch: Bounds<Pixels>,
+    feather: Pixels,
+    night: Hsla,
+    dusk: f32,
+    window: &mut Window,
+) {
+    let scale = window.scale_factor();
+    let device_width = (feather * scale).round();
+    let steps = usize::from(device_width).clamp(1, 36);
+    let diagonal = f32::from(viewport.size.width).hypot(f32::from(viewport.size.height));
+    let width = px((diagonal * scale).ceil() / scale);
+    // Each cutout adds only the difference in opacity. Adjacent contours share
+    // the same painted ground even at their antialiased corners.
+    let mut previous = 0.;
+    for step in 0..steps {
+        let fraction = step as f32 / steps as f32;
+        let offset = (device_width * fraction).round() / scale;
+        let coverage = dusk * ease((step + 1) as f32 / steps as f32);
+        let opacity = (coverage - previous) / (1. - previous);
+        previous = coverage;
+        window.paint_quad(quad(
+            snap(patch.dilate(width + offset), window),
+            CORNER + width + offset,
+            transparent_black(),
+            width,
+            night.opacity(opacity),
+            BorderStyle::Solid,
+        ));
+    }
+}
+
+fn paint_pen(
+    place: Placement,
+    from: Option<Point<Pixels>>,
+    progress: f32,
+    dusk: f32,
+    cross_fade: bool,
+    ink: Hsla,
+    window: &mut Window,
+) {
+    let pen = place.pen();
+    let foot = place.field.bottom() + px(4.);
+    let from = from.unwrap_or(place.field.origin);
+    let drop = ease((progress / 0.18).min(1.));
+    let slide = ease(((progress - 0.18) / 0.44).clamp(0., 1.));
+    let rise = ease(((progress - 0.62) / 0.23).clamp(0., 1.));
+    let lie = ease(((progress - 0.78) / 0.22).clamp(0., 1.));
+    let x = from.x + (pen.left() - from.x) * slide;
+    // The pen goes beneath the words before it crosses to the margin.
+    let below_words = from.y + (foot - from.y) * drop;
+    let y = below_words + (pen.top() - below_words) * rise;
+    let width = px(2.) + (pen.size.width - px(2.)) * lie;
+    let stroke = px(16.) * (1. - drop) + px(11.) * drop;
+    let height = stroke * (1. - lie) + pen.size.height * lie;
+    let alpha = if cross_fade { dusk } else { 1. };
+    window.paint_quad(fill(
+        Bounds::new(point(x, y), size(width, height)),
+        ink.opacity(alpha),
+    ));
+}
