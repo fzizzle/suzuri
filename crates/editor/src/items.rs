@@ -1656,6 +1656,9 @@ impl SerializableItem for Editor {
 
         let place = self.place_for_tab(item_id, workspace_id, cx); // SUZURI
         let db = EditorDb::global(cx);
+        // SUZURI: the note can be saved while this is on its way to the database.
+        let writing = crate::unsaved::Writing::begin(cx.entity_id(), cx);
+        let unsaved_db = crate::unsaved::UnsavedDb::global(cx);
         Some(cx.background_spawn(async move {
             // SUZURI
             if let Some(place) = place {
@@ -1682,9 +1685,13 @@ impl SerializableItem for Editor {
                 mtime,
             };
             log::debug!("Serializing editor {item_id:?} in workspace {workspace_id:?}");
+            let written = editor.contents.clone(); // SUZURI
             db.save_serialized_editor(item_id, workspace_id, editor)
                 .await
-                .context("failed to save serialized editor")
+                .context("failed to save serialized editor")?;
+            writing
+                .end(unsaved_db, item_id, workspace_id, written) // SUZURI
+                .await
         }))
     }
 

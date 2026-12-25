@@ -379,6 +379,7 @@ impl Navigated {
 
 pub fn init(cx: &mut App) {
     cx.set_global(workspace::AfterWorkspaceWritten(unsaved::rescue)); // SUZURI
+    unsaved::init(cx); // SUZURI
     cx.set_global(GlobalBlameRenderer(Arc::new(())));
     cx.set_global(breadcrumbs::RenderBreadcrumbText(render_breadcrumb_text));
 

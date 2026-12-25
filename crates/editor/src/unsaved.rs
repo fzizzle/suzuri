@@ -8,7 +8,7 @@
 //! is kept, or comes back in a tab, before it is forgotten.
 
 use crate::{
-    Editor,
+    Editor, EditorEvent,
     persistence::{EditorDb, SerializedEditor},
 };
 use anyhow::{Context as _, Result};
@@ -17,12 +17,19 @@ use db::{
     query,
     sqlez::{domain::Domain, thread_safe_connection::ThreadSafeConnection},
 };
-use gpui::{App, AppContext as _, AsyncApp, Entity, EntityId, Global, Task, WindowHandle};
+use gpui::{App, AppContext as _, AsyncApp, Context, Entity, EntityId, Global, Task, WindowHandle};
 use language::{Buffer, LineEnding};
 use project::Project;
 use settings::Settings as _;
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 use suzuri_kept::{KeptVersions, Why};
+use util::ResultExt as _;
 use workspace::{ItemId, MultiWorkspace, Workspace, WorkspaceDb, WorkspaceId};
 
 pub(crate) struct UnsavedDb(ThreadSafeConnection);
@@ -88,9 +95,107 @@ impl UnsavedDb {
     }
 
     query! {
+        async fn forget_these_contents(
+            item_id: ItemId,
+            workspace_id: WorkspaceId,
+            contents: String
+        ) -> Result<()> {
+            UPDATE editors SET contents = NULL
+            WHERE item_id = ?1 AND workspace_id = ?2 AND contents = ?3
+        }
+    }
+
+    query! {
         async fn forget_contents(item_id: ItemId, workspace_id: WorkspaceId) -> Result<()> {
             UPDATE editors SET contents = NULL WHERE item_id = ?1 AND workspace_id = ?2
         }
+    }
+}
+
+/// How often each editor has been saved, or has had nothing unsaved for another reason.
+#[derive(Default)]
+struct Saves(HashMap<EntityId, Arc<AtomicUsize>>);
+
+impl Global for Saves {}
+
+/// The row of a tab is written a moment after the typing. A note can be saved and closed before
+/// that, and the older text in the row would then pass for text that was never saved. So the row
+/// forgets its text as soon as the editor has nothing unsaved.
+pub(crate) fn init(cx: &mut App) {
+    cx.observe_new(|_: &mut Editor, _, cx| {
+        cx.subscribe_self(|editor, event: &EditorEvent, cx| {
+            if matches!(event, EditorEvent::Saved | EditorEvent::DirtyChanged) {
+                forget_if_clean(editor, cx);
+            }
+        })
+        .detach();
+    })
+    .detach();
+}
+
+fn forget_if_clean(editor: &Editor, cx: &mut Context<Editor>) {
+    let Some(buffer) = editor.buffer().read(cx).as_singleton() else {
+        return;
+    };
+    // A save that failed leaves it dirty.
+    if buffer.read(cx).is_dirty() {
+        return;
+    }
+    let item_id = cx.entity_id();
+    saves_of(item_id, cx).fetch_add(1, Ordering::SeqCst);
+    let Some(workspace_id) = editor.workspace.as_ref().and_then(|(_, id)| *id) else {
+        return;
+    };
+    // `write` puts it in line for the database at once, before anything that is typed from now
+    // on. Nobody waits for it, so it tells of its own failure.
+    let database = UnsavedDb::global(cx);
+    drop(database.write(move |connection| {
+        connection
+            .exec_bound::<(ItemId, WorkspaceId)>(
+                "UPDATE editors SET contents = NULL WHERE item_id = ?1 AND workspace_id = ?2",
+            )
+            .and_then(|mut forget| forget((item_id.as_u64(), workspace_id)))
+            .log_err();
+    }));
+}
+
+fn saves_of(editor: EntityId, cx: &mut App) -> Arc<AtomicUsize> {
+    cx.default_global::<Saves>()
+        .0
+        .entry(editor)
+        .or_default()
+        .clone()
+}
+
+/// A text of a tab that is on its way to the database. It may arrive after the save that made it
+/// stale.
+pub(crate) struct Writing {
+    saves: Arc<AtomicUsize>,
+    before: usize,
+}
+
+impl Writing {
+    pub(crate) fn begin(editor: EntityId, cx: &mut App) -> Self {
+        let saves = saves_of(editor, cx);
+        let before = saves.load(Ordering::SeqCst);
+        Self { saves, before }
+    }
+
+    /// Called when `contents` are in the row.
+    pub(crate) async fn end(
+        self,
+        db: UnsavedDb,
+        item_id: ItemId,
+        workspace_id: WorkspaceId,
+        contents: Option<String>,
+    ) -> Result<()> {
+        if let Some(contents) = contents
+            && self.saves.load(Ordering::SeqCst) != self.before
+        {
+            db.forget_these_contents(item_id, workspace_id, contents)
+                .await?;
+        }
+        Ok(())
     }
 }
 

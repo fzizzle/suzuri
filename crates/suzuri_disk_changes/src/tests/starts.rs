@@ -325,3 +325,140 @@ async fn what_is_closed_without_saving_stays_gone(cx: &mut TestAppContext) {
         assert_ne!(kept.why(), Some(Why::NotOpened));
     }
 }
+
+/// How a note is left right after its last letters.
+#[derive(Clone, Copy)]
+enum Leaving {
+    ClosingTheTab,
+    Quitting,
+    SavingByHandAndClosing,
+    /// Another program writes the note before the next start.
+    SavingAndAnotherProgramWrites,
+}
+
+/// The row of a tab can be a few letters behind what closing saves. Those are not lost, and nothing
+/// is to be said of them.
+async fn says_nothing_of_saved_text(leaving: Leaving, cx: &mut TestAppContext) {
+    let program = Program::new(cx).await;
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.workspace.autosave = Some(AutosaveSetting::AfterDelay {
+                    milliseconds: settings::DelayMs(1000),
+                });
+            })
+        })
+    });
+    let (workspace, mut window) = program.open(&[path!("/notes")], cx).await;
+    // With another tab the rows of those that are gone are cleaned away at the next start.
+    open_file(&workspace, path!("/notes/other.md"), &mut window).await;
+    let note = open_file(&workspace, path!("/notes/note.md"), &mut window).await;
+    write(&note, "First.", "Early", &mut window);
+    wait(Duration::from_millis(300), &window);
+    write(&note, "Early", "Early", &mut window);
+    // No time passes: the database has not heard of these yet.
+    note.update_in(&mut window, |editor, window, cx| {
+        editor.insert(" and late", window, cx)
+    });
+
+    if let Leaving::SavingByHandAndClosing | Leaving::SavingAndAnotherProgramWrites = leaving {
+        let saved = workspace.update_in(&mut window, |workspace, window, cx| {
+            workspace.save_active_item(SaveIntent::Save, window, cx)
+        });
+        saved.await.unwrap();
+    }
+    if let Leaving::Quitting | Leaving::SavingAndAnotherProgramWrites = leaving {
+        let quits = workspace.update_in(&mut window, |workspace, window, cx| {
+            workspace.prepare_to_close(CloseIntent::Quit, window, cx)
+        });
+        assert!(quits.await.unwrap());
+    } else {
+        let pane = workspace.read_with(&window, |workspace, _| workspace.active_pane().clone());
+        let closed = pane.update_in(&mut window, |pane, window, cx| {
+            pane.close_item_by_id(note.entity_id(), SaveIntent::Close, window, cx)
+        });
+        closed.await.unwrap();
+        workspace
+            .update_in(&mut window, |workspace, window, cx| {
+                workspace.flush_serialization(window, cx)
+            })
+            .await;
+        drop(pane);
+    }
+    let saved = workspace.read_with(&window, |workspace, cx| SessionWorkspace {
+        workspace_id: workspace.database_id().unwrap(),
+        location: SerializedWorkspaceLocation::Local,
+        paths: PathList::new(&workspace.root_paths(cx)),
+        window_id: None,
+    });
+    window.update(|window, _| window.remove_window());
+    // As when the program ends: what waited to be written down is not.
+    drop((workspace, note));
+    cx.run_until_parked();
+    let mut written = file(&program.fs).await;
+    assert!(written.contains("Early and late"), "{written}");
+    if let Leaving::SavingAndAnotherProgramWrites = leaving {
+        written = "Theirs.\n".into();
+        program
+            .fs
+            .save(
+                path!("/notes/note.md").as_ref(),
+                &written.as_str().into(),
+                Default::default(),
+            )
+            .await
+            .unwrap();
+    }
+
+    program.start(Start::Folder, &saved, cx).await;
+    assert_eq!(file(&program.fs).await, written);
+    let (store, fs) = cx.update(|cx| KeptVersions::store(cx)).unwrap();
+    let note = path!("/notes/note.md").as_ref();
+    let kept = store.versions(fs.as_ref(), note).await.unwrap();
+    assert!(
+        kept.iter().all(|kept| kept.why() != Some(Why::NotOpened)),
+        "{kept:?}"
+    );
+}
+
+#[gpui::test]
+async fn closing_right_after_typing_says_nothing(cx: &mut TestAppContext) {
+    says_nothing_of_saved_text(Leaving::ClosingTheTab, cx).await;
+}
+
+#[gpui::test]
+async fn quitting_right_after_typing_says_nothing(cx: &mut TestAppContext) {
+    says_nothing_of_saved_text(Leaving::Quitting, cx).await;
+}
+
+#[gpui::test]
+async fn saving_by_hand_and_closing_says_nothing(cx: &mut TestAppContext) {
+    says_nothing_of_saved_text(Leaving::SavingByHandAndClosing, cx).await;
+}
+
+#[gpui::test]
+async fn saved_text_that_another_program_writes_over_is_not_called_unsaved(
+    cx: &mut TestAppContext,
+) {
+    says_nothing_of_saved_text(Leaving::SavingAndAnotherProgramWrites, cx).await;
+}
+
+/// Nothing is forgotten before the file has it.
+#[gpui::test]
+async fn text_that_could_not_be_saved_outlives_its_window(cx: &mut TestAppContext) {
+    let program = Program::new(cx).await;
+    let (workspace, mut window) = program.open(&[path!("/notes")], cx).await;
+    let note = open_file(&workspace, path!("/notes/note.md"), &mut window).await;
+    write(&note, "First.", MINE, &mut window);
+    program.fs.set_full(true);
+    let saved = workspace.update_in(&mut window, |workspace, window, cx| {
+        workspace.save_active_item(SaveIntent::Save, window, cx)
+    });
+    saved.await.unwrap_err();
+    let saved = quit(&workspace, &mut window).await;
+    drop(note);
+    program.fs.set_full(false);
+    assert_eq!(file(&program.fs).await, NOTE);
+    program.start(Start::Both, &saved, cx).await;
+    assert!(is_on_a_page(MINE, cx));
+}
