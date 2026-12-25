@@ -58,8 +58,9 @@ pub struct SheetPlace {
     pub end: f32,
     /// Where the last thing on the page ends.
     pub bottom: f32,
-    /// The middle of the letters of the heading.
+    /// The middle of the letters of the heading, and where it ends.
     pub heading: f32,
+    pub heading_right: f32,
 }
 
 impl Page {
@@ -201,6 +202,7 @@ impl Page {
             end,
             bottom: bottom.max(end),
             heading: heading.map_or(0., |line| line.foot - line.size * 0.33),
+            heading_right: heading.map_or(right, |line| line.right),
         }
     }
 }

@@ -43,7 +43,7 @@ fn in_book(reach: &Reach, block: usize, course: &Course) -> Option<(String, Stri
 #[test]
 fn test_a_note_without_a_second_file() {
     let reach = reach(NOTE, None);
-    let balance = line(&reach, "\\cancel{\\rho c");
+    let balance = line(&reach, "\\rho c");
     let wishes = reach.wishes(balance);
     assert_eq!(
         wishes.question.map(|question| question.text).as_deref(),

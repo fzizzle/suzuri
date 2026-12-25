@@ -47,7 +47,7 @@ pub enum BookWish {
     Formula(String),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum SheetExercise {
     /// The words that name it, as they stand on the sheet. It has to be on the page that is named.
     Words(String),
@@ -56,7 +56,7 @@ pub enum SheetExercise {
     Unknown,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SheetWish {
     /// As a link names the file.
     pub file: String,
@@ -612,7 +612,7 @@ fn property(note: &str, name: &str) -> Option<String> {
 }
 
 /// Without the comments that a reader does not see.
-fn visible(text: &str) -> String {
+pub fn visible(text: &str) -> String {
     let shown = text.split("%%").step_by(2).collect::<Vec<_>>().join(" ");
     one_line(&shown)
 }

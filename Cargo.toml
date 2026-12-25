@@ -527,6 +527,7 @@ suzuri_migration = { path = "crates/suzuri_migration" }
 suzuri_notes = { path = "crates/suzuri_notes" }
 suzuri_recent_files = { path = "crates/suzuri_recent_files" }
 suzuri_recovery = { path = "crates/suzuri_recovery" }
+suzuri_study = { path = "crates/suzuri_study" }
 suzuri_sync = { path = "crates/suzuri_sync" }
 suzuri_update = { path = "crates/suzuri_update" }
 suzuri_voice = { path = "crates/suzuri_voice" }

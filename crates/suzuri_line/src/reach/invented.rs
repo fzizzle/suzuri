@@ -16,7 +16,7 @@ The sheet is [[Kilns.pdf#page=2|sheet 4]].
 
 The heat goes straight through the wall, from the fire to the hall. In the brick we begin with the whole balance and leave out what the two assumptions take away.
 
-$$\cancel{\rho c \left( \frac{\partial T}{\partial t} + u \frac{\partial T}{\partial x} \right)} = \lambda \left( \frac{\partial^2 T}{\partial x^2} + \cancel{\frac{\partial^2 T}{\partial y^2}} + \cancel{\frac{\partial^2 T}{\partial z^2}} \right) + \cancel{p}$$
+$$\rho c \left( \cancel{\frac{\partial T}{\partial t}} + \cancel{u \frac{\partial T}{\partial x}} + \cancel{v \frac{\partial T}{\partial y}} + \cancel{w \frac{\partial T}{\partial z}} \right) = \lambda \left( \frac{\partial^2 T}{\partial x^2} + \cancel{\frac{\partial^2 T}{\partial y^2}} + \cancel{\frac{\partial^2 T}{\partial z^2}} \right) + \cancel{p}$$
 
 Only one term is left, and it has to be zero on its own:
 
@@ -49,7 +49,7 @@ The heat goes down the slope of the temperature.
 
 ### The balance of a body
 
-$$\rho c \left( \frac{\partial T}{\partial t} + u \frac{\partial T}{\partial x} \right) = \lambda \left( \frac{\partial^2 T}{\partial x^2} + \frac{\partial^2 T}{\partial y^2} + \frac{\partial^2 T}{\partial z^2} \right) + p$$
+$$\rho c \left( \frac{\partial T}{\partial t} + u \frac{\partial T}{\partial x} + v \frac{\partial T}{\partial y} + w \frac{\partial T}{\partial z} \right) = \lambda \left( \frac{\partial^2 T}{\partial x^2} + \frac{\partial^2 T}{\partial y^2} + \frac{\partial^2 T}{\partial z^2} \right) + p$$
 
 Where the body stands still, $u = 0$. The heat $p$ is the one that is made in each cubic metre, by a current or by a reaction.
 
@@ -67,10 +67,14 @@ $$Q = \frac{2 \pi \lambda L (T_1 - T_2)}{\ln (r_2 / r_1)}$$
 ";
 
 /// The second file of the formula book: what the parts of the balance are called.
-#[allow(dead_code)]
 pub const BOOK_STUDY: &str = r#"{"study": 1,
  "list": ["@kept  what the body keeps  sub: with time, and as it moves", "@spread  conduction  sub: from its neighbours on all sides", "@made  made inside"],
- "rows": [{"row": "@kept{\\rho c \\left( \\frac{\\partial T}{\\partial t} + u \\frac{\\partial T}{\\partial x} \\right)} = @spread{\\lambda \\left( \\frac{\\partial^2 T}{\\partial x^2} + \\frac{\\partial^2 T}{\\partial y^2} + \\frac{\\partial^2 T}{\\partial z^2} \\right)} + @made{p}"}]}"#;
+ "rows": [{"row": "@kept{\\rho c \\left( \\frac{\\partial T}{\\partial t} + u \\frac{\\partial T}{\\partial x} + v \\frac{\\partial T}{\\partial y} + w \\frac{\\partial T}{\\partial z} \\right)} = @spread{\\lambda \\left( \\frac{\\partial^2 T}{\\partial x^2} + \\frac{\\partial^2 T}{\\partial y^2} + \\frac{\\partial^2 T}{\\partial z^2} \\right)} + @made{p}"}]}"#;
+
+/// The second file of the note, which has the same parts in its own balance.
+pub const NOTE_STUDY: &str = r#"{"study": 1,
+ "list": ["@kept  what the brick keeps", "@spread  conduction", "@made  made inside"],
+ "rows": [{"row": "@kept{\\rho c \\left( \\cancel{\\frac{\\partial T}{\\partial t}} + \\cancel{u \\frac{\\partial T}{\\partial x}} + \\cancel{v \\frac{\\partial T}{\\partial y}} + \\cancel{w \\frac{\\partial T}{\\partial z}} \\right)} = @spread{\\lambda \\left( \\frac{\\partial^2 T}{\\partial x^2} + \\cancel{\\frac{\\partial^2 T}{\\partial y^2}} + \\cancel{\\frac{\\partial^2 T}{\\partial z^2}} \\right)} + @made{\\cancel{p}}"}]}"#;
 
 const TITLE: &str = "HEAT IN BUILDINGS - SHEET 4";
 

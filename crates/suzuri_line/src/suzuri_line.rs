@@ -20,6 +20,8 @@ mod words;
 use gpui::{App, actions};
 use workspace::Workspace;
 
+pub use reach::{MOST_PICTURES, ReachLayer, THINGS, Thing, WithinReach};
+
 actions!(
     the_line,
     [
