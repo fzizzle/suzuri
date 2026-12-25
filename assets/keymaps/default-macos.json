@@ -699,6 +699,24 @@
       "cmd-c": "markdown::CopyAsMarkdown",
     },
   },
+  // SUZURI: The keys of an exam, over those of reading.
+  {
+    "context": "Editor && markdown_exam",
+    "bindings": {
+      "space": "clock::GoOn",
+      "down": "clock::NextQuestion",
+      "up": "clock::PreviousQuestion",
+      "tab": "clock::MineWasDifferent",
+    },
+  },
+  // SUZURI: The keys while steps of a note are covered, to compare them with a sheet on paper.
+  {
+    "context": "Editor && markdown_paper",
+    "bindings": {
+      "space": "paper::UncoverNextStep",
+      "tab": "paper::MineWentWrong",
+    },
+  },
   {
     "context": "Editor && extension == svg",
     "use_key_equivalents": true,

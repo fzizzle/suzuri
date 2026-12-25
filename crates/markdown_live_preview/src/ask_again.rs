@@ -96,22 +96,69 @@ fn places(text: &str) -> impl Iterator<Item = Place<'_>> {
 /// The row a question's line is on now, or `None` when it is gone or could be
 /// any of several.
 pub(crate) fn find_line(text: &str, asked: &AskedLine) -> Option<u32> {
+    let (line, before, heading) = (&asked.line, &asked.before, &asked.heading);
+    let sought = Place {
+        row: asked.row,
+        line,
+        before,
+        heading,
+    };
+    find_place(text, &sought)
+}
+
+fn find_place(text: &str, sought: &Place) -> Option<u32> {
     let mut found: Vec<Place> = places(text)
-        .filter(|place| place.line == asked.line)
+        .filter(|place| place.line == sought.line)
         .collect();
-    let same_before = |place: &Place| place.before == asked.before;
+    let same_before = |place: &Place| place.before == sought.before;
     if found.iter().any(same_before) {
         found.retain(same_before);
     }
-    let same_heading = |place: &Place| place.heading == asked.heading;
+    let same_heading = |place: &Place| place.heading == sought.heading;
     if found.iter().any(same_heading) {
         found.retain(same_heading);
     }
-    let distance = |place: &Place| place.row.abs_diff(asked.row);
+    let distance = |place: &Place| place.row.abs_diff(sought.row);
     let shortest = found.iter().map(distance).min()?;
     let mut nearest = found.iter().filter(|place| distance(place) == shortest);
     let row = nearest.next()?.row;
     nearest.next().is_none().then_some(row)
+}
+
+/// A line of a note, to be found again after the note has changed around it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineMark {
+    /// The line without the space around it, as `before` and `heading` are.
+    pub line: String,
+    /// The line above it that is not blank, or nothing.
+    pub before: String,
+    /// The heading it is under, or nothing.
+    pub heading: String,
+    pub row: u32,
+}
+
+impl LineMark {
+    /// `None` for a blank line.
+    pub fn at(text: &str, row: u32) -> Option<Self> {
+        let place = places(text).find(|place| place.row == row)?;
+        Some(Self {
+            line: place.line.to_string(),
+            before: place.before.to_string(),
+            heading: place.heading.to_string(),
+            row,
+        })
+    }
+
+    /// The row it is on now, or `None` when it is gone or could be any of several.
+    pub fn find(&self, text: &str) -> Option<u32> {
+        let sought = Place {
+            row: self.row,
+            line: &self.line,
+            before: &self.before,
+            heading: &self.heading,
+        };
+        find_place(text, &sought)
+    }
 }
 
 // --- A note and its questions ---

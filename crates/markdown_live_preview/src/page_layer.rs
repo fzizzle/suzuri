@@ -2,10 +2,13 @@
 //! editor has room for one overlay, and Escape has to reach the topmost thing
 //! first, so all of them go through here.
 
+use std::borrow::Cow;
+
 use editor::{SoftWrap, TextOverlayContext};
 use gpui::{Bounds, canvas, px};
 
 use super::*;
+use math_rows::InlineMath;
 use question_strip::DrawnStrip;
 use reading::page::Look;
 
@@ -15,13 +18,17 @@ use reading::page::Look;
 pub enum LayerOwner {
     /// The look at a formula while a note is studied.
     Study,
+    /// A practice exam.
+    Exam,
+    /// The covers over what a sheet leaves empty.
+    Paper,
     /// The voice mode, on top.
     Voice,
 }
 
 /// The layers of a note, each in the place of its owner.
 #[derive(Clone, Default)]
-pub(crate) struct PageLayers([Option<Rc<dyn PageLayer>>; 2]);
+pub(crate) struct PageLayers([Option<Rc<dyn PageLayer>>; 4]);
 
 impl PageLayers {
     pub(crate) fn is_none(&self) -> bool {
@@ -79,6 +86,145 @@ pub fn set_page_layer(
     }
     addon.page_layer.0[owner as usize] = layer;
     cx.notify();
+}
+
+/// Keeps `ranges` off the page until the next call, for a layer that shows only a part of the
+/// note. The text, its folds and what is saved stay as they are. A sheet on the page is lifted,
+/// since it would cover the part that shows.
+pub fn hide_on_page(editor: &mut Editor, ranges: Vec<Range<Anchor>>, cx: &mut Context<Editor>) {
+    let Some(addon) = editor
+        .addon_mut::<LivePreviewAddon>()
+        .filter(|addon| addon.callout.is_none() && addon.hidden_by_layer != ranges)
+    else {
+        return;
+    };
+    addon.hidden_by_layer = ranges;
+    let markers = addon.markers.clone();
+    sheet::lift_sheet(editor, cx);
+    apply_heading_line_styles(editor, markers.as_deref(), cx);
+    apply_decorations(editor, cx);
+    cx.notify();
+}
+
+/// What a layer keeps off the page now, in the order of the note and with gaps between.
+pub(crate) struct OffPage {
+    hidden: Vec<Range<usize>>,
+    note_end: usize,
+}
+
+impl OffPage {
+    pub(crate) fn new(editor: &Editor, snapshot: &MultiBufferSnapshot) -> Self {
+        let mut ranges: Vec<Range<usize>> = editor
+            .addon::<LivePreviewAddon>()
+            .map(|addon| addon.hidden_by_layer.as_slice())
+            .unwrap_or_default()
+            .iter()
+            .map(|range| range.start.to_offset(snapshot).0..range.end.to_offset(snapshot).0)
+            .filter(|range| !range.is_empty())
+            .collect();
+        ranges.sort_by_key(|range| range.start);
+        ranges.dedup_by(|next, last| {
+            let touches = next.start <= last.end;
+            if touches {
+                last.end = last.end.max(next.end);
+            }
+            touches
+        });
+        Self {
+            hidden: ranges,
+            note_end: snapshot.len().0,
+        }
+    }
+
+    /// Whether the line that starts at `offset` is off the page. The empty one at the end of a note
+    /// goes with the line break before it.
+    pub(crate) fn has(&self, offset: usize) -> bool {
+        let is_end = offset == self.note_end;
+        self.overlaps(&(offset.saturating_sub(usize::from(is_end))..offset + 1))
+    }
+
+    fn overlaps(&self, range: &Range<usize>) -> bool {
+        let next = self
+            .hidden
+            .partition_point(|hidden| hidden.end <= range.start);
+        self.hidden
+            .get(next)
+            .is_some_and(|hidden| hidden.start < range.end)
+    }
+
+    fn shows_in_part(&self, range: &Range<usize>) -> bool {
+        self.overlaps(range)
+            && !self
+                .hidden
+                .iter()
+                .any(|hidden| hidden.start <= range.start && range.end <= hidden.end)
+    }
+
+    /// `text`, which starts at `start` in the note, without what is off the page.
+    pub(crate) fn remove_from(&self, text: String, start: usize) -> String {
+        match comments::without_ranges(&text, start, &self.hidden) {
+            Cow::Borrowed(_) => text,
+            Cow::Owned(shown) => shown,
+        }
+    }
+
+    /// Replaces what a pass would conceal in these places with the places as a whole. A widget
+    /// that shows in part leaves out the rest itself, and what comes after it has to start a line
+    /// of its own.
+    pub(crate) fn conceal(
+        &self,
+        markers: &MarkerSet,
+        concealments: &mut Vec<Concealment>,
+        inline_math: &mut Vec<InlineMath>,
+        snapshot: &MultiBufferSnapshot,
+    ) {
+        if self.hidden.is_empty() {
+            return;
+        }
+        let is_shown = |range: &Range<Anchor>| {
+            !self.overlaps(&(range.start.to_offset(snapshot).0..range.end.to_offset(snapshot).0))
+        };
+        concealments.retain(|concealment| is_shown(&concealment.range));
+        inline_math.retain(|formula| is_shown(&formula.range));
+        let shown_in_part: Vec<Range<usize>> = markers
+            .blocks
+            .iter()
+            .map(|marker| {
+                marker.range.start.to_offset(snapshot).0..marker.range.end.to_offset(snapshot).0
+            })
+            .filter(|widget| self.shows_in_part(widget))
+            .collect();
+        let mut hidden = Vec::new();
+        for range in &self.hidden {
+            let mut start = range.start;
+            for widget in &shown_in_part {
+                if widget.start >= range.end || widget.end <= start {
+                    continue;
+                }
+                if start < widget.start {
+                    hidden.push(start..widget.start);
+                }
+                // The blank lines below it stay, for the room there.
+                let below = snapshot.text_for_range(
+                    MultiBufferOffset(widget.end.min(range.end))..MultiBufferOffset(range.end),
+                );
+                let blank: String = below
+                    .flat_map(str::chars)
+                    .take_while(|character| character.is_whitespace())
+                    .collect();
+                start = widget.end + blank.rfind('\n').map_or(0, |line_break| line_break + 1);
+            }
+            if start < range.end {
+                hidden.push(start..range.end);
+            }
+        }
+        concealments.extend(hidden.into_iter().map(|range| Concealment {
+            range: snapshot.anchor_after(MultiBufferOffset(range.start))
+                ..snapshot.anchor_before(MultiBufferOffset(range.end)),
+            placeholder: hidden_placeholder(),
+            content_key: 0,
+        }));
+    }
 }
 
 /// Where the lines of a note are drawn, and what they look like.

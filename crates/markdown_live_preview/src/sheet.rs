@@ -9,6 +9,7 @@ use std::{any::TypeId, ops::Range, sync::Arc};
 use editor::{
     DisplayPoint, Editor, EditorEvent, SelectionEffects,
     display_map::{Concealment, DisplayRow, DisplaySnapshot, ToDisplayPoint as _},
+    scroll::{Autoscroll, AutoscrollStrategy},
 };
 use gpui::{App, Context, DispatchPhase, Entity, SharedString, Subscription, Window};
 use math_render::MathStyle;
@@ -243,6 +244,27 @@ pub(crate) fn lay_sheet(
         set_sheet(editor, Some(sheet), None, cx);
         keep_selections_before(editor, from, window, cx);
     }
+}
+
+/// Shows the text at `from` at the top of the page, with the sheet on everything after the piece
+/// that holds `below`.
+pub fn cover_below(
+    editor: &mut Editor,
+    from: Anchor,
+    below: Anchor,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    editor.leave_opened_place();
+    let cursor = from..from;
+    editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+        selections.select_anchor_ranges([cursor])
+    });
+    lay_sheet(editor, below, window, cx);
+    editor.request_autoscroll(
+        Autoscroll::Strategy(AutoscrollStrategy::Top, Some(from)),
+        cx,
+    );
 }
 
 /// `None` where there is nothing to cover.

@@ -1,0 +1,62 @@
+[package]
+name = "suzuri_paper"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/suzuri_paper.rs"
+doctest = false
+
+[dependencies]
+anyhow.workspace = true
+db.workspace = true
+editor.workspace = true
+gpui.workspace = true
+log.workspace = true
+markdown_export.workspace = true
+markdown_live_preview.workspace = true
+math_render.workspace = true
+multi_buffer.workspace = true
+paths.workspace = true
+pulldown-cmark.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+suzuri_clock.workspace = true
+typeset_preview.workspace = true
+ui.workspace = true
+util.workspace = true
+workspace.workspace = true
+
+[dev-dependencies]
+assets.workspace = true
+client = { workspace = true, features = ["test-support"] }
+clock = { workspace = true, features = ["test-support"] }
+db = { workspace = true, features = ["test-support"] }
+editor = { workspace = true, features = ["test-support"] }
+fs = { workspace = true, features = ["test-support"] }
+futures.workspace = true
+gpui = { workspace = true, features = ["test-support"] }
+gpui_platform = { workspace = true, features = ["test-support"] }
+grammars.workspace = true
+http_client = { workspace = true, features = ["test-support"] }
+language = { workspace = true, features = ["test-support"] }
+managed_resources.workspace = true
+pdf_viewer.workspace = true
+pretty_assertions.workspace = true
+project = { workspace = true, features = ["test-support"] }
+settings = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
+theme = { workspace = true, features = ["test-support"] }
+theme_settings.workspace = true
+tree-sitter-md.workspace = true
+util = { workspace = true, features = ["test-support"] }
+workspace = { workspace = true, features = ["test-support"] }
+zlog.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+gpui_wgpu.workspace = true

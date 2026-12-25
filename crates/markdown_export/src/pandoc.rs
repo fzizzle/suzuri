@@ -267,7 +267,7 @@ fn pandoc_asset() -> Result<(String, AssetKind)> {
 /// the preview shows as plain text is turned off, so `x^2^`, `| a line`,
 /// `Term` over `: definition`, `(@)`, and `{#id}` export as written.
 /// `fancy_lists` stays on because `1)` lists need it.
-const READER: &str = "markdown+mark+hard_line_breaks+autolink_bare_uris\
+pub(crate) const READER: &str = "markdown+mark+hard_line_breaks+autolink_bare_uris\
     -subscript-superscript-line_blocks-definition_lists-example_lists\
     -header_attributes-bracketed_spans";
 
@@ -419,7 +419,7 @@ fn keep_drawings(staged: &Path, folder: &Path) -> Result<Vec<PathBuf>> {
 /// Writes the drawings the document shows to the staging folder, or to `folder`
 /// in it. A page that has none leaves its name in the text, as it does in the
 /// preview.
-fn stage_drawings(
+pub(crate) fn stage_drawings(
     source: &str,
     drawings: &[Drawing],
     note_directory: &Path,
@@ -468,7 +468,7 @@ fn path_with(directory: &Path) -> std::ffi::OsString {
 ///
 /// The last lines carry the actual complaint: a failing PDF engine prints its
 /// whole log first, and leading with that buries the reason.
-fn failure_message(stderr: &[u8], stdout: &[u8]) -> String {
+pub(crate) fn failure_message(stderr: &[u8], stdout: &[u8]) -> String {
     let mut combined = String::from_utf8_lossy(stderr).into_owned();
     if combined.trim().is_empty() {
         combined = String::from_utf8_lossy(stdout).into_owned();

@@ -21,6 +21,7 @@ mod callout_title;
 mod column;
 mod comments;
 mod edge;
+mod equation_numbers;
 mod frames_page;
 mod heights;
 mod mouse_before_paint;
@@ -5147,6 +5148,7 @@ async fn test_repeated_callouts_with_long_display_math_settle_in_one_frame(
                 number_mismatch: None,
                 rows: Arc::from([]),
                 first_row: Arc::default(),
+                numbers: None,
             },
         );
     });
@@ -5244,6 +5246,7 @@ async fn test_callout_grows_for_a_tall_inline_formula(cx: &mut TestAppContext) {
             number_mismatch: None,
             rows: Arc::from([]),
             first_row: Arc::default(),
+            numbers: None,
         },
         &mut cx,
     );
@@ -10797,6 +10800,7 @@ fn test_math_eviction_preserves_shared_results_until_the_last_reader_leaves() {
             number_mismatch: None,
             rows: Arc::from([]),
             first_row: Arc::default(),
+            numbers: None,
         },
     );
     cache.unsubscribe(&key, &first);

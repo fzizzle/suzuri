@@ -40,7 +40,7 @@ use language::{
     language_settings::SoftWrap,
 };
 use markdown::{HeadingLevelStyles, Markdown, MarkdownElement, MarkdownFont, MarkdownStyle};
-use math_render::{MathStyle, MathTheme, RowPlace};
+use math_render::{MathStyle, MathTheme, NumbersPlace, RowPlace};
 use multi_buffer::{
     Anchor, MultiBuffer, MultiBufferOffset, MultiBufferRow, MultiBufferSnapshot, ToOffset as _,
     ToPoint as _,
@@ -53,7 +53,7 @@ use ui::{Checkbox, ContextMenu, ContextMenuEntry, ToggleState, prelude::*};
 use util::ResultExt as _;
 
 use aim::{DrawnFormula, OnFormulaPress, PressedSign};
-pub use ask_again::AskMeLater;
+pub use ask_again::{AskMeLater, LineMark};
 use before_edit::SourceForCommand;
 use beside::Beside;
 use callout_title::CalloutTitle;
@@ -68,14 +68,15 @@ pub use page::{
     Thing, ThingKind, bounds_of, thing_at, thing_containing, thing_nearest, thing_of_attention,
 };
 pub use page_layer::{
-    LayerElements, LayerOwner, PageLayer, TextColumn, set_page_layer, text_column, text_font,
+    LayerElements, LayerOwner, PageLayer, TextColumn, hide_on_page, set_page_layer, text_column,
+    text_font,
 };
 pub use reading::uncover;
 use reading::{
     measures::{CODE_SCALE, Measures, TABLE_HEADER_WEIGHT},
     page::{Look, Typesetting},
 };
-pub use sheet::covered_from;
+pub use sheet::{cover_below, covered_from};
 
 actions!(
     markdown,
@@ -901,6 +902,7 @@ fn attach_live_preview(
             quarantined.then_some(false)
         },
         note_font_family: None,
+        hidden_by_layer: Vec::new(),
         sheet: None,
         last_piece: None,
         uncovered_piece: None,
@@ -1073,6 +1075,8 @@ struct LivePreviewAddon {
     /// The formulas those layers show, which the note keeps typeset for them,
     /// each under the owner that asked.
     layer_formulas: HashSet<(LayerOwner, MathKey)>,
+    /// What one of them keeps off the page. See [`hide_on_page`].
+    hidden_by_layer: Vec<Range<Anchor>>,
     /// Set on an editor that draws a callout's body: where its text really
     /// lives. See [`callout_body_editor`].
     callout: Option<CalloutParent>,
@@ -2588,6 +2592,7 @@ fn apply_heading_line_styles(
         .addon::<LivePreviewAddon>()
         .and_then(|addon| addon.sheet.clone());
     let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let off_page = page_layer::OffPage::new(editor, &snapshot);
     let look = Look::of(editor);
     let mut line_styles = Vec::new();
     let mut unused_keys = Vec::new();
@@ -2602,6 +2607,7 @@ fn apply_heading_line_styles(
                         sheet
                             .as_ref()
                             .is_none_or(|sheet| !sheet.covers(&marker.range.start, &snapshot))
+                            && !off_page.has(marker.range.start.to_offset(&snapshot).0)
                     })
                     .filter_map(|marker| {
                         matches!(marker.kind, BlockRenderKind::Heading { level: marker_level }
@@ -2902,6 +2908,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     let weak_editor = cx.weak_entity();
     reading::book::update(editor, &markers, cx);
     let empty_book = reading::book::Book::default();
+    let off_page = page_layer::OffPage::new(editor, &snapshot);
     let page_plan = is_reading.then(|| {
         let book = editor
             .addon::<LivePreviewAddon>()
@@ -2910,6 +2917,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             &markers,
             book,
             sheet.as_ref(),
+            &off_page,
             is_body,
             !reveals_source,
             &snapshot,
@@ -3108,6 +3116,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     if let Some(sheet) = &sheet {
         sheet.cover(&mut concealments, &mut inline_math, &snapshot);
     }
+    off_page.conceal(&markers, &mut concealments, &mut inline_math, &snapshot);
     editor.set_concealments(TypeId::of::<LivePreviewFoldTag>(), concealments.clone(), cx);
     if !quote_gap_ranges.is_empty() {
         let theme_settings = theme_settings::ThemeSettings::get_global(cx);
@@ -3175,6 +3184,8 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         let start_offset = marker.range.start.to_offset(&snapshot);
         let end_offset = marker.range.end.to_offset(&snapshot);
         let mut source: String = snapshot.text_for_range(start_offset..end_offset).collect();
+        // A callout can hold a question together with its answer.
+        source = off_page.remove_from(source, start_offset.0);
         if source.trim().is_empty() {
             continue;
         }
@@ -4750,6 +4761,8 @@ enum MathEntry {
         rows: Arc<[RowPlace]>,
         /// Where its first row has its baseline and its equals signs.
         first_row: Arc<math_render::FirstRow>,
+        /// Its numbers are in the picture too, but not in `width_em`.
+        numbers: Option<NumbersPlace>,
     },
     /// The formula does not parse. Callers keep showing the source, which is
     /// also what the user needs to see in order to fix it, marked with the
@@ -4930,6 +4943,7 @@ fn render_math_entry(key: &MathKey) -> MathEntry {
             height_em: rendered.height_em + rendered.depth_em,
             rows: rendered.rows.into(),
             first_row: Arc::new(rendered.first_row),
+            numbers: rendered.numbers,
             svg: Arc::from(rendered.svg.into_bytes()),
             number_mismatch: math_render::check_numbers(&key.source)
                 .map(|mismatch| mismatch.description().into()),
@@ -11056,6 +11070,7 @@ fn render_math_block(
 
         let is_read = reading::is_read(&editor, cx);
         let mut drawn = None;
+        let mut numbers_at_edge = None;
         let content = match cx
             .try_global::<MathCache>()
             .and_then(|cache| cache.entries.get(&key))
@@ -11065,32 +11080,38 @@ fn render_math_block(
                 width_em,
                 height_em,
                 number_mismatch,
+                numbers,
                 ..
             }) if !held => {
                 let drawing = FormulaDrawing {
                     svg: document.clone(),
                     width_em: *width_em,
                     height_em: *height_em,
+                    numbers: *numbers,
                 };
-                let height = drawing.size(font_size, look, available_width, cx).height;
-                let element = drawing.element(font_size, look, available_width, text_color, cx);
+                let formula = DrawnFormula::new(key.clone(), *width_em, *height_em);
+                let available = drawing.available(text_width, available_width);
+                let size = drawing.size(font_size, look, available, cx);
+                let (element, numbers) =
+                    drawing.in_column(size, text_width, text_color, formula.selector());
+                let formula = formula.with_numbers(numbers.as_ref());
+                numbers_at_edge = numbers;
                 // Typing lifts the sheet, and then all of it was drawn last.
                 if !is_covered {
                     *last_drawing.lock() = Some(drawing);
                 }
-                let formula = DrawnFormula::new(key.clone(), *width_em, *height_em);
                 drawn = Some(formula.clone());
                 div()
                     .debug_selector(|| "mdlp-math".into())
                     .relative()
                     .flex_none()
                     .on_children_prepainted(formula.follow())
-                    .child(element.debug_selector(formula.selector()))
+                    .child(element)
                     // Below its own source the formula is still being written.
                     .children(number_check::mismatch_line(
                         block_cx.block_id,
                         number_mismatch.as_ref().filter(|_| !below && !is_read),
-                        height,
+                        size.height,
                         cx,
                     ))
                     .into_any_element()
@@ -11099,6 +11120,7 @@ fn render_math_block(
                 last_drawing.lock().as_ref(),
                 entry,
                 font_size,
+                text_width,
                 available_width,
                 cx,
             ),
@@ -11116,6 +11138,11 @@ fn render_math_block(
         };
         let content = page::placed_ink(&editor, content, block_cx.block_id, cx);
         let content = reading::marked(content, &editor, &range, cx);
+        // What reads the place of a formula takes its picture for all of it.
+        let content = match numbers_at_edge {
+            Some(numbers) => numbers.around(content),
+            None => content,
+        };
         let cx = &*cx;
         if let Some((top, height)) = placed.and_then(|placed| placed.beside) {
             // Beside the text above, so it has the presses that are on it, and no others.
@@ -14873,6 +14900,7 @@ mod callout_title;
 mod column;
 mod comments;
 mod diagram_tab;
+mod equation_numbers;
 mod formula_text;
 mod frames_page;
 mod heights;
@@ -14886,6 +14914,13 @@ mod page;
 mod page_layer;
 mod pdf_page;
 mod question_strip;
+/// How the question strip reads a note, for others that look for its questions.
+pub mod question_text {
+    pub use crate::question_strip::{
+        Question, asks, fence_marker, heading, is_question_heading, names_solution, part_name,
+        questions, unquoted,
+    };
+}
 pub mod reading;
 mod sections;
 mod sheet;

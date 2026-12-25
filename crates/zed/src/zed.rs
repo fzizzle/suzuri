@@ -6354,6 +6354,7 @@ mod tests {
                 "citations",
                 "cli",
                 "client",
+                "clock", // SUZURI
                 "collab",
                 "collab_panel",
                 "command_palette",
@@ -6402,6 +6403,7 @@ mod tests {
                 "outline",
                 "outline_panel",
                 "pane",
+                "paper", // SUZURI
                 "picker",
                 "project_bookmarks",
                 "project_panel",

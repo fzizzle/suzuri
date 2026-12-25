@@ -1,0 +1,1043 @@
+//! An exam on a note: what of the note shows, what the keys do, and when it ends.
+//!
+//! The page itself shows the question, so that its formulas, tables and figures look as they
+//! always do, and everything else of the note is off the page until the exam is over.
+
+use std::{
+    any::TypeId,
+    collections::BTreeSet,
+    ops::Range,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
+
+use editor::{
+    Addon, Bias, DisplayPoint, Editor, SelectionEffects, TextOverlayContext,
+    display_map::DisplayRow,
+};
+use gpui::{
+    Animation, AnimationExt as _, AnyElement, App, Context, DispatchPhase, Entity, Focusable as _,
+    KeyContext, KeyUpEvent, Pixels, SharedString, Subscription, Task, WeakEntity, Window, actions,
+    ease_out_quint, point, px,
+};
+use markdown_live_preview::{
+    LayerElements, LayerOwner, LineMark, PageLayer, TextColumn, cover_below, covered_from,
+    hide_on_page, is_live_preview_enabled,
+    reading::{is_reading, read},
+    set_page_layer, text_column,
+};
+use multi_buffer::{Anchor, MultiBufferOffset, ToPoint as _};
+use text::Selection;
+use ui::prelude::*;
+use util::ResultExt as _;
+
+use crate::{
+    paint::{
+        self, BESIDE_TEXT, Thread, WORDS_BESIDE_TEXT, background, line_of_keys, window_y_below,
+    },
+    questions::{self, ExamQuestion, all_but},
+    storage::{ExamUnderWay, ExamsDb},
+    time::{left_in_words, next_day, now, seconds},
+};
+
+actions!(
+    clock,
+    [
+        /// Goes on to the next question of the exam, or to the next answer. Held down, it says how much time is left.
+        GoOn,
+        /// Goes to the next question of the exam.
+        NextQuestion,
+        /// Goes back to the question before.
+        PreviousQuestion,
+        /// Lays the sheet back over an answer of the exam that was not yours, to be asked again on the next day, or lifts it.
+        MineWasDifferent
+    ]
+);
+
+pub(crate) const PAPER: &str = "suzuri-exam-paper";
+pub(crate) const LINE: &str = "suzuri-exam-line";
+pub(crate) const FOOT: &str = "suzuri-exam-foot";
+/// The keys of an exam are bound in this context.
+const KEY_CONTEXT: &str = "markdown_exam";
+
+/// Pressed for longer than this, Space is held.
+pub(crate) const HOLD: Duration = Duration::from_millis(220);
+/// The flame moves by about a pixel at a time.
+const STEPS_OF_THREAD: u32 = 600;
+const SHORTEST_STEP: Duration = Duration::from_secs(3);
+const LONGEST_STEP: Duration = Duration::from_secs(30);
+/// Over the last minute the flame sinks into the end of its thread.
+const FLAME_SINKS: f32 = 60.;
+const LINE_STAYS: Duration = Duration::from_secs(5);
+const AROUND_PAPER: Pixels = px(10.);
+const FRAMES_TO_SETTLE: usize = 4;
+/// What the thread and a line of words take there, one above the other.
+const ROOM_AT_FOOT: Pixels = px(140.);
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Timing {
+    /// By the time of day, so that the sleep of the computer counts.
+    pub started_at: SystemTime,
+    pub length: Duration,
+}
+
+impl Timing {
+    fn left(&self, cx: &App) -> Duration {
+        let gone = now(cx).duration_since(self.started_at).unwrap_or_default();
+        self.length.saturating_sub(gone)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    Running,
+    /// The thread has burned down, and the last question still shows.
+    Over,
+    Answers,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Line {
+    /// Escape was pressed, which could have been a slip.
+    AsksToEnd,
+    WasLast,
+    HowToMark,
+    ComesTomorrow,
+    NoAnswer,
+}
+
+impl Line {
+    fn text(self) -> &'static str {
+        match self {
+            Self::AsksToEnd => "**Esc** once more ends the exam.",
+            Self::WasLast => "That was the last question. **Space** brings the answers.",
+            Self::HowToMark => "**Tab** if yours was different. **Space** goes on.",
+            Self::ComesTomorrow => "Tomorrow the note opens here.",
+            Self::NoAnswer => "The note has no answer to this one.",
+        }
+    }
+}
+
+/// Space, from when it goes down until it comes up.
+enum Press {
+    Down {
+        /// While there is a time to show.
+        _hold: Option<Task<()>>,
+    },
+    ShowsTime,
+    /// What it was held for is over.
+    Spent,
+}
+
+struct Exam {
+    questions: Vec<ExamQuestion>,
+    current: usize,
+    timing: Timing,
+    stage: Stage,
+    line: Option<Line>,
+    differed: BTreeSet<usize>,
+    /// The answer on the page was just covered or uncovered, which is seen to happen.
+    paper_moves: bool,
+    press: Option<Press>,
+    /// Whether the note shows it. The window can turn to writing in the meantime.
+    is_on_page: bool,
+    place_before: Place,
+    _clock: Option<Task<()>>,
+    /// Keeps the computer from falling asleep.
+    _awake: Option<Task<()>>,
+}
+
+impl Exam {
+    fn question(&self) -> Option<&ExamQuestion> {
+        self.questions.get(self.current)
+    }
+
+    fn shows_answer(&self) -> bool {
+        self.stage == Stage::Answers
+    }
+}
+
+/// Where the reader was in the note.
+struct Place {
+    selections: Arc<[Selection<Anchor>]>,
+    /// The first line on the screen, and where in the window it was. `None` at the top.
+    first_line: Option<(Anchor, Pixels)>,
+}
+
+impl Place {
+    fn take(editor: &mut Editor, window: &Window, cx: &mut Context<Editor>) -> Self {
+        let map = editor.display_snapshot(cx);
+        let top = editor.scroll_position(cx).y;
+        let row = DisplayRow(top.ceil() as u32).min(map.max_point().row());
+        let first_line = (top > 0.)
+            .then(|| map.display_point_to_anchor(DisplayPoint::new(row, 0), Bias::Left))
+            .and_then(|line| {
+                let y = editor.window_y_of_text(line, &map, window, cx)?.start;
+                Some((line, y))
+            });
+        Self {
+            selections: editor.selections.disjoint_anchors_arc(),
+            first_line,
+        }
+    }
+
+    fn restore(self, editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+        editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+            selections.select_anchors(self.selections.to_vec())
+        });
+        match self.first_line {
+            Some((line, y)) => editor.scroll_text_to_window_y(line, y, cx),
+            None => {
+                editor.set_scroll_position(point(0., 0.), window, cx);
+            }
+        }
+    }
+}
+
+/// What a note knows of exams.
+#[derive(Default)]
+pub(crate) struct Exams {
+    exam: Option<Exam>,
+    /// Said at the foot of a note without an exam.
+    said: Option<Said>,
+    /// Each editor looks up once what is kept about its note.
+    looked_up: bool,
+}
+
+enum Said {
+    NoQuestions {
+        _leaves: Task<()>,
+    },
+    /// The note has opened at a question that differed.
+    ComesBack(SharedString),
+}
+
+impl Addon for Exams {
+    fn extend_key_context(&self, context: &mut KeyContext, _: &App) {
+        if self.exam.as_ref().is_some_and(|exam| exam.is_on_page) {
+            context.add(KEY_CONTEXT);
+        }
+    }
+
+    fn to_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn to_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+}
+
+fn exam(editor: &Editor) -> Option<&Exam> {
+    editor.addon::<Exams>()?.exam.as_ref()
+}
+
+fn exam_mut(editor: &mut Editor) -> Option<&mut Exam> {
+    editor.addon_mut::<Exams>()?.exam.as_mut()
+}
+
+pub fn is_under_way(editor: &Editor) -> bool {
+    exam(editor).is_some()
+}
+
+/// The path of a note on this computer, under which things about it are kept.
+fn path(editor: &Editor, cx: &App) -> Option<String> {
+    let buffer = editor.buffer().read(cx).as_singleton()?;
+    let file = buffer.read(cx).file()?.as_local()?;
+    // A lossy copy of a path that is not UTF-8 would name another file.
+    Some(file.abs_path(cx).to_str()?.to_string())
+}
+
+// --- The course of an exam ---
+
+pub(crate) fn begin(
+    editor: &mut Editor,
+    questions: Vec<ExamQuestion>,
+    timing: Timing,
+    current: usize,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    let place_before = Place::take(editor, window, cx);
+    let current = current.min(questions.len().saturating_sub(1));
+    let awake = cx.prevent_idle_sleep("A practice exam is under way");
+    let awake = cx.spawn(async move |_, _| {
+        if let Some(_guard) = awake.await.log_err() {
+            std::future::pending::<()>().await;
+        }
+    });
+    let Some(exams) = editor.addon_mut::<Exams>() else {
+        return;
+    };
+    exams.said = None;
+    exams.exam = Some(Exam {
+        questions,
+        current,
+        timing,
+        stage: Stage::Running,
+        line: None,
+        differed: BTreeSet::new(),
+        paper_moves: false,
+        press: None,
+        is_on_page: true,
+        place_before,
+        _clock: None,
+        _awake: Some(awake),
+    });
+    if tick(editor, cx) {
+        let clock = run_clock(timing, window, cx);
+        if let Some(exam) = exam_mut(editor) {
+            exam._clock = Some(clock);
+        }
+    }
+    keep_under_way(editor, cx);
+    show(editor, true, window, cx);
+}
+
+/// Draws the thread anew from time to time, and ends the exam when it has burned down.
+fn run_clock(timing: Timing, window: &Window, cx: &mut Context<Editor>) -> Task<()> {
+    let step = (timing.length / STEPS_OF_THREAD).clamp(SHORTEST_STEP, LONGEST_STEP);
+    cx.spawn_in(window, async move |editor, cx| {
+        loop {
+            let Ok(left) = editor.read_with(cx, |_, cx| timing.left(cx)) else {
+                return;
+            };
+            cx.background_executor()
+                .timer(left.clamp(Duration::from_millis(1), step))
+                .await;
+            if !editor.update(cx, tick).unwrap_or(false) {
+                return;
+            }
+        }
+    })
+}
+
+/// Returns whether there is time left.
+fn tick(editor: &mut Editor, cx: &mut Context<Editor>) -> bool {
+    let Some(exam) = exam_mut(editor).filter(|exam| exam.stage == Stage::Running) else {
+        return false;
+    };
+    let is_over = exam.timing.left(cx).is_zero();
+    if is_over {
+        exam.stage = Stage::Over;
+        exam.line = None;
+        exam._awake = None;
+    }
+    cx.notify();
+    !is_over
+}
+
+/// Puts the question on the page, with its answer after the exam, and nothing else of the note.
+fn show(editor: &mut Editor, from_its_top: bool, window: &mut Window, cx: &mut Context<Editor>) {
+    let text = editor.text(cx);
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let Some(exam) = exam(editor).filter(|exam| exam.is_on_page) else {
+        return;
+    };
+    let Some(question) = exam.question() else {
+        return;
+    };
+    let mut shown = question.shown.clone();
+    let shows_answer = exam.shows_answer();
+    if shows_answer {
+        shown.extend(question.answer.iter().cloned());
+    }
+    let start = snapshot.anchor_after(MultiBufferOffset(question.starts_at()));
+    let hidden = all_but(&text, &shown)
+        .into_iter()
+        .map(|range| {
+            snapshot.anchor_before(MultiBufferOffset(range.start))
+                ..snapshot.anchor_after(MultiBufferOffset(range.end))
+        })
+        .collect();
+    hide_on_page(editor, hidden, cx);
+    hang_layer(editor, cx);
+    if from_its_top {
+        editor.leave_opened_place();
+        editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+            selections.select_anchor_ranges([start..start])
+        });
+        editor.set_scroll_position(point(0., 0.), window, cx);
+        if shows_answer {
+            bring_answer_over_frames(FRAMES_TO_SETTLE, window, cx);
+        }
+    }
+}
+
+/// What stands above the answer has its height only once it is drawn, and some of it is drawn only
+/// when the page has moved.
+fn bring_answer_over_frames(frames: usize, window: &mut Window, cx: &mut Context<Editor>) {
+    if frames > 0 {
+        cx.on_next_frame(window, move |editor, window, cx| {
+            bring_answer(editor, window, cx);
+            bring_answer_over_frames(frames - 1, window, cx);
+        });
+    }
+}
+
+/// Moves the page up when the answer does not fit on it below the question, where it could be
+/// missed.
+fn bring_answer(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    let Some((start, end)) = exam(editor)
+        .filter(|exam| exam.is_on_page && exam.shows_answer())
+        .and_then(|exam| {
+            let answer = &exam.question()?.answer;
+            Some((answer.first()?.start, answer.last()?.end))
+        })
+    else {
+        return;
+    };
+    let map = editor.display_snapshot(cx);
+    let snapshot = map.buffer_snapshot();
+    let start = snapshot.anchor_after(MultiBufferOffset(start));
+    let end = snapshot.anchor_before(MultiBufferOffset(end));
+    let Some(bounds) = editor.last_bounds().copied() else {
+        return;
+    };
+    let top = editor.window_y_of_text(start, &map, window, cx);
+    let bottom = window_y_below(editor, end, &map, window, cx);
+    let Some((top, bottom)) = top.zip(bottom) else {
+        return;
+    };
+    let missing = bottom - (bounds.bottom() - ROOM_AT_FOOT);
+    let highest = bounds.top() + bounds.size.height * 0.3;
+    if missing > px(0.) && top.start > highest {
+        editor.scroll_text_to_window_y(start, (top.start - missing).max(highest), cx);
+    }
+}
+
+fn hang_layer(editor: &mut Editor, cx: &mut Context<Editor>) {
+    let layer = Rc::new(ExamLayer(cx.weak_entity()));
+    set_page_layer(editor, LayerOwner::Exam, Some(layer), cx);
+}
+
+fn go_to(editor: &mut Editor, question: usize, window: &mut Window, cx: &mut Context<Editor>) {
+    let Some(exam) = exam_mut(editor) else { return };
+    exam.current = question;
+    exam.paper_moves = false;
+    let has_answer = exam
+        .question()
+        .is_some_and(|question| !question.answer.is_empty());
+    exam.line = (exam.shows_answer() && !has_answer).then_some(Line::NoAnswer);
+    keep_under_way(editor, cx);
+    show(editor, true, window, cx);
+}
+
+fn walk(editor: &mut Editor, is_forward: bool, window: &mut Window, cx: &mut Context<Editor>) {
+    let Some(exam) = exam_mut(editor) else { return };
+    let next = if is_forward {
+        (exam.current + 1).min(exam.questions.len().saturating_sub(1))
+    } else {
+        exam.current.saturating_sub(1)
+    };
+    if next == exam.current {
+        exam.line = None;
+        cx.notify();
+    } else {
+        go_to(editor, next, window, cx);
+    }
+}
+
+fn go_on(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    let Some(exam) = exam_mut(editor) else { return };
+    let is_last = exam.current + 1 >= exam.questions.len();
+    match exam.stage {
+        Stage::Running if is_last && exam.line != Some(Line::WasLast) => {
+            exam.line = Some(Line::WasLast);
+            cx.notify();
+        }
+        Stage::Running if is_last => show_answers(editor, window, cx),
+        Stage::Over => show_answers(editor, window, cx),
+        Stage::Answers if is_last => end(editor, window, cx),
+        Stage::Running | Stage::Answers => walk(editor, true, window, cx),
+    }
+}
+
+fn show_answers(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    let Some(exam) = exam_mut(editor) else { return };
+    exam.stage = Stage::Answers;
+    exam._clock = None;
+    exam._awake = None;
+    forget_under_way(editor, cx);
+    // What differed the last time has been asked again now.
+    keep_differed(editor, cx);
+    go_to(editor, 0, window, cx);
+    if let Some(exam) = exam_mut(editor) {
+        exam.line.get_or_insert(Line::HowToMark);
+    }
+}
+
+fn mark_different(editor: &mut Editor, cx: &mut Context<Editor>) {
+    let Some(exam) = exam_mut(editor).filter(|exam| exam.shows_answer()) else {
+        return;
+    };
+    if exam.question().is_none_or(|it| it.answer.is_empty()) {
+        return;
+    }
+    let is_marked = exam.differed.insert(exam.current);
+    if !is_marked {
+        exam.differed.remove(&exam.current);
+    }
+    exam.line = is_marked.then_some(Line::ComesTomorrow);
+    exam.paper_moves = true;
+    keep_differed(editor, cx);
+    cx.notify();
+}
+
+/// Gives the page back as it was.
+fn end(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    let Some(exam) = editor
+        .addon_mut::<Exams>()
+        .and_then(|exams| exams.exam.take())
+    else {
+        return;
+    };
+    forget_under_way(editor, cx);
+    set_page_layer(editor, LayerOwner::Exam, None, cx);
+    hide_on_page(editor, Vec::new(), cx);
+    exam.place_before.restore(editor, window, cx);
+}
+
+// --- What is kept ---
+
+fn keep_under_way(editor: &Editor, cx: &App) {
+    let Some(exam) = exam(editor).filter(|exam| !exam.shows_answer()) else {
+        return;
+    };
+    let Some((path, database)) = path(editor, cx).zip(ExamsDb::try_global(cx)) else {
+        return;
+    };
+    let started_at = seconds(exam.timing.started_at);
+    let length = exam.timing.length.as_secs() as i64;
+    let question = exam.current as i64;
+    db::write_and_log(cx, move || async move {
+        database
+            .save_under_way(path, started_at, length, question)
+            .await
+    });
+}
+
+fn forget_under_way(editor: &Editor, cx: &App) {
+    if let Some((path, database)) = path(editor, cx).zip(ExamsDb::try_global(cx)) {
+        db::write_and_log(cx, move || async move { database.end(path).await });
+    }
+}
+
+fn keep_differed(editor: &Editor, cx: &App) {
+    let Some(exam) = exam(editor) else { return };
+    let Some((path, database)) = path(editor, cx).zip(ExamsDb::try_global(cx)) else {
+        return;
+    };
+    let text = editor.text(cx);
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let differed = exam
+        .differed
+        .iter()
+        .filter_map(|index| {
+            let named_at = MultiBufferOffset(exam.questions.get(*index)?.named_at);
+            LineMark::at(&text, named_at.to_point(&snapshot).row)
+        })
+        .collect();
+    let due_at = next_day(seconds(now(cx)));
+    db::write_and_log(cx, move || async move {
+        database.replace_differed(path, differed, due_at).await
+    });
+}
+
+/// Once the note is there: goes on with an exam that Suzuri was closed in the middle of, or opens
+/// at a question that differed on another day.
+pub(crate) fn look_up(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    if !is_live_preview_enabled(editor, cx) {
+        return;
+    }
+    let Some(exams) = editor.addon_mut::<Exams>().filter(|it| !it.looked_up) else {
+        return;
+    };
+    exams.looked_up = true;
+    let Some((path, database)) = path(editor, cx).zip(ExamsDb::try_global(cx)) else {
+        return;
+    };
+    let kept = cx.background_spawn(async move {
+        anyhow::Ok((database.under_way(path.clone())?, database.differed(path)?))
+    });
+    cx.spawn_in(window, async move |editor, cx| {
+        let (under_way, differed) = kept.await?;
+        editor.update_in(cx, |editor, window, cx| {
+            if is_under_way(editor) {
+                return;
+            }
+            if let Some(under_way) = under_way
+                && resume(editor, under_way, window, cx)
+            {
+                return;
+            }
+            ask_again(editor, differed, window, cx);
+        })
+    })
+    .detach_and_log_err(cx);
+}
+
+/// Returns false for an exam of another day, which nobody comes back to.
+fn resume(
+    editor: &mut Editor,
+    under_way: ExamUnderWay,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> bool {
+    let timing = Timing {
+        started_at: SystemTime::UNIX_EPOCH
+            + Duration::from_secs(under_way.started_at.max(0) as u64),
+        length: Duration::from_secs(under_way.seconds.max(0) as u64),
+    };
+    let is_of_today = seconds(now(cx)) < next_day(under_way.started_at);
+    let questions = questions::find(&editor.text(cx));
+    if questions.is_empty() || (timing.left(cx).is_zero() && !is_of_today) {
+        forget_under_way(editor, cx);
+        return false;
+    }
+    read(editor, window, cx);
+    let current = under_way.question.max(0) as usize;
+    begin(editor, questions, timing, current, window, cx);
+    true
+}
+
+fn ask_again(
+    editor: &mut Editor,
+    differed: Vec<crate::storage::Differed>,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    let now = seconds(now(cx));
+    let text = editor.text(cx);
+    let questions = questions::find(&text);
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let first = differed
+        .into_iter()
+        .filter(|differed| differed.due_at <= now)
+        .filter_map(|differed| {
+            let row = differed.asked.find(&text)?;
+            let question = questions.iter().find(|question| {
+                MultiBufferOffset(question.named_at).to_point(&snapshot).row == row
+            })?;
+            Some((question, differed))
+        })
+        .min_by_key(|(question, _)| question.named_at);
+    let Some((question, differed)) = first else {
+        return;
+    };
+    let from = snapshot.anchor_after(MultiBufferOffset(question.starts_at()));
+    let below = snapshot.anchor_before(MultiBufferOffset(question.asked_until()));
+    read(editor, window, cx);
+    cover_below(editor, from, below, window, cx);
+    let when = if next_day(differed.due_at) > now {
+        "Yesterday"
+    } else {
+        "The last time"
+    };
+    let place = if question.is_among_others() {
+        format!("at question {}", question.name())
+    } else {
+        "here".to_string()
+    };
+    let text = format!("{when}, yours was different {place}.");
+    say(editor, Said::ComesBack(text.into()), cx);
+    // The note opens here once. The others get their turn after it.
+    if let Some(database) = ExamsDb::try_global(cx) {
+        db::write_and_log(cx, move || async move {
+            database.forget_differed(differed.id).await
+        });
+    }
+}
+
+// --- A line on a note without an exam ---
+
+fn say(editor: &mut Editor, said: Said, cx: &mut Context<Editor>) {
+    if let Some(exams) = editor.addon_mut::<Exams>() {
+        exams.said = Some(said);
+        hang_layer(editor, cx);
+    }
+}
+
+fn stop_saying(editor: &mut Editor, cx: &mut Context<Editor>) {
+    if let Some(exams) = editor.addon_mut::<Exams>()
+        && exams.said.take().is_some()
+    {
+        set_page_layer(editor, LayerOwner::Exam, None, cx);
+    }
+}
+
+pub(crate) fn say_there_are_no_questions(editor: &mut Editor, cx: &mut Context<Editor>) {
+    let leaves = cx.spawn(async move |editor, cx| {
+        cx.background_executor().timer(LINE_STAYS).await;
+        // The note can be closed by now.
+        editor.update(cx, stop_saying).ok();
+    });
+    say(editor, Said::NoQuestions { _leaves: leaves }, cx);
+}
+
+// --- Keys, and what happens to the note ---
+
+pub(crate) fn register(
+    editor: &mut Editor,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> Vec<Subscription> {
+    editor.register_addon(Exams::default());
+    let this = cx.entity();
+    let focus_handle = editor.focus_handle(cx);
+    let weak_editor = cx.weak_entity();
+    // A note that another tab has open is there already, and tells nothing when it opens.
+    cx.defer_in(window, |editor, window, cx| {
+        let is_there = editor
+            .buffer()
+            .read(cx)
+            .as_singleton()
+            .is_some_and(|buffer| {
+                let buffer = buffer.read(cx);
+                buffer.language().is_some() && !buffer.is_parsing()
+            });
+        if is_there {
+            look_up(editor, window, cx);
+        }
+    });
+    vec![
+        cx.observe_in(&this, window, |editor, _, window, cx| {
+            follow(editor, window, cx)
+        }),
+        cx.subscribe_in(&this, window, |editor, _, event, window, cx| match event {
+            editor::EditorEvent::Reparsed(_) => {
+                find_again(editor, window, cx);
+                look_up(editor, window, cx);
+            }
+            _ => {}
+        }),
+        cx.on_blur(&focus_handle, window, |editor, window, cx| {
+            let focus_handle = editor.focus_handle(cx);
+            let Some(exam) = exam_mut(editor).filter(|exam| exam.is_on_page) else {
+                return;
+            };
+            // Nobody tells a note that has lost the keys that Space came up.
+            if exam.press.take().is_some() {
+                cx.notify();
+            }
+            // The text of a callout takes the keys when it is clicked, and has those of reading.
+            if focus_handle.contains_focused(window, cx) {
+                window.focus(&focus_handle, cx);
+            }
+        }),
+        editor.register_action_renderer(move |editor, window, _| {
+            if !exam(editor).is_some_and(|exam| exam.is_on_page) {
+                return;
+            }
+            let on = |action: TypeId,
+                      act: fn(&mut Editor, &mut Window, &mut Context<Editor>),
+                      window: &mut Window| {
+                let weak_editor = weak_editor.clone();
+                window.on_action(action, move |_, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble {
+                        weak_editor
+                            .update(cx, |editor, cx| act(editor, window, cx))
+                            .log_err();
+                    }
+                });
+            };
+            on(TypeId::of::<GoOn>(), press, window);
+            on(
+                TypeId::of::<NextQuestion>(),
+                |editor, window, cx| walk(editor, true, window, cx),
+                window,
+            );
+            on(
+                TypeId::of::<PreviousQuestion>(),
+                |editor, window, cx| walk(editor, false, window, cx),
+                window,
+            );
+            on(
+                TypeId::of::<MineWasDifferent>(),
+                |editor, _, cx| mark_different(editor, cx),
+                window,
+            );
+            let weak_editor = weak_editor.clone();
+            window.on_key_event(move |_: &KeyUpEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble {
+                    weak_editor
+                        .update(cx, |editor, cx| release(editor, window, cx))
+                        .log_err();
+                }
+            });
+        }),
+    ]
+}
+
+/// A key that is held down comes again and again, and counts once.
+fn press(editor: &mut Editor, _: &mut Window, cx: &mut Context<Editor>) {
+    let Some(exam) = exam_mut(editor).filter(|exam| exam.press.is_none()) else {
+        return;
+    };
+    let hold = (exam.stage == Stage::Running).then(|| {
+        cx.spawn(async move |editor, cx| {
+            cx.background_executor().timer(HOLD).await;
+            editor
+                .update(cx, |editor, cx| {
+                    if let Some(exam) = exam_mut(editor) {
+                        exam.press = Some(Press::ShowsTime);
+                        cx.notify();
+                    }
+                })
+                // The note was closed in the meantime.
+                .ok();
+        })
+    });
+    exam.press = Some(Press::Down { _hold: hold });
+}
+
+fn release(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    match exam_mut(editor).and_then(|exam| exam.press.take()) {
+        Some(Press::Down { .. }) => go_on(editor, window, cx),
+        Some(Press::ShowsTime | Press::Spent) => cx.notify(),
+        None => {}
+    }
+}
+
+/// What Escape does. Returns whether it did something.
+fn dismiss(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) -> bool {
+    let Some(exam) = exam_mut(editor).filter(|exam| exam.is_on_page) else {
+        let is_shortly_said = editor
+            .addon::<Exams>()
+            .is_some_and(|exams| matches!(exams.said, Some(Said::NoQuestions { .. })));
+        stop_saying(editor, cx);
+        // The same press lifts the sheet from a question that has come back.
+        return is_shortly_said;
+    };
+    if matches!(exam.press, Some(Press::ShowsTime)) {
+        exam.press = Some(Press::Spent);
+        cx.notify();
+    } else if exam.stage == Stage::Running && exam.line != Some(Line::AsksToEnd) {
+        exam.line = Some(Line::AsksToEnd);
+        cx.notify();
+    } else {
+        end(editor, window, cx);
+    }
+    true
+}
+
+/// Goes with the window when it turns from reading to writing and back. The time goes on.
+fn follow(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    let is_read = is_reading(editor);
+    if let Some(exam) = exam_mut(editor)
+        && exam.is_on_page != is_read
+    {
+        exam.is_on_page = is_read;
+        exam.press = None;
+        if is_read {
+            show(editor, true, window, cx);
+        } else {
+            set_page_layer(editor, LayerOwner::Exam, None, cx);
+            hide_on_page(editor, Vec::new(), cx);
+        }
+    }
+    let has_come_back = editor
+        .addon::<Exams>()
+        .is_some_and(|exams| matches!(exams.said, Some(Said::ComesBack(_))));
+    // Once some of the answer is uncovered, the question has been answered.
+    if has_come_back && covered_from(editor, cx).is_none() {
+        stop_saying(editor, cx);
+    }
+}
+
+/// The note can change on disk while it is read.
+fn find_again(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    if exam(editor).is_none() {
+        return;
+    }
+    let questions = questions::find(&editor.text(cx));
+    if questions.is_empty() {
+        end(editor, window, cx);
+        return;
+    }
+    let Some(exam) = exam_mut(editor).filter(|exam| exam.questions != questions) else {
+        return;
+    };
+    exam.current = exam.current.min(questions.len() - 1);
+    exam.differed.retain(|index| *index < questions.len());
+    exam.questions = questions;
+    show(editor, false, window, cx);
+}
+
+// --- Drawing ---
+
+struct ExamLayer(WeakEntity<Editor>);
+
+/// Where the paper lies, from the top of the page.
+struct Paper {
+    rows: Range<Pixels>,
+    is_laid: bool,
+}
+
+impl PageLayer for ExamLayer {
+    fn draw(
+        &self,
+        page: &TextOverlayContext,
+        editor: &Entity<Editor>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> LayerElements {
+        let column = text_column(page, editor, window, cx);
+        let paper = editor.update(cx, |editor, cx| paper(editor, page, window, cx));
+        let Some(exams) = editor.read(cx).addon::<Exams>() else {
+            return LayerElements::default();
+        };
+        let line = |text: &str| line_at_foot(text, column, cx);
+        let Some(exam) = &exams.exam else {
+            let said = exams.said.as_ref().map(|said| match said {
+                Said::NoQuestions { .. } => "There are no questions in this note to ask.",
+                Said::ComesBack(text) => text.as_ref(),
+            });
+            return LayerElements {
+                over_page: None,
+                foot: said.map(line),
+            };
+        };
+
+        let left = exam.timing.left(cx);
+        let burned = 1. - left.as_secs_f32() / exam.timing.length.as_secs_f32().max(1.);
+        let thread = Thread::new(
+            &exam.questions,
+            exam.current,
+            (!exam.shows_answer()).then_some(burned),
+            (left.as_secs_f32() / FLAME_SINKS).min(1.),
+        );
+        let words = matches!(exam.press, Some(Press::ShowsTime))
+            .then(|| SharedString::from(left_in_words(left, exam.timing.length)));
+        let text = match exam.stage {
+            Stage::Over => Some("The time is over. **Space** brings the answers."),
+            _ => exam.line.map(Line::text),
+        };
+        let is_beside = column.left >= BESIDE_TEXT + px(24.);
+        let words_are_beside = is_beside && column.left >= WORDS_BESIDE_TEXT;
+        let (words_beside, words_below) = if words_are_beside {
+            (words, None)
+        } else {
+            (None, words)
+        };
+
+        let mut over_page = div().size_full().relative().font(column.font(cx));
+        if let Some(paper) = paper {
+            over_page = over_page.child(draw_paper(paper, exam, column, page, is_beside, cx));
+        }
+        let mut foot = v_flex()
+            .debug_selector(|| FOOT.into())
+            .w_full()
+            .font(column.font(cx))
+            .children(words_below.map(|words| paint::words_at_foot(words, column.left, cx)))
+            .children(text.map(line));
+        if is_beside {
+            over_page =
+                over_page.child(thread.upright(page.text_bounds, column.left, words_beside, cx));
+        } else {
+            let margin = column.left.max(px(20.));
+            foot = foot.child(thread.lying(page.text_bounds.size.width, margin, cx));
+        }
+        LayerElements {
+            over_page: Some(over_page.into_any_element()),
+            foot: Some(foot.into_any_element()),
+        }
+    }
+
+    fn dismiss(&self, window: &mut Window, cx: &mut App) -> bool {
+        self.0
+            .update(cx, |editor, cx| dismiss(editor, window, cx))
+            .log_err()
+            .unwrap_or(false)
+    }
+}
+
+fn line_at_foot(text: &str, column: TextColumn, cx: &App) -> AnyElement {
+    div()
+        .debug_selector(|| LINE.into())
+        .w_full()
+        .pl(column.left)
+        .pr(column.left.min(px(24.)))
+        .pt_2()
+        .pb_4()
+        .bg(background(cx))
+        .font(column.font(cx))
+        .child(line_of_keys(text, cx))
+        .into_any_element()
+}
+
+/// The paper over the answer on the page, while it lies there or is being lifted.
+fn paper(
+    editor: &mut Editor,
+    page: &TextOverlayContext,
+    window: &Window,
+    cx: &mut Context<Editor>,
+) -> Option<Paper> {
+    let exam = exam(editor).filter(|exam| exam.shows_answer())?;
+    let is_laid = exam.differed.contains(&exam.current);
+    if !is_laid && !exam.paper_moves {
+        return None;
+    }
+    let answer = &exam.question()?.answer;
+    let (start, end) = (answer.first()?.start, answer.last()?.end);
+    let map = editor.display_snapshot(cx);
+    let snapshot = map.buffer_snapshot();
+    let start = snapshot.anchor_after(MultiBufferOffset(start));
+    let end = snapshot.anchor_before(MultiBufferOffset(end));
+    let top = editor.window_y_of_text(start, &map, window, cx)?.start;
+    let bottom = window_y_below(editor, end, &map, window, cx)?;
+    let above = page.text_bounds.top();
+    Some(Paper {
+        rows: top - above - AROUND_PAPER..bottom - above + AROUND_PAPER,
+        is_laid,
+    })
+}
+
+fn draw_paper(
+    paper: Paper,
+    exam: &Exam,
+    column: TextColumn,
+    page: &TextOverlayContext,
+    is_beside: bool,
+    cx: &App,
+) -> AnyElement {
+    let colors = cx.theme().colors();
+    let Paper { rows, is_laid } = paper;
+    let (left, width) = if is_beside {
+        (column.left - AROUND_PAPER, column.width + AROUND_PAPER * 2.)
+    } else {
+        (px(0.), page.text_bounds.size.width)
+    };
+    let sheet = div()
+        .debug_selector(|| PAPER.into())
+        .absolute()
+        .top_0()
+        .w(width)
+        .h_full()
+        .bg(background(cx).blend(colors.element_background))
+        .border_t_1()
+        .border_color(colors.border);
+    let sheet = if exam.paper_moves {
+        let id = SharedString::from(format!("exam-paper-{}-{is_laid}", exam.current));
+        let time = if is_laid { 360 } else { 260 };
+        let animation = Animation::new(Duration::from_millis(time)).with_easing(ease_out_quint());
+        sheet
+            .with_animation(id, animation, move |sheet, passed| {
+                let away = if is_laid { 1. - passed } else { passed };
+                sheet.left(-width * away)
+            })
+            .into_any_element()
+    } else {
+        sheet.left_0().into_any_element()
+    };
+    div()
+        .absolute()
+        .left(left)
+        .top(rows.start)
+        .w(width)
+        .h(rows.end - rows.start)
+        .overflow_hidden()
+        .child(sheet)
+        .into_any_element()
+}

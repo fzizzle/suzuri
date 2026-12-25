@@ -32,6 +32,7 @@
 //! the editor.
 
 mod cover_rows;
+mod equation_numbers;
 mod font_spacing;
 mod literal_text;
 mod number_check;
@@ -42,6 +43,7 @@ mod sign_places;
 mod units;
 
 pub use cover_rows::{cover_rows, row_count, row_starts};
+pub use equation_numbers::{NUMBER_GAP_EM, NumbersPlace};
 pub use number_check::{NumberMismatch, check_numbers, count_checked_pairs};
 pub use pieces::{Area, Pieces, Sign, cut};
 pub use relations::{BOX_EM, FirstRow, Relation, cut_at_relations, is_chain, without_box};
@@ -111,7 +113,8 @@ pub struct RenderedMath {
     pub svg: String,
     /// Width of the picture, in em, which includes a small margin on both
     /// sides (see [`EDGE_EM`]). Callers size the element with this rather
-    /// than rasterizing first to read the image's aspect ratio.
+    /// than rasterizing first to read the image's aspect ratio. Of a formula
+    /// with `numbers` it is that of the part without them.
     pub width_em: f32,
     /// Distance from the baseline to the top of the picture, in em, margin
     /// included.
@@ -127,9 +130,18 @@ pub struct RenderedMath {
     /// apart in the drawing.
     pub rows: Vec<RowPlace>,
     pub first_row: FirstRow,
+    /// The part of the picture behind the formula with its numbers. Only a
+    /// display formula has an edge of the page to put them at.
+    pub numbers: Option<NumbersPlace>,
 }
 
 impl RenderedMath {
+    /// The width of all of the picture, in em.
+    pub fn picture_width_em(&self) -> f32 {
+        self.numbers
+            .map_or(self.width_em, |numbers| numbers.right_em)
+    }
+
     /// The fraction of the image's total height that sits below the baseline.
     ///
     /// Callers position inline math by shifting it down by this fraction of
@@ -153,6 +165,11 @@ pub fn render_to_svg(source: &str, style: MathStyle, theme: &MathTheme) -> Resul
     render_weighted(source, style, theme, GLYPH_WEIGHT_EM)
 }
 
+/// [`render_to_svg`] for paper, where nothing is lost that thicker outlines would have to make up.
+pub fn render_for_paper(source: &str, style: MathStyle, theme: &MathTheme) -> Result<RenderedMath> {
+    render_weighted(source, style, theme, 0.)
+}
+
 /// [`render_to_svg`] with the outline thickening left open, so a test can
 /// measure what the compensation is worth against the raw engine output.
 fn render_weighted(
@@ -164,9 +181,18 @@ fn render_weighted(
     let nodes = parse_to_draw(source)?;
     let (root, display_list) = lay_out(&nodes, style, theme);
     let edge = EDGE_EM as f32;
+    let split = match style {
+        MathStyle::Display => equation_numbers::split(&nodes, &root),
+        MathStyle::Inline => None,
+    };
+    let picture_width_em = display_list.width as f32 + 2.0 * edge;
     Ok(RenderedMath {
         svg: svg_of(&display_list, theme, weight_em),
-        width_em: display_list.width as f32 + 2.0 * edge,
+        width_em: split.map_or(picture_width_em, |(width, _)| width as f32 + 2.0 * edge),
+        numbers: split.map(|(_, left)| NumbersPlace {
+            left_em: left as f32,
+            right_em: picture_width_em,
+        }),
         height_em: display_list.height as f32 + edge,
         depth_em: display_list.depth as f32 + edge,
         rows: rows_in_picture(source, &root, &display_list),
@@ -180,6 +206,7 @@ fn parse_to_draw(source: &str) -> Result<Vec<ParseNode>> {
         .map_err(|error| anyhow::anyhow!("{}", error.message))
         .context("parsing LaTeX math")?;
     font_spacing::space_operators_in_fonts(&mut nodes);
+    equation_numbers::set_apart(&mut nodes);
     Ok(nodes)
 }
 

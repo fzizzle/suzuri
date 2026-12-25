@@ -7,7 +7,10 @@ use editor::Editor;
 use gpui::{App, Bounds, MouseDownEvent, Pixels, Point, SharedString, WeakEntity, Window};
 use multi_buffer::{Anchor, ToOffset as _};
 
-use crate::{MathKey, cell_math_ranges, note_editor, question_strip, reading, sheet};
+use crate::{
+    MathKey, cell_math_ranges, equation_numbers::NumbersAtEdge, note_editor, question_strip,
+    reading, sheet,
+};
 
 /// Whether a press on what is drawn shows the source there, with the cursor in it.
 pub(crate) fn shows_source(
@@ -31,6 +34,8 @@ pub(crate) struct DrawnFormula {
     key: MathKey,
     width_em: f32,
     height_em: f32,
+    /// Where in its picture a place on the page is, when its number is drawn apart.
+    in_picture: Option<Rc<dyn Fn(f32) -> f32>>,
     /// `None` until it has been laid out.
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
@@ -41,8 +46,14 @@ impl DrawnFormula {
             key,
             width_em,
             height_em,
+            in_picture: None,
             bounds: Rc::default(),
         }
+    }
+
+    pub(crate) fn with_numbers(mut self, numbers: Option<&NumbersAtEdge>) -> Self {
+        self.in_picture = numbers.map(|numbers| Rc::new(numbers.in_picture()) as _);
+        self
     }
 
     /// For `on_children_prepainted` of the element whose first child is the drawing.
@@ -66,10 +77,13 @@ impl DrawnFormula {
             bounds.size.width > Pixels::ZERO && bounds.size.height > Pixels::ZERO
         })?;
         let position = position - bounds.origin;
+        let x = position.x / bounds.size.width * self.width_em;
         math_render::source_position(
             &self.key.source,
             self.key.style,
-            position.x / bounds.size.width * self.width_em,
+            self.in_picture
+                .as_ref()
+                .map_or(x, |in_picture| in_picture(x)),
             position.y / bounds.size.height * self.height_em,
         )
     }
