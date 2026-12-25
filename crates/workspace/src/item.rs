@@ -319,6 +319,10 @@ pub trait Item: Focusable + EventEmitter<Self::Event> + Render + Sized {
         Task::ready(())
     }
 
+    // SUZURI: The student closes this and does not want what is unsaved in it. It is not to be
+    // brought back, nor kept.
+    fn give_up_unsaved(&mut self, _cx: &mut Context<Self>) {}
+
     fn save(
         &mut self,
         _options: SaveOptions,
@@ -567,6 +571,7 @@ pub trait ItemHandle: 'static + Send {
     fn can_save(&self, cx: &App) -> bool;
     fn can_save_as(&self, cx: &App) -> bool;
     fn look_at_files(&self, cx: &mut App) -> Task<()>; // SUZURI
+    fn give_up_unsaved(&self, cx: &mut App); // SUZURI
     fn save(
         &self,
         options: SaveOptions,
@@ -1144,6 +1149,11 @@ impl<T: Item> ItemHandle for Entity<T> {
     // SUZURI
     fn look_at_files(&self, cx: &mut App) -> Task<()> {
         self.update(cx, |item, cx| item.look_at_files(cx))
+    }
+
+    // SUZURI
+    fn give_up_unsaved(&self, cx: &mut App) {
+        self.update(cx, |item, cx| item.give_up_unsaved(cx))
     }
 
     fn save(

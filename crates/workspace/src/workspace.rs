@@ -1392,6 +1392,12 @@ pub fn register_serializable_item<I: SerializableItem>(cx: &mut App) {
         .insert(TypeId::of::<I>(), descriptor);
 }
 
+/// SUZURI: What is done after a window was written down, which may have taken others out of the
+/// database, and their tabs with them.
+pub struct AfterWorkspaceWritten(pub fn(&mut App));
+
+impl Global for AfterWorkspaceWritten {}
+
 pub struct AppState {
     pub languages: Arc<LanguageRegistry>,
     pub client: Arc<Client>,
@@ -2336,10 +2342,35 @@ impl Workspace {
                 }
             }
 
-            let serialized_workspace = db.workspace_for_roots(paths_to_open.as_slice());
+            let mut serialized_workspace = db.workspace_for_roots(paths_to_open.as_slice());
+
+            // SUZURI: begin. Files named beside the folder they are in do not make it another
+            // window: its tabs come back, and then the files are shown.
+            let mut files_beside = Vec::new();
+            if serialized_workspace.is_none() {
+                let mut folders = Vec::new();
+                for path in &paths_to_open {
+                    if app_state.fs.is_dir(path).await {
+                        folders.push(path.clone());
+                    }
+                }
+                let (inside, outside): (Vec<_>, Vec<_>) = paths_to_open
+                    .iter()
+                    .filter(|path| !folders.contains(path))
+                    .cloned()
+                    .partition(|path| folders.iter().any(|folder| path.starts_with(folder)));
+                if !inside.is_empty() && outside.is_empty() {
+                    serialized_workspace = db.workspace_for_roots(&folders);
+                    if serialized_workspace.is_some() {
+                        files_beside = inside;
+                    }
+                }
+            }
+            // SUZURI: end
 
             if let Some(paths) = serialized_workspace.as_ref().map(|ws| &ws.paths) {
                 paths_to_open = paths.ordered_paths().cloned().collect();
+                paths_to_open.extend(files_beside.iter().cloned()); // SUZURI
             }
 
             // Get project paths for all of the abs_paths
@@ -2523,6 +2554,20 @@ impl Workspace {
                 })?
                 .await
                 .unwrap_or_default();
+
+            // SUZURI: a file that came back with the tabs is shown too.
+            if let Some(file) = files_beside.pop() {
+                let shown = window.update(cx, |_, window, cx| {
+                    workspace.update(cx, |workspace, cx| {
+                        let options = OpenOptions {
+                            visible: Some(OpenVisible::None),
+                            ..Default::default()
+                        };
+                        workspace.open_abs_path(file, options, window, cx)
+                    })
+                })?;
+                shown.await.log_err();
+            }
 
             if all_paths_resolved
                 && !opened_items.is_empty()
@@ -8211,14 +8256,25 @@ impl Workspace {
 
                 let db = WorkspaceDb::global(cx);
                 let kvp = db::kvp::KeyValueStore::global(cx);
-                cx.background_spawn(async move {
+                let after = cx
+                    .try_global::<AfterWorkspaceWritten>()
+                    .map(|after| after.0); // SUZURI
+                let written = cx.background_spawn(async move {
                     if let Some(docks) = default_docks {
                         persistence::write_default_dock_state(&kvp, docks)
                             .await
                             .log_err();
                     }
                     db.save_workspace(serialized_workspace).await;
-                })
+                });
+                // SUZURI
+                match after {
+                    Some(after) => cx.spawn(async move |cx| {
+                        written.await;
+                        cx.update(after);
+                    }),
+                    None => written,
+                }
             }
             WorkspaceLocation::None => {
                 // Save dock state for empty non-local workspaces

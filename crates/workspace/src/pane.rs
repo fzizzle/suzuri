@@ -2081,12 +2081,20 @@ impl Pane {
                                 )
                             })?;
                             should_close = matches!(answer.await, Ok(1));
+                            // SUZURI
+                            if should_close {
+                                cx.update(|_window, cx| item_to_close.give_up_unsaved(cx))?;
+                            }
                         }
                     }
                 }
 
                 // Remove the item from the pane.
                 if should_close {
+                    // SUZURI: what is not saved here is in another tab.
+                    if !should_save {
+                        cx.update(|_window, cx| item_to_close.give_up_unsaved(cx))?;
+                    }
                     pane.update_in(cx, |pane, window, cx| {
                         pane.remove_item(item_to_close.item_id(), false, true, window, cx);
                     })
@@ -2274,6 +2282,7 @@ impl Pane {
 
         let path_style = project.read_with(cx, |project, cx| project.path_style(cx));
         if save_intent == SaveIntent::Skip {
+            cx.update(|_window, cx| item.give_up_unsaved(cx))?; // SUZURI
             let is_saveable_singleton = cx.update(|_window, cx| {
                 item.can_save(cx) && item.buffer_kind(cx) == ItemBufferKind::Singleton
             })?;
@@ -2374,6 +2383,7 @@ impl Pane {
                         .await?
                     }
                     Ok(1) => {
+                        cx.update(|_window, cx| item.give_up_unsaved(cx))?; // SUZURI
                         pane.update_in(cx, |pane, window, cx| {
                             pane.remove_item(item.item_id(), false, true, window, cx)
                         })?;
@@ -2467,6 +2477,7 @@ impl Pane {
                             Ok(0) => {}
                             Ok(1) => {
                                 // Don't save this file - reload from disk to discard changes
+                                cx.update(|_window, cx| item.give_up_unsaved(cx))?; // SUZURI
                                 pane.update_in(cx, |pane, _, cx| {
                                     if pane.is_tab_pinned(item_ix) && !item.can_save(cx) {
                                         pane.pinned_tab_count -= 1;

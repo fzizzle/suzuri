@@ -1153,6 +1153,14 @@ impl Item for Editor {
         project.update(cx, |project, cx| project.save_buffer_as(buffer, path, cx))
     }
 
+    // SUZURI
+    fn give_up_unsaved(&mut self, cx: &mut Context<Self>) {
+        if let Some(buffer) = self.buffer.read(cx).as_singleton() {
+            let workspace_id = self.workspace.as_ref().and_then(|(_, id)| *id);
+            crate::unsaved::give_up(cx.entity_id(), &buffer, workspace_id, cx);
+        }
+    }
+
     fn reload(
         &mut self,
         project: Entity<Project>,
@@ -1405,6 +1413,10 @@ impl SerializableItem for Editor {
                 {
                     serialized_editor
                 } else {
+                    // SUZURI: it is kept, not dropped.
+                    if serialized_editor.contents.is_some() {
+                        crate::unsaved::put_aside(item_id, workspace_id, cx);
+                    }
                     SerializedEditor {
                         abs_path: serialized_editor.abs_path,
                         contents: None,
@@ -1426,7 +1438,9 @@ impl SerializableItem for Editor {
             "Deserialized editor {item_id:?} in workspace {workspace_id:?}, {serialized_editor:?}"
         );
 
-        match serialized_editor {
+        // SUZURI: its new tab is written down at once, so that the text is never in no tab.
+        let row = serialized_editor.clone();
+        let restored = match serialized_editor {
             SerializedEditor {
                 abs_path: None,
                 contents: Some(contents),
@@ -1589,7 +1603,8 @@ impl SerializableItem for Editor {
                     })
                 })
             }),
-        }
+        };
+        crate::unsaved::written_down_again(restored, row, workspace_id, cx) // SUZURI
     }
 
     fn serialize(
@@ -1630,7 +1645,9 @@ impl SerializableItem for Editor {
                 })
         });
 
-        let is_dirty = buffer.read(cx).is_dirty();
+        // SUZURI: what was given up is not written down again.
+        let is_given_up = crate::unsaved::is_given_up(cx.entity_id(), &buffer, cx);
+        let is_dirty = buffer.read(cx).is_dirty() && !is_given_up;
         let mtime = buffer.read(cx).saved_mtime();
         let content_language_detection_enabled =
             buffer.read(cx).content_language_detection_enabled();

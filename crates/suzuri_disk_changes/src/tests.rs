@@ -5,18 +5,20 @@ use project::{FakeFs, RealFs};
 use serde_json::json;
 use settings::SettingsStore;
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime},
 };
 use util::{path, rel_path::rel_path, test::TempTree};
 use workspace::{
-    CloseIntent, MultiWorkspace,
+    CloseIntent, MultiWorkspace, PathList, SaveIntent, SerializedWorkspaceLocation,
+    SessionWorkspace,
     item::{Item as _, SerializableItem as _},
 };
 
 mod arrivals;
 mod spread;
+mod starts;
 mod two_pens;
 mod two_versions;
 mod ways_to_lose;
