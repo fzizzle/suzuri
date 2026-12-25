@@ -14,7 +14,7 @@ use std::{
     sync::Arc,
 };
 
-use gpui::{Bounds, Hsla, Pixels, Point, SharedString, point, px, size};
+use gpui::{Bounds, Corners, Hsla, Pixels, Point, SharedString, point, px, size};
 use math_render::{Area, Pieces};
 
 /// Times in milliseconds from when the look opened, or turned to another row.
@@ -365,6 +365,7 @@ pub(crate) enum Stroke {
     Fill {
         bounds: Bounds<f32>,
         color: Hsla,
+        corners: Corners<f32>,
     },
     Sign {
         sprite: Sprite,
@@ -694,6 +695,7 @@ impl Plan {
         let is_covered = !is_landed || self.row_lit.is_some();
         if is_covered {
             strokes.push(Stroke::Fill {
+                corners: Corners::default(),
                 bounds: if is_landed {
                     self.row_cover
                 } else {
@@ -706,6 +708,7 @@ impl Plan {
         // may reach into it.
         if is_covered || self.above_lit.is_some() {
             strokes.push(Stroke::Fill {
+                corners: Corners::default(),
                 bounds: self.above_cover,
                 color: colors.above_paper,
             });

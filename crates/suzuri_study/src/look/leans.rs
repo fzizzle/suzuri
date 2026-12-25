@@ -345,6 +345,7 @@ impl Lit {
     fn add_words(&mut self, rows: Vec<TextOnPage>, strength: f32, scale: f32, accent: Hsla) {
         for row in rows {
             self.strokes.push(Stroke::Fill {
+                corners: Corners::default(),
                 bounds: row.words.bounds.map(|value| value.as_f32() * scale),
                 color: row.paper.opacity(strength),
             });
@@ -365,6 +366,7 @@ impl Lit {
             .any(|&sign| side.sign_box(sign).intersects(&around));
         if is_alone {
             self.strokes.push(Stroke::Fill {
+                corners: Corners::default(),
                 bounds: around,
                 color: paper.opacity(strength),
             });
@@ -1215,6 +1217,7 @@ impl Laid {
     fn rope(&self, seen: Bounds<Pixels>, color: Hsla, scale: f32) -> Option<Stroke> {
         let foot = self.bounds.top() - px(6.);
         (self.side == Where::Beside && foot - seen.top() > px(12.)).then(|| Stroke::Fill {
+            corners: Corners::default(),
             bounds: on_screen(
                 Bounds::from_corners(
                     point(self.bounds.left(), seen.top()),
