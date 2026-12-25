@@ -438,39 +438,53 @@ impl Keeper {
             self.open_kept(kept.clone(), window, cx);
             return;
         }
-        let Some((note, (store, fs))) = note.zip(KeptVersions::store(cx)) else {
-            return;
-        };
-        let workspace = self.workspace.clone();
-        cx.spawn_in(window, async move |keeper, cx| {
-            let versions = store.versions(fs.as_ref(), &note).await?;
-            let Some(kept) = versions.into_iter().next() else {
-                return workspace.update(cx, say_nothing_is_kept);
-            };
-            keeper.update_in(cx, |keeper, window, cx| keeper.open_kept(kept, window, cx))
-        })
-        .detach_and_prompt_err("Failed to open", window, cx, |_, _, _| None);
+        self.with_versions(window, cx, |keeper, versions, window, cx| {
+            if let Some(kept) = versions.into_iter().next() {
+                keeper.open_kept(kept, window, cx);
+            }
+        });
     }
 
     fn show_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let note = self
+        self.with_versions(window, cx, |keeper, versions, window, cx| {
+            let this = cx.weak_entity();
+            keeper
+                .workspace
+                .update(cx, |workspace, cx| {
+                    workspace.toggle_modal(window, cx, |window, cx| {
+                        AllKept::new(this, versions, window, cx)
+                    });
+                })
+                // The window is being closed.
+                .ok();
+        });
+    }
+
+    /// Those of the note in front. If that is itself a kept version, those of its note.
+    fn with_versions(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        work: fn(&mut Self, Vec<Kept>, &mut Window, &mut Context<Self>),
+    ) {
+        let path = self
             .item_in_front(cx)
-            .and_then(|item| note_path(item.as_ref(), cx));
-        let Some((note, (store, fs))) = note.zip(KeptVersions::store(cx)) else {
+            .and_then(|item| path_in_front(item.as_ref(), cx));
+        let Some((path, (store, fs))) = path.zip(KeptVersions::store(cx)) else {
             return;
         };
         let workspace = self.workspace.clone();
         cx.spawn_in(window, async move |keeper, cx| {
+            let note = if store.is_kept(&path) {
+                store.note_of(fs.as_ref(), &path).await?
+            } else {
+                path
+            };
             let versions = store.versions(fs.as_ref(), &note).await?;
-            workspace.update_in(cx, |workspace, window, cx| {
-                if versions.is_empty() {
-                    say_nothing_is_kept(workspace, cx);
-                } else {
-                    workspace.toggle_modal(window, cx, |window, cx| {
-                        AllKept::new(keeper, versions, window, cx)
-                    });
-                }
-            })
+            if versions.is_empty() {
+                return workspace.update(cx, say_nothing_is_kept);
+            }
+            keeper.update_in(cx, |keeper, window, cx| work(keeper, versions, window, cx))
         })
         .detach_and_prompt_err("Failed to look", window, cx, |_, _, _| None);
     }
@@ -563,9 +577,14 @@ fn mark_told(kept: Vec<Kept>, cx: &mut App) {
     }
 }
 
-pub(super) fn note_path(item: &dyn ItemHandle, cx: &App) -> Option<PathBuf> {
+/// Also of a kept version.
+fn path_in_front(item: &dyn ItemHandle, cx: &App) -> Option<PathBuf> {
     let buffer = note_buffer(item, cx)?;
-    let path = buffer.read(cx).file()?.as_local()?.abs_path(cx);
+    Some(buffer.read(cx).file()?.as_local()?.abs_path(cx))
+}
+
+pub(super) fn note_path(item: &dyn ItemHandle, cx: &App) -> Option<PathBuf> {
+    let path = path_in_front(item, cx)?;
     let is_kept = KeptVersions::store(cx).is_some_and(|(store, _)| store.is_kept(&path));
     (!is_kept).then_some(path)
 }

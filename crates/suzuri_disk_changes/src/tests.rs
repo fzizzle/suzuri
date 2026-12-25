@@ -1504,6 +1504,13 @@ async fn a_kept_version_opens_beside_the_note(cx: &mut TestAppContext) {
     assert_eq!(panes, 2);
     assert_eq!(page(&opened, cx), NOTE);
     assert!(opened.read_with(cx, |editor, cx| editor.read_only(cx)));
+    let name = opened.read_with(cx, |editor, cx| editor.title(cx).into_owned());
+    assert!(name.starts_with("note, 20"), "{name}");
+
+    // From there an older one is as near.
+    cx.dispatch_action(kept::ShowAll);
+    cx.run_until_parked();
+    assert!(workspace.read_with(cx, list).is_some());
 }
 
 /// One key opens what the line is about.

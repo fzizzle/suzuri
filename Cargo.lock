@@ -18792,16 +18792,21 @@ name = "suzuri_disk_changes"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "assets",
  "chrono",
  "clock",
  "collections",
+ "command_palette_hooks",
  "db",
  "editor",
  "fs",
  "gpui",
+ "gpui_platform",
+ "grammars",
  "imara-diff",
  "language",
  "log",
+ "markdown_live_preview",
  "menu",
  "paths",
  "picker",
@@ -18809,12 +18814,16 @@ dependencies = [
  "serde_json",
  "settings",
  "suzuri_kept",
+ "tempfile",
  "text",
  "theme",
  "theme_settings",
+ "tree-sitter-md",
  "ui",
  "util",
  "workspace",
+ "zed_actions",
+ "zlog",
 ]
 
 [[package]]

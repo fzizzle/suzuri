@@ -9,6 +9,7 @@ use fs::{Fs, RemoveOptions, RenameOptions};
 use futures::{StreamExt as _, lock::Mutex};
 use sha2::{Digest as _, Sha256};
 use std::{
+    cmp::Reverse,
     collections::VecDeque,
     path::{Path, PathBuf},
     sync::Arc,
@@ -21,6 +22,8 @@ const OF_NOTE: &str = ".note";
 const UNTOLD: &str = ".untold ";
 /// Stands before the name of a text that is being written over in its file at this moment.
 const WRITTEN_OVER: &str = ".written over ";
+/// How the time is written in the name of a version.
+const WHEN: &str = "%Y-%m-%d %H.%M.%S%.3f";
 const KEPT_FOR: TimeDelta = TimeDelta::days(90);
 /// In bytes, all notes together.
 const KEPT_AT_MOST: u64 = 200 * 1024 * 1024;
@@ -104,10 +107,19 @@ impl Kept {
 
     /// The day and the time, as they are in the name of the file.
     pub fn when(&self) -> Option<DateTime<Local>> {
-        let name = self.path.file_name()?.to_str()?;
-        let time = NaiveDateTime::parse_from_str(name.get(..19)?, "%Y-%m-%d %H.%M.%S").ok()?;
+        let time = time_in(self.path.file_name()?.to_str()?)?;
         time.and_local_timezone(Local).earliest()
     }
+}
+
+/// The last one, as the name of the note stands before it and can have a time too.
+fn time_in(name: &str) -> Option<NaiveDateTime> {
+    const LENGTH: usize = "2026-12-25 10.20.30.456".len();
+    let mut starts = name.char_indices().rev();
+    starts.find_map(|(start, _)| {
+        let time = name.get(start..start + LENGTH)?;
+        NaiveDateTime::parse_from_str(time, WHEN).ok()
+    })
 }
 
 pub struct Store {
@@ -234,12 +246,8 @@ impl Store {
         missing: Option<&[String]>,
         why: Why,
     ) -> Result<Kept> {
-        for kept in self
-            .versions(fs, note)
-            .await?
-            .into_iter()
-            .take(LOOKED_THROUGH)
-        {
+        let versions = self.versions(fs, note).await?;
+        for kept in versions.iter().take(LOOKED_THROUGH) {
             let there = fs.load_bytes(&kept.path).await?;
             let has_it = there == text
                 || missing.is_some_and(|missing| {
@@ -247,23 +255,28 @@ impl Store {
                     missing.iter().all(|paragraph| there.contains(paragraph))
                 });
             if has_it {
-                self.mark_untold(fs, &kept).await?;
-                return Ok(kept);
+                self.mark_untold(fs, kept).await?;
+                return Ok(kept.clone());
             }
         }
         let folder = self.make_folder(fs, note).await?;
         let name = note.file_stem().unwrap_or_default().to_string_lossy();
-        let name = name.chars().take(60).collect::<String>();
+        // In front, where a tab shows it. With a dot there the file would be hidden.
+        let name = name.trim_start_matches('.').chars().take(60);
+        let name = name.collect::<String>();
         let extension = note.extension().unwrap_or_default().to_string_lossy();
+        // No two of a note have the same time, so that it is clear which one is newer.
+        let times = versions.iter().filter_map(|kept| {
+            let name = kept.path.file_name()?.to_str()?;
+            Some(time_in(name)?.format(WHEN).to_string())
+        });
+        let times = times.collect::<HashSet<_>>();
         let mut now: DateTime<Local> = Local::now();
-        let path = loop {
-            let when = now.format("%Y-%m-%d %H.%M.%S%.3f");
-            let path = folder.join(format!("{when} {name}, {}.{extension}", why.words()));
-            if !fs.is_file(&path).await {
-                break path;
-            }
+        while times.contains(&now.format(WHEN).to_string()) {
             now += Duration::from_millis(1);
-        };
+        }
+        let when = now.format(WHEN);
+        let path = folder.join(format!("{name}, {when}, {}.{extension}", why.words()));
         let kept = Kept {
             note: note.to_path_buf(),
             path,
@@ -292,7 +305,8 @@ impl Store {
             .into_iter()
             .filter(|name| !name.starts_with('.'))
             .collect::<Vec<_>>();
-        names.sort_unstable_by(|one, other| other.cmp(one));
+        // The note can have had another name in between.
+        names.sort_by_cached_key(|name| Reverse((time_in(name), name.clone())));
         let kept = names.into_iter().map(|name| Kept {
             note: note.to_path_buf(),
             path: self.folder_of(note).join(name),
@@ -465,6 +479,12 @@ impl Store {
     /// Such a file is not a note of its own.
     pub fn is_kept(&self, path: &Path) -> bool {
         path.starts_with(&self.folder)
+    }
+
+    /// The note that this is a kept version of.
+    pub async fn note_of(&self, fs: &dyn Fs, kept: &Path) -> Result<PathBuf> {
+        let folder = kept.parent().context("a kept version is in a folder")?;
+        Ok(PathBuf::from(fs.load(&folder.join(OF_NOTE)).await?))
     }
 
     /// Where a version is after its note has moved.

@@ -326,6 +326,39 @@ async fn the_same_text_is_kept_once(cx: &mut TestAppContext) {
     assert_eq!(kept_texts(&fs).len(), 2);
 }
 
+/// Names that a note can have, and a renaming in between, do not hide a version or change the order.
+#[gpui::test]
+async fn the_newest_is_the_first_whatever_the_name(cx: &mut TestAppContext) {
+    let fs = disk(cx, OLD).await;
+    let store = Store::new(STORE.into());
+    for (first, then) in [
+        ("/notes/Zinc.md", "/notes/Alloy.md"),
+        (
+            "/notes/Älter 2020-01-01 10.10.10.100.md",
+            "/notes/.hidden.md",
+        ),
+    ] {
+        let (first, then) = (Path::new(first), Path::new(then));
+        let why = Why::GaveWay;
+        let older = store.keep(fs.as_ref(), first, b"one", None, why).await;
+        let older = older.unwrap();
+        assert!(
+            older.when().unwrap()
+                > "2026-01-01T00:00:00Z"
+                    .parse::<chrono::DateTime<chrono::Utc>>()
+                    .unwrap()
+        );
+        store.note_moved(fs.as_ref(), first, then).await.unwrap();
+        let older = store.moved(&older, then);
+        let newer = store.keep(fs.as_ref(), then, b"two", None, why).await;
+        let newer = newer.unwrap();
+        let note = store.note_of(fs.as_ref(), &older.path).await.unwrap();
+        assert_eq!(note, then);
+        let versions = store.versions(fs.as_ref(), then).await.unwrap();
+        assert_eq!(versions, [newer, older]);
+    }
+}
+
 /// Real files, as a fake disk knows nothing of rights, links and attributes.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod on_disk {

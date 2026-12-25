@@ -12,6 +12,8 @@
 mod all_kept;
 mod kept;
 
+pub use kept::{OpenLast, ShowAll};
+
 use anyhow::{Context as _, Result};
 use chrono::{DateTime, Local};
 use collections::{HashMap, HashSet};
