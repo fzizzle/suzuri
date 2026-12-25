@@ -17,11 +17,12 @@ pub enum LayerOwner {
     Study,
     /// The voice mode, on top.
     Voice,
+    Evening,
 }
 
 /// The layers of a note, each in the place of its owner.
 #[derive(Clone, Default)]
-pub(crate) struct PageLayers([Option<Rc<dyn PageLayer>>; 2]);
+pub(crate) struct PageLayers([Option<Rc<dyn PageLayer>>; LayerOwner::Evening as usize + 1]);
 
 impl PageLayers {
     pub(crate) fn is_none(&self) -> bool {
