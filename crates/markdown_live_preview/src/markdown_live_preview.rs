@@ -10652,10 +10652,8 @@ fn render_callout_block(
         let toggle_editor = editor.clone();
         let toggle_range = range.clone();
 
-        div()
-            // The rows of the block can be higher than what is drawn in them.
-            .h_full()
-            .when(collapsed, |this| this.flex().flex_col().justify_center())
+        // The rows of the block can be higher than what is drawn in them.
+        column::with_even_room()
             .relative()
             .child(aim_beside(
                 body.as_ref().map(|body| &body.body),
@@ -10677,13 +10675,11 @@ fn render_callout_block(
                     })
                     // A formula a few pixels taller than the line would round
                     // a folded title up to two rows. It may use the leading
-                    // around it instead.
-                    .map(|this| {
-                        if collapsed {
-                            this.my(-callout_title::FOLDED_TITLE_LEADING)
-                        } else {
-                            this.gap_1().py_1()
-                        }
+                    // around it instead. An open box has no room of its own: its
+                    // title and its body are rows, as its lines are, and any
+                    // more would round it up by a row.
+                    .when(collapsed, |this| {
+                        this.my(-callout_title::FOLDED_TITLE_LEADING)
                     })
                     .when(side_line, |this| {
                         this.border_l(SIDE_LINE_WIDTH)
@@ -14594,9 +14590,11 @@ const DISPLAY_MATH_ROWS: u32 = 2;
 /// Rows a callout showing only its title takes up.
 const FOLDED_CALLOUT_ROWS: u32 = 1;
 
-/// Rows an open callout or an embed takes up besides its body: the title, and
-/// the padding, which the editor rounds up to a row.
+/// Rows an embed takes up besides its body: the title, and the padding, which
+/// the editor rounds up to a row.
 const TITLED_BLOCK_ROWS: u32 = 2;
+/// A callout of the writing view has no room beside its title and its body.
+const CALLOUT_TITLE_ROWS: u32 = 1;
 
 /// The rows a callout is drawn in, leaving out what is collapsed inside it
 /// and counting each paragraph once, since a body joins its hard-wrapped lines.
@@ -14619,7 +14617,7 @@ fn callout_height_estimate(source: &str, syntax: CalloutSyntax, collapsed: bool)
             (quarto_callout_body(source, title_from_heading).1, true)
         }
     };
-    TITLED_BLOCK_ROWS + body_height_estimate(&body, quarto)
+    CALLOUT_TITLE_ROWS + body_height_estimate(&body, quarto)
 }
 
 /// Count display math as one paragraph even when its terms start with

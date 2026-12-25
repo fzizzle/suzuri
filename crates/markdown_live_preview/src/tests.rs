@@ -17,6 +17,7 @@ mod autoplay;
 mod before_edit;
 mod beside;
 mod book;
+mod callout_room;
 mod callout_title;
 mod chosen_row;
 mod column;
@@ -5163,7 +5164,7 @@ fn test_display_math_terms_do_not_inflate_body_height() {
                 CalloutSyntax::Quote,
                 false,
             ),
-            TITLED_BLOCK_ROWS + 1
+            CALLOUT_TITLE_ROWS + 1
         );
     }
     assert_eq!(body_height_estimate("$$x$$\n- first\n- second", false), 3);
