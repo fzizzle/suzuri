@@ -1,3 +1,5 @@
+mod leans;
+
 use std::{path::Path, sync::Arc, time::Duration};
 
 use editor::Editor;
@@ -7,7 +9,9 @@ use gpui::{
     Point, TestAppContext, UpdateGlobal as _, VisualTestContext, point, px, size,
 };
 use language::{Language, LanguageConfig};
-use markdown_live_preview::{figures_on_page, formulas_on_page, reading::ToggleReadingMode};
+use markdown_live_preview::{
+    figures_on_page, formulas_on_page, reading::ToggleReadingMode, text_on_page,
+};
 use multi_buffer::MultiBufferOffset;
 use project::Project;
 use serde_json::json;

@@ -66,6 +66,8 @@ pub(crate) enum Tie {
     Sign,
     /// The relation a row is about.
     Equals,
+    /// The words of the row that point to something it leans on.
+    Cited,
 }
 
 /// A mark that the formula was cut at.
@@ -196,7 +198,7 @@ impl Side {
             .flat_map(|&sign| self.marks_around(sign))
             .filter_map(|mark| match &self.cut.marks[mark].tie {
                 Tie::Name(name) => Some(name.clone()),
-                Tie::Sign | Tie::Equals => None,
+                Tie::Sign | Tie::Equals | Tie::Cited => None,
             })
             .collect()
     }
@@ -445,7 +447,7 @@ impl Plan {
             for &sign in signs {
                 let name_of = |mark: usize| match &side.cut.marks[mark].tie {
                     Tie::Name(name) => Some((name.clone(), mark)),
-                    Tie::Sign | Tie::Equals => None,
+                    Tie::Sign | Tie::Equals | Tie::Cited => None,
                 };
                 let mut names = side.marks_around(sign).filter_map(name_of).peekable();
                 let is_named = names.peek().is_some();
