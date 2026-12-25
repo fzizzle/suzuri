@@ -6622,6 +6622,36 @@ async fn test_backspace_after_a_citation_deletes_the_whole_group(cx: &mut TestAp
     cx.assert_editor_state("A claim [@doe202ˇ] stands\n");
 }
 
+/// These keys take out a drawn thing in the text itself, past what a read-only editor refuses.
+#[gpui::test]
+async fn test_a_note_that_takes_no_writing_loses_nothing_to_a_key(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+
+    for (backspace_at, delete_at) in [
+        (
+            "A claim [@doe2020]ˇ stands\n",
+            "A claim ˇ[@doe2020] stands\n",
+        ),
+        (
+            "One\n\n$$\na = b\n$$\nˇ\nTwo\n",
+            "One\nˇ\n$$\na = b\n$$\n\nTwo\n",
+        ),
+    ] {
+        for (is_forward, state) in [(false, backspace_at), (true, delete_at)] {
+            cx.set_state(state);
+            cx.executor().run_until_parked();
+            cx.update_editor(|editor, _, _| editor.set_read_only(true));
+            if is_forward {
+                cx.dispatch_action(editor::actions::Delete);
+            } else {
+                cx.dispatch_action(editor::actions::Backspace);
+            }
+            cx.assert_editor_state(state);
+            cx.update_editor(|editor, _, _| editor.set_read_only(false));
+        }
+    }
+}
+
 #[gpui::test]
 async fn test_citation_key_start_finds_pandoc_contexts(cx: &mut TestAppContext) {
     let cases: &[(&str, Option<usize>)] = &[

@@ -618,10 +618,12 @@ fn attach_live_preview(
     let weak_editor = cx.weak_entity();
     subscriptions.push(editor.register_action::<editor::actions::Backspace>(
         move |_, _window, cx| {
-            if !clear_selected_table_cells(&weak_editor, cx)
-                && !delete_selected_table_unit(&weak_editor, cx)
-                && !delete_adjacent_citation(&weak_editor, false, cx)
-                && !delete_adjacent_to_block(&weak_editor, false, cx)
+            // These write to the text itself, past what a read-only editor refuses.
+            if takes_no_writing(&weak_editor, cx)
+                || !clear_selected_table_cells(&weak_editor, cx)
+                    && !delete_selected_table_unit(&weak_editor, cx)
+                    && !delete_adjacent_citation(&weak_editor, false, cx)
+                    && !delete_adjacent_to_block(&weak_editor, false, cx)
             {
                 cx.propagate();
             }
@@ -630,10 +632,12 @@ fn attach_live_preview(
     let weak_editor = cx.weak_entity();
     subscriptions.push(
         editor.register_action::<editor::actions::Delete>(move |_, _window, cx| {
-            if !clear_selected_table_cells(&weak_editor, cx)
-                && !delete_selected_table_unit(&weak_editor, cx)
-                && !delete_adjacent_citation(&weak_editor, true, cx)
-                && !delete_adjacent_to_block(&weak_editor, true, cx)
+            // These write to the text itself, past what a read-only editor refuses.
+            if takes_no_writing(&weak_editor, cx)
+                || !clear_selected_table_cells(&weak_editor, cx)
+                    && !delete_selected_table_unit(&weak_editor, cx)
+                    && !delete_adjacent_citation(&weak_editor, true, cx)
+                    && !delete_adjacent_to_block(&weak_editor, true, cx)
             {
                 cx.propagate();
             }
@@ -6705,6 +6709,12 @@ fn record_drag_source(
         .log_err();
 }
 
+fn takes_no_writing(weak_editor: &WeakEntity<Editor>, cx: &App) -> bool {
+    weak_editor
+        .upgrade()
+        .is_some_and(|editor| editor.read(cx).read_only(cx))
+}
+
 /// Deletes a single character in buffer space when the deletion borders a
 /// rendered block widget, bypassing the editor's display-map-based deletion.
 ///
@@ -6849,8 +6859,12 @@ fn copy_selected_in_table(weak_editor: &WeakEntity<Editor>, cx: &mut App) -> boo
     copy_selected_table_cells(weak_editor, cx) || copy_selected_table_unit(weak_editor, cx)
 }
 
-/// Like [`copy_selected_in_table`]. Cells are emptied, a row or a column is deleted.
+/// Like [`copy_selected_in_table`]. Cells are emptied, a row or a column is deleted, but nothing in
+/// an editor that takes no writing.
 fn cut_selected_in_table(weak_editor: &WeakEntity<Editor>, cx: &mut App) -> bool {
+    if takes_no_writing(weak_editor, cx) {
+        return copy_selected_in_table(weak_editor, cx);
+    }
     let cut_cells =
         copy_selected_table_cells(weak_editor, cx) && clear_selected_table_cells(weak_editor, cx);
     cut_cells
