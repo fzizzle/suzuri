@@ -16,8 +16,8 @@ use util::path;
 use workspace::MultiWorkspace;
 
 use crate::{
-    look::{NoteStudy, StudyAddon},
-    moves::Stroke,
+    look::{self, NoteStudy, StudyAddon},
+    moves::{Colors, Mark, Plan, Side, Stroke, Tie},
 };
 
 const NOTE: &str = r"# Plates
@@ -500,4 +500,86 @@ async fn with_less_motion_nothing_travels(cx: &mut TestAppContext) {
     }
     // Where the row above stands, and where this row stands: nothing in between.
     assert_eq!(places.len(), 2, "{places:?}");
+}
+
+/// Rows that stand close, with a tall piece that has to get past a small one.
+#[test]
+fn a_piece_that_crosses_over_goes_through_nothing_that_stands() {
+    let source = r"\begin{aligned} u + \frac{v}{2} &= w \\ u &= w - \frac{v}{2} \end{aligned}";
+    let marks = ["u", "w", r"\frac{v}{2}"]
+        .iter()
+        .flat_map(|piece| {
+            source.match_indices(piece).map(|(start, _)| Mark {
+                tie: Tie::Name((*piece).into()),
+                range: start..start + piece.len(),
+            })
+        })
+        .collect();
+    let cut = Arc::new(look::cut(source, marks).expect("the formula is cut"));
+    let em = px(20.);
+    let picture = Bounds::new(
+        point(px(0.), px(0.)),
+        size(
+            em * cut.pieces.width_em,
+            em * (cut.pieces.height_em + cut.pieces.depth_em),
+        ),
+    );
+    let side = |row: usize| {
+        let place = cut.pieces.rows[row];
+        let bounds = Bounds::from_corners(
+            point(picture.left(), em * place.top_em),
+            point(picture.right(), em * place.bottom_em),
+        );
+        Side::new(cut.clone(), picture, bounds, row, 2.)
+    };
+    let plan = Plan::new(&side(0), &side(1), false, false, false, 60.);
+    let color = gpui::black();
+    let colors = Colors {
+        ink: color,
+        lit: color,
+        above_paper: color,
+        target_paper: color,
+    };
+    // Where each picture is, inside the margin it has around its signs.
+    let boxes = |t: f32| {
+        plan.strokes(t, false, colors)
+            .into_iter()
+            .filter_map(|stroke| match stroke {
+                Stroke::Sign { sprite, offset, .. } => Some((
+                    sprite.name.clone(),
+                    offset,
+                    Bounds::new(sprite.place.origin + offset, sprite.place.size).dilate(-1.5),
+                )),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    // While the pieces travel, from the equals sign gone to before the rest comes.
+    let (first, last) = (boxes(890.), boxes(1200.));
+    let standing = first
+        .iter()
+        .filter(|(name, offset, _)| {
+            last.iter()
+                .any(|(other, there, _)| other == name && there == offset)
+        })
+        .collect::<Vec<_>>();
+    let mut travelled = 0;
+    for step in 0..56 {
+        for (name, offset, moving) in boxes(880. + step as f32 * 10.) {
+            if standing
+                .iter()
+                .any(|(other, there, _)| *other == name && *there == offset)
+            {
+                continue;
+            }
+            travelled += 1;
+            for (other, _, still) in &standing {
+                assert!(
+                    !moving.intersects(still),
+                    "at {step}: {name} at {moving:?} goes through {other} at {still:?}"
+                );
+            }
+        }
+    }
+    assert!(!standing.is_empty() && travelled > 0);
 }

@@ -472,7 +472,7 @@ fn marks_of(formula: &Formula, drawn: &str) -> Option<Vec<Mark>> {
     Some(marks)
 }
 
-fn cut(source: &str, mut marks: Vec<Mark>) -> Option<Cut> {
+pub(crate) fn cut(source: &str, mut marks: Vec<Mark>) -> Option<Cut> {
     let theme = MathTheme {
         text_color: gpui::black(),
         font_size: 64.,
