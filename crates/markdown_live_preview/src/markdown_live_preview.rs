@@ -463,14 +463,7 @@ fn attach_live_preview(
     ));
 
     subscriptions.push(cx.observe_global::<theme::GlobalTheme>(|editor, cx| {
-        let markers = editor
-            .addon::<LivePreviewAddon>()
-            .and_then(|addon| addon.markers.clone());
-        apply_emphasis_highlights(editor, markers.as_deref(), cx);
-        if let Some(markers) = &markers {
-            reading::page::mark_done_tasks(editor, markers, cx);
-        }
-        apply_heading_line_styles(editor, markers.as_deref(), cx);
+        recolor_theme_highlights(editor, cx);
     }));
 
     subscriptions.push(cx.observe_global::<SettingsStore>(|editor, cx| {
@@ -924,6 +917,12 @@ fn attach_live_preview(
         last_pass_at: cx.background_executor().now(),
         #[cfg(test)]
         decoration_passes: 0,
+        #[cfg(test)]
+        emphasis_passes: 0,
+        #[cfg(test)]
+        heading_passes: 0,
+        #[cfg(test)]
+        math_blocks_rendered: Rc::new(Cell::new(0)),
         markdown_blocks: HashMap::default(),
         callout_bodies: Vec::new(),
         table_cells: Vec::new(),
@@ -988,6 +987,12 @@ struct LivePreviewAddon {
     last_pass_at: std::time::Instant,
     #[cfg(test)]
     decoration_passes: usize,
+    #[cfg(test)]
+    emphasis_passes: usize,
+    #[cfg(test)]
+    heading_passes: usize,
+    #[cfg(test)]
+    math_blocks_rendered: Rc<Cell<usize>>,
     markdown_blocks: HashMap<(usize, usize), (String, Entity<Markdown>, Subscription)>,
     callout_bodies: Vec<Arc<CalloutBody>>,
     /// The Markdown of the text in each table's cells, by where the table
@@ -2345,6 +2350,10 @@ fn apply_emphasis_highlights(
     markers: Option<&MarkerSet>,
     cx: &mut Context<Editor>,
 ) {
+    #[cfg(test)]
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.emphasis_passes += 1;
+    }
     let muted_text = editor
         .addon::<LivePreviewAddon>()
         .and_then(|addon| addon.callout.as_ref())
@@ -2557,6 +2566,10 @@ fn apply_heading_line_styles(
     markers: Option<&MarkerSet>,
     cx: &mut Context<Editor>,
 ) {
+    #[cfg(test)]
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.heading_passes += 1;
+    }
     // Every covered row is drawn on the last one showing, which would take the
     // size of a covered heading.
     let sheet = editor
@@ -2632,6 +2645,80 @@ fn apply_heading_line_styles(
     editor.display_map.update(cx, |display_map, cx| {
         display_map.refresh_wrap_faces(&faces, cx);
     });
+}
+
+/// Updates only the colors of existing live-preview highlights when the theme
+/// changes, without re-walking markers, re-sorting ranges, or re-wrapping rows.
+fn recolor_theme_highlights(editor: &mut Editor, cx: &mut Context<Editor>) {
+    let muted_text = editor
+        .addon::<LivePreviewAddon>()
+        .and_then(|addon| addon.callout.as_ref())
+        .is_some_and(|parent| parent.muted_text());
+    let look = Look::of(editor);
+    let colors = cx.theme().colors();
+    let status = cx.theme().status();
+    let muted_color = colors.text_muted;
+    let text_color = if muted_text { muted_color } else { colors.text };
+    let accent_color = colors.text_accent;
+    let citation_background = colors.editor_document_highlight_read_background;
+    let highlight_background = status.warning.opacity(0.28);
+    let tag_background = status.info_background;
+    let code_background = colors.editor_foreground.opacity(0.08);
+    let error_color = status.error;
+    let heading_colors = [1, 2, 3, 4, 5, 6].map(|level| look.heading_color(level, cx));
+
+    editor.recolor_text_highlights(
+        |key, style| {
+            let HighlightKey::MarkdownLivePreview(kind) = key else {
+                return;
+            };
+            match kind {
+                PLAIN | ITALIC | BOLD | ORDERED_MARKER => {
+                    style.color = Some(text_color);
+                }
+                LINK => {
+                    style.color = Some(accent_color);
+                }
+                DEFINITION => {
+                    style.color = Some(muted_color);
+                }
+                CITATION => {
+                    style.color = Some(accent_color);
+                    style.background_color = Some(citation_background);
+                }
+                CITATION_UNKNOWN => {
+                    style.color = Some(error_color);
+                    style.background_color = Some(citation_background);
+                    if let Some(underline) = &mut style.underline {
+                        underline.color = Some(error_color);
+                    }
+                }
+                HIGHLIGHT => {
+                    style.color = Some(text_color);
+                    style.background_color = Some(highlight_background);
+                }
+                TAG => {
+                    style.color = Some(accent_color);
+                    style.background_color = Some(tag_background);
+                }
+                CODE => {
+                    style.color = Some(text_color);
+                    style.background_color = Some(code_background);
+                }
+                reading::page::DONE => {
+                    style.color = Some(muted_color);
+                    if let Some(strikethrough) = &mut style.strikethrough {
+                        strikethrough.color = Some(muted_color);
+                    }
+                }
+                level if (HEADING_STYLE_BASE + 1..=HEADING_STYLE_BASE + 6).contains(&level) => {
+                    style.color = Some(heading_colors[level - HEADING_STYLE_BASE - 1]);
+                }
+                _ => {}
+            }
+        },
+        cx,
+    );
 }
 
 /// Key range for the line styles of rows holding tall inline math, one key per
@@ -10915,6 +11002,14 @@ fn render_math_block(
         let horizontal_padding = block_cx.em_width;
         let available_width = text_width - horizontal_padding * 2.0;
         let cx = &mut *block_cx.app;
+        #[cfg(test)]
+        if let Some(editor) = editor.upgrade()
+            && let Some(addon) = editor.read(cx).addon::<LivePreviewAddon>()
+        {
+            addon
+                .math_blocks_rendered
+                .set(addon.math_blocks_rendered.get() + 1);
+        }
         let look = Look::of_weak(&editor, cx);
         let font_size = look.text_size(cx);
         let text_color = cx.theme().colors().editor_foreground;

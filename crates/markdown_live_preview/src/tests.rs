@@ -20,6 +20,7 @@ mod callout_title;
 mod column;
 mod comments;
 mod frames_page;
+mod lamp_cost;
 mod mouse_before_paint;
 mod note_files;
 mod note_menu;
