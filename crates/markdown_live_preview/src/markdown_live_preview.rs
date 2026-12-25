@@ -61,6 +61,7 @@ use column::TextRoom;
 pub use formula_text::{
     FormulaSizes, FormulaText, TextPart, display_formula, formula_sizes, set_layer_formulas,
 };
+pub use found_piece::{FoundPiece, Lights, PieceFormulas, PieceInk, drawn_line};
 pub use frames_page::{ExportedPage, brackets_on_paper, words_on_paper};
 use note_files::OpenIn;
 pub use note_files::{LinkedFile, find_linked_file};
@@ -68,13 +69,14 @@ pub use page::{
     Thing, ThingKind, bounds_of, thing_at, thing_containing, thing_nearest, thing_of_attention,
 };
 pub use page_layer::{
-    LayerElements, LayerOwner, PageLayer, TextColumn, set_page_layer, text_column, text_font,
+    LayerElements, LayerOwner, PageLayer, TextColumn, drawn_column, empty_column, set_page_layer,
+    text_column, text_font,
 };
 use reading::{
     measures::{CODE_SCALE, Measures, TABLE_HEADER_WEIGHT},
     page::{Look, Typesetting},
 };
-pub use sheet::covered_from;
+pub use sheet::{cover_below, covered_from, uncover};
 
 actions!(
     markdown,
@@ -14712,6 +14714,7 @@ mod column;
 mod comments;
 mod diagram_tab;
 mod formula_text;
+mod found_piece;
 mod frames_page;
 mod level_text;
 mod list_hang;

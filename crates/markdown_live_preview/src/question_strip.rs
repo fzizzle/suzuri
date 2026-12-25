@@ -588,7 +588,7 @@ pub(crate) fn draw_words(
         }))
 }
 
-fn draw_piece(
+pub(crate) fn draw_piece(
     piece: &Piece,
     look: Look,
     font: &Font,
