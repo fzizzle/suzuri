@@ -1,0 +1,944 @@
+//! What is on the stand, and what its keys do.
+
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    path::PathBuf,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use editor::{
+    Editor, EditorEvent, SelectionEffects, TextOverlayContext, display_map::ToDisplayPoint as _,
+};
+use gpui::{
+    App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable as _, KeyUpEvent, Pixels,
+    Point, Subscription, Task, WeakEntity, Window,
+};
+use language::Selection;
+use markdown_live_preview::{
+    LayerElements, LayerOwner, LinkedFile, PageLayer, Thing, bounds_of, covered_from,
+    find_linked_file, lay_sheet, lift_sheet, set_layer_formulas, set_page_layer, thing_containing,
+    thing_of_attention,
+};
+use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
+use util::ResultExt as _;
+use workspace::{Toast, Workspace, notifications::NotificationId};
+
+use crate::{
+    draw::{Drawn, StepTexts},
+    fit::Fit,
+    motion::{Tween, UNSEEN},
+    needs::{NeedKey, needs},
+    steps::{Exercise, Figure, exercises},
+};
+
+/// How long Space is held before it shows the question; a shorter press goes on.
+pub const HOLD: Duration = Duration::from_millis(220);
+
+const FADE: Duration = Duration::from_millis(200);
+const QUICK_FADE: Duration = Duration::from_millis(120);
+const COME: Duration = Duration::from_millis(420);
+const RISE: Duration = Duration::from_millis(330);
+const GLIDE: Duration = Duration::from_millis(300);
+const PAGE: Duration = Duration::from_millis(160);
+const OPEN: Duration = Duration::from_millis(560);
+/// How long a result takes to the side of the next step, and how long it is in
+/// the way of what comes to the ledge.
+const WALK: Duration = Duration::from_millis(1100);
+const ON_LEDGE: Duration = Duration::from_millis(450);
+/// The same for what comes to the side.
+const UP_THE_SIDE: Duration = Duration::from_millis(700);
+/// The part of its way after which it goes up; before that nothing at the side is
+/// in its way.
+pub(crate) const UP_FROM: f32 = 0.26;
+
+/// How much of a step is uncovered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Shows {
+    Task,
+    Clue,
+    Result,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Place {
+    pub step: usize,
+    pub shows: Shows,
+}
+
+/// What Space shows while it is held.
+#[derive(Clone)]
+pub(crate) enum Look {
+    Question,
+    Picture(PathBuf),
+    /// A figure that only the page can draw: the page itself, open around it.
+    Page(Thing),
+}
+
+/// What the key that goes on is doing.
+enum Space {
+    Free,
+    Down { _timer: Task<()> },
+    Looking,
+}
+
+pub(crate) struct StepMotion {
+    pub head: Tween,
+    pub clue: Tween,
+    pub result: Tween,
+}
+
+pub(crate) struct NeedMotion {
+    pub key: NeedKey,
+    pub show: Tween,
+    /// Where it stands. `None` until it has been laid out.
+    pub place: Option<[Tween; 2]>,
+}
+
+/// A result on its way to where the next step needs it.
+pub(crate) struct Walk {
+    pub key: NeedKey,
+    pub gone: Tween,
+}
+
+pub(crate) struct Motion {
+    /// The page under the stand going, and coming back.
+    pub page: Tween,
+    pub ledge: Tween,
+    pub steps: Vec<StepMotion>,
+    pub needs: Vec<NeedMotion>,
+    /// When what goes at the side has gone, and what stays has moved up.
+    pub side_is_clear: Instant,
+    pub walks: Vec<Walk>,
+    /// What gives way to the look.
+    pub side: Tween,
+    pub look: Tween,
+}
+
+pub(crate) struct Stand {
+    pub editor: WeakEntity<Editor>,
+    pub focus: FocusHandle,
+    exercise: Exercise,
+    /// There is no other exercise below this one.
+    is_last: bool,
+    pub texts: Vec<StepTexts>,
+    pub question: Vec<Drawn>,
+    pub pictures: HashMap<String, PathBuf>,
+    pub at: Place,
+    /// Where the reader was: the step, how far the page was scrolled, and where the
+    /// heading of the step and the edge of the sheet were in the window.
+    pub entry: Place,
+    scroll: Point<f64>,
+    selections: Arc<[Selection<Anchor>]>,
+    pub head_was_at: Option<Point<Pixels>>,
+    pub sheet_was_at: Option<Pixels>,
+    space: Space,
+    /// Stays while it fades.
+    pub look: Option<Look>,
+    pub motion: Motion,
+    pub fit: Option<Fit>,
+    /// Where each result was last drawn in the window, on the ledge and at the side.
+    pub on_ledge: Rc<RefCell<HashMap<NeedKey, Bounds<Pixels>>>>,
+    pub at_side: Rc<RefCell<HashMap<NeedKey, Bounds<Pixels>>>>,
+    /// The page is coming back.
+    pub closing: Option<Task<()>>,
+    _tasks: Vec<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+pub(crate) fn open(
+    workspace: &mut Workspace,
+    note: &Entity<Editor>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let text = note.read(cx).buffer().read(cx).snapshot(cx).text();
+    let mut exercises = exercises(&text);
+    let Some((index, step)) = step_being_read(note, &exercises, window, cx) else {
+        let id = NotificationId::Named("the-stand".into());
+        let toast = Toast::new(id, "This note has no numbered steps to put on the stand.");
+        workspace.show_toast(toast.autohide(), cx);
+        return;
+    };
+    let is_last = index + 1 == exercises.len();
+    let exercise = exercises.swap_remove(index);
+    let stand = cx.new(|cx| Stand::new(note, text, exercise, is_last, step, window, cx));
+    let focus = stand.read(cx).focus.clone();
+    note.update(cx, |editor, cx| {
+        let layer = Rc::new(StandLayer(stand.clone()));
+        set_page_layer(editor, LayerOwner::Stand, Some(layer), cx);
+    });
+    stand.update(cx, |stand, cx| stand.ask_for_formulas(cx));
+    window.focus(&focus, cx);
+}
+
+/// The first step the sheet lies on, or else the one with what is selected, or else the
+/// first that begins in the upper half of the window, or the one that fills it.
+fn step_being_read(
+    note: &Entity<Editor>,
+    exercises: &[Exercise],
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<(usize, usize)> {
+    let steps = exercises
+        .iter()
+        .enumerate()
+        .flat_map(|(index, exercise)| {
+            let steps = exercise.steps.iter().enumerate();
+            steps.map(move |(step, read)| ((index, step), read))
+        })
+        .collect::<Vec<_>>();
+    let selected = thing_of_attention(note, cx);
+    note.update(cx, |editor, cx| {
+        let map = editor.display_snapshot(cx);
+        let snapshot = map.buffer_snapshot();
+        let covered = covered_from(editor, cx).map(|point| point.to_offset(snapshot).0);
+        if let Some(from) = covered
+            && let Some(step) = steps.iter().find(|(_, step)| from <= step.worked_at)
+        {
+            return Some(step.0);
+        }
+        if let Some(thing) = selected {
+            let start = thing.range.start.to_offset(snapshot).0;
+            let step = steps.iter().find(|(_, step)| step.range.contains(&start));
+            if let Some(step) = step {
+                return Some(step.0);
+            }
+        }
+        let bounds = *editor.last_bounds()?;
+        let mut top_of = |place: usize| {
+            let place = snapshot.anchor_after(MultiBufferOffset(place));
+            Some(editor.window_y_of_text(place, &map, window, cx)?.start)
+        };
+        let tops = steps
+            .iter()
+            .map(|(_, step)| top_of(step.range.start))
+            .collect::<Vec<_>>();
+        let upper_half = bounds.top()..bounds.center().y;
+        let is_in_sight = |top: &Option<Pixels>| top.is_some_and(|top| upper_half.contains(&top));
+        let index = tops.iter().position(is_in_sight).or_else(|| {
+            let is_above = |top: &Option<Pixels>| top.is_some_and(|top| top < upper_half.start);
+            let above = tops.iter().rposition(is_above)?;
+            let end = top_of(steps[above].1.range.end)?;
+            // Another exercise may have begun since.
+            Some(if end < bounds.top() { above + 1 } else { above })
+        });
+        let step = steps.get(index.unwrap_or(0)).or_else(|| steps.last())?;
+        Some(step.0)
+    })
+}
+
+impl Stand {
+    fn new(
+        note: &Entity<Editor>,
+        text: String,
+        exercise: Exercise,
+        is_last: bool,
+        step: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let now = cx.background_executor().now();
+        let focus = cx.focus_handle();
+        let editor_focus = note.focus_handle(cx);
+        let buffer = note.read(cx).buffer().clone();
+        let subscriptions = vec![
+            // Another text than the one the steps were found in.
+            cx.subscribe_in(note, window, |stand, _, event: &EditorEvent, window, cx| {
+                if matches!(event, EditorEvent::BufferEdited) {
+                    stand.put_away(window, cx);
+                }
+            }),
+            cx.subscribe_in(&buffer, window, |stand, _, event, window, cx| {
+                if matches!(event, multi_buffer::Event::Reloaded) {
+                    stand.put_away(window, cx);
+                }
+            }),
+            // Coming back to the note is coming back to the stand on it.
+            cx.on_focus(&editor_focus, window, |stand, window, cx| {
+                if stand.closing.is_none() {
+                    window.focus(&stand.focus, cx);
+                }
+            }),
+            // Another window gets to hear that Space was let go.
+            cx.observe_window_activation(window, |stand, window, cx| {
+                if !window.is_window_active() {
+                    stand.space = Space::Free;
+                    stand.end_look(window, cx);
+                }
+            }),
+        ];
+        let (head_was_at, sheet_was_at) = Self::on_page(note, &exercise, step, window, cx);
+        let mut tasks = vec![Self::keep_screen_on(cx)];
+        tasks.extend(Self::read_second_file(note, text, cx));
+        tasks.extend(Self::find_pictures(note, &exercise, cx));
+        let entry = Place {
+            step,
+            shows: Shows::Task,
+        };
+        let unseen = Tween::still(0., now);
+        let mut stand = Self {
+            editor: note.downgrade(),
+            focus,
+            is_last,
+            texts: exercise.steps.iter().map(StepTexts::new).collect(),
+            question: exercise.question.iter().map(Drawn::new).collect(),
+            pictures: HashMap::new(),
+            at: entry,
+            entry,
+            scroll: note.update(cx, |editor, cx| editor.scroll_position(cx)),
+            selections: note.read(cx).selections.disjoint_anchors_arc(),
+            head_was_at,
+            sheet_was_at,
+            space: Space::Free,
+            look: None,
+            motion: Motion {
+                page: unseen,
+                ledge: unseen,
+                steps: exercise
+                    .steps
+                    .iter()
+                    .map(|_| StepMotion {
+                        head: unseen,
+                        clue: unseen,
+                        result: unseen,
+                    })
+                    .collect(),
+                needs: Vec::new(),
+                side_is_clear: now,
+                walks: Vec::new(),
+                side: Tween::still(1., now),
+                look: unseen,
+            },
+            exercise,
+            fit: None,
+            on_ledge: Rc::default(),
+            at_side: Rc::default(),
+            closing: None,
+            _tasks: tasks,
+            _subscriptions: subscriptions,
+        };
+        let motion = &mut stand.motion;
+        motion.page.go(1., now, lasting(PAGE, cx), now);
+        motion.ledge.go(1., now, lasting(OPEN, cx), now);
+        let begins = now + lasting(PAGE / 2, cx);
+        motion.steps[step]
+            .head
+            .go(1., begins, lasting(OPEN, cx), now);
+        stand
+    }
+
+    /// Where the heading of the step and the edge of the sheet are now.
+    fn on_page(
+        note: &Entity<Editor>,
+        exercise: &Exercise,
+        step: usize,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (Option<Point<Pixels>>, Option<Pixels>) {
+        let snapshot = note.read(cx).buffer().read(cx).snapshot(cx);
+        let start = MultiBufferOffset(exercise.steps[step].range.start);
+        let start = snapshot.anchor_after(start);
+        let head = thing_containing(note, start..start, cx)
+            .and_then(|thing| bounds_of(note, &thing, cx))
+            .map(|bounds| bounds.origin);
+        let sheet = note.update(cx, |editor, cx| {
+            let from = snapshot.anchor_after(covered_from(editor, cx)?);
+            let map = editor.display_snapshot(cx);
+            Some(editor.window_y_of_text(from, &map, window, cx)?.start)
+        });
+        (head, sheet)
+    }
+
+    fn keep_screen_on(cx: &mut Context<Self>) -> Task<()> {
+        let asked = cx.prevent_idle_sleep("The stand is read from a distance");
+        cx.spawn(async move |_, _| {
+            // Not every system can; then the screen does what it always does.
+            let _guard = asked.await.log_err();
+            std::future::pending::<()>().await;
+        })
+    }
+
+    fn read_second_file(
+        note: &Entity<Editor>,
+        text: String,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<()>> {
+        let editor = note.read(cx);
+        let buffer = editor.buffer().read(cx).as_singleton()?;
+        let path = buffer.read(cx).file()?.as_local()?.abs_path(cx);
+        let fs = editor.project()?.read(cx).fs().clone();
+        Some(cx.spawn(async move |stand, cx| {
+            // Most notes have none.
+            let Ok(file) = fs.load(&path.with_extension("study")).await else {
+                return;
+            };
+            stand
+                .update(cx, |stand, cx| {
+                    let needs = needs(&text, &file, &stand.exercise);
+                    for (texts, needs) in stand.texts.iter_mut().zip(needs) {
+                        texts.set_needs(needs);
+                    }
+                    stand.fit = None;
+                    stand.ask_for_formulas(cx);
+                    stand.turn(cx);
+                })
+                .log_err();
+        }))
+    }
+
+    fn find_pictures(
+        note: &Entity<Editor>,
+        exercise: &Exercise,
+        cx: &mut Context<Self>,
+    ) -> Vec<Task<()>> {
+        let mut names = exercise
+            .steps
+            .iter()
+            .flat_map(|step| &step.worked)
+            .filter_map(|piece| match &piece.kind {
+                crate::steps::PieceKind::Figure(figure) => Some(figure),
+                _ => None,
+            })
+            .chain(
+                exercise
+                    .steps
+                    .iter()
+                    .filter_map(|step| step.figure.as_ref()),
+            )
+            .chain(&exercise.question_figure)
+            .filter_map(|figure| figure.picture.clone())
+            .collect::<Vec<_>>();
+        names.sort_unstable();
+        names.dedup();
+        names
+            .into_iter()
+            .map(|name| {
+                let path = find_linked_file(note, LinkedFile::File(name.clone()), cx);
+                cx.spawn(async move |stand, cx| {
+                    if let Some(path) = path.await {
+                        stand
+                            .update(cx, |stand, cx| {
+                                stand.pictures.insert(name, path);
+                                stand.redraw(cx);
+                            })
+                            .log_err();
+                    }
+                })
+            })
+            .collect()
+    }
+
+    /// Has the preview keep what it has typeset, and typeset what the page does not show.
+    fn ask_for_formulas(&self, cx: &mut Context<Self>) {
+        let (texts, display) = self.formulas();
+        self.editor
+            .update(cx, |editor, cx| {
+                set_layer_formulas(editor, LayerOwner::Stand, &texts, &display, cx);
+                cx.notify();
+            })
+            .log_err();
+    }
+
+    pub fn redraw(&self, cx: &mut Context<Self>) {
+        self.editor.update(cx, |_, cx| cx.notify()).log_err();
+    }
+
+    // --- Keys ---
+
+    pub fn space_down(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closing.is_some() || !matches!(self.space, Space::Free) {
+            return;
+        }
+        let timer = cx.spawn_in(window, async move |stand, cx| {
+            cx.background_executor().timer(HOLD).await;
+            stand
+                .update_in(cx, |stand, window, cx| {
+                    if let Some(look) = stand.first_look(cx) {
+                        stand.space = Space::Looking;
+                        stand.show(look, window, cx);
+                    }
+                })
+                .log_err();
+        });
+        self.space = Space::Down { _timer: timer };
+    }
+
+    pub fn key_up(&mut self, event: &KeyUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key != "space" {
+            return;
+        }
+        match std::mem::replace(&mut self.space, Space::Free) {
+            Space::Free => {}
+            Space::Down { .. } => self.go_on(window, cx),
+            Space::Looking => self.end_look(window, cx),
+        }
+    }
+
+    fn go_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let texts = &self.texts[self.at.step];
+        self.at.shows = match self.at.shows {
+            Shows::Task if texts.clue.is_some() => Shows::Clue,
+            Shows::Task | Shows::Clue if !texts.worked.is_empty() => Shows::Result,
+            _ if self.at.step + 1 < self.texts.len() => {
+                self.send_result_on(cx);
+                self.at.step += 1;
+                Shows::Task
+            }
+            _ => {
+                self.lay_sheet_and_close(true, window, cx);
+                return;
+            }
+        };
+        self.turn(cx);
+    }
+
+    pub fn go_back(&mut self, cx: &mut Context<Self>) {
+        let has_clue = self.texts[self.at.step].clue.is_some();
+        self.at.shows = match self.at.shows {
+            Shows::Result if has_clue => Shows::Clue,
+            Shows::Result | Shows::Clue => Shows::Task,
+            Shows::Task if self.at.step > 0 => {
+                self.at.step -= 1;
+                Shows::Result
+            }
+            Shows::Task => return,
+        };
+        self.turn(cx);
+    }
+
+    /// Covers the result. While Space is held it goes from the figure to the
+    /// question and back.
+    pub fn tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.space, Space::Looking) {
+            let other = match self.look {
+                Some(Look::Question) => self.figure(cx),
+                _ => (!self.question.is_empty()).then_some(Look::Question),
+            };
+            if let Some(other) = other {
+                self.show(other, window, cx);
+            }
+            return;
+        }
+        self.at.shows = Shows::Task;
+        self.turn(cx);
+    }
+
+    // --- The look ---
+
+    fn first_look(&self, cx: &mut App) -> Option<Look> {
+        self.figure(cx)
+            .or_else(|| (!self.question.is_empty()).then_some(Look::Question))
+    }
+
+    fn figure(&self, cx: &mut App) -> Option<Look> {
+        let step = &self.exercise.steps[self.at.step];
+        let figure = step
+            .figure
+            .as_ref()
+            .or(self.exercise.question_figure.as_ref())?;
+        let path = figure
+            .picture
+            .as_ref()
+            .and_then(|name| self.pictures.get(name));
+        match path {
+            Some(path) => Some(Look::Picture(path.clone())),
+            None => self.on_page_look(figure, cx),
+        }
+    }
+
+    fn on_page_look(&self, figure: &Figure, cx: &mut App) -> Option<Look> {
+        let editor = self.editor.upgrade()?;
+        let snapshot = editor.read(cx).buffer().read(cx).snapshot(cx);
+        let covered = editor.update(cx, |editor, cx| covered_from(editor, cx));
+        if covered.is_some_and(|from| from.to_offset(&snapshot).0 <= figure.range.start) {
+            return None;
+        }
+        let start = snapshot.anchor_after(MultiBufferOffset(figure.range.start));
+        thing_containing(&editor, start..start, cx).map(Look::Page)
+    }
+
+    fn show(&mut self, look: Look, window: &mut Window, cx: &mut Context<Self>) {
+        if let Look::Page(thing) = &look {
+            let start = thing.range.start;
+            self.editor
+                .update(cx, |editor, cx| {
+                    let map = editor.display_snapshot(cx);
+                    let row = start.to_display_point(&map).row();
+                    let top = map.visual_y_for_row(f64::from(row.0)) - 2.;
+                    let mut scroll = editor.scroll_position(cx);
+                    scroll.y = map.row_for_visual_y(top.max(0.));
+                    editor.set_scroll_position(scroll, window, cx);
+                })
+                .log_err();
+        }
+        let now = cx.background_executor().now();
+        self.look = Some(look);
+        let motion = &mut self.motion;
+        motion.side.go(0., now, lasting(QUICK_FADE, cx), now);
+        // Another look in the place of the one before begins anew.
+        motion.look = Tween::still(0., now);
+        let begins = motion.side.ends().max(now);
+        motion.look.go(1., begins, lasting(FADE, cx), now);
+        self.redraw(cx);
+    }
+
+    fn end_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let motion = &mut self.motion;
+        motion.look.go(0., now, lasting(QUICK_FADE, cx), now);
+        let begins = motion.look.ends().max(now);
+        motion.side.go(1., begins, lasting(FADE, cx), now);
+        if matches!(self.look, Some(Look::Page(_))) {
+            self.look = None;
+            self.scroll_back(window, cx);
+        }
+        self.redraw(cx);
+    }
+
+    fn scroll_back(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor
+            .update(cx, |editor, cx| {
+                editor.set_scroll_position(self.scroll, window, cx);
+            })
+            .log_err();
+    }
+
+    // --- Movement ---
+
+    /// The result goes over to the next step if that needs it.
+    fn send_result_on(&mut self, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let from = self.at.step;
+        if self.at.shows != Shows::Result || cx.reduce_motion() {
+            return;
+        }
+        let is_there = |key: &NeedKey| {
+            let need = self.motion.needs.iter().find(|need| need.key == *key);
+            need.is_some_and(|need| need.show.at(now) >= UNSEEN)
+        };
+        let walks = self.texts[from + 1]
+            .needs
+            .iter()
+            .map(|need| &need.key)
+            .filter(|key| matches!(key, NeedKey::Found(step, _) if *step == from))
+            .filter(|key| self.on_ledge.borrow().contains_key(key) && !is_there(key))
+            .map(|key| Walk {
+                key: key.clone(),
+                gone: Tween::still(0., now),
+            })
+            .collect::<Vec<_>>();
+        self.motion.walks.extend(walks);
+    }
+
+    /// Has everything go from where it is to where it now belongs. What comes
+    /// waits until what was in its place has gone.
+    fn turn(&mut self, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let [fade, quick, come, rise, glide, on_ledge, up_the_side] =
+            [FADE, QUICK_FADE, COME, RISE, GLIDE, ON_LEDGE, UP_THE_SIDE]
+                .map(|time| lasting(time, cx));
+        let at = self.at;
+        let motion = &mut self.motion;
+
+        for walk in &mut motion.walks {
+            let NeedKey::Found(from, _) = walk.key else {
+                continue;
+            };
+            let to = if at.step > from { 1. } else { 0. };
+            let way = (to - walk.gone.at(now)).abs();
+            walk.gone.go_evenly(to, WALK.mul_f32(way), now);
+        }
+
+        let mut clear = now;
+        for (index, step) in motion.steps.iter_mut().enumerate() {
+            let is_here = index == at.step;
+            for (thing, stays) in [
+                (&mut step.head, is_here),
+                (&mut step.clue, is_here && at.shows >= Shows::Clue),
+                (&mut step.result, is_here && at.shows == Shows::Result),
+            ] {
+                if stays {
+                    continue;
+                }
+                if thing.at(now) < UNSEEN {
+                    *thing = Tween::still(0., now);
+                } else {
+                    thing.go(0., now, fade, now);
+                }
+                if !is_here {
+                    clear = clear.max(thing.ends());
+                }
+            }
+        }
+        let is_walking_off = |walk: &&Walk| walk.gone.target() == 1. && walk.gone.moves(now);
+        let clear_after = |time: Duration| {
+            motion
+                .walks
+                .iter()
+                .filter(is_walking_off)
+                .map(|walk| walk.gone.begins() + time)
+                .fold(clear, Instant::max)
+        };
+        let ledge_is_clear = clear_after(on_ledge);
+        let walks_are_down = motion
+            .walks
+            .iter()
+            .filter(|walk| walk.gone.target() == 0.)
+            .map(|walk| now + WALK.mul_f32((walk.gone.at(now) - UP_FROM).max(0.)))
+            .fold(now, Instant::max);
+        let walks_are_by = clear_after(up_the_side).max(walks_are_down);
+        let when = |thing: &Tween, clear: Instant| {
+            if thing.at(now) < UNSEEN { clear } else { now }
+        };
+        let step = &mut motion.steps[at.step];
+        let begins = when(&step.head, clear);
+        step.head.go(1., begins, come, now);
+        if at.shows >= Shows::Clue && self.texts[at.step].clue.is_some() {
+            let begins = when(&step.clue, clear);
+            step.clue.go(1., begins, rise, now);
+        }
+        if at.shows == Shows::Result {
+            let begins = when(&step.result, ledge_is_clear);
+            step.result.go(1., begins, rise, now);
+        }
+
+        let wanted = self.texts[at.step]
+            .needs
+            .iter()
+            .filter(|need| !need.with_result || at.shows == Shows::Result)
+            .map(|need| &need.key)
+            .collect::<Vec<_>>();
+        let mut side_is_clear = now;
+        let mut stays = false;
+        for need in &mut motion.needs {
+            if wanted.contains(&&need.key) {
+                stays |= need.show.at(now) >= UNSEEN;
+            } else if need.show.at(now) >= UNSEEN {
+                need.show.go(0., now, quick, now);
+                side_is_clear = side_is_clear.max(need.show.ends());
+            } else {
+                need.show = Tween::still(0., now);
+            }
+        }
+        motion.side_is_clear = side_is_clear;
+        let clear = walks_are_by.max(side_is_clear + if stays { glide } else { Duration::ZERO });
+        for key in wanted {
+            let index = motion.needs.iter().position(|need| need.key == *key);
+            let index = index.unwrap_or_else(|| {
+                motion.needs.push(NeedMotion {
+                    key: key.clone(),
+                    show: Tween::still(0., now),
+                    place: None,
+                });
+                motion.needs.len() - 1
+            });
+            let need = &mut motion.needs[index];
+            if motion.walks.iter().any(|walk| walk.key == *key) {
+                // The walk itself brings it.
+                need.show = Tween::still(1., now);
+            } else {
+                let begins = when(&need.show, clear);
+                need.show.go(1., begins, come, now);
+            }
+        }
+        self.redraw(cx);
+    }
+
+    /// Lets go of what has arrived, and sends what the step needs to its places.
+    pub fn settle(&mut self, now: Instant, cx: &App) {
+        let motion = &mut self.motion;
+        motion.walks.retain(|walk| walk.gone.moves(now));
+        if motion.look.target() == 0. && !motion.look.moves(now) {
+            self.look = None;
+        }
+        if !motion.steps[self.entry.step].head.moves(now) {
+            self.head_was_at = None;
+        }
+        let Some(fit) = &self.fit else {
+            return;
+        };
+        let places = &fit.steps[self.at.step].needs;
+        for (need, (place, _)) in self.texts[self.at.step].needs.iter().zip(places) {
+            let Some(motion) = self
+                .motion
+                .needs
+                .iter_mut()
+                .find(|motion| motion.key == need.key)
+            else {
+                continue;
+            };
+            let place = [place.x, place.y].map(Pixels::as_f32);
+            match &mut motion.place {
+                Some(from) if motion.show.at(now) >= UNSEEN => {
+                    for (from, to) in from.iter_mut().zip(place) {
+                        let begins = self.motion.side_is_clear.max(now);
+                        from.go(to, begins, lasting(GLIDE, cx), now);
+                    }
+                }
+                _ => motion.place = Some(place.map(|to| Tween::still(to, now))),
+            }
+        }
+    }
+
+    /// The step nearest to this one that needs it, and its place there.
+    pub fn find_need(&self, key: &NeedKey) -> Option<(usize, usize)> {
+        let index = |step: usize| {
+            let index = self.texts[step]
+                .needs
+                .iter()
+                .position(|need| need.key == *key)?;
+            Some((step, index))
+        };
+        let mut steps = (0..self.texts.len()).collect::<Vec<_>>();
+        steps.sort_by_key(|step| step.abs_diff(self.at.step));
+        steps.into_iter().find_map(index)
+    }
+
+    /// Whether anything is on its way, and with it whether there is a next frame.
+    pub fn moves(&self, now: Instant) -> bool {
+        let motion = &self.motion;
+        let steps = motion.steps.iter();
+        [&motion.page, &motion.ledge, &motion.side, &motion.look]
+            .into_iter()
+            .chain(steps.flat_map(|step| [&step.head, &step.clue, &step.result]))
+            .chain(motion.walks.iter().map(|walk| &walk.gone))
+            .chain(motion.needs.iter().flat_map(|need| {
+                need.place
+                    .iter()
+                    .flatten()
+                    .chain(std::iter::once(&need.show))
+            }))
+            .any(|tween| tween.moves(now))
+    }
+
+    // --- The end ---
+
+    /// Gives the page back. If something else shows than when the stand was
+    /// opened, the sheet lies after it.
+    pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.lay_sheet_and_close(false, window, cx);
+    }
+
+    fn lay_sheet_and_close(&mut self, is_done: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closing.is_some() {
+            return;
+        }
+        let step = &self.exercise.steps[self.at.step];
+        let shows_result = self.at.shows == Shows::Result;
+        let is_unchanged = !is_done && self.at.step == self.entry.step && !shows_result;
+        let last_shown = if is_done || shows_result {
+            Some(step.worked_at)
+        } else {
+            step.said_at
+        };
+        // Keys that are not the stand's own still move the cursor under it.
+        self.editor
+            .update(cx, |editor, cx| {
+                if editor.selections.disjoint_anchors_arc() != self.selections {
+                    let selections = self.selections.to_vec();
+                    editor.change_selections(SelectionEffects::no_scroll(), window, cx, |change| {
+                        change.select_anchors(selections);
+                    });
+                }
+            })
+            .log_err();
+        if !is_unchanged {
+            self.editor
+                .update(cx, |editor, cx| {
+                    lift_sheet(editor, cx);
+                    if let Some(place) = last_shown.filter(|_| !(is_done && self.is_last)) {
+                        let below = anchor(editor, place, cx);
+                        lay_sheet(editor, below, window, cx);
+                    }
+                })
+                .log_err();
+        }
+        self.scroll_back(window, cx);
+        self.space = Space::Free;
+
+        let now = cx.background_executor().now();
+        let page = lasting(PAGE, cx);
+        self.motion.page.go(0., now, page, now);
+        self.closing = Some(cx.spawn_in(window, async move |stand, cx| {
+            if page > Duration::ZERO {
+                cx.background_executor().timer(page).await;
+            }
+            stand.update(cx, |stand, cx| stand.take_off(cx)).log_err();
+        }));
+        self.give_focus_back(window, cx);
+        self.redraw(cx);
+    }
+
+    /// At once, and without a sheet: the note is not the one that was opened.
+    pub fn put_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closing.is_none() {
+            self.closing = Some(Task::ready(()));
+            self.give_focus_back(window, cx);
+        }
+        self.take_off(cx);
+    }
+
+    fn give_focus_back(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editor) = self.editor.upgrade()
+            && self.focus.is_focused(window)
+        {
+            window.focus(&editor.focus_handle(cx), cx);
+        }
+    }
+
+    fn take_off(&self, cx: &mut Context<Self>) {
+        let editor = self.editor.clone();
+        // The layer holds the stand.
+        cx.defer(move |cx| {
+            editor
+                .update(cx, |editor, cx| {
+                    set_page_layer(editor, LayerOwner::Stand, None, cx);
+                })
+                .log_err();
+        });
+    }
+}
+
+fn anchor(editor: &Editor, place: usize, cx: &App) -> Anchor {
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    snapshot.anchor_after(MultiBufferOffset(place))
+}
+
+/// No time at all when the system is asked for less movement.
+fn lasting(time: Duration, cx: &App) -> Duration {
+    if cx.reduce_motion() {
+        Duration::ZERO
+    } else {
+        time
+    }
+}
+
+struct StandLayer(Entity<Stand>);
+
+impl PageLayer for StandLayer {
+    fn draw(
+        &self,
+        page: &TextOverlayContext,
+        editor: &Entity<Editor>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> LayerElements {
+        LayerElements {
+            over_page: self
+                .0
+                .update(cx, |stand, cx| stand.draw(page, editor, window, cx)),
+            foot: None,
+        }
+    }
+
+    fn dismiss(&self, window: &mut Window, cx: &mut App) -> bool {
+        self.0.update(cx, |stand, cx| {
+            let is_open = stand.closing.is_none();
+            stand.close(window, cx);
+            is_open
+        })
+    }
+}
