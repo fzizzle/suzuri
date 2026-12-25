@@ -794,16 +794,23 @@ fn lines(
     let Some(state) = state(editor) else {
         return Vec::new();
     };
-    if is_hidden {
+    let wanted = chosen.or_else(|| {
+        let pointed = state.pointed.as_ref()?;
+        Some(RowMeant {
+            row: pointed.row.clone(),
+            by: MeantBy::Pointer,
+        })
+    });
+    // Two lines beside one row would be one too many.
+    let is_shown_otherwise = wanted
+        .as_ref()
+        .is_some_and(|meant| page_layer::has_line_beside(editor, &meant.row.range, &snapshot, cx));
+    let Some(state) = self::state(editor) else {
+        return Vec::new();
+    };
+    if is_hidden || is_shown_otherwise {
         state.lines.clear();
     } else {
-        let wanted = chosen.or_else(|| {
-            let pointed = state.pointed.as_ref()?;
-            Some(RowMeant {
-                row: pointed.row.clone(),
-                by: MeantBy::Pointer,
-            })
-        });
         state.aim(wanted.as_ref(), is_at_once, now, &snapshot);
     }
     if state.lines.iter().any(|line| line.is_moving(now)) {

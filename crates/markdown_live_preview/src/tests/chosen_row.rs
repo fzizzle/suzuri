@@ -294,6 +294,7 @@ async fn test_the_line_comes_softly_or_at_once_with_less_motion(cx: &mut TestApp
 struct Other {
     is_open: Cell<bool>,
     line: Cell<RowLine>,
+    has_own_line: Cell<bool>,
 }
 
 impl PageLayer for Other {
@@ -311,6 +312,10 @@ impl PageLayer for Other {
         self.line.get()
     }
 
+    fn has_line_beside(&self, _: &Range<Anchor>, _: &MultiBufferSnapshot, _: &App) -> bool {
+        self.has_own_line.get()
+    }
+
     fn dismiss(&self, _: &mut Window, _: &mut App) -> bool {
         self.is_open.take()
     }
@@ -320,6 +325,7 @@ fn hang_other(vault: &mut Vault, line: RowLine) -> Rc<Other> {
     let layer = Rc::new(Other {
         is_open: Cell::new(true),
         line: Cell::new(line),
+        has_own_line: Cell::new(false),
     });
     let hung = layer.clone();
     active(vault).update(vault.cx, |note, cx| {
@@ -378,6 +384,27 @@ async fn test_a_layer_holds_the_line_or_hides_it(cx: &mut TestAppContext) {
     assert_eq!(strength(&mut vault), 1.);
     click(&mut vault, "So $x");
     assert_chosen(&mut vault, Some("So $x"));
+}
+
+#[gpui::test]
+async fn test_a_line_of_a_layer_stands_for_that_of_the_row(cx: &mut TestAppContext) {
+    let mut vault = open(cx).await;
+    click(&mut vault, ROWS[1]);
+    let other = hang_other(&mut vault, RowLine::Free);
+    assert_eq!(strength(&mut vault), 1.);
+    other.has_own_line.set(true);
+    active(&mut vault).update(vault.cx, |_, cx| cx.notify());
+    frames(&mut vault);
+    assert_eq!(lines(&mut vault), []);
+    click(&mut vault, "So $x");
+    assert_chosen(&mut vault, Some("So $x"));
+    press(&mut vault, "up");
+    assert_chosen(&mut vault, Some(ROWS[3]));
+    assert_eq!(lines(&mut vault), []);
+    other.has_own_line.set(false);
+    active(&mut vault).update(vault.cx, |_, cx| cx.notify());
+    frames(&mut vault);
+    assert_eq!(strength(&mut vault), 1.);
 }
 
 #[gpui::test]
