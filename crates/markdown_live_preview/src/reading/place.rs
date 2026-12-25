@@ -536,7 +536,7 @@ fn first_text_within(
     second_choice
 }
 
-fn is_blank(map: &DisplaySnapshot, row: DisplayRow) -> bool {
+pub(super) fn is_blank(map: &DisplaySnapshot, row: DisplayRow) -> bool {
     map.text_chunks(row)
         .flat_map(str::chars)
         .take_while(|character| *character != '\n')

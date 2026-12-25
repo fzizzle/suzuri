@@ -191,6 +191,7 @@ pub(crate) fn draw(
     cx: &mut App,
 ) -> Option<AnyElement> {
     let mut over_page = Vec::new();
+    over_page.extend(reading::draw_edge(editor, page, window, cx));
     let mut feet = Vec::new();
     let layers = layers(editor.read(cx));
     if !layers.is_none() {

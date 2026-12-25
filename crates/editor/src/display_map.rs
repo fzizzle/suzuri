@@ -94,7 +94,7 @@ pub use fold_map::{
 pub use inlay_map::{InlayOffset, InlayPoint};
 use invisibles::is_standalone_grapheme;
 pub use invisibles::{is_invisible, replacement};
-pub use row_layout::RowSpace; // SUZURI
+pub use row_layout::{RowSpace, RowsId}; // SUZURI
 pub use wrap_map::{WrapPoint, WrapRow, WrapSnapshot};
 
 use collections::{HashMap, HashSet, IndexSet};
@@ -1492,6 +1492,25 @@ impl DisplayMap {
             .read(self_new_wrap_snapshot, self_new_wrap_edits, None);
 
         widths_changed
+    }
+
+    /// SUZURI: See [`Editor::set_concealment_widths`].
+    pub(crate) fn set_concealment_widths(
+        &mut self,
+        owner: TypeId,
+        widths: &[(Range<Anchor>, Pixels)],
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let buffer = self.buffer.read(cx).snapshot(cx);
+        let widths = self
+            .fold_map
+            .other_concealment_widths(owner, widths, &buffer);
+        !widths.is_empty() && self.update_fold_widths(widths, cx)
+    }
+
+    /// SUZURI: The width that lines are wrapped to, once the text was laid out.
+    pub(crate) fn wrap_width(&self, cx: &App) -> Option<Pixels> {
+        self.wrap_map.read(cx).wrap_width()
     }
 
     pub(crate) fn current_inlays(&self) -> slice::Iter<'_, Inlay> {

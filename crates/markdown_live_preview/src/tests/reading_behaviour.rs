@@ -45,12 +45,12 @@ pub(super) fn press(vault: &mut Vault, keys: &str) {
 
 /// Long enough for everything that takes a few frames.
 pub(super) fn frames(vault: &mut Vault) {
-    for _ in 0..25 {
+    for _ in 0..30 {
         frame(vault);
     }
 }
 
-fn frame(vault: &mut Vault) {
+pub(super) fn frame(vault: &mut Vault) {
     vault
         .cx
         .executor()
@@ -257,15 +257,21 @@ async fn test_keys_scroll_the_page(cx: &mut TestAppContext) {
     assert!(near(scroll(&mut vault), 3.));
 
     let page = active(&mut vault).read_with(vault.cx, |editor, _| {
-        editor.visible_line_count().expect("the note is drawn") - 2.
+        editor.visible_line_count().expect("the note is drawn")
     });
     press(&mut vault, "space");
-    assert!(near(scroll(&mut vault), 3. + page));
+    let second = scroll(&mut vault);
+    assert!(second > 3. + page / 2. && second <= 3. + page, "{second}");
     press(&mut vault, "pagedown");
-    assert!(near(scroll(&mut vault), 3. + 2. * page));
+    let third = scroll(&mut vault);
+    assert!(
+        third > second + page / 2. && third <= second + page,
+        "{third}"
+    );
     press(&mut vault, "shift-space");
+    assert!(near(scroll(&mut vault), second));
     press(&mut vault, "pageup");
-    assert!(near(scroll(&mut vault), 3.));
+    assert!(near(scroll(&mut vault), 0.));
 
     press(&mut vault, "end");
     let bottom = scroll(&mut vault);

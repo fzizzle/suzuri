@@ -505,6 +505,17 @@ pub struct FoldMap {
 }
 
 impl FoldMap {
+    /// SUZURI: See [`FoldSnapshot::other_concealment_widths`].
+    pub(super) fn other_concealment_widths(
+        &self,
+        owner: TypeId,
+        widths: &[(Range<Anchor>, Pixels)],
+        buffer: &MultiBufferSnapshot,
+    ) -> Vec<(ChunkRendererId, Pixels)> {
+        self.snapshot
+            .other_concealment_widths(owner, widths, buffer)
+    }
+
     #[ztracing::instrument(skip_all)]
     pub fn new(inlay_snapshot: InlaySnapshot) -> (Self, FoldSnapshot) {
         let this = Self {
@@ -968,6 +979,35 @@ impl FoldSnapshot {
     #[ztracing::instrument(skip_all)]
     fn fold_width(&self, fold_id: &FoldId) -> Option<Pixels> {
         self.fold_metadata_by_id.get(fold_id)?.width
+    }
+
+    /// SUZURI: The concealments of `owner` that are not known to be as wide as `widths` says. See
+    /// [`Editor::set_concealment_widths`](crate::Editor::set_concealment_widths).
+    pub(super) fn other_concealment_widths(
+        &self,
+        owner: TypeId,
+        widths: &[(Range<Anchor>, Pixels)],
+        buffer: &MultiBufferSnapshot,
+    ) -> Vec<(ChunkRendererId, Pixels)> {
+        let offsets = |range: &Range<Anchor>| {
+            (
+                range.start.to_offset(buffer).0,
+                range.end.to_offset(buffer).0,
+            )
+        };
+        let widths = widths
+            .iter()
+            .map(|(range, width)| (offsets(range), *width))
+            .collect::<HashMap<_, _>>();
+        self.concealments
+            .iter()
+            .filter(|item| item.placeholder.type_tag == Some(owner))
+            .filter_map(|item| {
+                let width = *widths.get(&offsets(&item.range))?;
+                (self.fold_width(&item.id) != Some(width))
+                    .then_some((ChunkRendererId::Fold(item.id), width))
+            })
+            .collect()
     }
 
     #[cfg(test)]

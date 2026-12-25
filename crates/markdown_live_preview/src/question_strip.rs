@@ -128,6 +128,7 @@ pub(crate) fn attach(editor: &mut Editor, cx: &mut Context<Editor>) -> Subscript
             move |context, window, cx| {
                 let editor = weak_editor.upgrade()?;
                 page::finish_frame(&editor, cx);
+                heights::follow_layout(&editor, context, window, cx);
                 sheet::keep_piece_in_view(&editor, window, cx);
                 let mut covered = px(0.);
                 let strip = render(&editor, context, &mut covered, window, cx);
@@ -288,6 +289,13 @@ fn render(
     }
     *covered = height;
     Some(DrawnStrip::Top(element))
+}
+
+/// Whether a note keeps its questions at the top.
+pub(crate) fn is_pinned(editor: &Editor, cx: &App) -> bool {
+    editor
+        .addon::<LivePreviewAddon>()
+        .is_some_and(|addon| addon.question_strip.is_pinned(cx))
 }
 
 /// How much of the top of the page was under a pinned question when it was drawn last.

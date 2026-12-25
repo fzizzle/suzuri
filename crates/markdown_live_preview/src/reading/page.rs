@@ -31,8 +31,8 @@ use super::{
     measures::{self, HEADING_WEIGHT, Measures},
 };
 use crate::{
-    BlockRenderKind, Extraction, HeadingMetrics, LivePreviewAddon, MarkdownHeadingStyle, MarkerSet,
-    callout_parent,
+    AppliedBlock, BlockRenderKind, Extraction, HeadingMetrics, LivePreviewAddon,
+    MarkdownHeadingStyle, MarkerSet, callout_parent,
     column::{self, TextRoom},
     heading_metrics, heading_visual_rows, note_font,
     sheet::Sheet,
@@ -244,6 +244,24 @@ pub(crate) fn room_above(editor: &Editor, block: CustomBlockId) -> f32 {
         .addon::<LivePreviewAddon>()
         .and_then(|addon| addon.reading.page.insets.get(&block))
         .map_or(0., |inset| inset.above)
+}
+
+/// How far a widget stands in from the left of the text. `em` is the width of an m.
+pub(crate) fn stands_in(editor: &Editor, block: &AppliedBlock, em: Pixels, cx: &App) -> Pixels {
+    let reading = editor
+        .addon::<LivePreviewAddon>()
+        .map(|addon| &addon.reading)
+        .filter(|reading| reading.on);
+    let Some(reading) = reading else {
+        return em * block.indent_columns as f32;
+    };
+    match reading.page.insets.get(&block.block_id) {
+        Some(inset) if inset.depth > 0 => {
+            let text_size = Look::Reading.text_size(cx);
+            space_width(text_size, cx) * indentation_spaces(inset.depth, cx) as f32
+        }
+        _ => gpui::px(0.),
+    }
 }
 
 pub(crate) enum Typesetting {

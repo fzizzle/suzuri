@@ -52,6 +52,23 @@ pub(super) struct RowMaps {
     pub(super) rows: Arc<VisualRowMap>,
 }
 
+/// Tells one way a text was laid out from another. As long as it is the same, every row is as high
+/// as it was and where it was.
+#[derive(Clone)]
+pub struct RowsId(Arc<VisualRowMap>);
+
+impl PartialEq for RowsId {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl DisplaySnapshot {
+    pub fn rows_id(&self) -> RowsId {
+        RowsId(self.row_maps.rows.clone())
+    }
+}
+
 impl RowLayout {
     pub(super) fn resolve(
         &mut self,
@@ -220,6 +237,35 @@ impl DisplayMap {
         heights.retain(|id, _| self.block_map.contains_custom_block(*id));
         heights.extend(measured);
         self.row_layout.resolved = None;
+    }
+
+    /// Returns whether that changed anything. See [`Editor::set_block_heights_ahead`].
+    pub(crate) fn set_block_heights_ahead(
+        &mut self,
+        mut heights: HashMap<CustomBlockId, f64>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        heights.retain(|id, height| {
+            height.is_finite() && self.block_map.custom_block_rows(*id).is_some()
+        });
+        let rows = heights
+            .iter()
+            .map(|(id, height)| (*id, (height.ceil() as u32).max(1)))
+            .filter(|(id, rows)| self.block_map.custom_block_rows(*id) != Some(*rows))
+            .collect::<HashMap<_, _>>();
+        if let Some(known) = &self.row_layout.block_heights {
+            heights.retain(|id, height| known.get(id) != Some(height));
+        } else {
+            heights.clear();
+        }
+        let is_changed = !rows.is_empty() || !heights.is_empty();
+        if !heights.is_empty() {
+            self.set_measured_block_heights(heights);
+        }
+        if !rows.is_empty() {
+            self.resize_blocks(rows, cx);
+        }
+        is_changed
     }
 }
 
