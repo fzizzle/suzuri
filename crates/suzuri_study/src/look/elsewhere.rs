@@ -506,9 +506,15 @@ impl NoteStudy {
             now.saturating_duration_since(former.at).as_secs_f32() / SWITCH.as_secs_f32()
         });
         let before = look.former.as_ref();
+        // The line itself is clear from the first frame on. It would grow dark for a moment if its
+        // signs that are drawn over it went out faster than what hides it.
+        let bands_before = before.map(|former| {
+            let line = look.bands.0.iter().copied();
+            Bands(former.bands.0.iter().copied().chain(line).collect())
+        });
         let mut strokes = paint::dim(
             page.text_bounds.map(|value| value.as_f32() * scale),
-            before.map_or(&look.bands, |former| &former.bands),
+            bands_before.as_ref().unwrap_or(&look.bands),
             &look.bands,
             turned,
             1. - (1. - presence) * (1. - presence),
