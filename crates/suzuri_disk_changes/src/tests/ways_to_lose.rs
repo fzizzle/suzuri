@@ -188,7 +188,9 @@ async fn what_cannot_be_kept_stays_on_the_page(cx: &mut TestAppContext) {
     answer(&editor, Keeper::try_again, cx);
     wait(SETTLED, cx);
     assert!(!page(&editor, cx).contains("Brought."));
-    assert!(is_kept(fs.as_ref(), "Brought.", cx).await);
+    // It was not written here, so nothing is said about it.
+    assert!(versions(cx).await[0].contains("Brought."));
+    assert!(!is_kept(fs.as_ref(), "Brought.", cx).await);
     assert_eq!(file(&fs).await, page(&editor, cx));
 
     // The answer that takes the other version.
@@ -325,6 +327,145 @@ async fn what_goes_from_a_note_while_it_is_closed_is_kept(cx: &mut TestAppContex
     .await;
     wait(SETTLED, &cx);
     assert_eq!(kept_lines(&cx), []);
+}
+
+/// An agent that rewrites its own note is no news, open or closed. All of it is kept, and what was
+/// written here is told of when it goes.
+#[gpui::test]
+async fn an_agent_may_rewrite_its_own_note(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let of_agent = |words: &str| {
+        let paragraphs = ["One", "Two", "Three"].map(|name| format!("{name} {words}.\n"));
+        format!("# Beam\n\n{}", paragraphs.join("\n"))
+    };
+    // Nobody knows who wrote the note that was there before.
+    write_elsewhere(&fs, &of_agent("is new"), &cx).await;
+    wait(SETTLED, &cx);
+    assert!(is_kept(fs.as_ref(), "First.", &cx).await);
+    forget_what_was_said(&cx);
+
+    for words in ["is better", "is good"] {
+        write_elsewhere(&fs, &of_agent(words), &cx).await;
+        wait(SETTLED, &cx);
+        assert_eq!(page(&editor, &cx), of_agent(words));
+        assert_eq!(kept_lines(&cx), []);
+    }
+    let (workspace, editor, mut cx) = restart(
+        workspace,
+        editor,
+        fs.clone(),
+        &mut cx,
+        async |fs: &FakeFs, cx: &VisualTestContext| {
+            write_elsewhere(fs, &of_agent("is final"), cx).await;
+        },
+    )
+    .await;
+    wait(SETTLED, &cx);
+    assert_eq!(page(&editor, &cx), of_agent("is final"));
+    assert_eq!(kept_lines(&cx), []);
+    let all = versions(&cx).await.concat();
+    for words in ["is new", "is better", "is good"] {
+        assert!(all.contains(words), "{words} is kept");
+    }
+
+    // One sentence of the student's own, which the agent adds to and then takes out.
+    write(&editor, "Two is final.", "Two is mine.", &mut cx);
+    wait(SETTLED, &cx);
+    let longer = page(&editor, &cx).replace("mine.", "mine. And theirs.");
+    write_elsewhere(&fs, &longer, &cx).await;
+    wait(SETTLED, &cx);
+    assert_eq!(kept_lines(&cx), []);
+    let (_workspace, _editor, cx) = restart(
+        workspace,
+        editor,
+        fs.clone(),
+        &mut cx,
+        async |fs: &FakeFs, cx: &VisualTestContext| {
+            write_elsewhere(fs, &of_agent("is over"), cx).await;
+        },
+    )
+    .await;
+    wait(SETTLED, &cx);
+    assert!(is_kept(fs.as_ref(), "Two is mine.", &cx).await);
+}
+
+/// Half a file is told of, whoever wrote it, as the rest can be missing for good.
+#[gpui::test]
+async fn half_of_a_note_from_elsewhere_is_told(cx: &mut TestAppContext) {
+    let (fs, _workspace, _editor, mut cx) = open_note(NOTE, cx).await;
+    let cx = &mut cx;
+    let theirs = NOTE.replace("rst", "rst here").replace("rd", "rd here");
+    write_elsewhere(&fs, &theirs, cx).await;
+    wait(SETTLED, cx);
+    let theirs = "# Agent\n\nOne.\n\nTwo.\n\nThree.\n\nFour.\n";
+    write_elsewhere(&fs, theirs, cx).await;
+    wait(SETTLED, cx);
+    forget_what_was_said(cx);
+    assert_eq!(kept_lines(cx), []);
+    for half in [&theirs[..24], ""] {
+        write_elsewhere(&fs, half, cx).await;
+        wait(SETTLED, cx);
+        assert!(is_kept(fs.as_ref(), theirs, cx).await, "{half:?}");
+        write_elsewhere(&fs, theirs, cx).await;
+        wait(SETTLED, cx);
+        forget_what_was_said(cx);
+    }
+}
+
+/// While changes go on coming, the line is there once, for as long as it takes to read it.
+#[gpui::test]
+async fn one_line_is_enough_while_changes_go_on(cx: &mut TestAppContext) {
+    let (fs, _workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let cx = &mut cx;
+    let second = Duration::from_secs(1);
+    let mut seen = Vec::new();
+    let paragraphs = ["First.", "Second.", "Third."];
+    for time in 0..75 {
+        // Every five seconds something goes that can be the student's own.
+        if time % 5 == 0 {
+            let mut text = NOTE.replace("Fourth.", &format!("Number {time}."));
+            for gone in paragraphs.iter().take(time / 5) {
+                text = text.replace(gone, "Theirs.");
+            }
+            write_elsewhere(&fs, &text, cx).await;
+        }
+        wait(second, cx);
+        draw(cx);
+        if cx.debug_bounds("suzuri-kept").is_some() {
+            seen.push(time);
+        }
+    }
+    let (first, last) = (seen[0], seen[seen.len() - 1]);
+    assert_eq!(seen, (first..=last).collect::<Vec<_>>(), "one line");
+    assert!((18..=22).contains(&seen.len()), "{seen:?}");
+
+    // Something else happens while the line is there, and it can be read for as long.
+    wait(second * 90, cx);
+    write(&editor, "Number 70.", "Mine.", cx);
+    wait(SETTLED, cx);
+    let mine = page(&editor, cx);
+    write_elsewhere(&fs, &mine.replace("Mine.", "Not mine."), cx).await;
+    wait(second * 3, cx);
+    draw(cx);
+    assert_eq!(kept_lines(cx).len(), 1);
+    wait(second * 15, cx);
+    fs.write(
+        Path::new(path!(
+            "/notes/note.sync-conflict-20261225-101010-ABCDEFG.md"
+        )),
+        b"Second file.\n",
+    )
+    .await
+    .unwrap();
+    cx.run_until_parked();
+    wait(second * 3, cx);
+    draw(cx);
+    assert_eq!(kept_lines(cx).len(), 2);
+    wait(second * 15, cx);
+    draw(cx);
+    assert_eq!(kept_lines(cx).len(), 2);
+    wait(second * 6, cx);
+    assert_eq!(kept_lines(cx), []);
 }
 
 /// The versions of a note are found under its new name too.
@@ -650,6 +791,36 @@ async fn a_file_is_never_half_written(cx: &mut TestAppContext) {
     open.read_to_string(&mut text).unwrap();
     assert_eq!(text, NOTE);
     assert!(!is_told_in_any_way(&workspace, &editor, cx));
+}
+
+/// A disk that is busy takes long over saving, and the page has gone on by then. In the second half
+/// another version comes at the last moment, and is kept before the note counts as saved.
+#[gpui::test]
+async fn a_slow_disk_is_not_taken_for_another_program(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let cx = &mut cx;
+    fs.set_flushing_takes(Duration::from_secs(8));
+    let mut mine = "First.".to_string();
+    for theirs in [None, Some("Theirs.")] {
+        let (word, more) = (format!("{mine} And."), format!("{mine} And more."));
+        write(&editor, &mine, &word, cx);
+        wait(AUTOSAVE_DELAY + Duration::from_millis(7950), cx);
+        if let Some(theirs) = theirs {
+            let text = NOTE.replace("First.", &mine).replace("Fourth.", theirs);
+            fs.write(Path::new(PATH), text.as_bytes()).await.unwrap();
+        }
+        write(&editor, &word, &more, cx);
+        mine = more;
+        for second in 0..60 {
+            wait(Duration::from_secs(1), cx);
+            let is_told = is_told(&workspace, &editor, cx);
+            assert!(!is_told, "{theirs:?} after {second} seconds");
+        }
+        let text = NOTE.replace("First.", &mine);
+        assert_eq!(page(&editor, cx), text);
+        assert_eq!(fs.load(PATH.as_ref()).await.unwrap(), text);
+    }
+    assert_eq!(versions(cx).await.len(), 1);
 }
 
 /// Real files do not wait for the clock of the test.
@@ -1019,9 +1190,18 @@ struct Synced {
     agreed: String,
     history: Vec<String>,
     second_files: usize,
+    /// The versions that a line was about.
+    told: HashSet<PathBuf>,
 }
 
 impl Synced {
+    /// Or it is going to be.
+    fn is_told(&self, kept: &Path) -> bool {
+        let name = kept.file_name().unwrap().to_string_lossy();
+        let mark = kept.with_file_name(format!(".untold {name}"));
+        self.told.contains(kept) || self.fs.read_file_sync(mark).is_ok()
+    }
+
     async fn text_of(&self, computer: usize) -> String {
         self.fs.load(&self.computers[computer].note).await.unwrap()
     }
@@ -1053,11 +1233,16 @@ impl Synced {
         }
     }
 
-    /// Everything that can still be found: the pages, the notes, the second files and what is kept.
-    fn within_reach(&self) -> Vec<String> {
+    /// What is on the pages, in the notes and in the second files, and what was kept and told.
+    fn within_reach(&mut self) -> Vec<String> {
+        for computer in &self.computers {
+            let lines = kept_lines(&computer.cx).into_iter();
+            self.told.extend(lines.map(|kept| kept.path));
+        }
         let files = self.fs.files().into_iter().filter(|path| {
             let is_hidden = path.to_string_lossy().contains("/.");
-            !is_hidden && suzuri_kept::is_note(path)
+            let is_known = !path.starts_with(path!("/kept")) || self.is_told(path);
+            !is_hidden && suzuri_kept::is_note(path) && is_known
         });
         let files = files.map(|path| self.fs.read_file_sync(path).unwrap());
         let files = files.map(|text| String::from_utf8(text).unwrap());
@@ -1082,6 +1267,7 @@ async fn two_computers(steps: &[Step], cx: &mut TestAppContext) -> Option<String
         agreed: NOTE.to_string(),
         history: vec![NOTE.to_string()],
         second_files: 0,
+        told: HashSet::default(),
     };
     let mut words = Vec::new();
     let rest = [

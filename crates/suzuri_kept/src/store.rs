@@ -74,6 +74,11 @@ impl Why {
         }
     }
 
+    /// The note was changed by somebody else, as agents do it all day.
+    pub fn is_change(self) -> bool {
+        matches!(self, Self::GaveWay | Self::WhileClosed)
+    }
+
     const ALL: [Self; 9] = [
         Self::CameWhileSaving,
         Self::LeftBehind,
@@ -190,6 +195,13 @@ impl Store {
         notes.entry(note.to_path_buf()).or_default().clone()
     }
 
+    /// While a note is being saved, its file looks as if somebody else had changed it.
+    pub async fn wait_until_saved(&self, fs: &dyn Fs, note: &Path) {
+        if let Ok(file) = where_it_leads(fs, note).await {
+            self.last_saved(&file).await.lock().await;
+        }
+    }
+
     fn folder_of(&self, note: &Path) -> PathBuf {
         let name = note.file_stem().unwrap_or_default().to_string_lossy();
         let name = name.chars().take(60).collect::<String>();
@@ -206,8 +218,20 @@ impl Store {
         missing: Option<&[String]>,
         why: Why,
     ) -> Result<Kept> {
+        self.keep_and_tell(fs, note, text, missing, why, true).await
+    }
+
+    async fn keep_and_tell(
+        &self,
+        fs: &dyn Fs,
+        note: &Path,
+        text: &[u8],
+        missing: Option<&[String]>,
+        why: Why,
+        is_told: bool,
+    ) -> Result<Kept> {
         let _change = self.changes.lock().await;
-        let kept = self.keep_alone(fs, note, text, missing, why).await;
+        let kept = self.keep_alone(fs, note, text, missing, why, is_told).await;
         kept.with_context(|| format!("The version before could not be kept ({})", why.words()))
     }
 
@@ -234,7 +258,7 @@ impl Store {
             return Ok(None);
         }
         let why = Why::SecondFile;
-        let kept = self.keep_alone(fs, note, second.as_bytes(), None, why);
+        let kept = self.keep_alone(fs, note, second.as_bytes(), None, why, true);
         kept.await.map(Some)
     }
 
@@ -245,6 +269,7 @@ impl Store {
         text: &[u8],
         missing: Option<&[String]>,
         why: Why,
+        is_told: bool,
     ) -> Result<Kept> {
         let versions = self.versions(fs, note).await?;
         for kept in versions.iter().take(LOOKED_THROUGH) {
@@ -255,7 +280,9 @@ impl Store {
                     missing.iter().all(|paragraph| there.contains(paragraph))
                 });
             if has_it {
-                self.mark_untold(fs, kept).await?;
+                if is_told {
+                    self.mark_untold(fs, kept).await?;
+                }
                 return Ok(kept.clone());
             }
         }
@@ -282,7 +309,9 @@ impl Store {
             path,
         };
         // First, so that none is there that nobody is ever told of.
-        self.mark_untold(fs, &kept).await?;
+        if is_told {
+            self.mark_untold(fs, &kept).await?;
+        }
         write_new(fs, &kept.path, text).await?;
         Ok(kept)
     }
@@ -291,7 +320,7 @@ impl Store {
         let folder = self.folder_of(note);
         let of_note = folder.join(OF_NOTE);
         if !fs.is_file(&of_note).await {
-            fs.create_dir(&folder).await?;
+            fs.create_private_dir(&folder).await?;
             let note = note.as_os_str().as_encoded_bytes();
             write_new(fs, &of_note, note).await?;
         }
@@ -353,7 +382,8 @@ impl Store {
         last_saved.text == hash(new.as_bytes()) && last_saved.before.contains(&hash(old.as_bytes()))
     }
 
-    /// Keeps `old` if something of it is not in `new`, which is to take its place.
+    /// Keeps `old` if something of it is not in `new`, which is to take its place. Resolves to what
+    /// has to be told: if nothing goes that was written here, it is kept without a word.
     pub async fn keep_before(
         &self,
         fs: &dyn Fs,
@@ -366,23 +396,34 @@ impl Store {
         if missing.is_empty() || self.is_from_here(fs, note, old, new).await {
             return Ok(None);
         }
-        let kept = self.keep(fs, note, old.as_bytes(), Some(&missing), why);
-        kept.await.map(Some)
+        let texts = [old, new];
+        let is_told = self.has_to_be_told(fs, note, why, texts, &missing).await;
+        let kept = self.keep_and_tell(fs, note, old.as_bytes(), Some(&missing), why, is_told);
+        kept.await.map(|kept| is_told.then_some(kept))
     }
 
-    fn seen_path(&self, note: &Path, extension: &str) -> PathBuf {
+    pub(crate) async fn make_folder_of_seen(&self, fs: &dyn Fs) -> Result<()> {
+        fs.create_private_dir(&self.folder.join(SEEN)).await
+    }
+
+    pub(crate) fn seen_path(&self, note: &Path, extension: &str) -> PathBuf {
         let name = format!("{}.{extension}", hash_of_path(note));
         self.folder.join(SEEN).join(name)
     }
 
     /// Notes down what the file has. Not flushed, as it is done with every saving.
     pub async fn remember(&self, fs: &dyn Fs, note: &Path, text: &str) -> Result<()> {
-        fs.create_dir(&self.folder.join(SEEN)).await?;
+        self.make_folder_of_seen(fs).await?;
         let path = self.seen_path(note, "file");
         fs.atomic_write(path, text.to_string()).await
     }
 
-    async fn seen(&self, fs: &dyn Fs, note: &Path, extension: &str) -> Result<Option<String>> {
+    pub(crate) async fn seen(
+        &self,
+        fs: &dyn Fs,
+        note: &Path,
+        extension: &str,
+    ) -> Result<Option<String>> {
         let path = self.seen_path(note, extension);
         if !fs.is_file(&path).await {
             return Ok(None);
@@ -417,7 +458,7 @@ impl Store {
             }
         }
         if let Some(theirs) = theirs {
-            fs.create_dir(&self.folder.join(SEEN)).await?;
+            self.make_folder_of_seen(fs).await?;
             let path = self.seen_path(note, "asked");
             fs.atomic_write(path, theirs.to_string()).await?;
         }
@@ -441,11 +482,14 @@ impl Store {
             let not_on_page = join::gives_way(&seen, page);
             missing.retain(|paragraph| not_on_page.contains(paragraph));
             if !missing.is_empty() && !self.is_from_here(fs, note, &seen, file).await {
-                let keep = self.keep(fs, note, seen.as_bytes(), Some(&missing), why);
-                keep.await?;
+                let texts = [seen.as_str(), file];
+                let is_told = self.has_to_be_told(fs, note, why, texts, &missing).await;
+                let text = seen.as_bytes();
+                self.keep_and_tell(fs, note, text, Some(&missing), why, is_told)
+                    .await?;
             }
         }
-        self.remember(fs, note, file).await?;
+        self.take_in(fs, note, file).await?;
         remove(fs, &self.seen_path(note, "asked")).await?;
         self.untold(fs, note).await
     }
@@ -454,7 +498,7 @@ impl Store {
     /// Resolves to whether there were any.
     pub async fn note_moved(&self, fs: &dyn Fs, old: &Path, new: &Path) -> Result<bool> {
         let _change = self.changes.lock().await;
-        for extension in ["asked", "file"] {
+        for extension in ["asked", "own", "file"] {
             let path = self.seen_path(old, extension);
             if fs.is_file(&path).await {
                 let options = RenameOptions {
@@ -622,7 +666,7 @@ impl Store {
         let lines = folders
             .iter()
             .map(|folder| format!("{}\n", folder.to_string_lossy()));
-        fs.create_dir(&self.folder).await?;
+        fs.create_private_dir(&self.folder).await?;
         fs.atomic_write(path, lines.collect()).await
     }
 }

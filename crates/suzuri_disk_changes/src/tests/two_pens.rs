@@ -9,7 +9,9 @@
 //! 1. Every word that a pen wrote and did not take away itself is in the note, or in a kept version
 //!    that the student is told about, at every moment and not only at the end. What another program
 //!    wrote into the file is such a word from when a page has seen it, until a student deletes it.
-//! 2. Whatever is joined without asking has the formulas of one of the two versions, all of them
+//! 2. What was written in the program on this computer and goes from the note is told, and not only
+//!    kept. Of what somebody else wrote it is enough that it is kept.
+//! 3. Whatever is joined without asking has the formulas of one of the two versions, all of them
 //!    and in their order, so that no formula stands beside one that its writer had not seen.
 //!
 //! `TWO_PENS_RUNS=200000 TWO_PENS_SEED=1` makes a long run of it. A run that fails prints its seed
@@ -18,7 +20,10 @@
 use collections::HashSet;
 use imara_diff::{Algorithm, Diff, InternedInput};
 use std::ops::Range;
-use suzuri_kept::join::{self, Base, Joined};
+use suzuri_kept::{
+    Own, has_to_be_told,
+    join::{self, Base, Joined},
+};
 
 /// What the program sees to. Each is there because a run fails without it, which
 /// `each_care_is_needed` shows.
@@ -40,6 +45,8 @@ struct Care {
     keeps_what_is_undone: bool,
     /// A second file that a sync program made of the note is told.
     tells_of_second_files: bool,
+    /// It is known over a restart which paragraphs were written here.
+    knows_its_own: bool,
 }
 
 const ALL: Care = Care {
@@ -51,6 +58,7 @@ const ALL: Care = Care {
     looks_at_what_comes_out: true,
     keeps_what_is_undone: true,
     tells_of_second_files: true,
+    knows_its_own: true,
 };
 
 const NOTE: &str = "# Beam\n\nThe load rests on it.\n\n$$\nR = q L\n$$\n\nThe wall holds it.\n\n\
@@ -148,9 +156,17 @@ struct Pen {
     second_files: Vec<String>,
     is_full: bool,
     /// What outlives a restart.
-    kept: Vec<String>,
+    kept: Vec<Kept>,
     unsaved: Option<String>,
     last: Option<String>,
+    /// What was noted down of the file last, and which of its paragraphs were written here.
+    seen: Option<String>,
+    own: Option<Own>,
+}
+
+struct Kept {
+    text: String,
+    is_told: bool,
 }
 
 struct Transfer {
@@ -181,6 +197,7 @@ struct World {
     joined: usize,
     asked: usize,
     never_seen: usize,
+    kept_silently: usize,
     wrong: Option<String>,
 }
 
@@ -230,6 +247,7 @@ impl World {
             joined: 0,
             asked: 0,
             never_seen: 0,
+            kept_silently: 0,
             wrong: None,
         };
         for pen in 0..2 {
@@ -238,6 +256,10 @@ impl World {
                 time: 10,
                 is_seen: true,
             });
+            // In some runs it is known that the note was written somewhere else.
+            if !seed.is_multiple_of(5) {
+                world.pens[pen].own = Some(Own::default());
+            }
             world.open(pen);
         }
         world
@@ -295,12 +317,42 @@ impl World {
 
     /// Whether the kept version is written down.
     fn keep(&mut self, pen: usize, text: String) -> bool {
+        self.keep_and_tell(pen, text, true)
+    }
+
+    fn keep_and_tell(&mut self, pen: usize, text: String, is_told: bool) -> bool {
         let pen = &mut self.pens[pen];
         if pen.is_full {
             return false;
         }
-        pen.kept.push(text);
+        pen.kept.push(Kept { text, is_told });
+        self.kept_silently += usize::from(!is_told);
         true
+    }
+
+    /// As [`Self::keep`], for a text that somebody else has changed to `new`.
+    fn keep_before(&mut self, side: usize, old: String, new: &str) -> bool {
+        let gone = join::gives_way(&old, new);
+        if gone.is_empty() {
+            return true;
+        }
+        let pen = &self.pens[side];
+        let known = pen.own.as_ref().zip(pen.seen.as_deref());
+        let is_told = self.care.knows_its_own && has_to_be_told(known, &old, new, &gone);
+        self.keep_and_tell(side, old, is_told)
+    }
+
+    /// The page shows what the file has, which somebody else wrote.
+    fn note_taken_in(&mut self, side: usize, text: &str) {
+        let pen = &mut self.pens[side];
+        if pen.is_full {
+            pen.own = None;
+            return;
+        }
+        let seen = pen.seen.replace(text.to_string());
+        let seen = seen.as_deref().unwrap_or(text);
+        let own = pen.own.get_or_insert_with(|| Own::unknown(seen));
+        own.took_in(seen, text);
     }
 
     fn write(&mut self, side: usize, how: usize, at: usize) {
@@ -460,8 +512,11 @@ impl World {
             self.check_joined(&base, &ours, &theirs, &joined.text);
             (joined.text, true)
         };
-        if care.keeps_what_goes && gives_way(&ours, &text) && !self.keep(side, ours) {
+        if care.keeps_what_goes && !self.keep_before(side, ours, &text) {
             return;
+        }
+        if text == theirs {
+            self.note_taken_in(side, &theirs);
         }
         self.take_in(side, text, theirs, time, is_told);
     }
@@ -545,10 +600,10 @@ impl World {
             _ => self.joined(side, &ours, &theirs).text,
         };
         if keeps {
-            for one in [&ours, &theirs] {
-                if gives_way(one, &text) && !self.keep(side, one.clone()) {
-                    return;
-                }
+            if gives_way(&theirs, &text) && !self.keep(side, theirs.clone())
+                || !self.keep_before(side, ours, &text)
+            {
+                return;
             }
         }
         self.take_in(side, text, theirs, time, true);
@@ -594,8 +649,15 @@ impl World {
                 && file.text != page.saved
                 && gives_way(&file.text, &text)
             {
-                pen.kept.push(file.text.clone());
+                pen.kept.push(Kept {
+                    text: file.text.clone(),
+                    is_told: true,
+                });
             }
+            let expected = page.saved.clone();
+            let seen = pen.seen.replace(text.clone());
+            let own = pen.own.get_or_insert_with(|| Own::unknown(&expected));
+            own.wrote(seen.as_deref().unwrap_or(&expected), &expected, &text);
             page.saved = text.clone();
             page.time = time;
             page.is_saved_known = true;
@@ -652,10 +714,11 @@ impl World {
     }
 
     fn words_out_of_reach(&self) -> Vec<usize> {
-        let texts = self.within_reach();
+        let (known, all) = (self.within_reach(false), self.within_reach(true));
         let words = self.words.iter().enumerate();
         words
             .filter(|(_, word)| {
+                let texts = if word.by == 2 { &all } else { &known };
                 !word.is_taken_away && !texts.iter().any(|text| text.contains(&word.text))
             })
             .map(|(index, _)| index)
@@ -678,8 +741,7 @@ impl World {
         let unsaved = pen.unsaved.clone();
         if unsaved.is_none()
             && let Some(last) = &last
-            && gives_way(last, &file)
-            && !self.keep(side, last.clone())
+            && !self.keep_before(side, last.clone(), &file)
         {
             return;
         }
@@ -704,6 +766,7 @@ impl World {
             redo: None,
         };
         let is_asking = page.is_asking;
+        self.note_taken_in(side, &file);
         let pen = &mut self.pens[side];
         pen.page = Some(page);
         if let Some(file) = &mut pen.file {
@@ -837,13 +900,14 @@ impl World {
         }
     }
 
-    /// Every text that a student can come to, and would know of.
-    fn within_reach(&self) -> Vec<&str> {
+    /// Every text that a student can come to, and would know of unless it was kept silently.
+    fn within_reach(&self, counts_silent: bool) -> Vec<&str> {
         let mut texts = Vec::new();
         for pen in &self.pens {
             texts.extend(pen.file.iter().map(|file| &file.text));
             texts.extend(pen.vanished.iter().map(|file| &file.text));
-            texts.extend(&pen.kept);
+            let kept = pen.kept.iter().filter(|kept| kept.is_told || counts_silent);
+            texts.extend(kept.map(|kept| &kept.text));
             texts.extend(&pen.unsaved);
             if self.care.remembers {
                 texts.extend(&pen.last);
@@ -1019,12 +1083,17 @@ pub(super) fn number_from(name: &str, otherwise: u64) -> u64 {
 }
 
 /// The first seed that fails, and why, or how often it was joined and asked.
-fn first_failure(care: Care, seeds: Range<u64>) -> Result<[usize; 3], (u64, String)> {
-    let mut counts = [0; 3];
+fn first_failure(care: Care, seeds: Range<u64>) -> Result<[usize; 4], (u64, String)> {
+    let mut counts = [0; 4];
     for seed in seeds {
         let steps = steps(seed);
         let (world, failure) = run(care, seed, &steps);
-        let more = [world.joined, world.asked, world.never_seen];
+        let more = [
+            world.joined,
+            world.asked,
+            world.never_seen,
+            world.kept_silently,
+        ];
         for (count, more) in counts.iter_mut().zip(more) {
             *count += more;
         }
@@ -1042,12 +1111,16 @@ fn nothing_is_lost_with_two_pens() {
     let first = number_from("TWO_PENS_SEED", 1);
     let seeds = first..first + number_from("TWO_PENS_RUNS", 2000);
     match first_failure(ALL, seeds.clone()) {
-        Ok([joined, asked, never_seen]) => {
+        Ok([joined, asked, never_seen, kept_silently]) => {
             println!(
                 "two pens: seeds {seeds:?}, joined {joined} times, asked {asked} times; \
-                 {never_seen} words of another program were gone before a page could see them"
+                 {never_seen} words of another program were gone before a page could see them; \
+                 {kept_silently} versions were kept without a word"
             );
-            assert!(joined > 0 && asked > 0, "both have to happen");
+            assert!(
+                joined > 0 && asked > 0 && kept_silently > 0,
+                "all of it has to happen"
+            );
         }
         Err((seed, failure)) => panic!("two pens: seed {seed} fails:\n{failure}"),
     }
@@ -1056,7 +1129,7 @@ fn nothing_is_lost_with_two_pens() {
 /// A model that cannot fail proves nothing. With any one care left out it does.
 #[test]
 fn each_care_is_needed() {
-    let without: [(&str, fn(&mut Care)); 7] = [
+    let without: [(&str, fn(&mut Care)); 8] = [
         ("keeping what goes", |care| care.keeps_what_goes = false),
         ("asking about formulas", |care| {
             care.asks_about_formulas = false
@@ -1074,6 +1147,7 @@ fn each_care_is_needed() {
         ("telling of second files", |care| {
             care.tells_of_second_files = false
         }),
+        ("knowing its own", |care| care.knows_its_own = false),
     ];
     for (name, leave_out) in without {
         let mut care = ALL;

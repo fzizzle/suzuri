@@ -144,6 +144,10 @@ pub async fn save(
 ) -> Result<Saved> {
     let file = where_it_leads(fs, note).await?;
     let bytes = new.format.write(&new.text);
+    let written = store.note_written(fs, note, new.expected_text(), &new.text);
+    if let Err(error) = written.await {
+        log::error!("it will not be known who wrote what in {note:?}: {error:#}");
+    }
     let last_saved = store.last_saved(&file).await;
     let mut last_saved = last_saved.lock().await;
     let saving = Saving {

@@ -160,6 +160,11 @@ pub trait Fs: Send + Sync {
     async fn save(&self, path: &Path, text: &Rope, line_ending: LineEnding) -> Result<()>;
     async fn write(&self, path: &Path, content: &[u8]) -> Result<()>;
     // SUZURI: begin. See `change_places.rs`.
+    /// Makes a folder, and those above it, that nobody else can look into. One that is there stays
+    /// as it is.
+    async fn create_private_dir(&self, path: &Path) -> Result<()> {
+        self.create_dir(path).await
+    }
     /// Makes a file that is not there yet and flushes it to the disk. With the rights and extended
     /// attributes of `like`, or not at all: None if it cannot have them, or if no file can be made
     /// there. An error if `like` itself must not be written.
@@ -1195,6 +1200,15 @@ impl Fs for RealFs {
     }
 
     // SUZURI: begin
+    #[cfg(unix)]
+    async fn create_private_dir(&self, path: &Path) -> Result<()> {
+        use smol::fs::unix::DirBuilderExt as _;
+
+        let mut folder = smol::fs::DirBuilder::new();
+        folder.recursive(true).mode(0o700);
+        Ok(folder.create(path).await?)
+    }
+
     async fn write_beside(
         &self,
         path: &Path,
@@ -1668,6 +1682,7 @@ struct FakeFsState {
     file_lock_waiters: Vec<futures::channel::oneshot::Sender<()>>,
     cannot_change_places: bool, // SUZURI
     is_full: bool,              // SUZURI
+    flushing_takes: Duration,   // SUZURI
 }
 
 #[cfg(feature = "test-support")]
@@ -2176,8 +2191,9 @@ impl FakeFs {
             case_sensitive: true,
             file_locks: Default::default(),
             file_lock_waiters: Vec::new(),
-            cannot_change_places: false, // SUZURI
-            is_full: false,              // SUZURI
+            cannot_change_places: false,    // SUZURI
+            is_full: false,                 // SUZURI
+            flushing_takes: Duration::ZERO, // SUZURI
         }));
         let native_watcher = fs_watcher::OsWatcher::with_backend(
             fs_watcher::OsWatcherKind::Native,
@@ -2335,6 +2351,11 @@ impl FakeFs {
     /// Nothing can be written then.
     pub fn set_full(&self, is_full: bool) {
         self.state.lock().is_full = is_full;
+    }
+
+    /// As on a disk that is busy with something else.
+    pub fn set_flushing_takes(&self, flushing_takes: Duration) {
+        self.state.lock().flushing_takes = flushing_takes;
     }
 
     fn write_unless_full(&self, path: &Path, content: &[u8]) -> io::Result<()> {
@@ -3666,6 +3687,10 @@ impl Fs for FakeFs {
         if let Some(path) = path.parent() {
             self.create_dir(path).await?;
         }
+        // SUZURI
+        if self.state.lock().is_full {
+            return Err(io::Error::from(io::ErrorKind::StorageFull).into());
+        }
         self.write_file_internal(path, data.into_bytes(), true)?;
         Ok(())
     }
@@ -3707,6 +3732,8 @@ impl Fs for FakeFs {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
         self.write_unless_full(&path, content)?;
+        let flushing_takes = self.state.lock().flushing_takes;
+        self.executor.timer(flushing_takes).await;
         self.mtime_of(&path).map(Some)
     }
 
