@@ -1,7 +1,7 @@
 use super::*;
 use chrono::TimeZone as _;
 use gpui::{Global, TestAppContext, UpdateGlobal as _, VisualTestContext};
-use project::{FakeFs, Fs as _, RealFs};
+use project::{FakeFs, RealFs};
 use serde_json::json;
 use settings::SettingsStore;
 use std::{
@@ -14,6 +14,9 @@ use workspace::{
     CloseIntent, MultiWorkspace,
     item::{Item as _, SerializableItem as _},
 };
+
+mod two_pens;
+mod ways_to_lose;
 
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(1000);
 /// By now a change from somewhere else is told or mended.
@@ -39,7 +42,7 @@ fn init_test(cx: &mut TestAppContext) {
             Keepers::update_global(cx, |keepers, _| keepers.0.push(keeper));
         })
         .detach();
-        init(cx);
+        watch_notes(cx);
         SettingsStore::update_global(cx, |store, cx| {
             store.update_user_settings(cx, |settings| {
                 settings.workspace.autosave = Some(AutosaveSetting::AfterDelay {
@@ -68,6 +71,9 @@ async fn open_window(
     file: &str,
     cx: &mut TestAppContext,
 ) -> (Entity<Workspace>, Entity<Editor>, VisualTestContext) {
+    if cx.update(|cx| KeptVersions::global(cx).is_none()) {
+        cx.update(|cx| KeptVersions::init(path!("/kept").into(), fs.clone(), cx));
+    }
     let project = Project::test(fs, [folder], cx).await;
     let worktree_id = project.read_with(cx, |project, cx| {
         project.worktrees(cx).next().unwrap().read(cx).id()
@@ -184,6 +190,27 @@ fn is_said_to_be_mended(
 ) -> bool {
     let id = toast_id(key(editor, cx));
     workspace.read_with(cx, |workspace, _| workspace.has_notification(&id))
+}
+
+/// What the windows say is kept.
+fn kept_lines(cx: &VisualTestContext) -> Vec<Kept> {
+    cx.read(|cx| {
+        let keepers = cx.global::<Keepers>().0.iter();
+        let keepers = keepers.filter_map(|keeper| keeper.upgrade());
+        keepers
+            .flat_map(|keeper| keeper.read(cx).kept_lines())
+            .collect()
+    })
+}
+
+/// Whether the student was told of a kept version that has `words`.
+async fn is_kept(fs: &dyn project::Fs, words: &str, cx: &VisualTestContext) -> bool {
+    for kept in kept_lines(cx) {
+        if fs.load(&kept.path).await.unwrap().contains(words) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Presses a button of the notice in the window that was opened last.
@@ -326,11 +353,17 @@ async fn a_change_to_the_same_block_is_asked_about(cx: &mut TestAppContext) {
     answer(&editor, Keeper::take_the_other, cx);
     assert_eq!(page(&editor, cx), elsewhere);
     assert!(!is_told(&workspace, &editor, cx));
-    assert!(is_said_to_be_mended(&workspace, &editor, cx));
+    wait(SETTLED, cx);
+    assert!(is_kept(fs.as_ref(), &mine, cx).await);
 
     undo(&editor, cx);
     assert_eq!(page(&editor, cx), mine, "one Undo brings mine back");
     wait(SETTLED, cx);
+    assert!(is_kept(fs.as_ref(), "Theirs.", cx).await);
+    assert!(
+        !is_kept(fs.as_ref(), "Mine.", cx).await,
+        "it is on the page"
+    );
     assert_eq!(file(&fs).await, mine);
     assert!(!is_told(&workspace, &editor, cx));
 }
@@ -1015,13 +1048,13 @@ async fn an_old_copy_does_not_take_out_what_was_written_here(cx: &mut TestAppCon
 
     // With nothing unsaved the page follows the file, but not without saying so.
     wait(Duration::from_secs(10), cx);
-    write_elsewhere(&fs, &both.replace("Third.", "Theirs."), cx).await;
+    write_elsewhere(&fs, &both.replace("Third.", "Third.\n\nTheirs."), cx).await;
     wait(SETTLED, cx);
-    assert!(!is_said_to_be_mended(&workspace, &editor, cx));
+    assert_eq!(kept_lines(cx), []);
     write_elsewhere(&fs, &old_copy, cx).await;
     wait(SETTLED, cx);
     assert_eq!(page(&editor, cx), old_copy);
-    assert!(is_said_to_be_mended(&workspace, &editor, cx));
+    assert!(is_kept(fs.as_ref(), "Written here.", cx).await);
     undo(&editor, cx);
     assert!(page(&editor, cx).contains("Written here."));
 }
@@ -1134,7 +1167,8 @@ async fn undoing_the_other_version_later_is_told(cx: &mut TestAppContext) {
     assert!(!is_said_to_be_mended(&workspace, &editor, cx));
     undo(&editor, cx);
     assert!(!page(&editor, cx).contains("Theirs."));
-    assert!(is_said_to_be_mended(&workspace, &editor, cx));
+    wait(SETTLED, cx);
+    assert!(is_kept(fs.as_ref(), "Theirs.", cx).await);
 }
 
 #[gpui::test]
@@ -1441,4 +1475,58 @@ async fn quitting_does_not_overwrite_another_version(cx: &mut TestAppContext) {
     assert!(is_told(&workspace, &editor, &cx));
     assert_eq!(page(&editor, &cx), mine);
     assert_eq!(file(&fs).await, elsewhere);
+}
+
+/// The palette has a list of them, and choosing one opens it beside the note, to be read only.
+#[gpui::test]
+async fn a_kept_version_opens_beside_the_note(cx: &mut TestAppContext) {
+    let (fs, workspace, _editor, mut cx) = open_note(NOTE, cx).await;
+    let cx = &mut cx;
+    let list = |workspace: &Workspace, cx: &App| workspace.active_modal::<all_kept::AllKept>(cx);
+    cx.dispatch_action(kept::ShowAll);
+    assert!(workspace.read_with(cx, list).is_none(), "nothing is kept");
+
+    write_elsewhere(&fs, &NOTE.replace("Fourth.\n", ""), cx).await;
+    wait(SETTLED, cx);
+    assert_eq!(kept_lines(cx).len(), 1);
+    cx.dispatch_action(kept::ShowAll);
+    cx.run_until_parked();
+    assert!(workspace.read_with(cx, list).is_some());
+    cx.dispatch_action(menu::Confirm);
+    cx.run_until_parked();
+    assert!(workspace.read_with(cx, list).is_none());
+    assert_eq!(kept_lines(cx), [], "it is told now");
+
+    let (panes, opened) = workspace.read_with(cx, |workspace, cx| {
+        let opened = workspace.active_item(cx).unwrap().downcast::<Editor>();
+        (workspace.panes().len(), opened.unwrap())
+    });
+    assert_eq!(panes, 2);
+    assert_eq!(page(&opened, cx), NOTE);
+    assert!(opened.read_with(cx, |editor, cx| editor.read_only(cx)));
+    let name = opened.read_with(cx, |editor, cx| editor.title(cx).into_owned());
+    assert!(name.starts_with("note, 20"), "{name}");
+
+    // From there an older one is as near.
+    cx.dispatch_action(kept::ShowAll);
+    cx.run_until_parked();
+    assert!(workspace.read_with(cx, list).is_some());
+}
+
+/// One key opens what the line is about.
+#[gpui::test]
+async fn one_key_opens_what_was_kept_last(cx: &mut TestAppContext) {
+    let (fs, workspace, _editor, mut cx) = open_note(NOTE, cx).await;
+    let cx = &mut cx;
+    for text in [NOTE.replace("Fourth.\n", ""), "# Beam\n".to_string()] {
+        write_elsewhere(&fs, &text, cx).await;
+        wait(SETTLED, cx);
+    }
+    assert_eq!(kept_lines(cx).len(), 1, "the first has all of the second");
+    cx.dispatch_action(kept::OpenLast);
+    cx.run_until_parked();
+    assert_eq!(kept_lines(cx), []);
+    let opened = workspace.read_with(cx, |workspace, cx| workspace.active_item(cx).unwrap());
+    let opened = opened.downcast::<Editor>().unwrap();
+    assert_eq!(page(&opened, cx), NOTE);
 }

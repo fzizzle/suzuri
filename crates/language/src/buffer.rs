@@ -61,6 +61,7 @@ use std::{
     vec,
 };
 use sum_tree::TreeMap;
+use suzuri_kept::KeptVersions;
 use text::operation_queue::OperationQueue;
 use text::*;
 pub use text::{
@@ -1665,7 +1666,18 @@ impl Buffer {
                 (cow.into_owned(), actual_has_bom, used_enc)
             };
 
-            let diff = this.update(cx, |this, cx| this.diff(new_text, cx))?.await;
+            // SUZURI: Of a note, what goes from the page by this is kept first. If that fails the
+            // page stays as it is.
+            let (keep, diff) = this.update(cx, |this, cx| {
+                let file = this.file.as_ref().and_then(|file| file.as_local());
+                let keep = file.map_or(Task::ready(Ok(None)), |file| {
+                    let (path, page) = (file.abs_path(cx), this.as_rope().clone());
+                    KeptVersions::keep_before_reload(path, page, new_text.clone(), cx)
+                });
+                (keep, this.diff(new_text, cx))
+            })?;
+            let kept = keep.await?;
+            let diff = diff.await;
             this.update(cx, |this, cx| {
                 if this.version() == diff.base_version {
                     this.finalize_last_transaction();
@@ -1695,6 +1707,9 @@ impl Buffer {
                     }
 
                     this.did_reload(prev_version, this.line_ending(), this.saved_mtime, cx);
+                }
+                if let Some(kept) = kept {
+                    KeptVersions::tell(kept, cx);
                 }
 
                 this.reload_task.take();

@@ -1,0 +1,661 @@
+//! The folder of kept versions. Each note has a folder in it, and each version is a file whose name
+//! says when and why it was kept.
+
+use crate::{join, save::where_it_leads};
+use anyhow::{Context as _, Result};
+use chrono::{DateTime, Local, NaiveDateTime, TimeDelta};
+use collections::{HashMap, HashSet};
+use fs::{Fs, RemoveOptions, RenameOptions};
+use futures::{StreamExt as _, lock::Mutex};
+use sha2::{Digest as _, Sha256};
+use std::{
+    cmp::Reverse,
+    collections::VecDeque,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+/// Has the path of the note.
+const OF_NOTE: &str = ".note";
+/// Stands before the name of a version that nobody was told of yet.
+const UNTOLD: &str = ".untold ";
+/// Stands before the name of a text that is being written over in its file at this moment.
+const WRITTEN_OVER: &str = ".written over ";
+/// How the time is written in the name of a version.
+const WHEN: &str = "%Y-%m-%d %H.%M.%S%.3f";
+const KEPT_FOR: TimeDelta = TimeDelta::days(90);
+/// In bytes, all notes together.
+const KEPT_AT_MOST: u64 = 200 * 1024 * 1024;
+/// After so long without its page, it is not known any more what a note had.
+const SEEN_FOR: TimeDelta = TimeDelta::days(365);
+/// Has the folders in which a file can be left behind, a line each.
+const FOLDERS: &str = ".folders";
+/// Has the text of each note that was in its file last, for the next start.
+const SEEN: &str = ".seen";
+/// So many of the last versions are looked through for what is to be kept.
+const LOOKED_THROUGH: usize = 20;
+
+/// Why a version was kept. It is in the name of its file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// It was in the file when the note was saved, and no page had seen it.
+    CameWhileSaving,
+    /// It was on the disk beside the note after the program ended in the middle of saving.
+    LeftBehind,
+    /// The page followed its file, or was joined with it, and this was on it.
+    GaveWay,
+    /// Undo took it off the page, and somebody else had written it.
+    Undone,
+    /// The note was deleted somewhere else, with the page still open.
+    Deleted,
+    /// It was asked about, and then the file had yet another version.
+    Replaced,
+    /// It was in the file when Suzuri saw it last, and the file was changed since.
+    WhileClosed,
+    /// It was not saved, and its page could not be opened again.
+    NotOpened,
+    /// A sync program put it into a second file beside the note.
+    SecondFile,
+}
+
+impl Why {
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::CameWhileSaving => "came while saving",
+            Self::LeftBehind => "left when Suzuri ended",
+            Self::GaveWay => "before a change from elsewhere",
+            Self::Undone => "taken out by undo",
+            Self::Deleted => "deleted elsewhere",
+            Self::Replaced => "not answered",
+            Self::WhileClosed => "changed while closed",
+            Self::NotOpened => "unsaved",
+            Self::SecondFile => "from a second file",
+        }
+    }
+
+    const ALL: [Self; 9] = [
+        Self::CameWhileSaving,
+        Self::LeftBehind,
+        Self::GaveWay,
+        Self::Undone,
+        Self::Deleted,
+        Self::Replaced,
+        Self::WhileClosed,
+        Self::NotOpened,
+        Self::SecondFile,
+    ];
+
+    fn of(path: &Path) -> Option<Self> {
+        let name = path.file_stem()?.to_string_lossy();
+        let mut all = Self::ALL.into_iter();
+        all.find(|why| name.ends_with(why.words()))
+    }
+}
+
+/// A version of a note that is kept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Kept {
+    pub note: PathBuf,
+    pub path: PathBuf,
+}
+
+impl Kept {
+    pub fn why(&self) -> Option<Why> {
+        Why::of(&self.path)
+    }
+
+    /// The day and the time, as they are in the name of the file.
+    pub fn when(&self) -> Option<DateTime<Local>> {
+        let time = time_in(self.path.file_name()?.to_str()?)?;
+        time.and_local_timezone(Local).earliest()
+    }
+}
+
+/// The last one, as the name of the note stands before it and can have a time too.
+fn time_in(name: &str) -> Option<NaiveDateTime> {
+    const LENGTH: usize = "2026-12-25 10.20.30.456".len();
+    let mut starts = name.char_indices().rev();
+    starts.find_map(|(start, _)| {
+        let time = name.get(start..start + LENGTH)?;
+        NaiveDateTime::parse_from_str(time, WHEN).ok()
+    })
+}
+
+pub struct Store {
+    folder: PathBuf,
+    /// The folders that are noted down in this run of the program.
+    noted_folders: Mutex<HashSet<PathBuf>>,
+    /// One change of the folder at a time.
+    changes: Mutex<()>,
+    notes: Mutex<HashMap<PathBuf, Arc<Mutex<LastSaved>>>>,
+}
+
+/// What was put into the file of a note last, and by which page.
+#[derive(Default)]
+pub(crate) struct LastSaved {
+    page: u64,
+    text: String,
+    /// The texts from which that one was made here, one after the other.
+    before: VecDeque<String>,
+}
+
+impl LastSaved {
+    /// `expected` is what the page took to be in the file before.
+    pub(crate) fn set(&mut self, page: u64, text: &str, expected: &str) {
+        const AT_MOST: usize = 100;
+
+        let expected = hash(expected.as_bytes());
+        if expected != self.text {
+            self.before.clear();
+        }
+        self.before.push_back(expected);
+        if self.before.len() > AT_MOST {
+            self.before.pop_front();
+        }
+        self.page = page;
+        self.text = hash(text.as_bytes());
+    }
+
+    pub(crate) fn is(&self, page: u64, text: &str) -> bool {
+        self.page == page && self.text == hash(text.as_bytes())
+    }
+}
+
+pub(crate) fn hash(bytes: &[u8]) -> String {
+    let hash = Sha256::digest(bytes);
+    hash.iter()
+        .take(8)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn hash_of_path(path: &Path) -> String {
+    hash(path.as_os_str().as_encoded_bytes())
+}
+
+impl Store {
+    pub fn new(folder: PathBuf) -> Self {
+        Self {
+            folder,
+            noted_folders: Default::default(),
+            changes: Default::default(),
+            notes: Default::default(),
+        }
+    }
+
+    /// A note is saved by one page at a time.
+    pub(crate) async fn last_saved(&self, note: &Path) -> Arc<Mutex<LastSaved>> {
+        let mut notes = self.notes.lock().await;
+        notes.entry(note.to_path_buf()).or_default().clone()
+    }
+
+    fn folder_of(&self, note: &Path) -> PathBuf {
+        let name = note.file_stem().unwrap_or_default().to_string_lossy();
+        let name = name.chars().take(60).collect::<String>();
+        self.folder.join(format!("{name} {}", hash_of_path(note)))
+    }
+
+    /// Keeps `text`, unless a version is there that has all of it, or at least the paragraphs
+    /// `missing` in the note. Nobody is told of it yet.
+    pub async fn keep(
+        &self,
+        fs: &dyn Fs,
+        note: &Path,
+        text: &[u8],
+        missing: Option<&[String]>,
+        why: Why,
+    ) -> Result<Kept> {
+        let _change = self.changes.lock().await;
+        let kept = self.keep_alone(fs, note, text, missing, why).await;
+        kept.with_context(|| format!("The version before could not be kept ({})", why.words()))
+    }
+
+    /// Looks at a second file of the note. None if the note has all of it, or if it is kept already
+    /// and was told of.
+    pub async fn look_at_second_file(
+        &self,
+        fs: &dyn Fs,
+        note: &Path,
+        second: &Path,
+    ) -> Result<Option<Kept>> {
+        if !fs.is_file(note).await {
+            return Ok(None);
+        }
+        let (text, second) = (fs.load(note).await?, fs.load(second).await?);
+        let missing = join::gives_way(&second, &text);
+        let _change = self.changes.lock().await;
+        for kept in self.versions(fs, note).await? {
+            if fs.load_bytes(&kept.path).await? == second.as_bytes() {
+                return Ok(None);
+            }
+        }
+        if missing.is_empty() {
+            return Ok(None);
+        }
+        let why = Why::SecondFile;
+        let kept = self.keep_alone(fs, note, second.as_bytes(), None, why);
+        kept.await.map(Some)
+    }
+
+    async fn keep_alone(
+        &self,
+        fs: &dyn Fs,
+        note: &Path,
+        text: &[u8],
+        missing: Option<&[String]>,
+        why: Why,
+    ) -> Result<Kept> {
+        let versions = self.versions(fs, note).await?;
+        for kept in versions.iter().take(LOOKED_THROUGH) {
+            let there = fs.load_bytes(&kept.path).await?;
+            let has_it = there == text
+                || missing.is_some_and(|missing| {
+                    let there = String::from_utf8_lossy(&there);
+                    missing.iter().all(|paragraph| there.contains(paragraph))
+                });
+            if has_it {
+                self.mark_untold(fs, kept).await?;
+                return Ok(kept.clone());
+            }
+        }
+        let folder = self.make_folder(fs, note).await?;
+        let name = note.file_stem().unwrap_or_default().to_string_lossy();
+        // In front, where a tab shows it. With a dot there the file would be hidden.
+        let name = name.trim_start_matches('.').chars().take(60);
+        let name = name.collect::<String>();
+        let extension = note.extension().unwrap_or_default().to_string_lossy();
+        // No two of a note have the same time, so that it is clear which one is newer.
+        let times = versions.iter().filter_map(|kept| {
+            let name = kept.path.file_name()?.to_str()?;
+            Some(time_in(name)?.format(WHEN).to_string())
+        });
+        let times = times.collect::<HashSet<_>>();
+        let mut now: DateTime<Local> = Local::now();
+        while times.contains(&now.format(WHEN).to_string()) {
+            now += Duration::from_millis(1);
+        }
+        let when = now.format(WHEN);
+        let path = folder.join(format!("{name}, {when}, {}.{extension}", why.words()));
+        let kept = Kept {
+            note: note.to_path_buf(),
+            path,
+        };
+        // First, so that none is there that nobody is ever told of.
+        self.mark_untold(fs, &kept).await?;
+        write_new(fs, &kept.path, text).await?;
+        Ok(kept)
+    }
+
+    async fn make_folder(&self, fs: &dyn Fs, note: &Path) -> Result<PathBuf> {
+        let folder = self.folder_of(note);
+        let of_note = folder.join(OF_NOTE);
+        if !fs.is_file(&of_note).await {
+            fs.create_dir(&folder).await?;
+            let note = note.as_os_str().as_encoded_bytes();
+            write_new(fs, &of_note, note).await?;
+        }
+        Ok(folder)
+    }
+
+    /// The newest first.
+    pub async fn versions(&self, fs: &dyn Fs, note: &Path) -> Result<Vec<Kept>> {
+        let names = names_in(fs, &self.folder_of(note)).await?;
+        let mut names = names
+            .into_iter()
+            .filter(|name| !name.starts_with('.'))
+            .collect::<Vec<_>>();
+        // The note can have had another name in between.
+        names.sort_by_cached_key(|name| Reverse((time_in(name), name.clone())));
+        let kept = names.into_iter().map(|name| Kept {
+            note: note.to_path_buf(),
+            path: self.folder_of(note).join(name),
+        });
+        Ok(kept.collect())
+    }
+
+    fn untold_mark(kept: &Kept) -> PathBuf {
+        let name = kept.path.file_name().unwrap_or_default().to_string_lossy();
+        kept.path.with_file_name(format!("{UNTOLD}{name}"))
+    }
+
+    async fn mark_untold(&self, fs: &dyn Fs, kept: &Kept) -> Result<()> {
+        let mark = Self::untold_mark(kept);
+        if !fs.is_file(&mark).await {
+            write_new(fs, &mark, b"").await?;
+        }
+        Ok(())
+    }
+
+    pub async fn mark_told(&self, fs: &dyn Fs, kept: &Kept) -> Result<()> {
+        remove(fs, &Self::untold_mark(kept)).await
+    }
+
+    /// The newest first.
+    pub async fn untold(&self, fs: &dyn Fs, note: &Path) -> Result<Vec<Kept>> {
+        let marks = names_in(fs, &self.folder_of(note)).await?;
+        let mut kept = self.versions(fs, note).await?;
+        kept.retain(|kept| {
+            let mark = Self::untold_mark(kept);
+            marks.iter().any(|name| mark.ends_with(name))
+        });
+        Ok(kept)
+    }
+
+    /// Whether `new` was written in another window of this program, by somebody who had `old` before
+    /// them. What it lacks was taken away on purpose.
+    async fn is_from_here(&self, fs: &dyn Fs, note: &Path, old: &str, new: &str) -> bool {
+        let Ok(file) = where_it_leads(fs, note).await else {
+            return false;
+        };
+        let last_saved = self.last_saved(&file).await;
+        let last_saved = last_saved.lock().await;
+        last_saved.text == hash(new.as_bytes()) && last_saved.before.contains(&hash(old.as_bytes()))
+    }
+
+    /// Keeps `old` if something of it is not in `new`, which is to take its place.
+    pub async fn keep_before(
+        &self,
+        fs: &dyn Fs,
+        note: &Path,
+        old: &str,
+        new: &str,
+        why: Why,
+    ) -> Result<Option<Kept>> {
+        let missing = join::gives_way(old, new);
+        if missing.is_empty() || self.is_from_here(fs, note, old, new).await {
+            return Ok(None);
+        }
+        let kept = self.keep(fs, note, old.as_bytes(), Some(&missing), why);
+        kept.await.map(Some)
+    }
+
+    fn seen_path(&self, note: &Path, extension: &str) -> PathBuf {
+        let name = format!("{}.{extension}", hash_of_path(note));
+        self.folder.join(SEEN).join(name)
+    }
+
+    /// Notes down what the file has. Not flushed, as it is done with every saving.
+    pub async fn remember(&self, fs: &dyn Fs, note: &Path, text: &str) -> Result<()> {
+        fs.create_dir(&self.folder.join(SEEN)).await?;
+        let path = self.seen_path(note, "file");
+        fs.atomic_write(path, text.to_string()).await
+    }
+
+    async fn seen(&self, fs: &dyn Fs, note: &Path, extension: &str) -> Result<Option<String>> {
+        let path = self.seen_path(note, extension);
+        if !fs.is_file(&path).await {
+            return Ok(None);
+        }
+        fs.load(&path).await.map(Some)
+    }
+
+    /// The student was asked about `theirs`, or answered (None). Another version that was asked
+    /// about before is kept, if something of it is neither there nor on the `page`.
+    pub async fn ask_about(
+        &self,
+        fs: &dyn Fs,
+        note: &Path,
+        theirs: Option<&str>,
+        page: &str,
+    ) -> Result<Option<Kept>> {
+        let mut kept = None;
+        if let Some(before) = self.seen(fs, note, "asked").await? {
+            let mut missing = join::gives_way(&before, page);
+            // What was in the file from the beginning was taken away here.
+            for known in [theirs, self.seen(fs, note, "file").await?.as_deref()] {
+                let not_known = join::gives_way(&before, known.unwrap_or_default());
+                missing.retain(|paragraph| not_known.contains(paragraph));
+            }
+            if !missing.is_empty() {
+                let text = before.as_bytes();
+                let keep = self.keep(fs, note, text, Some(&missing), Why::Replaced);
+                kept = Some(keep.await?);
+            }
+            if theirs.is_none() {
+                remove(fs, &self.seen_path(note, "asked")).await?;
+            }
+        }
+        if let Some(theirs) = theirs {
+            fs.create_dir(&self.folder.join(SEEN)).await?;
+            let path = self.seen_path(note, "asked");
+            fs.atomic_write(path, theirs.to_string()).await?;
+        }
+        Ok(kept)
+    }
+
+    /// A page of the note was opened. What the file had when it was seen last can be gone from it.
+    /// Resolves to all that nobody was told of.
+    pub async fn opened(
+        &self,
+        fs: &dyn Fs,
+        note: &Path,
+        file: &str,
+        page: &str,
+    ) -> Result<Vec<Kept>> {
+        for (extension, why) in [("asked", Why::Replaced), ("file", Why::WhileClosed)] {
+            let Some(seen) = self.seen(fs, note, extension).await? else {
+                continue;
+            };
+            let mut missing = join::gives_way(&seen, file);
+            let not_on_page = join::gives_way(&seen, page);
+            missing.retain(|paragraph| not_on_page.contains(paragraph));
+            if !missing.is_empty() && !self.is_from_here(fs, note, &seen, file).await {
+                let keep = self.keep(fs, note, seen.as_bytes(), Some(&missing), why);
+                keep.await?;
+            }
+        }
+        self.remember(fs, note, file).await?;
+        remove(fs, &self.seen_path(note, "asked")).await?;
+        self.untold(fs, note).await
+    }
+
+    /// The versions of a note go along with it to its new name.
+    /// Resolves to whether there were any.
+    pub async fn note_moved(&self, fs: &dyn Fs, old: &Path, new: &Path) -> Result<bool> {
+        let _change = self.changes.lock().await;
+        for extension in ["asked", "file"] {
+            let path = self.seen_path(old, extension);
+            if fs.is_file(&path).await {
+                let options = RenameOptions {
+                    overwrite: true,
+                    ..Default::default()
+                };
+                let new = self.seen_path(new, extension);
+                fs.rename(&path, &new, options).await?;
+            }
+        }
+        let (old_folder, new_folder) = (self.folder_of(old), self.folder_of(new));
+        if fs.is_dir(&old_folder).await && !fs.is_dir(&new_folder).await {
+            fs.rename(&old_folder, &new_folder, Default::default())
+                .await?;
+            let new = new.to_string_lossy().into_owned();
+            fs.atomic_write(new_folder.join(OF_NOTE), new).await?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Such a file is not a note of its own.
+    pub fn is_kept(&self, path: &Path) -> bool {
+        path.starts_with(&self.folder)
+    }
+
+    /// The note that this is a kept version of.
+    pub async fn note_of(&self, fs: &dyn Fs, kept: &Path) -> Result<PathBuf> {
+        let folder = kept.parent().context("a kept version is in a folder")?;
+        Ok(PathBuf::from(fs.load(&folder.join(OF_NOTE)).await?))
+    }
+
+    /// Where a version is after its note has moved.
+    pub fn moved(&self, kept: &Kept, new: &Path) -> Kept {
+        let name = kept.path.file_name().unwrap_or_default();
+        Kept {
+            note: new.to_path_buf(),
+            path: self.folder_of(new).join(name),
+        }
+    }
+
+    /// Removes the oldest versions when they are older than a season or take too much room. Never
+    /// the last one of a note, and never one that nobody was told of.
+    pub(crate) async fn tidy(&self, fs: &dyn Fs, now: DateTime<Local>) -> Result<()> {
+        let _change = self.changes.lock().await;
+        let mut all = Vec::new();
+        let mut size = 0;
+        for note in self.notes(fs).await? {
+            let untold = self.untold(fs, &note).await?;
+            for (index, kept) in self.versions(fs, &note).await?.into_iter().enumerate() {
+                let length = fs.metadata(&kept.path).await?.map_or(0, |file| file.len);
+                size += length;
+                if index > 0 && !untold.contains(&kept) {
+                    all.push((kept.when(), length, kept));
+                }
+            }
+        }
+        all.sort_by_key(|(when, ..)| *when);
+        for (when, length, kept) in all {
+            // One with a name that somebody changed has no time, and stays.
+            let Some(when) = when else {
+                continue;
+            };
+            let is_old = now.signed_duration_since(when) > KEPT_FOR;
+            if !is_old && size <= KEPT_AT_MOST {
+                break;
+            }
+            remove(fs, &kept.path).await?;
+            size -= length;
+        }
+
+        let seen = self.folder.join(SEEN);
+        for name in names_in(fs, &seen).await? {
+            let path = seen.join(name);
+            let written = fs.metadata(&path).await?.map(|file| file.mtime);
+            let written = written.map(|time| DateTime::<Local>::from(time.timestamp_for_user()));
+            if written.is_some_and(|written| now.signed_duration_since(written) > SEEN_FOR) {
+                remove(fs, &path).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Of all notes, for the start of the program.
+    pub async fn all_untold(&self, fs: &dyn Fs) -> Result<Vec<Kept>> {
+        let mut untold = Vec::new();
+        for note in self.notes(fs).await? {
+            untold.extend(self.untold(fs, &note).await?);
+        }
+        Ok(untold)
+    }
+
+    /// Of which anything is kept.
+    async fn notes(&self, fs: &dyn Fs) -> Result<Vec<PathBuf>> {
+        let mut notes = Vec::new();
+        for name in names_in(fs, &self.folder).await? {
+            let of_note = self.folder.join(name).join(OF_NOTE);
+            if fs.is_file(&of_note).await {
+                notes.push(PathBuf::from(fs.load(&of_note).await?));
+            }
+        }
+        Ok(notes)
+    }
+
+    /// Puts what a file has aside while the file is being written over, which can be interrupted.
+    pub(crate) async fn put_aside(&self, fs: &dyn Fs, note: &Path, text: &[u8]) -> Result<PathBuf> {
+        let _change = self.changes.lock().await;
+        let folder = self.make_folder(fs, note).await?;
+        let path = folder.join(format!("{WRITTEN_OVER}{}", hash(text)));
+        if !fs.is_file(&path).await {
+            write_new(fs, &path, text).await?;
+        }
+        Ok(path)
+    }
+
+    /// The notes that were being written over when the program ended, and what was in their files.
+    pub(crate) async fn put_aside_before(&self, fs: &dyn Fs) -> Result<Vec<(PathBuf, PathBuf)>> {
+        let mut found = Vec::new();
+        for note in self.notes(fs).await? {
+            let folder = self.folder_of(&note);
+            for name in names_in(fs, &folder).await? {
+                if name.starts_with(WRITTEN_OVER) {
+                    found.push((note.clone(), folder.join(name)));
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// Before anything is left there that has to be found again.
+    pub(crate) async fn note_folder(&self, fs: &dyn Fs, folder: &Path) -> Result<()> {
+        let mut noted = self.noted_folders.lock().await;
+        if noted.contains(folder) {
+            return Ok(());
+        }
+        let mut folders = self.folders(fs).await?;
+        if !folders.iter().any(|noted| noted == folder) {
+            folders.push(folder.to_path_buf());
+            self.write_folders(fs, &folders).await?;
+        }
+        noted.insert(folder.to_path_buf());
+        Ok(())
+    }
+
+    /// The folders in which notes were saved.
+    pub(crate) async fn folders(&self, fs: &dyn Fs) -> Result<Vec<PathBuf>> {
+        let path = self.folder.join(FOLDERS);
+        if !fs.is_file(&path).await {
+            return Ok(Vec::new());
+        }
+        let folders = fs.load(&path).await?;
+        Ok(folders.lines().map(PathBuf::from).collect())
+    }
+
+    /// Nothing is left behind in these any more.
+    pub(crate) async fn forget_folders(&self, fs: &dyn Fs, folders: &[PathBuf]) -> Result<()> {
+        let noted = self.noted_folders.lock().await;
+        let mut left = self.folders(fs).await?;
+        left.retain(|folder| noted.contains(folder) || !folders.contains(folder));
+        self.write_folders(fs, &left).await
+    }
+
+    async fn write_folders(&self, fs: &dyn Fs, folders: &[PathBuf]) -> Result<()> {
+        let path = self.folder.join(FOLDERS);
+        let lines = folders
+            .iter()
+            .map(|folder| format!("{}\n", folder.to_string_lossy()));
+        fs.create_dir(&self.folder).await?;
+        fs.atomic_write(path, lines.collect()).await
+    }
+}
+
+/// Never half of it under that name.
+async fn write_new(fs: &dyn Fs, path: &Path, text: &[u8]) -> Result<()> {
+    let beside = fs::path_beside(path, "new");
+    fs.write_beside(&beside, None, text).await?;
+    let renamed = fs.rename(&beside, path, Default::default()).await;
+    if renamed.is_err() {
+        remove(fs, &beside).await?;
+    }
+    renamed
+}
+
+pub(crate) async fn remove(fs: &dyn Fs, path: &Path) -> Result<()> {
+    let options = RemoveOptions {
+        recursive: false,
+        ignore_if_not_exists: true,
+    };
+    fs.remove_file(path, options).await
+}
+
+pub(crate) async fn names_in(fs: &dyn Fs, folder: &Path) -> Result<Vec<String>> {
+    if !fs.is_dir(folder).await {
+        return Ok(Vec::new());
+    }
+    let mut paths = fs.read_dir(folder).await?;
+    let mut names = Vec::new();
+    while let Some(path) = paths.next().await {
+        if let Some(name) = path?.file_name() {
+            names.push(name.to_string_lossy().into_owned());
+        }
+    }
+    Ok(names)
+}

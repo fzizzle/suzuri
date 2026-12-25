@@ -1,0 +1,217 @@
+//! Sees to it that nothing written in a note is lost when another version of it comes along.
+//!
+//! A note is saved by giving its file a new text in one go ([`save`]), and what was in the file
+//! until then is looked at. A text that has to give way to another one is kept first ([`Store`]),
+//! as an ordinary file that can be found without Suzuri too.
+
+pub mod join;
+mod left_behind;
+mod save;
+mod store;
+#[cfg(test)]
+mod tests;
+
+pub use left_behind::clean_up;
+pub use save::{Expected, Format, IS_GONE, NewText, Saved, save};
+pub use store::{Kept, Store, Why};
+
+use anyhow::{Error, Result};
+use chrono::Local;
+use fs::Fs;
+use futures::{FutureExt as _, future::Shared};
+use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+pub use text::LineEnding;
+use text::Rope;
+
+const SOON: Duration = Duration::from_secs(3);
+
+/// Tells every window what was kept.
+pub struct KeptVersions {
+    fs: Arc<dyn Fs>,
+    store: Arc<Store>,
+    /// What nobody was told of when the program ended.
+    untold: Shared<Task<Vec<Kept>>>,
+}
+
+struct GlobalKeptVersions(Entity<KeptVersions>);
+
+impl Global for GlobalKeptVersions {}
+
+pub enum KeptEvent {
+    /// A text was kept that nobody was told of yet.
+    Kept(Kept),
+    /// A note stays as it is on its page, because what is there could not be kept.
+    NotTakenIn { note: PathBuf, error: String },
+    /// The student knows of these.
+    Told(Vec<Kept>),
+    /// What was kept of a note is in another folder now, as the note has another name.
+    Moved { old: PathBuf, new: PathBuf },
+}
+
+impl EventEmitter<KeptEvent> for KeptVersions {}
+
+impl KeptVersions {
+    /// Before this is called, notes are saved as other files are.
+    pub fn init(folder: PathBuf, fs: Arc<dyn Fs>, cx: &mut App) {
+        let store = Arc::new(Store::new(folder));
+        let untold = Task::ready(Vec::new()).shared();
+        let this = cx.new(|_| Self { fs, store, untold });
+        cx.set_global(GlobalKeptVersions(this));
+    }
+
+    pub fn global(cx: &App) -> Option<Entity<Self>> {
+        Some(cx.try_global::<GlobalKeptVersions>()?.0.clone())
+    }
+
+    pub fn store(cx: &App) -> Option<(Arc<Store>, Arc<dyn Fs>)> {
+        let this = Self::global(cx)?;
+        let this = this.read(cx);
+        Some((this.store.clone(), this.fs.clone()))
+    }
+
+    /// Looks for what was left when the program ended. Called once at the start.
+    pub fn clean_up(&mut self, cx: &mut Context<Self>) {
+        let (store, fs) = (self.store.clone(), self.fs.clone());
+        let untold = cx.background_spawn(async move {
+            if let Err(error) = clean_up(fs.as_ref(), &store).await {
+                log::error!("could not look for what was left behind: {error:#}");
+            }
+            if let Err(error) = store.tidy(fs.as_ref(), Local::now()).await {
+                log::error!("could not tidy up what is kept: {error:#}");
+            }
+            store.all_untold(fs.as_ref()).await.unwrap_or_else(|error| {
+                log::error!("could not look through what is kept: {error:#}");
+                Vec::new()
+            })
+        });
+        self.untold = untold.shared();
+    }
+
+    pub fn untold(&self) -> Shared<Task<Vec<Kept>>> {
+        self.untold.clone()
+    }
+
+    pub fn tell(kept: Kept, cx: &mut App) {
+        if let Some(this) = Self::global(cx) {
+            this.update(cx, |_, cx| cx.emit(KeptEvent::Kept(kept)));
+        }
+    }
+
+    pub fn tell_not_taken_in(note: PathBuf, error: &Error, cx: &mut App) {
+        let error = error.root_cause().to_string();
+        if let Some(this) = Self::global(cx) {
+            this.update(cx, |_, cx| cx.emit(KeptEvent::NotTakenIn { note, error }));
+        }
+    }
+
+    /// A page is to show `new`, the text that its file has now. Before that, what goes from the page
+    /// is kept. If that fails the page is to stay as it is, and the windows are told.
+    pub fn keep_before_reload(
+        note: PathBuf,
+        page: Rope,
+        new: String,
+        cx: &App,
+    ) -> Task<Result<Option<Kept>>> {
+        let Some((store, fs)) = Self::store(cx).filter(|_| is_note(&note)) else {
+            return Task::ready(Ok(None));
+        };
+        let keep = cx.background_spawn({
+            let note = note.clone();
+            async move {
+                let (fs, page) = (fs.as_ref(), page.to_string());
+                let mut new = new;
+                LineEnding::normalize(&mut new);
+                let gone = store.keep_before(fs, &note, &page, &new, Why::GaveWay);
+                let mut kept = gone.await?;
+                match store.ask_about(fs, &note, None, &new).await {
+                    Ok(asked_about) => kept = kept.or(asked_about),
+                    // It stays noted down, and is looked at again.
+                    Err(error) => log::error!("{:?} is not kept yet: {error:#}", note),
+                }
+                if let Err(error) = store.remember(fs, &note, &new).await {
+                    log::error!("the text of {note:?} will not be known later: {error:#}");
+                }
+                Ok(kept)
+            }
+        });
+        cx.spawn(async move |cx| {
+            let kept = keep.await;
+            if let Err(error) = &kept {
+                cx.update(|cx| Self::tell_not_taken_in(note, error, cx));
+            }
+            kept
+        })
+    }
+
+    /// Unless the old name still has a file.
+    pub fn note_moved(old: PathBuf, new: PathBuf, cx: &mut App) {
+        let Some((store, fs)) = Self::store(cx) else {
+            return;
+        };
+        cx.spawn(async move |cx| {
+            // Its file can have been put aside, and another is laid in its place.
+            cx.background_executor().timer(SOON).await;
+            if fs.is_file(&old).await {
+                return;
+            }
+            match store.note_moved(fs.as_ref(), &old, &new).await {
+                Ok(true) => cx.update(|cx| {
+                    if let Some(this) = Self::global(cx) {
+                        this.update(cx, |_, cx| cx.emit(KeptEvent::Moved { old, new }));
+                    }
+                }),
+                Ok(false) => {}
+                Err(error) => log::error!("what is kept of {new:?} has its old name: {error:#}"),
+            }
+        })
+        .detach();
+    }
+
+    /// The marks are taken from the files, so that nobody is told again after a restart.
+    pub fn mark_told(&self, kept: Vec<Kept>, cx: &mut Context<Self>) {
+        cx.emit(KeptEvent::Told(kept.clone()));
+        let (store, fs) = (self.store.clone(), self.fs.clone());
+        cx.background_spawn(async move {
+            for kept in kept {
+                if let Err(error) = store.mark_told(fs.as_ref(), &kept).await {
+                    log::error!("{:?} will be told of again: {error:#}", kept.path);
+                }
+            }
+        })
+        .detach();
+    }
+}
+
+/// The note of which `path` is a second file. Sync programs make one when a note was changed on two
+/// computers.
+pub fn note_of_second_file(path: &Path) -> Option<PathBuf> {
+    if !is_note(path) {
+        return None;
+    }
+    let name = path.file_stem()?.to_str()?;
+    // Syncthing, and then Dropbox, Nextcloud and their like.
+    let note = match name.split_once(".sync-conflict-") {
+        Some((note, _)) => note,
+        None => {
+            let (note, why) = name.strip_suffix(')')?.rsplit_once(" (")?;
+            let why = why.to_lowercase();
+            (why.contains("conflicted copy") || why.contains("case conflict")).then_some(note)?
+        }
+    };
+    let extension = path.extension()?.to_str()?;
+    Some(path.with_file_name(format!("{note}.{extension}")))
+}
+
+/// A note, or the file with the names of its formulas.
+pub fn is_note(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| {
+        ["md", "markdown", "study"]
+            .iter()
+            .any(|note| extension.eq_ignore_ascii_case(note))
+    })
+}

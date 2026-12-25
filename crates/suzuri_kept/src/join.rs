@@ -8,27 +8,30 @@ use collections::HashSet;
 use imara_diff::{Algorithm, Diff, InternedInput};
 use std::ops::Range;
 
-pub(crate) struct Joined {
-    pub(crate) text: String,
+pub struct Joined {
+    pub text: String,
     /// The two versions were changed in different places, with a block between them that
-    /// neither touched. Only then can they be joined without anybody looking at it.
-    pub(crate) is_clean: bool,
+    /// neither touched, and the formulas are those of one of the two. Only then can they be joined
+    /// without anybody looking at it.
+    pub is_clean: bool,
+    /// It would be clean if formulas did not count.
+    pub mixes_formulas: bool,
     /// Where the other version of a block starts that was changed in both and is in the
     /// text twice, ours above it. The first one, if there are several.
-    pub(crate) other_version_at: Option<usize>,
+    pub other_version_at: Option<usize>,
 }
 
 /// The text both versions started from.
 #[derive(Clone, Copy)]
-pub(crate) struct Base<'a> {
-    pub(crate) text: &'a str,
+pub struct Base<'a> {
+    pub text: &'a str,
     /// The blocks that came from the file. All others were written here.
-    pub(crate) read: &'a HashSet<String>,
+    pub read: &'a HashSet<String>,
 }
 
 /// Without a `base`, nobody can tell which of the versions was changed: everything that
 /// differs is kept twice.
-pub(crate) fn join(base: Option<Base>, ours: &str, theirs: &str) -> Joined {
+pub fn join(base: Option<Base>, ours: &str, theirs: &str) -> Joined {
     let ours = Blocks::of(ours);
     let theirs = Blocks::of(theirs);
     let mut page = Page {
@@ -47,12 +50,50 @@ pub(crate) fn join(base: Option<Base>, ours: &str, theirs: &str) -> Joined {
     page.finish(&ours, &theirs)
 }
 
-pub(crate) fn blocks(text: &str) -> HashSet<String> {
+/// Git takes these for the marks of a conflict, and a sync waits until they are gone.
+pub const HERE: &str = "<<<<<<< this computer";
+pub const MIDDLE: &str = "=======";
+pub const THERE: &str = ">>>>>>> the other computer";
+
+/// What both versions have is there once, and where they differ both are, with marks around them.
+pub fn with_marks(ours: &str, theirs: &str) -> String {
+    /// With a blank line below, so that two blocks stay two when the marks are taken out.
+    fn place(blocks: &[Block], text: &mut String) {
+        for block in blocks {
+            text.push_str(block.text);
+            text.push_str(block.gap);
+        }
+        while !blocks.is_empty() && !text.ends_with("\n\n") {
+            text.push('\n');
+        }
+    }
+
+    let ours = Blocks::of(ours);
+    let theirs = Blocks::of(theirs);
+    let mut text = ours.lead.to_string();
+    let mut in_ours = 0;
+    for change in changes(&ours.blocks, &theirs.blocks) {
+        place(&ours.blocks[in_ours..change.old.start], &mut text);
+        in_ours = change.old.end;
+        text.push_str(&format!("{HERE}\n"));
+        place(&ours.blocks[change.old], &mut text);
+        text.push_str(&format!("{MIDDLE}\n"));
+        place(&theirs.blocks[change.new], &mut text);
+        text.push_str(&format!("{THERE}\n"));
+    }
+    if in_ours < ours.blocks.len() {
+        place(&ours.blocks[in_ours..], &mut text);
+        text.truncate(text.trim_end_matches('\n').len() + 1);
+    }
+    text
+}
+
+pub fn blocks(text: &str) -> HashSet<String> {
     new_blocks("", text).into_iter().collect()
 }
 
 /// The blocks of `after` that are not in `before`.
-pub(crate) fn new_blocks(before: &str, after: &str) -> Vec<String> {
+pub fn new_blocks(before: &str, after: &str) -> Vec<String> {
     let before = Blocks::of(before);
     let after = Blocks::of(after);
     let known = texts(&before.blocks);
@@ -64,13 +105,39 @@ pub(crate) fn new_blocks(before: &str, after: &str) -> Vec<String> {
         .collect()
 }
 
+/// The blocks of `old` that are not in `new`, as they were or as the beginning, the end or the
+/// middle of one that `old` did not have. Single words are not enough to go by: a "not" that goes
+/// from one sentence can stand in another.
+pub fn gives_way(old: &str, new: &str) -> Vec<String> {
+    if old == new {
+        return Vec::new();
+    }
+    let old = Blocks::of(old).blocks;
+    let new = Blocks::of(new).blocks;
+    let known = texts(&old);
+    let left = texts(&new);
+    let written = new
+        .iter()
+        .filter(|block| !known.contains(block.text))
+        .collect::<Vec<_>>();
+    old.iter()
+        .filter(|block| {
+            !left.contains(block.text)
+                && !written
+                    .iter()
+                    .any(|written| written.text.contains(block.text))
+        })
+        .map(|block| block.text.to_string())
+        .collect()
+}
+
 fn texts<'a>(blocks: &[Block<'a>]) -> HashSet<&'a str> {
     blocks.iter().map(|block| block.text).collect()
 }
 
 /// Whether something that was written here is gone in `after`, and not only put in other words.
 /// `read` is what came from the file.
-pub(crate) fn takes_out(before: &str, after: &str, read: &HashSet<String>) -> bool {
+pub fn takes_out(before: &str, after: &str, read: &HashSet<String>) -> bool {
     let before = Blocks::of(before).blocks;
     let after = Blocks::of(after).blocks;
     let left = texts(&after);
@@ -473,14 +540,42 @@ impl<'a> Page<'a> {
         // be made of the very blocks that were put into it.
         let is_clean = self.is_clean && {
             let page = Blocks::of(&text);
-            page.is_whole && is_same(&page.blocks, &self.blocks)
+            // Where a block stood twice, each version can have taken out another one of the two.
+            let there = texts(&self.blocks);
+            let both = texts(&ours.blocks);
+            let mut both = texts(&theirs.blocks)
+                .into_iter()
+                .filter(|text| both.contains(text));
+            page.is_whole
+                && is_same(&page.blocks, &self.blocks)
+                && both.all(|text| there.contains(text))
+        };
+        let mixes_formulas = is_clean && {
+            let page = sums(&self.blocks);
+            page != sums(&ours.blocks) && page != sums(&theirs.blocks)
         };
         Joined {
             text,
-            is_clean,
+            is_clean: is_clean && !mixes_formulas,
+            mixes_formulas,
             other_version_at,
         }
     }
+}
+
+/// The formulas, tables and code of a text and everything else that says a number, in their order.
+///
+/// A formula can rest on another one that stands far from it, so words are joined without asking,
+/// but these have to be all those of one version. It is asked of the joined text, as two changes that
+/// are harmless one by one can still put a formula on the page twice.
+fn sums<'a>(blocks: &[Block<'a>]) -> Vec<&'a str> {
+    let says_a_number = |text: &str| {
+        text.contains(['$', '`', '|'])
+            || text.contains("\\(")
+            || text.contains(|character: char| character.is_ascii_digit())
+    };
+    let texts = blocks.iter().map(|block| block.text);
+    texts.filter(|text| says_a_number(text)).collect()
 }
 
 fn is_same(one: &[Block], other: &[Block]) -> bool {
@@ -526,6 +621,52 @@ mod tests {
     fn assert_asks(base: &str, ours: &str, theirs: &str) {
         assert!(!join(Some(base), ours, theirs).is_clean);
         assert!(!join(Some(base), theirs, ours).is_clean);
+    }
+
+    /// Each pen takes away one of two that are the same, but not the same one. Then both still have
+    /// it, and it must not go without a word.
+    #[test]
+    fn one_of_two_the_same_goes_on_each_side() {
+        let base = "One.\n\nA line.\n\nTwo.\n\nThree.\n\nA line.\n\nFour.\n";
+        let ours = "One.\n\nTwo.\n\nThree.\n\nA line.\n\nFour.\n";
+        let theirs = "One.\n\nA line.\n\nTwo.\n\nThree.\n\nFour.\n";
+        for (ours, theirs) in [(ours, theirs), (theirs, ours)] {
+            let joined = join(Some(base), ours, theirs);
+            assert!(!joined.is_clean, "{}", joined.text);
+            assert_eq!(gives_way(ours, &joined.text), ["A line."]);
+        }
+    }
+
+    /// With either side taken everywhere, the text is that version again.
+    #[test]
+    fn marks_have_both_versions_whole() {
+        let versions = [
+            "One.\n\nTwo.\n\nThree.\n",
+            "One.\n\nTwo, changed.\n\nThree.\n\nFour.",
+            "Zero.\n\n$$\na\n\nb\n$$\n\nThree.\n",
+            "",
+        ];
+        for ours in versions {
+            for theirs in versions {
+                let marked = with_marks(ours, theirs);
+                assert_eq!(marked.contains(HERE), ours != theirs);
+                for (version, skips, ends) in [(ours, MIDDLE, THERE), (theirs, HERE, MIDDLE)] {
+                    let mut is_skipped = false;
+                    let mut text = String::new();
+                    for line in marked.lines() {
+                        if line == skips {
+                            is_skipped = true;
+                        } else if line == ends {
+                            is_skipped = false;
+                        } else if !is_skipped && ![HERE, MIDDLE, THERE].contains(&line) {
+                            text.push_str(line);
+                            text.push('\n');
+                        }
+                    }
+                    assert_eq!(new_blocks("", &text), new_blocks("", version), "{marked}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -807,5 +948,18 @@ mod tests {
             }
         }
         assert!(joined_cleanly > 300, "only {joined_cleanly} joined");
+    }
+    #[test]
+    fn what_is_written_on_does_not_give_way() {
+        let none: [&str; 0] = [];
+        assert_eq!(gives_way(NOTE, NOTE), none);
+        assert_eq!(gives_way(NOTE, &format!("New.\n\n{NOTE}")), none);
+        let written_on = NOTE.replace("Second.", "On. Second. And on.");
+        assert_eq!(gives_way(NOTE, &written_on), none);
+        assert_eq!(gives_way(&written_on, NOTE), ["On. Second. And on."]);
+        assert_eq!(gives_way(NOTE, &NOTE.replace("Third.\n\n", "")), ["Third."]);
+        // It is no word of the paragraph that was there before.
+        let both = "It does not.\n\nnot\n";
+        assert_eq!(gives_way(both, "It does not.\n"), ["not"]);
     }
 }

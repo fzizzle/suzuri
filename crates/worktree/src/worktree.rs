@@ -1902,12 +1902,10 @@ impl LocalWorktree {
         cx: &Context<Worktree>,
     ) -> Task<Result<Arc<File>>> {
         let fs = self.fs.clone();
-        let is_private = self.is_path_private(&path);
         let abs_path = self.absolutize(&path);
 
         let write = cx.background_spawn({
             let fs = fs.clone();
-            let abs_path = abs_path.clone();
             async move {
                 // For UTF-8, use the optimized `fs.save` which writes Rope chunks directly to disk
                 // without allocating a contiguous string.
@@ -1932,8 +1930,25 @@ impl LocalWorktree {
             }
         });
 
+        // SUZURI: begin. What follows was part of this function.
+        let saved = self.write_with(path, write, cx);
+        cx.background_spawn(async move { Ok(saved.await?.0) })
+    }
+
+    /// Lets `write` write the file at `path`, and looks at it afterwards.
+    pub fn write_with<T: 'static + Send>(
+        &self,
+        path: Arc<RelPath>,
+        write: Task<Result<T>>,
+        cx: &Context<Worktree>,
+    ) -> Task<Result<(Arc<File>, T)>> {
+        let fs = self.fs.clone();
+        let is_private = self.is_path_private(&path);
+        let abs_path = self.absolutize(&path);
+        // SUZURI: end
+
         cx.spawn(async move |this, cx| {
-            write.await?;
+            let written = write.await?;
             let entry = this
                 .update(cx, |this, cx| {
                     this.as_local_mut()
@@ -1943,7 +1958,7 @@ impl LocalWorktree {
                 .await?;
             let worktree = this.upgrade().context("worktree dropped")?;
             if let Some(entry) = entry {
-                Ok(File::for_entry(entry, worktree))
+                Ok((File::for_entry(entry, worktree), written))
             } else {
                 let metadata = fs
                     .metadata(&abs_path)
@@ -1954,7 +1969,7 @@ impl LocalWorktree {
                     .with_context(|| {
                         format!("Excluded buffer {path:?} got removed during saving")
                     })?;
-                Ok(Arc::new(File {
+                let file = Arc::new(File {
                     worktree,
                     path,
                     disk_state: DiskState::Present {
@@ -1964,7 +1979,8 @@ impl LocalWorktree {
                     entry_id: None,
                     is_local: true,
                     is_private,
-                }))
+                });
+                Ok((file, written))
             }
         })
     }

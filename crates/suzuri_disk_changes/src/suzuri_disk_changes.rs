@@ -9,20 +9,33 @@
 //! Changes in different blocks of a note need no answer: both are put on the page. What was
 //! written here is never taken out that way, as the other program may not have seen it.
 
-mod join;
+mod all_kept;
+mod kept;
+
+pub use kept::{OpenLast, ShowAll};
 
 use anyhow::{Context as _, Result};
 use chrono::{DateTime, Local};
 use collections::{HashMap, HashSet};
 use editor::{Editor, MultiBufferOffset, SelectionEffects, scroll::Autoscroll};
+use fs::Fs;
 use gpui::{
     App, AppContext as _, AsyncWindowContext, Context, Entity, EntityId, InteractiveElement as _,
     SharedString, Subscription, Task, WeakEntity, Window,
 };
-use join::{Base, Joined};
 use language::{Buffer, BufferEvent, DiskState, File as _, TransactionId, text_diff};
 use project::{File, MTime, Project};
-use std::{ops::Range, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    ops::Range,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
+use suzuri_kept::{
+    Kept, KeptVersions, Why,
+    join::{self, Base, Joined},
+};
 use ui::prelude::*;
 use util::{ResultExt as _, rel_path::RelPath};
 use workspace::{
@@ -43,6 +56,13 @@ const PATIENCE: Duration = Duration::from_secs(5);
 const AUTOSAVE_GRACE: Duration = Duration::from_secs(2);
 
 pub fn init(cx: &mut App) {
+    let folder = paths::data_dir().join("kept versions");
+    KeptVersions::init(folder, <dyn Fs>::global(cx), cx);
+    kept::clean_up(cx);
+    watch_notes(cx);
+}
+
+fn watch_notes(cx: &mut App) {
     cx.observe_new(
         |workspace: &mut Workspace, window: Option<&mut Window>, cx: &mut Context<Workspace>| {
             let Some(window) = window else {
@@ -52,6 +72,7 @@ pub fn init(cx: &mut App) {
             let panes = workspace.panes().to_vec();
             let keeper = cx.new(|cx| Keeper::new(&this, &panes, window, cx));
             workspace.set_notice_strip(keeper.clone().into(), cx);
+            kept::register_actions(workspace, &keeper);
             workspace.register_action_renderer(move |div, workspace, _, cx| {
                 let Some(item) = workspace.active_item(cx).filter(|item| {
                     note_buffer(item.as_ref(), cx)
@@ -122,6 +143,7 @@ struct Keeper {
     workspace: WeakEntity<Workspace>,
     /// By buffer, as a note can be open in two panes.
     notes: HashMap<EntityId, Note>,
+    kept: kept::Lines,
 }
 
 struct Note {
@@ -136,8 +158,14 @@ struct Note {
     read: Arc<HashSet<String>>,
     /// The text that was last loaded or saved.
     saved_version: clock::Global,
-    /// The step that put another version on the page, for as long as it was not undone.
-    joined_in: Option<TransactionId>,
+    /// The steps that put something of another version on the page, but for those that were undone,
+    /// and what the page was after each.
+    joined_in: Vec<(TransactionId, clock::Global)>,
+    path: Option<PathBuf>,
+    /// The student deleted it in this window.
+    is_deleted_here: bool,
+    /// Why what is on the page could not be kept, so that the answer was not carried out.
+    refused: Option<String>,
     /// What is said about it below the page.
     notice: Option<Notice>,
     /// Runs until the trouble is told, mended or gone.
@@ -154,6 +182,11 @@ enum Notice {
     },
     Gone,
     NotSaved {
+        reason: SharedString,
+    },
+    /// Nothing is unsaved, but the file has another version now, and what the page would lose by
+    /// following it could not be kept.
+    NotTakenIn {
         reason: SharedString,
     },
 }
@@ -175,10 +208,14 @@ impl Keeper {
             }
         })
         .detach();
-        cx.defer_in(window, |keeper, window, cx| keeper.check_all(window, cx));
+        cx.defer_in(window, |keeper, window, cx| {
+            keeper.watch_deletions(cx);
+            keeper.check_all(window, cx)
+        });
         Self {
             workspace: workspace.downgrade(),
             notes: HashMap::default(),
+            kept: kept::Lines::new(window, cx),
         }
     }
 
@@ -253,6 +290,12 @@ impl Keeper {
         let is_in_step = buffer
             .as_ref()
             .is_some_and(|buffer| is_in_step(buffer.read(cx)));
+        let path = kept::note_path(item, cx);
+        if !self.notes.contains_key(&key)
+            && let Some((path, buffer)) = path.as_ref().zip(buffer.as_ref())
+        {
+            kept::look_at_opened(path.clone(), buffer.read(cx), cx);
+        }
         let note = self.notes.entry(key).or_insert_with(|| Note {
             item: item.downgrade_item(),
             trouble: None,
@@ -266,19 +309,37 @@ impl Keeper {
             saved_version: buffer.as_ref().map_or_else(clock::Global::new, |buffer| {
                 buffer.read(cx).saved_version().clone()
             }),
-            joined_in: None,
+            joined_in: Vec::new(),
+            path: path.clone(),
+            is_deleted_here: false,
+            refused: None,
             notice: None,
             watch: None,
             is_busy: false,
-            _buffer_events: buffer.map(|buffer| Self::watch_buffer(key, &buffer, window, cx)),
+            _buffer_events: buffer
+                .as_ref()
+                .map(|buffer| Self::watch_buffer(key, buffer, window, cx)),
         });
         note.item = item.downgrade_item();
         note.base_is_known |= is_in_step;
+        if note.path != path {
+            let old = std::mem::replace(&mut note.path, path.clone());
+            if let Some((old, new)) = old.zip(path) {
+                KeptVersions::note_moved(old, new, cx);
+            }
+        }
         if note.is_busy {
             return;
         }
         let is_looked_after = trouble.is_none() || is_told || note.watch.is_some();
         if note.trouble == trouble && is_looked_after {
+            // While it is asked about one version, another can come.
+            if let Some(Notice::Changed { at, .. }) = note.notice
+                && note.watch.is_none()
+                && buffer.is_some_and(|buffer| file_time(buffer.read(cx)) != at)
+            {
+                note.watch = Some(Self::look(key, Trouble::Changed, window, cx));
+            }
             return;
         }
         note.trouble = trouble;
@@ -300,8 +361,10 @@ impl Keeper {
                     keeper.check_note(key, window, cx);
                     let undone = buffer.read(cx).peek_redo_stack();
                     let undone = undone.map(|step| step.transaction_id());
-                    keeper.look_for_undo(key, undone, cx);
+                    keeper.look_for_undo(key, undone, buffer, cx);
+                    keeper.look_at_lines(key, cx);
                 }
+                BufferEvent::FileHandleChanged => keeper.look_for_deletion(key, buffer, cx),
                 BufferEvent::Saved => {
                     if let Some(note) = keeper.notes.get_mut(&key) {
                         note.saved_version = buffer.read(cx).saved_version().clone();
@@ -316,6 +379,7 @@ impl Keeper {
                         note.base_is_known = false;
                     }
                     keeper.look_at_reload(key, buffer, cx);
+                    keeper.look_at_lines(key, cx);
                 }
                 _ => {}
             }
@@ -328,24 +392,41 @@ impl Keeper {
         &mut self,
         key: EntityId,
         undone: Option<TransactionId>,
+        buffer: &Entity<Buffer>,
         cx: &mut Context<Self>,
     ) {
         let Some(note) = self.notes.get_mut(&key) else {
             return;
         };
-        if note.joined_in.is_none() || note.joined_in != undone {
+        let joined_in = &mut note.joined_in;
+        let Some(place) = joined_in.iter().position(|(step, _)| Some(*step) == undone) else {
             return;
-        }
-        note.joined_in = None;
-        if let Some(item) = note.item.upgrade() {
-            let name = note_name(item.as_ref(), cx);
-            let message = format!("The other version of “{name}” is out again. Redo puts it back.");
-            self.say(key, message.into(), cx);
-        }
+        };
+        let (_, joined) = joined_in.remove(place);
+        let page = buffer.read(cx).text_snapshot();
+        let keep = kept::keep_before(note.path.clone(), Why::Undone, cx, move || {
+            (page.rope_for_version(&joined).to_string(), page.text())
+        });
+        cx.spawn(async move |keeper, cx| {
+            let result = keep.await;
+            keeper
+                .update(cx, |keeper, cx| match result {
+                    Ok(Some(kept)) => KeptVersions::tell(kept, cx),
+                    Ok(None) => {}
+                    Err(error) => {
+                        log::error!("could not keep what was undone: {error:#}");
+                        let message = "What Undo took out came from another version, and could not \
+                                       be kept. Redo puts it back.";
+                        keeper.say(key, message.into(), cx);
+                    }
+                })
+                // The window was closed.
+                .ok();
+        })
+        .detach();
     }
 
-    /// The page follows a file that is changed somewhere else, also when that takes out what was
-    /// written here.
+    /// The page follows a file that is changed somewhere else.
     fn look_at_reload(&mut self, key: EntityId, buffer: &Entity<Buffer>, cx: &mut Context<Self>) {
         let buffer = buffer.read(cx);
         let Some(note) = self.notes.get_mut(&key) else {
@@ -353,39 +434,35 @@ impl Keeper {
         };
         let after = buffer.saved_version().clone();
         let before = std::mem::replace(&mut note.saved_version, after.clone());
-        if !can_be_joined(buffer) || !is_in_step(buffer) {
+        // One Undo for a word of one's own takes this out instead, if it came after it.
+        if is_in_step(buffer)
+            && buffer.has_edits_since(&before)
+            && let Some(step) = buffer.peek_undo_stack()
+        {
+            note.joined_in
+                .push((step.transaction_id(), buffer.version()));
+        }
+        if !is_in_step(buffer) {
             return;
         }
-        let was_asked_for = note.is_busy;
-        let read = note.read.clone();
-        let page = buffer.text_snapshot();
+        let page = can_be_joined(buffer).then(|| buffer.text_snapshot());
+        if let Some(Notice::NotTakenIn { .. }) = note.notice {
+            self.withdraw_notice(key, cx);
+        }
+        let Some(page) = page else {
+            return;
+        };
         let compared = cx.background_spawn(async move {
             let before = page.rope_for_version(&before).to_string();
             let after = page.rope_for_version(&after).to_string();
-            (
-                join::takes_out(&before, &after, &read),
-                join::new_blocks(&before, &after),
-            )
+            join::new_blocks(&before, &after)
         });
         cx.spawn(async move |keeper, cx| {
-            let (takes_out, new) = compared.await;
+            let new = compared.await;
             keeper
-                .update(cx, |keeper, cx| {
-                    let Some(note) = keeper.notes.get_mut(&key) else {
-                        return;
-                    };
-                    Arc::make_mut(&mut note.read).extend(new);
-                    if !takes_out || was_asked_for {
-                        return;
-                    }
-                    if let Some(item) = note.item.upgrade() {
-                        let name = note_name(item.as_ref(), cx);
-                        let undo = undo_name(item.as_ref(), cx);
-                        let message = format!(
-                            "“{name}” was changed somewhere else, and something you wrote is no \
-                             longer in it. {undo} brings it back."
-                        );
-                        keeper.say(key, message.into(), cx);
+                .update(cx, |keeper, _| {
+                    if let Some(note) = keeper.notes.get_mut(&key) {
+                        Arc::make_mut(&mut note.read).extend(new);
                     }
                 })
                 // The window was closed.
@@ -538,7 +615,8 @@ impl Keeper {
         note.is_busy = false;
         note.watch = None;
         note.trouble = None;
-        match result {
+        let refused = note.refused.take().map(anyhow::Error::msg);
+        match refused.map_or(result, Err) {
             Ok(Some(message)) => self.say(key, message, cx),
             Ok(None) => {}
             Err(error) => {
@@ -601,11 +679,10 @@ impl Keeper {
         if let Some(note) = self.notes.get_mut(&key) {
             Arc::make_mut(&mut note.read).extend(versions.new_in_other.iter().cloned());
             if !versions.edits.is_empty() {
-                note.joined_in = versions
-                    .buffer
-                    .read(cx)
-                    .peek_undo_stack()
-                    .map(|step| step.transaction_id());
+                let buffer = versions.buffer.read(cx);
+                let step = buffer.peek_undo_stack();
+                note.joined_in
+                    .extend(step.map(|step| (step.transaction_id(), buffer.version())));
             }
         }
         true
@@ -669,15 +746,8 @@ impl Keeper {
         self.run(key, window, cx, async move |item, project, _, cx| {
             cx.update(|window, cx| item.reload(project, window, cx))?
                 .await?;
-            cx.update(|_, cx| {
-                // Left as it is if something was typed at that very moment. It is asked
-                // again then.
-                (!item.has_conflict(cx)).then(|| {
-                    let name = note_name(item.as_ref(), cx);
-                    let undo = undo_name(item.as_ref(), cx);
-                    format!("“{name}” is now the other version. {undo} brings yours back.").into()
-                })
-            })
+            // Left as it is if something was typed at that very moment. It is asked again then.
+            Ok(None)
         });
     }
 
@@ -695,6 +765,17 @@ impl Keeper {
                 Some(Trouble::Unsaved) => autosave(item.as_ref(), project, cx).await?,
                 // Something else happened to the file since, which is told in its own words.
                 Some(Trouble::Changed) | None => {}
+            }
+            Ok(None)
+        });
+    }
+
+    fn take_in_again(&mut self, key: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        self.run(key, window, cx, async move |item, project, _, cx| {
+            let reload = cx.update(|window, cx| item.reload(project, window, cx))?;
+            if let Err(error) = reload.await {
+                // It is told again.
+                log::error!("the page is still not the file: {error:#}");
             }
             Ok(None)
         });
@@ -721,11 +802,13 @@ async fn put_both_together(
     loop {
         let base = keeper.read_with(cx, |keeper, _| keeper.base(key))?;
         let versions = Versions::of(item, base, cx).await?;
+        let kept = versions.keep_page(cx).await?;
         if !versions.are_latest(cx).await {
             continue;
         }
         let is_on_page = keeper.update_in(cx, |keeper, window, cx| {
             let is_on_page = keeper.put_on_page(key, &versions, cx);
+            tell_all(kept, cx);
             if is_on_page
                 && shows_the_place
                 && let Some(place) = versions.joined.other_version_at
@@ -766,11 +849,11 @@ async fn look_at_change(
     let mut last_change = None;
     loop {
         cx.background_executor().timer(LOOK_AGAIN).await;
-        let (item, buffer, base) = keeper
+        let (item, buffer, base, is_asked) = keeper
             .read_with(cx, |keeper, cx| {
                 let item = keeper.note_in(key, Trouble::Changed, cx)?;
                 let buffer = note_buffer(item.as_ref(), cx);
-                Some((item, buffer, keeper.base(key)))
+                Some((item, buffer, keeper.base(key), keeper.is_told(key)))
             })
             .ok()??;
         let versions = match buffer {
@@ -799,13 +882,22 @@ async fn look_at_change(
         }
 
         if let Some(versions) = versions.filter(|versions| versions.can_be_joined) {
-            if is_at_rest && versions.joined.is_clean {
+            // Once there is a question it stands until it is answered.
+            if is_at_rest && versions.joined.is_clean && !is_asked {
+                let kept = match versions.keep_page(cx).await {
+                    Ok(kept) => kept,
+                    Err(error) => {
+                        log::error!("two versions stay apart: {error:#}");
+                        return Some(Notice::not_saved(&error));
+                    }
+                };
                 if !versions.are_latest(cx).await {
                     continue;
                 }
                 let is_on_page = keeper
                     .update_in(cx, |keeper, window, cx| {
                         let is_on_page = keeper.put_on_page(key, &versions, cx);
+                        tell_all(kept, cx);
                         if is_on_page {
                             keeper.run(key, window, cx, async move |item, project, _, cx| {
                                 save(item.as_ref(), project, cx).await?;
@@ -820,6 +912,9 @@ async fn look_at_change(
                 }
                 // Written on in the meantime.
                 continue;
+            }
+            if let Some(kept) = versions.note_asked(cx).await.log_err() {
+                cx.update(|_, cx| tell_all(kept, cx)).ok()?;
             }
             return Some(Notice::Changed {
                 at,
@@ -895,6 +990,8 @@ struct Versions {
     at: Option<MTime>,
     are_the_same: bool,
     can_be_joined: bool,
+    ours: Arc<str>,
+    theirs: Arc<str>,
     joined: Joined,
     /// What makes the joined text of the page.
     edits: Vec<(Range<usize>, Arc<str>)>,
@@ -925,7 +1022,7 @@ impl Versions {
         });
         let at = other.file.disk_state().mtime();
         let version = page.version().clone();
-        let (are_the_same, joined, edits, new_in_other) = cx
+        let (ours, theirs, joined, edits, new_in_other) = cx
             .background_spawn(async move {
                 let ours = page.text();
                 let theirs = other.text.to_string();
@@ -934,15 +1031,17 @@ impl Versions {
                 let joined = join::join(base, &ours, &theirs);
                 let edits = text_diff(&ours, &joined.text);
                 let new_in_other = join::new_blocks(&ours, &theirs);
-                (ours == theirs, joined, edits, new_in_other)
+                (ours.into(), theirs.into(), joined, edits, new_in_other)
             })
             .await;
         Ok(Self {
             buffer,
             version,
             at,
-            are_the_same,
+            are_the_same: ours == theirs,
             can_be_joined,
+            ours,
+            theirs,
             joined,
             edits,
             new_in_other,
@@ -963,6 +1062,39 @@ impl Versions {
                 .await
                 .is_ok_and(|entry| entry.is_none_or(|entry| entry.mtime == self.at)),
             None => true,
+        }
+    }
+
+    fn note_path(&self, cx: &App) -> Option<PathBuf> {
+        Some(self.buffer.read(cx).file()?.as_local()?.abs_path(cx))
+    }
+
+    /// What the page loses by the joining is kept first, and so is a version that it was asked about
+    /// before this one.
+    async fn keep_page(&self, cx: &mut AsyncWindowContext) -> Result<Vec<Kept>> {
+        let (ours, joined) = (self.ours.clone(), self.joined.text.clone());
+        let keep = cx.update(|_, cx| {
+            let note = self.note_path(cx);
+            kept::keep_before(note, Why::GaveWay, cx, move || (ours.to_string(), joined))
+        })?;
+        let mut kept = keep.await?.into_iter().collect::<Vec<_>>();
+        kept.extend(self.note_asked(cx).await?);
+        Ok(kept)
+    }
+
+    /// The student is asked about this version now.
+    async fn note_asked(&self, cx: &mut AsyncWindowContext) -> Result<Option<Kept>> {
+        let (ours, theirs) = (self.ours.clone(), self.theirs.clone());
+        let ask = cx.update(|_, cx| {
+            let (note, (store, fs)) = self.note_path(cx).zip(KeptVersions::store(cx))?;
+            Some(cx.background_spawn(async move {
+                let ask = store.ask_about(fs.as_ref(), &note, Some(&theirs), &ours);
+                ask.await
+            }))
+        })?;
+        match ask {
+            Some(ask) => ask.await,
+            None => Ok(None),
         }
     }
 
@@ -1000,6 +1132,12 @@ impl Versions {
             )
         };
         Some(message.into())
+    }
+}
+
+fn tell_all(kept: impl IntoIterator<Item = Kept>, cx: &mut App) {
+    for kept in kept {
+        KeptVersions::tell(kept, cx);
     }
 }
 
@@ -1098,9 +1236,13 @@ fn autosave_delay(item: &dyn ItemHandle, cx: &App) -> Option<Duration> {
     }
 }
 
+fn file_time(buffer: &Buffer) -> Option<MTime> {
+    buffer.file().and_then(|file| file.disk_state().mtime())
+}
+
 /// Whether the text that was last loaded or saved is what the file has.
 fn is_in_step(buffer: &Buffer) -> bool {
-    let mtime = buffer.file().and_then(|file| file.disk_state().mtime());
+    let mtime = file_time(buffer);
     mtime.is_some() && mtime == buffer.saved_mtime() && !buffer.has_conflict()
 }
 
@@ -1129,10 +1271,8 @@ type Answer = (
 
 impl Notice {
     fn not_saved(error: &anyhow::Error) -> Self {
-        let reason = error.root_cause().to_string();
-        let reason = reason.split(" (os error").next().unwrap_or_default();
         Self::NotSaved {
-            reason: reason.trim_end_matches('.').to_string().into(),
+            reason: reason(&error.root_cause().to_string()),
         }
     }
 
@@ -1146,6 +1286,10 @@ impl Notice {
             }
             Self::Gone => format!("Not being saved: the {kind} was deleted somewhere else."),
             Self::NotSaved { reason } => format!("Could not be saved: {reason}."),
+            Self::NotTakenIn { reason } => format!(
+                "The {kind} was changed somewhere else. The page stays as it is, as what is on it \
+                 could not be kept: {reason}."
+            ),
         }
     }
 
@@ -1163,15 +1307,26 @@ impl Notice {
             }
             Self::Gone => vec![("Keep it", Keeper::keep_this)],
             Self::NotSaved { .. } => vec![("Try again", Keeper::try_again)],
+            Self::NotTakenIn { .. } => vec![("Try again", Keeper::take_in_again)],
         }
     }
+}
+
+/// The words of the system, without its number.
+fn reason(error: &str) -> SharedString {
+    let reason = error.split(" (os error").next().unwrap_or_default();
+    reason.trim_end_matches('.').to_string().into()
 }
 
 /// One line below the panes. It is about the note in front, and cannot be closed, as that is not
 /// being saved until there is an answer.
 impl Render for Keeper {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div().children(self.strip(cx))
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let strip = self.strip(cx).map(IntoElement::into_any_element);
+        let has_trouble = strip.is_some();
+        div().children(strip).when(!has_trouble, |this| {
+            this.children(self.kept_strip(window, cx))
+        })
     }
 }
 

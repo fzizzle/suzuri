@@ -18,23 +18,40 @@ chrono = { workspace = true, features = ["clock"] }
 clock.workspace = true
 collections.workspace = true
 editor.workspace = true
+fs.workspace = true
 gpui.workspace = true
-imara-diff.workspace = true
 language.workspace = true
 log.workspace = true
+paths.workspace = true
+picker.workspace = true
 project.workspace = true
+suzuri_kept.workspace = true
+text.workspace = true
 ui.workspace = true
 util.workspace = true
 workspace.workspace = true
 
 [dev-dependencies]
+assets.workspace = true
+command_palette_hooks.workspace = true
 db = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }
+fs = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
+gpui_platform = { workspace = true, features = ["test-support", "bench-support"] }
+grammars.workspace = true
+imara-diff.workspace = true
+language = { workspace = true, features = ["test-support"] }
+markdown_live_preview.workspace = true
+menu.workspace = true
 project = { workspace = true, features = ["test-support"] }
 serde_json.workspace = true
 settings = { workspace = true, features = ["test-support"] }
-theme.workspace = true
+tempfile.workspace = true
+theme = { workspace = true, features = ["test-support"] }
 theme_settings.workspace = true
+tree-sitter-md.workspace = true
 util = { workspace = true, features = ["test-support"] }
 workspace = { workspace = true, features = ["test-support"] }
+zed_actions.workspace = true
+zlog.workspace = true

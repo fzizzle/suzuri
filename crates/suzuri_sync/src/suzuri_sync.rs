@@ -9,6 +9,7 @@
 
 mod connect;
 mod github;
+mod notes;
 
 use std::{
     path::{Path, PathBuf},
@@ -32,6 +33,7 @@ use project::{
     trusted_worktrees::TrustedWorktrees,
 };
 use settings::{RegisterSetting, Settings};
+use suzuri_kept::KeptVersions;
 use util::ResultExt as _;
 use workspace::{Toast, Workspace, notifications::NotificationId};
 
@@ -391,6 +393,14 @@ impl AutoSync {
             let work_dir = repository.read(cx).work_directory_abs_path.clone();
             connect::nested_repositories(&work_dir, self.project.read(cx), cx)
         };
+        // The one file of attributes that git reads for the user.
+        let attributes = self.project.read(cx).git_config(
+            repository.read(cx).work_directory_abs_path.clone(),
+            ["--type=path", "--get", "core.attributesFile"]
+                .map(str::to_string)
+                .to_vec(),
+            cx,
+        );
         state.running = Some(cx.spawn(async move |this, cx| {
             // Asked of git rather than read from the snapshot, which has not
             // caught up yet when a remote was added a moment ago.
@@ -410,7 +420,12 @@ impl AutoSync {
                 None => None,
             };
             let token = token.filter(|_| on_github);
-            let result = run_cycle(repository, fs, trigger, token, nested, cx).await;
+            let attributes = attributes.await.ok();
+            let attributes = attributes
+                .map(|path| PathBuf::from(path.trim()))
+                .filter(|path| !path.as_os_str().is_empty())
+                .or_else(|| Some(folder_of_git().join("attributes")));
+            let result = run_cycle(repository, fs, trigger, token, nested, attributes, cx).await;
             this.update(cx, |this, cx| this.finish(id, trigger, result, cx))
                 .ok();
         }));
@@ -637,15 +652,20 @@ async fn run_cycle(
     trigger: Trigger,
     github_token: Option<String>,
     nested: Vec<String>,
+    attributes: Option<PathBuf>,
     cx: &mut AsyncApp,
 ) -> Result<Outcome, Problem> {
-    let (trusted, branch, changes, conflicted, repository_dir, work_dir, exclude_path) = repository
-        .read_with(cx, |repository, _| {
+    let (trusted, branch, changes, to_stage, conflicted, repository_dir, work_dir, exclude_path) =
+        repository.read_with(cx, |repository, _| {
             let mut changes = Vec::new();
+            let mut to_stage = Vec::new();
             let mut conflicted = Vec::new();
             for entry in repository.status() {
-                if entry.status.is_ignored() {
+                if entry.status.is_ignored() || is_left_from_saving(entry.repo_path.as_std_path()) {
                     continue;
+                }
+                if !entry.status.staging().is_fully_staged() {
+                    to_stage.push(entry.repo_path.clone());
                 }
                 if entry.status.is_conflicted() {
                     conflicted.push(entry.repo_path.as_std_path().to_path_buf());
@@ -656,6 +676,7 @@ async fn run_cycle(
                 repository.is_trusted(),
                 repository.branch.clone(),
                 changes,
+                to_stage,
                 conflicted,
                 repository.repository_dir_abs_path.clone(),
                 repository.work_directory_abs_path.clone(),
@@ -686,6 +707,8 @@ async fn run_cycle(
     let mut unresolved = Vec::new();
     for path in candidates {
         let abs_path = work_dir.join(path);
+        // When Suzuri ended right after a pull.
+        settle_notes(&fs, std::iter::once(&abs_path), cx).await;
         let is_unresolved = match fs.load(&abs_path).await {
             Ok(text) => has_conflict_markers(&text),
             // A deleted or binary file that git reports as conflicted cannot
@@ -731,7 +754,7 @@ async fn run_cycle(
     let mut committed = false;
     if plan.commit {
         repository
-            .update(cx, |repository, cx| repository.stage_all(cx))
+            .update(cx, |repository, cx| repository.stage_entries(to_stage, cx))
             .await
             .map_err(Problem::Failed)?;
         let message = commit_message(&changes);
@@ -751,10 +774,26 @@ async fn run_cycle(
     if plan.pull {
         let askpass = background_askpass(github_token.clone(), cx);
         let remote = plan.remote.clone();
+        let apart = notes::NotesApart::new(fs.as_ref(), attributes.as_deref())
+            .await
+            .map_err(Problem::Failed)?;
+        let environment = apart.environment();
         let pull = repository.update(cx, |repository, cx| {
-            repository.pull(None, remote, false, askpass, cx)
+            repository.pull_with(None, remote, false, environment, askpass, cx)
         });
-        let output = job_result(pull.await).map_err(Problem::Failed)?;
+        let output = job_result(pull.await);
+        let stopped_at = apart.stopped_at(fs.as_ref()).await;
+        let stopped_at = stopped_at.map_err(Problem::Failed)?;
+        if output.is_err()
+            && !stopped_at.is_empty()
+            && fs.is_file(&repository_dir.join("MERGE_HEAD")).await
+        {
+            let notes = stopped_at.iter().map(|path| work_dir.join(path));
+            settle_notes(&fs, notes, cx).await;
+            // The next cycle commits what is joined, or tells of what is not.
+            return Ok(Outcome::Deferred);
+        }
+        let output = output.map_err(Problem::Failed)?;
         pulled = !output.stdout.contains("Already up to date");
     }
 
@@ -779,6 +818,32 @@ async fn run_cycle(
     } else {
         Outcome::Idle
     })
+}
+
+/// One that cannot be settled keeps the marks of its conflict, and is told of.
+async fn settle_notes(
+    fs: &Arc<dyn Fs>,
+    notes: impl IntoIterator<Item = impl AsRef<Path>>,
+    cx: &mut AsyncApp,
+) {
+    let store = cx.update(|cx| KeptVersions::store(cx));
+    let store = store.as_ref().map(|(store, _)| store.as_ref());
+    let executor = cx.background_executor().clone();
+    for note in notes {
+        let settle = notes::settle(fs.as_ref(), &executor, store, note.as_ref());
+        if let Err(error) = settle.await {
+            log::error!("two versions of a note stay in its file: {error:#}");
+        }
+    }
+}
+
+/// Where git has the files of the user, if they say nothing else.
+fn folder_of_git() -> PathBuf {
+    let config = std::env::var_os("XDG_CONFIG_HOME").filter(|path| !path.is_empty());
+    let config = config.map(PathBuf::from);
+    config
+        .unwrap_or_else(|| util::paths::home_dir().join(".config"))
+        .join("git")
 }
 
 /// Decides what one sync does, or why it cannot run. `None` means there is
@@ -834,6 +899,13 @@ fn plan_cycle(
         set_upstream,
         ahead,
     }))
+}
+
+/// A file that is there for the moment in which a note is saved, or was left when Suzuri ended in
+/// that moment. The next start looks after it.
+fn is_left_from_saving(path: &Path) -> bool {
+    let name = path.file_name().and_then(|name| name.to_str());
+    name.is_some_and(|name| fs::label_beside(name).is_some())
 }
 
 fn upstream_remote(branch: &Branch) -> Option<&str> {
@@ -1626,10 +1698,16 @@ mod tests {
         git(&there, &["add", "-A"]);
         git(&there, &["commit", "-qm", "Add other.md"]);
         git(&there, &["push", "-q"]);
+        std::fs::write(fs::path_beside(&here.join("mine.md"), "0-0"), "left\n").expect("write");
         std::fs::write(here.join("mine.md"), "from here\n").expect("write");
         wait(cx, "diverged histories are merged and pushed", &|_| {
             here.join("other.md").exists() && remote_commits() == 6
         });
+        let files = git(
+            &root,
+            &["--git-dir", "remote.git", "ls-tree", "--name-only", "main"],
+        );
+        assert_eq!(files, "mine.md\nnote.md\nother.md\n");
 
         git(&there, &["pull", "-q"]);
         std::fs::write(there.join("note.md"), "one\nTHERE\nthree\nfour\nfive\n").expect("write");
@@ -1649,6 +1727,55 @@ mod tests {
         wait(cx, "resolving the conflict resumes syncing", &|cx| {
             paused(cx).is_none() && remote_file("note.md") == resolved
         });
+
+        // Different paragraphs of a note are joined, whole blocks at a time.
+        let beam = "# Beam\n\nFirst.\n\nSecond.\n\n$$\n\\begin{aligned}\nM &= q L^2 / 2 \\\\\nS &= M / W\n\\end{aligned}\n$$\n";
+        let settings = std::fs::read_to_string(here.join(".git/config")).expect("read");
+        let change_there = |text: &str| {
+            git(&there, &["pull", "-q"]);
+            std::fs::write(there.join("my beam.md"), text).expect("write");
+            git(&there, &["add", "-A"]);
+            git(&there, &["commit", "-qm", "Edit there"]);
+            git(&there, &["push", "-q"]);
+        };
+        change_there(beam);
+        auto_sync.update(cx, |auto_sync, cx| {
+            let mut enabled = auto_sync.repositories.iter();
+            let (id, _) = enabled.find(|(_, state)| state.enabled).expect("enabled");
+            auto_sync.request(*id, Trigger::Manual, Duration::ZERO, cx)
+        });
+        wait(cx, "the new note arrives", &|_| {
+            here.join("my beam.md").exists()
+        });
+        let ours = beam.replace("First.", "Ours.");
+        let both = ours.replace("M / W", "50 / W");
+        change_there(&beam.replace("M / W", "50 / W"));
+        std::fs::write(here.join("my beam.md"), &ours).expect("write");
+        wait(cx, "two paragraphs are joined and pushed", &|_| {
+            remote_file("my beam.md") == both
+        });
+        assert_eq!(paused(cx), None);
+
+        // Two rows of one derivation are not, though git would do it.
+        let ours = both.replace("L^2 / 2", "L^2 / 8");
+        let theirs = both.replace("50 / W", "q L^2 / 2 / W");
+        change_there(&theirs);
+        std::fs::write(here.join("my beam.md"), &ours).expect("write");
+        wait(cx, "the derivation pauses syncing", &|cx| {
+            paused(cx) == Some(Pause::Conflict)
+        });
+        assert_eq!(remote_file("my beam.md"), theirs);
+        let asked = std::fs::read_to_string(here.join("my beam.md")).expect("read");
+        assert_eq!(asked, suzuri_kept::join::with_marks(&ours, &theirs));
+        std::fs::write(here.join("my beam.md"), &ours).expect("write");
+        wait(cx, "the answer is pushed", &|cx| {
+            paused(cx).is_none() && remote_file("my beam.md") == ours
+        });
+        assert_eq!(
+            std::fs::read_to_string(here.join(".git/config")).expect("read"),
+            settings,
+            "nothing stays behind in the settings"
+        );
     }
 
     /// The local half of connecting a folder for the first time, against
