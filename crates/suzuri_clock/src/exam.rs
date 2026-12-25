@@ -132,8 +132,11 @@ enum Press {
 
 struct Exam {
     questions: Vec<ExamQuestion>,
-    /// What each of them asks, as the text had it when they were found.
+    /// What each of them asks of its own, as the text had it when they were found.
     asked: Vec<String>,
+    /// Text from elsewhere came in in which the questions cannot be told apart. All of the note
+    /// stays covered until a text comes in that says them again.
+    is_lost: bool,
     current: usize,
     timing: Timing,
     stage: Stage,
@@ -208,16 +211,81 @@ impl Exam {
     }
 }
 
-/// What each of the questions shows of the note while it is asked.
+/// What each of the questions asks by itself, to find it again in another text: without its
+/// number, and without what is given above it, as before the list that it is in.
 fn words_asked(text: &str, questions: &[ExamQuestion]) -> Vec<String> {
     let words = |question: &ExamQuestion| {
-        let shown = question.shown.iter();
-        shown
-            .filter_map(|range| text.get(range.clone()))
-            .collect::<Vec<_>>()
-            .join("\n")
+        let named_at = question.named_at;
+        let own = question
+            .shown
+            .iter()
+            .find(|range| range.contains(&named_at))
+            .and_then(|range| text.get(named_at..range.end));
+        match own {
+            Some(own) => without_number(own, question),
+            None => shown_text(text, question),
+        }
     };
     questions.iter().map(words).collect()
+}
+
+fn shown_text(text: &str, question: &ExamQuestion) -> String {
+    let shown = question.shown.iter();
+    shown
+        .filter_map(|range| text.get(range.clone()))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Without the marks of its first line, and the number or the letter that names it there.
+fn without_number(own: &str, question: &ExamQuestion) -> String {
+    let (first, rest) = own.split_once('\n').unwrap_or((own, ""));
+    let mut words = first
+        .trim_start_matches(['#', '>', '-', '+', ' ', '\t'])
+        .split_whitespace()
+        .collect::<Vec<_>>();
+    let name = question.part.as_deref().unwrap_or(&question.number);
+    let names_it = |word: &&str| {
+        word.trim_matches(|sign: char| !sign.is_alphanumeric())
+            .eq_ignore_ascii_case(name)
+    };
+    // The mark of a list item, whatever it counts: two items can have one number.
+    let is_mark = |word: &&str| {
+        word.strip_suffix(['.', ')']).is_some_and(|mark| {
+            !mark.is_empty() && (mark.len() == 1 || mark.chars().all(|sign| sign.is_ascii_digit()))
+        })
+    };
+    // Or the name, as in "**b)**" or "Question 2".
+    if words.first().is_some_and(is_mark) {
+        words.remove(0);
+    } else if let Some(at) = words.iter().take(2).position(names_it) {
+        words.remove(at);
+    }
+    format!("{}\n{rest}", words.join(" ")).trim().to_string()
+}
+
+/// Whether one of these questions would show what several asked before, as when a list is no
+/// longer read as one and all of it is taken for one question.
+fn shows_several(asked: &[String], text: &str, questions: &[ExamQuestion]) -> bool {
+    questions.iter().any(|question| {
+        let shown = shown_text(text, question);
+        let found = asked
+            .iter()
+            .filter(|words| !words.is_empty() && shown.contains(words.as_str()))
+            .collect::<Vec<_>>();
+        // Words that are a part of others say nothing of their own.
+        let mut apart = found
+            .iter()
+            .filter(|words| {
+                !found
+                    .iter()
+                    .any(|other| other != *words && other.contains(words.as_str()))
+            })
+            .collect::<Vec<_>>();
+        apart.sort_unstable();
+        apart.dedup();
+        apart.len() > 1
+    })
 }
 
 /// Where the reader was in the note.
@@ -337,6 +405,7 @@ pub(crate) fn begin(
     exams.exam = Some(Exam {
         questions,
         asked,
+        is_lost: false,
         current,
         timing,
         stage: Stage::Running,
@@ -403,6 +472,12 @@ fn show(editor: &mut Editor, from_its_top: bool, window: &mut Window, cx: &mut C
     let Some(question) = exam.question() else {
         return;
     };
+    if exam.is_lost {
+        // Where the questions were says nothing of this text.
+        cover_all(editor, window, cx);
+        hang_layer(editor, cx);
+        return;
+    }
     let mut shown = question.shown.clone();
     let shows_answer = exam.has_answer_on_page();
     if shows_answer {
@@ -933,26 +1008,31 @@ fn find_again(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>
     }
     let text = editor.text(cx);
     let questions = questions::find(&text);
-    if questions.is_empty() {
-        // What came from elsewhere takes no cover away: all of it is kept off the page.
-        if is_text_from_elsewhere(editor, cx) {
-            if exam(editor).is_some_and(|exam| exam.is_on_page) {
-                let snapshot = editor.buffer().read(cx).snapshot(cx);
-                let start = snapshot.anchor_before(MultiBufferOffset(0));
-                let all = start..snapshot.anchor_after(snapshot.len());
-                hide_on_page(editor, vec![all], window, cx);
-            }
-            return;
+    // Not by the event: the text can be parsed before it is said to be edited.
+    let is_from_elsewhere = is_text_from_elsewhere(editor, cx);
+    let is_lost = is_from_elsewhere
+        && (questions.is_empty()
+            || exam(editor).is_some_and(|exam| shows_several(&exam.asked, &text, &questions)));
+    // What came from elsewhere takes no cover away: all of it is kept off the page. What was
+    // asked is remembered, to find it in the text that comes next.
+    if is_lost {
+        if let Some(exam) = exam_mut(editor) {
+            exam.is_lost = true;
         }
+        if exam(editor).is_some_and(|exam| exam.is_on_page) {
+            cover_all(editor, window, cx);
+        }
+        return;
+    }
+    if questions.is_empty() {
         end(editor, window, cx);
         return;
     }
-    // Not by the event: the text can be parsed before it is said to be edited.
-    let is_from_elsewhere = is_text_from_elsewhere(editor, cx);
     let asks = words_asked(&text, &questions);
     let Some(exam) = exam_mut(editor) else { return };
     // Text that was garbled for a while and is back as it was has to be put on the page again.
-    if exam.questions == questions && exam.asked == asks && !is_from_elsewhere {
+    let was_lost = std::mem::take(&mut exam.is_lost);
+    if exam.questions == questions && exam.asked == asks && !is_from_elsewhere && !was_lost {
         return;
     }
     if is_from_elsewhere {
@@ -966,6 +1046,13 @@ fn find_again(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>
     exam.questions = questions;
     keep_under_way(editor, cx);
     show(editor, false, window, cx);
+}
+
+fn cover_all(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let start = snapshot.anchor_before(MultiBufferOffset(0));
+    let all = start..snapshot.anchor_after(snapshot.len());
+    hide_on_page(editor, vec![all], window, cx);
 }
 
 // --- Drawing ---

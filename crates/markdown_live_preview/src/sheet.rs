@@ -610,6 +610,11 @@ fn carry_sheet(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor
         return;
     };
     addon.uncovered_piece = None;
+    // A program can empty a note to write it again a moment later. All of it is covered until
+    // then, and what comes next is held against the text from before.
+    if new.text().trim().is_empty() {
+        return;
+    }
     let Some(old) = addon.sheet_text.clone() else {
         return;
     };
@@ -619,10 +624,11 @@ fn carry_sheet(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor
         (None, None) => return,
     };
     let (old_text, new_text) = (old.text(), new.text());
-    if old_text == new_text {
+    let from = sheet.from.to_offset(&old).0;
+    // The same text again, unless it was written anew and the sheet went with what was there.
+    if old_text == new_text && sheet.from.to_offset(&new).0 == from {
         return;
     }
-    let from = sheet.from.to_offset(&old).0;
     let (from, shown_rows) = boundary_in(&old_text, from, sheet.shown_rows, &new_text);
     let sheet = Sheet {
         from: new.anchor_after(MultiBufferOffset(from)),

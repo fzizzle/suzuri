@@ -1201,3 +1201,33 @@ async fn test_a_formula_that_was_rewritten_is_covered_whole(cx: &mut TestAppCont
     assert!(sheet(&mut cx).is_some());
     assert!(!cx.display_text().contains("frac"), "{}", cx.display_text());
 }
+
+/// A program can empty a note and write it again a moment later.
+#[gpui::test]
+async fn test_a_note_emptied_for_a_moment_keeps_the_sheet(cx: &mut TestAppContext) {
+    const NOTE: &str = "one\n\ntwo\n\nsecret three\n\nsecret four";
+    let mut cx = open(&format!("ˇ{NOTE}"), cx).await;
+    press(&mut cx, MoveDown);
+    press(&mut cx, MoveDown);
+    press(&mut cx, ToggleSheet);
+    let laid = covered(&mut cx);
+    let written = |cx: &mut EditorTestContext, text: &str| {
+        cx.update_buffer(|buffer, cx| {
+            buffer.set_text(text, cx);
+            buffer.did_reload(buffer.version(), buffer.line_ending(), None, cx);
+        });
+        cx.executor().run_until_parked();
+    };
+    for empty in ["", "\n\n"] {
+        written(&mut cx, empty);
+        assert!(!cx.display_text().contains("secret"));
+        written(&mut cx, NOTE);
+        assert_covered(&mut cx, "two");
+        assert_eq!(covered(&mut cx), laid);
+    }
+    // What comes next is held against the text from before.
+    written(&mut cx, "");
+    written(&mut cx, &format!("zero\n\n{NOTE}"));
+    assert_covered(&mut cx, "two");
+    assert_eq!(covered(&mut cx).map(|point| point.row), Some(6));
+}

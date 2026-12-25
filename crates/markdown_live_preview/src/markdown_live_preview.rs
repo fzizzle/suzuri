@@ -6490,6 +6490,20 @@ fn active_cell_editor(editor: &Editor) -> Option<Entity<Editor>> {
     Some(active.editor.clone())
 }
 
+/// For what is asked of the note while a cell of one of its tables has the keys: writes what is
+/// in the cell, closes it and gives the note the keys. Returns where the cell is.
+pub fn leave_table_cell(
+    editor: &mut Editor,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> Option<Anchor> {
+    let addon = editor.addon::<LivePreviewAddon>()?;
+    let at = addon.active_cell.as_ref()?.cell_range.start;
+    commit_active_cell(editor, cx);
+    refocus_main_editor(editor, window, cx);
+    Some(at)
+}
+
 /// Writes text at the end of a cell, which stays open.
 fn write_in_cell(
     weak_editor: &WeakEntity<Editor>,

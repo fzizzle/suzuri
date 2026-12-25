@@ -1263,6 +1263,7 @@ fn first_words(markdown: &str, most: usize, options: Options) -> Vec<Word> {
         copied = construct.end;
     }
     prose.push_str(text.get(copied..).unwrap_or_default());
+    let prose = without_footnote_marks(&prose);
     let prose = replace_wikilinks(&prose, |_, display| display.to_string());
     // Delimiters bind tightly, as in the note itself.
     let prose = without_marks(&prose, "==", |inner| {
@@ -1456,6 +1457,41 @@ fn ends_formula(row: &str, end: &str) -> bool {
         "$$" => row.matches("$$").count() % 2 == 1,
         _ => row.ends_with(end),
     }
+}
+
+/// Without the marks of footnotes, as `[^1]`. Their notes are not part of a few words shown
+/// elsewhere, and the mark is never shown as it is written. Code keeps what it has.
+fn without_footnote_marks(text: &str) -> String {
+    let mut kept = String::with_capacity(text.len());
+    let mut rest = text;
+    // How many backticks the code that is read began with.
+    let mut code = 0;
+    while let Some(sign) = rest.chars().next() {
+        let mut taken = sign.len_utf8();
+        if sign == '`' {
+            taken = rest.len() - rest.trim_start_matches('`').len();
+            if code == 0 {
+                code = taken;
+            } else if code == taken {
+                code = 0;
+            }
+        } else if code == 0 && sign == '\\' {
+            taken += rest[taken..].chars().next().map_or(0, char::len_utf8);
+        } else if code == 0
+            && let Some((label, after)) = rest
+                .strip_prefix("[^")
+                .and_then(|after| after.split_once(']'))
+            && !label.is_empty()
+            && !label.contains(|sign: char| sign.is_whitespace() || sign == '[')
+        {
+            rest = after;
+            continue;
+        }
+        let (now, later) = rest.split_at(taken);
+        kept.push_str(now);
+        rest = later;
+    }
+    kept
 }
 
 /// Replaces each marked span of `text`, marks included, with what `inner`
