@@ -110,16 +110,20 @@ pub(super) fn look_at_opened(note: PathBuf, buffer: &Buffer, cx: &App) {
     };
     let (page, loaded) = (buffer.text_snapshot(), buffer.saved_version().clone());
     cx.spawn(async move |cx| {
-        let look = cx.background_spawn(async move {
-            let file = page.rope_for_version(&loaded).to_string();
-            let page = page.text();
-            let look = store.opened(fs.as_ref(), &note, &file, &page);
-            look.await
+        let look = cx.background_spawn({
+            let note = note.clone();
+            async move {
+                let file = page.rope_for_version(&loaded).to_string();
+                let page = page.text();
+                let look = store.opened(fs.as_ref(), &note, &file, &page);
+                look.await
+            }
         });
         match look.await {
             Ok(kept) => cx.update(|cx| tell_all(kept, cx)),
             Err(error) => log::error!("could not compare a note with what it was: {error:#}"),
         }
+        cx.update(|cx| KeptVersions::tell_asked(note, cx));
     })
     .detach();
 }
@@ -149,8 +153,11 @@ impl Lines {
                         }
                         cx.notify();
                     }
-                    KeptEvent::Moved { old, new } => keeper.move_lines(old, new, cx),
-                    KeptEvent::Asked { .. } => {}
+                    KeptEvent::Moved { old, new } => {
+                        keeper.move_lines(old, new, cx);
+                        keeper.look_at_questions(new, cx);
+                    }
+                    KeptEvent::Asked { note } => keeper.look_at_questions(note, cx),
                 },
             )
             .detach();
@@ -293,6 +300,14 @@ impl Keeper {
         }
         self.kept.reading = None;
         cx.notify();
+    }
+
+    fn look_at_questions(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let mut notes = self.notes.values();
+        let note = notes.find(|note| note.path.as_deref() == Some(path));
+        if let Some(versions) = note.and_then(|note| note.two_versions.clone()) {
+            versions.update(cx, |versions, cx| versions.load(cx));
+        }
     }
 
     fn not_taken_in(&mut self, path: &Path, error: &str, cx: &mut Context<Self>) {

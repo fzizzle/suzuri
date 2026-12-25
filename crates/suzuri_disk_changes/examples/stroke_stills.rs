@@ -1,5 +1,6 @@
 //! Draws what came into an open note from somewhere else, in a workspace without a window: while it
 //! is written and while it is read, by day and by night, wide and narrow, and how it comes and goes.
+//! And a formula that was changed on both sides, until one of the two is kept.
 //! Give it a folder for the pictures. Everything in them is invented.
 
 use std::{
@@ -89,7 +90,10 @@ fn main() -> Result<()> {
                     continue;
                 }
                 let dimensions = size(px(width), px(860.));
-                Stage::new(name, theme, dimensions, &output)?.play(is_read, width > 1000.)?;
+                let stage = Stage::new(name.clone(), theme, dimensions, &output)?;
+                stage.play(is_read, width > 1000.)?;
+                let stage = Stage::new(name, theme, dimensions, &output)?;
+                stage.play_two_versions(is_read)?;
             }
         }
     }
@@ -241,6 +245,47 @@ impl Stage {
             self.shot("6-read")?;
         }
         Ok(())
+    }
+
+    fn play_two_versions(mut self, is_read: bool) -> Result<()> {
+        const OLD: &str = r"q = \frac{\lambda}{e}\,(T_1 - T_2)";
+        const OURS: &str = r"q = \frac{\lambda}{e}\,(T_1 - T_2) = 1200";
+        const THEIRS: &str = r"q = \frac{\lambda}{e}\,(T_1 - T_2) = 1450";
+        let note = self.open_note()?;
+        self.cx
+            .update_window(self.window.into(), |_, window, cx| {
+                note.update(cx, |note, cx| {
+                    let start = note.text(cx).find(OLD).context("not in the note")?;
+                    let place = MultiBufferOffset(start)..MultiBufferOffset(start + OLD.len());
+                    note.change_selections(Default::default(), window, cx, |selections| {
+                        selections.select_ranges([place])
+                    });
+                    note.insert(OURS, window, cx);
+                    anyhow::Ok(())
+                })
+            })??;
+        self.change_elsewhere(&NOTE.replace(OLD, THEIRS))?;
+        self.put_cursor(&note, "What goes in", 7)?;
+        self.wait(4000)?;
+        if is_read {
+            self.cx.update_window(self.window.into(), |_, window, cx| {
+                window.dispatch_action(Box::new(ToggleReadingMode), cx)
+            })?;
+            self.wait(800)?;
+        }
+        self.shot("7-asks")?;
+        self.press(suzuri_disk_changes::Show)?;
+        self.press(suzuri_disk_changes::Switch)?;
+        self.shot("8-both")?;
+        self.press(suzuri_disk_changes::Keep)?;
+        self.shot("9-stays")
+    }
+
+    fn press(&mut self, action: impl gpui::Action) -> Result<()> {
+        self.cx.update_window(self.window.into(), |_, window, cx| {
+            window.dispatch_action(Box::new(action), cx)
+        })?;
+        self.wait(100)
     }
 
     /// Another computer wrote the note twenty minutes ago.

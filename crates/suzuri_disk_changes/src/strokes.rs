@@ -47,7 +47,7 @@ const NEAREST: Pixels = px(7.);
 const TO_WORDS: Pixels = px(34.);
 /// From the words to the edge of the page.
 const TO_EDGE: Pixels = px(12.);
-const WIDTH: Pixels = px(1.);
+pub(super) const WIDTH: Pixels = px(1.);
 const FIRST_LENGTH: f32 = 0.16;
 /// Of the text of the note.
 const WORDS_SCALE: f32 = 0.79;
@@ -125,6 +125,34 @@ fn cubic_out(progress: f32) -> f32 {
     1. - (1. - progress).powi(3)
 }
 
+/// What of it is in sight.
+pub(super) fn bounds_on_page(
+    range: Range<usize>,
+    editor: &Entity<Editor>,
+    cx: &App,
+) -> Option<Bounds<Pixels>> {
+    let note = editor.read(cx).buffer().read(cx).snapshot(cx);
+    if range.is_empty() || range.end > note.len().0 {
+        return None;
+    }
+    let thing = Thing {
+        range: note.anchor_after(MultiBufferOffset(range.start))
+            ..note.anchor_before(MultiBufferOffset(range.end)),
+        kind: ThingKind::Other,
+    };
+    bounds_of(editor, &thing, cx)
+}
+
+/// In the margin, beside the text.
+pub(super) fn stroke_x(page: &TextOverlayContext) -> Pixels {
+    page.text_bounds.left() + page.margin - (page.margin * 0.6).clamp(NEAREST, TO_STROKE)
+}
+
+/// A stroke is a little shorter than what it stands beside.
+pub(super) fn inset(bounds: &Bounds<Pixels>) -> Pixels {
+    px(4.).min(bounds.size.height / 4.)
+}
+
 impl Strokes {
     pub(super) fn new(arrivals: Entity<Arrivals>) -> Self {
         Self {
@@ -144,19 +172,9 @@ impl Strokes {
         let Some(text) = arrivals.text(cx) else {
             return Default::default();
         };
-        let note = editor.read(cx).buffer().read(cx).snapshot(cx);
         let place = |range: &Range<text::Anchor>| {
             let range = range.start.to_offset(&text)..range.end.to_offset(&text);
-            if range.is_empty() || range.end > note.len().0 {
-                return (range, None);
-            }
-            let anchors = note.anchor_after(MultiBufferOffset(range.start))
-                ..note.anchor_before(MultiBufferOffset(range.end));
-            let thing = Thing {
-                range: anchors,
-                kind: ThingKind::Other,
-            };
-            (range, bounds_of(editor, &thing, cx))
+            (range.clone(), bounds_on_page(range, editor, cx))
         };
         let marks = arrivals.marks().iter().map(|mark| {
             let (range, bounds) = place(&mark.range);
@@ -254,7 +272,7 @@ impl Strokes {
 
 /// The line that is written or read.
 #[derive(Clone, Copy)]
-enum Line {
+pub(super) enum Line {
     /// The cursor, in the note.
     Written(usize),
     Read {
@@ -265,7 +283,7 @@ enum Line {
 }
 
 impl Line {
-    fn of(editor: &Entity<Editor>, page: &TextOverlayContext, cx: &App) -> Option<Self> {
+    pub(super) fn of(editor: &Entity<Editor>, page: &TextOverlayContext, cx: &App) -> Option<Self> {
         let editor = editor.read(cx);
         if !is_reading(editor) {
             let note = editor.buffer().read(cx).snapshot(cx);
@@ -297,7 +315,7 @@ impl Line {
         })
     }
 
-    fn y(self, page: &TextOverlayContext) -> Pixels {
+    pub(super) fn y(self, page: &TextOverlayContext) -> Pixels {
         let bounds = page.text_bounds;
         match self {
             Self::Written(_) => page
@@ -309,7 +327,7 @@ impl Line {
     }
 }
 
-fn distance(bounds: &Bounds<Pixels>, y: Pixels) -> Pixels {
+pub(super) fn distance(bounds: &Bounds<Pixels>, y: Pixels) -> Pixels {
     (bounds.top() - y).max(y - bounds.bottom()).max(px(0.))
 }
 
@@ -480,12 +498,12 @@ impl PageLayer for Strokes {
             })
         });
 
-        let x = text_left - (page.margin * 0.6).clamp(NEAREST, TO_STROKE);
+        let x = stroke_x(page);
         let strokes = drawn
             .iter()
             .filter_map(|drawn| {
                 let bounds = drawn.bounds?;
-                let inset = px(4.).min(bounds.size.height / 4.);
+                let inset = inset(&bounds);
                 let (top, bottom) = (bounds.top() + inset, bounds.bottom() - inset);
                 let height = bottom - top;
                 let (from, to) = match (drawn.mark.read, drawn.mark.came) {

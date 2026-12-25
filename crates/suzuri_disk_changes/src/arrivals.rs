@@ -9,6 +9,7 @@ use std::{
 };
 
 use collections::HashSet;
+use editor::Editor;
 use git::blame::Blame;
 use gpui::{App, AppContext as _, Context, Entity, Task, WeakEntity};
 use language::Buffer;
@@ -70,7 +71,7 @@ pub(super) struct Coming {
 }
 
 /// From the first to the last of its signs, also when the text of it was exchanged.
-fn offsets(range: &Range<Anchor>, text: &BufferSnapshot) -> Range<usize> {
+pub(super) fn offsets(range: &Range<Anchor>, text: &BufferSnapshot) -> Range<usize> {
     let (start, end) = (range.start.to_offset(text), range.end.to_offset(text));
     start.min(end)..start.max(end)
 }
@@ -79,8 +80,18 @@ fn touches(one: &Range<usize>, other: &Range<usize>) -> bool {
     one.start <= other.end && other.start <= one.end
 }
 
-fn anchors(range: Range<usize>, text: &BufferSnapshot) -> Range<Anchor> {
+pub(super) fn anchors(range: Range<usize>, text: &BufferSnapshot) -> Range<Anchor> {
     text.anchor_after(range.start)..text.anchor_before(range.end)
+}
+
+/// The pages of a note, in every window.
+pub(super) fn editors_of(note: &WeakEntity<Buffer>, cx: &App) -> Vec<Entity<Editor>> {
+    let mut editors = note_editors(cx);
+    editors.retain(|editor| {
+        let buffer = editor.read(cx).buffer().read(cx).as_singleton();
+        buffer.is_some_and(|buffer| buffer.downgrade() == *note)
+    });
+    editors
 }
 
 impl Arrivals {
@@ -357,19 +368,10 @@ impl Arrivals {
         self.fresh.retain(is_there);
     }
 
-    fn editors(&self, cx: &App) -> Vec<Entity<editor::Editor>> {
-        let mut editors = note_editors(cx);
-        editors.retain(|editor| {
-            let buffer = editor.read(cx).buffer().read(cx).as_singleton();
-            buffer.is_some_and(|buffer| buffer.downgrade() == self.buffer)
-        });
-        editors
-    }
-
     /// In every page of the note that is open. No editor may be in an update.
     pub(super) fn show(this: &Entity<Self>, cx: &mut App) {
         let is_empty = this.read(cx).marks.is_empty() && this.read(cx).fresh.is_empty();
-        for editor in this.read(cx).editors(cx) {
+        for editor in editors_of(&this.read(cx).buffer, cx) {
             editor.update(cx, |editor, cx| {
                 let has_layer = has_page_layer(editor, LayerOwner::Elsewhere);
                 if is_empty && has_layer {
@@ -387,7 +389,7 @@ impl Arrivals {
     /// The text of the note changes, or has just changed, by no hand on this page: the line that is
     /// written or read stays where it is. No editor may be in an update.
     pub(super) fn hold_lines(this: &Entity<Self>, cx: &mut App) {
-        for editor in this.read(cx).editors(cx) {
+        for editor in editors_of(&this.read(cx).buffer, cx) {
             editor.update(cx, |editor, cx| {
                 let is_written = !is_reading(editor);
                 editor.hold_line(is_written, cx);

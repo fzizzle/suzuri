@@ -140,6 +140,8 @@ struct Page {
     /// What the student was told can be had back with Undo or Redo.
     within_reach: Vec<String>,
     redo: Option<String>,
+    /// The paragraphs with two strokes beside them, and the other version of each.
+    beside: Vec<(String, String)>,
 }
 
 struct Saving {
@@ -196,6 +198,9 @@ struct World {
     history: Vec<String>,
     joined: usize,
     asked: usize,
+    asked_beside: usize,
+    /// Or always in the line below the page.
+    asks_beside: bool,
     never_seen: usize,
     kept_silently: usize,
     wrong: Option<String>,
@@ -246,6 +251,8 @@ impl World {
             history: vec![NOTE.to_string()],
             joined: 0,
             asked: 0,
+            asked_beside: 0,
+            asks_beside: !seed.is_multiple_of(4),
             never_seen: 0,
             kept_silently: 0,
             wrong: None,
@@ -364,7 +371,11 @@ impl World {
         let mut blocks = blocks(&page.text);
         let at = at % (blocks.len() + 1);
         let is_formula = |block: &String| block.starts_with("$$");
-        match how % 8 {
+        match how % 9 {
+            // Often the same paragraph on both sides.
+            8 if blocks.len() > 1 && !is_formula(&blocks[1]) => {
+                blocks[1] = format!("Rather {word}.");
+            }
             0 | 1 => blocks.insert(at, format!("So {word} holds.")),
             2 => blocks.insert(at, format!("$$\nx = {word}\n$$")),
             // One that has a value inside the words.
@@ -503,14 +514,17 @@ impl World {
             let base = page.saved.clone();
             let joined = self.joined(side, &ours, &theirs);
             let is_trusted = !care.asks_about_formulas && joined.mixes_formulas;
-            if !joined.is_clean && !is_trusted {
+            if let Some(text) = self.ask_beside(side, &joined, &ours, &theirs) {
+                (text, true)
+            } else if !joined.is_clean && !is_trusted {
                 self.asked += 1;
                 self.ask(side, theirs);
                 return;
+            } else {
+                self.joined += 1;
+                self.check_joined(&base, &ours, &theirs, &joined.text);
+                (joined.text, true)
             }
-            self.joined += 1;
-            self.check_joined(&base, &ours, &theirs, &joined.text);
-            (joined.text, true)
         };
         if care.keeps_what_goes && !self.keep_before(side, ours, &text) {
             return;
@@ -530,6 +544,63 @@ impl World {
         if let Some(file) = &mut self.pens[side].file {
             file.is_seen = is_kept;
         }
+    }
+
+    /// A paragraph that both have changed stays as it is here, and saving goes on.
+    fn ask_beside(
+        &mut self,
+        side: usize,
+        joined: &Joined,
+        ours: &str,
+        theirs: &str,
+    ) -> Option<String> {
+        let page = self.pens[side].page.as_ref()?;
+        if joined.is_clean || !self.asks_beside || !page.is_saved_known {
+            return None;
+        }
+        let base = page.saved.clone();
+        let read = &page.read;
+        let apart = join::join_apart(Base { text: &base, read }, ours, theirs)?;
+        if !self.keep(side, theirs.to_string()) {
+            return None;
+        }
+        self.asked_beside += 1;
+        // Whatever the answers are.
+        for answers in 0..1_usize << apart.contested.len() {
+            let mut text = apart.text.clone();
+            for (index, contested) in apart.contested.iter().enumerate().rev() {
+                if answers & (1 << index) != 0 {
+                    text.replace_range(contested.place.clone(), &contested.theirs);
+                }
+            }
+            self.check_joined(&base, ours, theirs, &text);
+        }
+        let beside = apart.contested.into_iter().map(|contested| {
+            let here = apart.text.get(contested.place).unwrap_or_default();
+            (here.to_string(), contested.theirs)
+        });
+        let beside = beside.collect::<Vec<_>>();
+        self.pens[side].page.as_mut()?.beside = beside;
+        Some(apart.text)
+    }
+
+    fn answer_beside(&mut self, side: usize, takes_other: bool) {
+        let Some(page) = &mut self.pens[side].page else {
+            return;
+        };
+        let Some((here, theirs)) = page.beside.pop() else {
+            return;
+        };
+        let before = page.text.clone();
+        if !takes_other || !blocks(&before).contains(&here) || !self.keep(side, before.clone()) {
+            return;
+        }
+        if let Some(page) = &mut self.pens[side].page {
+            page.text = before.replacen(&here, &theirs, 1);
+            page.undo.push((before, true));
+            page.redo = None;
+        }
+        self.write_down(side);
     }
 
     fn joined(&self, side: usize, ours: &str, theirs: &str) -> Joined {
@@ -585,7 +656,11 @@ impl World {
         let (Some(page), Some(file)) = (&pen.page, &pen.file) else {
             return;
         };
-        if !page.is_asking || page.saving.is_some() {
+        if !page.is_asking && page.saving.is_none() {
+            self.answer_beside(side, how % 3 == 1);
+            return;
+        }
+        if page.saving.is_some() {
             return;
         }
         let ours = page.text.clone();
@@ -764,6 +839,7 @@ impl World {
             is_only_here: false,
             within_reach: Vec::new(),
             redo: None,
+            beside: Vec::new(),
         };
         let is_asking = page.is_asking;
         self.note_taken_in(side, &file);
@@ -1007,7 +1083,7 @@ fn steps(seed: u64) -> Vec<Step> {
             match random.below(100) {
                 0..=21 => Step::Write {
                     pen,
-                    how: random.below(8),
+                    how: random.below(9),
                     at: random.below(12),
                 },
                 22..=26 => Step::Undo(pen),
@@ -1083,14 +1159,15 @@ pub(super) fn number_from(name: &str, otherwise: u64) -> u64 {
 }
 
 /// The first seed that fails, and why, or how often it was joined and asked.
-fn first_failure(care: Care, seeds: Range<u64>) -> Result<[usize; 4], (u64, String)> {
-    let mut counts = [0; 4];
+fn first_failure(care: Care, seeds: Range<u64>) -> Result<[usize; 5], (u64, String)> {
+    let mut counts = [0; 5];
     for seed in seeds {
         let steps = steps(seed);
         let (world, failure) = run(care, seed, &steps);
         let more = [
             world.joined,
             world.asked,
+            world.asked_beside,
             world.never_seen,
             world.kept_silently,
         ];
@@ -1111,14 +1188,15 @@ fn nothing_is_lost_with_two_pens() {
     let first = number_from("TWO_PENS_SEED", 1);
     let seeds = first..first + number_from("TWO_PENS_RUNS", 2000);
     match first_failure(ALL, seeds.clone()) {
-        Ok([joined, asked, never_seen, kept_silently]) => {
+        Ok([joined, asked, beside, never_seen, kept_silently]) => {
             println!(
-                "two pens: seeds {seeds:?}, joined {joined} times, asked {asked} times; \
+                "two pens: seeds {seeds:?}, joined {joined} times, asked {asked} times and \
+                 {beside} times beside the paragraph; \
                  {never_seen} words of another program were gone before a page could see them; \
                  {kept_silently} versions were kept without a word"
             );
             assert!(
-                joined > 0 && asked > 0 && kept_silently > 0,
+                joined > 0 && asked > 0 && beside > 0 && kept_silently > 0,
                 "all of it has to happen"
             );
         }

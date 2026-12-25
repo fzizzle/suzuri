@@ -7,18 +7,22 @@
 //! lasts. Unlike a dialog it cannot take a keystroke meant for the text being typed.
 //!
 //! Changes in different blocks of a note need no answer: both are put on the page. What was
-//! written here is never taken out that way, as the other program may not have seen it.
+//! written here is never taken out that way, as the other program may not have seen it. Of a single
+//! paragraph that both have changed the page keeps its own, and asks beside it which one is to stay.
 
 mod ago;
 mod all_kept;
 mod arrivals;
+mod double_strokes;
 mod kept;
 mod strokes;
+mod two_versions;
 
 pub use kept::{OpenLast, ShowAll};
+pub use two_versions::{Keep, Show, Switch};
 
 use anyhow::{Context as _, Result};
-use arrivals::{Arrivals, Coming};
+use arrivals::{Arrivals, Coming, editors_of};
 use chrono::{DateTime, Local};
 use collections::{HashMap, HashSet};
 use editor::{Editor, MultiBufferOffset, SelectionEffects, scroll::Autoscroll};
@@ -37,9 +41,10 @@ use std::{
     time::{Duration, Instant},
 };
 use suzuri_kept::{
-    Kept, KeptVersions, Why,
-    join::{self, Base, Joined},
+    Asking, Kept, KeptVersions, Questions, Why,
+    join::{self, Apart, Base, Joined},
 };
+use two_versions::TwoVersions;
 use ui::prelude::*;
 use util::{ResultExt as _, rel_path::RelPath};
 use workspace::{
@@ -168,6 +173,8 @@ struct Note {
     path: Option<PathBuf>,
     /// What came from somewhere else and was not read yet, to be shown.
     arrivals: Option<Entity<Arrivals>>,
+    /// The paragraphs of which there are two versions.
+    two_versions: Option<Entity<TwoVersions>>,
     /// The student deleted it in this window.
     is_deleted_here: bool,
     /// Why what is on the page could not be kept, so that the answer was not carried out.
@@ -322,6 +329,10 @@ impl Keeper {
                 .as_ref()
                 .filter(|buffer| can_be_joined(buffer.read(cx)))
                 .map(|buffer| cx.new(|_| Arrivals::new(buffer, path.clone()))),
+            two_versions: buffer
+                .as_ref()
+                .filter(|buffer| can_be_joined(buffer.read(cx)))
+                .map(|buffer| cx.new(|_| TwoVersions::new(buffer, path.clone()))),
             is_deleted_here: false,
             refused: None,
             notice: None,
@@ -341,10 +352,18 @@ impl Keeper {
                 Arrivals::show(arrivals, cx);
             }
         }
+        if let Some(versions) = &note.two_versions
+            && !versions.read(cx).open().is_empty()
+        {
+            TwoVersions::show(versions, cx);
+        }
         if note.path != path {
             let old = std::mem::replace(&mut note.path, path.clone());
             if let Some(arrivals) = &note.arrivals {
                 arrivals.update(cx, |arrivals, _| arrivals.note_moved(path.clone()));
+            }
+            if let Some(versions) = &note.two_versions {
+                versions.update(cx, |versions, _| versions.note_moved(path.clone()));
             }
             if let Some((old, new)) = old.zip(path) {
                 KeptVersions::note_moved(old, new, cx);
@@ -378,6 +397,10 @@ impl Keeper {
         cx: &mut Context<Self>,
     ) -> Subscription {
         cx.subscribe_in(buffer, window, move |keeper, buffer, event, window, cx| {
+            let note = keeper.notes.get(&key);
+            if let Some(versions) = note.and_then(|note| note.two_versions.clone()) {
+                versions.update(cx, |versions, cx| versions.follow(event, cx));
+            }
             match event {
                 BufferEvent::Edited { .. } => {
                     keeper.check_note(key, window, cx);
@@ -874,8 +897,20 @@ async fn put_both_together(
     loop {
         let base = keeper.read_with(cx, |keeper, _| keeper.base(key))?;
         let versions = Versions::of(item, base, cx).await?;
-        let kept = versions.keep_page(cx).await?;
+        // Whoever has seen the line below the page has asked for both to be in the note.
+        let (versions, asked) = match is_told {
+            true => (versions, None),
+            false => versions.ask(cx).await,
+        };
+        let kept = match versions.keep_page(cx).await {
+            Ok(kept) => kept,
+            Err(error) => {
+                versions.did_not_ask(asked, cx).await;
+                return Err(error);
+            }
+        };
         if !versions.are_latest(cx).await {
+            versions.did_not_ask(asked, cx).await;
             continue;
         }
         let is_on_page = keeper.update_in(cx, |keeper, window, cx| {
@@ -891,9 +926,10 @@ async fn put_both_together(
             is_on_page
         })?;
         if is_on_page {
-            save(item, project, cx).await?;
+            versions.save(item, project, asked, cx).await?;
             return cx.update(|_, cx| versions.message(item, cx));
         }
+        versions.did_not_ask(asked, cx).await;
     }
 }
 
@@ -961,34 +997,40 @@ async fn look_at_change(
 
         if let Some(versions) = versions.filter(|versions| versions.can_be_joined) {
             // Once there is a question it stands until it is answered.
-            if is_at_rest && versions.joined.is_clean && !is_asked {
+            let (versions, asked) = match is_at_rest && !is_asked {
+                true => versions.ask(cx).await,
+                false => (versions, None),
+            };
+            if is_at_rest && !is_asked && (versions.joined.is_clean || asked.is_some()) {
                 let kept = match versions.keep_page(cx).await {
                     Ok(kept) => kept,
                     Err(error) => {
+                        versions.did_not_ask(asked, cx).await;
                         log::error!("two versions stay apart: {error:#}");
                         return Some(Notice::not_saved(&error));
                     }
                 };
                 if !versions.are_latest(cx).await {
+                    versions.did_not_ask(asked, cx).await;
                     continue;
                 }
-                let is_on_page = keeper
+                let not_on_page = keeper
                     .update_in(cx, |keeper, window, cx| {
                         let is_on_page = keeper.put_on_page(key, &versions, cx);
                         tell_all(kept, cx);
-                        if is_on_page {
-                            keeper.run(key, window, cx, async move |item, project, _, cx| {
-                                save(item.as_ref(), project, cx).await?;
-                                cx.update(|_, cx| versions.message(item.as_ref(), cx))
-                            });
+                        if !is_on_page {
+                            return Some((versions, asked));
                         }
-                        is_on_page
+                        keeper.run(key, window, cx, async move |item, project, _, cx| {
+                            versions.save(item.as_ref(), project, asked, cx).await?;
+                            cx.update(|_, cx| versions.message(item.as_ref(), cx))
+                        });
+                        None
                     })
                     .ok()?;
-                if is_on_page {
-                    return None;
-                }
+                let (versions, asked) = not_on_page?;
                 // Written on in the meantime.
+                versions.did_not_ask(asked, cx).await;
                 continue;
             }
             if let Some(kept) = versions.note_asked(cx).await.log_err() {
@@ -1071,6 +1113,10 @@ struct Versions {
     ours: Arc<str>,
     theirs: Arc<str>,
     joined: Joined,
+    /// If only a few paragraphs are the matter.
+    apart: Option<Apart>,
+    /// Those stay as they are here, and are asked about.
+    is_asking: bool,
     /// What makes the joined text of the page.
     edits: Vec<(Range<usize>, Arc<str>)>,
     /// The blocks that the page did not have.
@@ -1103,13 +1149,16 @@ impl Versions {
         let at = other.file.disk_state().mtime();
         let version = page.version().clone();
         let known = cx.update(|_, cx| kept::note_path(item, cx).zip(KeptVersions::store(cx)))?;
-        let (ours, theirs, joined, edits, new_in_other, is_from_here) = cx
+        let (ours, theirs, joined, apart, edits, new_in_other, is_from_here) = cx
             .background_spawn(async move {
                 let ours = page.text();
                 let theirs = other.text.to_string();
                 let saved = page.rope_for_version(&saved_version).to_string();
                 let base = base.as_ref().map(|read| Base { text: &saved, read });
                 let joined = join::join(base, &ours, &theirs);
+                let apart = base
+                    .filter(|_| !joined.is_clean)
+                    .and_then(|base| join::join_apart(base, &ours, &theirs));
                 let edits = text_diff(&ours, &joined.text);
                 let new_in_other = join::new_blocks(&ours, &theirs);
                 let is_from_here = match known {
@@ -1123,6 +1172,7 @@ impl Versions {
                     ours.into(),
                     theirs.into(),
                     joined,
+                    apart,
                     edits,
                     new_in_other,
                     is_from_here,
@@ -1138,10 +1188,86 @@ impl Versions {
             ours,
             theirs,
             joined,
+            apart,
+            is_asking: false,
             edits,
             new_in_other,
             is_from_here,
         })
+    }
+
+    /// Instead of the line below the page: what both have changed stays as it is here, and the other
+    /// version of it is written down. Resolves to what was asked before that. If it cannot be
+    /// written down, or is more than a few paragraphs, everything stays as it was.
+    async fn ask(mut self, cx: &mut AsyncWindowContext) -> (Self, Option<Questions>) {
+        let Some(apart) = self.apart.take() else {
+            return (self, None);
+        };
+        let known = cx.update(|_, cx| {
+            // There has to be a page that can show it.
+            let has_page = !editors_of(&self.buffer.downgrade(), cx).is_empty();
+            let known = self.note_path(cx).zip(KeptVersions::store(cx));
+            known.filter(|_| has_page)
+        });
+        let Some((note, (store, fs))) = known.ok().flatten() else {
+            return (self, None);
+        };
+        let (ours, theirs) = (self.ours.clone(), self.theirs.clone());
+        let written = self.at.map(|time| time.timestamp_for_user());
+        let ask = cx.background_spawn(async move {
+            let asking = Asking {
+                note: &note,
+                apart: &apart,
+                ours: &ours,
+                is_typed: true,
+                theirs: &theirs,
+                written,
+            };
+            let before = store.ask(fs.as_ref(), asking).await?;
+            let edits = text_diff(&ours, &apart.text);
+            anyhow::Ok((before, apart.text, edits))
+        });
+        match ask.await {
+            Ok((before, text, edits)) => {
+                self.joined.text = text;
+                self.is_asking = true;
+                self.edits = edits;
+                (self, Some(before))
+            }
+            Err(error) => {
+                log::error!("two versions of a paragraph stay apart: {error:#}");
+                (self, None)
+            }
+        }
+    }
+
+    /// The page, or its file, is not what it was when this was asked.
+    async fn did_not_ask(&self, asked: Option<Questions>, cx: &mut AsyncWindowContext) {
+        let Some(before) = asked else {
+            return;
+        };
+        let known = cx.update(|_, cx| self.note_path(cx).zip(KeptVersions::store(cx)));
+        if let Some((note, (store, fs))) = known.ok().flatten() {
+            let take_back = cx.background_spawn(async move {
+                let take_back = store.did_not_ask(fs.as_ref(), &note, &before);
+                take_back.await
+            });
+            take_back.await.log_err();
+        }
+    }
+
+    async fn save(
+        &self,
+        item: &dyn ItemHandle,
+        project: Entity<Project>,
+        asked: Option<Questions>,
+        cx: &mut AsyncWindowContext,
+    ) -> Result<()> {
+        let saved = save(item, project, cx).await;
+        if saved.is_err() {
+            self.did_not_ask(asked, cx).await;
+        }
+        saved
     }
 
     /// Whether the file is still the one that was read. Asked right before it is written over.
@@ -1220,6 +1346,11 @@ impl Versions {
             format!(
                 "“{name}” was also changed somewhere else. Both changes are on this page now. \
                  {undo} takes the other one out."
+            )
+        } else if self.is_asking {
+            format!(
+                "“{name}” was also changed somewhere else. That is on this page now, but for a \
+                 paragraph with two strokes beside it: there you choose. {undo} takes it out."
             )
         } else {
             format!(
