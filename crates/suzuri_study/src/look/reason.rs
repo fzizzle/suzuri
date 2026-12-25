@@ -10,7 +10,10 @@ use super::{
     leans::{Lit, is_within, on_screen, rows_of_text},
     *,
 };
-use crate::{moves::logical, names::letters_of};
+use crate::{
+    moves::logical,
+    names::{Passage, letters_of},
+};
 
 /// Less motion: when the reason fades in.
 const STILL: Range<f32> = 300.0..450.;
@@ -372,14 +375,16 @@ fn text_of_line(editor: &Entity<Editor>, line: u32, cx: &App) -> Vec<Bounds<Pixe
     rows.map(|row| row.words.bounds).collect()
 }
 
-/// The rows of text to the left and to the right of a formula, near the height of its `row`: where
-/// a page is set like a book, a reason stands there.
+/// What is written to the left and to the right of a formula, near the height of its `row`: where
+/// a page is set like a book, a reason stands there. A reason can be written over several lines of
+/// the note.
 pub(super) fn beside(
     editor: &Entity<Editor>,
     layout: &Page,
     row: RowPlace,
+    scale: f32,
     cx: &App,
-) -> Vec<Bounds<Pixels>> {
+) -> Vec<Passage> {
     let Some(drawn) = layout.formulas.get(row.formula) else {
         return Vec::new();
     };
@@ -387,31 +392,47 @@ pub(super) fn beside(
     let first = drawn.range.start.to_point(&snapshot).row;
     let last = drawn.range.end.to_point(&snapshot).row + 1;
     let near = first.saturating_sub(LINES)..(last + LINES).min(snapshot.max_point().row + 1);
-    near.filter(|line| !(first..last).contains(line))
-        .flat_map(|line| text_of_line(editor, line, cx))
-        .filter(|text| text.left() >= drawn.picture.right() || text.right() <= drawn.picture.left())
-        .collect()
+    let mut passages = Vec::<Passage>::new();
+    let mut line_before = None;
+    for line in near.filter(|line| !(first..last).contains(line)) {
+        let text = text_of_line(editor, line, cx)
+            .into_iter()
+            .filter(|text| {
+                text.left() >= drawn.picture.right() || text.right() <= drawn.picture.left()
+            })
+            .map(|text| on_screen(text, scale))
+            .collect::<Vec<_>>();
+        if text.is_empty() {
+            continue;
+        }
+        let goes_on = line_before.is_some_and(|before: u32| before + 1 == line);
+        match passages.last_mut().filter(|_| goes_on) {
+            Some(passage) => passage.0.extend(text),
+            None => passages.push(Passage(text)),
+        }
+        line_before = Some(line);
+    }
+    passages
 }
 
-/// Of the rows of text beside a formula, those that stand at the height of its `row`. They are
-/// not dimmed, or it would go through their letters. `left` is how much of the dimming is still on
-/// them.
+/// What is written at the height of the `row` is not dimmed, neither where the names leave it nor
+/// where they hide it, or the edge of the dimming would go through it. `left` is how much of that
+/// is still on it.
 pub(super) fn clear_beside(
-    beside: &[Bounds<f32>],
+    beside: &[Passage],
     row: Bounds<f32>,
     left: f32,
 ) -> impl Iterator<Item = Hole> {
-    let is_at_the_row = move |text: &&Bounds<f32>| {
-        let letters = letters_of(**text);
-        letters.top() < row.bottom() && letters.bottom() > row.top()
-    };
-    beside.iter().filter(is_at_the_row).map(move |text| Hole {
-        bounds: Bounds::from_corners(
-            text.origin.map(f32::floor),
-            text.bottom_right().map(f32::ceil),
-        ),
-        left,
-    })
+    let at_the_row = beside.iter().filter(move |text| text.is_at(row));
+    at_the_row
+        .filter_map(Passage::around)
+        .map(move |text| Hole {
+            bounds: Bounds::from_corners(
+                text.origin.map(f32::floor),
+                text.bottom_right().map(f32::ceil),
+            ),
+            left,
+        })
 }
 
 /// The lines of text and the rows of formulas near the two rows of a step.

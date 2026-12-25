@@ -21,7 +21,7 @@ use project::Project;
 use serde::{Deserialize, Serialize, de::IgnoredAny};
 use util::ResultExt as _;
 use workspace::Workspace;
-use worktree::Snapshot;
+use worktree::{Snapshot, Worktree};
 
 use crate::{
     course::Course,
@@ -247,23 +247,41 @@ impl CourseReader {
         }
     }
 
+    /// The folders that are shown, and each note that was opened by itself and is in none of them.
     fn snapshots(&self, cx: &App) -> Vec<Snapshot> {
         let Some(project) = self.project.upgrade() else {
             return Vec::new();
         };
-        let folders = project.read(cx).visible_worktrees(cx);
-        folders
-            .filter(|folder| folder.read(cx).root_dir().is_some())
+        let project = project.read(cx);
+        let mut snapshots = project
+            .visible_worktrees(cx)
+            .filter(|folder| !folder.read(cx).is_single_file())
             .map(|folder| folder.read(cx).snapshot())
-            .collect()
+            .collect::<Vec<_>>();
+        let alone = project
+            .worktrees(cx)
+            .map(|folder| folder.read(cx))
+            .filter(|folder| is_a_note_alone(folder))
+            .map(|folder| folder.snapshot())
+            .filter(|note| {
+                let mut folders = snapshots.iter();
+                !folders.any(|folder| note.abs_path().starts_with(folder.abs_path()))
+            })
+            .collect::<Vec<_>>();
+        snapshots.extend(alone);
+        snapshots
     }
 
     fn scans(&self, cx: &App) -> Vec<impl Future<Output = ()> + use<>> {
         let Some(project) = self.project.upgrade() else {
             return Vec::new();
         };
-        let folders = project.read(cx).visible_worktrees(cx);
+        let folders = project.read(cx).worktrees(cx);
         folders
+            .filter(|folder| {
+                let folder = folder.read(cx);
+                folder.is_visible() || is_a_note_alone(folder)
+            })
             .filter_map(|folder| Some(folder.read(cx).as_local()?.scan_complete()))
             .collect()
     }
@@ -478,14 +496,30 @@ async fn remove_kept_notes(fs: &dyn Fs) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// One file for the folders that are open together.
+/// A note opened by itself, the file and not the folder it is in. Suzuri's own files are none.
+fn is_a_note_alone(folder: &Worktree) -> bool {
+    let path = folder.abs_path();
+    folder.is_single_file()
+        && folder.is_local()
+        && is_note(&path)
+        && !path.starts_with(paths::data_dir())
+        && !path.starts_with(paths::config_dir())
+}
+
+fn is_alone(snapshot: &Snapshot) -> bool {
+    snapshot.root_entry().is_some_and(|entry| entry.is_file())
+}
+
+/// One file for the folders that are open together. Notes that are open beside them do not count.
 fn kept_in(snapshots: &[Snapshot]) -> Option<PathBuf> {
     use std::hash::{Hash as _, Hasher as _};
     if snapshots.is_empty() {
         return None;
     }
+    let has_folder = snapshots.iter().any(|snapshot| !is_alone(snapshot));
     let mut roots = snapshots
         .iter()
+        .filter(|snapshot| !has_folder || !is_alone(snapshot))
         .map(|snapshot| snapshot.abs_path().to_path_buf())
         .collect::<Vec<_>>();
     roots.sort();
@@ -496,14 +530,33 @@ fn kept_in(snapshots: &[Snapshot]) -> Option<PathBuf> {
 
 /// The files of a folder, without those that the project leaves out.
 fn files_in(snapshot: &Snapshot) -> impl Iterator<Item = &worktree::Entry> {
+    // Somebody who opened a note by itself means it, wherever it is.
+    let is_alone = is_alone(snapshot);
     snapshot
         .files(false, 0)
-        .filter(|entry| !entry.is_hidden && !entry.is_external)
+        .filter(move |entry| is_alone || !entry.is_hidden && !entry.is_external)
 }
 
 /// A note that is too long is found by its name only.
-fn is_read(entry: &worktree::Entry) -> bool {
-    entry.size <= LONGEST && is_note(Path::new(entry.path.as_unix_str()))
+fn is_read(snapshot: &Snapshot, entry: &worktree::Entry) -> bool {
+    entry.size <= LONGEST && is_note(&snapshot.absolutize(&entry.path))
+}
+
+/// The folder that is open, the way from there and the name. A note opened by itself has no way
+/// in the project: it is named after the folder it is in.
+fn place_of<'a>(
+    snapshot: &'a Snapshot,
+    entry: &'a worktree::Entry,
+) -> Option<(&'a Path, &'a str, &'a str)> {
+    if is_alone(snapshot) {
+        let path: &Path = snapshot.abs_path();
+        return Some((path.parent()?, "", path.file_name()?.to_str()?));
+    }
+    Some((
+        snapshot.abs_path(),
+        folder_of(entry),
+        entry.path.file_name()?,
+    ))
 }
 
 fn folder_of(entry: &worktree::Entry) -> &str {
@@ -521,7 +574,7 @@ fn names_in(snapshots: &[Snapshot], before: u64) -> Option<(u64, Files)> {
     for snapshot in snapshots {
         snapshot.abs_path().hash(&mut hasher);
         for entry in files_in(snapshot) {
-            (entry.path.as_unix_str(), is_read(entry)).hash(&mut hasher);
+            (entry.path.as_unix_str(), is_read(snapshot, entry)).hash(&mut hasher);
         }
     }
     let sum = hasher.finish();
@@ -530,11 +583,12 @@ fn names_in(snapshots: &[Snapshot], before: u64) -> Option<(u64, Files)> {
     }
     let entries = snapshots.iter().flat_map(|snapshot| {
         files_in(snapshot).filter_map(|entry| {
+            let (root, folder, name) = place_of(snapshot, entry)?;
             Some(Entry {
-                root: snapshot.abs_path(),
-                folder: folder_of(entry),
-                name: entry.path.file_name()?,
-                is_note: is_read(entry),
+                root,
+                folder,
+                name,
+                is_note: is_read(snapshot, entry),
             })
         })
     });
@@ -544,7 +598,7 @@ fn names_in(snapshots: &[Snapshot], before: u64) -> Option<(u64, Files)> {
 fn notes_in(snapshots: &[Snapshot]) -> Vec<File> {
     let mut files = Vec::new();
     for snapshot in snapshots {
-        for entry in files_in(snapshot).filter(|entry| is_read(entry)) {
+        for entry in files_in(snapshot).filter(|entry| is_read(snapshot, entry)) {
             files.push(File {
                 path: snapshot.absolutize(&entry.path).into(),
                 folder: folder_of(entry).to_string(),

@@ -13,12 +13,16 @@ use markdown_live_preview::{
 };
 use project::Project;
 use settings::SettingsStore;
+use suzuri_clock::AnExam;
 use text::Point as TextPoint;
 use util::path;
 use workspace::{AppState, MultiWorkspace};
 
 use super::*;
 use crate::{Open, invented::NOTES};
+
+#[path = "alone_tests.rs"]
+mod alone;
 
 const NOTE: &str = "# Kiln\n\nThe wall of the kiln has two layers.\n\nOne is of brick, and the \
     other one of wool.\n\nThe flux goes through both.\n\nNothing is stored between them.\n\nThe \
@@ -44,6 +48,23 @@ struct Desk {
 
 impl Desk {
     async fn new(cx: &mut TestAppContext) -> (Self, &mut VisualTestContext) {
+        Self::with_opened(path!("/course"), cx, |_| {}).await
+    }
+
+    /// `begin` starts crates that have to be there before the workspace is.
+    async fn with(
+        cx: &mut TestAppContext,
+        begin: impl FnOnce(&mut App),
+    ) -> (Self, &mut VisualTestContext) {
+        Self::with_opened(path!("/course"), cx, begin).await
+    }
+
+    /// The window has `opened`, the folder with the notes or one of them by itself.
+    async fn with_opened<'a>(
+        opened: &str,
+        cx: &'a mut TestAppContext,
+        begin: impl FnOnce(&mut App),
+    ) -> (Self, &'a mut VisualTestContext) {
         let app_state = cx.update(|cx| {
             zlog::init_test();
             let settings = SettingsStore::test(cx);
@@ -61,6 +82,7 @@ impl Desk {
             markdown_live_preview::init(cx);
             image_viewer::init(cx);
             crate::init(cx);
+            begin(cx);
             let keys = settings::KeymapFile::load_asset_allow_partial_failure(
                 settings::DEFAULT_KEYMAP_PATH,
                 cx,
@@ -84,7 +106,7 @@ impl Desk {
                 .insert_file(path.join(format!("{name}.md")), text.into())
                 .await;
         }
-        let project = Project::test(file_system.clone(), [path!("/course").as_ref()], cx).await;
+        let project = Project::test(file_system.clone(), [opened.as_ref()], cx).await;
         project.read_with(cx, |project, _| {
             project.languages().add(language::markdown_lang());
             project.languages().add(Arc::new(Language::new(
@@ -403,8 +425,7 @@ async fn test_wishes_there_and_back(cx: &mut TestAppContext) {
     assert!(settings.contains("column_width"));
 }
 
-// They stand in for actions of other crates that this crate does not depend on.
-gpui::actions!(clock, [AnExam]);
+// It stands in for an action of a crate that this crate does not depend on.
 gpui::actions!(lamp, [TheLamp]);
 
 #[gpui::test]
@@ -1608,7 +1629,7 @@ async fn test_one_enter_makes_no_note_of_a_wish_or_a_heading(cx: &mut TestAppCon
         desk.open_note(cx).await;
     }
 
-    // A note from outside the folder is not among what was read, and neither are its headings.
+    // The headings of a note from outside the folder are found as well.
     let outside = path!("/elsewhere/Loose.md");
     desk.file_system
         .create_dir(Path::new(path!("/elsewhere")))
@@ -1620,12 +1641,10 @@ async fn test_one_enter_makes_no_note_of_a_wish_or_a_heading(cx: &mut TestAppCon
         .await;
     open_at(&desk, outside, cx).await;
     for typed in ["zanzibar", "zanzibar ket"] {
-        assert_eq!(ask(&desk, typed, cx), [format!("new: {typed}")]);
-        assert!(desk.foot(cx).ends_with("↓ to begin a new note."));
+        assert_eq!(ask(&desk, typed, cx), ["Loose"]);
         press("enter", cx);
         wait(1000, cx);
-        assert!(desk.line(cx).is_some() && !is_made(&desk, typed).await);
-        close(cx);
+        assert!(desk.line(cx).is_none() && !is_made(&desk, typed).await);
     }
 
     // What is no wish and no heading is begun by one Enter, as before.
@@ -1754,5 +1773,148 @@ async fn test_a_long_note_name_as_a_row_is_shortened(cx: &mut TestAppContext) {
             "{typed:?}: {shown}"
         );
         close(cx);
+    }
+}
+
+/// A note with a step of an exercise, a question for an exam, and room for a sheet.
+const WORKBOOK: &str = "\
+# A copper rod
+
+## Question 1
+
+It is $2\\,\\text{m}$ long. How warm is its middle?
+
+**Step 1, balance a slice.** It is pelican the flow in, less the flow out.
+
+$$q = 14x + 91$$
+
+**Step 2, let it shrink.** It is a walrus derivative.
+
+## Tortoise ends
+
+Is the left one cold?
+
+> [!success]- Solution
+> It is a narwhal at zero.
+";
+const WORKBOOK_PATH: &str = path!("/course/Workbook.md");
+
+/// The workbook as it is read, with the crates that cover a note.
+async fn workbook(cx: &mut TestAppContext) -> (Desk, Entity<Editor>, &mut VisualTestContext) {
+    let (desk, cx) = Desk::with(cx, |cx| {
+        cx.set_global(db::AppDatabase::test_new());
+        suzuri_clock::init(cx);
+        suzuri_paper::init(cx);
+        suzuri_lines::init(cx);
+    })
+    .await;
+    desk.file_system
+        .insert_file(Path::new(WORKBOOK_PATH), WORKBOOK.into())
+        .await;
+    wait(3000, cx);
+    let note = open_at(&desk, WORKBOOK_PATH, cx).await;
+    cx.dispatch_action(ToggleReadingMode);
+    wait(600, cx);
+    (desk, note, cx)
+}
+
+/// What `typed` finds, and then the line is closed.
+fn asked(desk: &Desk, typed: &str, cx: &mut VisualTestContext) -> Vec<String> {
+    let found = ask(desk, typed, cx);
+    close(cx);
+    found
+}
+
+fn has_note(found: &[String]) -> bool {
+    found.iter().any(|name| name == "Workbook")
+}
+
+#[gpui::test]
+async fn test_nothing_under_a_sheet_is_found(cx: &mut TestAppContext) {
+    let (desk, note, cx) = workbook(cx).await;
+    assert!(has_note(&asked(&desk, "walrus", cx)));
+    assert!(has_note(&asked(&desk, "tortoise", cx)));
+
+    note.update_in(cx, |note, window, cx| {
+        let snapshot = note.buffer().read(cx).snapshot(cx);
+        let below = snapshot.text().find("It is $2").expect("the question");
+        let below = snapshot.anchor_before(MultiBufferOffset(below));
+        markdown_live_preview::lay_sheet(note, below, window, cx);
+    });
+    wait(600, cx);
+    for typed in ["walrus", "tortoise", "narwhal"] {
+        assert_eq!(asked(&desk, typed, cx), [format!("new: {typed}")]);
+    }
+    assert_eq!(
+        asked(&desk, "copper rod", cx).first().map(String::as_str),
+        Some("Workbook")
+    );
+
+    // The sheet moves on while the line is open: what shows is found, and no more than that.
+    assert!(!has_note(&ask(&desk, "tortoise", cx)));
+    note.update_in(cx, |note, window, cx| {
+        for _ in 0..12 {
+            if covered_from(note, cx).is_none() {
+                break;
+            }
+            markdown_live_preview::uncover_next(note, window, cx);
+            if let Some(from) = covered_from(note, cx)
+                && from.row > 13
+            {
+                break;
+            }
+        }
+    });
+    wait(1500, cx);
+    assert!(
+        has_note(&desk.found(cx)),
+        "the heading is out: {:?}",
+        desk.found(cx)
+    );
+    close(cx);
+
+    // In another pane, or behind another note, a sheet counts as much.
+    note.update_in(cx, |note, window, cx| {
+        markdown_live_preview::uncover_below(note, window, cx);
+        let snapshot = note.buffer().read(cx).snapshot(cx);
+        let below = snapshot.text().find("It is $2").expect("the question");
+        let below = snapshot.anchor_before(MultiBufferOffset(below));
+        markdown_live_preview::lay_sheet(note, below, window, cx);
+    });
+    wait(300, cx);
+    desk.open_note(cx).await;
+    assert!(!has_note(&asked(&desk, "walrus", cx)));
+}
+
+#[gpui::test]
+async fn test_nothing_under_paper_is_found(cx: &mut TestAppContext) {
+    let (desk, note, cx) = workbook(cx).await;
+    assert!(has_note(&asked(&desk, "pelican", cx)));
+    cx.dispatch_action(suzuri_paper::CoverThisStep);
+    wait(600, cx);
+    assert!(note.read_with(cx, |note, _| is_partly_off_page(note)));
+    assert_eq!(asked(&desk, "pelican", cx), ["new: pelican"]);
+    let found = ask(&desk, "tortoise", cx);
+    assert_eq!(
+        found.first().map(String::as_str),
+        Some("Workbook"),
+        "{found:?}"
+    );
+    press("enter", cx);
+    wait(2000, cx);
+    assert!(from_cursor(&note, cx).starts_with("## Tortoise ends"));
+}
+
+#[gpui::test]
+async fn test_nothing_off_the_page_of_an_exam_is_found(cx: &mut TestAppContext) {
+    let (desk, note, cx) = workbook(cx).await;
+    cx.dispatch_action(AnExam);
+    wait(600, cx);
+    press("enter", cx);
+    wait(1500, cx);
+    assert!(note.read_with(cx, |note, _| suzuri_clock::is_under_way(note)));
+    for typed in ["narwhal", "walrus"] {
+        let found = asked(&desk, typed, cx);
+        assert!(!has_note(&found), "{typed}: {found:?}");
     }
 }

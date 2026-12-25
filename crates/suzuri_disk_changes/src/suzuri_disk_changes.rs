@@ -86,7 +86,7 @@ fn watch_notes(cx: &mut App) {
             workspace.register_action_renderer(move |div, workspace, _, cx| {
                 let Some(item) = workspace.active_item(cx).filter(|item| {
                     note_buffer(item.as_ref(), cx)
-                        .is_some_and(|buffer| can_be_joined(buffer.read(cx)))
+                        .is_some_and(|buffer| can_be_joined(buffer.read(cx), cx))
                 }) else {
                     return div;
                 };
@@ -120,7 +120,7 @@ struct WhileClosing(WeakEntity<Keeper>);
 
 impl KeepsBoth for WhileClosing {
     fn can_keep_both(&self, item: &dyn ItemHandle, cx: &App) -> bool {
-        note_buffer(item, cx).is_some_and(|buffer| can_be_joined(buffer.read(cx)))
+        note_buffer(item, cx).is_some_and(|buffer| can_be_joined(buffer.read(cx), cx))
     }
 
     fn keep_both(
@@ -317,7 +317,7 @@ impl Keeper {
             base_is_known: false,
             read: buffer.as_ref().map_or_else(Default::default, |buffer| {
                 let buffer = buffer.read(cx);
-                let text = can_be_joined(buffer)
+                let text = can_be_joined(buffer, cx)
                     .then(|| buffer.rope_for_version(buffer.saved_version()).to_string());
                 Arc::new(join::blocks(&text.unwrap_or_default()))
             }),
@@ -328,11 +328,11 @@ impl Keeper {
             path: path.clone(),
             arrivals: buffer
                 .as_ref()
-                .filter(|buffer| can_be_joined(buffer.read(cx)))
+                .filter(|buffer| can_be_joined(buffer.read(cx), cx))
                 .map(|buffer| cx.new(|_| Arrivals::new(buffer, path.clone()))),
             two_versions: buffer
                 .as_ref()
-                .filter(|buffer| can_be_joined(buffer.read(cx)))
+                .filter(|buffer| can_be_joined(buffer.read(cx), cx))
                 .map(|buffer| cx.new(|_| TwoVersions::new(buffer, path.clone()))),
             is_deleted_here: false,
             refused: None,
@@ -492,7 +492,7 @@ impl Keeper {
         if !is_in_step(buffer) {
             return;
         }
-        let page = can_be_joined(buffer).then(|| buffer.text_snapshot());
+        let page = can_be_joined(buffer, cx).then(|| buffer.text_snapshot());
         if let Some(Notice::NotTakenIn { .. }) = note.notice {
             self.withdraw_notice(key, cx);
         }
@@ -1144,11 +1144,11 @@ impl Versions {
             anyhow::Ok((buffer, load))
         })??;
         let other = load.await?;
-        let (page, saved_version, can_be_joined) = buffer.read_with(cx, |buffer, _| {
+        let (page, saved_version, can_be_joined) = buffer.read_with(cx, |buffer, cx| {
             (
                 buffer.text_snapshot(),
                 buffer.saved_version().clone(),
-                can_be_joined(buffer) && buffer.encoding() == other.encoding,
+                can_be_joined(buffer, cx) && buffer.encoding() == other.encoding,
             )
         });
         let at = other.file.disk_state().mtime();
@@ -1456,7 +1456,7 @@ fn trouble(item: &dyn ItemHandle, cx: &App) -> Option<Trouble> {
         }
         state => {
             // It has no entry in the project yet, which autosave asks for.
-            let is_new_note = state == DiskState::New && can_be_joined(buffer);
+            let is_new_note = state == DiskState::New && can_be_joined(buffer, cx);
             ((is_new_note || item.can_autosave(cx)) && autosave_delay(item, cx).is_some())
                 .then_some(Trouble::Unsaved)
         }
@@ -1480,14 +1480,14 @@ fn is_in_step(buffer: &Buffer) -> bool {
     mtime.is_some() && mtime == buffer.saved_mtime() && !buffer.has_conflict()
 }
 
-fn can_be_joined(buffer: &Buffer) -> bool {
-    buffer
-        .file()
-        .is_some_and(|file| file.is_local() && is_markdown(file.path()))
+fn can_be_joined(buffer: &Buffer, cx: &App) -> bool {
+    buffer.file().is_some_and(|file| file.is_local()) && is_markdown(buffer, cx)
 }
 
-fn is_markdown(path: &RelPath) -> bool {
-    path.extension().is_some_and(|extension| {
+/// By the name of the file: the path in the project of a note that was opened by itself is empty.
+fn is_markdown(buffer: &Buffer, cx: &App) -> bool {
+    let name = buffer.file().map(|file| Path::new(file.file_name(cx)));
+    name.and_then(Path::extension).is_some_and(|extension| {
         extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("markdown")
     })
 }
@@ -1579,8 +1579,8 @@ impl Keeper {
         let (key, message, answers) = match in_front.and_then(|key| Some((key, told(&key)?))) {
             Some((key, notice)) => {
                 let is_note = self.notes[&key].item.upgrade().is_some_and(|item| {
-                    let path = item.project_path(cx);
-                    path.is_some_and(|path| is_markdown(&path.path))
+                    note_buffer(item.as_ref(), cx)
+                        .is_some_and(|buffer| is_markdown(buffer.read(cx), cx))
                 });
                 let mut message = notice.message(if is_note { "note" } else { "file" });
                 match others.len() {

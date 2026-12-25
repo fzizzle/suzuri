@@ -41,12 +41,15 @@ pub const LEADER_UPDATE_THROTTLE: Duration = Duration::from_millis(200);
 const NOTE_UNSAVED_AT_MOST: Duration = Duration::from_secs(5);
 
 fn is_note(item: &dyn ItemHandle, cx: &App) -> bool {
-    item.project_path(cx)
-        .and_then(|path| {
-            let extension = path.path.extension()?;
-            Some(extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("study"))
-        })
-        .unwrap_or(false)
+    let Some(path) = item.project_path(cx) else {
+        return false;
+    };
+    // The path in the project of a note that was opened by itself is empty.
+    let alone = path.path.is_empty().then(|| item.suggested_filename(cx));
+    let name = alone.as_deref().unwrap_or(path.path.as_unix_str());
+    Path::new(name).extension().is_some_and(|extension| {
+        extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("study")
+    })
 }
 
 #[derive(Clone, Copy, Debug)]

@@ -333,6 +333,84 @@ A board on its edge bends far less than the same board laid flat, although it is
         "d  the second share"
     ], "rows": []}"#;
 
+    /// Reasons of two and of three lines beside a row, the last one with no room for it.
+    const REASONS: &str = r"# A shelf between two walls
+
+**Step 1, share the load.** Neither bracket is nearer to the books, so each carries one half of it:
+
+$$
+R = \frac{\frac{qL}{2}}{1 + \frac{c}{d}}
+$$
+
+**Step 2, let them sink.** Both ends give way a little, the one on the softer wall more than the other, and the board takes that from the load:
+
+$$
+R = \frac{\frac{q L}{k} + \frac{s t}{u}}{1 + \frac{c}{d}}
+$$
+
+A board on its edge bends far less than the same board laid flat, although it is no heavier.
+";
+
+    const REASONS_NAMES: &str = r#"{"study": 1, "list": [
+        "R  what each bracket carries",
+        "q  load on each metre of shelf  value: $0.3\\,\\text{kN/m}$",
+        "L  length between the brackets  value: $1.2\\,\\text{m}$",
+        "k  how stiff the wall is",
+        "s  how far it sinks",
+        "t  how long it lies there",
+        "u  what the winter adds",
+        "c  the first share",
+        "d  the second share"
+    ], "rows": []}"#;
+
+    /// Coloured boxes over a row and under it.
+    const BOXES: &str = r"# A shelf between two walls
+
+The shelf lies on two brackets, one at each wall.
+
+> [!tip] Over the row
+> Neither bracket is nearer to the books than the other. They push back from below, and each of them takes one half of it.
+
+$$
+R = \frac{qL}{2}
+$$
+
+> [!warning] Under the row
+> Only while there are as many books on each metre.
+>
+> So look at the books first.
+
+And that is all.
+";
+
+    /// Rows close to each other, with marks over their signs.
+    const DOTS: &str = r"# A board that swings
+
+It sinks and comes back, and each row says how fast that goes:
+
+$$
+\begin{aligned}
+w &= \frac{a}{b} \\
+\ddot{w} &= \frac{\dot{\bar{p}}'}{\underline{h}_j} + \hat{y}'' + \dot{\Theta} \\
+\dot{v} &= \frac{\bar{c}}{\dot{d}} + \vec{y}
+\end{aligned}
+$$
+
+After a while it lies still.
+";
+
+    const DOTS_NAMES: &str = r#"{"study": 1, "list": [
+        "w  how far it sinks",
+        "a  the first part",
+        "b  the second part",
+        "\\ddot{w}  how fast its speed changes",
+        "\\dot{\\bar{p}}'  what the books do",
+        "\\dot{\\Theta}  how fast it turns",
+        "\\dot{v}  what is left of it",
+        "\\bar{c}  the first share",
+        "\\dot{d}  the second share"
+    ], "rows": []}"#;
+
     const SHELF_ROWS: [&str; 4] = ["shelf", "section", "sinks", "shares"];
 
     type Look = (&'static str, usize, &'static [(u64, bool)]);
@@ -577,8 +655,8 @@ $$
         Ok(())
     }
 
-    /// The names of fractions, where there is room over them, where there is none, and beside a
-    /// reason.
+    /// The names of fractions, where there is room over them, where there is none, beside a reason,
+    /// between coloured boxes and in a chosen row.
     fn shelf(theme: &'static str, width: f32, folder: &Path, file: &str) -> Result<()> {
         let mut rows = Vec::new();
         for (note, names) in [
@@ -592,6 +670,28 @@ $$
             }
         }
         sheet(&rows).save(folder.join(format!("fractions-{file}.png")))?;
+
+        let mut rows = Vec::new();
+        for (note, study, names) in [
+            (
+                REASONS,
+                REASONS_NAMES,
+                ["two-lines", "three-lines"].as_slice(),
+            ),
+            (BOXES, SHELF_NAMES, &["boxes"]),
+        ] {
+            let mut desk = Desk::open(theme, width, note, study, folder)?;
+            for (formula, name) in names.iter().enumerate() {
+                rows.push(desk.named(width, formula, name, folder, file)?);
+            }
+        }
+        sheet(&rows).save(folder.join(format!("beside-{file}.png")))?;
+
+        let mut desk = Desk::open(theme, width, DOTS, DOTS_NAMES, folder)?;
+        let rows = (0..3)
+            .map(|row| desk.chosen(row, folder, file))
+            .collect::<Result<Vec<_>>>()?;
+        sheet(&rows).save(folder.join(format!("chosen-{file}.png")))?;
         Ok(())
     }
 
@@ -905,6 +1005,50 @@ $$
             )?;
             self.send(KeyUpEvent { keystroke: tab }.to_platform_input())?;
             self.frame()
+        }
+
+        /// A row that is chosen with a click: the line beside it, its names while Space is held,
+        /// after Tab, and both once Space is let go.
+        fn chosen(&mut self, row: usize, folder: &Path, theme: &str) -> Result<RgbaImage> {
+            let at = self.place_of(&At::Formula(0, row))?;
+            let all = self.place_of(&At::Formula(0, usize::MAX))?;
+            self.click(at.center())?;
+            let crop = |shot: &RgbaImage| {
+                let side = |value: Pixels| (value.as_f32().max(0.) * 2.) as u32;
+                let (left, top) = (side(all.left() - px(200.)), side(all.top() - px(120.)));
+                let right = side(all.right() + px(200.)).min(shot.width());
+                let bottom = side(all.bottom() + px(120.)).min(shot.height());
+                imageops::crop_imm(shot, left, top, right - left, bottom - top).to_image()
+            };
+            let page = self.shot()?;
+            let mut stills = vec![crop(&page)];
+            self.space(true)?;
+            self.wait(180)?;
+            for time in [48, 160, 1600] {
+                for _ in 0..time / 16 {
+                    self.wait(16)?;
+                }
+                stills.push(crop(&self.shot()?));
+            }
+            self.tab()?;
+            for _ in 0..40 {
+                self.wait(16)?;
+            }
+            stills.push(crop(&self.shot()?));
+            self.space(false)?;
+            for time in [48, 64, 400] {
+                for _ in 0..time / 16 {
+                    self.wait(16)?;
+                }
+                stills.push(crop(&self.shot()?));
+            }
+            let after = self.shot()?;
+            let pixels = after.pixels().zip(page.pixels());
+            let differs = pixels.filter(|(a, b)| a != b).count();
+            println!("{theme} row {row}: after letting go the screen differs in {differs} pixels");
+            let sheet = sheet(&stills);
+            sheet.save(folder.join(format!("{theme}-chosen-{row}.png")))?;
+            Ok(sheet)
         }
 
         /// The names of one formula, moment by moment.

@@ -70,7 +70,8 @@ pub(crate) fn open_diagram_in_tab(
                 .as_singleton()
                 .and_then(|buffer| {
                     let file = buffer.read(cx).file()?;
-                    Some(file.path().file_stem()?.to_string())
+                    let name = Path::new(file.file_name(cx)).file_stem()?;
+                    Some(name.to_string_lossy().into_owned())
                 })
                 .unwrap_or_else(|| "Untitled".to_string());
             Some((editor.workspace()?, editor.project()?.clone(), note_name))

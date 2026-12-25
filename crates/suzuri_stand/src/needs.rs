@@ -122,6 +122,8 @@ struct Signs {
     /// What stands alone to the left of an equals sign in the result, with the
     /// piece it is in.
     found: Vec<(usize, usize)>,
+    /// A formula of the step has a number put in.
+    puts_numbers: bool,
 }
 
 impl Signs {
@@ -129,11 +131,13 @@ impl Signs {
         let mut signs = Self {
             used: Vec::new(),
             found: Vec::new(),
+            puts_numbers: false,
         };
         for formula in &study.formulas {
             if !step.range.contains(&formula.range.start) {
                 continue;
             }
+            signs.puts_numbers |= has_a_number(&formula.source);
             let piece = piece_at(step, formula.range.start);
             for row in &formula.rows {
                 let left = left_sign(row, &formula.source, |range| formula.in_source(range));
@@ -150,6 +154,97 @@ impl Signs {
     fn finds(&self, sign: usize) -> bool {
         self.found.iter().any(|(found, _)| *found == sign)
     }
+}
+
+/// Whether `latex` puts a number in: one with two digits or more or a point in it, or with a
+/// unit or a mark of degrees or percent behind it. A power, a counter under a sign and a factor
+/// as in a half are not such numbers.
+fn has_a_number(latex: &str) -> bool {
+    let mut rest = latex;
+    while let Some(character) = rest.chars().next() {
+        if character == '_' || character == '^' {
+            rest = after_one(&rest[1..]);
+        } else if character.is_ascii_digit() {
+            let mut digits = 0;
+            loop {
+                let digit = |text: &str| text.starts_with(|next: char| next.is_ascii_digit());
+                if digit(rest) {
+                    digits += 1;
+                    rest = &rest[1..];
+                    continue;
+                }
+                // A point, a comma, or the space between thousands.
+                let after = [".", "{,}", ",", r"\,"]
+                    .into_iter()
+                    .filter_map(|mark| rest.strip_prefix(mark))
+                    .find(|after| digit(after));
+                match after {
+                    Some(after) => {
+                        digits += 1;
+                        rest = after;
+                    }
+                    None => break,
+                }
+            }
+            if digits > 1 || has_unit(rest) {
+                return true;
+            }
+        } else if character == '\\' {
+            // A command, whose name may not be read as anything else.
+            let name = rest[1..]
+                .find(|next: char| !next.is_ascii_alphabetic())
+                .unwrap_or(rest.len() - 1);
+            let name = name.max(rest[1..].chars().next().map_or(0, char::len_utf8));
+            rest = &rest[1 + name..];
+        } else {
+            rest = &rest[character.len_utf8()..];
+        }
+    }
+    false
+}
+
+/// What follows the one thing that a `^` or a `_` is for.
+fn after_one(latex: &str) -> &str {
+    let latex = latex.trim_start();
+    if latex.starts_with('{') {
+        let mut open = 0;
+        for (at, character) in latex.char_indices() {
+            match character {
+                '{' => open += 1,
+                '}' => open -= 1,
+                _ => {}
+            }
+            if open == 0 {
+                return &latex[at + 1..];
+            }
+        }
+        return "";
+    }
+    if let Some(command) = latex.strip_prefix('\\') {
+        return command.trim_start_matches(|next: char| next.is_ascii_alphabetic());
+    }
+    let mut characters = latex.chars();
+    characters.next();
+    characters.as_str()
+}
+
+fn has_unit(after_a_number: &str) -> bool {
+    let mut rest = after_a_number;
+    let spaces = [r"\,", r"\;", r"\:", r"\ ", "~", " "];
+    while let Some(after) = spaces.iter().find_map(|space| rest.strip_prefix(space)) {
+        rest = after;
+    }
+    if [r"\%", "°", r"^\circ", r"^{\circ}", r"\degree"]
+        .iter()
+        .any(|mark| rest.starts_with(mark))
+    {
+        return true;
+    }
+    let words = [r"\text{", r"\mathrm{"]
+        .iter()
+        .find_map(|command| rest.strip_prefix(command));
+    // Words that go on after a number begin with a space, and a `d` is that of an integral.
+    words.is_some_and(|words| !words.starts_with(' ') && !words.starts_with("d}"))
 }
 
 /// The sign that a row says the value of: `N` in "N(x) = …" and not in "N + P = 0".
@@ -512,8 +607,12 @@ fn signs_before(exercise: &Exercise, step: usize, signs: &[Signs]) -> Vec<Need> 
         .collect()
 }
 
-/// The signs with a value that no step has to find.
+/// The signs with a value that no step has to find, where the step puts numbers in. A step
+/// that works in letters has no use for them.
 fn given(step: usize, signs: &[Signs], study: &Study) -> Option<Need> {
+    if !signs[step].puts_numbers {
+        return None;
+    }
     let mut entries = signs[step].used.clone();
     entries.sort_unstable();
     entries.dedup();

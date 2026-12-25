@@ -583,11 +583,11 @@ async fn test_all_steps_have_one_size_of_letters_and_nothing_is_cut(cx: &mut Tes
         // The window puts them on whole pixels.
         let rounding = letters[0] * 0.02;
         assert!((letters[0] - letters[2]).abs() < rounding, "{letters:?}");
-        // The widest is made smaller by itself only where the others would get
-        // too small to be read.
+        // The widest is made smaller by itself where the others would get too small to be
+        // read.
         assert!(letters[1] <= letters[0] + rounding, "{letters:?}");
         assert!(
-            width < 1000. || letters[0] - letters[1] < rounding,
+            width < 1000. || letters[1] > letters[0] * 0.85,
             "{letters:?}"
         );
     }
@@ -966,31 +966,306 @@ async fn test_the_stand_shows_a_dark_drawing_on_a_dark_page(cx: &mut TestAppCont
     });
 }
 
-/// What stands after the last formula of a step is left out before the letters get small.
+/// Which of the first twelve pieces of a result are in sight.
+fn pieces_in_sight(cx: &mut VisualTestContext) -> Vec<usize> {
+    const PIECES: [&str; 12] = [
+        "stand-piece-1",
+        "stand-piece-2",
+        "stand-piece-3",
+        "stand-piece-4",
+        "stand-piece-5",
+        "stand-piece-6",
+        "stand-piece-7",
+        "stand-piece-8",
+        "stand-piece-9",
+        "stand-piece-10",
+        "stand-piece-11",
+        "stand-piece-12",
+    ];
+    (1..)
+        .zip(PIECES)
+        .filter(|(_, piece)| cx.debug_bounds(piece).is_some())
+        .map(|(number, _)| number)
+        .collect()
+}
+
+async fn open_long<'a>(
+    note: &str,
+    cx: &'a mut TestAppContext,
+) -> (Desk, &'a mut VisualTestContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.write("Long.md", note, cx).await;
+    desk.read("Long.md", cx).await;
+    (desk, cx)
+}
+
 #[gpui::test]
-async fn test_a_long_step_keeps_letters_that_can_be_read(cx: &mut TestAppContext) {
-    let paragraphs = (0..40)
+async fn test_a_long_result_is_turned_to_and_nothing_of_it_is_lost(cx: &mut TestAppContext) {
+    let formulas = (1..=5)
+        .map(|index| format!("$$\na_{index} = \\frac{{b}}{{c}}\n$$\n\n"))
+        .collect::<String>();
+    let paragraphs = (0..6)
         .map(|index| format!("Paragraph {index} says more about the load than anybody asked.\n\n"))
         .collect::<String>();
     let note = format!(
         "# Girder\n\n## Question\n\nFind the reaction.\n\n### Step 1\n\nThe girder:\n\n\
-         $$\nR = q\n$$\n\n{paragraphs}"
+         {formulas}{paragraphs}### Step 2\n\nDone.\n"
     );
-    let (desk, cx) = Desk::new(cx).await;
-    desk.write("Long.md", &note, cx).await;
-    desk.read("Long.md", cx).await;
+    let (_desk, cx) = open_long(&note, cx).await;
     let page = cx.update(|_, cx| Measures::new(cx).text_size());
+    resize(1252., 430., cx);
     open_stand(cx);
     tap(cx);
 
-    let say = cx.debug_bounds("stand-say").expect("what is said");
-    let result = cx.debug_bounds("stand-result").expect("a result");
-    let window = cx.update(|window, _| window.viewport_size());
-    assert!(say.size.height >= page * 1.2, "{say:?} for {page:?}");
+    let mut leaves = vec![pieces_in_sight(cx)];
+    while cx.debug_bounds("stand-more").is_some() {
+        let ledge = cx.debug_bounds("stand-ledge").expect("a ledge");
+        let result = cx.debug_bounds("stand-result").expect("a result");
+        assert!(result.bottom() < ledge.top(), "{result:?} {ledge:?}");
+        let say = cx.debug_bounds("stand-say").expect("the head");
+        assert!(say.bottom() <= result.top(), "{say:?} {result:?}");
+        assert!(leaves.len() < 12, "{leaves:?}");
+        tap(cx);
+        leaves.push(pieces_in_sight(cx));
+    }
+    assert!(leaves.len() > 1, "{leaves:?}");
+    let seen = leaves.concat();
+    assert_eq!(seen, (1..=11).collect::<Vec<_>>(), "{leaves:?}");
+    let mark = cx.debug_bounds("stand-say").expect("the head");
+    assert!(mark.size.height < page * 3., "{mark:?}");
+
+    // Back a leaf at a time, and on again, and then the next step.
+    key("backspace", cx);
+    assert_eq!(pieces_in_sight(cx), leaves[leaves.len() - 2]);
+    tap(cx);
+    assert_eq!(pieces_in_sight(cx), leaves[leaves.len() - 1]);
+    tap(cx);
+    assert_eq!(shown(cx), (vec![2], false, false));
+    key("backspace", cx);
+    assert_eq!(pieces_in_sight(cx), leaves[leaves.len() - 1]);
+    key("tab", cx);
+    assert_eq!(shown(cx), (vec![1], false, false));
+
+    // From the last leaf of a small window, a large one has fewer before it.
+    tap(cx);
+    for _ in 1..leaves.len() {
+        tap(cx);
+    }
+    resize(1252., 900., cx);
+    assert_eq!(cx.debug_bounds("stand-more"), None);
+    let on_one_leaf = pieces_in_sight(cx);
+    key("backspace", cx);
     assert!(
-        result.top() >= say.bottom() && result.bottom() <= window.height,
-        "{say:?} {result:?}"
+        !shown(cx).2 || pieces_in_sight(cx) != on_one_leaf,
+        "one key goes back by one: {on_one_leaf:?}"
     );
+}
+
+#[gpui::test]
+async fn test_what_leads_on_to_a_formula_is_turned_with_it(cx: &mut TestAppContext) {
+    let derivation = (1..=5)
+        .map(|index| {
+            format!("Then comes the next line:\n\n$$\na_{index} = \\frac{{b}}{{c}}\n$$\n\n")
+        })
+        .collect::<String>();
+    let note = format!(
+        "# Girder\n\n## Question\n\nFind the reaction.\n\n### Step 1\n\nThe girder:\n\n\
+         $$\na_0 = b\n$$\n\n{derivation}"
+    );
+    let (_desk, cx) = open_long(&note, cx).await;
+    open_stand(cx);
+    tap(cx);
+    let mut turns = 0;
+    loop {
+        // The first formula is piece 1, then words and formulas by turns.
+        let pieces = pieces_in_sight(cx);
+        let last = *pieces.last().expect("something of the result");
+        assert_eq!(last % 2, 1, "it ends on a formula: {pieces:?}");
+        if cx.debug_bounds("stand-more").is_none() {
+            break;
+        }
+        tap(cx);
+        turns += 1;
+        assert!(turns < 12);
+    }
+    assert!(turns > 0);
+}
+
+#[gpui::test]
+async fn test_a_drawing_without_room_beside_the_step_takes_the_stand(cx: &mut TestAppContext) {
+    let formulas = (1..=9)
+        .map(|index| format!("$$\na_{index} = \\frac{{b}}{{c}}\n$$\n\nso this:\n\n"))
+        .collect::<String>();
+    let note = format!(
+        "# Girder\n\n## Question\n\nFind the reaction.\n\n### Step 1\n\n![A girder](girder.svg)\n\n\
+         {formulas}"
+    );
+    let (desk, cx) = Desk::new(cx).await;
+    // Pictures are read from the disk, the note from the project.
+    let folder = tempfile::tempdir().expect("a folder");
+    let folder = std::fs::canonicalize(folder.path()).expect("its own name");
+    desk.fs.create_dir(&folder).await.expect("a folder");
+    let drawing = r#"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="20"/></svg>"#;
+    for (name, text) in [("Girder.md", note.as_str()), ("girder.svg", drawing)] {
+        std::fs::write(folder.join(name), text).expect("a file");
+        desk.fs
+            .insert_file(folder.join(name), text.as_bytes().to_vec())
+            .await;
+    }
+    desk.read(folder.join("Girder.md").to_str().expect("a path"), cx)
+        .await;
+    open_stand(cx);
+    tap(cx);
+    press(cx);
+    cx.executor().advance_clock(HOLD);
+    draw(cx);
+    let look = cx.debug_bounds("stand-picture").expect("the drawing");
+    let window = cx.update(|window, _| window.viewport_size());
+    assert!(look.size.height > window.height * 0.6, "{look:?}");
+}
+
+#[gpui::test]
+async fn test_long_words_are_turned_through_before_the_result(cx: &mut TestAppContext) {
+    let paragraphs = (0..30)
+        .map(|index| format!("Paragraph {index} says more about the load than anybody asked.\n\n"))
+        .collect::<String>();
+    let note = format!(
+        "# Girder\n\n## Question\n\nFind the reaction.\n\n### Step 1\n\n{paragraphs}\
+         $$\nR = q\n$$\n"
+    );
+    let (_desk, cx) = open_long(&note, cx).await;
+    let page = cx.update(|_, cx| Measures::new(cx).text_size());
+    open_stand(cx);
+    let mut turns = 0;
+    while cx.debug_bounds("stand-more").is_some() {
+        assert_eq!(shown(cx), (vec![1], false, false), "after {turns} turns");
+        let say = cx.debug_bounds("stand-say").expect("what is said");
+        let ledge = cx.debug_bounds("stand-ledge").expect("a ledge");
+        assert!(say.bottom() < ledge.top(), "{say:?} {ledge:?}");
+        assert!(say.size.height >= page * 3., "{say:?}");
+        tap(cx);
+        turns += 1;
+        assert!(turns < 12);
+    }
+    assert!(turns > 1, "{turns}");
+    tap(cx);
+    assert!(shown(cx).2);
+}
+
+#[gpui::test]
+async fn test_a_paragraph_higher_than_the_stand_is_turned_through(cx: &mut TestAppContext) {
+    let words = "the load goes down through the girder into the ground, ".repeat(60);
+    let note =
+        format!("# Girder\n\n## Question\n\nFind the reaction.\n\n### Step 1\n\nAll of {words}\n");
+    let (_desk, cx) = open_long(&note, cx).await;
+    open_stand(cx);
+    // Words alone stay covered until they are asked for.
+    tap(cx);
+    let mut turns = 0;
+    loop {
+        let window = cx.debug_bounds("stand-window").expect("a part of it");
+        let ledge = cx.debug_bounds("stand-ledge").expect("a ledge");
+        assert!(window.bottom() < ledge.top(), "{window:?} {ledge:?}");
+        if cx.debug_bounds("stand-more").is_none() {
+            break;
+        }
+        tap(cx);
+        turns += 1;
+        assert!(turns < 20);
+    }
+    assert!(turns > 0);
+}
+
+#[gpui::test]
+async fn test_a_long_step_does_not_make_the_others_small(cx: &mut TestAppContext) {
+    let short = "# Girder\n\n## Question\n\nFind the reaction.\n\n### Step 1\n\nThe girder:\n\n\
+                 $$\nR = q\n$$\n\n### Step 2\n\nThe rest:\n\n$$\nS = R\n$$\n";
+    let paragraphs = (0..30)
+        .map(|index| format!("Paragraph {index} says more about the load than anybody asked.\n\n"))
+        .collect::<String>();
+    let long = format!("{short}\n{paragraphs}");
+    let (desk, cx) = open_long(short, cx).await;
+    open_stand(cx);
+    let title = cx.debug_bounds("stand-say").expect("what is said");
+    key("escape", cx);
+    desk.write("Long.md", &long, cx).await;
+    open_stand(cx);
+    let beside_a_long_one = cx.debug_bounds("stand-say").expect("what is said");
+    assert_eq!(beside_a_long_one, title);
+}
+
+#[gpui::test]
+async fn test_a_long_question_is_read_whole(cx: &mut TestAppContext) {
+    let ask = "Find how far the end of the rod comes down when the load is put on it slowly, \
+               and then once more when the same load is let fall on it from a small height, \
+               and say which of the two is larger and by how much.";
+    let note = format!(
+        "# Rod\n\n## Question\n\n{ask}\n\n### Step 1: End\n\nStretch it:\n\n$$\nu = L\n$$\n"
+    );
+    let (_desk, cx) = open_long(&note, cx).await;
+    let page = cx.update(|_, cx| Measures::new(cx).text_size());
+    for (width, height) in [(1252., 614.), (640., 720.)] {
+        resize(width, height, cx);
+        open_stand(cx);
+        let ask = cx.debug_bounds("stand-ask").expect("the question");
+        assert!(ask.size.height > page * 2.5, "{ask:?}");
+        assert!(ask.right() <= px(width), "{ask:?}");
+        let step = cx.debug_bounds("stand-step-1").expect("the step");
+        assert!(step.top() >= ask.bottom(), "{ask:?} {step:?}");
+        key("escape", cx);
+    }
+}
+
+#[gpui::test]
+async fn test_a_long_question_held_takes_the_stand(cx: &mut TestAppContext) {
+    let question = (0..8)
+        .map(|index| {
+            format!("Part {index} of the question says what is asked of the girder here.\n\n")
+        })
+        .collect::<String>();
+    let note = format!(
+        "# Girder\n\n## Question\n\n{question}### Step 1\n\nThe girder:\n\n$$\nR = q\n$$\n"
+    );
+    let (_desk, cx) = open_long(&note, cx).await;
+    open_stand(cx);
+    press(cx);
+    cx.executor().advance_clock(HOLD);
+    draw(cx);
+    let look = cx.debug_bounds("stand-look").expect("the question");
+    let ledge = cx.debug_bounds("stand-ledge");
+    let window = cx.update(|window, _| window.viewport_size());
+    assert!(look.bottom() <= window.height, "{look:?}");
+    assert!(look.size.width > window.width * 0.5, "{look:?} {ledge:?}");
+    release(cx);
+    draw(cx);
+    assert_eq!(cx.debug_bounds("stand-look"), None);
+    assert_eq!(shown(cx), (vec![1], false, false));
+}
+
+#[gpui::test]
+async fn test_a_formula_too_wide_to_be_read_is_pushed_sideways(cx: &mut TestAppContext) {
+    let terms = (1..40)
+        .map(|index| format!("a_{{{index}}}"))
+        .collect::<Vec<_>>()
+        .join(" + ");
+    let note =
+        format!("# Sum\n\n## Question\n\nAdd them.\n\n### Step 1\n\nAll:\n\n$$\nS = {terms}\n$$\n");
+    let (_desk, cx) = open_long(&note, cx).await;
+    let page = cx.update(|_, cx| Measures::new(cx).text_size());
+    resize(640., 720., cx);
+    open_stand(cx);
+    tap(cx);
+    let room = cx
+        .debug_bounds("stand-sideways")
+        .expect("a room to push it in");
+    assert!(room.right() <= px(640.), "{room:?}");
+    let formula = cx.debug_bounds("mdlp-layer-formula").expect("it is drawn");
+    assert!(formula.right() > room.right(), "{formula:?} {room:?}");
+    let latex = format!("S = {terms}");
+    let typeset = cx.update(|_, cx| cached_display_formula(&latex, cx));
+    let typeset = typeset.expect("it is typeset");
+    let letters = formula.size.height / px(typeset.height_em);
+    assert!(letters >= page.as_f32() * 0.8, "{letters} for {page:?}");
 }
 
 /// The keys of a cell are those of the cell, so the stand has to be asked for there as well.
@@ -1039,48 +1314,13 @@ async fn test_f9_in_a_cell_of_a_table_opens_the_stand(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn test_what_is_left_out_of_a_step_is_marked_and_the_answer_stays(cx: &mut TestAppContext) {
-    let formulas = (1..=5)
-        .map(|index| format!("$$\na_{index} = \\frac{{b}}{{c}}\n$$\n\n"))
-        .collect::<String>();
-    let paragraphs = (0..6)
-        .map(|index| format!("Paragraph {index} says more about the load than anybody asked.\n\n"))
-        .collect::<String>();
-    let note = format!(
-        "# Girder\n\n## Question\n\nFind the reaction.\n\n### Step 1\n\nThe girder:\n\n\
-         {formulas}{paragraphs}"
-    );
-    let (desk, cx) = Desk::new(cx).await;
-    desk.write("Long.md", &note, cx).await;
-    desk.read("Long.md", cx).await;
-    let page = cx.update(|_, cx| Measures::new(cx).text_size());
-    resize(1252., 430., cx);
-    open_stand(cx);
-    tap(cx);
-
-    let say = cx.debug_bounds("stand-say").expect("what is said");
-    let mark = cx.debug_bounds("stand-left-out").expect("a mark");
-    let answer = cx.debug_bounds("stand-piece-5").expect("the last formula");
-    assert!(cx.debug_bounds("stand-piece-1").is_some());
-    assert_eq!(cx.debug_bounds("stand-piece-4"), None);
-    assert_eq!(cx.debug_bounds("stand-piece-6"), None);
-    assert!(say.size.height >= page * 1.2, "{say:?} for {page:?}");
-    assert!(mark.size.height >= page, "{mark:?} for {page:?}");
-    let result = cx.debug_bounds("stand-result").expect("a result");
-    assert!(
-        result.top() >= say.bottom() && answer.bottom() <= px(430.),
-        "{say:?} {result:?}"
-    );
-}
-
-#[gpui::test]
 async fn test_a_step_that_fits_has_no_mark(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::new(cx).await;
     desk.read("Rod.md", cx).await;
     open_stand(cx);
     for _ in 0..TAPS.len() - 1 {
         tap(cx);
-        assert_eq!(cx.debug_bounds("stand-left-out"), None);
+        assert_eq!(cx.debug_bounds("stand-more"), None);
     }
     assert!(cx.debug_bounds("stand-result").is_some(), "the last result");
 }

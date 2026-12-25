@@ -15,7 +15,7 @@ const NOTE: &str = indoc! {r"
     Cut the rod anywhere:
 
     $$
-    N(x) = F
+    N(x) = F = 12\,\text{kN}
     $$
 
     ### Step 2: Stress
@@ -23,7 +23,7 @@ const NOTE: &str = indoc! {r"
     Spread the force:
 
     $$
-    \sigma = \frac{N}{S}
+    \sigma = \frac{N}{S} = \frac{12\,000}{100}
     $$
 
     ### Step 3: Strain
@@ -76,6 +76,40 @@ fn test_signs_of_the_list_lead_to_the_step_that_found_them() {
 }
 
 #[test]
+fn test_given_values_come_only_where_numbers_are_put_in() {
+    let file = json!({ "list": [
+        "g  acceleration of gravity  value: $9.81$",
+        "v  velocity",
+    ] });
+    let given = |formulas: &str| {
+        let note = format!(
+            "## Question\n\nFind it.\n\n### Step 1: Integrate\n\nOver time:\n\n$$\n{formulas}\n$$\n"
+        );
+        let exercise = exercises(&note).remove(0);
+        !needs(&note, &file.to_string(), &exercise)[0].is_empty()
+    };
+    for letters in [
+        r"v = g t + C_1",
+        r"v = \frac{1}{2} g t^{2} + C_{12}",
+        r"v = \int_{0}^{10} g \,\mathrm{d}t",
+        r"v = g t \quad (t > 0), \quad v = 0 \text{ for } t = 0",
+        r"v = \sqrt{2 g h}",
+    ] {
+        assert!(!given(letters), "{letters}");
+    }
+    for numbers in [
+        r"v = g \cdot 12",
+        r"v = g \cdot 2.5",
+        r"v = g \cdot 1{,}5",
+        r"v = g \cdot 2\,\text{s}",
+        r"v = g t \sin 5^\circ",
+        r"v = g \cdot 3 \,\mathrm{s}",
+    ] {
+        assert!(given(numbers), "{numbers}");
+    }
+}
+
+#[test]
 fn test_what_the_file_does_not_say_is_not_there() {
     let nothing = vec![shown(&[]); 3];
     assert_eq!(captions(json!({})), nothing);
@@ -96,7 +130,7 @@ fn test_a_formula_that_gives_the_result_away_comes_with_it() {
     let file = json!({ "beside": [
         { "at": "Spread the  force:", "book": "Book#2. Stress", "formula": r"\sigma = N / A" },
         { "at": "Steel stretches in proportion:", "book": "Book#3. Hooke", "formula": hooke },
-        { "at": r"N(x)=F", "book": "Book#1. Cuts", "formula": r"\sum F = 0" },
+        { "at": r"N(x)=F=12\,\text{kN}", "book": "Book#1. Cuts", "formula": r"\sum F = 0" },
     ] });
     let with_result = |caption: &str| vec![(caption.to_string(), true)];
     assert_eq!(

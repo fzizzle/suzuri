@@ -67,6 +67,8 @@ pub(crate) enum Shows {
 pub(crate) struct Place {
     pub step: usize,
     pub shows: Shows,
+    /// Which turn of a step that takes more than one, of what is said or of the result.
+    pub leaf: usize,
 }
 
 /// What Space shows while it is held.
@@ -89,6 +91,10 @@ pub(crate) struct StepMotion {
     pub head: Tween,
     pub clue: Tween,
     pub result: Tween,
+    /// The leaves it was last left at, and whether with its result.
+    pub say_leaf: usize,
+    pub result_leaf: usize,
+    pub is_result: bool,
 }
 
 pub(crate) struct NeedMotion {
@@ -113,6 +119,8 @@ pub(crate) struct Motion {
     /// When what goes at the side has gone, and what stays has moved up.
     pub side_is_clear: Instant,
     pub walks: Vec<Walk>,
+    /// The new leaf coming.
+    pub leaf: Tween,
     /// What gives way to the look.
     pub side: Tween,
     pub look: Tween,
@@ -358,6 +366,7 @@ impl Stand {
         let entry = Place {
             step,
             shows: Shows::Task,
+            leaf: 0,
         };
         let unseen = Tween::still(0., now);
         let mut stand = Self {
@@ -386,11 +395,15 @@ impl Stand {
                         head: unseen,
                         clue: unseen,
                         result: unseen,
+                        say_leaf: 0,
+                        result_leaf: 0,
+                        is_result: false,
                     })
                     .collect(),
                 needs: Vec::new(),
                 side_is_clear: now,
                 walks: Vec::new(),
+                leaf: Tween::still(1., now),
                 side: Tween::still(1., now),
                 look: unseen,
             },
@@ -564,14 +577,33 @@ impl Stand {
         }
     }
 
+    /// The number of turns of a step, before its result is asked for or with it.
+    pub fn leaves(&self, step: usize, shows: Shows) -> usize {
+        let fit = self.fit.as_ref().and_then(|fit| fit.steps.get(step));
+        fit.map_or(1, |fit| match shows {
+            Shows::Result => fit.result_leaves.len(),
+            Shows::Task | Shows::Clue => fit.say_leaves.len(),
+        })
+    }
+
     fn go_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let texts = &self.texts[self.at.step];
-        self.at.shows = match self.at.shows {
+        let Place { step, shows, leaf } = self.at;
+        if shows != Shows::Clue && leaf + 1 < self.leaves(step, shows) {
+            self.at.leaf += 1;
+            self.turn_leaf(cx);
+            return;
+        }
+        let texts = &self.texts[step];
+        self.at.shows = match shows {
             Shows::Task if texts.clue.is_some() => Shows::Clue,
-            Shows::Task | Shows::Clue if !texts.worked.is_empty() => Shows::Result,
-            _ if self.at.step + 1 < self.texts.len() => {
+            Shows::Task | Shows::Clue if !texts.worked.is_empty() => {
+                self.at.leaf = 0;
+                Shows::Result
+            }
+            _ if step + 1 < self.texts.len() => {
                 self.send_result_on(cx);
                 self.at.step += 1;
+                self.at.leaf = 0;
                 Shows::Task
             }
             _ => {
@@ -583,16 +615,33 @@ impl Stand {
     }
 
     pub fn go_back(&mut self, cx: &mut Context<Self>) {
-        let has_clue = self.texts[self.at.step].clue.is_some();
-        self.at.shows = match self.at.shows {
-            Shows::Result if has_clue => Shows::Clue,
-            Shows::Result | Shows::Clue => Shows::Task,
-            Shows::Task if self.at.step > 0 => {
+        let Place { step, shows, leaf } = self.at;
+        if shows != Shows::Clue && leaf > 0 {
+            self.at.leaf -= 1;
+            self.turn_leaf(cx);
+            return;
+        }
+        let has_clue = self.texts[step].clue.is_some();
+        self.at.shows = match shows {
+            Shows::Result => {
+                self.at.leaf = self.leaves(step, Shows::Task) - 1;
+                if has_clue { Shows::Clue } else { Shows::Task }
+            }
+            Shows::Clue => Shows::Task,
+            Shows::Task if step > 0 => {
                 self.at.step -= 1;
+                self.at.leaf = self.leaves(step - 1, Shows::Result) - 1;
                 Shows::Result
             }
             Shows::Task => return,
         };
+        self.turn(cx);
+    }
+
+    fn turn_leaf(&mut self, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        self.motion.leaf = Tween::still(0., now);
+        self.motion.leaf.go(1., now, lasting(FADE, cx), now);
         self.turn(cx);
     }
 
@@ -610,6 +659,7 @@ impl Stand {
             return;
         }
         self.at.shows = Shows::Task;
+        self.at.leaf = 0;
         self.turn(cx);
     }
 
@@ -706,13 +756,22 @@ impl Stand {
             let need = self.motion.needs.iter().find(|need| need.key == *key);
             need.is_some_and(|need| need.show.at(now) >= UNSEEN)
         };
+        // Only what is on the leaf in sight can set off from it.
+        let leaf = self.fit.as_ref().and_then(|fit| {
+            let step = fit.steps.get(from)?;
+            step.result_leaves.get(self.at.leaf)
+        });
+        let in_sight = leaf.map_or(0..0, |leaf| leaf.worked.clone());
         let walks = self.texts[from + 1]
             .needs
             .iter()
             // What waits for the result of that step does not go there before it.
             .filter(|need| !need.with_result)
             .map(|need| &need.key)
-            .filter(|key| matches!(key, NeedKey::Found(step, _) if *step == from))
+            .filter(|key| {
+                matches!(key, NeedKey::Found(step, piece)
+                    if *step == from && in_sight.contains(piece))
+            })
             .filter(|key| self.on_ledge.borrow().contains_key(key) && !is_there(key))
             .map(|key| Walk {
                 key: key.clone(),
@@ -783,6 +842,12 @@ impl Stand {
             if thing.at(now) < UNSEEN { clear } else { now }
         };
         let step = &mut motion.steps[at.step];
+        step.is_result = at.shows == Shows::Result;
+        if step.is_result {
+            step.result_leaf = at.leaf;
+        } else {
+            step.say_leaf = at.leaf;
+        }
         let begins = when(&step.head, clear);
         step.head.go(1., begins, come, now);
         if at.shows >= Shows::Clue && self.texts[at.step].clue.is_some() {
@@ -890,17 +955,23 @@ impl Stand {
     pub fn moves(&self, now: Instant) -> bool {
         let motion = &self.motion;
         let steps = motion.steps.iter();
-        [&motion.page, &motion.ledge, &motion.side, &motion.look]
-            .into_iter()
-            .chain(steps.flat_map(|step| [&step.head, &step.clue, &step.result]))
-            .chain(motion.walks.iter().map(|walk| &walk.gone))
-            .chain(motion.needs.iter().flat_map(|need| {
-                need.place
-                    .iter()
-                    .flatten()
-                    .chain(std::iter::once(&need.show))
-            }))
-            .any(|tween| tween.moves(now))
+        [
+            &motion.page,
+            &motion.ledge,
+            &motion.leaf,
+            &motion.side,
+            &motion.look,
+        ]
+        .into_iter()
+        .chain(steps.flat_map(|step| [&step.head, &step.clue, &step.result]))
+        .chain(motion.walks.iter().map(|walk| &walk.gone))
+        .chain(motion.needs.iter().flat_map(|need| {
+            need.place
+                .iter()
+                .flatten()
+                .chain(std::iter::once(&need.show))
+        }))
+        .any(|tween| tween.moves(now))
     }
 
     // --- The end ---

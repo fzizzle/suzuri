@@ -4,6 +4,7 @@
 //! `reply` is what both say, `reader` reads the notes and follows them,
 //! `wishes` is what the line can do beside finding, and `line` is what is seen of it.
 
+mod alone;
 mod course;
 mod files;
 mod glide;

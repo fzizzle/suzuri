@@ -163,8 +163,9 @@ impl Course {
         Arc::ptr_eq(&self.notes, &other.notes)
     }
 
-    pub fn put(&mut self, note: Note) {
-        Arc::make_mut(&mut self.notes).insert(note.path.clone(), Arc::new(note));
+    pub fn put(&mut self, note: impl Into<Arc<Note>>) {
+        let note = note.into();
+        Arc::make_mut(&mut self.notes).insert(note.path.clone(), note);
     }
 
     pub fn remove(&mut self, path: &Path) -> bool {
