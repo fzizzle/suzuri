@@ -445,3 +445,31 @@ async fn test_a_line_that_is_jumped_to_is_not_covered(cx: &mut TestAppContext) {
     frames(&mut vault);
     assert!(!is_covered(&mut vault));
 }
+
+/// As whoever reads a note aloud or points at a formula does it.
+#[gpui::test]
+async fn test_text_that_is_shown_without_the_cursor_is_uncovered(cx: &mut TestAppContext) {
+    let mut vault = open(cx, &course(3, false)).await;
+    press(&mut vault, "space");
+    let known = screens(&mut vault);
+    let uncover = |vault: &mut Vault, from: Point, to: Point| {
+        active(vault).update(vault.cx, |editor, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let range = snapshot.anchor_before(from)..snapshot.anchor_after(to);
+            crate::uncover(editor, range, cx);
+            crate::reading::covers_lines(editor)
+        })
+    };
+    let (here, next) = (known[1].line, known[2].line);
+    let before = scrolled(&mut vault);
+    assert!(uncover(&mut vault, here, here), "all of it is seen");
+    assert!(!uncover(&mut vault, here, next));
+    frames(&mut vault);
+    assert_eq!(scrolled(&mut vault), before);
+
+    press(&mut vault, "space");
+    press(&mut vault, "shift-space");
+    assert!(uncover(&mut vault, here, here));
+    let above = known[0].line;
+    assert!(!uncover(&mut vault, above, above));
+}

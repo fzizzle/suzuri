@@ -41,6 +41,7 @@ pub(crate) use behaviour::{
 pub(crate) use edge::{draw as draw_edge, register as register_edge};
 #[cfg(test)]
 pub(crate) use journey::covers_lines;
+pub use journey::uncover;
 pub(crate) use links::{jump_to, link_at, link_in_text, link_text, passes_over_missing};
 pub(crate) use place::{first_text_on_screen, line_height, screen_y, settle_opened_place};
 #[cfg(test)]

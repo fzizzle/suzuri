@@ -70,6 +70,7 @@ pub use page::{
 pub use page_layer::{
     LayerElements, LayerOwner, PageLayer, TextColumn, set_page_layer, text_column, text_font,
 };
+pub use reading::uncover;
 use reading::{
     measures::{CODE_SCALE, Measures, TABLE_HEADER_WEIGHT},
     page::{Look, Typesetting},
