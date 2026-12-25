@@ -14,6 +14,16 @@ use crate::steps::{Block, Exercise, Piece, PieceKind, Step, blocks};
 /// More than this is another page to read.
 const MOST: usize = 3;
 
+/// The commands that only set a box around what they are given, each with how
+/// many arguments stand before that.
+const BOXES: [(&str, usize); 5] = [
+    ("boxed", 0),
+    ("fbox", 0),
+    ("bbox", 0),
+    ("colorbox", 1),
+    ("fcolorbox", 2),
+];
+
 /// Tells whether two steps need the same thing, in the order things stand in.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum NeedKey {
@@ -61,13 +71,15 @@ struct Beside {
 /// What each step of the exercise needs.
 pub fn needs(note: &str, file: &str, exercise: &Exercise) -> Vec<Vec<Need>> {
     let study = read(note, file);
+    // What a row says the value of is the same with a box around it.
+    let out_of_boxes = read(&unboxed(note), &rows_unboxed(file));
     let file = file.strip_prefix('\u{feff}').unwrap_or(file);
     let file = serde_json::from_str::<File>(file).unwrap_or_default();
     let blocks = blocks(note);
     let signs = exercise
         .steps
         .iter()
-        .map(|step| Signs::of(step, &study))
+        .map(|step| Signs::of(step, &out_of_boxes))
         .collect::<Vec<_>>();
     (0..exercise.steps.len())
         .map(|step| {
@@ -127,16 +139,112 @@ fn left_sign(
     in_source: impl Fn(&Range<usize>) -> Range<usize>,
 ) -> Option<usize> {
     let equals = row.equals.as_ref()?;
+    // Only the mark of a column may stand before it.
+    let is_first = |start: usize| {
+        let before = source.get(in_source(&(row.range.start..start)));
+        before.is_some_and(|before| {
+            before
+                .chars()
+                .all(|character| character.is_whitespace() || character == '&')
+        })
+    };
     let mark = row.marks.iter().find(|mark| {
-        mark.entry.is_some()
-            && mark.range.start == row.range.start
-            && mark.range.end <= equals.start
+        mark.entry.is_some() && mark.range.end <= equals.start && is_first(mark.range.start)
     })?;
     let between = source.get(in_source(&(mark.range.end..equals.start)))?;
     let between =
         between.trim_matches(|character: char| character.is_whitespace() || character == '&');
     let is_alone = between.is_empty() || (between.starts_with('(') && between.ends_with(')'));
     mark.entry.filter(|_| is_alone)
+}
+
+/// `latex` with its boxes blanked, and the dollars in which a box of text holds
+/// its formula. Every place stays where it is.
+fn unboxed(latex: &str) -> String {
+    let mut plain = latex.as_bytes().to_vec();
+    let mut blank = |range: Range<usize>| {
+        for byte in plain.get_mut(range).into_iter().flatten() {
+            if *byte != b'\n' {
+                *byte = b' ';
+            }
+        }
+    };
+    for (start, _) in latex.match_indices('\\') {
+        let after = &latex[start + 1..];
+        let length = after
+            .find(|character: char| !character.is_ascii_alphabetic())
+            .unwrap_or(after.len());
+        let Some((_, arguments)) = BOXES.iter().find(|(name, _)| *name == &after[..length]) else {
+            continue;
+        };
+        let mut at = start + 1 + length;
+        let options = latex[at..].trim_start().strip_prefix('[');
+        if let Some((_, rest)) = options.and_then(|options| options.split_once(']')) {
+            at = latex.len() - rest.len();
+        }
+        let Some(at) = (0..*arguments).try_fold(at, |at, _| Some(group(latex, at)?.end)) else {
+            continue;
+        };
+        let Some(group) = group(latex, at) else {
+            continue;
+        };
+        let inside = group.start + 1..group.end - 1;
+        blank(start..inside.start);
+        blank(inside.end..group.end);
+        let held = latex[inside.clone()].trim();
+        if held.len() > 1 && held.starts_with('$') && held.ends_with('$') {
+            let first = inside.start + latex[inside.clone()].find('$').unwrap_or_default();
+            let last = inside.start + latex[inside].rfind('$').unwrap_or_default();
+            blank(first..first + 1);
+            blank(last..last + 1);
+        }
+    }
+    String::from_utf8(plain).unwrap_or_else(|_| latex.to_string())
+}
+
+/// Where the `{…}` stands that comes next after `at`, with its braces.
+fn group(latex: &str, at: usize) -> Option<Range<usize>> {
+    let rest = latex.get(at..)?.trim_start();
+    let start = latex.len() - rest.len();
+    if !rest.starts_with('{') {
+        return None;
+    }
+    let mut depth = 0;
+    let mut characters = rest.char_indices();
+    while let Some((offset, character)) = characters.next() {
+        match character {
+            '\\' => {
+                characters.next();
+            }
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(start..start + offset + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The second file with the boxes of its rows blanked, so that each still finds
+/// its row in a note without them.
+fn rows_unboxed(file: &str) -> String {
+    let written = file.strip_prefix('\u{feff}').unwrap_or(file);
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(written) else {
+        return file.to_string();
+    };
+    let rows = value.get_mut("rows").and_then(|rows| rows.as_array_mut());
+    for entry in rows.into_iter().flatten() {
+        if let Some(row) = entry.get_mut("row")
+            && let Some(latex) = row.as_str()
+        {
+            *row = unboxed(latex).into();
+        }
+    }
+    value.to_string()
 }
 
 fn piece_at(step: &Step, place: usize) -> Option<usize> {

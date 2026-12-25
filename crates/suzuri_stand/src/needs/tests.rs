@@ -118,3 +118,37 @@ fn test_never_more_than_three_things() {
     });
     assert_eq!(captions(file)[1].len(), 3);
 }
+
+#[test]
+fn test_a_result_in_a_box_is_the_result() {
+    let boxed = [
+        r"\boxed{u = \frac{F L}{E S}}",
+        r"\boxed{u} = \frac{F L}{E S}",
+        r"\boxed{u &= \frac{F L}{E S}}",
+        r"&\boxed{u = \frac{F L}{E S}}",
+        r"& \boxed{u} &= \frac{F L}{E S}",
+        r"\boxed{\boxed{u = \frac{F L}{E S}}} \quad \text{(solved)}",
+        r"\fbox{$u = \frac{F L}{E S}$}",
+        r"\bbox[yellow, 4px]{u = \frac{F L}{E S}}",
+        r"\colorbox{yellow}{$\displaystyle u = \frac{F L}{E S}$}",
+        r"\fcolorbox{red}{yellow}{$u = \frac{F L}{E S}$}",
+    ];
+    for row in boxed {
+        let note = format!(
+            "## Question\n\nFind the movement.\n\n### Step 1: First\n\n$$\nu = a\n$$\n\n\
+             ### Step 2: Solve\n\n$$\n{row}\n$$\n\n### Step 3: Use\n\n$$\nv = 2 u\n$$\n"
+        );
+        let file = json!({ "list": ["u  movement", "v  twice it"] });
+        let exercise = exercises(&note).remove(0);
+        let needs = needs(&note, &file.to_string(), &exercise);
+        let third = needs[2]
+            .iter()
+            .map(|need| (need.caption.as_str(), need.content.clone()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            third,
+            [("from Step 2", NeedContent::Formula(row.to_string()))],
+            "{row}"
+        );
+    }
+}
