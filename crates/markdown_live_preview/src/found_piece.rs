@@ -282,12 +282,16 @@ impl FoundPiece {
                         svg,
                         width_em,
                         height_em,
+                        numbers,
                         ..
                     }) => {
+                        // All of the picture: here there is no edge to put a number at.
+                        let width_em = numbers.map_or(*width_em, |numbers| numbers.right_em);
                         let drawing = FormulaDrawing {
                             svg: svg.clone(),
-                            width_em: *width_em,
+                            width_em,
                             height_em: *height_em,
+                            numbers: None,
                         };
                         let formula = drawing.element(font_size, look, column.width, color, cx);
                         place

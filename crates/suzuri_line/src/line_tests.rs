@@ -585,3 +585,40 @@ async fn test_a_note_kept_off_a_page_answers_nothing(cx: &mut TestAppContext) {
     });
     assert_ne!(shown, pipes);
 }
+
+/// The preview of a find has no edge of a column to put a number at, so it draws it beside the
+/// formula, and the formula is not made smaller to have them in the room of one without.
+#[gpui::test]
+async fn test_a_found_formula_is_shown_with_its_number(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    for (name, words, formula) in [
+        ("Plain", "The quince ratio is", r"r = \frac{a}{b}"),
+        (
+            "Numbered",
+            "The walnut ratio is",
+            r"r = \frac{a}{b} \tag{7}",
+        ),
+    ] {
+        let text = format!("# {name}\n\n{words}\n\n$$\n{formula}\n$$\n");
+        desk.file_system
+            .insert_file(format!("{}/{name}.md", path!("/course")), text.into())
+            .await;
+    }
+    desk.open_note(cx).await;
+    let mut shown = |typed: &str| {
+        open_line(cx);
+        cx.simulate_input(typed);
+        wait(1500, cx);
+        let formula = cx.debug_bounds("mdlp-found-formula").expect("a formula");
+        press("escape", cx);
+        wait(700, cx);
+        formula.size
+    };
+    let plain = shown("quince ratio");
+    let numbered = shown("walnut ratio");
+    assert_eq!(numbered.height, plain.height);
+    assert!(
+        numbered.width > plain.width + plain.height,
+        "{numbered:?} and {plain:?}"
+    );
+}
