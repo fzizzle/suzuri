@@ -132,6 +132,19 @@ impl Scene {
         self.paint_operations.len()
     }
 
+    /// The atlas tiles of the one-colour sprites in the scene, those of a layer
+    /// that is still open included.
+    pub(crate) fn monochrome_tiles(&self) -> impl Iterator<Item = &AtlasTile> {
+        self.paint_operations
+            .iter()
+            .filter_map(|operation| match operation {
+                PaintOperation::Primitive(Primitive::MonochromeSprite(sprite)) => {
+                    Some(&sprite.tile)
+                }
+                _ => None,
+            })
+    }
+
     pub fn push_layer(&mut self) {
         self.layer_stack.push(self.layers.len());
         self.layers.push_back(Layer {
