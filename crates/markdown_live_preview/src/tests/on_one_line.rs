@@ -125,9 +125,9 @@ async fn test_a_row_keeps_its_height_while_its_formula_is_edited(cx: &mut TestAp
         assert!(cx.display_text().contains("pmatrix"), "the source shows");
         assert_eq!(height(&mut cx), drawn, "with the cursor at {offset}");
     }
-    // `\q` is no formula.
+    // A brace that closes nothing makes it no formula.
     move_to(start + 1, &mut cx);
-    type_text(r"\q", &mut cx);
+    type_text("}", &mut cx);
     assert_eq!(height(&mut cx), drawn, "while it is typed");
     move_to(0, &mut cx);
     assert!(height(&mut cx) < drawn, "what is no formula stands as text");
