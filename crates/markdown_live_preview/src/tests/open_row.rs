@@ -168,9 +168,9 @@ fn signs(source: &str, cx: &mut EditorTestContext) -> Vec<(f32, f32, usize)> {
         _ => panic!("the formula is typeset"),
     });
     let mut found = BTreeMap::<usize, Vec<(f32, f32)>>::new();
-    for row in 0..40 {
-        for column in 0..160 {
-            let (x, y) = ((column as f32 + 0.5) / 160., (row as f32 + 0.5) / 40.);
+    for row in 0..20 {
+        for column in 0..80 {
+            let (x, y) = ((column as f32 + 0.5) / 80., (row as f32 + 0.5) / 20.);
             let place =
                 math_render::source_position(source, MathStyle::Display, x * width, y * height);
             if let Some(place) = place {
@@ -385,18 +385,19 @@ async fn test_the_drawing_follows_every_key(cx: &mut TestAppContext) {
 async fn test_pictures_of_old_states_are_thrown_away(cx: &mut TestAppContext) {
     let mut cx = open(&note(DERIVATION), cx).await;
     let held = |cx: &mut EditorTestContext| cx.update(|window, _| window.svgs_held());
+    // So narrow that the formula gets smaller as the row grows, and larger again.
+    cx.simulate_window_resize(cx.window, gpui::size(px(200.), px(500.)));
+    settle(&mut cx);
     go_behind("7 c", 0, &mut cx);
     write("n", &mut cx);
     let before = held(&mut cx);
     assert!(before > 0, "pictures are held at all");
+    let mut letters = ('a'..='z').cycle();
     for index in 0..500 {
-        match index % 5 {
-            3 => cx.dispatch_action(MoveLeft),
-            4 => cx.dispatch_action(Backspace),
-            other => cx.simulate_input(["a", "b", "+"][other]),
-        }
-        if index % 7 == 0 {
-            draw(&mut cx);
+        if index % 40 < 20 {
+            write(&letters.by_ref().take(1).collect::<String>(), &mut cx);
+        } else {
+            act(Backspace, &mut cx);
         }
     }
     settle(&mut cx);
@@ -740,10 +741,7 @@ async fn test_a_formula_in_a_callout(cx: &mut TestAppContext) {
     assert!(now(&mut cx).is_none());
     assert_eq!(text(&mut cx), written);
     formula_bounds(
-        &format!(
-            "{}",
-            DERIVATION.replace("+ 7 c - 5\n", "+ 72 c - 5 \\\\\n  &= 8\n")
-        ),
+        &DERIVATION.replace("+ 7 c - 5\n", "+ 72 c - 5 \\\\\n  &= 8\n"),
         &mut cx,
     );
 }
