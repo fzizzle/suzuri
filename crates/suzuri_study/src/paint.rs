@@ -72,7 +72,7 @@ fn over(
     strength: impl Fn(f32) -> f32,
     boxes: &[(Bounds<f32>, Hsla)],
     page: Hsla,
-    hole: Option<Hole>,
+    holes: &[Hole],
 ) -> Vec<Stroke> {
     let (left, right) = (area.left().floor(), area.right().ceil());
     let (top, bottom) = (area.top().floor(), area.bottom().ceil());
@@ -80,7 +80,7 @@ fn over(
         boxes
             .iter()
             .map(|(bounds, _)| *bounds)
-            .chain(hole.map(|hole| hole.bounds))
+            .chain(holes.iter().map(|hole| hole.bounds))
     };
     let rows = edges(
         top,
@@ -103,10 +103,12 @@ fn over(
                 .rev()
                 .find(|(bounds, _)| bounds.contains(&center))
                 .map_or(page, |(_, color)| *color);
-            let strength = match hole {
-                Some(hole) if hole.bounds.contains(&center) => strength * hole.left,
-                _ => strength,
-            };
+            let left = holes
+                .iter()
+                .filter(|hole| hole.bounds.contains(&center))
+                .map(|hole| hole.left)
+                .fold(1., f32::min);
+            let strength = strength * left;
             if strength <= 0. {
                 continue;
             }
@@ -131,7 +133,7 @@ pub(crate) fn dim(
     boxes: &[TintedBox],
     scale: f32,
     page: Hsla,
-    hole: Option<Hole>,
+    holes: &[Hole],
 ) -> Vec<Stroke> {
     let heights = before
         .0
@@ -143,7 +145,7 @@ pub(crate) fn dim(
         .into_iter()
         .map(|(bounds, color, _)| (bounds, color))
         .collect::<Vec<_>>();
-    over(area, heights, strength, &boxes, page, hole)
+    over(area, heights, strength, &boxes, page, holes)
 }
 
 /// How the tinted boxes around a row make room for what is put below it, or above it.
@@ -241,7 +243,7 @@ pub(crate) fn cover(
         .map(|(bounds, color, _)| (bounds, color))
         .collect::<Vec<_>>();
     let none = std::iter::empty();
-    let mut fills = over(area, none, |_| strength, &flat, page, hole);
+    let mut fills = over(area, none, |_| strength, &flat, page, hole.as_slice());
     if strength > 0. {
         fills.extend(grounds);
     }

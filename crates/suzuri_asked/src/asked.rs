@@ -30,7 +30,7 @@ use util::ResultExt as _;
 use crate::{
     AskHere,
     footnote::{self, Spot},
-    light::{Cut, cut, marks},
+    light::{Cut, cut, marks, marks_on_page},
     motion::Tween,
     page::{Line, anchor, formula_in_text, line_at, lines_in_sight, thing_in},
     read::{Answer, Reading, Reply, Sign},
@@ -1098,20 +1098,22 @@ impl NoteAsked {
                 let range = drawn.range.start.to_offset(&snapshot).0
                     ..drawn.range.end.to_offset(&snapshot).0;
                 let formula = reading.formula_in(&range)?;
-                Some((formula, drawn.source))
+                Some((formula, drawn))
             })
             .collect::<Vec<_>>();
         if wanted.is_empty() {
             return;
         }
         self.cutting = Some(cx.spawn(async move |note, cx| {
-            for (formula, source) in wanted {
+            for (formula, drawn) in wanted {
                 let signs = reading.signs_of(formula);
-                let marks = marks(&reading.study.formulas[formula], &source, &signs);
+                let marks = marks_on_page(&reading.study.formulas[formula], &drawn, &signs);
+                let source = drawn.source;
                 let drawn = source.clone();
                 let cut = cx
                     .background_spawn(async move {
-                        cut(&drawn, MathStyle::Display, &marks?, signs).map(Arc::new)
+                        let (marks, signs) = marks?;
+                        cut(&drawn, MathStyle::Display, &marks, signs).map(Arc::new)
                     })
                     .await;
                 let is_there = note.update(cx, |note, cx| {
@@ -1186,13 +1188,15 @@ impl NoteAsked {
         let drawn = formulas_on_page(&editor, cx)
             .into_iter()
             .find(|formula| formula.picture.contains(&position));
-        let (formula, source, style, picture) = if let Some(drawn) = drawn {
+        let (marks, source, style, picture) = if let Some(drawn) = drawn {
             let range =
                 drawn.range.start.to_offset(&snapshot).0..drawn.range.end.to_offset(&snapshot).0;
             let Some(formula) = reading.formula_in(&range) else {
                 return;
             };
-            (formula, drawn.source, MathStyle::Display, drawn.picture)
+            let signs = reading.signs_of(formula);
+            let marks = marks_on_page(&reading.study.formulas[formula], &drawn, &signs);
+            (marks, drawn.source, MathStyle::Display, drawn.picture)
         } else {
             let lines = lines_in_sight(&reading, &editor, cx);
             let on_line = lines
@@ -1210,11 +1214,14 @@ impl NoteAsked {
                 return;
             };
             let source = SharedString::from(reading.study.formulas[formula].source.clone());
-            (formula, source, MathStyle::Inline, picture)
+            let signs = reading.signs_of(formula);
+            let marks = marks(&reading.study.formulas[formula], &source, &signs);
+            (marks.zip(Some(signs)), source, MathStyle::Inline, picture)
         };
-        let signs = reading.signs_of(formula);
-        let marks = marks(&reading.study.formulas[formula], &source, &signs);
-        let cutting = cx.background_spawn(async move { cut(&source, style, &marks?, signs) });
+        let cutting = cx.background_spawn(async move {
+            let (marks, signs) = marks?;
+            cut(&source, style, &marks, signs)
+        });
         self.asking = Some(cx.spawn_in(window, async move |note, cx| {
             let Some(cut) = cutting.await else {
                 return;

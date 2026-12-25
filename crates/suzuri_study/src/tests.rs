@@ -1,6 +1,7 @@
 mod carried;
 mod elsewhere;
 mod leans;
+mod reason;
 mod struck;
 
 use std::{path::Path, sync::Arc, time::Duration};
@@ -189,6 +190,20 @@ impl<'a> Desk<'a> {
                     markdown_live_preview::set_page_layer(editor, owner, Some(layer), cx);
                 }
             })
+        });
+        self.draw();
+        self.draw();
+    }
+
+    /// Whether derivations are set like a page of a book.
+    fn set_like_a_book(&mut self, is_book: bool) {
+        self.cx.update(|_, cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    let page = settings.markdown_live_preview.get_or_insert_default();
+                    page.reading.get_or_insert_default().set_like_a_book = Some(is_book);
+                });
+            });
         });
         self.draw();
         self.draw();
@@ -601,7 +616,7 @@ fn a_piece_that_crosses_over_goes_through_nothing_that_stands() {
             })
         })
         .collect();
-    let cut = Arc::new(look::cut(source, marks).expect("the formula is cut"));
+    let cut = Arc::new(look::cut(source, false, marks).expect("the formula is cut"));
     let em = px(20.);
     let picture = Bounds::new(
         point(px(0.), px(0.)),
@@ -618,7 +633,15 @@ fn a_piece_that_crosses_over_goes_through_nothing_that_stands() {
         );
         Side::new(cut.clone(), picture, bounds, row, 2.)
     };
-    let plan = Plan::new(&side(0), &side(1), false, false, false, 60.);
+    let plan = Plan::new(
+        &side(0),
+        &side(1),
+        false,
+        false,
+        false,
+        60.,
+        f32::MIN..f32::MAX,
+    );
     let color = gpui::black();
     let colors = Colors {
         ink: color,
@@ -698,7 +721,7 @@ fn only_what_moved_or_came_new_stays_lit() {
         mark(name("b"), "- b +", "b"),
         mark(name("new"), "+ d", "d"),
     ];
-    let cut = Arc::new(look::cut(source, marks).expect("the formula is cut"));
+    let cut = Arc::new(look::cut(source, false, marks).expect("the formula is cut"));
     let em = px(20.);
     let picture = Bounds::new(
         point(px(0.), px(0.)),
@@ -723,7 +746,15 @@ fn only_what_moved_or_came_new_stays_lit() {
     };
     // How wide the lit pictures of the landed row and of the row above are.
     let lit = |fades: bool| {
-        let plan = Plan::new(&side(0), &side(1), false, fades, false, 60.);
+        let plan = Plan::new(
+            &side(0),
+            &side(1),
+            false,
+            fades,
+            false,
+            60.,
+            f32::MIN..f32::MAX,
+        );
         plan.strokes(5000., false, colors)
             .into_iter()
             .filter_map(|stroke| match stroke {
@@ -1370,4 +1401,248 @@ async fn the_look_opens_on_nothing_under_a_sheet_or_kept_off_the_page(cx: &mut T
     });
     desk.draw();
     assert!(!looks(&mut desk), "kept off the page");
+}
+
+/// Its second formula is too wide to stand beside its reason, and the last one is a result.
+const TANK: &str = r"# A tank
+
+**Step 1.** What comes in stays:
+
+$$
+q = a + b \tag{1}
+$$
+
+**Step 2.** Put in what each of the two is.
+
+$$
+q = a + b = 1000 k + 2000 k + 3000 k + 4000 k = r + 5000 s + 6000 s + 7000 s \tag{2}
+$$
+
+**Step 3.** Only this is left:
+
+$$
+\boxed{q = 9 t}
+$$
+";
+
+const TANK_STUDY: &str = r#"{"study": 1,
+    "list": [
+        "q  what flows in",
+        "k  the first pipe",
+        "r  the leak",
+        "s  the second pipe",
+        "t  one hour"
+    ],
+    "rows": [
+        {"row": "@1{q} = @2{a} + @3{b} \\tag{1}"},
+        {"row": "@1{q} = @2{a} + @3{b} = 1000 k + 2000 k + 3000 k + 4000 k = @new{r} + 5000 s + 6000 s + 7000 s \\tag{2}", "why": "Put in what each of the two is."}
+    ]
+}"#;
+
+#[gpui::test]
+async fn names_are_those_of_the_note_where_the_page_cuts_a_row(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, TANK, Some(TANK_STUDY)).await;
+    let mut told = Vec::new();
+    for is_book in [false, true] {
+        desk.set_like_a_book(is_book);
+        let editor = desk.editor.clone();
+        let formulas = desk.cx.update(|_, cx| formulas_on_page(&editor, cx));
+        assert_eq!(formulas.len(), 3);
+        assert_eq!(formulas[1].source.contains(r"\\"), is_book);
+        assert_eq!(formulas[2].source.contains("boxed"), !is_book);
+        let mut lit = Vec::new();
+        for (formula, count) in [(1, 4), (2, 2)] {
+            desk.point_at_formula(formula);
+            desk.look();
+            // After the move, if there is one.
+            if desk.names().is_none() {
+                desk.press("tab");
+                desk.wait(1500);
+            }
+            assert_eq!(desk.named_at().len(), count, "{is_book} {formula}");
+            let first = desk.names().and_then(|(_, first, _)| first);
+            for thing in first.unwrap_or(0)..count {
+                if first != Some(thing) {
+                    desk.press("tab");
+                    desk.wait(1000);
+                }
+                assert_eq!(desk.names(), Some((formula, Some(thing), count)));
+                let color = desk.lit_color();
+                let scale = desk.cx.update(|window, _| window.scale_factor());
+                let picture = formulas[formula].picture;
+                let middles = desk.drawn().into_iter().filter_map(|stroke| match stroke {
+                    Stroke::Sign {
+                        sprite, color: is, ..
+                    } if is == color => {
+                        let middle = px(sprite.place.center().y / scale);
+                        Some((middle - picture.top()) / picture.size.height)
+                    }
+                    _ => None,
+                });
+                lit.push(middles.collect::<Vec<f32>>());
+            }
+            desk.up("space");
+            desk.wait(300);
+        }
+        told.push(lit);
+    }
+    let [uncut, cut] = told.as_slice() else {
+        unreachable!()
+    };
+    assert_eq!(uncut.len(), 6);
+    let all_lit = |lit: &[Vec<f32>]| lit.iter().all(|signs| !signs.is_empty());
+    assert!(all_lit(uncut) && all_lit(cut), "{uncut:?} {cut:?}");
+    // `q` is in the first line, and `s` below it, in the order in which the row is read.
+    assert!(cut[0][0] < 0.5 && cut[3][0] > 0.5, "{cut:?}");
+    assert!(cut[..4].is_sorted_by(|a, b| a[0] < b[0] + 0.2), "{cut:?}");
+}
+
+/// Goes from the first formula to the cut one, and ends as that is drawn.
+/// The brackets of a number go further down than the signs of the row.
+#[gpui::test]
+async fn the_names_of_a_row_leave_its_number_whole(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, TANK, Some(TANK_STUDY)).await;
+    for is_book in [false, true] {
+        desk.set_like_a_book(is_book);
+        desk.point_at_formula(1);
+        desk.look();
+        if desk.names().is_none() {
+            desk.press("tab");
+        }
+        desk.wait(3000);
+        assert!(desk.names().is_some(), "{is_book}");
+        let scale = desk.cx.update(|window, _| window.scale_factor());
+        let formula = desk.formula(1);
+        let bottom = formula.bottom().as_f32() * scale;
+        let below = point(formula.center().x.as_f32() * scale, bottom + 4. * scale);
+        let cover = desk
+            .drawn()
+            .into_iter()
+            .filter_map(|stroke| match stroke {
+                Stroke::Fill { bounds, color, .. } if color.a == 1. => Some(bounds),
+                _ => None,
+            })
+            .filter(|bounds| bounds.contains(&below))
+            .collect::<Vec<_>>();
+        assert!(!cover.is_empty(), "nothing hides what is below: {is_book}");
+        for bounds in cover {
+            assert!(
+                bounds.top() >= bottom - 0.5,
+                "{is_book}: {bounds:?} {bottom}"
+            );
+        }
+        desk.up("space");
+        desk.wait(1000);
+    }
+}
+
+#[gpui::test]
+async fn a_move_to_a_row_that_the_page_has_cut_ends_on_its_lines(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, TANK, Some(TANK_STUDY)).await;
+    desk.point_at_formula(1);
+    desk.look();
+    assert_eq!(desk.step(), Some(0));
+    let target = desk.formula(1);
+    let scale = desk.cx.update(|window, _| window.scale_factor());
+    let target = target.map(|value| value.as_f32() * scale);
+    // What was carried along looks as on the page, on both lines, and what came new is lit where
+    // the page has it.
+    let color = desk.lit_color();
+    let lit = desk
+        .drawn()
+        .into_iter()
+        .filter_map(|stroke| match stroke {
+            Stroke::Sign {
+                sprite, color: is, ..
+            } if is == color => Some(sprite.place),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let [new] = lit.as_slice() else {
+        panic!("only one thing is new: {lit:?}");
+    };
+    assert!(target.contains(&new.center()), "{new:?} {target:?}");
+    assert!(new.center().y > target.center().y, "{new:?} {target:?}");
+    assert!(
+        new.size.width < target.size.width / 10.,
+        "{new:?} {target:?}"
+    );
+    desk.press("tab");
+    desk.wait(1000);
+    assert!(
+        desk.names().is_some(),
+        "the lines are no steps of their own"
+    );
+}
+
+/// `c` is only carried along to the second line, and `d` crosses over.
+#[test]
+fn what_the_page_carries_to_a_further_line_did_not_move() {
+    let above = "x + d = a + b = c";
+    let written = "x = a + b = c - d + e";
+    let marks = |source: &str| {
+        let letters = source.char_indices().filter_map(|(start, sign)| {
+            let tie = match sign {
+                '=' if source.find('=') == Some(start) => Tie::Equals,
+                letter if letter.is_alphabetic() => Tie::Name(letter.to_string()),
+                _ => return None,
+            };
+            Some(Mark {
+                tie,
+                range: start..start + 1,
+                entry: None,
+            })
+        });
+        letters.collect::<Vec<_>>()
+    };
+    let starts = written.match_indices('=').map(|(start, _)| start);
+    let redrawn = math_render::cut_at_relations(written, &starts.collect::<Vec<_>>());
+    let redrawn = redrawn.expect("it is cut");
+    let side = |source: &str, is_one_row: bool, marks: Vec<Mark>, top: Pixels| {
+        let cut = look::cut(source, is_one_row, marks).expect("the formula is cut");
+        let em = px(20.);
+        let picture = Bounds::new(
+            point(px(0.), top),
+            size(
+                em * cut.pieces.width_em,
+                em * (cut.pieces.height_em + cut.pieces.depth_em),
+            ),
+        );
+        Side::new(Arc::new(cut), picture, picture, 0, 2.)
+    };
+    let in_drawn = marks(written)
+        .into_iter()
+        .flat_map(|mark| {
+            let places = redrawn.places_of(&mark.range).into_iter();
+            places.map(move |range| Mark {
+                range,
+                ..mark.clone()
+            })
+        })
+        .collect();
+    let in_lines = side(&redrawn.source, true, in_drawn, px(100.));
+    assert_eq!(in_lines.cut.lines.len(), 2);
+    let ends = [side(written, true, marks(written), px(100.)), in_lines];
+    let colors = Colors {
+        ink: gpui::black(),
+        lit: gpui::red(),
+        above_paper: gpui::white(),
+        target_paper: gpui::white(),
+    };
+    let start = side(above, true, marks(above), px(0.));
+    let lit = ends.map(|end| {
+        let plan = Plan::new(&start, &end, false, false, true, 60., f32::MIN..f32::MAX);
+        let lit = plan.strokes(5000., false, colors).into_iter();
+        let lit = lit.filter_map(|stroke| match stroke {
+            Stroke::Sign { sprite, color, .. } if color == gpui::red() => {
+                Some(sprite.place.size.width)
+            }
+            _ => None,
+        });
+        lit.collect::<Vec<_>>()
+    });
+    // `d` in the row above, and `d + e` in the row.
+    assert_eq!(lit[0].len(), 2, "{lit:?}");
+    assert!(lit[0][0] < 40. && lit[0][1] < 140., "{lit:?}");
+    assert_eq!(lit[0], lit[1], "the same signs in both");
 }

@@ -184,3 +184,48 @@ async fn test_the_lamp_lights_every_picture_of_a_note(cx: &mut TestAppContext) {
     places.dedup();
     assert_eq!(places.len(), 3, "{places:?}");
 }
+
+/// A derivation that is set like a page of a book stays as it is set, down to the signs in the
+/// second row of a formula that the page has cut, and only its colours are others.
+#[gpui::test]
+async fn test_a_step_of_the_lamp_recolours_the_reasons_of_a_book(cx: &mut TestAppContext) {
+    let mut vault = read(cx, &[("Shelf.md", super::book::EXERCISE)], "Shelf.md").await;
+    vault.cx.simulate_resize(gpui::size(px(1400.), px(1600.)));
+    switch(&mut vault);
+    frames(&mut vault);
+    let editor = active(&mut vault);
+    let last_sign = |vault: &mut Vault| {
+        let formulas = vault
+            .cx
+            .update(|_, cx| crate::formulas_on_page(&editor, cx));
+        let cut = formulas
+            .into_iter()
+            .find(|formula| formula.source.contains(r"\\"))
+            .expect("one is cut");
+        let redrawn = cut.redrawn.as_ref().expect("where its signs are");
+        let last = cut.written.rfind("0.00003").expect("it is in the note");
+        let places = redrawn.places_of(&(last..last + "0.00003".len()));
+        let [place] = places.as_slice() else {
+            panic!("it is there once: {places:?}");
+        };
+        let second_row = cut.source.find(r"\\").expect("it has rows");
+        assert!(place.start > second_row);
+        (cut.source, place.clone(), cut.picture)
+    };
+    let before = (last_sign(&mut vault), work(&mut vault));
+    let base = vault.cx.update(|_, cx| GlobalTheme::theme(cx).clone());
+    for ink in [0x1d1e28, 0xf0eff2] {
+        let theme = lit(&base, 0x808080, ink, 0x5c44b8);
+        time_to_draw(&mut vault, |cx| GlobalTheme::update_theme(cx, theme));
+        let muted = Hsla::from(rgb(ink)).opacity(0.7);
+        assert_eq!(
+            color(crate::reading::book::REASON, &mut vault),
+            Some(muted),
+            "the ink of a reason"
+        );
+        assert_eq!(last_sign(&mut vault), before.0);
+        let after = work(&mut vault);
+        assert_eq!(after.decorations, before.1.decorations);
+        assert_eq!(after.rewraps, before.1.rewraps);
+    }
+}

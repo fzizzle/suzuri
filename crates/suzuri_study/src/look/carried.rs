@@ -60,6 +60,8 @@ struct Carried {
     card: Card,
     /// When it was drawn first.
     came: Option<Instant>,
+    /// Where that was: it stays there, whatever is covered above it later.
+    top: Option<Pixels>,
     landed: Option<Landed>,
     /// Since Escape was pressed.
     leaves: Option<(Instant, Task<()>)>,
@@ -324,6 +326,7 @@ impl NoteStudy {
                 lean,
                 card: Card::new(study.leans.get(lean)?),
                 came: None,
+                top: None,
                 landed: None,
                 leaves: None,
                 fits: None,
@@ -598,7 +601,7 @@ impl NoteStudy {
                     && let Some(place) = layout.rows.get(&row)
                     && let Some(drawn) = layout.formulas.get(place.formula)
                 {
-                    self.start_cut(row.formula, drawn.source.clone(), cx);
+                    self.start_cut(row.formula, drawn, cx);
                 }
                 lit.add_place(&lean.from, shown, &self.cuts, &layout, &editor, scale, cx);
             }
@@ -618,7 +621,7 @@ impl NoteStudy {
             &tinted_boxes(&editor, cx),
             scale,
             cx.theme().colors().editor_background,
-            None,
+            &[],
         );
         strokes.append(&mut lit.strokes);
         lit.strokes = strokes;
@@ -698,7 +701,7 @@ impl NoteStudy {
             return nothing;
         };
 
-        let waits_at = seen.top() + TOP;
+        let waits_at = *thing.top.get_or_insert(seen.top() + TOP);
         let pointing = pointing_to(thing.lean, &study, &layout, &editor, cx);
         if pointing.is_some_and(|pointing| is_within(pointing, seen)) && thing.landed.is_none() {
             thing.landed = Some(Landed {
@@ -710,8 +713,7 @@ impl NoteStudy {
                 && let Some(place) = layout.rows.get(&row)
                 && let Some(drawn) = layout.formulas.get(place.formula)
             {
-                let source = drawn.source.clone();
-                self.start_cut(row.formula, source, cx);
+                self.start_cut(row.formula, drawn, cx);
             }
         }
         let Some(thing) = self.carrying.thing.as_mut() else {

@@ -26,6 +26,7 @@ use theme_settings::ThemeSettings;
 use ui::prelude::*;
 
 use super::{
+    book::Book,
     callout, is_reading,
     marks::{self, Mark},
     measures::{self, HEADING_WEIGHT, Measures},
@@ -404,6 +405,10 @@ pub(crate) struct ListItem {
 }
 
 impl ListItem {
+    pub(crate) fn whole(&self) -> &Range<Anchor> {
+        &self.range
+    }
+
     pub(crate) fn words_start(&self) -> Anchor {
         self.marker.end
     }
@@ -548,6 +553,7 @@ impl Plan {
     /// `joins_lines` says that the lines of a paragraph are drawn as one.
     pub(crate) fn new(
         markers: &MarkerSet,
+        book: &Book,
         sheet: Option<&Sheet>,
         off_page: &OffPage,
         is_body: bool,
@@ -556,6 +562,7 @@ impl Plan {
         cx: &App,
     ) -> Self {
         let measures = Measures::new(cx);
+        let step_rooms = book.rooms(snapshot);
         let rows_of = |range: &Range<Anchor>| {
             range.start.to_point(snapshot).row..range.end.to_point(snapshot).row
         };
@@ -666,16 +673,21 @@ impl Plan {
             };
             // The next line of the same paragraph.
             let goes_on = is_line_above && block.is_none() && !starts_item;
+            let step_room = step_rooms.get(&row);
             let room = if goes_on || (is_body && above.is_none()) {
                 0.0
             } else {
-                measures.in_rows(room_between(
-                    above.map(|(part, _)| part),
-                    part,
-                    !blank_rows.is_empty(),
-                    &measures,
-                ))
+                let room = step_room.and_then(|room| room.apart).unwrap_or_else(|| {
+                    room_between(
+                        above.map(|(part, _)| part),
+                        part,
+                        !blank_rows.is_empty(),
+                        &measures,
+                    )
+                });
+                measures.in_rows(room)
             };
+            let mut room_on_line = step_room.map_or(0.0, |room| measures.in_rows(room.above));
             let is_text = block.is_none() || is_heading;
             let mut inset = Inset {
                 depth,
@@ -688,13 +700,7 @@ impl Plan {
                     .extend(blank_rows.map(|row| (line(row), NO_ROOM)));
             } else if room > 0.0 {
                 match above {
-                    _ if is_text => plan.spaces.push((
-                        line(row),
-                        RowSpace {
-                            above: room,
-                            below: 0.0,
-                        },
-                    )),
+                    _ if is_text => room_on_line += room,
                     Some((_, Some(text_row))) => plan.spaces.push((
                         line(text_row),
                         RowSpace {
@@ -704,6 +710,13 @@ impl Plan {
                     )),
                     _ => inset.above = room,
                 }
+            }
+            if room_on_line > 0.0 {
+                let space = RowSpace {
+                    above: room_on_line,
+                    below: 0.0,
+                };
+                plan.spaces.push((line(row), space));
             }
 
             if block.is_none() && !starts_item && depth > 0 && !joined_rows.contains(&row) {

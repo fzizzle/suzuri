@@ -117,6 +117,58 @@ impl Desk<'_> {
         lit
     }
 
+    /// Around the signs in the colour of what is meant, piece by piece, from top to bottom.
+    fn lit_places(&mut self) -> Vec<Bounds<Pixels>> {
+        let color = self.lit_color();
+        let scale = self.cx.update(|window, _| window.scale_factor());
+        let drawn = self.drawn().into_iter();
+        let mut lit = drawn
+            .filter_map(|stroke| match stroke {
+                Stroke::Sign {
+                    sprite, color: is, ..
+                } => (is == color).then(|| sprite.place.map(|value| px(value / scale))),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        lit.sort_by(|a, b| a.top().as_f32().total_cmp(&b.top().as_f32()));
+        lit
+    }
+
+    /// Where these terms of a formula are on the page, by the LaTeX that it was drawn from.
+    fn places_of(
+        &self,
+        formula: &markdown_live_preview::FormulaOnPage,
+        terms: &[&str],
+    ) -> Vec<Bounds<Pixels>> {
+        let theme = math_render::MathTheme {
+            text_color: gpui::black(),
+            font_size: 64.,
+        };
+        let ranges = terms.iter().map(|term| {
+            let start = formula.source.find(term).expect("it is drawn");
+            start..start + term.len()
+        });
+        let ranges = ranges.collect::<Vec<_>>();
+        let style = math_render::MathStyle::Display;
+        let pieces = math_render::cut(&formula.source, style, &theme, &ranges);
+        let pieces = pieces.expect("the formula is cut");
+        let em = formula.picture.size.width / formula.width_em;
+        (0..terms.len())
+            .map(|term| {
+                let signs = pieces.signs.iter().filter(|sign| sign.mark == Some(term));
+                let area = signs
+                    .map(|sign| sign.area)
+                    .reduce(|all, area| all.union(area))
+                    .expect("the term has signs");
+                let corner = |x: f32, y: f32| formula.picture.origin + point(em * x, em * y);
+                Bounds::from_corners(
+                    corner(area.left_em, area.top_em),
+                    corner(area.right_em, area.bottom_em),
+                )
+            })
+            .collect()
+    }
+
     /// The formula that follows this row.
     fn formula_after(&mut self, row: Bounds<Pixels>) -> Bounds<Pixels> {
         let editor = self.editor.clone();
@@ -456,6 +508,133 @@ async fn no_reason_of_a_struck_row_shows_during_an_exam(cx: &mut TestAppContext)
 #[gpui::test]
 async fn no_reason_of_a_struck_row_shows_while_covers_lie(cx: &mut TestAppContext) {
     no_reason_of_a_struck_row_shows_of_what_is_kept(cx, Keeping::Covers).await;
+}
+
+/// The page may cut such a row in two. Then its reasons come one at a time, each to its own term.
+#[gpui::test]
+async fn a_struck_row_that_the_page_has_cut_has_one_reason_at_a_time(cx: &mut TestAppContext) {
+    let terms = [r"\cancel{4000 a}", r"\cancel{5 b}"];
+    let wide = r"y = 1000 c + 2000 c + 3000 c + \cancel{4000 a} + 100 c = r + 6000 s + \cancel{5 b} + 7000 s + 8000 s";
+    let filler = |what: &str| {
+        (0..40)
+            .map(|line| format!("More about the {what}, line {line}.\n\n"))
+            .collect::<String>()
+    };
+    let note = format!(
+        "# Tank\n\n1. **Steady.** Nothing changes with time.\n2. **Closed.** Nothing leaks.\n\n{}What comes in goes out:\n\n$$\nx = y\n$$\n\nPut in all of its parts:\n\n$$\n{wide}\n$$\n\nIt is over.\n\n{}",
+        filler("tank"),
+        filler("end"),
+    );
+    let row = wide
+        .replace(terms[0], &format!("@time{{{}}}", terms[0]))
+        .replace(terms[1], &format!("@leak{{{}}}", terms[1]));
+    let study = json!({
+        "study": 1,
+        "rows": [{"row": row}],
+        "uses": [
+            {"from": "**Steady.**", "at": [{"at": "@time"}]},
+            {"from": "**Closed.**", "at": [{"at": "@leak"}]},
+        ],
+    });
+    let mut desk = Desk::open(cx, &note, Some(&study.to_string())).await;
+    desk.cx.simulate_resize(size(px(1300.), px(900.)));
+    for is_book in [false, true] {
+        desk.set_like_a_book(is_book);
+        desk.go_to("Put in all of its parts:");
+        desk.wait(300);
+        let editor = desk.editor.clone();
+        let formula = desk
+            .cx
+            .update(|_, cx| formulas_on_page(&editor, cx))
+            .remove(1);
+        assert_eq!(formula.source.contains(r"\\"), is_book);
+        desk.point_at_formula(1);
+        desk.look();
+        if !is_book {
+            assert_eq!(desk.reasons().len(), 2);
+            desk.up("space");
+            desk.wait(300);
+            continue;
+        }
+
+        let places = desk.places_of(&formula, &terms);
+        for term in 0..2 {
+            if term > 0 {
+                desk.press("tab");
+                desk.wait(600);
+            }
+            assert_eq!(desk.reasons(), []);
+            assert!(desk.card().is_some(), "the reason of term {term}");
+            assert_eq!(desk.lit_places().len(), 1);
+            assert_near(desk.lit_places()[0], places[term]);
+        }
+        desk.up("space");
+        desk.wait(300);
+        assert!(desk.is_clear());
+    }
+}
+
+/// What is left lights up at its own place in a formula that the page has cut.
+#[gpui::test]
+async fn what_is_left_lights_up_in_a_formula_that_the_page_has_cut(cx: &mut TestAppContext) {
+    let wide =
+        r"z = 1000 c + 2000 c + 3000 c + 4000 a + 100 c = r + 6000 s + 5000 s + 7000 s + 8000 s";
+    let filler = |what: &str| {
+        (0..40)
+            .map(|line| format!("More about the {what}, line {line}.\n\n"))
+            .collect::<String>()
+    };
+    let note = format!(
+        "# Tank\n\n1. **Steady.** Nothing changes with time.\n2. **Closed.** Nothing leaks.\n\n{}What comes in goes out:\n\n$$\nx = \\cancel{{4 a}} + \\cancel{{5 b}} + z\n$$\n\nPut in all of its parts:\n\n$$\n{wide}\n$$\n\nIt is over.\n\n{}",
+        filler("tank"),
+        filler("end"),
+    );
+    let study = json!({
+        "study": 1,
+        "rows": [
+            {"row": r"x = @time{\cancel{4 a}} + @leak{\cancel{5 b}} + @rest{z}"},
+            {"row": wide.replace("5000 s", "@rest{5000 s}")},
+        ],
+        "uses": [
+            {"from": "**Steady.**", "at": [{"at": "@time"}]},
+            {"from": "**Closed.**", "at": [{"at": "@leak"}]},
+        ],
+    });
+    let mut desk = Desk::open(cx, &note, Some(&study.to_string())).await;
+    desk.cx.simulate_resize(size(px(1300.), px(900.)));
+    for is_book in [false, true] {
+        desk.set_like_a_book(is_book);
+        desk.at_row_under("What comes in goes out:", 300.);
+        let editor = desk.editor.clone();
+        let formulas = desk.cx.update(|_, cx| formulas_on_page(&editor, cx));
+        let [struck, next] = formulas.as_slice() else {
+            panic!("both are in sight");
+        };
+        assert_eq!(next.source.contains(r"\\"), is_book);
+        let here = desk.places_of(struck, &["z"])[0];
+        let there = desk.places_of(next, &["5000 s"])[0];
+        desk.look();
+        desk.wait(1000);
+        assert_eq!(desk.reasons().len(), 2);
+        let lit = desk.lit_places();
+        assert_eq!(lit.len(), 2, "{is_book}: {lit:?}");
+        assert_near(lit[0], here);
+        assert_near(lit[1], there);
+        desk.up("space");
+        desk.wait(300);
+        assert!(desk.is_clear());
+    }
+}
+
+fn assert_near(is: Bounds<Pixels>, expected: Bounds<Pixels>) {
+    let near = |a: Pixels, b: Pixels| (a - b).abs() < px(3.);
+    assert!(
+        near(is.left(), expected.left())
+            && near(is.right(), expected.right())
+            && near(is.top(), expected.top())
+            && near(is.bottom(), expected.bottom()),
+        "{is:?} {expected:?}"
+    );
 }
 
 #[gpui::test]

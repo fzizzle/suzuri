@@ -16,6 +16,7 @@ mod ask_again;
 mod autoplay;
 mod before_edit;
 mod beside;
+mod book;
 mod callout_title;
 mod column;
 mod comments;
@@ -5177,6 +5178,7 @@ async fn test_repeated_callouts_with_long_display_math_settle_in_one_frame(
                 svg: Arc::from(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec()),
                 number_mismatch: None,
                 rows: Arc::from([]),
+                first_row: Arc::default(),
                 numbers: None,
             },
         );
@@ -5274,6 +5276,7 @@ async fn test_callout_grows_for_a_tall_inline_formula(cx: &mut TestAppContext) {
             svg: Arc::from(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec()),
             number_mismatch: None,
             rows: Arc::from([]),
+            first_row: Arc::default(),
             numbers: None,
         },
         &mut cx,
@@ -10827,6 +10830,7 @@ fn test_math_eviction_preserves_shared_results_until_the_last_reader_leaves() {
             baseline_fraction: 0.,
             number_mismatch: None,
             rows: Arc::from([]),
+            first_row: Arc::default(),
             numbers: None,
         },
     );

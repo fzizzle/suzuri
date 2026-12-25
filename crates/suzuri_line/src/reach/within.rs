@@ -17,10 +17,12 @@ use fs::{Fs, MTime};
 use futures::{FutureExt as _, future::Shared};
 use gpui::{
     App, AppContext as _, AsyncWindowContext, BackgroundExecutor, Bounds, Context, Entity, Global,
-    Pixels, Priority, Size, Subscription, Task, WeakEntity, Window,
+    Pixels, Priority, SharedString, Size, Subscription, Task, WeakEntity, Window,
 };
-use markdown_live_preview::{FoundPiece, LinkedFile, PieceFormulas, find_linked_file};
-use multi_buffer::{Anchor, MultiBufferOffset};
+use markdown_live_preview::{
+    FormulaOnPage, FoundPiece, LinkedFile, PieceFormulas, find_linked_file, formulas_on_page,
+};
+use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
 use theme::ActiveTheme as _;
 use util::ResultExt as _;
 
@@ -99,6 +101,14 @@ struct Prepared {
     page: Size<Pixels>,
     ink: Ink,
     course: Course,
+    /// The line as the page had it, if it is a formula.
+    drawn: Option<FormulaOnPage>,
+}
+
+/// The source that the page draws a formula from instead of the note's own.
+pub(super) fn redrawn(drawn: &FormulaOnPage) -> Option<SharedString> {
+    let source = || drawn.source.clone();
+    drawn.redrawn.is_some().then(source)
 }
 
 /// What one line of a note needs from elsewhere, and which of it is shown.
@@ -200,7 +210,13 @@ impl WithinReach {
         let Some(page) = self.page_size(cx) else {
             return;
         };
+        let place = |editor: Entity<Editor>| {
+            let snapshot = editor.read(cx).buffer().read(cx).snapshot(cx);
+            Some(snapshot.anchor_after(MultiBufferOffset(offset?.min(snapshot.len().0))))
+        };
+        let place = self.editor.upgrade().and_then(place);
         let prepared = Prepared {
+            drawn: place.and_then(|place| self.drawn_at(place, cx)),
             line: offset,
             page,
             ink: ink(cx),
@@ -216,6 +232,8 @@ impl WithinReach {
             before.page == page
                 && before.ink == prepared.ink
                 && before.course.is_same(&prepared.course)
+                && before.drawn.as_ref().and_then(redrawn)
+                    == prepared.drawn.as_ref().and_then(redrawn)
         };
         if is_same_line && self.prepared.as_ref().is_some_and(is_same) {
             return;
@@ -248,6 +266,22 @@ impl WithinReach {
 
     pub(super) fn read(&self) -> Option<&Arc<ReadNote>> {
         self.read.as_ref().filter(|_| self.is_current)
+    }
+
+    /// The formula that stands at a place of the note, as the page has it now.
+    pub(super) fn drawn_at(&self, place: Anchor, cx: &App) -> Option<FormulaOnPage> {
+        let editor = self.editor.upgrade()?;
+        let snapshot = editor.read(cx).buffer().read(cx).snapshot(cx);
+        let place = place.to_offset(&snapshot);
+        formulas_on_page(&editor, cx).into_iter().find(|formula| {
+            formula.range.start.to_offset(&snapshot) <= place
+                && place < formula.range.end.to_offset(&snapshot)
+        })
+    }
+
+    /// What the line was made ready from, if the page draws it from another source than the note's.
+    pub(super) fn redrawn(&self) -> Option<SharedString> {
+        redrawn(self.prepared.as_ref()?.drawn.as_ref()?)
     }
 
     fn block_at(&self, offset: usize) -> Option<usize> {
@@ -441,7 +475,8 @@ impl WithinReach {
         executor: &BackgroundExecutor,
         cx: &mut AsyncWindowContext,
     ) -> Result<Option<SheetWish>> {
-        let Some(found) = beside(executor, read_line(read.clone(), line)).await else {
+        let Some(found) = beside(executor, read_line(read.clone(), line, from.drawn.clone())).await
+        else {
             return Ok(None);
         };
         let Found {
@@ -485,6 +520,7 @@ impl WithinReach {
             text: editor.read(cx).buffer().read(cx).snapshot(cx).text().into(),
             course: self.reader.read(cx).course(),
             read: self.read.clone(),
+            drawn: self.prepared.as_ref().and_then(|it| it.drawn.clone()),
             path,
         })
     }
@@ -602,6 +638,7 @@ struct Beginning {
     text: Arc<str>,
     course: Course,
     read: Option<Arc<ReadNote>>,
+    drawn: Option<FormulaOnPage>,
 }
 
 struct Found {
@@ -633,7 +670,11 @@ async fn read_note(from: Beginning) -> Option<Arc<ReadNote>> {
     Some(Arc::new(ReadNote::new(&name, from.text, second_file)))
 }
 
-async fn read_line(read: Arc<ReadNote>, line: usize) -> Option<Found> {
+async fn read_line(
+    read: Arc<ReadNote>,
+    line: usize,
+    drawn: Option<FormulaOnPage>,
+) -> Option<Found> {
     let blocks = &read.reach.blocks;
     let wishes = read.reach.wishes(line);
     if wishes == Wishes::default() {
@@ -642,7 +683,7 @@ async fn read_line(read: Arc<ReadNote>, line: usize) -> Option<Found> {
     let question = wishes.question.as_ref();
     Some(Found {
         range: blocks.all.get(line)?.range.clone(),
-        note: NotePage::new(&read.text, blocks, &read.study, line)?,
+        note: NotePage::new(&read.text, blocks, &read.study, line, drawn.as_ref())?,
         question_name: read.reach.question_name(line),
         question: question.and_then(|question| {
             Some(Question {
@@ -660,7 +701,8 @@ async fn read_book(from: Beginning, read: Arc<ReadNote>, line: usize) -> Option<
     let place = read.reach.in_book(&wish, &from.path, &from.course)?;
     let file = second_file(&from.fs, &place.note.path).await;
     let study = suzuri_study::read(&place.note.text, file.as_deref().unwrap_or("{}"));
-    let own = marked(&read.study, read.reach.blocks.all.get(line)?);
+    let block = read.reach.blocks.all.get(line)?;
+    let own = marked(&read.study, block, from.drawn.as_ref());
     BookPage::new(&place, &study, own.as_ref())
 }
 

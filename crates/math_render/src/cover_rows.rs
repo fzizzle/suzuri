@@ -326,7 +326,7 @@ impl<'a> Tokens<'a> {
     }
 
     /// Reads a command's `{…}` past an optional star, and gives its inside.
-    fn argument(&mut self) -> Option<(bool, Range<usize>)> {
+    pub(crate) fn argument(&mut self) -> Option<(bool, Range<usize>)> {
         let rest = self.rest().trim_start();
         let after_star = rest.strip_prefix('*');
         let rest = after_star.unwrap_or(rest).trim_start();

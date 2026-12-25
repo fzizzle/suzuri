@@ -111,6 +111,48 @@ $$t = \frac{m c \, (T_2 - T_1)}{P}$$
 That is a little more than half an hour for the stones on the sheet, and the room needs longer than that.
 ";
 
+/// A derivation that is set like a page of a book. Its second formula is cut there.
+pub const STEPS: &str = r"# Exercise 4
+
+**Step 1.** Both pipes count:
+
+$$
+q = a + b \tag{1}
+$$
+
+**Step 2.** Put in what each of the two is:
+
+$$
+q = a + b = 1000 k + 2000 k + 3000 k + 4000 k = r + 5000 s + 6000 s + 7000 s + 8000 s \tag{2}
+$$
+
+**Step 3.** Only this is left:
+
+$$
+\boxed{q = 9 t}
+$$
+
+That is enough for the garden.
+";
+
+pub const STEPS_STUDY: &str = r#"{"study": 1,
+    "list": ["@leak  what leaks", "@second  the second pipe"],
+    "rows": [{"row": "q = a + b = 1000 k + 2000 k + 3000 k + 4000 k = @leak{r} + @second{5000 s + 6000 s + 7000 s + 8000 s} \\tag{2}"}]
+}"#;
+
+/// The formula book for that.
+pub const PIPES: &str = r"# Formula Book
+
+## 1. Pipes
+
+$$q = r + 5000 s + 6000 s + 7000 s + 8000 s$$
+";
+
+pub const PIPES_STUDY: &str = r#"{"study": 1,
+    "list": ["@leak  what leaks", "@second  the second pipe"],
+    "rows": [{"row": "q = @leak{r} + @second{5000 s + 6000 s + 7000 s + 8000 s}"}]
+}"#;
+
 const TITLE: &str = "HEAT IN BUILDINGS - SHEET 4";
 
 /// The exercise sheet, a PDF with two pages.

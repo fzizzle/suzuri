@@ -17,7 +17,7 @@ use workspace::{OpenOptions, Workspace};
 use super::{
     blocks::Kind,
     draw,
-    within::{Thing, WithinReach},
+    within::{Thing, WithinReach, redrawn},
 };
 use crate::page::go_to;
 
@@ -89,6 +89,14 @@ impl WithinReach {
         let editor = self.editor.upgrade()?;
         let snapshot = editor.read(cx).buffer().read(cx).snapshot(cx);
         let formulas = formulas_on_page(&editor, cx);
+        if self.redrawn()
+            != self
+                .drawn_at(self.line.as_ref()?.start, cx)
+                .as_ref()
+                .and_then(redrawn)
+        {
+            return None;
+        }
         OnPage::of(&editor, &formulas, self.line.clone()?, &snapshot, cx)
     }
 

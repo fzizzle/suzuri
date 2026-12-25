@@ -5,7 +5,10 @@ use fs::{FakeFs, Fs as _};
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px, size};
 use language::{Language, LanguageConfig};
 use markdown_export::{Page, PageText, page_needs, typeset_page};
-use markdown_live_preview::reading::{ToggleReadingMode, is_reading};
+use markdown_live_preview::{
+    formulas_on_page,
+    reading::{ToggleReadingMode, is_reading},
+};
 use pretty_assertions::assert_eq;
 use project::Project;
 use settings::SettingsStore;
@@ -16,7 +19,7 @@ use workspace::{MultiWorkspace, Workspace};
 use crate::{
     CoverThisStep,
     blank::{Sheet, answers_in, sheet},
-    cover::{self, COVER, LINE},
+    cover::{self, COVER, FORMULA_COVER, LINE},
     page,
     print::cover_kept,
     steps::exercise_at,
@@ -693,4 +696,61 @@ async fn test_laying_covers_closes_a_look(cx: &mut TestAppContext) {
     tap("space", cx);
     tap("tab", cx);
     assert_eq!(desk.covered(cx), [true], "Tab covers it again");
+}
+
+/// Set like a page of a book, a formula stands to the left of the line that names its step.
+#[gpui::test]
+async fn test_a_cover_lies_over_a_formula_beside_its_reason(cx: &mut TestAppContext) {
+    let text = r"# A spring
+
+**Step 1.** Take the force from the scale.
+
+$$
+F = \frac{\frac{a}{b}}{\frac{c}{d}}
+$$
+
+**Step 2.** Insert it and all of the others.
+
+$$
+x = \frac{F}{k} = 1000 a + 2000 a + 3000 a + 4000 a + 5000 a = 6000 b + 7000 b + 8000 b
+$$
+
+**Step 3.** Only this is left:
+
+$$
+x = 9 t
+$$
+";
+    let (desk, cx) = Desk::read(text, cx).await;
+    let page = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| formulas_on_page(&desk.note, cx))
+            .into_iter()
+            .map(|formula| (formula.picture, formula.source.contains(r"\\")))
+            .collect::<Vec<_>>()
+    };
+    let before = page(cx);
+    assert_eq!(before.len(), 3);
+    assert!(before[1].1, "the second is cut");
+    for step in 0..3 {
+        let mut is_covered = vec![false; 3];
+        is_covered[step] = true;
+        desk.lay(&is_covered, cx);
+        assert_eq!(page(cx), before, "nothing moves");
+        let (formula, _) = before[step];
+        let all = cx.debug_bounds(COVER).expect("a cover");
+        let beside = cx.debug_bounds(FORMULA_COVER).expect("beside the line");
+        assert!(beside.top() <= formula.top(), "{beside:?} {formula:?}");
+        assert!(beside.left() <= formula.left() && beside.right() >= formula.right());
+        assert!(all.top() <= beside.bottom() && all.bottom() >= formula.bottom());
+        // It ends above the formulas of the others, and left of the words that name the step.
+        for (other, _) in before.iter().filter(|(other, _)| *other != formula) {
+            assert!(!all.intersects(other), "{all:?} {other:?}");
+        }
+        let named_at = text
+            .find(&format!("**Step {}", step + 1))
+            .expect("the step has a name");
+        let name = desk.top_of(named_at, cx);
+        assert!(beside.bottom() > name, "{beside:?} {name:?}");
+        assert!(all.top() >= name, "the name of a step stays");
+    }
 }

@@ -5,6 +5,7 @@
 //! nor another entity. The body of a callout is told by the note it is drawn in.
 
 mod behaviour;
+pub(crate) mod book;
 pub(crate) mod callout;
 mod edge;
 mod journey;
@@ -38,19 +39,16 @@ pub(crate) use behaviour::{
     body_selected, has_selected_text, is_selecting, leave_widget, press_widget,
     register as register_keys, selected_for_search,
 };
-pub(crate) use edge::{draw as draw_edge, register as register_edge};
-
-/// The parts of the page that belong to other screens and are covered, at its top and its foot.
-pub(crate) fn covered_by_edge(addon: &LivePreviewAddon) -> Option<[gpui::Bounds<gpui::Pixels>; 2]> {
-    addon.reading.edge.covered.filter(|_| addon.reading.on)
-}
 pub use callout::{CalloutLook, callout_look};
+pub(crate) use edge::{covered, draw as draw_edge, register as register_edge};
 #[cfg(test)]
 pub(crate) use journey::covers_lines;
 pub use journey::{is_page_on_its_way, uncover};
 pub(crate) use links::{jump_to, link_at, link_in_text, link_text, passes_over_missing};
 pub use place::{WayBack, show_text};
-pub(crate) use place::{first_text_on_screen, line_height, screen_y, settle_opened_place};
+pub(crate) use place::{
+    first_text_on_screen, hold_page, line_height, screen_y, settle_opened_place,
+};
 #[cfg(test)]
 pub(crate) use screens::{TestScreen, test_screens};
 pub(crate) use search::{marked, marked_title, marks_result, redraw as mark_matches, show_result};
@@ -77,6 +75,8 @@ pub struct ReadingSettings {
     pub line_height: f32,
     /// As a multiple of the font size.
     pub column_width: f32,
+    /// Whether the steps of a derivation stand on one axis, with their reasons beside them.
+    pub set_like_a_book: bool,
 }
 
 impl Default for ReadingSettings {
@@ -86,6 +86,7 @@ impl Default for ReadingSettings {
             font_size: 16.0,
             line_height: 1.5,
             column_width: 43.75,
+            set_like_a_book: true,
         }
     }
 }
@@ -108,6 +109,7 @@ impl ReadingSettings {
             font_size: positive(content.font_size, defaults.font_size),
             line_height: positive(content.line_height, defaults.line_height),
             column_width: positive(content.column_width, defaults.column_width),
+            set_like_a_book: content.set_like_a_book.unwrap_or(defaults.set_like_a_book),
         }
     }
 }
@@ -152,8 +154,11 @@ pub(crate) struct NoteReading {
     glide: Option<behaviour::Glide>,
     /// Counts what moved the page, so that none of it goes on once something else does.
     movements: usize,
+    /// What the page is being held at while its formulas are typeset, and the movement that is.
+    held: Option<(usize, place::Place)>,
     matches: search::Matches,
     page: page::PageState,
+    pub(crate) book: book::Book,
     edge: edge::Edge,
 }
 

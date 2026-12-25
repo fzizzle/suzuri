@@ -651,7 +651,7 @@ impl Struck {
                 &side,
                 self.at.row,
                 formula,
-                &drawn.source,
+                drawn,
                 &self.reasons,
                 remains.unwrap_or_default(),
             )?;
@@ -1182,19 +1182,23 @@ struct Row {
 }
 
 impl Row {
-    /// `None` when a piece of a reason is not to be found in it.
+    /// `None` when a piece of a reason is not to be found in it, or when the page has cut it: its
+    /// lines stand under each other, and a rope to a lower one would go through the first.
     fn new(
         side: &Side,
         row: usize,
         formula: &Formula,
-        drawn: &str,
+        drawn: &FormulaOnPage,
         reasons: &[Reason],
         remains: &[Range<usize>],
     ) -> Option<Self> {
-        let place = place_in(formula, drawn)?;
+        if side.cut.lines.len() > 1 {
+            return None;
+        }
+        let places = places_in(formula, drawn)?;
         let signs_in = |range: &Range<usize>| {
-            let range = place(range)?;
-            let signs = signs_of(side, |mark| mark.range == range);
+            let ranges = places(range);
+            let signs = signs_of(side, |mark| ranges.contains(&mark.range));
             (!signs.is_empty()).then_some(signs)
         };
         let inner = |signs: &[usize]| {

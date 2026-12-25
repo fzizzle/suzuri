@@ -16,6 +16,7 @@ use ui::prelude::*;
 
 use crate::{
     BlockMarker, BlockRenderKind, EmbedState, LivePreviewAddon, MarkerSet, MathEntry,
+    equation_numbers::{self, Stand},
     fit_display_math,
     note_files::{Lookup, RESCAN_INTERVAL},
     note_font, open_row,
@@ -367,11 +368,16 @@ pub(crate) fn unfinished_formula(
         Some(MathEntry::Failed { message }) => message.lines().next().map(str::to_string),
         _ => None,
     };
-    let room = last_drawing.available(column, available);
+    let room = equation_numbers::room_for_formula(
+        last_drawing.width_em,
+        last_drawing.numbers,
+        column,
+        available,
+    );
     let size = last_drawing.size(font_size, Look::Writing, room, cx);
     let selector = || "mdlp-math-last".into();
     let color = colors.editor_foreground;
-    let (drawing, numbers) = last_drawing.in_column(size, column, color, selector);
+    let (drawing, numbers) = last_drawing.in_column(size, column, Stand::MIDDLE, color, selector);
     v_flex()
         .items_center()
         .max_w_full()

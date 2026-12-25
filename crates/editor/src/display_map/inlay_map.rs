@@ -344,7 +344,11 @@ impl<'a> Iterator for InlayChunks<'a> {
                         }
                     }),
                     InlayId::Hint(_) => self.highlight_styles.inlay_hint,
-                    InlayId::DebuggerValue(_) => self.highlight_styles.inlay_hint,
+                    InlayId::DebuggerValue(_) => self
+                        .highlight_styles
+                        .inlay_hint
+                        // SUZURI: See `line_indents`.
+                        .filter(|_| inlay.text().chars().any(|sign| sign != ' ')),
                     InlayId::ReplResult(_) => {
                         let text = inlay.text().to_string();
                         renderer = Some(ChunkRenderer {

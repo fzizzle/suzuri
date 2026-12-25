@@ -339,12 +339,9 @@ impl ScrollManager {
             }
         };
         let scroll_top_row = DisplayRow(scroll_top as u32);
-        let scroll_top_buffer_point = map
-            .clip_point(
-                DisplayPoint::new(scroll_top_row, scroll_position.x as u32),
-                Bias::Left,
-            )
-            .to_point(map);
+        // SUZURI: `text_at_top`, see there.
+        let scroll_top_buffer_point =
+            map.text_at_top(DisplayPoint::new(scroll_top_row, scroll_position.x as u32));
         let top_anchor = map.buffer_snapshot().anchor_before(scroll_top_buffer_point);
 
         self.set_anchor(
