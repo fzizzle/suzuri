@@ -219,6 +219,48 @@ fn test_names_and_headings_are_found() {
 }
 
 #[test]
+fn test_a_typed_number_and_heading_bring_their_exercise_first() {
+    let mut course = Course::default();
+    course.put(note(
+        "Course",
+        "Girders",
+        "## Exercise 2\n\nA girder sags.\n\n### Step 3: Conclude\n\n\
+         Remark B3. Nothing to add.\n\nRemark C3. Nothing to add.\n",
+    ));
+    course.put(note(
+        "Course",
+        "Struts",
+        "## Exercise 3\n\nA strut buckles under its load.\n\nRemark E3. Nothing to add.\n",
+    ));
+    let here = Path::new("/course/Course/Girders.md");
+    let first = |typed: &str| {
+        let answer = course.ask(typed, Some(here), &[], &OtherWords::default());
+        first_piece(&answer).map(|(_, source)| source.trim().to_string())
+    };
+    // The heading says all of it, and the number is in none of the words under it.
+    assert_eq!(
+        first("exercise 3").as_deref(),
+        Some("A strut buckles under its load.")
+    );
+    // A number finds itself before the end of a name, also in the open note.
+    course.put(note(
+        "Course",
+        "Loads",
+        "## Loads\n\nRemark 3 is about the girder.\n",
+    ));
+    let first = |typed: &str| {
+        let answer = course.ask(typed, Some(here), &[], &OtherWords::default());
+        first_piece(&answer).map(|(_, source)| source.trim().to_string())
+    };
+    assert_eq!(
+        first("remark 3").as_deref(),
+        Some("Remark 3 is about the girder.")
+    );
+    // What is typed as one word still finds the two that it is.
+    assert_eq!(first("b3 ").as_deref(), Some("Remark B3. Nothing to add."));
+}
+
+#[test]
 fn test_what_was_asked_is_lit() {
     let asked = Asked::new("deflection of the P L^3/3EI", &OtherWords::default());
     assert!(asked.lights_word("deflections"));
