@@ -3,8 +3,9 @@
 
 use std::{ops::Range, sync::Arc};
 
+use markdown_live_preview::FormulaOnPage;
 use math_render::{Area, MathStyle, MathTheme, Pieces, cut};
-use suzuri_study::{Mark, Study};
+use suzuri_study::{Mark, Study, places_in};
 
 /// A part of a formula that the second file of its note has a name for.
 #[derive(Clone, Debug, PartialEq)]
@@ -55,8 +56,10 @@ pub struct Marked {
 }
 
 impl Marked {
-    /// The formula in `$$` that stands in a block of the note.
-    pub fn of(study: &Study, block: &Range<usize>) -> Option<Self> {
+    /// The formula in `$$` that stands in a block of the note. `drawn` is what the page shows for
+    /// it: a derivation that is set like a page of a book may have it cut into rows, and then the
+    /// signs are looked for there.
+    pub fn of(study: &Study, block: &Range<usize>, drawn: Option<&FormulaOnPage>) -> Option<Self> {
         let formula = study.formulas.iter().find(|formula| {
             formula.display && block.start <= formula.range.start && formula.range.end <= block.end
         })?;
@@ -69,19 +72,35 @@ impl Marked {
                     name: mark.name.clone(),
                     means: name.means.clone(),
                 };
-                (formula.in_source(&mark.range), part)
+                (mark.range.clone(), part)
             })
         };
+        let parts = formula.rows.iter().flat_map(|row| &row.marks);
+        let parts = parts.filter_map(part);
+        if let Some(drawn) = drawn.filter(|drawn| drawn.redrawn.is_some()) {
+            let places = places_in(formula, drawn)?;
+            let mut marks = parts
+                .flat_map(|(range, part)| {
+                    let places = places(&range).into_iter();
+                    places.map(move |place| (place, part.clone()))
+                })
+                .collect::<Vec<_>>();
+            marks.sort_by_key(|(place, _)| place.start);
+            return Some(Self {
+                source: drawn.source.to_string(),
+                marks,
+                // Its rows stay as they are on the page.
+                equals: None,
+            });
+        }
         let equals = match formula.rows.as_slice() {
             [row] => row.equals.as_ref().map(|equals| formula.in_source(equals)),
             _ => None,
         };
         Some(Self {
             source: formula.source.clone(),
-            marks: formula
-                .rows
-                .iter()
-                .flat_map(|row| row.marks.iter().filter_map(part))
+            marks: parts
+                .map(|(range, part)| (formula.in_source(&range), part))
                 .collect(),
             equals,
         })
@@ -213,7 +232,7 @@ mod tests {
     fn formula(note: &str, file: &str, starts: &str) -> Marked {
         let study = suzuri_study::read(note, file);
         let start = note.find(starts).expect("the note has this formula");
-        Marked::of(&study, &(start - 2..note.len())).expect("the formula is read")
+        Marked::of(&study, &(start - 2..note.len()), None).expect("the formula is read")
     }
 
     #[test]

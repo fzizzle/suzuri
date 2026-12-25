@@ -5,7 +5,6 @@ use gpui::{
 };
 use language::{Language, LanguageConfig};
 use markdown_live_preview::{formulas_on_page, reading::ToggleReadingMode, text_on_page};
-use multi_buffer::ToOffset as _;
 use pdf_viewer::PdfViewer;
 use project::Project;
 use settings::SettingsStore;
@@ -305,6 +304,94 @@ async fn test_a_held_space_shows_each_thing_beside_its_line(cx: &mut TestAppCont
     assert_eq!(desk.ready(), [Thing::Question, Thing::Sheet]);
     // The same picture is not drawn a second time.
     assert_eq!(kept(desk.cx), 1);
+}
+
+const STEPS: &str = r"# Exercise 4
+
+**Step 1.** Both pipes count:
+
+$$
+q = a + b
+$$
+
+**Step 2.** Put in what each of the two is:
+
+$$
+q = a + b = 1000 k + 2000 k + 3000 k + 4000 k = r + 5000 s + 6000 s + 7000 s + 8000 s
+$$
+
+**Step 3.** Only this is left:
+
+$$
+\boxed{q = 9 t}
+$$
+
+That is enough for the garden.
+";
+
+const STEPS_STUDY: &str = r#"{"study": 1,
+    "list": ["@leak  what leaks", "@second  the second pipe"],
+    "rows": [{"row": "q = a + b = 1000 k + 2000 k + 3000 k + 4000 k = @leak{r} + @second{5000 s + 6000 s + 7000 s + 8000 s}"}]
+}"#;
+
+const PIPES: &str = r"# Formula Book
+
+## 1. Pipes
+
+$$q = r + 5000 s + 6000 s + 7000 s + 8000 s$$
+";
+
+const PIPES_STUDY: &str = r#"{"study": 1,
+    "list": ["@leak  what leaks", "@second  the second pipe"],
+    "rows": [{"row": "q = @leak{r} + @second{5000 s + 6000 s + 7000 s + 8000 s}"}]
+}"#;
+
+/// The line goes aside from where the page has it, which may have cut it into rows.
+#[gpui::test]
+async fn test_a_formula_that_the_page_has_cut_goes_aside_in_its_rows(cx: &mut TestAppContext) {
+    let files = [
+        ("Note.study", STEPS_STUDY.into()),
+        ("Formula Book.md", PIPES.into()),
+        ("Formula Book.study", PIPES_STUDY.into()),
+    ];
+    let mut desk = Desk::new(STEPS, &files, 1280., cx).await;
+    let line = "$$\nq = a + b = 1000";
+    desk.rest_at(line);
+    let drawn = desk.cx.read(|cx| formulas_on_page(&desk.note, cx));
+    let drawn = drawn.into_iter().find(|formula| formula.redrawn.is_some());
+    let drawn = drawn.expect("the page has cut it");
+    assert!(drawn.source.contains(r"\\"), "{}", drawn.source);
+    assert_eq!(desk.ready(), [Thing::Book]);
+
+    let typeset = desk.reach.read_with(desk.cx, |reach, _| {
+        let book = reach.book.as_ref().expect("a place in the book");
+        book.line.clone().expect("the line in its parts")
+    });
+    assert!(typeset.broken.is_none());
+    assert!(
+        (typeset.page_width - drawn.width_em).abs() < 0.02,
+        "{} {}",
+        typeset.page_width,
+        drawn.width_em
+    );
+    // Both parts are in the second row, which begins at the left again.
+    let parts = typeset.whole.spans.iter().map(|span| span.part);
+    assert_eq!(parts.collect::<Vec<_>>(), [0, 1]);
+    assert!(typeset.whole.spans[0].left < typeset.page_width * 0.3);
+    assert!(typeset.whole.height > 1.8, "{}", typeset.whole.height);
+
+    // Another width of the page has it in one row, and it is made ready anew.
+    desk.hold();
+    desk.turn_to(Thing::Book);
+    assert_eq!(desk.drawn(), [NAMES[1]]);
+    desk.let_go();
+    desk.cx.simulate_resize(size(px(560.), px(800.)));
+    desk.rest_at(line);
+    let line = desk.reach.read_with(desk.cx, |reach, _| {
+        let book = reach.book.as_ref().expect("a place in the book");
+        book.line.clone().expect("the line in its parts")
+    });
+    assert!(line.page_width > typeset.page_width * 1.3);
 }
 
 #[gpui::test]

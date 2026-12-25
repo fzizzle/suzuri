@@ -4,7 +4,7 @@
 use std::{path::Path, sync::Arc};
 
 use gpui::SharedString;
-use markdown_live_preview::{FormulaText, FoundPiece, Lights, TextPart};
+use markdown_live_preview::{FormulaOnPage, FormulaText, FoundPiece, Lights, TextPart};
 use suzuri_study::Study;
 
 use super::{
@@ -100,9 +100,16 @@ impl Line {
 }
 
 impl NotePage {
-    pub fn new(note: &str, blocks: &Blocks, study: &Study, line: usize) -> Option<Self> {
+    /// `drawn` is the line as the page has it, if it is a formula.
+    pub fn new(
+        note: &str,
+        blocks: &Blocks,
+        study: &Study,
+        line: usize,
+        drawn: Option<&FormulaOnPage>,
+    ) -> Option<Self> {
         let block = blocks.all.get(line)?;
-        let marked = marked(study, block);
+        let marked = marked(study, block, drawn);
         Some(Self {
             above: above(note, blocks, 0, line, |_| false),
             line: Line::new(note, block, marked.as_ref(), &[]),
@@ -148,7 +155,7 @@ impl BookPage {
             Some(number) => format!("{}, {number}", note.name),
             None => note.name.clone(),
         };
-        let marked = marked(study, block);
+        let marked = marked(study, block, None);
         let parts = marked.as_ref().map(Marked::parts).unwrap_or_default();
         // A place that is a heading goes on to the end of its section.
         let section = blocks.under(*heading);
@@ -175,8 +182,8 @@ impl BookPage {
     }
 }
 
-pub fn marked(study: &Study, block: &Block) -> Option<Marked> {
-    (block.kind == Kind::Formula).then(|| Marked::of(study, &block.range))?
+pub fn marked(study: &Study, block: &Block, drawn: Option<&FormulaOnPage>) -> Option<Marked> {
+    (block.kind == Kind::Formula).then(|| Marked::of(study, &block.range, drawn))?
 }
 
 /// Words with formulas in them, without the marks of bold ones.
