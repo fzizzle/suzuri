@@ -285,6 +285,18 @@ pub(crate) fn register(
     ]
 }
 
+/// Turns the window of a note to reading, for what needs a page, and goes to a place on it itself.
+pub fn read(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    if is_reading(editor) {
+        return;
+    }
+    toggle(editor, window, cx);
+    // The place where the note was written is not held on to.
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.reading.movements += 1;
+    }
+}
+
 /// Switches the window of a note between reading and writing.
 fn toggle(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     let Some(addon) = editor

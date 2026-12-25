@@ -18785,6 +18785,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "suzuri_clock"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "assets",
+ "chrono",
+ "client",
+ "clock",
+ "collections",
+ "db",
+ "editor",
+ "fs",
+ "futures 0.3.34",
+ "gpui",
+ "gpui_platform",
+ "gpui_wgpu",
+ "grammars",
+ "http_client",
+ "language",
+ "managed_resources",
+ "markdown_live_preview",
+ "menu",
+ "multi_buffer",
+ "pretty_assertions",
+ "project",
+ "serde_json",
+ "settings",
+ "text",
+ "theme",
+ "theme_settings",
+ "tree-sitter-md",
+ "ui",
+ "unicode-normalization",
+ "util",
+ "workspace",
+ "zlog",
+]
+
+[[package]]
 name = "suzuri_disk_changes"
 version = "0.1.0"
 dependencies = [
@@ -24473,6 +24512,7 @@ dependencies = [
  "smol",
  "snippet_provider",
  "snippets_ui",
+ "suzuri_clock",
  "suzuri_disk_changes",
  "suzuri_lines",
  "suzuri_migration",

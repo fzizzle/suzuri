@@ -712,6 +712,16 @@
       "cmd-c": "markdown::CopyAsMarkdown",
     },
   },
+  // SUZURI: The keys of an exam, over those of reading.
+  {
+    "context": "Editor && markdown_exam",
+    "bindings": {
+      "space": "clock::GoOn",
+      "down": "clock::NextQuestion",
+      "up": "clock::PreviousQuestion",
+      "tab": "clock::MineWasDifferent",
+    },
+  },
   {
     "context": "Editor && extension == svg",
     "use_key_equivalents": true,

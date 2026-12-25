@@ -53,7 +53,7 @@ use ui::{Checkbox, ContextMenu, ContextMenuEntry, ToggleState, prelude::*};
 use util::ResultExt as _;
 
 use aim::{DrawnFormula, OnFormulaPress, PressedSign};
-pub use ask_again::AskMeLater;
+pub use ask_again::{AskMeLater, LineMark};
 use before_edit::SourceForCommand;
 use beside::Beside;
 use callout_title::CalloutTitle;
@@ -69,8 +69,8 @@ pub use page::{
     Thing, ThingKind, bounds_of, thing_at, thing_containing, thing_nearest, thing_of_attention,
 };
 pub use page_layer::{
-    LayerElements, LayerOwner, PageLayer, TextColumn, formula_em, set_page_layer, text_column,
-    text_font,
+    LayerElements, LayerOwner, PageLayer, TextColumn, formula_em, hide_on_page, set_page_layer,
+    text_column, text_font,
 };
 pub use question_strip::{Question, questions as note_questions};
 use reading::{
@@ -78,7 +78,8 @@ use reading::{
     page::{Look, Typesetting},
 };
 pub use sheet::{
-    CoveredFormula, covered_formula, covered_from, lay_sheet, lift_sheet, uncover_next,
+    CoveredFormula, covered_formula, covered_from, lay_sheet, lift_sheet, show_and_cover_below,
+    uncover_next,
 };
 
 actions!(
@@ -904,6 +905,7 @@ fn attach_live_preview(
             quarantined.then_some(false)
         },
         note_font_family: None,
+        hidden_by_layer: Vec::new(),
         sheet: None,
         last_piece: None,
         uncovered_piece: None,
@@ -1076,6 +1078,8 @@ struct LivePreviewAddon {
     /// The formulas those layers show, which the note keeps typeset for them,
     /// each under the owner that asked.
     layer_formulas: HashSet<(LayerOwner, MathKey)>,
+    /// What one of them keeps off the page. See [`hide_on_page`].
+    hidden_by_layer: Vec<Range<Anchor>>,
     /// Set on an editor that draws a callout's body: where its text really
     /// lives. See [`callout_body_editor`].
     callout: Option<CalloutParent>,
@@ -2591,6 +2595,7 @@ fn apply_heading_line_styles(
         .addon::<LivePreviewAddon>()
         .and_then(|addon| addon.sheet.clone());
     let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let off_page = page_layer::OffPage::new(editor, &snapshot);
     let look = Look::of(editor);
     let mut line_styles = Vec::new();
     let mut unused_keys = Vec::new();
@@ -2605,6 +2610,7 @@ fn apply_heading_line_styles(
                         sheet
                             .as_ref()
                             .is_none_or(|sheet| !sheet.covers(&marker.range.start, &snapshot))
+                            && !off_page.has(marker.range.start.to_offset(&snapshot).0)
                     })
                     .filter_map(|marker| {
                         matches!(marker.kind, BlockRenderKind::Heading { level: marker_level }
@@ -2901,10 +2907,12 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     // --- Inline concealments ---
 
     let weak_editor = cx.weak_entity();
+    let off_page = page_layer::OffPage::new(editor, &snapshot);
     let page_plan = is_reading.then(|| {
         reading::page::Plan::new(
             &markers,
             sheet.as_ref(),
+            &off_page,
             is_body,
             !reveals_source,
             &snapshot,
@@ -3103,6 +3111,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     if let Some(sheet) = &sheet {
         sheet.cover(&mut concealments, &mut inline_math, &snapshot);
     }
+    off_page.conceal(&markers, &mut concealments, &mut inline_math, &snapshot);
     editor.set_concealments(TypeId::of::<LivePreviewFoldTag>(), concealments.clone(), cx);
     if !quote_gap_ranges.is_empty() {
         let theme_settings = theme_settings::ThemeSettings::get_global(cx);
@@ -3170,6 +3179,8 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         let start_offset = marker.range.start.to_offset(&snapshot);
         let end_offset = marker.range.end.to_offset(&snapshot);
         let mut source: String = snapshot.text_for_range(start_offset..end_offset).collect();
+        // A callout can hold a question together with its answer.
+        source = off_page.remove_from(source, start_offset.0);
         if source.trim().is_empty() {
             continue;
         }
@@ -14823,6 +14834,13 @@ mod page;
 mod page_layer;
 mod pdf_page;
 mod question_strip;
+/// How the question strip reads a note, for others that look for its questions.
+pub mod question_text {
+    pub use crate::question_strip::{
+        Question, asks, fence_marker, heading, is_question_heading, names_solution, part_name,
+        questions, unquoted,
+    };
+}
 pub mod reading;
 mod sections;
 mod sheet;

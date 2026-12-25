@@ -15,7 +15,8 @@ mod asked;
 
 use super::*;
 use crate::callout_title::Marks;
-use asked::{PartPath, Statement, fold, is_asking, is_only_tasks, is_part_name, part_name};
+use asked::{PartPath, Statement, fold, is_asking, is_only_tasks, is_part_name};
+pub use asked::{asks, part_name};
 use page_layer::{TextColumn, text_column};
 
 actions!(
@@ -438,6 +439,10 @@ fn strip_height(context: &TextOverlayContext) -> Pixels {
 /// What the strip shows while `top_row` is the first visible row.
 fn strip_at(editor: &mut Editor, top_row: f64, cx: &mut Context<Editor>) -> Option<Strip> {
     let addon = editor.addon::<LivePreviewAddon>()?;
+    // The top row does not tell what is being read while a layer shows only a part of the note.
+    if !addon.hidden_by_layer.is_empty() {
+        return None;
+    }
     let strip = &addon.question_strip;
     if strip.asked_again.is_some() && addon.markers.is_some() {
         return strip.asked_again.clone();
@@ -767,7 +772,7 @@ fn outline(text: &str) -> Outline<'_> {
 
 /// Takes up to `depth` quote marks off the start of a line, and tells how many
 /// there were.
-pub(crate) fn unquoted(line: &str, depth: usize) -> (usize, &str) {
+pub fn unquoted(line: &str, depth: usize) -> (usize, &str) {
     let mut rest = line;
     for taken in 0..depth {
         let marked = rest.trim_start_matches(' ');
@@ -784,7 +789,7 @@ pub(crate) fn unquoted(line: &str, depth: usize) -> (usize, &str) {
 }
 
 /// The run of backticks or tildes that opens or closes a code block.
-fn fence_marker(line: &str) -> Option<&str> {
+pub fn fence_marker(line: &str) -> Option<&str> {
     let line = line.trim_start();
     ['`', '~'].into_iter().find_map(|mark| {
         let (marker, info) = line.split_at(line.len() - line.trim_start_matches(mark).len());
@@ -793,7 +798,7 @@ fn fence_marker(line: &str) -> Option<&str> {
 }
 
 /// Unlike [`heading_title`], tells a heading from a `#tag`.
-pub(crate) fn heading(line: &str) -> Option<(usize, &str)> {
+pub fn heading(line: &str) -> Option<(usize, &str)> {
     let (level, title) = heading_title(line)?;
     let is_heading = line
         .get(level..)
@@ -810,7 +815,7 @@ fn question_callout_title(line: &str) -> Option<&str> {
 }
 
 /// Whether a heading stands above the text of a question.
-fn is_question_heading(title: &str) -> bool {
+pub fn is_question_heading(title: &str) -> bool {
     let title = fold(title);
     is_problem_heading(&title)
         || ["question", "exercise", "exercice"]
@@ -879,7 +884,7 @@ fn names_question(folded_title: &str, word: &str) -> bool {
 }
 
 /// `Solution`, `4. Solution` or `Model answer`.
-fn names_solution(title: &str) -> bool {
+pub fn names_solution(title: &str) -> bool {
     fold(title)
         .split(|character: char| !character.is_alphanumeric())
         .any(|word| {

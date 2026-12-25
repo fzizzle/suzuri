@@ -35,6 +35,7 @@ use crate::{
     MarkdownHeadingStyle, MarkerSet, callout_parent,
     column::{self, TextRoom},
     heading_metrics, heading_visual_rows, note_font,
+    page_layer::OffPage,
     sheet::Sheet,
 };
 
@@ -548,6 +549,7 @@ impl Plan {
     pub(crate) fn new(
         markers: &MarkerSet,
         sheet: Option<&Sheet>,
+        off_page: &OffPage,
         is_body: bool,
         joins_lines: bool,
         snapshot: &MultiBufferSnapshot,
@@ -594,6 +596,9 @@ impl Plan {
             offset += text.len() + 1;
             if covered_from.is_some_and(|covered| start >= covered) {
                 break;
+            }
+            if off_page.has(start) {
+                continue;
             }
             let mut starts_item = false;
             while let Some((rows, item)) = items.next_if(|(rows, _)| rows.start <= row) {

@@ -1009,3 +1009,65 @@ async fn test_each_layer_has_its_own_formulas(cx: &mut TestAppContext) {
     assert!(!asks_for("q = 0", &mut cx));
     assert!(asks_for("w = 3", &mut cx));
 }
+
+#[gpui::test]
+async fn test_a_layer_can_keep_a_part_of_the_note_off_the_page(cx: &mut TestAppContext) {
+    let note = indoc::indoc! {"
+        ˇ# Plates
+
+        > [!note] Asked
+        > Why does it cool?
+        >
+        > > [!note]- Told
+        > > It loses heat.
+
+        ## Data
+
+        | Part | Size |
+        | --- | --- |
+        | Edge | 12 |
+
+        The end.
+    "};
+    let mut cx = open(note, cx).await;
+    cx.dispatch_action(crate::reading::ToggleReadingMode);
+    draw(&mut cx);
+    let bodies = |cx: &mut EditorTestContext| -> String {
+        let editor = cx.editor.clone();
+        callout_body_editors(&editor, &mut cx.cx)
+            .iter()
+            .map(|body| body.read_with(&cx.cx.cx, |body, cx| body.text(cx)))
+            .collect()
+    };
+    let text = cx.buffer_text();
+    let page = cx.display_text();
+    let body = bodies(&mut cx);
+    assert!(page.contains("Data") && page.contains("The end."));
+    assert!(body.contains("Why") && body.contains("It loses heat."));
+
+    let hide = |ranges: &[Range<usize>], cx: &mut EditorTestContext| {
+        cx.update_editor(|editor, _, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let anchors = |range: &Range<usize>| {
+                snapshot.anchor_before(MultiBufferOffset(range.start))
+                    ..snapshot.anchor_after(MultiBufferOffset(range.end))
+            };
+            let hidden = ranges.iter().map(anchors).collect();
+            crate::hide_on_page(editor, hidden, cx);
+        });
+        draw(cx);
+    };
+    let at = |words: &str| text.find(words).expect("in the note");
+    let hidden = [0..at("> [!note] Asked"), at("> > [!note]")..at("The end.")];
+    hide(&hidden, &mut cx);
+    let shown = cx.display_text();
+    assert!(shown.contains("The end."));
+    assert!(!shown.contains("Plates") && !shown.contains("Data") && !shown.contains("Edge"));
+    let shown = bodies(&mut cx);
+    assert!(shown.contains("Why") && !shown.contains("heat"), "{shown}");
+
+    hide(&[], &mut cx);
+    assert_eq!(cx.display_text(), page);
+    assert_eq!(bodies(&mut cx), body);
+    assert_eq!(cx.buffer_text(), text);
+}
