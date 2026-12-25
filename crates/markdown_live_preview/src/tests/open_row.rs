@@ -295,6 +295,46 @@ async fn test_only_the_row_grows(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_frames_are_asked_for_only_while_something_moves(cx: &mut TestAppContext) {
+    let mut cx = open(&note(DERIVATION), cx).await;
+    let frames = |cx: &mut EditorTestContext| {
+        draw(cx);
+        let count = cx.update(|window, cx| window.simulate_next_frame(cx));
+        draw(cx);
+        count
+    };
+    let is_still = |cx: &mut EditorTestContext| {
+        for _ in 0..4 {
+            frames(cx);
+            cx.executor().advance_clock(Duration::from_millis(700));
+        }
+        frames(cx) == 0
+    };
+    let source = |cx: &mut EditorTestContext| cx.cx.debug_bounds("open-row-source");
+    assert!(is_still(&mut cx), "a closed formula");
+
+    go_behind("7 c", 0, &mut cx);
+    let opening = source(&mut cx).expect("the row is open");
+    assert!(frames(&mut cx) > 0, "it opens");
+    assert!(is_still(&mut cx), "an open row");
+    let is_open = source(&mut cx).expect("the row is open");
+    assert!(opening.top() < is_open.top(), "{opening:?} {is_open:?}");
+
+    act(Cancel, &mut cx);
+    assert!(frames(&mut cx) > 0, "it closes");
+    assert!(is_still(&mut cx), "a formula that was open");
+    assert!(source(&mut cx).is_none());
+
+    // With less motion everything is where it belongs at once.
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    is_still(&mut cx);
+    go_behind("7 c", 0, &mut cx);
+    assert_eq!(source(&mut cx), Some(is_open));
+    act(Cancel, &mut cx);
+    assert!(source(&mut cx).is_none());
+}
+
+#[gpui::test]
 async fn test_the_drawing_follows_every_key(cx: &mut TestAppContext) {
     let mut cx = open(&note(DERIVATION), cx).await;
     go_behind("7 c", 0, &mut cx);

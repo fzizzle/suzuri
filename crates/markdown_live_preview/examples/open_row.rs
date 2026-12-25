@@ -62,6 +62,17 @@ const CALLOUT: &str = r"# Two weights
 
 The rope does not stretch.
 ";
+const NUMBERED: &str = r"# Two springs
+
+$$
+\begin{align}
+F &= k_1 x + k_2 x \\
+  &= (k_1 - k_2) x
+\end{align}
+$$
+
+Each takes its part of the force.
+";
 const NOTE_PATH: &str = path!("/notes/Spring.md");
 
 fn main() -> Result<()> {
@@ -173,7 +184,13 @@ fn take_row_of_stills(
     page.go_behind(r"\frac{2 m - m}{2 m -")?;
     page.write("+")?;
     page.wait(420)?;
-    shot("15-callout", &mut page)
+    shot("15-callout", &mut page)?;
+
+    let mut page = Page::open(NUMBERED, theme, dimensions)?;
+    page.go_behind("(k_1 -")?;
+    page.write("+")?;
+    page.wait(420)?;
+    shot("16-numbered", &mut page)
 }
 
 /// How long a key takes until it is drawn, in a note with a derivation of twenty rows.
