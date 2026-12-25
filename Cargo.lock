@@ -13737,6 +13737,7 @@ dependencies = [
  "settings",
  "smallvec",
  "smol",
+ "suzuri_ink",
  "tempfile",
  "theme",
  "theme_settings",
@@ -18961,6 +18962,7 @@ dependencies = [
  "log",
  "simplecss",
  "svgtypes",
+ "tempfile",
  "theme",
  "usvg",
 ]

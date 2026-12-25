@@ -30,6 +30,7 @@ serde.workspace = true
 settings.workspace = true
 smallvec.workspace = true
 smol.workspace = true
+suzuri_ink.workspace = true
 theme.workspace = true
 ui.workspace = true
 util.workspace = true

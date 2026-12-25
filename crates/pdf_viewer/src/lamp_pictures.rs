@@ -11,9 +11,9 @@ use std::{
 
 use gpui::{
     App, AppContext as _, Bounds, Corners, Global, Hsla, ImageId, Pixels, RenderImage, Rgba, Task,
-    Window, fill, white,
+    Window, fill, rgb, white,
 };
-use theme::{Oklch, hsla_to_oklch, oklch_to_hsla};
+use theme::{ActiveTheme as _, Oklch, hsla_to_oklch, oklch_to_hsla};
 
 /// Below 1, pale fills and thin guides stand out more from a dark ground.
 const LIFT: f32 = 0.6;
@@ -86,12 +86,14 @@ pub fn set_light(light: Option<PictureLight>, cx: &mut App) {
         if cx.has_global::<Pictures>() {
             cx.remove_global::<Pictures>();
         }
+        suzuri_ink::set_keep_both(false, cx);
         return;
     };
     if self::light(cx) == Some(light) {
         return;
     }
     cx.set_global(light);
+    suzuri_ink::set_keep_both(light.both, cx);
     if !light.both && cx.has_global::<Pictures>() {
         for picture in cx.global_mut::<Pictures>().0.values_mut() {
             if light.lines != Lines::Light {
@@ -120,6 +122,52 @@ pub fn rim(cx: &App, without_lamp: Hsla) -> Hsla {
         .unwrap_or(without_lamp)
 }
 
+/// The colours of the page a drawing stands on, taking the active theme and
+/// any lamp card into account.
+pub fn page_colors(cx: &App) -> suzuri_ink::PageColors {
+    let colors = cx.theme().colors();
+    let background = opaque(colors.editor_background);
+    let (ground, strength) = match light(cx) {
+        Some(light) => (over(light.card, background), light.drawing_opacity),
+        None => (background, 1.0),
+    };
+    let fg = opaque(colors.editor_foreground);
+    let ink = if suzuri_ink::contrast(fg, ground) >= 4.5 {
+        fg
+    } else {
+        let black: Hsla = rgb(0x000000).into();
+        let pure_white: Hsla = rgb(0xffffff).into();
+        if suzuri_ink::contrast(black, ground) >= suzuri_ink::contrast(pure_white, ground) {
+            black
+        } else {
+            pure_white
+        }
+    };
+    suzuri_ink::PageColors {
+        ground,
+        ink,
+        strength,
+        is_print: false,
+    }
+}
+
+fn opaque(color: Hsla) -> Hsla {
+    let rgba = Rgba::from(color);
+    Hsla::from(Rgba { a: 1.0, ..rgba })
+}
+
+fn over(fg: Hsla, bg: Hsla) -> Hsla {
+    let a = fg.a.clamp(0.0, 1.0);
+    let f = Rgba::from(fg);
+    let b = Rgba::from(bg);
+    Hsla::from(Rgba {
+        r: (f.r * a + b.r * (1.0 - a)).clamp(0.0, 1.0),
+        g: (f.g * a + b.g * (1.0 - a)).clamp(0.0, 1.0),
+        b: (f.b * a + b.b * (1.0 - a)).clamp(0.0, 1.0),
+        a: 1.0,
+    })
+}
+
 /// What to paint for a picture. While a picture is still being made the original is there for
 /// its size alone, unless it stands on white anyway.
 pub fn show(original: &Arc<RenderImage>, cx: &mut App) -> Shown {
@@ -127,6 +175,15 @@ pub fn show(original: &Arc<RenderImage>, cx: &mut App) -> Shown {
         image: original.clone(),
         opacity,
     };
+    if let Some(made) = suzuri_ink::made_for(original.id, cx) {
+        let current = page_colors(cx);
+        let opacity = if made.is_dark() != current.is_dark() {
+            0.0
+        } else {
+            current.strength
+        };
+        return as_it_is(opacity);
+    }
     let Some(light) = light(cx) else {
         return as_it_is(1.);
     };
@@ -635,5 +692,145 @@ mod tests {
             assert!(!cx.has_global::<Pictures>());
         });
         assert_eq!(shown(&photo, cx), (photo.id, 1.));
+    }
+
+    #[gpui::test]
+    async fn a_drawing_made_for_the_page_is_not_turned_again(cx: &mut TestAppContext) {
+        use gpui::{Context, ImageSource, IntoElement, Render, img};
+        use std::cell::RefCell;
+        use std::path::Path;
+        use std::rc::Rc;
+        use theme::{GlobalTheme, Theme};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let svg_path: Arc<Path> = dir.path().join("adapted.svg").into();
+        std::fs::write(
+            &svg_path,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="60" viewBox="0 0 100 60">
+  <line x1="10" y1="30" x2="90" y2="30" stroke="#1b1b2b" stroke-width="4"/>
+</svg>"##,
+        )
+        .expect("write svg");
+
+        cx.update(|cx| {
+            let store = settings::SettingsStore::test(cx);
+            cx.set_global(store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+
+        let make_theme = |base: &Theme, bg: u32, fg: u32| {
+            let mut theme = base.clone();
+            theme.styles.colors.editor_background = rgb(bg).into();
+            theme.styles.colors.editor_foreground = rgb(fg).into();
+            Arc::new(theme)
+        };
+        let (dark_theme, light_theme) = cx.read(|cx| {
+            let base = GlobalTheme::theme(cx).as_ref();
+            (
+                make_theme(base, 0x121314, 0xe4e3ec),
+                make_theme(base, 0xffffff, 0x1b1b2b),
+            )
+        });
+
+        cx.update(|cx| {
+            GlobalTheme::update_theme(cx, dark_theme.clone());
+        });
+
+        let night = PictureLight {
+            lines: Lines::Light,
+            paper: white().opacity(0.04),
+            rim: None,
+            card: white().opacity(0.0),
+            drawing_opacity: 0.85,
+            photo_opacity: 0.7,
+            both: false,
+        };
+        cx.update(|cx| set_light(Some(night), cx));
+
+        let dark_page = cx.read(page_colors);
+        assert!(dark_page.is_dark());
+        assert_eq!(dark_page.strength, 0.85);
+
+        struct CacheView {
+            cache: gpui::Entity<suzuri_ink::DrawingCache>,
+            file: Arc<Path>,
+            loaded: Rc<RefCell<Option<Arc<RenderImage>>>>,
+        }
+        impl Render for CacheView {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let cache = self.cache.clone();
+                let file = Arc::clone(&self.file);
+                let loaded = Rc::clone(&self.loaded);
+                img(ImageSource::Custom(Arc::new(move |window, cx| {
+                    let page = page_colors(cx);
+                    let res = cache.update(cx, |cache, cx| cache.load(&file, page, window, cx));
+                    if let Some(Ok(image)) = &res {
+                        *loaded.borrow_mut() = Some(image.clone());
+                    }
+                    res
+                })))
+            }
+        }
+
+        let cache = cx.update(suzuri_ink::DrawingCache::new);
+        let loaded = Rc::new(RefCell::new(None));
+        let loaded_clone = Rc::clone(&loaded);
+        let (_view, vcx) = cx.add_window_view(move |_window, _cx| CacheView {
+            cache,
+            file: svg_path,
+            loaded: loaded_clone,
+        });
+        vcx.refresh().expect("refresh");
+        vcx.run_until_parked();
+        vcx.refresh().expect("refresh");
+
+        let dark_drawing = loaded.borrow().clone().expect("dark drawing loaded");
+        vcx.read(|cx| assert_eq!(suzuri_ink::made_for(dark_drawing.id, cx), Some(dark_page)));
+
+        // On the dark page with the lamp on: returned verbatim at drawing_opacity,
+        // never turned again by `Pictures`.
+        vcx.update(|_window, cx| {
+            let Shown { image, opacity } = show(&dark_drawing, cx);
+            assert_eq!(image.id, dark_drawing.id);
+            assert_eq!(opacity, night.drawing_opacity);
+            assert!(
+                cx.try_global::<Pictures>()
+                    .is_none_or(|p| !p.0.contains_key(&dark_drawing.id))
+            );
+        });
+
+        // Holding "as printed" (white card over dark background): `page_colors`
+        // switches to black ink on white, and the dark drawing hides at opacity 0.
+        let printed = PictureLight {
+            lines: Lines::Dark,
+            paper: white().opacity(1.0),
+            card: white().opacity(1.0),
+            drawing_opacity: 1.0,
+            ..night
+        };
+        vcx.update(|_window, cx| {
+            set_light(Some(printed), cx);
+            let printed_page = page_colors(cx);
+            assert!(!printed_page.is_dark());
+            assert_eq!(Rgba::from(printed_page.ground), rgb(0xffffff));
+            assert_eq!(Rgba::from(printed_page.ink), rgb(0x000000));
+            let Shown { image, opacity } = show(&dark_drawing, cx);
+            assert_eq!(image.id, dark_drawing.id);
+            assert_eq!(opacity, 0.0);
+        });
+
+        // Without the lamp, on a light theme: a drawing made for a dark page is
+        // still hidden at opacity 0 until its light replacement arrives.
+        vcx.update(|_window, cx| {
+            set_light(None, cx);
+            GlobalTheme::update_theme(cx, light_theme);
+            let Shown { image, opacity } = show(&dark_drawing, cx);
+            assert_eq!(image.id, dark_drawing.id);
+            assert_eq!(opacity, 0.0);
+        });
     }
 }
