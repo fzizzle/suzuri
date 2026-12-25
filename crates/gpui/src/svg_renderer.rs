@@ -105,6 +105,13 @@ pub struct SvgRenderer {
 /// scales should retain this value to avoid re-paying the parse cost.
 pub struct ParsedSvg(usvg::Tree);
 
+impl ParsedSvg {
+    /// SUZURI: The parsed document, for what reads a drawing before it is rasterized.
+    pub fn tree(&self) -> &usvg::Tree {
+        &self.0
+    }
+}
+
 /// The font of an SVG `<text>` element, as the values of its presentation attributes.
 #[derive(Clone, Copy, Debug)]
 pub struct SvgTextFont<'a> {
