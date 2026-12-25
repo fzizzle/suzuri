@@ -216,6 +216,59 @@ async fn what_a_file_lost_while_closed_is_kept(cx: &mut TestAppContext) {
     assert_eq!(store.opened(fs, note, OLD, OLD).await.unwrap(), []);
 }
 
+/// Whether the student is told of it when an agent changes a note.
+#[gpui::test]
+async fn it_is_known_who_wrote_a_paragraph(cx: &mut TestAppContext) {
+    const THE_OTHER_NAME: &str = "/notes/other name.md";
+    let fs = disk(cx, OLD).await;
+    let note = Path::new(NOTE);
+    // Each time with a new store, as after a restart.
+    let change = async |note: &'static str, old: &str, new: &str| {
+        let store = Store::new(STORE.into());
+        let (fs, note) = (fs.as_ref(), Path::new(note));
+        let kept = store.keep_before(fs, note, old, new, Why::GaveWay).await;
+        store.take_in(fs, note, new).await.unwrap();
+        kept.unwrap().is_some()
+    };
+    let store = Store::new(STORE.into());
+    store.opened(fs.as_ref(), note, OLD, OLD).await.unwrap();
+    let of_agent = "# Beam\n\nIts own.\n\nSecond.\n";
+    assert!(
+        change(NOTE, OLD, of_agent).await,
+        "nobody knows whose it was"
+    );
+    let changed = of_agent.replace("Its own.", "Its own, again.");
+    assert!(!change(NOTE, of_agent, &changed).await);
+
+    // "First, by hand." is written here, and the rest is there already.
+    save_page(&fs, &cx.executor(), Some(&changed))
+        .await
+        .unwrap();
+    let longer = OURS.replace("by hand.", "by hand. And more.");
+    assert!(!change(NOTE, OURS, &longer).await, "it has all of it");
+    let store = Store::new(STORE.into());
+    let new_name = Path::new(THE_OTHER_NAME);
+    store.note_moved(fs.as_ref(), note, new_name).await.unwrap();
+    let without = "# Beam\n\nIts own.\n\nSecond.\n";
+    assert!(change(THE_OTHER_NAME, &longer, without).await);
+    // It comes back, and goes again.
+    assert!(!change(THE_OTHER_NAME, without, OURS).await);
+    assert!(change(THE_OTHER_NAME, OURS, without).await);
+
+    // What was typed and is not saved yet is not in any list.
+    let typed = without.replace("Its own.", "Typed here.");
+    assert!(change(THE_OTHER_NAME, &typed, without).await);
+
+    // Of a full disk nobody knows what it would have had.
+    fs.set_full(true);
+    let new = without.replace("Its own.", "Not noted down.");
+    let store = Store::new(STORE.into());
+    let written = store.note_written(fs.as_ref(), new_name, without, &new);
+    assert!(written.await.is_err());
+    fs.set_full(false);
+    assert!(change(THE_OTHER_NAME, without, &new).await);
+}
+
 /// The program may stop between any two steps. Before the next start there is an old version in the
 /// file or a new one, and after it nothing is lost and nothing is left beside the note.
 #[gpui::test]
@@ -450,6 +503,21 @@ mod on_disk {
         disk.save(&link, OURS, OLD).await.unwrap();
         assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
         assert_eq!(read(disk.note()), OURS);
+    }
+
+    /// The folder above it can be open to everybody on the computer.
+    #[gpui::test]
+    async fn nobody_else_can_read_what_is_kept(cx: &mut TestAppContext) {
+        let disk = Disk::new(cx);
+        let theirs = disk.save(&disk.note(), OURS, "Another.\n").await.unwrap();
+        let kept = theirs.kept.unwrap().path;
+        for folder in [
+            kept.parent().unwrap(),
+            kept.parent().unwrap().parent().unwrap(),
+        ] {
+            let mode = std::fs::metadata(folder).unwrap().mode();
+            assert_eq!(mode & 0o777, 0o700, "{folder:?}");
+        }
     }
 
     /// The second name of a file would go on having the old text.

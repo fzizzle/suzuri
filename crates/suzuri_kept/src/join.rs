@@ -131,6 +131,16 @@ pub fn gives_way(old: &str, new: &str) -> Vec<String> {
         .collect()
 }
 
+/// Whether `new` can be `old` in a file that was emptied or not written to its end.
+pub fn can_be_cut_off(old: &str, new: &str) -> bool {
+    let (old, new) = (Blocks::of(old), Blocks::of(new));
+    let changes = changes(&old.blocks, &new.blocks);
+    let last = changes.last();
+    (new.is_empty() && !old.is_empty())
+        || (old.is_whole && !new.is_whole)
+        || last.is_some_and(|change| is_cut_off(&old.blocks, &new.blocks, change))
+}
+
 fn texts<'a>(blocks: &[Block<'a>]) -> HashSet<&'a str> {
     blocks.iter().map(|block| block.text).collect()
 }
