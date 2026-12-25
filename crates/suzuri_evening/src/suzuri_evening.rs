@@ -2,6 +2,7 @@
 
 mod morning;
 mod paper;
+mod room;
 
 #[cfg(test)]
 mod tests;
@@ -125,7 +126,7 @@ impl Evening {
             input
         });
         let original_scroll = note.update(cx, |note, cx| note.scroll_position(cx));
-        let paper = Rc::new(Paper::new(line, original_scroll));
+        let paper = Rc::new(Paper::new(&note, line, original_scroll));
         note.update(cx, |editor, cx| {
             set_page_layer(editor, LayerOwner::Evening, Some(paper.clone()), cx);
         });
@@ -365,6 +366,7 @@ impl ModalView for Evening {
                 if matches!(self.phase, Phase::Asking) {
                     self.paper.put_page_back(note, window, cx);
                 }
+                room::give_back(note, cx);
                 set_page_layer(note, LayerOwner::Evening, None, cx);
             }
         });

@@ -21,6 +21,7 @@ use multi_buffer::{Anchor, ToPoint as _};
 use theme::ActiveTheme as _;
 
 use super::paper::{Words, ease, night_ground, paint_band, paint_night, placement};
+use super::room;
 
 const ARRIVE: Duration = Duration::from_millis(550);
 const HOLD: Duration = Duration::from_secs(2);
@@ -79,12 +80,15 @@ fn open(note: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     let focus = note.focus_handle(cx);
     let weak = Rc::downgrade(&morning.life);
     let window_id = window.window_handle();
+    let held = cx.weak_entity();
     let key = cx.intercept_keystrokes(move |_, window, cx| {
         if window.window_handle() == window_id
             && focus.contains_focused(window, cx)
             && let Some(state) = weak.upgrade()
         {
             dismiss(&state, window, cx);
+            // At once: what the key opens may want the room in the page.
+            held.update(cx, room::give_back).ok();
         }
     });
     morning.listeners.borrow_mut().push(key);
@@ -215,6 +219,7 @@ impl PageLayer for Morning {
     ) -> LayerElements {
         let now = cx.background_executor().now();
         if self.life.state.get() == State::Done {
+            room::give_back_soon(note, window, cx);
             self.listeners.borrow_mut().clear();
             return LayerElements::default();
         }
@@ -250,6 +255,7 @@ impl PageLayer for Morning {
         }
         let has_words = frame.words > 0. && !self.words.is_empty();
         if !frame.next_frame && frame.until_fade.is_none() && !has_words {
+            room::give_back_soon(note, window, cx);
             self.life.finish();
             self.listeners.borrow_mut().clear();
             return LayerElements::default();
@@ -307,6 +313,20 @@ impl PageLayer for Morning {
             })
         });
         let (words, date) = shown.flatten().unwrap_or_default();
+        if !matches!(state, State::Showing(_)) {
+            room::give_back_soon(note, window, cx);
+        } else if has_words
+            && place.wants_room()
+            && let Some(line) = self.line.borrow().as_ref()
+        {
+            let life = Rc::downgrade(&self.life);
+            let is_wanted = move || {
+                life.upgrade()
+                    .is_some_and(|life| matches!(life.state.get(), State::Showing(_)))
+            };
+            let height = place.field.size.height;
+            room::make(note, line, place.step, height, is_wanted, window, cx);
+        }
         let state = self.life.clone();
 
         LayerElements {

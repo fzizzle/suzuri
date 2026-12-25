@@ -795,7 +795,7 @@ async fn evening_words_cover_nothing_of_a_step(cx: &mut TestAppContext) {
 async fn evening_without_room_still_shows_what_is_typed(cx: &mut TestAppContext) {
     let (_, _, window, lit_bottom, evening, cx) = good_night_in_the_book(900., cx).await;
     cx.simulate_input("what holds it up in the middle of the night");
-    draw(cx);
+    frames(cx);
     let input = evening.read_with(cx, |evening, _| evening.input.clone());
     let (field, caret) = input.update(cx, |input, _| {
         let text = input.drawn_text().expect("it is drawn");
@@ -809,4 +809,113 @@ async fn evening_without_room_still_shows_what_is_typed(cx: &mut TestAppContext)
         assert!(bounds.left() >= window.left() && bounds.right() <= window.right());
     }
     assert!(field.top() >= lit_bottom, "{field:?} {lit_bottom:?}");
+    // And in room of their own: what is next has made way.
+    let note = evening.read_with(cx, |evening, _| evening.note.upgrade());
+    let note = note.expect("the note is open");
+    let next = rows_of(&note, "Insert both into the bending formula:", cx);
+    assert!(
+        next.iter().all(|row| row.top() >= field.bottom()),
+        "{field:?} on {next:?}"
+    );
+}
+
+/// The rows on the page of `words`, which are in the note.
+fn rows_of(note: &Entity<Editor>, words: &str, cx: &mut VisualTestContext) -> Vec<Bounds<Pixels>> {
+    cx.update(|_, cx| {
+        let text = note.read(cx).buffer().read(cx).snapshot(cx);
+        let start = text.text().find(words).expect("it is in the note");
+        let range = text.anchor_after(MultiBufferOffset(start))
+            ..text.anchor_before(MultiBufferOffset(start + words.len()));
+        let rows = text_on_page(note, &range, cx).into_iter();
+        rows.map(|row| row.words.bounds).collect()
+    })
+}
+
+fn frames(cx: &mut VisualTestContext) {
+    for _ in 0..4 {
+        draw(cx);
+    }
+}
+
+fn has_room(note: &Entity<Editor>, cx: &mut VisualTestContext) -> bool {
+    note.read_with(cx, |note, cx| note.opening(cx)).is_some()
+}
+
+#[gpui::test]
+async fn evening_has_room_of_its_own_under_the_line(cx: &mut TestAppContext) {
+    const NEXT: &str = "Compare the two readings.";
+    let (desk, cx) = Desk::new(cx).await;
+    desk.at(2, cx);
+    let was = rows_of(&desk.note, NEXT, cx);
+    // A handle that is kept would keep the evening, and its ear for keys, for longer than it is
+    // there.
+    {
+        cx.dispatch_action(GoodNight);
+        frames(cx);
+        let evening = desk.evening(cx).expect("the evening comes");
+        let input = evening.read_with(cx, |evening, _| evening.input.clone());
+        let field = |cx: &mut VisualTestContext| {
+            input.update(cx, |input, _| input.drawn_text().expect("drawn").bounds())
+        };
+        let next = rows_of(&desk.note, NEXT, cx);
+        let shown = field(cx);
+        assert!(next[0].top() >= shown.bottom(), "{shown:?} on {next:?}");
+
+        // And as high as what is typed gets.
+        cx.simulate_input(&"and then the other one ".repeat(30));
+        frames(cx);
+        let grown = field(cx);
+        assert!(grown.size.height > shown.size.height);
+        let next = rows_of(&desk.note, NEXT, cx);
+        assert!(next[0].top() >= grown.bottom(), "{grown:?} on {next:?}");
+    }
+    cx.simulate_keystrokes("escape");
+    frames(cx);
+    assert!(!has_room(&desk.note, cx));
+    assert_eq!(rows_of(&desk.note, NEXT, cx), was);
+
+    // The words that stay for the night keep their room until they go.
+    cx.dispatch_action(GoodNight);
+    draw(cx);
+    cx.simulate_input("check the sum");
+    cx.simulate_keystrokes("enter enter");
+    draw(cx);
+    cx.simulate_keystrokes("x");
+    release("x", cx);
+    cx.executor().advance_clock(CROSS_FADE);
+    frames(cx);
+    assert_eq!(desk.words(cx).as_deref(), Some("check the sum"));
+    assert!(desk.evening(cx).is_none());
+    assert!(has_room(&desk.note, cx));
+    assert!(rows_of(&desk.note, NEXT, cx)[0].top() > was[0].top());
+
+    cx.simulate_keystrokes("f13");
+    frames(cx);
+    assert!(!has_room(&desk.note, cx));
+    assert_eq!(rows_of(&desk.note, NEXT, cx), was);
+}
+
+#[gpui::test]
+async fn morning_words_have_room_of_their_own(cx: &mut TestAppContext) {
+    const NEXT: &str = "Leave the last one for later.";
+    let (desk, cx) = Desk::new(cx).await;
+    desk.keep_words(cx);
+    let was = rows_of(&desk.note, NEXT, cx);
+    desk.close(cx).await;
+    let note = desk.open(path!("/notes/Intervals.md"), cx).await;
+    frames(cx);
+    assert!(has_room(&note, cx));
+    let next = rows_of(&note, NEXT, cx);
+    // The words and the day under them.
+    let line = was[0].size.height;
+    assert!(
+        next[0].top() - was[0].top() > line * 1.5,
+        "{was:?} {next:?}"
+    );
+
+    cx.simulate_keystrokes("f13");
+    cx.executor().advance_clock(Duration::from_millis(120));
+    frames(cx);
+    assert!(!has_room(&note, cx));
+    assert_eq!(rows_of(&note, NEXT, cx), was);
 }

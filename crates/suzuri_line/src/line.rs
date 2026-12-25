@@ -2216,6 +2216,11 @@ fn new_note(
         return Task::ready(Err(anyhow::anyhow!("no folder is open")));
     };
     let folder = folder.read(cx);
+    if folder.is_single_file() {
+        let is_in_split = matches!(opens, Opens::Beside);
+        let note = folder.abs_path();
+        return crate::alone::new_note(note, name, is_in_split, workspace, window, cx);
+    }
     let typed = match RelPath::from_unix_str(name) {
         Ok(typed) => typed,
         Err(error) => return Task::ready(Err(error)),

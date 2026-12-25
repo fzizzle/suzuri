@@ -254,6 +254,8 @@ pub struct BookStep {
     pub bounds: Bounds<Pixels>,
     /// Where the next thing on the page begins, if it is on the page.
     pub next_top: Option<Pixels>,
+    /// In its formula: room that is opened in the page under this is under all of the step.
+    pub formula: Anchor,
 }
 
 /// The step of a book that `line` belongs to, if it is one.
@@ -284,6 +286,7 @@ pub fn book_step(editor: &Entity<Editor>, line: &Thing, cx: &App) -> Option<Book
     Some(BookStep {
         bounds,
         next_top: next_top.map(|top| top.max(bounds.bottom())),
+        formula,
     })
 }
 

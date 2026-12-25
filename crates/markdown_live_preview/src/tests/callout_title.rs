@@ -763,3 +763,20 @@ async fn test_no_click_on_a_callout_goes_before_its_marks(cx: &mut TestAppContex
         }
     }
 }
+
+#[gpui::test]
+async fn test_a_quarto_note_opened_alone_is_quarto(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = project::FakeFs::new(cx.executor());
+    fs.insert_tree("/vault", serde_json::json!({ "Paper.qmd": "Text.\n" }))
+        .await;
+    let path = std::path::Path::new("/vault/Paper.qmd");
+    let project = project::Project::test(fs, [path], cx).await;
+    let buffer = project
+        .update(cx, |project, cx| project.open_local_buffer(path, cx))
+        .await
+        .expect("the note opens");
+    let (editor, cx) =
+        cx.add_window_view(|window, cx| Editor::for_buffer(buffer, Some(project), window, cx));
+    editor.read_with(cx, |editor, cx| assert!(is_quarto_editor(editor, cx)));
+}

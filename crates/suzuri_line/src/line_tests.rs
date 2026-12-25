@@ -21,6 +21,9 @@ use workspace::{AppState, MultiWorkspace};
 use super::*;
 use crate::{Open, invented::NOTES};
 
+#[path = "alone_tests.rs"]
+mod alone;
+
 const NOTE: &str = "# Kiln\n\nThe wall of the kiln has two layers.\n\nOne is of brick, and the \
     other one of wool.\n\nThe flux goes through both.\n\nNothing is stored between them.\n\nThe \
     layers add up.\n";
@@ -45,7 +48,7 @@ struct Desk {
 
 impl Desk {
     async fn new(cx: &mut TestAppContext) -> (Self, &mut VisualTestContext) {
-        Self::with(cx, |_| {}).await
+        Self::with_opened(path!("/course"), cx, |_| {}).await
     }
 
     /// `begin` starts crates that have to be there before the workspace is.
@@ -53,6 +56,15 @@ impl Desk {
         cx: &mut TestAppContext,
         begin: impl FnOnce(&mut App),
     ) -> (Self, &mut VisualTestContext) {
+        Self::with_opened(path!("/course"), cx, begin).await
+    }
+
+    /// The window has `opened`, the folder with the notes or one of them by itself.
+    async fn with_opened<'a>(
+        opened: &str,
+        cx: &'a mut TestAppContext,
+        begin: impl FnOnce(&mut App),
+    ) -> (Self, &'a mut VisualTestContext) {
         let app_state = cx.update(|cx| {
             zlog::init_test();
             let settings = SettingsStore::test(cx);
@@ -94,7 +106,7 @@ impl Desk {
                 .insert_file(path.join(format!("{name}.md")), text.into())
                 .await;
         }
-        let project = Project::test(file_system.clone(), [path!("/course").as_ref()], cx).await;
+        let project = Project::test(file_system.clone(), [opened.as_ref()], cx).await;
         project.read_with(cx, |project, _| {
             project.languages().add(language::markdown_lang());
             project.languages().add(Arc::new(Language::new(

@@ -145,6 +145,38 @@ async fn saving_goes_on_while_it_is_asked(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_note_opened_alone_is_asked_about_too(cx: &mut TestAppContext) {
+    let mut desk = Desk::alone(START, cx).await;
+    write(&desk.editor, "Warm it slowly.", HERE, &mut desk.cx);
+    desk.comes_in(&with(THERE)).await;
+    desk.settle();
+    assert!(!is_told(&desk.workspace, &desk.editor, &desk.cx));
+    assert_eq!(file(&desk.fs).await, with(HERE));
+    desk.assert_asks(HERE).await;
+    assert!(desk.has_kept(THERE).await);
+}
+
+/// However long the delay is, and however long one types without a rest.
+#[gpui::test]
+async fn a_note_opened_alone_does_not_stay_unwritten_either(cx: &mut TestAppContext) {
+    let mut desk = Desk::alone(START, cx).await;
+    desk.cx.update(|_, cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.workspace.autosave = Some(AutosaveSetting::AfterDelay {
+                    milliseconds: settings::DelayMs(8000),
+                });
+            })
+        });
+    });
+    for _ in 0..7 {
+        write(&desk.editor, "It holds.", "It holds..", &mut desk.cx);
+        wait(Duration::from_secs(1), &desk.cx);
+    }
+    assert_ne!(file(&desk.fs).await, START);
+}
+
+#[gpui::test]
 async fn what_only_the_other_has_changed_comes_in(cx: &mut TestAppContext) {
     let mut desk = Desk::new(START, cx).await;
     write(&desk.editor, "Warm it slowly.", HERE, &mut desk.cx);

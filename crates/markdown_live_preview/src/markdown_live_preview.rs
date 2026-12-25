@@ -11326,7 +11326,12 @@ fn is_quarto_editor(editor: &Editor, cx: &App) -> bool {
         .read(cx)
         .as_singleton()
         .and_then(|buffer| buffer.read(cx).file().cloned())
-        .is_some_and(|file| file.path().extension() == Some(QUARTO_EXTENSION))
+        // By its name: the path in the project of a note opened by itself is empty.
+        .is_some_and(|file| {
+            Path::new(file.file_name(cx))
+                .extension()
+                .is_some_and(|extension| extension == QUARTO_EXTENSION)
+        })
 }
 
 fn callout_parent(editor: &WeakEntity<Editor>, cx: &App) -> Option<CalloutParent> {
