@@ -14,9 +14,11 @@ use gpui::{
     AnyElement, App, Context, DispatchPhase, Entity, EntityId, Focusable as _, KeyContext,
     MouseButton, Pixels, SharedString, Subscription, Window, px,
 };
-use markdown_live_preview::{LayerElements, PageLayer, is_partly_off_page, reading::is_reading};
+use markdown_live_preview::{
+    LayerElements, PageLayer, covered_from, is_partly_off_page, reading::is_reading,
+};
 use multi_buffer::MultiBufferOffset;
-use text::ToOffset as _;
+use text::{ToOffset as _, ToPoint as _};
 use ui::prelude::*;
 
 use super::{
@@ -79,6 +81,20 @@ fn look_in(versions: &Entity<TwoVersions>, editor: EntityId, cx: &App) -> Option
     (look.editor == editor).then_some(look)
 }
 
+/// The questions that wait for nothing. One about a paragraph under the reader's sheet comes when
+/// the paragraph does: its other version would say what is there.
+fn uncovered(versions: &Entity<TwoVersions>, editor: &Editor, cx: &mut App) -> Vec<usize> {
+    let covered = covered_from(editor, cx);
+    let versions = versions.read(cx);
+    let Some(text) = versions.text(cx) else {
+        return Vec::new();
+    };
+    let open = versions.open().iter();
+    open.filter(|open| covered.is_none_or(|from| open.range.end.to_point(&text) <= from))
+        .map(|open| open.id)
+        .collect()
+}
+
 impl Addon for Keys {
     fn extend_key_context(&self, context: &mut KeyContext, cx: &App) {
         if look_in(&self.0, self.1, cx).is_some() {
@@ -108,7 +124,7 @@ impl DoubleStrokes {
         let actions = editor.register_action_renderer({
             let (versions, sight) = (versions.clone(), sight.clone());
             move |editor, window, cx| {
-                if is_partly_off_page(editor) || versions.read(cx).open().is_empty() {
+                if is_partly_off_page(editor) || uncovered(&versions, editor, cx).is_empty() {
                     return;
                 }
                 let is_page = is_reading(editor);
@@ -169,6 +185,7 @@ impl DoubleStrokes {
         &self,
         page: &TextOverlayContext,
         editor: &Entity<Editor>,
+        uncovered: &[usize],
         cx: &App,
     ) -> Vec<(usize, Pixels, Pixels)> {
         let versions = self.versions.read(cx);
@@ -177,7 +194,8 @@ impl DoubleStrokes {
         };
         let y = line.y(page);
         let mut seen = Vec::new();
-        for open in versions.open() {
+        let shown = versions.open().iter();
+        for open in shown.filter(|open| uncovered.contains(&open.id)) {
             let range = open.range.start.to_offset(&text)..open.range.end.to_offset(&text);
             if let Some(bounds) = bounds_on_page(range, editor, cx) {
                 seen.push((open.id, bounds));
@@ -243,7 +261,8 @@ fn show_nearest(
     cx: &mut App,
 ) {
     let visible = sight.visible.borrow().first().copied();
-    let id = visible.or_else(|| versions.read(cx).open().first().map(|open| open.id));
+    let uncovered = editor.update(cx, |editor, cx| uncovered(versions, editor, cx));
+    let id = visible.or_else(|| uncovered.first().copied());
     let Some(id) = id else {
         return;
     };
@@ -339,22 +358,26 @@ impl PageLayer for DoubleStrokes {
         cx: &mut App,
     ) -> LayerElements {
         // The other version of a part that is kept from the reader would say what it is.
-        if is_partly_off_page(editor.read(cx)) {
+        let is_kept_from_view = is_partly_off_page(editor.read(cx));
+        let uncovered = editor.update(cx, |editor, cx| uncovered(&self.versions, editor, cx));
+        let look = look_in(&self.versions, self.editor, cx);
+        let is_look_covered = look.is_some_and(|look| !uncovered.contains(&look.id));
+        if look.is_some() && (is_kept_from_view || is_look_covered) {
+            let versions = self.versions.clone();
+            cx.defer(move |cx| versions.update(cx, TwoVersions::close_look));
+        }
+        if is_kept_from_view {
             self.sight.visible.take();
             self.sight.at.set(None);
-            if look_in(&self.versions, self.editor, cx).is_some() {
-                let versions = self.versions.clone();
-                cx.defer(move |cx| versions.update(cx, TwoVersions::close_look));
-            }
             #[cfg(test)]
             ASKED.take();
             return LayerElements::default();
         }
-        let strokes = self.strokes(page, editor, cx);
+        let strokes = self.strokes(page, editor, &uncovered, cx);
         let versions = self.versions.read(cx);
         let look = versions
             .look()
-            .filter(|(_, look)| look.editor == self.editor)
+            .filter(|(_, look)| look.editor == self.editor && !is_look_covered)
             .and_then(|(open, look)| Some((open, versions.here(open, cx)?, look.which)));
         let said = versions.said();
         #[cfg(test)]

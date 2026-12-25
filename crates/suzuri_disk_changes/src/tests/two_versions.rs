@@ -1,7 +1,9 @@
 //! A paragraph that was changed here and elsewhere stays as it is here, and nothing goes until it is
 //! chosen. Afterwards one Undo has both again.
 
-use markdown_live_preview::{hide_on_page, is_live_preview_enabled};
+use markdown_live_preview::{
+    hide_on_page, is_live_preview_enabled, lay_sheet, lift_sheet, sheet_is_laid,
+};
 use suzuri_kept::Store;
 
 use super::{arrivals::Desk, *};
@@ -58,6 +60,23 @@ impl Desk {
         self.frames(0);
         self.cx.simulate_keystrokes(keys);
         self.frames(50);
+    }
+
+    /// Covers everything after the paragraph that has these words.
+    fn cover_after(&mut self, words: &str) {
+        let place = self.text().find(words).unwrap();
+        self.editor.update_in(&mut self.cx, |editor, window, cx| {
+            let note = editor.buffer().read(cx).snapshot(cx);
+            let below = note.anchor_before(MultiBufferOffset(place));
+            lay_sheet(editor, below, window, cx);
+        });
+        self.frames(50);
+        assert!(self.is_covered());
+    }
+
+    fn is_covered(&self) -> bool {
+        self.editor
+            .read_with(&self.cx, |editor, _| sheet_is_laid(editor))
     }
 
     fn text(&self) -> String {
@@ -415,6 +434,70 @@ async fn nothing_is_shown_while_a_part_is_kept_from_view(cx: &mut TestAppContext
     });
     assert_eq!(desk.asks().look, None);
     desk.assert_asks(HERE).await;
+}
+
+/// Under the reader's own sheet it waits, and nothing that is asked for lifts the sheet.
+#[gpui::test]
+async fn a_question_under_the_sheet_waits_unseen(cx: &mut TestAppContext) {
+    let mut desk = Desk::asked(cx).await;
+    desk.cx.dispatch_action(Show);
+    assert!(desk.asks().look.is_some());
+    desk.cover_after("It holds.");
+    assert_eq!(desk.asks(), DrawnVersions::default());
+
+    desk.cx
+        .dispatch_action(markdown_live_preview::reading::ToggleReadingMode);
+    desk.frames(200);
+    assert!(desk.is_covered());
+    desk.cx.dispatch_action(Show);
+    desk.cx.dispatch_action(Switch);
+    desk.cx.dispatch_action(Keep);
+    assert_eq!(desk.asks(), DrawnVersions::default());
+    assert!(desk.is_covered());
+    assert_eq!(desk.text(), with(HERE));
+
+    desk.editor.update_in(&mut desk.cx, |editor, window, cx| {
+        assert!(lift_sheet(editor, window, cx));
+    });
+    desk.frames(50);
+    assert_eq!(desk.asks().look, None);
+    desk.assert_asks(HERE).await;
+}
+
+/// What is asked above the sheet can be answered there.
+#[gpui::test]
+#[ignore = "any edit takes the sheet away until markdown_live_preview leaves it at one that is not \
+            the reader's own"]
+async fn an_answer_leaves_the_sheet(cx: &mut TestAppContext) {
+    let mut desk = Desk::asked(cx).await;
+    desk.cover_after(HERE);
+    for keys in ["enter", "tab enter"] {
+        desk.assert_asks(HERE).await;
+        desk.cx.dispatch_action(Show);
+        desk.press(keys);
+        assert_eq!(desk.asks().strokes, 0);
+        assert!(desk.is_covered());
+        desk.cx.dispatch_action(editor::actions::Undo);
+        desk.settle();
+        desk.cover_after(HERE);
+    }
+}
+
+/// And one that comes in does not show what is under it.
+#[gpui::test]
+#[ignore = "a change from elsewhere takes the sheet away until markdown_live_preview leaves it"]
+async fn a_question_that_comes_in_leaves_the_sheet(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(START, cx).await;
+    desk.bind_keys();
+    write(&desk.editor, "Warm it slowly.", HERE, &mut desk.cx);
+    desk.cover_after("It holds.");
+    let theirs = with(THERE).replace("for a day", "for a week");
+    desk.comes_in(&theirs).await;
+    desk.settle();
+    assert!(desk.text().contains("for a week"));
+    assert!(desk.is_covered());
+    assert_eq!(desk.asks(), DrawnVersions::default());
+    assert_eq!(desk.noted().await, [(HERE.to_string(), THERE.to_string())]);
 }
 
 /// Without the drawn page the strokes are still there.
