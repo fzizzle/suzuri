@@ -20,8 +20,8 @@ pub struct Lean {
     pub line: Place,
     /// The words of the line that point to it, wherever they stand in it.
     pub cited: Vec<Range<usize>>,
-    /// The name of the piece of the row that it belongs to, without the `@`.
-    pub piece: Option<String>,
+    /// The names of the pieces of the row that it belongs to, without the `@`.
+    pub pieces: Vec<String>,
     pub from: Place,
     pub shown: Shown,
     /// The number of the formula, without its brackets.
@@ -664,6 +664,7 @@ pub(super) fn read(
                 }
                 None => Vec::new(),
             };
+            let piece = at.at.trim().strip_prefix('@').map(str::to_string);
             // Two places of a line that point to one thing.
             if let Some(same) = leans
                 .iter_mut()
@@ -672,12 +673,17 @@ pub(super) fn read(
                 same.cited.extend(cited);
                 same.cited.sort_by_key(|range| range.start);
                 same.cited.dedup();
+                if let Some(piece) = piece
+                    && !same.pieces.contains(&piece)
+                {
+                    same.pieces.push(piece);
+                }
                 continue;
             }
             leans.push(Lean {
                 line: line.place,
                 cited,
-                piece: at.at.trim().strip_prefix('@').map(str::to_string),
+                pieces: piece.into_iter().collect(),
                 from: from.place.clone(),
                 shown: shown.clone(),
                 number: number.clone(),

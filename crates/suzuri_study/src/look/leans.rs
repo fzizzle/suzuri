@@ -950,9 +950,9 @@ impl Lit {
             return first;
         };
         let (side, paper) = side_of(cuts, layout, at, scale)?;
-        let named = |mark: &Mark| match (&mark.tie, &lean.piece) {
-            (Tie::Name(name), Some(piece)) => name == piece,
-            _ => false,
+        let named = |mark: &Mark| match &mark.tie {
+            Tie::Name(name) => lean.pieces.contains(name),
+            Tie::Sign | Tie::Equals | Tie::Cited => false,
         };
         let piece = signs_of(&side, named);
         if let Some(around) = side.box_of(&piece) {
