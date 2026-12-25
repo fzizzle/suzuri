@@ -325,7 +325,7 @@ fn walk_element(
     let mut raw_vars = inherited_vars.clone();
     let mut newly_defined = Vec::new();
     for (name, mut cands) in custom_candidates {
-        cands.sort_by(|a, b| b.priority.cmp(&a.priority));
+        cands.sort_by_key(|candidate| std::cmp::Reverse(candidate.priority));
         if let Some(winner) = cands.into_iter().next() {
             raw_vars.insert(name.clone(), winner.value);
             newly_defined.push(name);
@@ -352,7 +352,7 @@ fn walk_element(
     let mut dropped_existing: HashSet<&str> = HashSet::new();
 
     for (name, mut cands) in prop_candidates {
-        cands.sort_by(|a, b| b.priority.cmp(&a.priority));
+        cands.sort_by_key(|candidate| std::cmp::Reverse(candidate.priority));
         let mut chosen = None;
         for cand in cands {
             let mut visiting = Vec::new();
