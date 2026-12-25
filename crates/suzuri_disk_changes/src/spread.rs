@@ -283,6 +283,11 @@ impl Both {
     }
 }
 
+/// Whether the page is open for somebody else than whoever set `own`.
+fn is_another(current: Option<(editor::Anchor, f32)>, own: Option<(editor::Anchor, f32)>) -> bool {
+    current.is_some() && current != own
+}
+
 /// How far the page has to go up so that what is between `top` and `bottom` is in sight, or its
 /// beginning if it is too long for that.
 fn up_by(top: Pixels, bottom: Pixels, page: Bounds<Pixels>, line_height: Pixels) -> Pixels {
@@ -411,10 +416,23 @@ impl Spread {
         }
     }
 
-    pub(super) fn is_open(&self) -> bool {
+    /// Whether both are on the page, so that the keys for a page turn them.
+    pub(super) fn is_open(&self, cx: &App) -> bool {
         let both = self.both.borrow();
         both.as_ref()
             .is_some_and(|both| matches!(both.phase, Phase::Open))
+            && !self
+                .editor
+                .upgrade()
+                .is_some_and(|editor| self.is_lent(editor.read(cx), cx))
+    }
+
+    /// Whether somebody else has the room in the page for now, as the line of the whole window
+    /// does. Both wait as they are until it is given back.
+    pub(super) fn is_lent(&self, editor: &Editor, cx: &App) -> bool {
+        let both = self.both.borrow();
+        both.as_ref()
+            .is_some_and(|both| is_another(editor.opening(cx), both.opening))
     }
 
     /// Goes where the questions, the look at one of them and the answers have gone.
@@ -444,6 +462,7 @@ impl Spread {
                 look,
             ))
         });
+        let is_lent = self.is_lent(editor, cx);
         let mut slot = self.both.borrow_mut();
         if let Some((id, range, here, written, look)) = look {
             let lit = f32::from(look.which == Which::Elsewhere);
@@ -510,7 +529,8 @@ impl Spread {
         let answer = versions.answer_to(both.id);
         match both.phase {
             Phase::Open if answer == Some(Which::Elsewhere) => {
-                if !both.is_kept(&text, lasts(OPENS), now, editor, cx) {
+                // Nothing goes to its place in room that is somebody else's.
+                if is_lent || !both.is_kept(&text, lasts(OPENS), now, editor, cx) {
                     both.phase = Phase::Leaves;
                     both.open = Way::at_rest(0., now);
                 }
@@ -571,6 +591,12 @@ impl Spread {
     }
 
     fn end(&self, cx: &mut App) {
+        // Not while the room is lent: it comes back, and this is asked for again.
+        if let Some(editor) = self.editor.upgrade()
+            && self.is_lent(editor.read(cx), cx)
+        {
+            return;
+        }
         let Some(both) = self.both.take() else {
             return;
         };
@@ -633,6 +659,11 @@ impl Spread {
         let Some(text) = self.versions.read(cx).text(cx) else {
             return;
         };
+        if let Some(editor) = self.editor.upgrade()
+            && self.is_lent(editor.read(cx), cx)
+        {
+            return;
+        }
         let mut slot = self.both.borrow_mut();
         let Some(both) = slot.as_mut() else {
             return;
@@ -644,7 +675,7 @@ impl Spread {
             let Some(seen) = both.seen else {
                 return Some(());
             };
-            // Somebody else has the page open by now.
+            // The room is gone, and the next drawing closes the look.
             if editor.opening(cx) != both.opening {
                 return Some(());
             }
@@ -687,8 +718,12 @@ impl Spread {
         let mut slot = self.both.borrow_mut();
         let both = slot.as_mut()?;
         let current = editor.update(cx, |editor, cx| editor.opening(cx));
-        if current != both.opening {
+        if is_another(current, both.opening) {
             // The line of the whole window opens the page too, and there is room for one of them.
+            return None;
+        }
+        if current != both.opening {
+            // No opening at all: the room is gone.
             drop(slot);
             let this = self.clone();
             cx.defer(move |cx| {

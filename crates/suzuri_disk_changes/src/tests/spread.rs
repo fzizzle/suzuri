@@ -2,11 +2,12 @@
 
 use clock::Global;
 use editor::actions::{Cancel, MovePageDown, MovePageUp};
-use gpui::Pixels;
+use gpui::{Pixels, size};
 use markdown_live_preview::sheet_is_laid;
 
 use super::{arrivals::Desk, *};
 use crate::{
+    double_strokes::ASKED,
     spread::{BOTH, DrawnBoth},
     two_versions::{Keep, Show, Switch},
 };
@@ -350,6 +351,180 @@ async fn they_leave_the_room_to_another(cx: &mut TestAppContext) {
         .editor
         .read_with(&desk.cx, |editor, cx| editor.opening(cx));
     assert_eq!(opening, other);
+
+    desk.editor.update(&mut desk.cx, |editor, cx| {
+        editor.set_opening(None, cx);
+    });
+    desk.frames(100);
+    assert!(desk.is_closed());
+    assert_eq!(ASKED.with_borrow(|asked| asked.look.clone()), None);
+}
+
+fn long_paragraph(word: &str) -> String {
+    let sentences = (0..120).map(|number| format!("Sentence {number} is about {word}."));
+    sentences.collect::<Vec<_>>().join(" ")
+}
+
+async fn with_two_and_line(here: &str, theirs: &str, cx: &mut TestAppContext) -> Desk {
+    cx.update(suzuri_line::init);
+    let mut desk = Desk::with_two(here, theirs, cx).await;
+    desk.cx.update(|_, cx| {
+        let keys = settings::KeymapFile::load_asset_allow_partial_failure(
+            settings::DEFAULT_KEYMAP_PATH,
+            cx,
+        );
+        cx.bind_keys(keys.unwrap());
+    });
+    desk
+}
+
+fn scroll_position(desk: &mut Desk) -> gpui::Point<f64> {
+    desk.editor
+        .update(&mut desk.cx, |editor, cx| editor.scroll_position(cx))
+}
+
+#[gpui::test]
+async fn the_line_gives_the_room_back(cx: &mut TestAppContext) {
+    let mut desk =
+        with_two_and_line(&long_paragraph("bricks"), &long_paragraph("mortar"), cx).await;
+    desk.cx.simulate_resize(size(px(700.), px(1000.)));
+    desk.frames(200);
+    desk.read();
+
+    let page = desk.page();
+    desk.cx.simulate_keystrokes("space");
+    desk.frames(600);
+    let opened = desk.both().expect("Space opens both versions");
+    assert!(opened.here.end - opened.here.start > page.size.height);
+    assert!(opened.other.end - opened.other.start > page.size.height);
+
+    desk.cx.simulate_keystrokes("pagedown");
+    desk.frames(600);
+    let before = desk.both().expect("both versions stay after Page Down");
+    let scrolled = scroll_position(&mut desk);
+    let opening_before = desk
+        .editor
+        .read_with(&desk.cx, |editor, cx| editor.opening(cx));
+    assert!(opening_before.is_some());
+
+    for reduce_motion in [false, false, true] {
+        desk.cx.update(|_, cx| cx.set_reduce_motion(reduce_motion));
+        desk.cx.simulate_keystrokes("secondary-p");
+        desk.frames(if reduce_motion { 100 } else { 600 });
+        assert!(
+            desk.cx.debug_bounds("the-line-question").is_some(),
+            "the line is open (reduce_motion={reduce_motion})"
+        );
+        assert_eq!(desk.both(), None);
+        assert_eq!(
+            desk.cx.debug_bounds("suzuri-two-versions"),
+            None,
+            "no foot while the room is lent"
+        );
+        let lent = desk
+            .editor
+            .read_with(&desk.cx, |editor, cx| editor.opening(cx));
+        assert!(lent.is_some() && lent != opening_before, "{lent:?}");
+
+        desk.cx.simulate_keystrokes("escape");
+        desk.frames(if reduce_motion { 100 } else { 600 });
+        assert_eq!(desk.cx.debug_bounds("the-line-question"), None);
+
+        let after = desk
+            .both()
+            .expect("the room and both versions are back after Escape");
+        assert!(
+            is_near(after.here.start, before.here.start)
+                && is_near(after.here.end, before.here.end),
+            "here moved: before={before:?} after={after:?}"
+        );
+        assert!(
+            is_near(after.other.start, before.other.start)
+                && is_near(after.other.end, before.other.end),
+            "other moved: before={before:?} after={after:?}"
+        );
+        assert_eq!(after.lit, before.lit);
+        assert_eq!(scroll_position(&mut desk), scrolled);
+        desk.frame();
+        assert_eq!(desk.frame(), 0, "no frame wanted afterwards");
+    }
+}
+
+#[gpui::test]
+async fn the_line_that_opens_with_the_versions(cx: &mut TestAppContext) {
+    let mut desk = with_two_and_line(HERE, THERE, cx).await;
+    let below = desk.y_of(BELOW);
+    desk.cx.dispatch_action(Show);
+    desk.cx.dispatch_action(suzuri_line::Open::default());
+    desk.frames(600);
+    assert!(desk.cx.debug_bounds("the-line-question").is_some());
+    assert_eq!(desk.both(), None);
+
+    desk.cx.simulate_keystrokes("escape");
+    desk.frames(600);
+    assert_eq!(desk.cx.debug_bounds("the-line-question"), None);
+
+    let both = desk
+        .both()
+        .expect("both versions appear after the line closes");
+    assert!(both.is_typeset);
+    assert!(
+        both.opened > both.other.end - both.other.start,
+        "opened to full height: {both:?}"
+    );
+    assert!(
+        is_near(desk.y_of(BELOW) - below, both.opened),
+        "{both:?} {below} {}",
+        desk.y_of(BELOW)
+    );
+    desk.frame();
+    assert_eq!(desk.frame(), 0);
+}
+
+#[gpui::test]
+async fn the_line_over_versions_that_close(cx: &mut TestAppContext) {
+    let mut desk = with_two_and_line(HERE, THERE, cx).await;
+    desk.act(Show);
+    assert!(desk.both().is_some());
+
+    desk.cx.dispatch_action(Cancel);
+    desk.frames(100);
+    assert!(
+        desk.editor
+            .read_with(&desk.cx, |editor, cx| editor.opening(cx).is_some()),
+        "still closing after 100 ms"
+    );
+
+    desk.cx.dispatch_action(suzuri_line::Open::default());
+    desk.frames(600);
+    assert!(desk.cx.debug_bounds("the-line-question").is_some());
+
+    desk.cx.simulate_keystrokes("escape");
+    desk.frames(600);
+    assert_eq!(desk.cx.debug_bounds("the-line-question"), None);
+    assert!(desk.is_closed(), "no opening left after closing look ends");
+    desk.frame();
+    assert_eq!(desk.frame(), 0);
+}
+
+#[gpui::test]
+async fn a_change_under_the_line_leaves_no_room(cx: &mut TestAppContext) {
+    let mut desk = with_two_and_line(HERE, THERE, cx).await;
+    desk.act(Show);
+    assert!(desk.both().is_some());
+
+    desk.cx.dispatch_action(suzuri_line::Open::default());
+    desk.frames(600);
+    assert!(desk.cx.debug_bounds("the-line-question").is_some());
+
+    write(&desk.editor, ABOVE, "Paragraph 14 changed.", &mut desk.cx);
+    desk.frames(100);
+
+    desk.cx.simulate_keystrokes("escape");
+    desk.frames(600);
+    assert_eq!(desk.cx.debug_bounds("the-line-question"), None);
+    assert!(desk.is_closed(), "no opening left after edit under line");
+    assert_eq!(ASKED.with_borrow(|asked| asked.look.clone()), None);
 }
 
 /// In a book the formula has its reason beside it, and the other formula stands under both.
