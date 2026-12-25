@@ -23,16 +23,16 @@ const BAR: &str = indoc! {r"
 
     A bar stands on two springs. %% ask about this later %% Both are alike, see [[Folder/Other bar|the other bar]] and [[Course/Springs]].
 
-    ![[photo-of-the-board.png]] ![a sketch](/home/me/sketch.png)
+    ![[photo-of-the-board.png]] ![a sketch](/srv/me/sketch.png)
 
     <!-- not for others -->
 
     ## Step 1: Rows
 
-    From [the table](file:///home/me/table.pdf):
+    From [the table](file:///srv/me/table.pdf):
 
     ```python
-    path = '/home/me/run.py'
+    path = '/srv/me/run.py'
     ```
 
     $$
