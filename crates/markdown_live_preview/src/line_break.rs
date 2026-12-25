@@ -2,7 +2,7 @@
 //! box. While the page is read, or written elsewhere, nothing of the mark is seen. On the line that
 //! is being edited it shows, and its last sign ends the row, so that nothing below moves.
 
-use std::{any::TypeId, ops::Range, sync::Arc};
+use std::{any::TypeId, borrow::Cow, ops::Range, sync::Arc};
 
 use editor::display_map::{Concealment, FoldPlaceholder};
 use gpui::{App, SharedString};
@@ -11,8 +11,8 @@ use theme::ActiveTheme as _;
 use ui::prelude::*;
 
 use crate::{
-    Extraction, InlineKind, InlineMarker, LivePreviewFoldTag, at_editor_font_size,
-    reading::page::Look,
+    Extraction, InlineKind, InlineMarker, LivePreviewFoldTag, at_editor_font_size, comments,
+    reading::page::Look, sections,
 };
 
 /// Apart from every other key of a concealment, which are small numbers or hashes.
@@ -38,8 +38,33 @@ pub(crate) fn is_line_break(tag: &str) -> bool {
         .is_some_and(|name| name.eq_ignore_ascii_case("br"))
 }
 
-/// Whether a line, without the space after it, ends in the mark.
+/// What of the end of a line is on the page: without comments of both kinds, the id of a block
+/// and the space around them.
+fn on_the_page(text: &str) -> Cow<'_, str> {
+    let mut text = comments::without_comments(text);
+    while let Some(start) = text.find("<!--") {
+        let Some(end) = text.get(start..).and_then(|rest| rest.find("-->")) else {
+            break;
+        };
+        text.to_mut().replace_range(start..start + end + 3, "");
+    }
+    let end = sections::trailing_block_id(&text).map_or(text.len(), |id| id.start);
+    let length = text.get(..end).map_or(0, |shown| shown.trim_end().len());
+    match text {
+        Cow::Borrowed(text) => Cow::Borrowed(&text[..length]),
+        Cow::Owned(mut text) => {
+            text.truncate(length);
+            Cow::Owned(text)
+        }
+    }
+}
+
+/// Whether the last thing a line shows is the mark.
 pub(crate) fn ends_with_line_break(line: &str) -> bool {
+    if !line.contains('<') {
+        return false;
+    }
+    let line = on_the_page(line);
     line.ends_with('>')
         && line
             .rfind('<')
@@ -106,8 +131,8 @@ impl Extraction<'_> {
                 reveal_span: self.anchor_range(line_start..line_end),
                 // The `>`.
                 close: self.anchor_range(tag.end - 1..tag.end),
-                // The end of the line of the file does it where nothing else follows.
-                breaks: !rest.is_empty(),
+                // The end of the line of the file does it where nothing else is seen to follow.
+                breaks: !on_the_page(rest).is_empty(),
             },
         });
     }

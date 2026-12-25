@@ -324,3 +324,40 @@ async fn test_a_cell_with_br_is_as_wide_as_its_longest_line(cx: &mut TestAppCont
     );
     assert_near(broken, f32::from(line), "two lines of one width");
 }
+
+/// A comment and the id of a block are not on the page, so nothing follows such a mark, and the
+/// end of the line of the file does its work.
+#[gpui::test]
+async fn test_br_before_only_a_comment_or_an_id_leaves_no_empty_row(cx: &mut TestAppContext) {
+    let note = "top\n\none<br> %% a %%\ntwo<br> ^step\n\nthree<br> <!-- b -->\nfour<br> %% c %% ^end\n\
+        five\n\n- six<br> %% d %%\n- seven";
+    let mut cx = written(note, cx).await;
+    for (view, row, paragraph, item) in [
+        ("written", None, None, None),
+        ("read", Some(24.), Some(40.), Some(26.5)),
+    ] {
+        let line = cx.update_editor(|editor, window, cx| {
+            let line = editor
+                .style(cx)
+                .text
+                .line_height_in_pixels(window.rem_size());
+            f32::from(line)
+        });
+        let (row, paragraph, item) = (
+            row.unwrap_or(line),
+            paragraph.unwrap_or(line * 2.),
+            item.unwrap_or(line),
+        );
+        for (above, below, room) in [
+            ("one", "two", row),
+            ("two", "three", paragraph),
+            ("three", "four", row),
+            ("four", "five", row),
+            ("six", "seven", item),
+        ] {
+            let apart = place_of(below, &mut cx).y - place_of(above, &mut cx).y;
+            assert_near(apart, room, &format!("{view}: {above} to {below}"));
+        }
+        read_it(&mut cx);
+    }
+}
