@@ -23,26 +23,42 @@ pub struct ColorLayer {
     pub is_ground: bool,
 }
 
-/// The picture of what has the colour of the text, and one for every other colour. Together they
-/// have every sign once.
+/// The picture of what has the colour of the text, one for every other colour, and one for the
+/// frames. Together they have every sign once.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Ink {
     pub svg: String,
     pub colors: Vec<ColorLayer>,
+    /// The lines of each `\boxed` and `\fbox`, for a quiet share of the colour of the text.
+    pub frame: Option<String>,
 }
+
+/// The colour that a frame has until it is drawn, by which its lines are known.
+const FRAME_HEX: &str = "#010204";
+const FRAME_COLOR: Color = Color::rgb(1. / 255., 2. / 255., 4. / 255.);
 
 /// What the parser made of the colours in `source`, as a reader of notes expects it.
 pub(crate) fn settle(nodes: &mut [ParseNode], source: &str) {
     end_with_group(nodes, source);
-    if source.contains("color") {
+    if source.contains("color") || source.contains("box") {
         for node in nodes {
             name_colors(node);
         }
     }
 }
 
-/// The engine knows a few of the names that CSS has. It gets the others as numbers.
+/// The engine knows a few of the names that CSS has. It gets the others as numbers, and the frames
+/// a colour to know them by.
 fn name_colors(node: &mut ParseNode) {
+    if let ParseNode::Enclose {
+        label,
+        border_color: border_color @ None,
+        ..
+    } = node
+        && label == r"\fbox"
+    {
+        *border_color = Some(FRAME_HEX.to_string());
+    }
     let colors = match node {
         ParseNode::Color { color, .. } => [Some(color), None],
         ParseNode::Enclose {
@@ -154,6 +170,8 @@ pub(crate) fn ink_of(list: &DisplayList, theme: &MathTheme, weight_em: f64) -> I
             kinds.push(kind);
         }
     }
+    let has_frame = kinds.iter().any(|(color, _)| *color == FRAME_COLOR);
+    kinds.retain(|(color, _)| *color != FRAME_COLOR);
     let picture = |is_wanted: &dyn Fn((Color, bool)) -> bool| {
         let items = list.items.iter().filter(|item| is_wanted(kind_of(item)));
         let part = DisplayList {
@@ -178,7 +196,25 @@ pub(crate) fn ink_of(list: &DisplayList, theme: &MathTheme, weight_em: f64) -> I
                 is_ground: kind.1,
             })
             .collect(),
+        frame: has_frame.then(|| picture(&|(color, _)| color == FRAME_COLOR)),
     }
+}
+
+/// The frames in the colour of the text, for whoever draws all of a formula as one.
+pub(crate) fn with_drawn_frames(list: &DisplayList, theme: &MathTheme) -> Option<DisplayList> {
+    let mut frames = list.items.iter().map(kind_of);
+    if !frames.any(|(color, _)| color == FRAME_COLOR) {
+        return None;
+    }
+    let mut list = list.clone();
+    for item in &mut list.items {
+        if let DisplayItem::Rect { color, .. } = item
+            && *color == FRAME_COLOR
+        {
+            *color = hsla_to_ratex_color(theme.text_color);
+        }
+    }
+    Some(list)
 }
 
 /// The colour of `item`, and whether it is a ground.
@@ -313,9 +349,38 @@ mod tests {
 
     #[test]
     fn a_formula_in_the_color_of_the_text_is_one_picture() {
-        for source in [r"a = \frac{b}{c}", r"\color{black}{a}", r"\boxed{a}"] {
+        for source in [r"a = \frac{b}{c}", r"\color{black}{a}"] {
             assert_eq!(colored(source), None, "{source}");
         }
+    }
+
+    #[test]
+    fn the_frame_of_a_box_is_a_picture_of_its_own() {
+        for source in [r"\boxed{a = b}, \qquad c", r"\fbox{$a = b$} c"] {
+            let theme = MathTheme {
+                text_color: gpui::red(),
+                ..Default::default()
+            };
+            let drawn = render_to_svg(source, MathStyle::Display, &theme).expect(source);
+            let ink = drawn.colored.expect("the frame is quiet");
+            let frame = ink.frame.expect("a frame");
+            assert_eq!(signs(&frame), 4, "{source}");
+            assert_eq!(signs(&ink.svg) + 4, signs(&drawn.svg), "{source}");
+            assert!(ink.colors.is_empty(), "{source}");
+            // Whoever draws all of it as one has it in the colour of the text.
+            let paint = |svg: &str| {
+                let paints = svg.split("fill=\"").skip(1);
+                let paints = paints.filter_map(|rest| rest.split('"').next());
+                paints
+                    .filter(|paint| *paint != "none")
+                    .map(str::to_string)
+                    .collect::<std::collections::BTreeSet<_>>()
+            };
+            assert_eq!(paint(&drawn.svg).len(), 1, "{:?}", paint(&drawn.svg));
+        }
+        // One that is given a colour has that.
+        let ink = colored(r"\fcolorbox{red}{white}{$a$}").expect("it has colours");
+        assert_eq!(ink.frame, None);
     }
 
     #[test]

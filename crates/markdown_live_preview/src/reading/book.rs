@@ -23,8 +23,10 @@
 //!   French.
 //!
 //! The formula has to have a sign such as `=` that is certain to be found in the drawing. A formula
-//! that the note has in a box, `\boxed`, is a result. It joins the derivation right above it
-//! without a reason of its own, and is drawn larger instead of in its box.
+//! that the note has in a box, `\boxed`, or that has a row in one, is a result. It joins the
+//! derivation right above it without a reason of its own, and is drawn larger instead of in its
+//! box. A box around only a part of a row says which part is the result: there the frame stays, and
+//! the formula is like any other.
 //!
 //! How a step is set
 //!

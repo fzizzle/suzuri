@@ -3,7 +3,7 @@
 //! that is too long for its place.
 //!
 //! The engine does not say which sign of the source a glyph is. But the relations that no brace is
-//! around are drawn on the baseline at full size, in the order in which they are written. So both
+//! around but that of a `\boxed` are drawn on the baseline at full size, in the order in which they are written. So both
 //! are counted, and when the two do not agree nothing is said about any of them.
 
 use std::ops::Range;
@@ -237,7 +237,7 @@ fn is_space(source: &str, range: &std::ops::Range<usize>, token: &Token) -> bool
     }
 }
 
-/// The relations in the first row that no brace is around, or `None` when the source does not say
+/// The relations in the first row that no brace is around but that of a box, or `None` when the source does not say
 /// what is in its first row.
 fn written(source: &str) -> Option<Vec<Written>> {
     let is_aligned = starts_aligned(source);
@@ -245,6 +245,7 @@ fn written(source: &str) -> Option<Vec<Written>> {
     let mut braces = 0usize;
     let mut environments = 0usize;
     let mut brackets = 0usize;
+    let mut box_ends = Vec::new();
     let mut is_in_rows = false;
     let mut is_first_row = true;
     let mut is_closed = false;
@@ -260,6 +261,16 @@ fn written(source: &str) -> Option<Vec<Written>> {
         }
         let is_own = braces == 0 && environments == 0;
         match token {
+            // What is in a box stands on the baseline of what is around it.
+            Token::Command("boxed") if is_own => {
+                let (_, inside) = tokens.argument()?;
+                tokens.position = inside.start;
+                box_ends.push(inside.end);
+            }
+            Token::Close if is_own && box_ends.last() == Some(&range.start) => {
+                box_ends.pop();
+            }
+            Token::NextRow if !box_ends.is_empty() && is_own => return None,
             Token::Open => braces += 1,
             Token::Close => braces = braces.checked_sub(1)?,
             Token::Begin(_) if is_aligned && !is_in_rows => is_in_rows = true,
@@ -421,33 +432,163 @@ fn number_of(source: &str) -> Option<Range<usize>> {
     None
 }
 
-/// The formula without the boxes that mark its result, or `None` when it has none.
+/// The environments whose rows stand under each other as if each were a formula.
+const ROWS: &[&str] = &[
+    "aligned",
+    "align",
+    "align*",
+    "alignedat",
+    "alignat",
+    "alignat*",
+    "split",
+    "gathered",
+    "gather",
+    "gather*",
+    "equation",
+    "equation*",
+];
+
+/// The formula without the boxes that hold all of it or all of one of its rows, or `None` when it
+/// has no such box. One around a part says which part is the result, and stays.
 pub fn without_box(source: &str) -> Option<Redrawn> {
-    let mut texts = Vec::new();
-    let copied = unboxed(source, 0..source.len(), &mut texts);
-    if copied == 0 {
+    let mut boxes = Vec::new();
+    find_boxes(source, 0..source.len(), &mut boxes);
+    if boxes.is_empty() {
         return None;
     }
+    let mut left_out = boxes
+        .into_iter()
+        .flat_map(|(around, inside)| {
+            [
+                (around.start..inside.start, true),
+                (inside.end..around.end, false),
+            ]
+        })
+        .collect::<Vec<_>>();
+    left_out.sort_by_key(|(range, _)| range.start);
+    let mut texts = Vec::new();
+    let mut copied = 0;
+    for (range, is_start) in left_out {
+        let before = &source[copied..range.start];
+        texts.push(Text::Same(copied..range.start));
+        // Or the box would no longer end the name of the command before it.
+        if is_start && before.ends_with(|last: char| last.is_ascii_alphabetic()) {
+            texts.push(Text::New(" "));
+        }
+        copied = range.end;
+    }
+    texts.push(Text::Same(copied..source.len()));
     Redrawn::new(&texts, source)
 }
 
-/// Adds what is in `range` without its boxes to `texts`. Returns where the last of them ends, or
-/// where the range starts.
-fn unboxed(source: &str, range: Range<usize>, texts: &mut Vec<Text>) -> usize {
-    let mut copied = range.start;
+/// What a row holds beside its number, its punctuation and space.
+enum Held {
+    Nothing,
+    /// A `\boxed{…}`, and the place of what is in it.
+    Box(Range<usize>, Range<usize>),
+    /// The inside of one of [`ROWS`].
+    Rows(Range<usize>),
+    More,
+}
+
+/// Adds each box that is all of a row in `range`, with the place of what is in it.
+fn find_boxes(source: &str, range: Range<usize>, boxes: &mut Vec<(Range<usize>, Range<usize>)>) {
     let mut tokens = Tokens::new(&source[..range.end]);
     tokens.position = range.start;
-    while let Some((token_range, token)) = tokens.next() {
-        if matches!(token, Token::Command("boxed"))
-            && let Some((_, group)) = tokens.argument()
-        {
-            texts.push(Text::Same(copied..token_range.start));
-            unboxed(source, group, texts);
-            copied = tokens.position;
+    let mut row = Held::Nothing;
+    loop {
+        let next = tokens.next();
+        let held = match next {
+            None | Some((_, Token::NextRow)) => {
+                match std::mem::replace(&mut row, Held::Nothing) {
+                    Held::Box(around, inside) => {
+                        boxes.push((around, inside.clone()));
+                        find_boxes(source, inside, boxes);
+                    }
+                    Held::Rows(inside) => find_boxes(source, inside, boxes),
+                    Held::Nothing | Held::More => {}
+                }
+                if next.is_none() {
+                    return;
+                }
+                continue;
+            }
+            Some((_, Token::NextCell | Token::Comment)) => continue,
+            Some((place, Token::Other)) => {
+                let is_mark = |sign: char| sign.is_whitespace() || ".,;:~".contains(sign);
+                if source[place].chars().all(is_mark) {
+                    continue;
+                }
+                Held::More
+            }
+            Some((_, Token::Command("tag" | "label"))) => {
+                tokens.argument();
+                continue;
+            }
+            Some((
+                _,
+                Token::Command(
+                    "nonumber" | "notag" | "displaystyle" | "quad" | "qquad" | "," | ":" | ";"
+                    | "!" | " ",
+                ),
+            )) => continue,
+            Some((place, Token::Command("boxed"))) => match tokens.argument() {
+                Some((_, inside)) => Held::Box(place.start..tokens.position, inside),
+                None => Held::More,
+            },
+            Some((_, Token::Begin(name))) => {
+                if matches!(name, "alignedat" | "alignat" | "alignat*") {
+                    // The number of columns.
+                    tokens.argument();
+                }
+                let inside = tokens.position..end_of_environment(&mut tokens);
+                if ROWS.contains(&name) {
+                    Held::Rows(inside)
+                } else {
+                    Held::More
+                }
+            }
+            Some((_, Token::Open)) => {
+                skip_group(&mut tokens);
+                Held::More
+            }
+            Some((_, Token::Close | Token::End | Token::Command(_))) => Held::More,
+        };
+        row = match row {
+            Held::Nothing => held,
+            _ => Held::More,
+        };
+    }
+}
+
+/// Goes past the `\end` of the environment that was just opened, and says where that starts.
+fn end_of_environment(tokens: &mut Tokens) -> usize {
+    let mut open = 1usize;
+    for (range, token) in tokens.by_ref() {
+        match token {
+            Token::Begin(_) => open += 1,
+            Token::End => open -= 1,
+            _ => {}
+        }
+        if open == 0 {
+            return range.start;
         }
     }
-    texts.push(Text::Same(copied..range.end));
-    copied
+    tokens.position
+}
+
+fn skip_group(tokens: &mut Tokens) {
+    let mut open = 1usize;
+    for (_, token) in tokens.by_ref() {
+        match token {
+            Token::Open => open += 1,
+            Token::Close => open -= 1,
+            _ => {}
+        }
+        if open == 0 {
+            return;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -487,6 +628,7 @@ mod tests {
             );
         }
         assert_eq!(starts(r"a \approx b \le c"), [2, 12]);
+        assert_eq!(starts(r"\boxed{a = b}, \quad c = \boxed{d}"), [9, 23]);
     }
 
     #[test]
@@ -508,7 +650,6 @@ mod tests {
     fn what_is_not_certain_has_no_relation() {
         for source in [
             r"\frac{a}{b}",
-            r"\boxed{a = b}",
             r"\begin{gathered} a = b \\ c = d \end{gathered}",
             r"{a = b} + c = d",
         ] {
@@ -548,15 +689,34 @@ mod tests {
     fn a_result_loses_its_box() {
         let plain = |source| without_box(source).map(|plain| plain.source.to_string());
         assert_eq!(plain(r"\boxed{x = 2}").as_deref(), Some("x = 2"));
-        assert_eq!(
-            plain(r"x = \boxed{\frac{a}{b}}.").as_deref(),
-            Some(r"x = \frac{a}{b}.")
-        );
-        assert_eq!(
-            plain(r"\boxed{x = \boxed{2}} \tag{3}").as_deref(),
-            Some(r"x = 2 \tag{3}")
-        );
-        assert_eq!(without_box("x = 2"), None);
+        for (boxed, without) in [
+            (r"\boxed{\boxed{x = 2}}. \tag{3}", r"x = 2. \tag{3}"),
+            (r"\displaystyle\boxed{x}", r"\displaystyle x"),
+            (r"\boxed{x = \boxed{2}}", r"x = \boxed{2}"),
+            (
+                r"\begin{aligned} a &= b \\ &\boxed{c = \frac{d}{e}}, \notag \end{aligned}",
+                r"\begin{aligned} a &= b \\ &c = \frac{d}{e}, \notag \end{aligned}",
+            ),
+            (
+                r"\boxed{\begin{gathered} a = b \\[4pt] \boxed{c} \end{gathered}}",
+                r"\begin{gathered} a = b \\[4pt] c \end{gathered}",
+            ),
+        ] {
+            assert_eq!(plain(boxed).as_deref(), Some(without));
+        }
+        // Around a part it says which part is the result.
+        for source in [
+            "x = 2",
+            r"x = \boxed{\frac{a}{b}}.",
+            r"\boxed{x = 2}, \qquad y = 3",
+            r"\boxed{x = 2} \qquad \boxed{y = 3}",
+            r"\begin{aligned} a &= b \\ \boxed{c} &= d \end{aligned}",
+            r"A = \begin{pmatrix} \boxed{1} \\ 2 \end{pmatrix}",
+            r"\begin{pmatrix} \boxed{1} \\ 2 \end{pmatrix}",
+            r"\frac{\boxed{a}}{b}",
+        ] {
+            assert_eq!(plain(source), None, "{source}");
+        }
 
         let (boxed, plain) = (
             typeset(r"\boxed{x = \frac{a}{b}}"),

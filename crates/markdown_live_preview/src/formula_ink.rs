@@ -1,5 +1,5 @@
 //! A typeset formula as it is painted: in the colour of the text around it, but for what `\color`
-//! and the like gave a colour of its own.
+//! and the like gave a colour of its own, and the frame of a box, which is quieter.
 
 use std::{
     hash::{DefaultHasher, Hash as _, Hasher as _},
@@ -16,11 +16,15 @@ use crate::page_colors;
 /// What `readable` keeps between a colour and the page, as for the colours of a drawing.
 const LEAST_CONTRAST: f32 = 4.5;
 
+/// How much of the colour of the text the frame of a `\boxed` has.
+pub(crate) const FRAME_SHARE: f32 = 0.5;
+
 #[derive(Clone, Debug)]
 pub struct FormulaInk {
     /// What has the colour of the text.
     text: Picture,
     colors: Arc<[ColorLayer]>,
+    frame: Option<Picture>,
 }
 
 #[derive(Clone, Debug)]
@@ -44,6 +48,7 @@ impl FormulaInk {
             || Self {
                 text: Picture::new(whole),
                 colors: Arc::default(),
+                frame: None,
             },
             Self::from,
         )
@@ -59,12 +64,17 @@ impl FormulaInk {
     }
 
     fn pictures(&self) -> impl Iterator<Item = &Picture> {
-        std::iter::once(&self.text).chain(self.colors.iter().map(|layer| &layer.picture))
+        std::iter::once(&self.text)
+            .chain(self.colors.iter().map(|layer| &layer.picture))
+            .chain(&self.frame)
     }
 
     /// The formula in text of this colour. A text that fades takes all of it along.
     pub fn element(&self, color: Hsla, cx: &App) -> Svg {
-        let element = svg().data(&self.text.svg).text_color(color);
+        let mut element = svg().data(&self.text.svg).text_color(color);
+        if let Some(frame) = &self.frame {
+            element = element.layer(&frame.svg, color.opacity(FRAME_SHARE), false);
+        }
         if self.colors.is_empty() {
             return element;
         }
@@ -91,6 +101,11 @@ impl FormulaInk {
         };
         for (picture, color) in layers(true)
             .chain([(&self.text, color)])
+            .chain(
+                self.frame
+                    .iter()
+                    .map(|frame| (frame, color.opacity(FRAME_SHARE))),
+            )
             .chain(layers(false))
         {
             window
@@ -110,12 +125,18 @@ impl FormulaInk {
     pub(crate) fn text_svg(&self) -> &Arc<[u8]> {
         &self.text.svg
     }
+
+    #[cfg(test)]
+    pub(crate) fn has_frame(&self) -> bool {
+        self.frame.is_some()
+    }
 }
 
 impl From<math_render::Ink> for FormulaInk {
     fn from(ink: math_render::Ink) -> Self {
         Self {
             text: Picture::new(ink.svg),
+            frame: ink.frame.map(Picture::new),
             colors: ink
                 .colors
                 .into_iter()

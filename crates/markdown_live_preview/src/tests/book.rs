@@ -642,6 +642,49 @@ async fn test_switching_typesets_nothing(cx: &mut TestAppContext) {
     assert_eq!(set_steps(&mut vault), before);
 }
 
+/// A box around a part says which part is the result. The frame stays, and nothing is larger.
+#[gpui::test]
+async fn test_a_box_around_a_part_keeps_its_frame(cx: &mut TestAppContext) {
+    let result = r"\boxed{n = 4.7}";
+    let mut vault = open(cx, EXERCISE, 1400.).await;
+    let whole = set_steps(&mut vault);
+    let whole = &whole[5];
+    assert!(whole.scale > 1. && whole.drawn.is_some());
+    for (part, is_part) in [
+        (r"\boxed{n = 4.7}, \quad k = 2", true),
+        (r"n = \boxed{4.7}", true),
+        (r"\boxed{n = 4.7}.", false),
+    ] {
+        let note = EXERCISE.replace(result, part);
+        active(&mut vault).update_in(vault.cx, |editor, window, cx| {
+            editor.set_text(note, window, cx);
+        });
+        frames(&mut vault);
+        let steps = set_steps(&mut vault);
+        let step = &steps[5];
+        assert_eq!(step.form, whole.form, "{part}");
+        assert_eq!(
+            (step.scale == 1., step.drawn.is_none()),
+            (is_part, is_part),
+            "{part}"
+        );
+        let ink = vault.cx.update(|_, cx| {
+            let cache = cx.global::<MathCache>();
+            let of = |source: &str| format!("\n{source}\n").into();
+            let source = step.drawn.clone().unwrap_or_else(|| of(part));
+            let entry = cache.entries.get(&MathKey {
+                source,
+                style: MathStyle::Display,
+            });
+            match entry {
+                Some(MathEntry::Ready { ink, .. }) => ink.clone(),
+                _ => panic!("{part} is not drawn"),
+            }
+        });
+        assert_eq!(ink.has_frame(), is_part, "{part}");
+    }
+}
+
 /// Two em from the formula, level with its row, and never in the words of a reason.
 #[gpui::test]
 async fn test_a_number_is_at_the_edge_whatever_the_form_is(cx: &mut TestAppContext) {

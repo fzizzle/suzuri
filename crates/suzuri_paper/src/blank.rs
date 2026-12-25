@@ -568,10 +568,32 @@ fn rows(source: &str) -> Vec<&str> {
 /// Out of its box, and without its number.
 fn bare(row: &str) -> &str {
     let row = row.split_once("\\tag{").map_or(row, |(row, _)| row).trim();
-    row.strip_prefix("\\boxed{")
-        .and_then(|inner| inner.strip_suffix('}'))
-        .unwrap_or(row)
-        .trim()
+    in_box(row).unwrap_or(row).trim()
+}
+
+/// What is in the box that holds all of `row`. One around a part of it does not.
+fn in_box(row: &str) -> Option<&str> {
+    let inside = row.strip_prefix("\\boxed{")?;
+    let mut depth = 0usize;
+    let mut characters = inside.char_indices();
+    while let Some((offset, character)) = characters.next() {
+        match character {
+            // An escaped brace closes nothing.
+            '\\' => {
+                characters.next();
+            }
+            '{' => depth += 1,
+            '}' if depth > 0 => depth -= 1,
+            '}' => {
+                let is_all = inside[offset + 1..]
+                    .chars()
+                    .all(|after| after.is_whitespace() || ".,;".contains(after));
+                return is_all.then(|| &inside[..offset]);
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The equations that stand after each other in a row, each out of its box.
