@@ -41,6 +41,8 @@ pub struct Name {
     pub fig: Option<String>,
     /// The number with its unit; may hold `$…$`.
     pub value: Option<String>,
+    /// A second, quieter line under what it means; may hold `$…$`.
+    pub sub: Option<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -267,6 +269,7 @@ fn read_name(line: &str) -> Option<Name> {
         means,
         fig: None,
         value: None,
+        sub: None,
     };
     for field in fields {
         let Some((word, value)) = field.split_once(':') else {
@@ -276,6 +279,7 @@ fn read_name(line: &str) -> Option<Name> {
         match word {
             "fig" => name.fig = value,
             "value" => name.value = value,
+            "sub" => name.sub = value,
             _ => {}
         }
     }
