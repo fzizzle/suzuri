@@ -20,9 +20,10 @@ use gpui::{
 };
 use language::TransactionId;
 use markdown_live_preview::{
-    FormulaText, LayerElements, LayerOwner, PageLayer, TextPart, Thing, formulas_on_page,
-    is_note_partly_off_page, layer_takes_click, light_formulas, reading::is_reading,
-    set_layer_formulas, set_page_layer,
+    FormulaText, LayerElements, LayerOwner, PageLayer, RowLine, TextPart, Thing, bounds_of,
+    choose_row, chosen_row, formulas_on_page, is_note_partly_off_page, layer_takes_click,
+    light_formulas, reading::is_reading, row_meant, set_layer_formulas, set_page_layer,
+    was_pressed_when_chosen,
 };
 use math_render::MathStyle;
 use multi_buffer::{Anchor, ToOffset as _};
@@ -33,7 +34,7 @@ use crate::{
     footnote::{self, Spot},
     light::{Cut, cut, marks, marks_on_page},
     motion::Tween,
-    page::{Line, anchor, formula_in_text, line_at, lines_in_sight, thing_in},
+    page::{Line, anchor, formula_in_text, line_at, line_of, lines_in_sight, thing_in},
     read::{Answer, Reading, Reply, Sign},
     signs,
     write::Change,
@@ -122,7 +123,9 @@ fn listen(editor: &WeakEntity<Editor>, window: &mut Window) {
     window.on_mouse_event({
         let editor = editor.clone();
         move |event: &MouseUpEvent, phase, window, cx| {
-            if phase == DispatchPhase::Bubble
+            // The editor keeps the end of a double click to itself.
+            let is_heard_first = event.click_count > 1;
+            if (phase == DispatchPhase::Capture) == is_heard_first
                 && let Some(note) = note_of(&editor, cx)
             {
                 note.update(cx, |note, cx| note.release(event, window, cx));
@@ -224,6 +227,14 @@ enum Pressed {
     Confirm,
 }
 
+/// The button that is down on the page.
+#[derive(Clone, Copy)]
+struct Press {
+    at: Point<Pixels>,
+    /// On the chosen row while a question holds that.
+    is_on_held_row: bool,
+}
+
 /// What a question shows, typeset.
 #[derive(Default)]
 pub(crate) struct Texts {
@@ -296,7 +307,9 @@ pub(crate) struct NoteAsked {
     pub(crate) steps: Vec<TransactionId>,
     /// The line last asked about, and how the page was scrolled.
     last: Option<(Anchor, Point<f64>)>,
-    pressed_at: Option<Point<Pixels>>,
+    press: Option<Press>,
+    /// For the layer, which is asked while the editor is in an update.
+    is_open: Rc<Cell<bool>>,
     pub cuts: HashMap<SharedString, Option<Arc<Cut>>>,
     cutting: Option<Task<()>>,
     /// The pictures of signs that the window may hold.
@@ -367,7 +380,8 @@ impl NoteAsked {
             writing: None,
             steps: Vec::new(),
             last: None,
-            pressed_at: None,
+            press: None,
+            is_open: Rc::default(),
             cuts: HashMap::new(),
             cutting: None,
             painted: HashSet::new(),
@@ -418,6 +432,20 @@ impl NoteAsked {
         let Some(bounds) = editor.read(cx).drawn_text().map(|drawn| drawn.bounds()) else {
             return;
         };
+        if let Some(meant) = row_meant(&editor, window, cx) {
+            let y = bounds_of(&editor, &meant.row, cx)
+                .unwrap_or(bounds)
+                .center()
+                .y;
+            self.read_note(window, cx, move |note, reading, window, cx| {
+                if let Some(editor) = note.editor.upgrade() {
+                    let line = line_of(&reading, &editor, &meant.row, cx);
+                    note.line_found(reading, Some(line), window, cx);
+                }
+            });
+            self.open(y, window, cx);
+            return;
+        }
         let id = window.window_handle().window_id();
         let pointer = cx.global::<Pointers>().0.get(&id).copied();
         let pointed = pointer
@@ -582,10 +610,14 @@ impl NoteAsked {
         question.signs = signs;
         question.reading = Some(reading);
         if let Some(line) = &line {
+            let before = scrolled_down(&editor, cx);
+            choose_row(&editor, line.anchor..line.anchor, window, cx);
             let scroll = editor.update(cx, |editor, cx| editor.scroll_position(cx));
             self.last = Some((line.anchor, scroll));
             if let Some(bounds) = line.bounds(&editor, cx) {
-                question.y = bounds.center().y;
+                // It was drawn before the page moved for the row.
+                let moved = scrolled_down(&editor, cx) - before;
+                question.y = bounds.center().y - self.line_height * moved as f32;
             }
         }
         question.line = line;
@@ -1022,10 +1054,15 @@ impl NoteAsked {
             question.lit = lit.as_ref().map(|sign| sign.key.clone());
             lit
         });
+        self.is_open.set(self.question.is_some());
         let shows_question = self.question.is_some() || self.going.is_some();
         let is_wanted = shows_question || !self.kept.is_empty() || self.returning.is_some();
-        let layer = (is_wanted && !self.is_hung)
-            .then(|| Rc::new(AskedLayer(cx.weak_entity())) as Rc<dyn PageLayer>);
+        let layer = (is_wanted && !self.is_hung).then(|| {
+            Rc::new(AskedLayer {
+                note: cx.weak_entity(),
+                is_open: self.is_open.clone(),
+            }) as Rc<dyn PageLayer>
+        });
         let starts = lit
             .as_ref()
             .map(|sign| self.places_in_text(sign, &editor, cx))
@@ -1139,28 +1176,37 @@ impl NoteAsked {
     // --- The click ---
 
     fn press(&mut self, event: &MouseDownEvent, window: &Window, cx: &App) {
-        let is_plain = event.button == MouseButton::Left
-            && event.click_count == 1
-            && !event.modifiers.modified();
-        let is_on_page = self
-            .editor
-            .read_with(cx, |editor, _| {
-                // An open look of study, or what it carries under the pointer, has the click.
-                !layer_takes_click(editor, LayerOwner::Study, event.position, cx)
-                    && editor
-                        .drawn_text()
-                        .is_some_and(|drawn| drawn.is_hovered(window))
-            })
-            .unwrap_or(false);
-        self.pressed_at = (is_plain && is_on_page).then_some(event.position);
-    }
-
-    /// A click on a sign asks what it is, and one on anything else does nothing.
-    fn release(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(pressed) = self.pressed_at.take() else {
+        self.press = None;
+        let Some(editor) = self.editor.upgrade() else {
             return;
         };
-        let slipped = event.position - pressed;
+        let note = editor.read(cx);
+        let at = event.position;
+        let is_on_page = note
+            .drawn_text()
+            .is_some_and(|drawn| drawn.is_hovered(window));
+        if event.button != MouseButton::Left
+            || event.modifiers.modified()
+            || !is_on_page
+            // An open look of study, or what it carries under the pointer, has the click.
+            || layer_takes_click(note, LayerOwner::Study, at, cx)
+        {
+            return;
+        }
+        let is_on_held_row = self.question.is_some()
+            && chosen_row(note)
+                .and_then(|row| bounds_of(&editor, row, cx))
+                .is_some_and(|row| row.contains(&at));
+        self.press = Some(Press { at, is_on_held_row });
+    }
+
+    /// A click on a sign of the chosen row asks what it is. The first click on a row chooses it,
+    /// so the second of a double click asks.
+    fn release(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(press) = self.press.take() else {
+            return;
+        };
+        let slipped = event.position - press.at;
         if slipped.x.abs().max(slipped.y.abs()) > px(SLIP)
             || self.question.is_some()
             || self.is_kept_from_view(cx)
@@ -1170,6 +1216,9 @@ impl NoteAsked {
         let Some(editor) = self.editor.upgrade() else {
             return;
         };
+        if !press.is_on_held_row && !was_pressed_when_chosen(editor.read(cx)) {
+            return;
+        }
         let position = event.position;
         let is_on_formula = formulas_on_page(&editor, cx)
             .iter()
@@ -1329,6 +1378,14 @@ fn scroll_by(editor: &Entity<Editor>, lines: f64, window: &mut Window, cx: &mut 
     });
 }
 
+/// How many lines of the page are above the window.
+fn scrolled_down(editor: &Entity<Editor>, cx: &mut App) -> f64 {
+    editor.update(cx, |editor, cx| {
+        let row = editor.scroll_position(cx).y;
+        editor.display_snapshot(cx).visual_y_for_row(row)
+    })
+}
+
 fn second_file_of(editor: &Editor, cx: &App) -> Option<PathBuf> {
     let buffer = editor.buffer().read(cx).as_singleton()?;
     let path = buffer.read(cx).file()?.as_local()?.abs_path(cx);
@@ -1378,10 +1435,14 @@ impl Question {
             .find(|sign| sign.range == asked.range)
             .or_else(|| line.signs.iter().find(|sign| sign.key == asked.key))
             .or_else(|| line.signs.first());
-        let Some(sign) = sign else {
-            return Some(Spot::Line(line.at));
+        let formula = match sign {
+            Some(sign) => &reading.study.formulas[reading.formula_in(&sign.range)?],
+            // A row of numbers is still no line of words.
+            None => match reading.formula_in(&(line.at..line.at)) {
+                Some(formula) => &reading.study.formulas[formula],
+                None => return Some(Spot::Line(line.at)),
+            },
         };
-        let formula = &reading.study.formulas[reading.formula_in(&sign.range)?];
         let dollars = if formula.display { 2 } else { 1 };
         let range = formula.range.start.checked_sub(dollars)?..formula.range.end + dollars;
         Some(if formula.display {
@@ -1464,7 +1525,10 @@ impl EntityInputHandler for NoteAsked {
     }
 }
 
-struct AskedLayer(WeakEntity<NoteAsked>);
+struct AskedLayer {
+    note: WeakEntity<NoteAsked>,
+    is_open: Rc<Cell<bool>>,
+}
 
 impl PageLayer for AskedLayer {
     fn draw(
@@ -1474,13 +1538,22 @@ impl PageLayer for AskedLayer {
         window: &mut Window,
         cx: &mut App,
     ) -> LayerElements {
-        self.0
+        self.note
             .update(cx, |note, cx| note.draw(page, editor, window, cx))
             .unwrap_or_default()
     }
 
+    /// The question is about that row until it closes.
+    fn row_line(&self, _: &App) -> RowLine {
+        if self.is_open.get() {
+            RowLine::Held
+        } else {
+            RowLine::Free
+        }
+    }
+
     fn dismiss(&self, window: &mut Window, cx: &mut App) -> bool {
-        self.0
+        self.note
             .update(cx, |note, cx| note.put_away(window, cx))
             .log_err()
             .unwrap_or(false)

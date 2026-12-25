@@ -846,6 +846,8 @@ fn see(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     else {
         return;
     };
+    // An open question can turn the page to another place and back.
+    let is_held = page_layer::row_line(editor, cx) != RowLine::Free;
     let Some(page) = Page::of(cx.entity_id(), editor, cx) else {
         return;
     };
@@ -878,7 +880,7 @@ fn see(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     {
         chosen.sight = Sight::Coming { at, frames_left };
         window.request_animation_frame();
-    } else if chosen.is_by_arrows || chosen.scrolled == scrolled {
+    } else if chosen.is_by_arrows || is_held || chosen.scrolled == scrolled {
         // Or it is only being typeset anew.
         chosen.sight = Sight::Out;
     } else {
