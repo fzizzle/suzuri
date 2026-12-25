@@ -926,6 +926,7 @@ fn attach_live_preview(
         decoration_passes: 0,
         markdown_blocks: HashMap::default(),
         callout_bodies: Vec::new(),
+        heights: Default::default(),
         table_cells: Vec::new(),
         body_cache: Default::default(),
         selected_image: None,
@@ -1045,6 +1046,8 @@ struct LivePreviewAddon {
     math_keys: HashSet<MathKey>,
     /// Line styles `apply_math_line_styles` last applied, by key.
     math_line_styles: BTreeMap<usize, Vec<Range<Anchor>>>,
+    /// Of what is not drawn yet.
+    heights: heights::Heights,
     /// Set by [`reveal_source_only_while_focused`]: the selection reveals
     /// source only while `focused`, so the editor reads as a rendered
     /// document until it is clicked into.
@@ -2136,6 +2139,8 @@ const WARM_CALLOUT_BODIES: usize = 16;
 #[derive(Default)]
 struct CalloutBodyCache {
     drawn: HashMap<gpui::EntityId, std::sync::Weak<CalloutBody>>,
+    /// Laid out only to know how high they are. See `heights`.
+    measured: Vec<std::sync::Weak<CalloutBody>>,
     recent: std::collections::VecDeque<(gpui::EntityId, std::sync::Weak<CalloutBody>)>,
 }
 
@@ -2157,6 +2162,23 @@ impl CalloutBodyCache {
             }
         }
         self.recent.extend(self.drawn.drain());
+        for body in std::mem::take(&mut self.measured) {
+            let Some(body) = body.upgrade() else {
+                continue;
+            };
+            let mut state = body.state.lock();
+            if let Some(editor) = &state.editor
+                && !self.recent.iter().any(|(id, _)| *id == editor.entity_id())
+                && !Self::has_reader_state(editor, window, cx)
+                // Those are measured once more.
+                && !editor
+                    .read(cx)
+                    .addon::<LivePreviewAddon>()
+                    .is_some_and(|addon| awaits_formulas(addon, cx))
+            {
+                state.editor = None;
+            }
+        }
     }
 
     // A nested toggle is anchored in a particular read-only buffer. Keep
@@ -4074,6 +4096,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         page_plan.apply(editor, cx);
     }
     apply_math_line_styles(editor, cx);
+    heights::refresh(editor, cx);
 }
 
 /// `Flex` blocks span the gutter and scroll horizontally with the text, and
@@ -4745,6 +4768,9 @@ const MATH_LAYOUT_EM: f32 = 64.0;
 const INACTIVE_MATH_BYTES: usize = 8 * 1024 * 1024;
 const INACTIVE_MATH_COUNT: usize = 1024;
 
+/// How many formulas are typeset before the editors hear of it.
+const MATH_BATCH: usize = 32;
+
 impl MathCache {
     fn retire(&mut self, key: &MathKey) {
         let bytes = key.source.len()
@@ -4797,7 +4823,7 @@ impl MathCache {
 
     fn take_batch(&mut self) -> Vec<MathKey> {
         let mut batch = Vec::new();
-        while batch.len() < 32 {
+        while batch.len() < MATH_BATCH {
             let Some(key) = self.queue.pop_front() else {
                 break;
             };
@@ -4842,6 +4868,7 @@ fn start_math_worker(cx: &mut App) {
     cx.spawn(async move |cx| {
         loop {
             let batch = cx.update(|cx| {
+                sort_math_queue(cx);
                 let cache = cx.global_mut::<MathCache>();
                 let batch = cache.take_batch();
                 cache.running = !batch.is_empty();
@@ -4902,12 +4929,71 @@ fn finish_math_batch(results: impl IntoIterator<Item = (MathKey, MathEntry)>, cx
             cache.entries.remove(&key);
         }
     }
+    let mut bodies = Vec::new();
     for reader in affected.iter().filter_map(WeakEntity::upgrade) {
         reader.update(cx, |editor, cx| {
             apply_math_line_styles(editor, cx);
             cx.notify();
+            let Some(addon) = editor.addon::<LivePreviewAddon>() else {
+                return;
+            };
+            let is_last = !awaits_formulas(addon, cx);
+            if is_last {
+                let parent = addon.callout.as_ref();
+                bodies.extend(parent.map(|parent| (parent.editor.clone(), parent.range.start)));
+            }
+            heights::batch_was_typeset(editor, is_last, cx);
         });
     }
+    for (outer, start) in bodies {
+        heights::body_was_typeset(&outer, start, cx);
+    }
+}
+
+/// Whether formulas of the editor are still to be typeset.
+fn awaits_formulas(addon: &LivePreviewAddon, cx: &App) -> bool {
+    cx.try_global::<MathCache>().is_some_and(|cache| {
+        addon
+            .math_keys
+            .iter()
+            .any(|key| matches!(cache.entries.get(key), Some(MathEntry::Pending)))
+    })
+}
+
+/// Puts the formulas next to what is on the screen at the front of the queue. The reader can have
+/// gone elsewhere since they were asked for.
+fn sort_math_queue(cx: &mut App) {
+    let Some(cache) = cx.try_global::<MathCache>() else {
+        return;
+    };
+    // Whatever their order, these are typeset at once.
+    if cache.queue.len() <= MATH_BATCH {
+        return;
+    }
+    let readers = cache
+        .queue
+        .iter()
+        .filter_map(|key| cache.readers.get(key))
+        .flatten()
+        .cloned()
+        .collect::<HashSet<_>>();
+    let mut distances: HashMap<MathKey, u32> = HashMap::default();
+    for editor in readers.iter().filter_map(WeakEntity::upgrade) {
+        let editor = editor.read(cx);
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        for (key, distance) in heights::distances(editor, &snapshot, cx) {
+            match distances.get_mut(key) {
+                Some(known) => *known = distance.min(*known),
+                None => {
+                    distances.insert(key.clone(), distance);
+                }
+            }
+        }
+    }
+    cx.global_mut::<MathCache>()
+        .queue
+        .make_contiguous()
+        .sort_by_cached_key(|key| distances.get(key).copied().unwrap_or(0));
 }
 
 /// Builds an inline placeholder at the font size of the editor painting it.
@@ -10562,23 +10648,30 @@ impl CalloutBodyEditor {
             }
             editor
         });
+        let outer_editor = self.body.state.lock().parent.editor.clone();
+        heights::follow_note(&editor, &outer_editor, cx);
         {
             let mut cache = self.cache.lock();
-            if cache.drawn.is_empty() {
+            if cache.drawn.is_empty() && cache.measured.is_empty() {
                 // A frame may measure the same block repeatedly. Evict only
                 // after the full set of visible bodies is known.
                 let cache = self.cache.clone();
                 window.defer(cx, move |window, cx| cache.lock().finish_frame(window, cx));
             }
-            cache
-                .drawn
-                .insert(editor.entity_id(), Arc::downgrade(&self.body));
+            let is_only_measured = outer_editor
+                .upgrade()
+                .is_some_and(|outer| outer.read(cx).is_measuring_ahead());
+            let body = Arc::downgrade(&self.body);
+            if is_only_measured {
+                cache.measured.push(body);
+            } else {
+                cache.drawn.insert(editor.entity_id(), body);
+            }
         }
         let text_style = TextStyleRefinement {
             color: muted.then(|| cx.theme().colors().text_muted),
             ..look.text_style(cx)
         };
-        let outer_editor = self.body.state.lock().parent.editor.clone();
         let column = column::of_body(&outer_editor, cx);
         editor.update(cx, |editor, cx| {
             editor.set_text_style_refinement(text_style);
@@ -14713,6 +14806,7 @@ mod comments;
 mod diagram_tab;
 mod formula_text;
 mod frames_page;
+mod heights;
 mod level_text;
 mod list_hang;
 mod math_rows;
