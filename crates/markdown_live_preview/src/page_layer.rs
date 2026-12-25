@@ -209,8 +209,8 @@ pub fn dismiss_page_layer(
 }
 
 /// Keeps `ranges` off the page until the next call, for a layer that shows only a part of the
-/// note. The text, its folds and what is saved stay as they are. A sheet on the page is lifted,
-/// since it would cover the part that shows.
+/// note. The text, its folds and what is saved stay as they are. A sheet on the page is put
+/// aside, since it would cover the part that shows. See [`crate::lay_sheet_again`].
 pub fn hide_on_page(
     editor: &mut Editor,
     ranges: Vec<Range<Anchor>>,
@@ -225,7 +225,7 @@ pub fn hide_on_page(
     };
     addon.hidden_by_layer = ranges;
     let markers = addon.markers.clone();
-    sheet::lift_sheet(editor, window, cx);
+    sheet::put_sheet_aside(editor, window, cx);
     apply_heading_line_styles(editor, markers.as_deref(), cx);
     apply_decorations(editor, cx);
     cx.notify();

@@ -86,7 +86,7 @@ use reading::{
 };
 pub use sheet::{
     CoveredFormula, cover_below, covered_formula, covered_from, is_laid as sheet_is_laid,
-    lay_sheet, lift_sheet, show_and_cover_below, uncover_below, uncover_next,
+    lay_sheet, lay_sheet_again, lift_sheet, put_sheet_aside, show_and_cover_below, uncover_below, uncover_next,
 };
 
 actions!(
@@ -920,6 +920,7 @@ fn attach_live_preview(
         note_font_family: None,
         hidden_by_layer: Vec::new(),
         sheet: None,
+        sheet_aside: None,
         restoring_sheet: None,
         last_piece: None,
         uncovered_piece: None,
@@ -1123,6 +1124,8 @@ struct LivePreviewAddon {
     /// What covers the end of the note while it is being studied piece by
     /// piece. See [`sheet::lay_sheet`].
     sheet: Option<Sheet>,
+    /// The reader's sheet while another covers the note. See [`sheet::put_sheet_aside`].
+    sheet_aside: Option<Sheet>,
     restoring_sheet: Option<(Anchor, Sheet)>,
     last_piece: Option<LastPiece>,
     uncovered_piece: Option<UncoveredPiece>,

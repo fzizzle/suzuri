@@ -588,13 +588,23 @@ async fn test_covers_lift_a_sheet_of_ones_own(cx: &mut TestAppContext) {
             markdown_live_preview::covered_from(note, cx).is_some()
         })
     };
+    let sheet_from = |cx: &mut VisualTestContext| {
+        desk.note
+            .update(cx, |note, cx| markdown_live_preview::covered_from(note, cx))
+    };
     cx.dispatch_action(markdown_live_preview::ToggleSheet);
     draw(cx);
     assert!(has_sheet(cx));
+    let laid = sheet_from(cx);
     desk.lay(&[true; 4], cx);
     assert!(!has_sheet(cx), "Space is for the covers");
     tap("space", cx);
     assert_eq!(desk.covered(cx), [false, true, true, true]);
+
+    // When the covers go, the reader's sheet lies where it was.
+    tap("escape", cx);
+    assert_eq!(desk.covered(cx), [false; 4]);
+    assert_eq!(sheet_from(cx), laid);
 }
 
 /// A working with a formula of several rows, which study has a look at.

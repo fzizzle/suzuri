@@ -903,3 +903,60 @@ async fn test_the_line_grants_an_exam_and_the_stand(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("stand").is_none(), "not during an exam");
     assert!(takes_exam(&note, cx));
 }
+
+fn sheet_from(note: &Entity<Editor>, cx: &mut VisualTestContext) -> Option<language::Point> {
+    note.update(cx, |note, cx| covered_from(note, cx))
+}
+
+#[gpui::test]
+async fn test_the_readers_sheet_lies_again_after_an_exam(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    cx.dispatch_action(markdown_live_preview::ToggleSheet);
+    draw(cx);
+    let laid = sheet_from(&note, cx);
+    assert!(laid.is_some());
+
+    begin(cx);
+    assert_eq!(sheet_from(&note, cx), None, "the exam shows its question");
+    tap("escape", cx);
+    tap("escape", cx);
+    assert!(!takes_exam(&note, cx));
+    assert_eq!(sheet_from(&note, cx), laid);
+
+    // It is the reader's sheet as before, and Escape lifts it for good.
+    desk.close(note, cx);
+    let note = desk.open("note.md", cx).await;
+    assert_eq!(sheet_from(&note, cx), laid);
+    tap("escape", cx);
+    desk.close(note, cx);
+    let note = desk.open("note.md", cx).await;
+    assert_eq!(sheet_from(&note, cx), None);
+}
+
+/// Closed, or the app killed, while the exam runs.
+#[gpui::test]
+async fn test_a_note_left_during_an_exam_keeps_the_readers_sheet(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    cx.dispatch_action(markdown_live_preview::ToggleSheet);
+    draw(cx);
+    let laid = sheet_from(&note, cx);
+    begin(cx);
+    desk.close(note, cx);
+
+    let note = desk.open("note.md", cx).await;
+    assert!(takes_exam(&note, cx));
+    assert_eq!(sheet_from(&note, cx), None);
+    tap("escape", cx);
+    tap("escape", cx);
+    assert_eq!(sheet_from(&note, cx), laid);
+
+    // And where the exam is of another day, the note opens with it at once.
+    begin(cx);
+    desk.close(note, cx);
+    set_clock(DAY, cx);
+    let note = desk.open("note.md", cx).await;
+    assert!(!takes_exam(&note, cx));
+    assert_eq!(sheet_from(&note, cx), laid);
+}

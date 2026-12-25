@@ -441,6 +441,44 @@ pub fn lift_sheet(editor: &mut Editor, window: &Window, cx: &mut Context<Editor>
     true
 }
 
+/// Takes the reader's sheet off the page while another covers the note, until
+/// [`lay_sheet_again`]. What is remembered with the note stays. A sheet that
+/// another has lent is only lifted.
+pub fn put_sheet_aside(editor: &mut Editor, window: &Window, cx: &mut Context<Editor>) {
+    let restoring = editor
+        .addon::<LivePreviewAddon>()
+        .and_then(|addon| addon.restoring_sheet.as_ref())
+        .map(|(_, sheet)| sheet.clone());
+    let Some(laid) = restoring.or_else(|| sheet(editor)) else {
+        return;
+    };
+    if laid.is_lent {
+        lift_sheet(editor, window, cx);
+        return;
+    }
+    set_sheet(editor, None, None, cx);
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.sheet_aside = Some(laid);
+    }
+}
+
+/// Lays the sheet that [`put_sheet_aside`] took off the page where it was, once
+/// nothing else keeps a part of the note from view.
+pub fn lay_sheet_again(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    if page_layer::is_partly_off_page(editor) {
+        return;
+    }
+    let Some(aside) = editor
+        .addon_mut::<LivePreviewAddon>()
+        .and_then(|addon| addon.sheet_aside.take())
+    else {
+        return;
+    };
+    let from = aside.from.to_offset(&editor.buffer().read(cx).snapshot(cx)).0;
+    set_sheet(editor, Some(aside), None, cx);
+    keep_selections_before(editor, from, window, cx);
+}
+
 /// Leaves neither a sheet nor a last piece that stays drawn.
 fn put_sheet_away(editor: &mut Editor, cx: &mut Context<Editor>) {
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
@@ -488,6 +526,8 @@ fn set_sheet(
     };
     addon.sheet = sheet;
     addon.restoring_sheet = None;
+    // Whoever lays or lifts one has the last word over what waits to come back.
+    addon.sheet_aside = None;
     addon.last_piece = last_piece;
     addon.uncovered_piece = None;
     let markers = addon.markers.clone();
@@ -524,10 +564,6 @@ pub(crate) fn restore(editor: &mut Editor, window: &mut Window, cx: &mut Context
     let Some(saved) = editor.take_opened_sheet() else {
         return;
     };
-    // What a layer keeps off the page is covered already, and the keys are the layer's.
-    if page_layer::is_partly_off_page(editor) {
-        return;
-    }
     let text = editor.buffer().read(cx).snapshot(cx);
     let known = saved.from.find_cover_boundary(&text);
     let mut partial = None;
@@ -569,6 +605,15 @@ pub(crate) fn restore(editor: &mut Editor, window: &mut Window, cx: &mut Context
     }) else {
         return;
     };
+    // What a layer keeps off the page is covered already, and the keys are the
+    // layer's. The sheet waits for it to end.
+    if page_layer::is_partly_off_page(editor) {
+        if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+            let sheet = partial.map(|(_, sheet)| sheet);
+            addon.sheet_aside = sheet.or_else(|| Some(conservative_sheet(from, &text)));
+        }
+        return;
+    }
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
         addon.sheet = Some(conservative_sheet(from, &text));
         addon.restoring_sheet = partial;

@@ -22,7 +22,7 @@ use gpui::{
     ease_out_quint, point, px,
 };
 use markdown_live_preview::{
-    LayerElements, LayerOwner, LineMark, PageLayer, TextColumn, covered_from, hide_on_page,
+    LayerElements, LayerOwner, LineMark, PageLayer, TextColumn, covered_from, hide_on_page, lay_sheet_again,
     is_live_preview_enabled,
     reading::{is_reading, read},
     set_page_layer, show_and_cover_below, text_column,
@@ -497,6 +497,8 @@ fn end(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     set_page_layer(editor, LayerOwner::Exam, None, cx);
     hide_on_page(editor, Vec::new(), window, cx);
     exam.place_before.restore(editor, window, cx);
+    // After the cursor is back, which would otherwise be under the sheet.
+    lay_sheet_again(editor, window, cx);
 }
 
 // --- What is kept ---

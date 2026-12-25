@@ -14,7 +14,7 @@ use gpui::{
 };
 use markdown_live_preview::{
     LayerElements, LayerOwner, LineMark, PageLayer, TextColumn, dismiss_page_layer, hide_on_page,
-    reading::is_reading, set_page_layer, text_column, uncover_below,
+    lay_sheet_again, put_sheet_aside, reading::is_reading, set_page_layer, text_column,
 };
 use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _, ToPoint as _};
 use suzuri_clock::{background, line_of_keys, window_y_below};
@@ -185,7 +185,7 @@ pub(crate) fn lay(
 ) {
     // The keys are for the covers while they lie, and not for a sheet laid by hand.
     if is_covered.contains(&true) {
-        uncover_below(editor, window, cx);
+        put_sheet_aside(editor, window, cx);
     }
     let snapshot = editor.buffer().read(cx).snapshot(cx);
     let steps = exercise
@@ -401,7 +401,7 @@ fn bring(editor: &mut Editor, step: usize, window: &mut Window, cx: &mut Context
 }
 
 /// Takes all covers away. What went wrong is remembered.
-pub(crate) fn give_page_back(editor: &mut Editor, window: &Window, cx: &mut Context<Editor>) {
+pub(crate) fn give_page_back(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     let Some(sheets) = editor.addon_mut::<Sheets>() else {
         return;
     };
@@ -412,6 +412,7 @@ pub(crate) fn give_page_back(editor: &mut Editor, window: &Window, cx: &mut Cont
     // An exam that has begun keeps other things off the page.
     if !suzuri_clock::is_under_way(editor) {
         hide_on_page(editor, Vec::new(), window, cx);
+        lay_sheet_again(editor, window, cx);
     }
     cx.notify();
 }
