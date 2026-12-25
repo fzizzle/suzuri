@@ -39,10 +39,10 @@ pub(crate) use behaviour::{
     body_selected, has_selected_text, is_selecting, leave_widget, press_widget,
     register as register_keys, selected_for_search,
 };
-pub(crate) use edge::{draw as draw_edge, register as register_edge};
+pub(crate) use edge::{covered, draw as draw_edge, register as register_edge};
 #[cfg(test)]
 pub(crate) use journey::covers_lines;
-pub use journey::uncover;
+pub use journey::{is_on_its_way, uncover};
 pub(crate) use links::{jump_to, link_at, link_in_text, link_text, passes_over_missing};
 pub(crate) use place::{
     first_text_on_screen, hold_page, line_height, screen_y, settle_opened_place,

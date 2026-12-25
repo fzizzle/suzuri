@@ -27,7 +27,7 @@ use crate::{
     AppliedBlock, BlockMarker, BlockRenderKind, CalloutParent, CalloutSyntax, IMAGE_BORDER,
     LivePreviewAddon, MATH_LAYOUT_EM, MathCache, MathEntry, callout_body, note_files,
     parse_frontmatter_properties, plain_quote_body, quarto_callout_body, quote_line_prefix_len,
-    reading::{is_reading, marks_result, page::background, selected_on_page},
+    reading::{self, is_reading, marks_result, page::background, selected_on_page},
     sheet::pieces,
 };
 
@@ -887,13 +887,17 @@ impl<'a> Page<'a> {
         })
     }
 
-    /// The text area without what a question at its top and a bar at its foot cover.
+    /// The text area without what a question at its top, a bar at its foot and the covers of other
+    /// screens hide.
     fn seen(&self) -> Option<Bounds<Pixels>> {
         let mut seen = self.drawn.as_ref()?.bounds();
-        let top = self.addon.question_strip.covered().min(seen.size.height);
+        let [above, below] = reading::covered(self.addon);
+        let top = self.addon.question_strip.covered().max(above);
+        let top = top.min(seen.size.height);
         seen.origin.y += top;
         seen.size.height -= top;
-        seen.size.height -= self.addon.covered_foot.get().min(seen.size.height);
+        let foot = self.addon.covered_foot.get() + below;
+        seen.size.height -= foot.min(seen.size.height);
         Some(seen)
     }
 
