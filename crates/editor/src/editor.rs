@@ -10317,6 +10317,19 @@ impl Editor {
         cx.notify();
     }
 
+    // SUZURI: A theme gives highlights other colors and nothing else.
+    /// Changes the colors of highlights without looking for their places again.
+    pub fn recolor_text_highlights(
+        &mut self,
+        recolor: impl FnMut(HighlightKey, &mut HighlightStyle),
+        cx: &mut Context<Self>,
+    ) {
+        let map = &self.display_map;
+        if map.update(cx, |map, _| map.recolor_text_highlights(recolor)) {
+            cx.notify();
+        }
+    }
+
     // SUZURI: Native line typography must share row geometry with editor input and painting.
     pub fn style_lines(
         &mut self,
