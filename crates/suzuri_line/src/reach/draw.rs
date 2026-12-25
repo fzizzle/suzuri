@@ -234,7 +234,7 @@ pub fn draw(
     let mut thing_at = None;
     if let Some(question) = question.filter(|_| shares.question > 0. && !is_covered) {
         let (drawn, place) = scene.question(&question, line.bounds, window, cx);
-        thing_at = Some(place).filter(|_| shown == Some(Thing::Question));
+        thing_at = (shown == Some(Thing::Question)).then_some(place);
         all = all.child(drawn);
     }
     if shares.aside > 0. {
