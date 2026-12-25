@@ -3,8 +3,8 @@ use std::{path::Path, sync::Arc, time::Duration};
 use editor::Editor;
 use fs::{FakeFs, Fs as _};
 use gpui::{
-    Bounds, Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, Pixels,
-    TestAppContext, UpdateGlobal as _, VisualTestContext, point, px, size,
+    Bounds, Entity, Hsla, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, Pixels,
+    Point, TestAppContext, UpdateGlobal as _, VisualTestContext, point, px, size,
 };
 use language::{Language, LanguageConfig};
 use markdown_live_preview::{formulas_on_page, reading::ToggleReadingMode};
@@ -12,6 +12,7 @@ use multi_buffer::MultiBufferOffset;
 use project::Project;
 use serde_json::json;
 use settings::SettingsStore;
+use theme::ActiveTheme as _;
 use util::path;
 use workspace::MultiWorkspace;
 
@@ -240,6 +241,21 @@ impl<'a> Desk<'a> {
         self.draw();
     }
 
+    /// How far from its own place each picture is drawn, and in what colour.
+    fn signs(&mut self) -> Vec<(Point<f32>, Hsla)> {
+        self.drawn()
+            .into_iter()
+            .filter_map(|stroke| match stroke {
+                Stroke::Sign { offset, color, .. } => Some((offset, color)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn lit_color(&mut self) -> Hsla {
+        self.cx.read(|cx| cx.theme().colors().text_accent)
+    }
+
     /// Whether anything is painted over this box.
     fn is_painted_over(&mut self, row: Bounds<Pixels>) -> bool {
         let scale = self.cx.update(|window, _| window.scale_factor());
@@ -314,9 +330,15 @@ async fn the_last_picture_of_a_move_is_the_row_and_nothing_is_left_behind(cx: &m
     desk.wait(200);
     desk.wait(1000);
     assert_eq!(desk.step(), Some(0));
-    assert!(desk.is_painted_over(target), "a piece is on its way");
+    assert!(desk.signs().iter().any(|sign| sign.0 != point(0., 0.)));
     desk.wait(2000);
-    assert!(!desk.is_painted_over(target), "what is seen is the row");
+    // The shapes stand where the page draws them, and what moved stays lit.
+    let landed = desk.signs();
+    assert!(landed.iter().all(|sign| sign.0 == point(0., 0.)));
+    let lit = desk.lit_color();
+    assert!(landed.iter().any(|sign| sign.1 == lit));
+    assert!(landed.iter().any(|sign| sign.1 != lit));
+    assert!(desk.is_painted_over(target));
 
     desk.up("space");
     desk.wait(200);
@@ -421,8 +443,8 @@ async fn space_again_while_the_look_fades_goes_on_from_there(cx: &mut TestAppCon
     desk.wait(400);
     assert_eq!(presence(&mut desk), Some(1.));
     // The move is not played again.
-    let target = desk.rows()[1];
-    assert!(!desk.is_painted_over(target));
+    let landed = desk.signs();
+    assert!(landed.iter().all(|sign| sign.0 == point(0., 0.)));
 }
 
 #[gpui::test]
@@ -582,4 +604,81 @@ fn a_piece_that_crosses_over_goes_through_nothing_that_stands() {
         }
     }
     assert!(!standing.is_empty() && travelled > 0);
+}
+
+#[test]
+fn only_what_moved_or_came_new_stays_lit() {
+    let source = r"\begin{aligned} a + b &= c \\ a &= c - b + d \end{aligned}";
+    // The sign `piece` where it stands in `words`.
+    let mark = |tie: Tie, words: &str, piece: &str| {
+        let start = source.find(words).zip(words.find(piece));
+        let start = start
+            .map(|(at, within)| at + within)
+            .expect("in the formula");
+        Mark {
+            tie,
+            range: start..start + piece.len(),
+        }
+    };
+    let name = |name: &str| Tie::Name(name.into());
+    // `a` is carried along, `b` crosses over, `d` is new, and `+` says nothing.
+    let marks = vec![
+        mark(name("a"), "a + b", "a"),
+        mark(name("b"), "+ b &", "b"),
+        mark(Tie::Equals, "&= c \\", "="),
+        mark(name("c"), "= c \\", "c"),
+        mark(name("a"), "a &= c -", "a"),
+        mark(Tie::Equals, "&= c -", "="),
+        mark(name("c"), "= c -", "c"),
+        mark(name("b"), "- b +", "b"),
+        mark(name("new"), "+ d", "d"),
+    ];
+    let cut = Arc::new(look::cut(source, marks).expect("the formula is cut"));
+    let em = px(20.);
+    let picture = Bounds::new(
+        point(px(0.), px(0.)),
+        size(
+            em * cut.pieces.width_em,
+            em * (cut.pieces.height_em + cut.pieces.depth_em),
+        ),
+    );
+    let side = |row: usize| {
+        let place = cut.pieces.rows[row];
+        let bounds = Bounds::from_corners(
+            point(picture.left(), em * place.top_em),
+            point(picture.right(), em * place.bottom_em),
+        );
+        Side::new(cut.clone(), picture, bounds, row, 2.)
+    };
+    let colors = Colors {
+        ink: gpui::black(),
+        lit: gpui::red(),
+        above_paper: gpui::white(),
+        target_paper: gpui::white(),
+    };
+    // How wide the lit pictures of the landed row and of the row above are.
+    let lit = |fades: bool| {
+        let plan = Plan::new(&side(0), &side(1), false, fades, false, 60.);
+        plan.strokes(5000., false, colors)
+            .into_iter()
+            .filter_map(|stroke| match stroke {
+                Stroke::Sign { sprite, color, .. } if color == gpui::red() => Some(sprite.place),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let moved = lit(false);
+    assert_eq!(
+        moved.len(),
+        2,
+        "one in the row above, one in the row: {moved:?}"
+    );
+    // In the row, from `b` to `d`, not from `a`.
+    let row = moved[1];
+    assert!(row.left() > moved[0].left(), "{moved:?}");
+    assert_eq!(
+        lit(true),
+        Vec::new(),
+        "a row that gives way has nothing lit"
+    );
 }

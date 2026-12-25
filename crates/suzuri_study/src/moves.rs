@@ -334,7 +334,10 @@ pub(crate) struct Plan {
     /// The parts of the row that come.
     new: Option<Sprite>,
     plain_in: Option<Sprite>,
-    all_in: Option<Sprite>,
+    /// The row as it ends: what stays lit while the look is open, and the rest.
+    row_lit: Option<Sprite>,
+    row_rest: Option<Sprite>,
+    row_cover: Bounds<f32>,
     trails: Vec<Vec<Point<f32>>>,
     /// Nothing travels: the row above gives way to the row.
     fades: bool,
@@ -455,8 +458,8 @@ impl Plan {
             }
             (instances, named, plain)
         };
-        let (from_instances, mut leaving, plain_out) = sort(above, &copied);
-        let (mut to_instances, mut new, plain_in) = sort(target, &target.signs);
+        let (from_instances, leaving, mut plain_out) = sort(above, &copied);
+        let (mut to_instances, new, mut plain_in) = sort(target, &target.signs);
 
         // Which becomes which: as many as there were, one that parts, or several that meet.
         let mut pairs = Vec::new();
@@ -473,9 +476,10 @@ impl Plan {
             let to = to_instances.remove(&name).unwrap_or_default();
             let to = left_to_right(target, to);
             let is_told = from.len() == to.len() || from.len() == 1 || to.len() == 1;
+            // What cannot be told only fades, like what has no name.
             if to.is_empty() || !is_told {
-                leaving.extend(from.into_iter().flatten());
-                new.extend(to.into_iter().flatten());
+                plain_out.extend(from.into_iter().flatten());
+                plain_in.extend(to.into_iter().flatten());
                 continue;
             }
             for index in 0..from.len().max(to.len()) {
@@ -485,7 +489,7 @@ impl Plan {
                 pairs.push((name.clone(), a, b, is_merged));
             }
         }
-        new.extend(
+        plain_in.extend(
             to_instances
                 .into_values()
                 .flat_map(BTreeMap::into_values)
@@ -504,7 +508,9 @@ impl Plan {
             looks
         };
         let mut travellers = Vec::new();
-        let mut lit_above = leaving.clone();
+        let mut lit_above = Vec::new();
+        // A row that only gives way has nothing to light.
+        let mut lit_row = if fades { Vec::new() } else { new.clone() };
         let mut moves = Vec::new();
         for ((_, a, b, is_merged), &is_move) in pairs.iter().zip(&are_moves) {
             let (Some(from), Some(start), Some(end)) =
@@ -541,6 +547,7 @@ impl Plan {
             };
             if is_lit && !traveller.stands() {
                 lit_above.extend(a.iter().copied());
+                lit_row.extend(b.iter().copied());
             }
             if is_move {
                 moves.push((a.clone(), b.clone()));
@@ -562,8 +569,10 @@ impl Plan {
 
         let trails = trails(above, target, &moves, has_text_between, line_height);
 
-        lit_above.sort_unstable();
-        lit_above.dedup();
+        for signs in [&mut lit_above, &mut lit_row] {
+            signs.sort_unstable();
+            signs.dedup();
+        }
         let without = |signs: &[usize], these: &[usize]| {
             signs
                 .iter()
@@ -605,13 +614,15 @@ impl Plan {
             travellers,
             new: Sprite::new(target, &new),
             plain_in: Sprite::new(target, &plain_in),
-            all_in: Sprite::new(target, &target.signs),
+            row_lit: Sprite::new(target, &lit_row),
+            row_rest: Sprite::new(target, &without(&target.signs, &lit_row)),
+            row_cover: cover(target.box_of(&target.signs)),
             trails,
             fades,
         }
     }
 
-    /// When the picture is the row itself, and nothing is painted over it any more.
+    /// When the shapes are those of the row itself.
     pub(crate) fn landed(&self, is_still: bool) -> f32 {
         if is_still {
             STILL_IN.end
@@ -632,7 +643,8 @@ impl Plan {
             &self.plain_out,
             &self.new,
             &self.plain_in,
-            &self.all_in,
+            &self.row_lit,
+            &self.row_rest,
         ]
         .into_iter()
         .flatten()
@@ -672,15 +684,21 @@ impl Plan {
         let light = ramp(t, LIGHT);
         let is_landed = t >= self.landed(is_still);
 
-        if !is_landed {
+        // Once landed, the row is drawn over only where something of it stays lit.
+        let is_covered = !is_landed || self.row_lit.is_some();
+        if is_covered {
             strokes.push(Stroke::Fill {
-                bounds: self.target_cover,
+                bounds: if is_landed {
+                    self.row_cover
+                } else {
+                    self.target_cover
+                },
                 color: colors.target_paper.opacity(ramp(t, COVER)),
             });
         }
         // The row above is drawn again where something of it is lit, or the paper under the row
         // may reach into it.
-        if !is_landed || self.above_lit.is_some() {
+        if is_covered || self.above_lit.is_some() {
             strokes.push(Stroke::Fill {
                 bounds: self.above_cover,
                 color: colors.above_paper,
@@ -702,6 +720,10 @@ impl Plan {
             }
         }
         if is_landed {
+            if is_covered {
+                draw(&mut strokes, &self.row_rest, here, ink, 1.);
+                draw(&mut strokes, &self.row_lit, here, lit(1.), 1.);
+            }
             return strokes;
         }
 
@@ -731,10 +753,8 @@ impl Plan {
 
         let gone = 1. - ramp(t, out);
         let arrived = ramp(t, plain_in);
-        // The lit pieces are ink again when the equals sign is back.
-        let still_lit = 1. - arrived;
         draw(&mut strokes, &self.plain_out, self.down, ink, gone);
-        draw(&mut strokes, &self.leaving, self.down, lit(1.), gone);
+        draw(&mut strokes, &self.leaving, self.down, ink, gone);
         if is_still || self.fades {
             // The row above gives way to the row, all of it at once.
             for traveller in &self.travellers {
@@ -742,15 +762,16 @@ impl Plan {
                 let light = if traveller.is_lit { 1. } else { 0. };
                 draw(&mut strokes, &from, self.down, lit(light), gone);
             }
-            draw(&mut strokes, &self.all_in, here, ink, arrived);
+            draw(&mut strokes, &self.row_rest, here, ink, arrived);
+            draw(&mut strokes, &self.row_lit, here, lit(1.), arrived);
             return strokes;
         }
         let e = cubic_in_out(ramp(t, TRAVEL));
         for traveller in &self.travellers {
-            let light = if traveller.is_lit { still_lit } else { 0. };
+            let light = if traveller.is_lit { 1. } else { 0. };
             self.draw_traveller(&mut strokes, traveller, t, e, colors, light);
         }
-        draw(&mut strokes, &self.new, here, lit(still_lit), ramp(t, NEW));
+        draw(&mut strokes, &self.new, here, lit(1.), ramp(t, NEW));
         draw(&mut strokes, &self.plain_in, here, ink, arrived);
         strokes
     }
@@ -762,7 +783,7 @@ impl Plan {
         t: f32,
         e: f32,
         colors: Colors,
-        still_lit: f32,
+        light: f32,
     ) {
         let mut push = |sprite: &Sprite, offset: Point<f32>, scale: f32, light: f32, opacity| {
             if opacity > 0. {
@@ -779,14 +800,13 @@ impl Plan {
             return;
         }
         if traveller.way == Way::Fade {
-            let light = if traveller.is_lit { 1. } else { 0. };
             push(&traveller.from, self.down, 1., light, 1. - ramp(t, OUT));
             let come = traveller.to.as_ref().unwrap_or(&traveller.from);
             let offset = match traveller.to {
                 Some(_) => point(0., 0.),
                 None => self.down + traveller.by,
             };
-            push(come, offset, 1., still_lit, ramp(t, NEW));
+            push(come, offset, 1., light, ramp(t, NEW));
             return;
         }
         let (across, down, lift) = traveller.way.at(e);
@@ -798,21 +818,21 @@ impl Plan {
         };
         let scale = 1. + (traveller.grows - 1.) * e;
         match &traveller.to {
-            None => push(&traveller.from, self.down + moved, scale, still_lit, left),
+            None => push(&traveller.from, self.down + moved, scale, light, left),
             Some(to) => {
                 let turned = ramp(e, 0.35..0.65);
                 push(
                     &traveller.from,
                     self.down + moved,
                     scale,
-                    still_lit,
+                    light,
                     (1. - turned) * left,
                 );
                 push(
                     to,
                     moved - traveller.by,
                     scale / traveller.grows,
-                    still_lit,
+                    light,
                     turned * left,
                 );
             }
