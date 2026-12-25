@@ -1,0 +1,290 @@
+use super::*;
+use crate::reach::invented::{BOOK, NOTE};
+
+const HERE: &str = "/course/Heat/Exercise 3.md";
+
+fn reach(note: &str, second_file: Option<&str>) -> Reach {
+    Reach::new("Exercise 3", note.into(), second_file)
+}
+
+/// The block that begins like this.
+fn line(reach: &Reach, start: &str) -> usize {
+    let mut lines = (0..reach.blocks.all.len())
+        .filter(|index| reach.blocks.all[*index].text.starts_with(start));
+    let line = lines.next().expect("it is in the note");
+    assert!(lines.next().is_none(), "{start} is there twice");
+    line
+}
+
+fn course(notes: &[(&str, &str)]) -> Course {
+    let mut course = Course::default();
+    for (path, text) in notes {
+        let path = Arc::from(Path::new(path));
+        course.put(Note::read(path, "Heat".into(), (*text).into()));
+    }
+    course
+}
+
+fn with_book() -> Course {
+    course(&[("/course/Formula Book.md", BOOK), (HERE, NOTE)])
+}
+
+/// The formula and the heading of the place in the book.
+fn in_book(reach: &Reach, block: usize, course: &Course) -> Option<(String, String)> {
+    let wish = reach.wishes(block).book?;
+    let place = reach.in_book(&wish, Path::new(HERE), course)?;
+    let text = |index: usize| place.blocks.all[index].text.clone();
+    Some((
+        text(place.heading),
+        place.formula.map(text).unwrap_or_default(),
+    ))
+}
+
+#[test]
+fn test_a_note_without_a_second_file() {
+    let reach = reach(NOTE, None);
+    let balance = line(&reach, "\\cancel{\\rho c");
+    let wishes = reach.wishes(balance);
+    assert_eq!(
+        wishes.question.map(|question| question.text).as_deref(),
+        Some(
+            "Find the temperature in the wall of the kiln, and the heat that goes through each \
+             square metre of it."
+        )
+    );
+    assert_eq!(
+        wishes.sheet,
+        Some(SheetWish {
+            file: "Kilns.pdf".into(),
+            page: Some(2),
+            exercise: SheetExercise::Named(ExerciseName {
+                is_question: false,
+                number: "3".into()
+            }),
+        })
+    );
+    let course = with_book();
+    let (heading, formula) = in_book(&reach, balance, &course).expect("it is in the book");
+    assert_eq!(heading, "The balance of a body");
+    assert!(formula.starts_with("\\rho c"));
+
+    let wool = line(&reach, "q = \\frac{T_1");
+    let question = reach.wishes(wool).question.expect("part b");
+    assert!(question.text.starts_with("How thick"), "{question:?}");
+    let place = in_book(&reach, wool, &course).map(|(heading, _)| heading);
+    assert_eq!(place.as_deref(), Some("Layers in a row"));
+
+    // What is left over is not in the book, and neither is a sentence.
+    for start in ["\\frac{d^2 T}", "Only one term", "Integrating twice"] {
+        assert_eq!(
+            in_book(&reach, line(&reach, start), &course),
+            None,
+            "{start}"
+        );
+    }
+    // The questions themselves need none.
+    assert_eq!(reach.wishes(line(&reach, "**a.**")).question, None);
+}
+
+#[test]
+fn test_two_places_in_the_book_are_none() {
+    let twice = format!(
+        "{BOOK}\n## 3. Again\n\n$$q = \\dfrac{{T_1 - T_2}}{{\\frac{{e_1}}{{\\lambda_1}} + \\frac{{e_2}}{{\\lambda_2}}}}$$\n"
+    );
+    let reach = reach(NOTE, None);
+    let wool = line(&reach, "q = \\frac{T_1");
+    let of = |notes: &[(&str, &str)]| in_book(&reach, wool, &course(notes)).is_some();
+    assert!(of(&[("/course/Formula Book.md", BOOK)]));
+    assert!(!of(&[("/course/Formula Book.md", &twice)]));
+    // The nearest book is meant, and of two in one folder neither is.
+    assert!(of(&[
+        ("/course/Heat/Formulaire.md", BOOK),
+        ("/course/Formula Book.md", &twice)
+    ]));
+    assert!(!of(&[
+        ("/course/Formulaire.md", BOOK),
+        ("/course/Formula Book.md", BOOK)
+    ]));
+    assert!(!of(&[("/course/Fluids/Formula Book.md", BOOK)]));
+}
+
+#[test]
+fn test_the_same_formula_in_another_hand() {
+    let same = |one: &str, other: &str| {
+        let [one, other] = [one, other].map(|latex| Formula::read(latex, Reading::Exact));
+        one.is_same_as(&other)
+    };
+    for (one, other) in [
+        (r"\sigma = \frac{P R}{e} \tag{9}", r"\sigma = \dfrac{PR}{e}"),
+        (
+            r"\cancelto{\text{cont.}}{a b} + c = \mathbf{d} e.",
+            r"ab + c = \vec{d}\, e",
+        ),
+        (r"q = w L = 3 \lambda s L", r"q = 3 \lambda s L"),
+        (
+            r"\begin{aligned} T &= A x + B \\[4pt] q &= -\lambda A \frac{dT}{dx} \end{aligned}",
+            r"q = -\lambda A \frac{dT}{dx}",
+        ),
+    ] {
+        assert!(same(one, other), "{one} | {other}");
+    }
+    for (one, other) in [
+        // Too short to tell, though every sign is the same.
+        (r"u = 0", r"u = 0"),
+        (r"q = w L = 3 \lambda s", r"q = 3 \lambda s"),
+        (r"\bar{u} = \frac{Q}{S L t}", r"u = \frac{Q}{S L t}"),
+        (r"Q = \int_0^R u r dr", r"Q = \int_0^L u r dr"),
+        (r"x = a b \pm c", r"x = a b c"),
+        (r"F = k u^2 L", r"F = k u_2 L"),
+        (r"F = k u L s", r"F = k U L s"),
+        (r"a b c = d e", r"d e = a b c"),
+    ] {
+        assert!(!same(one, other), "{one} | {other}");
+    }
+}
+
+#[test]
+fn test_the_second_file_speaks_first() {
+    let file = r##"{"study": 1, "beside": [
+        {"at": "$$\\frac{d^2 T}{dx^2} = 0$$", "question": "How thick has the wool to be, so that nobody is burnt who touches the wall?",
+         "book": "Formula Book#2a. Walls and layers", "formula": "q = \\frac{T_1 - T_2}{\\frac{e_1}{\\lambda_1} + \\frac{e_2}{\\lambda_2}}",
+         "sheet": "Kilns.pdf#page=1", "exercise": "Exercise 1"},
+        {"at": "Only one term", "book": "Formula Book#Conduction", "question": "This is not in the note."},
+        {"at": "So the", "book": "Formula Book#Layers", "sheet": "Kilns.docx"},
+        {"at": "Everything", "nth": [1, 2], "book": "Formula Book#Conduction"},
+        {"at": 7}, "nothing"
+    ]}"##;
+    let reach = reach(NOTE, Some(file));
+    let course = with_book();
+    let zero = line(&reach, "\\frac{d^2 T}");
+    let wishes = reach.wishes(zero);
+    assert!(
+        wishes
+            .question
+            .is_some_and(|question| question.text.starts_with("How thick"))
+    );
+    assert_eq!(
+        wishes.sheet.map(|sheet| (sheet.page, sheet.exercise)),
+        Some((Some(1), SheetExercise::Words("Exercise 1".into())))
+    );
+    let place = in_book(&reach, zero, &course).map(|(heading, _)| heading);
+    assert_eq!(place.as_deref(), Some("Layers in a row"));
+
+    let only = line(&reach, "Only one term");
+    assert_eq!(reach.wishes(only).question, None, "it is not guessed");
+    assert_eq!(
+        in_book(&reach, only, &course),
+        Some(("Conduction".into(), String::new()))
+    );
+    let falls = line(&reach, "So the");
+    assert_eq!(in_book(&reach, falls, &course), None, "no such heading");
+    assert_eq!(reach.wishes(falls).sheet, None, "no PDF");
+    let known = line(&reach, "Everything");
+    assert_eq!(in_book(&reach, known, &course), None, "it is there once");
+}
+
+#[test]
+fn test_links_in_the_note() {
+    let page = |note: &str, start: &str| {
+        let reach = reach(note, None);
+        let sheet = reach.wishes(line(&reach, start)).sheet?;
+        Some((sheet.file, sheet.page))
+    };
+    let two = "## Exercise 1\n\n[one](Sheets/One%20wall.pdf#page=3)\n\nFirst.\n\n## Exercise 2\n\n![[Two.pdf]]\n\nSecond.\n";
+    assert_eq!(
+        page(two, "First."),
+        Some(("Sheets/One wall.pdf".into(), Some(3)))
+    );
+    assert_eq!(page(two, "Second."), Some(("Two.pdf".into(), None)));
+    let both = "## Exercise 1\n\n[[One.pdf]] and [[Two.pdf]]\n\nFirst.\n";
+    assert_eq!(page(both, "First."), None);
+    let own = "---\nsheet: \"[[Own.pdf#page=4]]\"\n---\n[[One.pdf]] and [[Two.pdf]]\n\nFirst.\n";
+    assert_eq!(page(own, "First."), Some(("Own.pdf".into(), Some(4))));
+    assert_eq!(page("Nothing here.\n", "Nothing"), None);
+    // The name of the note says which exercise it is. Without one the page alone is enough, and a
+    // file alone is not.
+    let reach = Reach::new("Notes", "[[One.pdf]]\n\nFirst.\n".into(), None);
+    assert_eq!(reach.wishes(1).sheet, None);
+
+    let hidden =
+        "The flux. %%[[Formula Book#Layers in a row]]%%\n\nAnother line, [[Other#Layers]].\n";
+    let reach = super::tests::reach(hidden, None);
+    let place = in_book(&reach, 0, &with_book()).map(|(heading, _)| heading);
+    assert_eq!(place.as_deref(), Some("Layers in a row"));
+    assert_eq!(reach.wishes(1).book, None);
+}
+
+#[test]
+fn test_the_question_of_a_line() {
+    let question = |note: &str, start: &str| {
+        let reach = reach(note, None);
+        let question = reach.wishes(line(&reach, start)).question;
+        question.map(|question| question.text)
+    };
+    let under = "# Exercise 4\n\n**a.** Write the flux.\n\nIt is small.\n\n**b.** How thick is it?\n\nQuite thick.\n";
+    assert_eq!(question(under, "It is").as_deref(), Some("Write the flux."));
+    assert_eq!(
+        question(under, "Quite").as_deref(),
+        Some("How thick is it?")
+    );
+    let title = "**a.** The velocity\n\nIt is small.\n";
+    assert_eq!(question(title, "It is"), None, "it asks nothing");
+    let listed = "**a.** How thick?\n\n**b.** How warm?\n\nIt is small.\n";
+    assert_eq!(question(listed, "It is"), None, "which of them?");
+    let callout = "> [!question] Exercise 3\n> How warm is the wall?\n\nIt is warm.\n";
+    assert_eq!(
+        question(callout, "It is").as_deref(),
+        Some("How warm is the wall?")
+    );
+    let exercises =
+        "## Exercise 1\n\n**a.** How thick?\n\n## Exercise 2\n\n### a. Thickness\n\nIt is small.\n";
+    assert_eq!(question(exercises, "It is"), None, "it is another exercise");
+}
+
+#[test]
+fn test_no_note_is_too_strange() {
+    for note in [
+        "",
+        "\n",
+        "---\n",
+        "---\nsheet:\n",
+        "$$",
+        "$$\n",
+        "$$ $$",
+        ">",
+        "> [!",
+        "> [!question]",
+        "#",
+        "%%",
+        "%%\n",
+        "<!--",
+        "```",
+        "[[",
+        "[[]]",
+        "](",
+        "](<",
+        "%",
+        "](%é.pdf)",
+        "**",
+        "**a.**",
+        "a.",
+        "Exercise",
+        "# Exercise 1.",
+        "# Exercise n°é",
+        "é",
+        "- ",
+        "1.",
+        "\\",
+        "$$\\$$",
+        "# Exercise 1\n## a.\n",
+    ] {
+        let reach = reach(note, Some(r#"{"beside": [{"at": " "}, {"at": "$$"}]}"#));
+        for block in 0..reach.blocks.all.len() + 1 {
+            let wishes = reach.wishes(block);
+            if let Some(wish) = &wishes.book {
+                reach.in_book(wish, Path::new(HERE), &with_book());
+            }
+        }
+        reach.blocks.at(0);
+    }
+}
