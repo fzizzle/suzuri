@@ -639,13 +639,17 @@ async fn run_cycle(
     nested: Vec<String>,
     cx: &mut AsyncApp,
 ) -> Result<Outcome, Problem> {
-    let (trusted, branch, changes, conflicted, repository_dir, work_dir, exclude_path) = repository
-        .read_with(cx, |repository, _| {
+    let (trusted, branch, changes, to_stage, conflicted, repository_dir, work_dir, exclude_path) =
+        repository.read_with(cx, |repository, _| {
             let mut changes = Vec::new();
+            let mut to_stage = Vec::new();
             let mut conflicted = Vec::new();
             for entry in repository.status() {
-                if entry.status.is_ignored() {
+                if entry.status.is_ignored() || is_left_from_saving(entry.repo_path.as_std_path()) {
                     continue;
+                }
+                if !entry.status.staging().is_fully_staged() {
+                    to_stage.push(entry.repo_path.clone());
                 }
                 if entry.status.is_conflicted() {
                     conflicted.push(entry.repo_path.as_std_path().to_path_buf());
@@ -656,6 +660,7 @@ async fn run_cycle(
                 repository.is_trusted(),
                 repository.branch.clone(),
                 changes,
+                to_stage,
                 conflicted,
                 repository.repository_dir_abs_path.clone(),
                 repository.work_directory_abs_path.clone(),
@@ -731,7 +736,7 @@ async fn run_cycle(
     let mut committed = false;
     if plan.commit {
         repository
-            .update(cx, |repository, cx| repository.stage_all(cx))
+            .update(cx, |repository, cx| repository.stage_entries(to_stage, cx))
             .await
             .map_err(Problem::Failed)?;
         let message = commit_message(&changes);
@@ -834,6 +839,13 @@ fn plan_cycle(
         set_upstream,
         ahead,
     }))
+}
+
+/// A file that is there for the moment in which a note is saved, or was left when Suzuri ended in
+/// that moment. The next start looks after it.
+fn is_left_from_saving(path: &Path) -> bool {
+    let name = path.file_name().and_then(|name| name.to_str());
+    name.is_some_and(|name| fs::label_beside(name).is_some())
 }
 
 fn upstream_remote(branch: &Branch) -> Option<&str> {
@@ -1650,10 +1662,16 @@ mod tests {
         git(&there, &["add", "-A"]);
         git(&there, &["commit", "-qm", "Add other.md"]);
         git(&there, &["push", "-q"]);
+        std::fs::write(fs::path_beside(&here.join("mine.md"), "0-0"), "left\n").expect("write");
         std::fs::write(here.join("mine.md"), "from here\n").expect("write");
         wait(cx, "diverged histories are merged and pushed", &|_| {
             here.join("other.md").exists() && remote_commits() == 6
         });
+        let files = git(
+            &root,
+            &["--git-dir", "remote.git", "ls-tree", "--name-only", "main"],
+        );
+        assert_eq!(files, "mine.md\nnote.md\nother.md\n");
 
         git(&there, &["pull", "-q"]);
         std::fs::write(there.join("note.md"), "one\nTHERE\nthree\nfour\nfive\n").expect("write");
