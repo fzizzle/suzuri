@@ -873,7 +873,6 @@ impl<'a> Page<'a> {
         })
     }
 
-    /// See [`formulas_on_page`]. `editor` draws this page.
     /// The text area without what a question at its top and a bar at its foot cover.
     fn seen(&self) -> Option<Bounds<Pixels>> {
         let mut seen = self.drawn.as_ref()?.bounds();
@@ -918,6 +917,7 @@ impl<'a> Page<'a> {
         figures
     }
 
+    /// See [`formulas_on_page`]. `editor` draws this page.
     fn formulas(&self, editor: &WeakEntity<Editor>, seen: Bounds<Pixels>) -> Vec<FormulaOnPage> {
         let paper = background(editor, self.cx);
         let mut formulas = self
