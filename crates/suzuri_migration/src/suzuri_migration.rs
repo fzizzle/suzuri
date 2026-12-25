@@ -18,7 +18,7 @@
 //! Zed's folders are only ever read, never changed: Zed may still be installed,
 //! and an older Suzuri build must keep working after a rollback.
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, anyhow};
 use credentials_provider::CredentialsProvider;
 use futures::lock::Mutex;
 use gpui::{Action, App, AsyncApp, AsyncWindowContext, Global, WeakEntity};
@@ -33,7 +33,10 @@ use std::{
     io,
     path::{Path, PathBuf},
     pin::Pin,
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use ui::prelude::*;
 use workspace::Workspace;
@@ -356,14 +359,14 @@ pub fn init(cx: &mut App) {
     // same test `ReleaseChannel::poll_for_updates` uses. A source build keeps
     // Zed's file-based provider to avoid keychain prompts on every rebuild.
     if ReleaseChannel::global(cx) == ReleaseChannel::Dev && option_env!("ZED_BUNDLE").is_some() {
-        let credentials = Arc::new(KeychainCredentials::new(
+        let credentials = Arc::new(OrNoKeychain::new(KeychainCredentials::new(
             paths::config_dir().join(DEVELOPMENT_CREDENTIALS_FILE_NAME),
-        ));
+        )));
         cx.set_global(ZedCredentialsProvider(credentials.clone()));
         // Moved right away rather than on first use, so plain-text keys do not
         // sit in the config folder of someone who never opens the agent panel.
         cx.spawn(async move |cx| {
-            credentials.unmoved_credentials(cx).await;
+            credentials.inner.unmoved_credentials(cx).await;
         })
         .detach();
     }
@@ -647,9 +650,209 @@ impl CredentialsProvider for KeychainCredentials {
     }
 }
 
+const CANNOT_SAVE: &str = "The keychain cannot be reached, so the sign-in could not be saved.";
+const CANNOT_REMOVE: &str = "The keychain cannot be reached, so the sign-in could not be removed.";
+
+/// A computer can be without a keychain. Much of the program looks for a sign-in when it starts,
+/// and each part would complain. They find none instead, and the log says why once. Only who saves
+/// or removes a sign-in is told, in one plain line.
+struct OrNoKeychain<Keychain> {
+    inner: Keychain,
+    is_logged: AtomicBool,
+}
+
+impl<Keychain: CredentialsProvider> OrNoKeychain<Keychain> {
+    fn new(inner: Keychain) -> Self {
+        Self {
+            inner,
+            is_logged: AtomicBool::new(false),
+        }
+    }
+
+    fn log_once(&self, error: &anyhow::Error) {
+        if !self.is_logged.swap(true, Ordering::Relaxed) {
+            log::warn!("the keychain cannot be reached: {error:#}");
+        }
+    }
+
+    /// A change can fail for other reasons, such as removing what is not there. It is the
+    /// keychain's fault only if it cannot be read either.
+    async fn explain<T>(
+        &self,
+        result: Result<T>,
+        url: &str,
+        plainly: &'static str,
+        cx: &AsyncApp,
+    ) -> Result<T> {
+        let Err(error) = result else {
+            return result;
+        };
+        match self.inner.read_credentials(url, cx).await {
+            Ok(_) => Err(error),
+            Err(_) => {
+                self.log_once(&error);
+                Err(anyhow!(plainly))
+            }
+        }
+    }
+}
+
+impl<Keychain: CredentialsProvider> CredentialsProvider for OrNoKeychain<Keychain> {
+    fn read_credentials<'a>(
+        &'a self,
+        url: &'a str,
+        cx: &'a AsyncApp,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<(String, Vec<u8>)>>> + 'a>> {
+        Box::pin(async move {
+            let read = self.inner.read_credentials(url, cx).await;
+            Ok(read.unwrap_or_else(|error| {
+                self.log_once(&error);
+                None
+            }))
+        })
+    }
+
+    fn write_credentials<'a>(
+        &'a self,
+        url: &'a str,
+        username: &'a str,
+        password: &'a [u8],
+        cx: &'a AsyncApp,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + 'a>> {
+        Box::pin(async move {
+            let written = self
+                .inner
+                .write_credentials(url, username, password, cx)
+                .await;
+            self.explain(written, url, CANNOT_SAVE, cx).await
+        })
+    }
+
+    // Asked of the keychain itself: a read that fails must not pass for "there is none".
+    fn write_credentials_if_not_exists<'a>(
+        &'a self,
+        url: &'a str,
+        username: &'a str,
+        password: &'a [u8],
+        cx: &'a AsyncApp,
+    ) -> Pin<Box<dyn Future<Output = Result<bool>> + 'a>> {
+        Box::pin(async move {
+            let written = self
+                .inner
+                .write_credentials_if_not_exists(url, username, password, cx)
+                .await;
+            self.explain(written, url, CANNOT_SAVE, cx).await
+        })
+    }
+
+    fn delete_credentials<'a>(
+        &'a self,
+        url: &'a str,
+        cx: &'a AsyncApp,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + 'a>> {
+        Box::pin(async move {
+            let deleted = self.inner.delete_credentials(url, cx).await;
+            self.explain(deleted, url, CANNOT_REMOVE, cx).await
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Refuses every change, and every read too if it is out of reach.
+    #[derive(Default)]
+    struct FailingKeychain {
+        is_out_of_reach: bool,
+        writes: std::sync::atomic::AtomicUsize,
+    }
+
+    impl CredentialsProvider for FailingKeychain {
+        fn read_credentials<'a>(
+            &'a self,
+            _url: &'a str,
+            _cx: &'a AsyncApp,
+        ) -> Pin<Box<dyn Future<Output = Result<Option<(String, Vec<u8>)>>> + 'a>> {
+            Box::pin(async move {
+                if self.is_out_of_reach {
+                    Err(anyhow!("keychain Read failed with OSStatus -50"))
+                } else {
+                    Ok(Some(("Bearer".to_string(), b"secret".to_vec())))
+                }
+            })
+        }
+
+        fn write_credentials<'a>(
+            &'a self,
+            _url: &'a str,
+            _username: &'a str,
+            _password: &'a [u8],
+            _cx: &'a AsyncApp,
+        ) -> Pin<Box<dyn Future<Output = Result<()>> + 'a>> {
+            self.writes.fetch_add(1, Ordering::Relaxed);
+            Box::pin(async move { Err(anyhow!("keychain Create failed with OSStatus -50")) })
+        }
+
+        fn delete_credentials<'a>(
+            &'a self,
+            _url: &'a str,
+            _cx: &'a AsyncApp,
+        ) -> Pin<Box<dyn Future<Output = Result<()>> + 'a>> {
+            Box::pin(async move { Err(anyhow!("keychain Delete failed with OSStatus -25300")) })
+        }
+    }
+
+    #[gpui::test]
+    async fn without_a_keychain_no_sign_in_is_found(cx: &mut gpui::TestAppContext) {
+        let keychain = OrNoKeychain::new(FailingKeychain {
+            is_out_of_reach: true,
+            ..Default::default()
+        });
+        let cx = cx.to_async();
+
+        for url in ["https://one.example", "https://two.example"] {
+            assert_eq!(keychain.read_credentials(url, &cx).await.ok(), Some(None));
+        }
+        assert!(keychain.is_logged.load(Ordering::Relaxed));
+    }
+
+    #[gpui::test]
+    async fn without_a_keychain_a_sign_in_is_refused_in_plain_words(cx: &mut gpui::TestAppContext) {
+        let keychain = OrNoKeychain::new(FailingKeychain {
+            is_out_of_reach: true,
+            ..Default::default()
+        });
+        let cx = cx.to_async();
+        let url = "https://one.example";
+
+        let saved = keychain.write_credentials(url, "Bearer", b"secret", &cx);
+        assert_eq!(format!("{:#}", saved.await.unwrap_err()), CANNOT_SAVE);
+        let removed = keychain.delete_credentials(url, &cx);
+        assert_eq!(format!("{:#}", removed.await.unwrap_err()), CANNOT_REMOVE);
+
+        // Nothing is written over what could not be looked for.
+        let writes = keychain.inner.writes.load(Ordering::Relaxed);
+        let added = keychain.write_credentials_if_not_exists(url, "Bearer", b"secret", &cx);
+        assert_eq!(format!("{:#}", added.await.unwrap_err()), CANNOT_SAVE);
+        assert_eq!(keychain.inner.writes.load(Ordering::Relaxed), writes);
+    }
+
+    #[gpui::test]
+    async fn a_keychain_that_can_be_read_speaks_for_itself(cx: &mut gpui::TestAppContext) {
+        let keychain = OrNoKeychain::new(FailingKeychain::default());
+        let cx = cx.to_async();
+        let url = "https://one.example";
+
+        let read = keychain.read_credentials(url, &cx).await.unwrap();
+        assert_eq!(read, Some(("Bearer".to_string(), b"secret".to_vec())));
+        let removed = keychain.delete_credentials(url, &cx).await.unwrap_err();
+        assert_eq!(
+            removed.to_string(),
+            "keychain Delete failed with OSStatus -25300"
+        );
+        assert!(!keychain.is_logged.load(Ordering::Relaxed));
+    }
 
     struct Folders {
         _root: tempfile::TempDir,
