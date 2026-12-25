@@ -431,6 +431,10 @@ fn strip_height(context: &TextOverlayContext) -> Pixels {
 /// What the strip shows while `top_row` is the first visible row.
 fn strip_at(editor: &mut Editor, top_row: f64, cx: &mut Context<Editor>) -> Option<Strip> {
     let addon = editor.addon::<LivePreviewAddon>()?;
+    // The top row does not tell what is being read while a layer shows only a part of the note.
+    if !addon.hidden_by_layer.is_empty() {
+        return None;
+    }
     let strip = &addon.question_strip;
     if strip.asked_again.is_some() && addon.markers.is_some() {
         return strip.asked_again.clone();
