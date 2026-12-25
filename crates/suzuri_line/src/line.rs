@@ -289,10 +289,12 @@ impl TheLine {
         let typed = self.text(cx);
         let course = self.reader.read(cx).course();
         let note = self.page.as_ref().map(|page| page.note.clone());
-        let read = wishes::read(&typed, note.is_some(), |start| {
-            course.has_word_beginning(start)
-        })
-        .filter(|read| wishes::is_possible(read.wish.deed, note.as_ref(), cx));
+        let read = wishes::read(
+            &typed,
+            note.is_some(),
+            |start| course.has_word_beginning(start),
+            |deed| wishes::is_possible(deed, note.as_ref(), window, cx),
+        );
         let Some(read) = read else {
             self.take_back(window, cx);
             self.wish = None;

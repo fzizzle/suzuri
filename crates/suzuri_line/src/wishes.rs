@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use editor::{Editor, SelectionEffects};
 use fs::Fs;
-use gpui::{Action, App, Entity, Pixels, ReadGlobal as _, UpdateGlobal as _, Window, px};
+use gpui::{
+    Action, App, Entity, Focusable as _, Pixels, ReadGlobal as _, UpdateGlobal as _, Window, px,
+};
 use markdown_live_preview::{
     MarkdownLivePreviewSettings, cover_below, covered_from,
     reading::{ReadingSettings, is_reading},
@@ -74,7 +76,7 @@ const fn of_note(deed: Deed, sentence: &'static str, phrases: &'static [&'static
     }
 }
 
-pub static WISHES: [Wish; 42] = [
+pub static WISHES: [Wish; 46] = [
     of_note(
         Deed::Letters(Step::More),
         "makes the letters larger",
@@ -201,6 +203,27 @@ pub static WISHES: [Wish; 42] = [
         Deed::Read(false),
         "goes back to writing",
         &["write", "writing", "edit", "ecrire", "ecriture", "modifier"],
+    ),
+    of_note(
+        Deed::Command("clock::AnExam"),
+        "asks the questions of this note, as in an exam",
+        &["exam", "practice exam", "examen", "examen blanc"],
+    ),
+    of_note(
+        Deed::Command("stand::TheStand"),
+        "shows this exercise in large type, one step at a time",
+        &["stand", "pupitre"],
+    ),
+    // Before the export, which has the same words for where there is no sheet.
+    of_note(
+        Deed::Command("paper::Print"),
+        "makes a sheet of this exercise to print",
+        &["print", "imprimer"],
+    ),
+    wish(
+        Deed::Command("lamp::TheLamp"),
+        "shows the lamp, to make the page lighter or darker",
+        &["lamp", "lampe"],
     ),
     of_note(
         Deed::Command("markdown_export::ExportToPdf"),
@@ -439,8 +462,14 @@ pub struct Read {
 }
 
 /// The wish in `typed`, if it is one and nothing else. A beginning is enough when only one wish
-/// begins so; `is_word` tells whether the notes have a word that does.
-pub fn read(typed: &str, has_note: bool, is_word: impl Fn(&str) -> bool) -> Option<Read> {
+/// begins so; `is_word` tells whether the notes have a word that does, and `is_possible` whether a
+/// wish can be granted here. Of two that have the same words the first possible one is meant.
+pub fn read(
+    typed: &str,
+    has_note: bool,
+    is_word: impl Fn(&str) -> bool,
+    mut is_possible: impl FnMut(Deed) -> bool,
+) -> Option<Read> {
     let words = telling(typed);
     if words.is_empty() {
         return None;
@@ -460,7 +489,10 @@ pub fn read(typed: &str, has_note: bool, is_word: impl Fn(&str) -> bool) -> Opti
                 .zip(&words)
                 .all(|(known, word)| root_key(known) == root_key(word))
     };
-    if let Some((wish, _)) = known.clone().find(|(_, phrase)| has_words(phrase)) {
+    if let Some((wish, _)) = known
+        .clone()
+        .find(|(wish, phrase)| has_words(phrase) && is_possible(wish.deed))
+    {
         return Some(Read {
             wish,
             rest: String::new(),
@@ -475,12 +507,15 @@ pub fn read(typed: &str, has_note: bool, is_word: impl Fn(&str) -> bool) -> Opti
     }
     let mut begun = known.filter_map(|(wish, phrase)| {
         let rest = phrase.get(before.len())?.strip_prefix(last.as_str())?;
-        (phrase.len() == words.len() && phrase.starts_with(before))
+        (phrase.len() == words.len() && phrase.starts_with(before) && is_possible(wish.deed))
             .then(|| (wish, rest.to_string()))
     });
     let (wish, mut rest) = begun.next()?;
     for (other, other_rest) in begun {
         if !std::ptr::eq(other, wish) {
+            if other_rest == rest {
+                continue;
+            }
             return None;
         }
         if other_rest.len() < rest.len() {
@@ -794,7 +829,12 @@ pub fn action(deed: Deed, cx: &App) -> Option<Box<dyn Action>> {
 }
 
 /// Whether it makes sense here and now.
-pub fn is_possible(deed: Deed, note: Option<&Entity<Editor>>, cx: &mut App) -> bool {
+pub fn is_possible(
+    deed: Deed,
+    note: Option<&Entity<Editor>>,
+    window: &Window,
+    cx: &mut App,
+) -> bool {
     match deed {
         Deed::Read(reading) => {
             note.is_some_and(|note| is_reading(note.read(cx)) != reading)
@@ -803,7 +843,13 @@ pub fn is_possible(deed: Deed, note: Option<&Entity<Editor>>, cx: &mut App) -> b
         Deed::Uncover => {
             note.is_some_and(|note| note.update(cx, |note, cx| covered_from(note, cx).is_some()))
         }
-        Deed::Command(_) => action(deed, cx).is_some(),
+        // Some are there only while a note is read.
+        Deed::Command(_) => action(deed, cx).is_some_and(|action| match note {
+            Some(note) => {
+                window.is_action_available_in(action.as_ref(), &note.focus_handle(cx), cx)
+            }
+            None => window.is_action_available(action.as_ref(), cx),
+        }),
         _ => true,
     }
 }
@@ -814,7 +860,7 @@ mod tests {
     use crate::words::plain_text;
 
     fn deed(typed: &str) -> Option<Deed> {
-        read(typed, true, |_| false).map(|read| read.wish.deed)
+        read(typed, true, |_| false, |_| true).map(|read| read.wish.deed)
     }
 
     #[test]
@@ -833,7 +879,12 @@ mod tests {
             ("cover the rest", Deed::Cover),
             ("cacher la suite", Deed::Cover),
             ("découvrir", Deed::Uncover),
-            ("print", Deed::Command("markdown_export::ExportToPdf")),
+            ("Practice exam", Deed::Command("clock::AnExam")),
+            ("examen", Deed::Command("clock::AnExam")),
+            ("the stand", Deed::Command("stand::TheStand")),
+            ("pupitre", Deed::Command("stand::TheStand")),
+            ("print", Deed::Command("paper::Print")),
+            ("the lamp", Deed::Command("lamp::TheLamp")),
             (
                 "exporter en pdf",
                 Deed::Command("markdown_export::ExportToPdf"),
@@ -858,15 +909,39 @@ mod tests {
 
     #[test]
     fn test_a_beginning_is_enough_when_it_is_clear() {
-        let begun = read("smal", true, |_| false).expect("it is clear");
+        let begun = read("smal", true, |_| false, |_| true).expect("it is clear");
         assert_eq!(begun.wish.deed, Deed::Letters(Step::Less));
         assert_eq!(begun.rest, "ler");
-        assert!(read("sm", true, |_| false).is_none(), "too short");
-        assert!(read("exp", true, |_| false).is_none(), "several");
-        assert!(read("smal", true, |_| true).is_none(), "the notes have it");
-        assert!(read("smal ", true, |_| false).is_none(), "it is whole");
-        assert!(read("smaller", false, |_| false).is_none(), "of what?");
-        assert!(read("night", false, |_| false).is_some());
+        assert!(read("sm", true, |_| false, |_| true).is_none(), "too short");
+        assert!(read("exp", true, |_| false, |_| true).is_none(), "several");
+        assert!(
+            read("smal", true, |_| true, |_| true).is_none(),
+            "the notes have it"
+        );
+        assert!(
+            read("smal ", true, |_| false, |_| true).is_none(),
+            "it is whole"
+        );
+        assert!(
+            read("smaller", false, |_| false, |_| true).is_none(),
+            "of what?"
+        );
+        assert!(read("night", false, |_| false, |_| true).is_some());
+    }
+
+    #[test]
+    fn test_what_cannot_be_granted_leaves_its_words_to_another() {
+        let sheet = Deed::Command("paper::Print");
+        let export = Deed::Command("markdown_export::ExportToPdf");
+        for typed in ["print", "imprimer", "prin", "imprim"] {
+            let read = |is_there: bool| {
+                let read = read(typed, true, |_| false, |deed| is_there || deed != sheet);
+                read.map(|read| read.wish.deed)
+            };
+            assert_eq!(read(true), Some(sheet), "{typed}");
+            assert_eq!(read(false), Some(export), "{typed}");
+        }
+        assert!(read("exam", true, |_| false, |_| false).is_none());
     }
 
     #[test]
@@ -879,7 +954,9 @@ mod tests {
                 assert!(!words.is_empty(), "{phrase}");
                 assert_eq!(*phrase, plain_text(phrase), "it is written plainly");
                 if let Some(other) = known.insert(words, wish.sentence) {
-                    assert_eq!(other, wish.sentence, "{phrase}");
+                    let is_for_want_of_a_sheet =
+                        wish.deed == Deed::Command("markdown_export::ExportToPdf");
+                    assert!(other == wish.sentence || is_for_want_of_a_sheet, "{phrase}");
                 }
             }
         }

@@ -1,7 +1,10 @@
 use std::path::{Path, PathBuf};
 
 use fs::FakeFs;
-use gpui::{BorrowAppContext as _, Modifiers, TestAppContext, VisualTestContext};
+use gpui::{
+    BorrowAppContext as _, Modifiers, TestAppContext, VisualTestContext,
+    prelude::FluentBuilder as _,
+};
 use language::{Language, LanguageConfig};
 use markdown_live_preview::{covered_from, reading::is_reading, text_font};
 use project::Project;
@@ -392,6 +395,40 @@ async fn test_wishes_there_and_back(cx: &mut TestAppContext) {
         .await
         .expect("they are written");
     assert!(settings.contains("column_width"));
+}
+
+// It stands in for the practice exam of another crate, which is there only while a note is read.
+gpui::actions!(clock, [AnExam]);
+
+#[gpui::test]
+async fn test_a_wish_is_offered_only_where_it_can_be_granted(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let note = desk.open_note(cx).await;
+    let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+    desk.workspace.update(cx, |workspace, _| {
+        let (note, asked) = (note.clone(), asked.clone());
+        workspace.register_action_renderer(move |div, _, _, cx| {
+            let asked = asked.clone();
+            div.when(is_reading(note.read(cx)), |div| {
+                div.on_action(move |_: &AnExam, _, _| asked.set(asked.get() + 1))
+            })
+        });
+    });
+    for (typed, is_there) in [("exam", false), ("reading mode", true), ("examen", true)] {
+        open_line(cx);
+        cx.simulate_input(typed);
+        wait(400, cx);
+        let line = desk.line(cx).expect("the line is open");
+        assert_eq!(
+            line.read_with(cx, |line, _| line.wish.is_some()),
+            is_there,
+            "{typed}"
+        );
+        press(if is_there { "enter" } else { "escape" }, cx);
+        wait(700, cx);
+        assert!(desk.line(cx).is_none(), "{typed}");
+    }
+    assert_eq!(asked.get(), 1);
 }
 
 #[gpui::test]
