@@ -482,16 +482,21 @@ pub fn read(
                 .iter()
                 .map(move |phrase| (wish, telling(phrase)))
         });
-    let has_words = |phrase: &[String]| {
+    // Another form of a word will do for a wish about how the page looks. A command does something,
+    // so its words are meant as they are: "closed" asks for what has that word, not to close.
+    let has_words = |wish: &Wish, phrase: &[String]| {
         phrase.len() == words.len()
             && phrase
                 .iter()
                 .zip(&words)
-                .all(|(known, word)| root_key(known) == root_key(word))
+                .all(|(known, word)| match wish.deed {
+                    Deed::Command(_) => known == word,
+                    _ => root_key(known) == root_key(word),
+                })
     };
     if let Some((wish, _)) = known
         .clone()
-        .find(|(wish, phrase)| has_words(phrase) && is_possible(wish.deed))
+        .find(|(wish, phrase)| has_words(wish, phrase) && is_possible(wish.deed))
     {
         return Some(Read {
             wish,

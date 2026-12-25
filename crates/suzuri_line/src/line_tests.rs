@@ -885,3 +885,31 @@ async fn test_control_and_enter_open_it_beside(cx: &mut TestAppContext) {
     assert_eq!(before(&note, cx).width, width);
     assert_eq!(panes(cx), 3);
 }
+
+/// "closed" ends like "close" and "close" alike once endings are cut, and Enter closed the note.
+#[gpui::test]
+async fn test_enter_does_no_command_for_another_form_of_its_word(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let path = Path::new(path!("/course/Heat/closed.md"));
+    desk.file_system
+        .insert_file(path, "# closed\n\nA valve.\n".into())
+        .await;
+    wait(3000, cx);
+    let note = desk.open_note(cx).await;
+
+    open_line(cx);
+    cx.simulate_input("closed");
+    // At once, before anything that was asked for is there.
+    press("enter", cx);
+    wait(1500, cx);
+    let open = desk.workspace.read_with(cx, |workspace, cx| {
+        let editors = workspace.items_of_type::<Editor>(cx).collect::<Vec<_>>();
+        let active = workspace.active_item_as::<Editor>(cx).expect("a note");
+        (editors, active)
+    });
+    assert!(open.0.contains(&note), "the note that was open stays");
+    assert_eq!(
+        open.1.read_with(cx, |note, cx| note.text(cx)),
+        "# closed\n\nA valve.\n"
+    );
+}
