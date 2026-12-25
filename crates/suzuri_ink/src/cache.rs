@@ -197,13 +197,15 @@ impl DrawingCache {
                     std::mem::swap(&mut entry.current, &mut entry.other_side);
                 }
             }
+        }
 
-            if let Some(pending) = &mut entry.pending
-                && pending.page == page
-            {
-                pending.waiters.insert(window.current_view());
-                return entry.current.as_ref().map(|r| r.result.clone());
-            }
+        // Also for a file that changed: `forget` dropped the older task, so this
+        // one reads the file as it is now.
+        if let Some(pending) = &mut entry.pending
+            && pending.page == page
+        {
+            pending.waiters.insert(window.current_view());
+            return entry.current.as_ref().map(|r| r.result.clone());
         }
 
         let side_changed = entry
@@ -764,7 +766,39 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    async fn a_changed_file_is_drawn_once_however_many_frames_pass(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path: Arc<Path> = dir.path().join("busy.svg").into();
+        fs::write(&path, SAMPLE_SVG).expect("write initial svg");
+
+        let page = dark_page(0x121314);
+        let (cache, view, vcx, last_result) = setup_view(cx, Arc::clone(&path), page);
+        draw_page(&view, vcx, page, &last_result);
+        vcx.run_until_parked();
+        let renders_before = vcx.read(|cx| cache.read(cx).render_count());
+        let started = |cx: &App| cache.read(cx).entries[&path].next_generation;
+
+        fs::write(&path, UPDATED_SVG).expect("write updated svg");
+        vcx.update(|_window, cx| {
+            cache.update(cx, |cache, _cx| cache.forget(&path));
+        });
+        // The page is painted again and again before the new drawing is there.
+        // A new task each time would end a slow drawing before it is done.
+        draw_page(&view, vcx, page, &last_result);
+        let after_one_frame = vcx.read(started);
+        for _ in 0..10 {
+            draw_page(&view, vcx, page, &last_result);
+        }
+        assert_eq!(vcx.read(started), after_one_frame);
+        vcx.run_until_parked();
+
+        let renders = vcx.read(|cx| cache.read(cx).render_count()) - renders_before;
+        assert_eq!(renders, 1);
+    }
+
     #[cfg(unix)]
+    #[allow(clippy::disallowed_methods, reason = "a test may wait for mkfifo")]
     #[gpui::test]
     async fn a_pipe_is_refused(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().expect("tempdir");

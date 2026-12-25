@@ -21,6 +21,7 @@ mod callout_title;
 mod chosen_row;
 mod column;
 mod comments;
+mod drawings;
 mod edge;
 mod equation_numbers;
 mod frames_page;
@@ -1318,12 +1319,21 @@ fn test_image_source_resolution_decodes_percent_encoding(cx: &mut TestAppContext
     std::fs::write(dir.join(file_name), b"png").unwrap();
 
     let image_cache = cx.update(RetainAllImageCache::new);
+    let drawing_cache = cx.update(suzuri_ink::DrawingCache::new);
     let destination = "Screenshot%202026-08-09%20at%2011.38.37\u{202f}AM.png";
     assert!(
-        resolve_image_source(destination, Some(&dir), &image_cache).is_some(),
+        resolve_image_source(destination, Some(&dir), &image_cache, &drawing_cache).is_some(),
         "percent-encoded path failed to resolve"
     );
-    assert!(resolve_image_source("missing%20file.png", Some(&dir), &image_cache).is_none());
+    assert!(
+        resolve_image_source(
+            "missing%20file.png",
+            Some(&dir),
+            &image_cache,
+            &drawing_cache
+        )
+        .is_none()
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -7249,8 +7259,14 @@ async fn image_sizes_across_eviction(
     write_image(4, 2);
 
     let image_cache = cx.update(RetainAllImageCache::new);
-    let source = resolve_image_source(destination, Some(base_directory), &image_cache)
-        .expect("an existing image file should resolve");
+    let drawing_cache = cx.update(suzuri_ink::DrawingCache::new);
+    let source = resolve_image_source(
+        destination,
+        Some(base_directory),
+        &image_cache,
+        &drawing_cache,
+    )
+    .expect("an existing image file should resolve");
     assert!(
         matches!(source, ImageSource::Custom(_)),
         "a local image resolved to an app-level asset source, which cannot be \
@@ -7381,8 +7397,14 @@ async fn test_image_reference_climbing_out_of_its_folder_reloads(cx: &mut TestAp
 #[gpui::test]
 fn test_remote_images_still_use_the_shared_asset_cache(cx: &mut TestAppContext) {
     let image_cache = cx.update(RetainAllImageCache::new);
-    let source = resolve_image_source("https://example.com/a.png", None, &image_cache)
-        .expect("an http destination should resolve");
+    let drawing_cache = cx.update(suzuri_ink::DrawingCache::new);
+    let source = resolve_image_source(
+        "https://example.com/a.png",
+        None,
+        &image_cache,
+        &drawing_cache,
+    )
+    .expect("an http destination should resolve");
     assert!(matches!(source, ImageSource::Resource(Resource::Uri(_))));
 }
 

@@ -80,7 +80,7 @@ pub use page_layer::{
     set_page_layer, text_column, text_font,
 };
 /// For a picture of a note that another crate draws, so that the lamp lights it as on the page.
-pub use pdf_viewer::lamp_pictures::paint_figure;
+pub use pdf_viewer::lamp_pictures::{page_colors, paint_figure};
 pub use question_strip::{Question, questions as note_questions};
 pub use reading::{
     MeantBy, RowMeant, choose_row, chosen_row, is_page_on_its_way, let_go_of_row, row_meant,
@@ -732,6 +732,7 @@ fn attach_live_preview(
     // cache lets a change on disk drop just that entry, and lets closing the
     // editor release every image it decoded.
     let image_cache = RetainAllImageCache::new(cx);
+    let drawing_cache = suzuri_ink::DrawingCache::new(cx);
     if let Some(project) = editor.project().cloned() {
         let bibliography = Bibliography::global(cx);
         Bibliography::ensure_project(&bibliography, &project, cx);
@@ -761,6 +762,7 @@ fn attach_live_preview(
         }
         subscriptions.push(cx.subscribe_in(&project, window, {
             let image_cache = image_cache.clone();
+            let drawing_cache = drawing_cache.clone();
             let bibliography = bibliography.clone();
             move |editor, project, event, window, cx| {
                 let project::Event::WorktreeUpdatedEntries(worktree_id, changes) = event else {
@@ -825,8 +827,18 @@ fn attach_live_preview(
                             // Matches how `resolve_image_source` keys the
                             // cache. A just-deleted file cannot be
                             // canonicalized; fall back to the literal path so
-                            // an exactly-spelled reference still evicts.
-                            images.push(std::fs::canonicalize(&absolute).unwrap_or(absolute));
+                            // an exactly-spelled reference still evicts. Forget
+                            // both spellings when they differ so an earlier
+                            // failed load on the uncanonicalized path retries.
+                            match std::fs::canonicalize(&absolute) {
+                                Ok(canonical) => {
+                                    if canonical != absolute {
+                                        images.push(absolute);
+                                    }
+                                    images.push(canonical);
+                                }
+                                Err(_) => images.push(absolute),
+                            }
                             images_moved |= *change != PathChange::Updated;
                         } else if is_note_extension(extension) {
                             created |=
@@ -860,12 +872,17 @@ fn attach_live_preview(
 
                 if !changed_images.is_empty() {
                     image_cache.update(cx, |image_cache, cx| {
-                        for path in changed_images {
+                        for path in &changed_images {
                             image_cache.remove(
                                 &Resource::Path(Arc::from(path.as_path())),
                                 window,
                                 cx,
                             );
+                        }
+                    });
+                    drawing_cache.update(cx, |drawing_cache, _| {
+                        for path in &changed_images {
+                            drawing_cache.forget(path);
                         }
                     });
                     if images_moved {
@@ -942,6 +959,7 @@ fn attach_live_preview(
         concealments: Vec::new(),
         source_for_command: Default::default(),
         image_cache,
+        drawing_cache,
         image_files: Default::default(),
         pdf_pages: pdf_page::PageStore::new(
             editor
@@ -1027,6 +1045,9 @@ struct LivePreviewAddon {
     /// Cache backing every local image this editor renders, so a file changed
     /// on disk can be evicted from it. See `register_editor`.
     image_cache: Entity<RetainAllImageCache>,
+    /// Cache backing every local SVG drawing this editor renders, adapting
+    /// colours for the current page theme and lamp state.
+    drawing_cache: Entity<suzuri_ink::DrawingCache>,
     image_files: note_files::ImageFiles,
     pdf_pages: Entity<pdf_page::PageStore>,
     diagrams: Entity<frames_page::NoteDiagrams>,
@@ -2949,6 +2970,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         addon.decoration_passes += 1;
     }
     let image_cache = addon.image_cache.clone();
+    let drawing_cache = addon.drawing_cache.clone();
     let pdf_pages = addon.pdf_pages.clone();
     let diagrams = addon.diagrams.clone();
     let places = addon.places.clone();
@@ -3694,6 +3716,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 language_registry: language_registry.clone(),
                 project: project.clone(),
                 image_cache: image_cache.clone(),
+                drawing_cache: drawing_cache.clone(),
                 pdf_pages: pdf_pages.clone(),
                 diagrams: diagrams.clone(),
                 places: places.clone(),
@@ -3748,6 +3771,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     base_directory.clone(),
                     marker.indent_columns,
                     image_cache.clone(),
+                    drawing_cache.clone(),
                     diagram_tab::mermaid_diagram_source(&source),
                 )
             }
@@ -3889,6 +3913,9 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     weak_editor.clone(),
                     marker.range.clone(),
                     marker.indent_columns,
+                    base_directory.clone(),
+                    image_cache.clone(),
+                    drawing_cache.clone(),
                 )
             }
             BlockRenderKind::Image {
@@ -3919,6 +3946,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     image_destination(destination.as_deref(), &source).map(Cow::into_owned),
                     SharedString::from(alt.clone()),
                     image_cache.clone(),
+                    drawing_cache.clone(),
                 );
                 frames_page::look_beside_picture(
                     render,
@@ -5852,6 +5880,7 @@ fn render_markdown_block(
     base_directory: Option<PathBuf>,
     indent_columns: u32,
     image_cache: Entity<RetainAllImageCache>,
+    drawing_cache: Entity<suzuri_ink::DrawingCache>,
     diagram: Option<SharedString>,
 ) -> RenderBlock {
     Arc::new(move |block_cx| {
@@ -5904,6 +5933,7 @@ fn render_markdown_block(
         let range = range.clone();
         let base_directory = base_directory.clone();
         let image_cache = image_cache.clone();
+        let drawing_cache = drawing_cache.clone();
         let gutter_width =
             block_cx.margins.gutter.full_width() + block_cx.em_width * indent_columns as f32;
         // The scroll range can exceed the pane width because of other source
@@ -5933,7 +5963,12 @@ fn render_markdown_block(
             .child(
                 MarkdownElement::new(markdown.clone(), style)
                     .image_resolver(move |destination, _cx| {
-                        resolve_image_source(destination, base_directory.as_deref(), &image_cache)
+                        resolve_image_source(
+                            destination,
+                            base_directory.as_deref(),
+                            &image_cache,
+                            &drawing_cache,
+                        )
                     })
                     .paint_images_as(Rc::new(lamp_pictures::paint_figure))
                     // A click on the widget's own text never reaches the
@@ -7939,6 +7974,9 @@ fn render_table_block(
     editor: WeakEntity<Editor>,
     table_range: Range<Anchor>,
     indent_columns: u32,
+    base_directory: Option<PathBuf>,
+    image_cache: Entity<RetainAllImageCache>,
+    drawing_cache: Entity<suzuri_ink::DrawingCache>,
 ) -> RenderBlock {
     let known_columns = reading::table::KnownColumns::default();
     Arc::new(move |block_cx| {
@@ -7992,7 +8030,19 @@ fn render_table_block(
             let text_pressed = text_pressed.clone();
             let right_clicked = right_clicked.clone();
             let pressed_markdown = markdown.clone();
+            let base_directory = base_directory.clone();
+            let image_cache = image_cache.clone();
+            let drawing_cache = drawing_cache.clone();
             let element = MarkdownElement::new(markdown.clone(), style.clone())
+                .image_resolver(move |destination, _cx| {
+                    resolve_image_source(
+                        destination,
+                        base_directory.as_deref(),
+                        &image_cache,
+                        &drawing_cache,
+                    )
+                })
+                .paint_images_as(Rc::new(lamp_pictures::paint_figure))
                 .on_url_click(move |url, window, cx| {
                     open_rendered_link(&editor, &url, None, window, cx)
                 })
@@ -9236,6 +9286,7 @@ fn render_image_block(
     destination: Option<String>,
     alt: SharedString,
     image_cache: Entity<RetainAllImageCache>,
+    drawing_cache: Entity<suzuri_ink::DrawingCache>,
 ) -> RenderBlock {
     Arc::new(move |block_cx| {
         let look = Look::of_weak(&editor, block_cx.app);
@@ -9306,11 +9357,11 @@ fn render_image_block(
         // exactly; a reference-style image whose label nothing defines falls
         // back to the markdown renderer.
         let resolved = match &image_path {
-            Some(path) => Some(cached_image_source(path, &image_cache)),
+            Some(path) => Some(cached_image_source(path, &image_cache, &drawing_cache)),
             None if file.is_some() => None,
-            None => destination
-                .as_deref()
-                .and_then(|destination| resolve_image_source(destination, None, &image_cache)),
+            None => destination.as_deref().and_then(|destination| {
+                resolve_image_source(destination, None, &image_cache, &drawing_cache)
+            }),
         };
         let muted = block_cx.app.theme().colors().text_muted;
         let preview_name: SharedString = destination
@@ -10863,6 +10914,7 @@ struct CalloutBodyEditor {
     language_registry: Option<Arc<LanguageRegistry>>,
     project: Option<Entity<Project>>,
     image_cache: Entity<RetainAllImageCache>,
+    drawing_cache: Entity<suzuri_ink::DrawingCache>,
     pdf_pages: Entity<pdf_page::PageStore>,
     diagrams: Entity<frames_page::NoteDiagrams>,
     places: Arc<parking_lot::Mutex<page::Places>>,
@@ -11080,6 +11132,7 @@ impl CalloutBodyEditor {
             attach_live_preview(&mut editor, Some(parent), window, cx);
             if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
                 addon.image_cache = self.image_cache.clone();
+                addon.drawing_cache = self.drawing_cache.clone();
                 addon.pdf_pages = self.pdf_pages.clone();
                 addon.diagrams = self.diagrams.clone();
                 addon.places = self.places.clone();
@@ -12387,10 +12440,17 @@ fn is_image_extension(extension: &str) -> bool {
     )
 }
 
+fn is_svg_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"))
+}
+
 fn resolve_image_source(
     destination: &str,
     base_directory: Option<&std::path::Path>,
     image_cache: &Entity<RetainAllImageCache>,
+    drawing_cache: &Entity<suzuri_ink::DrawingCache>,
 ) -> Option<ImageSource> {
     if destination.starts_with("data:") {
         return None;
@@ -12401,10 +12461,24 @@ fn resolve_image_source(
         ))));
     }
     let path = local_image_path(destination, base_directory)?;
-    Some(cached_image_source(&path, image_cache))
+    Some(cached_image_source(&path, image_cache, drawing_cache))
 }
 
-fn cached_image_source(path: &Path, image_cache: &Entity<RetainAllImageCache>) -> ImageSource {
+fn cached_image_source(
+    path: &Path,
+    image_cache: &Entity<RetainAllImageCache>,
+    drawing_cache: &Entity<suzuri_ink::DrawingCache>,
+) -> ImageSource {
+    if is_svg_path(path) {
+        let file: Arc<Path> = Arc::from(path);
+        let drawing_cache = drawing_cache.clone();
+        return ImageSource::Custom(Arc::new(move |window, cx| {
+            let page = lamp_pictures::page_colors(cx);
+            drawing_cache.update(cx, |drawing_cache, cx| {
+                drawing_cache.load(&file, page, window, cx)
+            })
+        }));
+    }
     // Deliberately not `ImageSource::Resource`: that reads through gpui's
     // app-level asset cache, which has no eviction, so a file rewritten in
     // place would keep serving its first-decoded bitmap. Routing every local
@@ -12417,6 +12491,18 @@ fn cached_image_source(path: &Path, image_cache: &Entity<RetainAllImageCache>) -
             image_cache.load(&resource, window, cx)
         })
     }))
+}
+
+/// The image source for a local picture belonging to `editor`: local SVGs go
+/// through the editor's [`suzuri_ink::DrawingCache`], and all other pictures
+/// through its [`RetainAllImageCache`].
+pub fn picture_source(editor: &Entity<Editor>, file: &Path, cx: &App) -> ImageSource {
+    let path = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
+    if let Some(addon) = editor.read(cx).addon::<LivePreviewAddon>() {
+        cached_image_source(&path, &addon.image_cache, &addon.drawing_cache)
+    } else {
+        ImageSource::Resource(Resource::Path(Arc::from(path)))
+    }
 }
 
 /// An image's destination as written, or the one its label is defined with.

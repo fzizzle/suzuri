@@ -15,8 +15,10 @@ use crate::resolve::{apply_edits, cascade_for_fit, expand_leading_space, opening
 use crate::{PageColors, hsla_to_rgb8};
 
 const MAX_DRAWN_SHAPES: usize = 20_000;
-const LINE_MARK_AIM: f32 = 3.15;
-const WORD_AIM: f32 = 4.7;
+/// Above 3:1 and 4.5:1, as a callout's tint behind a drawing takes up to a
+/// fifth of the contrast with the page.
+const LINE_MARK_AIM: f32 = 3.75;
+const WORD_AIM: f32 = 5.6;
 const TINT_OPACITY: f32 = 0.35;
 const MARK_MAX_RATIO: f32 = 0.06;
 const OWN_FILL_COVERAGE: f32 = 0.90;
@@ -1274,7 +1276,7 @@ mod tests {
         let main = stroke_of("main");
         let guide_c = contrast(guide, p.ground);
         assert!(
-            (3.0..=3.4).contains(&guide_c),
+            (LINE_MARK_AIM - 0.1..=LINE_MARK_AIM + 0.25).contains(&guide_c),
             "guide contrast was {guide_c}"
         );
         assert_eq!(hsla_to_rgb8(main), (0xe4, 0xe3, 0xec));

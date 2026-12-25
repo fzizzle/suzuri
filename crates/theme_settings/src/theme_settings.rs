@@ -6,6 +6,7 @@
 //! bridging the theme system with the settings infrastructure.
 
 mod schema;
+mod selection;
 mod settings;
 
 use std::sync::Arc;
@@ -26,6 +27,7 @@ pub use crate::schema::{
     ThemeColorsContent, ThemeContent, ThemeFamilyContent, ThemeStyleContent,
     WindowBackgroundContent, status_colors_refinement, syntax_overrides, theme_colors_refinement,
 };
+pub use crate::selection::keep_selections_readable;
 pub use crate::settings::{
     AgentBufferFontSize, AgentUiFontSize, BufferLineHeight, FontFamilyName,
     GitCommitBufferFontSize, IconThemeName, IconThemeSelection, MarkdownPreviewFontSize,
@@ -354,7 +356,7 @@ pub fn refine_theme(theme: &ThemeContent) -> Theme {
         .map(|w| w.into_gpui())
         .unwrap_or_default();
 
-    Theme {
+    let mut refined = Theme {
         id: uuid::Uuid::new_v4().to_string(),
         name: theme.name.clone().into(),
         appearance,
@@ -367,7 +369,9 @@ pub fn refine_theme(theme: &ThemeContent) -> Theme {
             player: refined_player_colors,
             syntax: syntax_theme,
         },
-    }
+    };
+    keep_selections_readable(&mut refined);
+    refined
 }
 
 /// Merges player color overrides into the given [`PlayerColors`].
