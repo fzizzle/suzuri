@@ -754,7 +754,8 @@ impl suzuri_study::Elsewhere for BesideLine {
 /// Only a click on the thing beside a line is its own. A sign elsewhere still answers.
 #[gpui::test]
 async fn a_click_beside_what_is_from_elsewhere_still_asks(cx: &mut TestAppContext) {
-    let start = NOTE.find("Now $b$").expect("the last line");
+    // The row that is chosen below, as the key means that one.
+    let start = NOTE.find(r"J \ddot").expect("the formula");
     let beside = std::rc::Rc::new(Beside {
         line: start..start + 3,
         ..Beside::default()
