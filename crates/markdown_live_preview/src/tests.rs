@@ -19,6 +19,7 @@ mod beside;
 mod book;
 mod callout_room;
 mod callout_title;
+mod cell_words;
 mod chosen_row;
 mod column;
 mod comments;
@@ -9428,8 +9429,21 @@ fn test_split_cell_math() {
         [
             "text(cost, false, true)",
             "math(x)",
-            "text(, then, false, true)",
+            "text(,, false, true)",
+            "text(then, false, true)",
             "math(y)",
+        ]
+    );
+    // A bracket stays with its formula, and the words around the two are apart from it.
+    assert_eq!(
+        describe("a rate ($k$ now), or $m$) (kg"),
+        [
+            "text(a rate, false, true)",
+            "text((, false, false)",
+            "math(k)",
+            "text(now), or, true, true)",
+            "math(m)",
+            "text() (kg, false, false)",
         ]
     );
     // Code spans, escaped dollars and loose delimiters stay text.
