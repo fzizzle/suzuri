@@ -34,7 +34,9 @@ mod stills {
     };
     use image::{Rgba, RgbaImage, imageops};
     use language::{Language, LanguageRegistry};
-    use markdown_live_preview::{FormulaOnPage, formulas_on_page, reading::ToggleReadingMode};
+    use markdown_live_preview::{
+        FormulaOnPage, figures_on_page, formulas_on_page, reading::ToggleReadingMode,
+    };
     use project::{LocalProjectFlags, Project};
     use settings::SettingsStore;
     use workspace::MultiWorkspace;
@@ -122,7 +124,26 @@ A kilogram of water asks for more heat than a kilogram of iron.
 > $$
 >
 > Twice as fast is four times as much.
+
+## The two pulls on it
+
+![pulls|260](FIGURE)
+
+$$
+W - D = M u
+$$
+
+The ball falls faster until the two arrows are as long as each other.
 ";
+
+    const FIGURE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 190" width="260" height="190">
+  <g id="ball"><circle cx="130" cy="95" r="22" fill="#8a8f98" fill-opacity=".35" stroke="#8a8f98" stroke-width="2"/></g>
+  <g id="weight"><path d="M130 117V166" stroke="#8a8f98" stroke-width="3" fill="none"/><path d="M123 164L130 180L137 164z" fill="#8a8f98"/></g>
+  <g id="drag"><path d="M130 73V34" stroke="#8a8f98" stroke-width="3" fill="none"/><path d="M123 36L130 20L137 36z" fill="#8a8f98"/></g>
+  <text id="said-weight" x="146" y="160"/>
+  <text id="said-drag" x="146" y="40"/>
+  <text id="said-ball" x="164" y="99"/>
+</svg>"##;
 
     const NAMES: &str = r#"{"study": 1,
     "list": [
@@ -137,14 +158,18 @@ A kilogram of water asks for more heat than a kilogram of iron.
         "Q  heat that goes in",
         "c  heat that one kilogram takes to get one degree warmer",
         "\\Delta T  how much warmer it gets",
-        "E  energy of its motion"
+        "E  energy of its motion",
+        "W  its weight, down  fig: weight  value: $19.6\\,\\text{N}$",
+        "D  push of the air, up  fig: drag  value: $4\\,\\text{N}$",
+        "M  the mass that is pulled  fig: ball",
+        "u  how fast its speed grows"
     ],
     "rows": [
         {"row": "m a = m g - @drag{\\tfrac{1}{2} \\rho C_d A v^2}"}
     ]}"#;
 
     /// What is looked at of the note of names.
-    const NAMED_ROWS: [&str; 3] = ["forces", "heat", "boxed"];
+    const NAMED_ROWS: [&str; 4] = ["forces", "heat", "boxed", "figure"];
     /// Milliseconds after the look opened; Tab is pressed where it says so.
     const NAMED_TIMES: [(u64, bool); 7] = [
         (260, false),
@@ -179,14 +204,14 @@ A kilogram of water asks for more heat than a kilogram of iron.
             .and_then(|width| width.parse().ok())
             .unwrap_or(1180.);
         for (theme, file) in [("Suzuri Dark", "night"), ("Suzuri Light", "day")] {
-            let mut desk = Desk::open(theme, width, NOTE, STUDY)?;
+            let mut desk = Desk::open(theme, width, NOTE, STUDY, &folder)?;
             let mut rows = Vec::new();
             for (formula, name) in MOVES.iter().enumerate() {
                 rows.push(desk.stills(width, formula, name, &folder, file)?);
             }
             sheet(&rows).save(folder.join(format!("moves-{file}.png")))?;
 
-            let mut desk = Desk::open(theme, width, NAMED, NAMES)?;
+            let mut desk = Desk::open(theme, width, NAMED, NAMES, &folder)?;
             let mut rows = Vec::new();
             for (formula, name) in NAMED_ROWS.iter().enumerate() {
                 rows.push(desk.named(width, formula, name, file)?);
@@ -200,9 +225,13 @@ A kilogram of water asks for more heat than a kilogram of iron.
         fn open(
             theme: &'static str,
             width: f32,
-            note: &'static str,
+            note: &str,
             study: &'static str,
+            folder: &Path,
         ) -> Result<Self> {
+            let figure = std::path::absolute(folder.join("pulls.svg"))?;
+            std::fs::write(&figure, FIGURE)?;
+            let note = note.replace("](FIGURE)", &format!("]({})", figure.display()));
             let mut cx = HeadlessAppContext::with_platform(
                 Arc::new(gpui_wgpu::CosmicTextSystem::new("IBM Plex Sans")),
                 Arc::new(Assets),
@@ -258,9 +287,14 @@ A kilogram of water asks for more heat than a kilogram of iron.
                 Ok((project, fs))
             })?;
             let files = serde_json::json!({ "moves.md": note, "moves.study": study });
-            let task = cx
-                .foreground_executor()
-                .spawn(async move { fs.insert_tree("/notes", files).await });
+            let task = cx.foreground_executor().spawn({
+                let folder = figure.parent().map(Path::to_path_buf).unwrap_or_default();
+                async move {
+                    fs.insert_tree(folder, serde_json::json!({ "pulls.svg": FIGURE }))
+                        .await;
+                    fs.insert_tree("/notes", files).await;
+                }
+            });
             cx.run_until_parked();
             task.now_or_never().context("the files are written")?;
 
@@ -373,10 +407,23 @@ A kilogram of water asks for more heat than a kilogram of iron.
             self.frame()?;
             let page = self.shot()?;
             let scale = 2.;
+            // With the figure over it, if this formula has one.
+            let editor = self.editor.clone();
+            let above = self
+                .cx
+                .update(|cx| figures_on_page(&editor, cx))
+                .into_iter()
+                .map(|figure| figure.picture)
+                .filter(|figure| {
+                    figure.bottom() <= drawn.picture.top()
+                        && drawn.picture.top() - figure.bottom() < px(100.)
+                })
+                .map(|figure| figure.top())
+                .fold(drawn.picture.top() - px(30.), Pixels::min);
             let crop = |shot: &RgbaImage| {
                 let left = (drawn.seen.left().as_f32() - 8.).max(0.) * scale;
                 let right = (width - 8.) * scale;
-                let top = (drawn.picture.top().as_f32() - 60.).max(0.) * scale;
+                let top = (above.as_f32() - 30.).max(0.) * scale;
                 let bottom = (drawn.picture.bottom().as_f32() + 250.) * scale;
                 imageops::crop_imm(
                     shot,
