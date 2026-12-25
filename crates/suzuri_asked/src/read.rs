@@ -267,6 +267,53 @@ impl Reading {
         })
     }
 
+    /// The row that a place of the note is in.
+    pub fn row_at(&self, at: usize) -> Option<&Row> {
+        self.rows
+            .iter()
+            .find(|row| (row.range.start..=row.range.end).contains(&at))
+    }
+
+    /// The note from end to end: what stands before the first part, and then each of these.
+    pub fn sections(&self) -> Vec<Range<usize>> {
+        let starts = std::iter::once(0).chain(self.parts.iter().map(|part| part.start));
+        let ends = self.parts.iter().map(|part| part.start);
+        starts
+            .zip(ends.chain([self.text.len()]))
+            .map(|(start, end)| start..end)
+            .collect()
+    }
+
+    /// Places in [`Self::sections`], of those that `at` stands in, the innermost first.
+    pub fn sections_around(&self, at: usize) -> Vec<usize> {
+        let path = self.path(at).into_iter().rev();
+        path.map(|part| part + 1).collect()
+    }
+
+    /// Whether a section states the problem that is solved at a place.
+    pub fn states_problem_for(&self, section: usize, at: usize) -> bool {
+        let part = section.checked_sub(1).and_then(|part| self.parts.get(part));
+        part.is_some_and(|part| states_problem(&part.title) && self.is_about(part.start, at))
+    }
+
+    /// The headings over a place, the outermost first.
+    pub fn titles_above(&self, at: usize) -> Vec<&str> {
+        let path = self.path(at).into_iter();
+        path.map(|part| self.parts[part].title.as_str())
+            .filter(|title| !title.is_empty())
+            .collect()
+    }
+
+    /// The names that are kept with the note, a line for each.
+    pub fn names_list(&self) -> String {
+        let names = self.study.names.iter();
+        names
+            .filter(|name| !name.written.starts_with('@') && !name.means.is_empty())
+            .map(|name| format!("${}$: {}", name.written, name.means))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     pub fn signs_of(&self, formula: usize) -> Vec<Sign> {
         self.rows
             .iter()

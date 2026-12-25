@@ -402,15 +402,24 @@ impl NoteAsked {
                 Stage::General => pen
                     .words(answer, true, 1., pen.ink.opacity(NOT_THE_NOTE), window, cx)
                     .debug_selector(|| "asked-general".into()),
+                Stage::Agent(_) => pen
+                    .words(answer, true, 1., pen.ink.opacity(NOT_THE_NOTE), window, cx)
+                    .debug_selector(|| "asked-answer".into()),
                 _ => pen
                     .words(answer, true, 0.92, pen.quiet, window, cx)
                     .debug_selector(|| "asked-silent".into()),
             };
             words.mt(pen.size * 0.35).opacity(comes)
         });
+        let is_agents = matches!(question.stage, Stage::Agent(_));
+        let from = if is_agents {
+            "asked-by-agent"
+        } else {
+            "asked-from"
+        };
         let place = question.texts.place.as_ref().map(|place| {
             pen.words(place, true, 0.82, pen.quiet, window, cx)
-                .debug_selector(|| "asked-from".into())
+                .debug_selector(|| from.into())
                 .mt(pen.size * 0.3)
                 .opacity(comes)
         });

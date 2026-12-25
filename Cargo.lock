@@ -18800,6 +18800,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "assets",
+ "chrono",
  "client",
  "clock",
  "command_palette",
@@ -18807,6 +18808,7 @@ dependencies = [
  "db",
  "editor",
  "fs",
+ "futures 0.3.34",
  "gpui",
  "gpui_platform",
  "gpui_wgpu",
@@ -18820,6 +18822,7 @@ dependencies = [
  "project",
  "serde_json",
  "settings",
+ "suzuri_claude",
  "suzuri_clock",
  "suzuri_paper",
  "suzuri_study",

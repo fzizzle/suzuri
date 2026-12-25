@@ -26,6 +26,7 @@ use crate::{
     read::Answer,
 };
 
+mod agent;
 mod margin;
 
 const NOTE: &str = indoc! {r"
