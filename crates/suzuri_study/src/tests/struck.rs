@@ -4,6 +4,8 @@ use super::*;
 
 const BALANCE: &str = r"r \left( \cancel{\frac{T}{t}} + \cancel{u \frac{T}{x}} + \cancel{v \frac{T}{y}} + \cancel{w \frac{T}{z}} \right) = \cancel{T_{xx}} + T_{yy} + \cancel{T_{zz}} + \cancel{q} + \cancel{p}";
 const SHORT: &str = r"\cancel{c \frac{T}{t}}^{(1)} + \cancel{k T_1} + \cancel{k T_2} = a - b";
+/// What is left of the long one.
+const REST: &str = "T_{yy} = 0";
 
 fn note() -> String {
     let filler = |what: &str| {
@@ -12,7 +14,7 @@ fn note() -> String {
             .collect::<String>()
     };
     format!(
-        "# Heat\n\n1. **Steady.** Nothing changes with time, $T_t = 0$.\n2. **Long.** The same all along, $T_x = 0$.\n3. **Still.** So $v = w = 0$.\n4. **High.** $T_z = 0$.\n5. **No source.** $q = 0$.\n6. **No rubbing.** $p = 0$.\n\nA long sentence without any name says why the last of all these terms can be left out here, and it is far too long to stand over it.\n\n{}The whole balance:\n\n$${BALANCE}$$\n\nIt is over.\n\n{}The short balance:\n\n$${SHORT}$$\n\nIt is short.\n\n{}",
+        "# Heat\n\n1. **Steady.** Nothing changes with time, $T_t = 0$.\n2. **Long.** The same all along, $T_x = 0$.\n3. **Still.** So $v = w = 0$.\n4. **High.** $T_z = 0$.\n5. **No source.** $q = 0$.\n6. **No rubbing.** $p = 0$.\n\nA long sentence without any name says why the last of all these terms can be left out here, and it is far too long to stand over it.\n\n{}The whole balance:\n\n$${BALANCE}$$\n\nOnly $T$ is left.\n\n$${REST}$$\n\nIt is over.\n\n{}The short balance:\n\n$${SHORT}$$\n\nIt is short.\n\n{}",
         filler("wall"),
         filler("balance"),
         filler("end"),
@@ -96,6 +98,98 @@ impl Desk<'_> {
         row
     }
 
+    /// Where the signs in the colour of what is meant are, from top to bottom.
+    fn lit_at(&mut self) -> Vec<Pixels> {
+        let color = self.lit_color();
+        let scale = self.cx.update(|window, _| window.scale_factor());
+        let drawn = self.drawn().into_iter();
+        let mut lit = drawn
+            .filter_map(|stroke| match stroke {
+                Stroke::Sign {
+                    sprite,
+                    color: other,
+                    ..
+                } => (other == color).then(|| px(sprite.place.center().y / scale)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        lit.sort_by(|a, b| a.as_f32().total_cmp(&b.as_f32()));
+        lit
+    }
+
+    /// Around the signs in the colour of what is meant, piece by piece, from top to bottom.
+    fn lit_places(&mut self) -> Vec<Bounds<Pixels>> {
+        let color = self.lit_color();
+        let scale = self.cx.update(|window, _| window.scale_factor());
+        let drawn = self.drawn().into_iter();
+        let mut lit = drawn
+            .filter_map(|stroke| match stroke {
+                Stroke::Sign {
+                    sprite, color: is, ..
+                } => (is == color).then(|| sprite.place.map(|value| px(value / scale))),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        lit.sort_by(|a, b| a.top().as_f32().total_cmp(&b.top().as_f32()));
+        lit
+    }
+
+    /// Where these terms of a formula are on the page, by the LaTeX that it was drawn from.
+    fn places_of(
+        &self,
+        formula: &markdown_live_preview::FormulaOnPage,
+        terms: &[&str],
+    ) -> Vec<Bounds<Pixels>> {
+        let theme = math_render::MathTheme {
+            text_color: gpui::black(),
+            font_size: 64.,
+        };
+        let ranges = terms.iter().map(|term| {
+            let start = formula.source.find(term).expect("it is drawn");
+            start..start + term.len()
+        });
+        let ranges = ranges.collect::<Vec<_>>();
+        let style = math_render::MathStyle::Display;
+        let pieces = math_render::cut(&formula.source, style, &theme, &ranges);
+        let pieces = pieces.expect("the formula is cut");
+        let em = formula.picture.size.width / formula.width_em;
+        (0..terms.len())
+            .map(|term| {
+                let signs = pieces.signs.iter().filter(|sign| sign.mark == Some(term));
+                let area = signs
+                    .map(|sign| sign.area)
+                    .reduce(|all, area| all.union(area))
+                    .expect("the term has signs");
+                let corner = |x: f32, y: f32| formula.picture.origin + point(em * x, em * y);
+                Bounds::from_corners(
+                    corner(area.left_em, area.top_em),
+                    corner(area.right_em, area.bottom_em),
+                )
+            })
+            .collect()
+    }
+
+    /// The formula that follows this row.
+    fn formula_after(&mut self, row: Bounds<Pixels>) -> Bounds<Pixels> {
+        let editor = self.editor.clone();
+        let formulas = self.cx.update(|_, cx| formulas_on_page(&editor, cx));
+        let mut below = formulas.into_iter().map(|formula| formula.picture);
+        below
+            .find(|other| other.top() > row.bottom())
+            .expect("a formula follows")
+    }
+
+    /// Whether the page is dimmed at the last sign of a formula.
+    fn is_dimmed_at_the_end_of(&mut self, formula: Bounds<Pixels>) -> bool {
+        let scale = self.cx.update(|window, _| window.scale_factor());
+        let end = point(formula.right() - px(4.), formula.center().y);
+        let end = end.map(|value| value.as_f32() * scale);
+        self.drawn().iter().any(|stroke| match stroke {
+            Stroke::Fill { bounds, color, .. } => bounds.contains(&end) && color.a > 0.,
+            _ => false,
+        })
+    }
+
     /// The hairlines with this many corners.
     fn lines_with(&mut self, corners: usize) -> usize {
         let drawn = self.drawn();
@@ -107,8 +201,27 @@ impl Desk<'_> {
     }
 }
 
+/// The same with a name for the term that is left, in both formulas.
+fn study_with_rest() -> String {
+    let mut study: serde_json::Value =
+        serde_json::from_str(&study("**No rubbing.**")).expect("it was just written");
+    let row = study["rows"][0]["row"].as_str().expect("the long row");
+    let row = row.replace("T_{yy}", "@rest{T_{yy}}");
+    study["rows"][0]["row"] = row.into();
+    let rest = json!({"row": REST.replace("T_{yy}", "@rest{T_{yy}}")});
+    study["rows"]
+        .as_array_mut()
+        .expect("the rows")
+        .insert(1, rest);
+    study.to_string()
+}
+
 async fn wide(cx: &mut TestAppContext) -> Desk<'_> {
-    let mut desk = Desk::open(cx, &note(), Some(&study("**No rubbing.**"))).await;
+    wide_with(cx, &study("**No rubbing.**")).await
+}
+
+async fn wide_with<'a>(cx: &'a mut TestAppContext, study: &str) -> Desk<'a> {
+    let mut desk = Desk::open(cx, &note(), Some(study)).await;
     desk.cx.simulate_resize(size(px(1300.), px(700.)));
     desk.draw();
     desk
@@ -346,23 +459,7 @@ async fn a_struck_row_that_the_page_has_cut_has_one_reason_at_a_time(cx: &mut Te
             continue;
         }
 
-        let theme = math_render::MathTheme {
-            text_color: gpui::black(),
-            font_size: 64.,
-        };
-        let ranges = terms.map(|term| {
-            let start = formula.source.find(term).expect("it is drawn");
-            start..start + term.len()
-        });
-        let pieces = math_render::cut(
-            &formula.source,
-            math_render::MathStyle::Display,
-            &theme,
-            &ranges,
-        );
-        let pieces = pieces.expect("the formula is cut");
-        let scale = desk.cx.update(|window, _| window.scale_factor());
-        let em = formula.picture.size.width / formula.width_em;
+        let places = desk.places_of(&formula, &terms);
         for term in 0..2 {
             if term > 0 {
                 desk.press("tab");
@@ -370,35 +467,157 @@ async fn a_struck_row_that_the_page_has_cut_has_one_reason_at_a_time(cx: &mut Te
             }
             assert_eq!(desk.reasons(), []);
             assert!(desk.card().is_some(), "the reason of term {term}");
-            let areas = pieces.signs.iter().filter(|sign| sign.mark == Some(term));
-            let area = areas
-                .map(|sign| sign.area)
-                .reduce(|all, area| all.union(area));
-            let area = area.expect("the term has signs");
-            let middle = formula.picture.origin
-                + point(
-                    em * ((area.left_em + area.right_em) / 2.),
-                    em * ((area.top_em + area.bottom_em) / 2.),
-                );
-            let color = desk.lit_color();
-            let lit = desk.drawn().into_iter().filter_map(|stroke| match stroke {
-                Stroke::Sign {
-                    sprite, color: is, ..
-                } if is == color => Some(sprite.place),
-                _ => None,
-            });
-            let lit = lit.collect::<Vec<_>>();
-            let [place] = lit.as_slice() else {
-                panic!("one term is lit: {lit:?}");
-            };
-            let at = place.center().map(|value| px(value / scale));
-            assert!(
-                (at.x - middle.x).abs() < px(2.) && (at.y - middle.y).abs() < px(2.),
-                "term {term}: {at:?} {middle:?}"
-            );
+            assert_eq!(desk.lit_places().len(), 1);
+            assert_near(desk.lit_places()[0], places[term]);
         }
         desk.up("space");
         desk.wait(300);
         assert!(desk.is_clear());
     }
+}
+
+/// What is left lights up at its own place in a formula that the page has cut.
+#[gpui::test]
+async fn what_is_left_lights_up_in_a_formula_that_the_page_has_cut(cx: &mut TestAppContext) {
+    let wide =
+        r"z = 1000 c + 2000 c + 3000 c + 4000 a + 100 c = r + 6000 s + 5000 s + 7000 s + 8000 s";
+    let filler = |what: &str| {
+        (0..40)
+            .map(|line| format!("More about the {what}, line {line}.\n\n"))
+            .collect::<String>()
+    };
+    let note = format!(
+        "# Tank\n\n1. **Steady.** Nothing changes with time.\n2. **Closed.** Nothing leaks.\n\n{}What comes in goes out:\n\n$$\nx = \\cancel{{4 a}} + \\cancel{{5 b}} + z\n$$\n\nPut in all of its parts:\n\n$$\n{wide}\n$$\n\nIt is over.\n\n{}",
+        filler("tank"),
+        filler("end"),
+    );
+    let study = json!({
+        "study": 1,
+        "rows": [
+            {"row": r"x = @time{\cancel{4 a}} + @leak{\cancel{5 b}} + @rest{z}"},
+            {"row": wide.replace("5000 s", "@rest{5000 s}")},
+        ],
+        "uses": [
+            {"from": "**Steady.**", "at": [{"at": "@time"}]},
+            {"from": "**Closed.**", "at": [{"at": "@leak"}]},
+        ],
+    });
+    let mut desk = Desk::open(cx, &note, Some(&study.to_string())).await;
+    desk.cx.simulate_resize(size(px(1300.), px(900.)));
+    for is_book in [false, true] {
+        desk.set_like_a_book(is_book);
+        desk.at_row_under("What comes in goes out:", 300.);
+        let editor = desk.editor.clone();
+        let formulas = desk.cx.update(|_, cx| formulas_on_page(&editor, cx));
+        let [struck, next] = formulas.as_slice() else {
+            panic!("both are in sight");
+        };
+        assert_eq!(next.source.contains(r"\\"), is_book);
+        let here = desk.places_of(struck, &["z"])[0];
+        let there = desk.places_of(next, &["5000 s"])[0];
+        desk.look();
+        desk.wait(1000);
+        assert_eq!(desk.reasons().len(), 2);
+        let lit = desk.lit_places();
+        assert_eq!(lit.len(), 2, "{is_book}: {lit:?}");
+        assert_near(lit[0], here);
+        assert_near(lit[1], there);
+        desk.up("space");
+        desk.wait(300);
+        assert!(desk.is_clear());
+    }
+}
+
+fn assert_near(is: Bounds<Pixels>, expected: Bounds<Pixels>) {
+    let near = |a: Pixels, b: Pixels| (a - b).abs() < px(3.);
+    assert!(
+        near(is.left(), expected.left())
+            && near(is.right(), expected.right())
+            && near(is.top(), expected.top())
+            && near(is.bottom(), expected.bottom()),
+        "{is:?} {expected:?}"
+    );
+}
+
+#[gpui::test]
+async fn at_last_the_term_that_is_left_lights_up_in_both_formulas(cx: &mut TestAppContext) {
+    let mut desk = wide_with(cx, &study_with_rest()).await;
+    let row = desk.at_row_under("The whole balance:", 300.);
+    let next = desk.formula_after(row);
+    desk.down("space", false);
+    desk.wait(200);
+    // It is as bright as the text all the time, and nothing is lit before the last reason is there.
+    desk.wait(400);
+    assert_eq!(desk.reasons().len(), 7);
+    assert_eq!(desk.lit_at(), []);
+    assert!(!desk.is_dimmed_at_the_end_of(next));
+    desk.wait(700);
+    let [here, there] = desk.lit_at()[..] else {
+        panic!("one term in each: {:?}", desk.lit_at());
+    };
+    assert!(row.top() < here && here < row.bottom());
+    assert!(next.top() < there && there < next.bottom());
+    assert!(!desk.is_dimmed_at_the_end_of(next));
+
+    desk.up("space");
+    desk.wait(300);
+    assert!(desk.is_clear());
+}
+
+#[gpui::test]
+async fn without_a_name_nothing_lights_up(cx: &mut TestAppContext) {
+    let mut desk = wide(cx).await;
+    let row = desk.at_row_under("The whole balance:", 300.);
+    let next = desk.formula_after(row);
+    desk.look();
+    desk.wait(700);
+    assert_eq!(desk.reasons().len(), 7);
+    assert_eq!(desk.lit_at(), []);
+    assert!(desk.is_dimmed_at_the_end_of(next));
+}
+
+#[gpui::test]
+async fn with_less_motion_what_is_left_is_lit_at_once(cx: &mut TestAppContext) {
+    let mut desk = wide_with(cx, &study_with_rest()).await;
+    desk.cx.update(|_, cx| cx.set_reduce_motion(true));
+    desk.at_row_under("The whole balance:", 300.);
+    desk.down("space", false);
+    // It comes with all of the look, in the short fade of that, and does not wait for the reasons.
+    desk.wait(200);
+    desk.wait(260);
+    let at_once = desk.lit_at();
+    assert_eq!(at_once.len(), 2);
+    desk.wait(1000);
+    assert_eq!(desk.lit_at(), at_once);
+    desk.up("space");
+    desk.wait(300);
+    assert!(desk.is_clear());
+}
+
+#[gpui::test]
+async fn a_formula_that_is_not_seen_does_not_light_up(cx: &mut TestAppContext) {
+    let mut desk = wide_with(cx, &study_with_rest()).await;
+    // Below the page.
+    let row = desk.at_row_under("The whole balance:", 580.);
+    desk.look();
+    desk.wait(700);
+    assert_eq!(desk.reasons().len(), 7);
+    let lit = desk.lit_at();
+    assert_eq!(lit.len(), 1);
+    assert!(row.top() < lit[0] && lit[0] < row.bottom());
+    desk.up("space");
+    desk.wait(300);
+
+    // Under the reasons, which hang below.
+    let row = desk.at_row_under("The whole balance:", 0.);
+    desk.look();
+    desk.wait(700);
+    assert!(
+        desk.reasons()
+            .iter()
+            .all(|reason| reason.top() > row.bottom())
+    );
+    let lit = desk.lit_at();
+    assert_eq!(lit.len(), 1);
+    assert!(row.top() < lit[0] && lit[0] < row.bottom());
 }
