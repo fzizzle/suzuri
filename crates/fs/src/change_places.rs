@@ -255,6 +255,50 @@ pub(crate) fn overwrite(path: &Path, content: &[u8]) -> io::Result<MTime> {
     Ok(MTime(file.metadata()?.modified()?))
 }
 
+/// The system gives this out only if no other program has the file open, not even to read it. Until
+/// the file is closed, whoever opens it has to wait.
+#[cfg(target_os = "linux")]
+fn lease(file: &std::fs::File) -> io::Result<()> {
+    use std::os::fd::AsRawFd as _;
+
+    const F_SETSIG: libc::c_int = 10;
+    // The signal that somebody waits. By itself it would end the program, and this one does nothing.
+    for (command, value) in [
+        (F_SETSIG, libc::SIGURG),
+        (libc::F_SETLEASE, libc::F_WRLCK as libc::c_int),
+    ] {
+        // SAFETY: The file is open, and both take a number.
+        if unsafe { libc::fcntl(file.as_raw_fd(), command, value) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+/// The text is written from its beginning into the empty file, so that half of it can be told from
+/// anything else.
+#[cfg(target_os = "linux")]
+pub(crate) fn write_again(
+    path: &Path,
+    written_at: MTime,
+    content: &[u8],
+    mtime: MTime,
+) -> io::Result<bool> {
+    let mut file = std::fs::OpenOptions::new().write(true).open(path)?;
+    lease(&file)?;
+    if file.metadata()?.modified()? != written_at.0 {
+        return Err(io::Error::other("another program has written into it"));
+    }
+    // Without this a power failure could undo the change of places and leave half a text there.
+    let folder = path.parent().ok_or(io::ErrorKind::NotFound)?;
+    std::fs::File::open(folder)?.sync_all()?;
+    file.set_len(0)?;
+    file.write_all(content)?;
+    file.set_modified(mtime.0)?;
+    file.sync_all()?;
+    Ok(true)
+}
+
 /// What is in a file and when it was written, both of the same moment.
 pub(crate) fn read_with_mtime(path: &Path) -> io::Result<(Vec<u8>, MTime)> {
     let mut file = std::fs::File::open(path)?;

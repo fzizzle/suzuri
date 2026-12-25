@@ -849,6 +849,12 @@ async fn look_at_change(
     let mut last_change = None;
     loop {
         cx.background_executor().timer(LOOK_AGAIN).await;
+        // A slow disk can take longer over it than a change from elsewhere takes to come to rest.
+        let saved = keeper.read_with(cx, |keeper, cx| {
+            let note = keeper.notes.get(&key)?.path.clone();
+            Some(kept::wait_until_saved(note, cx))
+        });
+        saved.ok()??.await;
         let (item, buffer, base, is_asked) = keeper
             .read_with(cx, |keeper, cx| {
                 let item = keeper.note_in(key, Trouble::Changed, cx)?;

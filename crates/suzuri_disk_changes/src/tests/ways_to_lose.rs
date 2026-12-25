@@ -793,6 +793,92 @@ async fn a_file_is_never_half_written(cx: &mut TestAppContext) {
     assert!(!is_told_in_any_way(&workspace, &editor, cx));
 }
 
+/// On Linux the files change places twice, so that the note keeps the date at which it was made. The
+/// page must not take that for a change from somewhere else, also when it is written on meanwhile.
+#[cfg(unix)]
+#[gpui::test]
+async fn a_page_does_not_notice_how_it_is_saved(cx: &mut TestAppContext) {
+    use std::{cell::RefCell, fs, rc::Rc};
+
+    init_test(cx);
+    cx.executor().allow_parking();
+    let folder = TempTree::new(json!({ "note.md": NOTE }));
+    let note = folder.path().join("note.md");
+    let created = || fs::metadata(&note).unwrap().created().unwrap();
+    let before = created();
+    keep_in(&folder, cx);
+    let real_fs = RealFs::new(None, cx.executor());
+    let (workspace, editor, mut cx) = open_window(real_fs, folder.path(), "note.md", cx).await;
+    let cx = &mut cx;
+    let buffer = editor.read_with(cx, |editor, cx| editor.buffer().read(cx).as_singleton());
+    let buffer = buffer.unwrap();
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    cx.update(|_, cx| {
+        let heard = heard.clone();
+        cx.subscribe(&buffer, move |_, event: &BufferEvent, _| {
+            if matches!(event, BufferEvent::Reloaded | BufferEvent::ReloadNeeded) {
+                heard.borrow_mut().push(format!("{event:?}"));
+            }
+        })
+        .detach();
+    });
+    let mut mine = "First.".to_string();
+    for letter in 'a'..='j' {
+        let word = format!("Mine {letter}.");
+        write(&editor, &mine, &word, cx);
+        mine = word;
+        for step in 0..200 {
+            wait(Duration::from_millis(100), cx);
+            pass_time(cx).await;
+            // Something more while the first is on its way to the disk.
+            if step == 11 {
+                write(&editor, "Second.", &format!("Second. And {letter}."), cx);
+            }
+            let is_saved = fs::read_to_string(&note).unwrap() == page(&editor, cx);
+            if step > 11 && is_saved && !buffer.read_with(cx, |buffer, _| buffer.is_dirty()) {
+                break;
+            }
+        }
+        // What the system reports can come late.
+        for _ in 0..10 {
+            pass_time(cx).await;
+            wait(Duration::from_millis(100), cx);
+        }
+        assert_eq!(fs::read_to_string(&note).unwrap(), page(&editor, cx));
+        assert!(!buffer.read_with(cx, |buffer, _| buffer.is_dirty() || buffer.has_conflict()));
+        assert!(!is_told_in_any_way(&workspace, &editor, cx));
+        assert_eq!(created(), before);
+    }
+    assert_eq!(*heard.borrow(), [""; 0]);
+    let names = fs::read_dir(folder.path()).unwrap();
+    assert_eq!(
+        names.count(),
+        2,
+        "the note, and the folder of kept versions"
+    );
+}
+
+/// The disk is busy, and takes long over the second half of saving. The page has gone on by then.
+#[gpui::test]
+async fn a_slow_disk_is_not_taken_for_another_program(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let cx = &mut cx;
+    fs.set_flushing_takes(Duration::from_secs(8));
+    write(&editor, "First.", "First, by hand.", cx);
+    wait(AUTOSAVE_DELAY + Duration::from_millis(100), cx);
+    let file = fs.load(PATH.as_ref()).await.unwrap();
+    assert_eq!(file, page(&editor, cx));
+    write(&editor, "by hand.", "with a pen.", cx);
+    for _ in 0..30 {
+        wait(Duration::from_secs(1), cx);
+        assert!(!is_told_in_any_way(&workspace, &editor, cx));
+    }
+    let text = NOTE.replace("First.", "First, with a pen.");
+    assert_eq!(page(&editor, cx), text);
+    assert_eq!(fs.load(PATH.as_ref()).await.unwrap(), text);
+    assert_eq!(versions(cx).await, [""; 0]);
+}
+
 /// Real files do not wait for the clock of the test.
 async fn pass_time(cx: &VisualTestContext) {
     cx.background_executor

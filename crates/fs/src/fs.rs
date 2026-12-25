@@ -178,6 +178,18 @@ pub trait Fs: Send + Sync {
     async fn change_places(&self, one: &Path, other: &Path) -> io::Result<()>;
     /// Writes over a file that is there, and flushes it to the disk.
     async fn overwrite(&self, path: &Path, content: &[u8]) -> io::Result<MTime>;
+    /// Writes `content` also into a file that has changed places, so that it can go back to its own
+    /// and keep the date at which it was made. False where that date can be passed on. An error if
+    /// another program has it open, or has written into it since `written_at`.
+    async fn write_again(
+        &self,
+        _path: &Path,
+        _written_at: MTime,
+        _content: &[u8],
+        _mtime: MTime,
+    ) -> io::Result<bool> {
+        Ok(false)
+    }
     async fn read_with_mtime(&self, path: &Path) -> io::Result<(Vec<u8>, MTime)>;
     // SUZURI: end
     async fn canonicalize(&self, path: &Path) -> Result<PathBuf>;
@@ -1230,6 +1242,18 @@ impl Fs for RealFs {
         smol::unblock(move || change_places::overwrite(&path, &content)).await
     }
 
+    #[cfg(target_os = "linux")]
+    async fn write_again(
+        &self,
+        path: &Path,
+        written_at: MTime,
+        content: &[u8],
+        mtime: MTime,
+    ) -> io::Result<bool> {
+        let (path, content) = (path.to_owned(), content.to_owned());
+        smol::unblock(move || change_places::write_again(&path, written_at, &content, mtime)).await
+    }
+
     async fn read_with_mtime(&self, path: &Path) -> io::Result<(Vec<u8>, MTime)> {
         let path = path.to_owned();
         smol::unblock(move || change_places::read_with_mtime(&path)).await
@@ -1682,6 +1706,7 @@ struct FakeFsState {
     file_lock_waiters: Vec<futures::channel::oneshot::Sender<()>>,
     cannot_change_places: bool, // SUZURI
     is_full: bool,              // SUZURI
+    flushing_takes: Duration,   // SUZURI
 }
 
 #[cfg(feature = "test-support")]
@@ -2190,8 +2215,9 @@ impl FakeFs {
             case_sensitive: true,
             file_locks: Default::default(),
             file_lock_waiters: Vec::new(),
-            cannot_change_places: false, // SUZURI
-            is_full: false,              // SUZURI
+            cannot_change_places: false,    // SUZURI
+            is_full: false,                 // SUZURI
+            flushing_takes: Duration::ZERO, // SUZURI
         }));
         let native_watcher = fs_watcher::OsWatcher::with_backend(
             fs_watcher::OsWatcherKind::Native,
@@ -2349,6 +2375,11 @@ impl FakeFs {
     /// Nothing can be written then.
     pub fn set_full(&self, is_full: bool) {
         self.state.lock().is_full = is_full;
+    }
+
+    /// Of the second writing, when a note is saved.
+    pub fn set_flushing_takes(&self, flushing_takes: Duration) {
+        self.state.lock().flushing_takes = flushing_takes;
     }
 
     fn write_unless_full(&self, path: &Path, content: &[u8]) -> io::Result<()> {
@@ -3754,6 +3785,34 @@ impl Fs for FakeFs {
         self.mtime_of(&path)?;
         self.write_unless_full(&path, content)?;
         self.mtime_of(&path)
+    }
+
+    async fn write_again(
+        &self,
+        path: &Path,
+        written_at: MTime,
+        content: &[u8],
+        mtime: MTime,
+    ) -> io::Result<bool> {
+        self.simulate_random_delay().await;
+        let path = normalize_path(path);
+        if self.mtime_of(&path)? != written_at {
+            return Err(io::Error::other("another program has written into it"));
+        }
+        self.write_file_internal(&path, Vec::new(), false)
+            .map_err(not_found)?;
+        for part in [&content[..content.len() / 2], content] {
+            self.simulate_random_delay().await;
+            self.write_unless_full(&path, part)?;
+        }
+        if let FakeFsEntry::File { mtime: time, .. } =
+            self.state.lock().entry(&path).map_err(not_found)?
+        {
+            *time = mtime;
+        }
+        let flushing_takes = self.state.lock().flushing_takes;
+        self.executor.timer(flushing_takes).await;
+        Ok(true)
     }
 
     async fn read_with_mtime(&self, path: &Path) -> io::Result<(Vec<u8>, MTime)> {

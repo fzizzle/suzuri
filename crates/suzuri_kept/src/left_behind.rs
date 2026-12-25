@@ -44,7 +44,8 @@ async fn clean_folder(
             continue;
         };
         let path = folder.join(name);
-        if hash(&fs.load_bytes(&path).await?) == expected {
+        let text = fs.load_bytes(&path).await?;
+        if hash(&text) == expected {
             // The text that a new one took the place of, as it was meant.
             remove(fs, &path).await?;
             continue;
@@ -52,9 +53,24 @@ async fn clean_folder(
         let note = names.iter().find(|name| hash(name.as_bytes()) == of_note);
         // Of a note that is gone too, it can be all there is.
         let note = note.map_or_else(|| folder.join("a note.md"), |note| folder.join(note));
+        if is_begun(fs, store, &text, &note).await? {
+            remove(fs, &path).await?;
+            continue;
+        }
         look_at(fs, store, &path, &note).await?;
     }
     Ok(())
+}
+
+/// Whether it is the beginning of the text that was saved last, which was to go into this file too.
+async fn is_begun(fs: &dyn Fs, store: &Store, text: &[u8], note: &Path) -> Result<bool> {
+    // After a power failure a file can have its length and not its end.
+    let end = text.iter().rposition(|byte| *byte != 0);
+    let text = &text[..end.map_or(0, |end| end + 1)];
+    let of_page = text.iter().copied().filter(|byte| *byte != b'\r');
+    let seen = store.seen(fs, note, "file").await?.unwrap_or_default();
+    Ok(seen.as_bytes().starts_with(&of_page.collect::<Vec<_>>())
+        || fs.is_file(note).await && fs.load_bytes(note).await?.starts_with(text))
 }
 
 async fn look_at(fs: &dyn Fs, store: &Store, left: &Path, note: &Path) -> Result<()> {

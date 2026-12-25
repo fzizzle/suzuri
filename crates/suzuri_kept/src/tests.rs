@@ -1,11 +1,14 @@
 use super::*;
-use crate::left_behind::clean;
+use crate::{left_behind::clean, store::hash};
 use encoding_rs::UTF_8;
 use fs::{FakeFs, Fs};
 use futures::FutureExt as _;
 use gpui::{BackgroundExecutor, TestAppContext};
 use serde_json::json;
-use std::{path::Path, time::SystemTime};
+use std::{
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
 use text::LineEnding;
 
 const NOTE: &str = "/notes/note.md";
@@ -269,6 +272,188 @@ async fn it_is_known_who_wrote_a_paragraph(cx: &mut TestAppContext) {
     assert!(change(THE_OTHER_NAME, without, &new).await);
 }
 
+/// What is in the file beside the note, if there is one.
+fn beside(fs: &FakeFs) -> Option<(PathBuf, String)> {
+    let mut files = fs.files().into_iter();
+    let path = files.find(|path| path.starts_with("/notes") && path != Path::new(NOTE))?;
+    let text = text_of(fs, &path);
+    Some((path, text))
+}
+
+/// Saves the page, and calls `between` after so many of the smallest steps. None if it was saved
+/// before that.
+async fn save_with(
+    fs: &FakeFs,
+    executor: &BackgroundExecutor,
+    steps: usize,
+    between: impl AsyncFnOnce(),
+) -> Option<anyhow::Result<Saved>> {
+    let mut saving = save_page(fs, executor, Some(OLD)).boxed_local();
+    for _ in 0..steps {
+        if futures::poll!(saving.as_mut()).is_ready() {
+            return None;
+        }
+    }
+    between().await;
+    Some(saving.await)
+}
+
+/// Another program writes its version into the note after any step. It is in the file in the end, or
+/// kept, and the text of the page is in the file or the page still has to save it.
+#[gpui::test]
+async fn another_program_may_write_after_every_step(cx: &mut TestAppContext) {
+    let (mut over_ours, mut is_over) = (0, false);
+    let executor = cx.executor();
+    for steps in 0..STEPS {
+        let fs = disk(cx, OLD).await;
+        let mut had_ours = false;
+        let saved = save_with(&fs, &executor, steps, async || {
+            had_ours = text_of(&fs, NOTE.as_ref()) == OURS;
+            fs.insert_file(NOTE, THEIRS.as_bytes().to_vec()).await;
+        });
+        let Some(saved) = saved.await else {
+            is_over = true;
+            continue;
+        };
+        let (text, kept) = (text_of(&fs, NOTE.as_ref()), kept_texts(&fs));
+        assert_eq!(files_beside(&fs), 0);
+        if text == THEIRS {
+            assert_eq!(kept, [""; 0]);
+            assert!(had_ours && saved.unwrap().kept.is_none());
+        } else {
+            assert_eq!((text.as_str(), kept), (OURS, vec![THEIRS.to_string()]));
+            assert!(saved.unwrap().kept.is_some(), "it is told");
+            over_ours += usize::from(had_ours);
+        }
+    }
+    assert!(is_over, "more steps are needed");
+    assert!(over_ours > 0, "it never came before the second change");
+}
+
+/// The other version cannot be kept then, so it goes back into the note, and the page must not
+/// believe that its text is there.
+#[gpui::test]
+async fn a_full_disk_when_another_version_comes_out(cx: &mut TestAppContext) {
+    let mut failed_after_it_was_saved = 0;
+    let executor = cx.executor();
+    for steps in 0..STEPS {
+        let fs = disk(cx, OLD).await;
+        let mut had_ours = false;
+        let saved = save_with(&fs, &executor, steps, async || {
+            had_ours = text_of(&fs, NOTE.as_ref()) == OURS;
+            fs.insert_file(NOTE, THEIRS.as_bytes().to_vec()).await;
+            fs.set_full(true);
+        });
+        let Some(saved) = saved.await else {
+            continue;
+        };
+        assert_eq!(text_of(&fs, NOTE.as_ref()), THEIRS, "after {steps} steps");
+        assert_eq!(kept_texts(&fs), [""; 0]);
+        assert_eq!(files_beside(&fs), 0);
+        if had_ours && let Err(error) = saved {
+            assert!(format!("{error:#}").contains("could not be kept"));
+            failed_after_it_was_saved += 1;
+        }
+    }
+    assert!(failed_after_it_was_saved > 0);
+}
+
+/// The note has its old text and is not saved, or the new one and is.
+#[gpui::test]
+async fn the_disk_may_be_full_after_every_step(cx: &mut TestAppContext) {
+    let mut stopped_in_the_first_file = 0;
+    let executor = cx.executor();
+    for steps in 0..STEPS {
+        let fs = disk(cx, OLD).await;
+        let saved = save_with(&fs, &executor, steps, async || {
+            let is_begun = beside(&fs)
+                .is_some_and(|(_, text)| text.len() < OURS.len() && OURS.starts_with(&text));
+            if is_begun && text_of(&fs, NOTE.as_ref()) == OURS {
+                stopped_in_the_first_file += 1;
+            }
+            fs.set_full(true);
+        });
+        let Some(saved) = saved.await else {
+            continue;
+        };
+        let expected = if saved.is_ok() { OURS } else { OLD };
+        assert_eq!(text_of(&fs, NOTE.as_ref()), expected);
+        assert_eq!(kept_texts(&fs), [""; 0]);
+        assert_eq!(files_beside(&fs), 0);
+    }
+    assert!(stopped_in_the_first_file > 0);
+}
+
+/// A program that has the first file open can write on in it when it has been looked at.
+#[gpui::test]
+async fn what_is_written_into_the_first_file_is_kept(cx: &mut TestAppContext) {
+    let mut written = 0;
+    let executor = cx.executor();
+    for steps in 0..STEPS {
+        let fs = disk(cx, OLD).await;
+        let mut is_looked_at = false;
+        let saved = save_with(&fs, &executor, steps, async || {
+            let store = Store::new(STORE.into());
+            let seen = store.seen(fs.as_ref(), NOTE.as_ref(), "file");
+            if let Some((path, text)) = beside(&fs)
+                && text == OLD
+                && seen.await.unwrap().as_deref() == Some(OURS)
+            {
+                is_looked_at = true;
+                fs.insert_file(path, THEIRS.as_bytes().to_vec()).await;
+            }
+        });
+        if saved.await.is_some() && is_looked_at {
+            written += 1;
+            assert_eq!(text_of(&fs, NOTE.as_ref()), OURS);
+            assert_eq!(kept_texts(&fs), [THEIRS]);
+            assert_eq!(files_beside(&fs), 0);
+        }
+    }
+    assert!(written > 0);
+}
+
+/// What was noted down last is not flushed, so after a power failure it can be the text before. Then
+/// only the note itself tells whose the half of a text beside it is. It was flushed with its folder
+/// before that was begun.
+#[gpui::test]
+async fn half_a_text_is_known_after_a_power_failure(cx: &mut TestAppContext) {
+    let expected = hash(OLD.as_bytes());
+    let label = format!("{}-{expected}", hash(b"note.md"));
+    let half = &OURS.as_bytes()[..14];
+    let without_its_end = [half, &[0; 9]].concat();
+    for (note, seen, left, is_kept) in [
+        (OURS, OLD, half, false),
+        (OURS, OLD, without_its_end.as_slice(), false),
+        (OURS, OLD, b"", false),
+        (OURS, OLD, OURS.as_bytes(), false),
+        // Changed by another program before the next start.
+        (THEIRS, OURS, half, false),
+        (THEIRS, OURS, without_its_end.as_slice(), false),
+        // Nobody can know it now, so it is not thrown away.
+        (THEIRS, OLD, half, true),
+        (OURS, OLD, b"# Beam\n\nFirst, by others.\n", true),
+    ] {
+        let fs = disk(cx, note).await;
+        let store = Store::new(STORE.into());
+        store
+            .note_folder(fs.as_ref(), "/notes".as_ref())
+            .await
+            .unwrap();
+        store
+            .remember(fs.as_ref(), NOTE.as_ref(), seen)
+            .await
+            .unwrap();
+        let path = fs::path_beside(NOTE.as_ref(), &label);
+        fs.insert_file(path, left.to_vec()).await;
+        clean(fs.as_ref(), &store, |_| false).await.unwrap();
+        assert_eq!(text_of(&fs, NOTE.as_ref()), note);
+        assert_eq!(files_beside(&fs), 0);
+        let left = String::from_utf8_lossy(left).into_owned();
+        assert_eq!(kept_texts(&fs), Vec::from_iter(is_kept.then_some(left)));
+    }
+}
+
 /// The program may stop between any two steps. Before the next start there is an old version in the
 /// file or a new one, and after it nothing is lost and nothing is left beside the note.
 #[gpui::test]
@@ -276,6 +461,7 @@ async fn it_may_stop_at_every_step(cx: &mut TestAppContext) {
     for cannot_change_places in [false, true] {
         for there in [OLD, THEIRS] {
             let mut ended_after = None;
+            let mut halves = 0;
             for steps in 0..STEPS {
                 let fs = disk(cx, there).await;
                 fs.set_cannot_change_places(cannot_change_places);
@@ -291,6 +477,15 @@ async fn it_may_stop_at_every_step(cx: &mut TestAppContext) {
 
                 let text = text_of(&fs, NOTE.as_ref());
                 assert!(text == there || text == OURS, "{text:?}");
+                let half = beside(&fs).filter(|(_, left)| text == OURS && left.len() < OLD.len());
+                halves += usize::from(half.is_some());
+                // The next start can be later than the next change from elsewhere.
+                let text = if half.is_some() && steps % 2 == 0 {
+                    fs.insert_file(NOTE, OLD.as_bytes().to_vec()).await;
+                    OLD.to_string()
+                } else {
+                    text
+                };
                 let store = Store::new(STORE.into());
                 clean(fs.as_ref(), &store, |_| false).await.unwrap();
                 assert_eq!(text_of(&fs, NOTE.as_ref()), text);
@@ -303,8 +498,13 @@ async fn it_may_stop_at_every_step(cx: &mut TestAppContext) {
                     );
                     let told = store.all_untold(fs.as_ref()).await.unwrap();
                     assert_eq!(told.len(), kept.len());
+                } else {
+                    let is_whole = |kept: &String| kept == OLD || kept == OURS;
+                    assert!(kept.iter().all(is_whole), "after {steps} steps: {kept:?}");
+                    assert!(half.is_none() || kept.is_empty());
                 }
             }
+            assert_eq!(halves > 0, there == OLD && !cannot_change_places);
             assert!(ended_after.is_some(), "more steps are needed");
         }
     }
@@ -420,7 +620,6 @@ mod on_disk {
     use rustix::fs::{XattrFlags, getxattr, setxattr};
     use std::{
         os::unix::fs::{MetadataExt as _, PermissionsExt as _},
-        path::PathBuf,
         sync::atomic::{AtomicBool, Ordering},
     };
 
@@ -481,13 +680,14 @@ mod on_disk {
         assert_eq!(read(&note), OURS);
         assert_eq!(disk.names(), ["note.md"]);
         let after = std::fs::metadata(&note).unwrap();
-        assert_ne!(after.ino(), before.ino(), "the files changed places");
+        // On Linux the date cannot be passed on, so it is the first file again.
+        assert_eq!(after.ino() == before.ino(), cfg!(target_os = "linux"));
+        assert_eq!(after.nlink(), 1);
+        assert_eq!(after.created().unwrap(), before.created().unwrap());
         assert_eq!(after.mode(), before.mode());
         assert_eq!((after.uid(), after.gid()), (before.uid(), before.gid()));
         assert_eq!(after.modified().unwrap(), saved.mtime.timestamp_for_user());
         assert!(after.modified().unwrap() >= before.modified().unwrap());
-        #[cfg(target_os = "macos")]
-        assert_eq!(after.created().unwrap(), before.created().unwrap());
         if has_attributes {
             let mut value = [0; 8];
             let length = getxattr(&note, "user.of_another_program", &mut value[..]).unwrap();
@@ -500,7 +700,10 @@ mod on_disk {
         let disk = Disk::new(cx);
         let link = disk.folder.path().join("link.md");
         std::os::unix::fs::symlink("notes/note.md", &link).unwrap();
+        let created = || std::fs::metadata(disk.note()).unwrap().created().unwrap();
+        let before = created();
         disk.save(&link, OURS, OLD).await.unwrap();
+        assert_eq!(created(), before);
         assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
         assert_eq!(read(disk.note()), OURS);
     }
@@ -518,6 +721,52 @@ mod on_disk {
             let mode = std::fs::metadata(folder).unwrap().mode();
             assert_eq!(mode & 0o777, 0o700, "{folder:?}");
         }
+    }
+
+    /// Whoever reads the note at this moment, as a sync program does, is to read one text to its end.
+    #[gpui::test]
+    async fn a_file_that_is_open_elsewhere_stays_as_it_is(cx: &mut TestAppContext) {
+        use std::io::{Read as _, Write as _};
+
+        let disk = Disk::new(cx);
+        let created = || std::fs::metadata(disk.note()).unwrap().created().unwrap();
+        let before = created();
+        let mut old = OLD.to_string();
+        for (round, writes) in [false, true, false].into_iter().enumerate() {
+            let mut options = std::fs::File::options();
+            let mut open = options.read(true).append(writes).open(disk.note()).unwrap();
+            let ours = format!("{OURS}\nRound {round}.\n");
+            disk.save(&disk.note(), &ours, &old).await.unwrap();
+            assert_eq!(read(disk.note()), ours);
+            assert_eq!(disk.names(), ["note.md"]);
+            if writes {
+                open.write_all(b"More.\n").unwrap();
+                assert_eq!(read(disk.note()), ours, "not in the middle of the new text");
+            } else {
+                let mut text = String::new();
+                open.read_to_string(&mut text).unwrap();
+                assert_eq!(text, old);
+            }
+            old = ours;
+        }
+        assert_eq!(created() == before, cfg!(target_os = "macos"));
+        let last = created();
+        disk.save(&disk.note(), OURS, &old).await.unwrap();
+        assert_eq!(created(), last, "closed again");
+    }
+
+    /// Another program can still have such a file open, and would write on in the middle of the note.
+    #[gpui::test]
+    async fn a_file_with_another_version_does_not_come_back(cx: &mut TestAppContext) {
+        let disk = Disk::new(cx);
+        std::fs::write(disk.note(), THEIRS).unwrap();
+        let inode = || std::fs::metadata(disk.note()).unwrap().ino();
+        let before = inode();
+        let saved = disk.save(&disk.note(), OURS, OLD).await.unwrap();
+        assert_eq!(read(saved.kept.unwrap().path), THEIRS);
+        assert_eq!(read(disk.note()), OURS);
+        assert_ne!(inode(), before);
+        assert_eq!(disk.names(), ["note.md"]);
     }
 
     /// The second name of a file would go on having the old text.
@@ -583,7 +832,7 @@ mod on_disk {
         let text = |round: usize| format!("Round {round}.\n\n{}", paragraph.repeat(1300));
         let mut before = Vec::new();
         let mut now = Vec::new();
-        for round in 1..100 {
+        for round in 1..=200 {
             let started = std::time::Instant::now();
             let rope = text(round).as_str().into();
             let saved = disk.fs.save(&disk.note(), &rope, LineEnding::Unix).await;
@@ -599,10 +848,11 @@ mod on_disk {
         for (name, mut times) in [("before", before), ("now", now)] {
             times.sort();
             println!(
-                "{} letters, {name}: half of them under {:?}, 95 of 100 under {:?}",
+                "{} letters, {name}: half of them under {:?}, 95 of 100 under {:?}, all under {:?}",
                 text(1).len(),
                 times[times.len() / 2],
-                times[times.len() * 95 / 100]
+                times[times.len() * 95 / 100],
+                times[times.len() - 1]
             );
         }
     }
