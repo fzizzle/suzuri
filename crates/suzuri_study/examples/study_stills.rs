@@ -4,7 +4,8 @@
 //!
 //! `cargo run -p suzuri_study --example study_stills -- FOLDER`, from inside the checkout, which
 //! it reads the assets from. With `STILLS_BOOK=1` it draws a derivation that is set like a page of
-//! a book instead. `STILLS_WIDTH` is the width of the window.
+//! a book instead, and a step whose reason is out of sight. `STILLS_WIDTH` is the width of the
+//! window, and `STILLS_THEME` is `night` or `day` for only one of them.
 
 #[cfg(target_os = "linux")]
 fn main() -> anyhow::Result<()> {
@@ -218,9 +219,34 @@ That is enough for the garden.
         {"row": "@1{q} = @4{r} + @5{26000 s} \\tag{3}", "why": "they can be taken together"}
     ]}"#;
 
+    /// Two rows whose reason stands after `DAYS` more lines, which is below the window.
+    const FAR: &str = r"# A tank that leaks
+
+What stays in the tank is what came in without what went out.
+
+$$
+\begin{aligned}
+q - a &= \frac{b}{2} \\
+q &= \frac{b}{2} + a
+\end{aligned}
+$$
+
+";
+    const DAYS: usize = 60;
+    const FAR_END: &str = "Carry $a$ across to the other side.\n";
+
+    const FAR_STUDY: &str = r#"{"study": 1, "rows": [
+        {"row": "\\begin{aligned} @1{q} - @2{a} &= @3{\\frac{b}{2}}"},
+        {"row": "@1{q} &= @3{\\frac{b}{2}} + @2{a} \\end{aligned}", "why": "carry $a$ across to the other side", "under": 2}
+    ]}"#;
+
+    const FAR_LOOKS: [Look; 1] = [("far", 0, &[(700, false), (1900, false)])];
+
+    type Look = (&'static str, usize, &'static [(u64, bool)]);
+
     /// Which formula of the note is looked at, and the milliseconds after the look opened. Tab is
     /// pressed where it says so.
-    const BOOK_LOOKS: [(&str, usize, &[(u64, bool)]); 3] = [
+    const BOOK_LOOKS: [Look; 3] = [
         (
             "to-cut",
             1,
@@ -287,9 +313,25 @@ That is enough for the garden.
             .and_then(|width| width.parse().ok())
             .unwrap_or(1180.);
         let is_book = std::env::var_os("STILLS_BOOK").is_some();
+        let only = std::env::var("STILLS_THEME").ok();
         for (theme, file) in [("Suzuri Dark", "night"), ("Suzuri Light", "day")] {
+            if only.as_ref().is_some_and(|only| only != file) {
+                continue;
+            }
             if is_book {
-                Desk::open(theme, width, BOOK, BOOK_STUDY, &folder)?.book(&folder, file)?;
+                let mut desk = Desk::open(theme, width, BOOK, BOOK_STUDY, &folder)?;
+                desk.shot()?.save(folder.join(format!("{file}-page.png")))?;
+                desk.book(&BOOK_LOOKS, &folder, file)?;
+                let days = (1..=DAYS)
+                    .map(|day| {
+                        format!(
+                            "On day {day} the level was read in the morning, at noon and in the evening, as on every other day of the month.\n\n"
+                        )
+                    })
+                    .collect::<String>();
+                let far = format!("{FAR}{days}{FAR_END}");
+                let mut desk = Desk::open(theme, width, &far, FAR_STUDY, &folder)?;
+                desk.book(&FAR_LOOKS, &folder, file)?;
                 continue;
             }
             let mut desk = Desk::open(theme, width, NOTE, STUDY, &folder)?;
@@ -471,18 +513,18 @@ That is enough for the garden.
             })
         }
 
-        /// The whole window with the page set like a book, and with a look at its formulas.
-        fn book(&mut self, folder: &Path, theme: &str) -> Result<()> {
-            let page = self.shot()?;
-            page.save(folder.join(format!("{theme}-page.png")))?;
-            for (name, formula, times) in BOOK_LOOKS {
+        /// The whole window with a look at some of its formulas.
+        fn book(&mut self, looks: &[Look], folder: &Path, theme: &str) -> Result<()> {
+            for &(name, formula, times) in looks {
                 let formulas = self.formulas();
                 let drawn = formulas
                     .get(formula)
                     .with_context(|| format!("{} formulas are in sight", formulas.len()))?;
+                // The last of its rows.
+                let height = drawn.picture.size.height;
                 self.send(
                     MouseMoveEvent {
-                        position: drawn.picture.center(),
+                        position: drawn.picture.center() + point(px(0.), height / 4.),
                         pressed_button: None,
                         modifiers: Default::default(),
                     }
