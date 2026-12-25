@@ -1004,6 +1004,7 @@ fn attach_live_preview(
         math_keys: HashSet::default(),
         math_line_styles: BTreeMap::new(),
         reveal_requires_focus: callout.is_some(),
+        version_of: None,
         focused: false,
         focus_awaits_mouse_up: false,
         question_strip: Default::default(),
@@ -1125,6 +1126,8 @@ struct LivePreviewAddon {
     /// source only while `focused`, so the editor reads as a rendered
     /// document until it is clicked into.
     reveal_requires_focus: bool,
+    /// The note that this editor shows an older version of. See [`show_version_of`].
+    version_of: Option<PathBuf>,
     /// Tracked from the editor's focus events, and only while
     /// `reveal_requires_focus` is set.
     focused: bool,
@@ -1752,7 +1755,9 @@ impl InlineMarker {
     /// the rest of the line rendered.
     fn reveal_span(&self) -> &Range<Anchor> {
         match &self.kind {
-            InlineKind::Hide { reveal_span } => reveal_span,
+            InlineKind::Hide { reveal_span } | InlineKind::LineBreak { reveal_span, .. } => {
+                reveal_span
+            }
             // Math reveals when the selection touches the formula, so putting
             // the cursor in it hands back the LaTeX to edit.
             InlineKind::Bullet
@@ -1774,6 +1779,15 @@ enum InlineKind {
         /// The whole construct (e.g. `**bold**` including delimiters); the
         /// marker reveals when the selection touches this span.
         reveal_span: Range<Anchor>,
+    },
+    /// `<br>` and the space after it, which ends its row. See `line_break`.
+    LineBreak {
+        /// The line of the file: the mark shows while that one is edited.
+        reveal_span: Range<Anchor>,
+        /// Its `>`, which ends the row where the mark shows.
+        close: Range<Anchor>,
+        /// Not where the line of the file ends right after it anyway.
+        breaks: bool,
     },
     /// An unordered list marker, rendered as a bullet glyph.
     Bullet,
@@ -2333,6 +2347,15 @@ pub fn reveal_source_only_while_focused(
     });
 }
 
+/// Draws an older version of `note` as the note is drawn, in an editor that takes no writing.
+/// Its pictures and links are those of the note, and no source opens at the cursor.
+pub fn show_version_of(editor: &mut Editor, note: PathBuf, cx: &mut Context<Editor>) {
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.version_of = Some(note);
+    }
+    recompute(editor, cx);
+}
+
 fn is_enabled(addon: &LivePreviewAddon, cx: &App) -> bool {
     addon
         .enabled_override
@@ -2347,7 +2370,9 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
     // A callout's body is a read-only copy of part of the note, and drawing
     // it rendered is all it is for. A note whose file cannot be written is drawn as well, as
     // the copy of somebody else's note is not.
-    let renders = addon.callout.is_some() || editor.capability(cx) != Capability::ReadOnly;
+    let renders = addon.callout.is_some()
+        || addon.version_of.is_some()
+        || editor.capability(cx) != Capability::ReadOnly;
     let is_callout_body = addon.callout.is_some();
     let outer_definitions = addon
         .callout
@@ -3089,6 +3114,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             continue;
         }
         if reveal.reveals_inline(index) {
+            concealments.extend(line_break::shown(marker, look));
             inline_math.extend(math_rows::InlineMath::shown_as_source(marker));
             continue;
         }
@@ -3843,6 +3869,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                                     space_before,
                                     space_after,
                                 },
+                                CellSegment::Break => CellPiece::Break,
                                 CellSegment::Math(source) => {
                                     let key = MathKey {
                                         source: SharedString::from(source.to_string()),
@@ -4955,6 +4982,8 @@ enum MathEntry {
         /// disagree. Kept whatever the setting says, so that turning the
         /// number check on needs no new render.
         number_mismatch: Option<SharedString>,
+        /// Names its commands that are not known here, which stand in it in code letters.
+        unknown: Option<SharedString>,
         /// Where its rows are, if they can be told.
         rows: Arc<[RowPlace]>,
         /// Where its first row has its baseline and its equals signs.
@@ -5136,6 +5165,8 @@ fn render_math_entry(key: &MathKey) -> MathEntry {
     };
     match math_render::render_to_svg(&key.source, key.style, &theme) {
         Ok(rendered) => MathEntry::Ready {
+            unknown: (!rendered.unknown.is_empty())
+                .then(|| format!("Not known here: {}", rendered.unknown.join(", ")).into()),
             baseline_fraction: rendered.baseline_fraction(),
             width_em: rendered.width_em,
             height_em: rendered.height_em + rendered.depth_em,
@@ -5441,7 +5472,9 @@ fn fold_placeholder(
     // default placeholder text, whose visual is replaced by the rendered
     // element at its measured width.
     let collapsed_text = match &marker.kind {
-        InlineKind::Hide { .. } => Some(SharedString::new_static("")),
+        InlineKind::Hide { .. } | InlineKind::LineBreak { .. } => {
+            Some(SharedString::new_static(""))
+        }
         // The label stands in for the link in the display text, so soft
         // wrapping and the cursor's column math see the width that is drawn.
         InlineKind::Link { label, .. } => Some(placeholder_display_text(label)),
@@ -5451,8 +5484,13 @@ fn fold_placeholder(
         | InlineKind::Footnote { .. }
         | InlineKind::Math { .. } => None,
     };
+    if let InlineKind::LineBreak { breaks, .. } = marker.kind {
+        return line_break::hidden_placeholder(breaks);
+    }
     let render: Arc<dyn Send + Sync + Fn(_, _, &mut App) -> gpui::AnyElement> = match &marker.kind {
-        InlineKind::Hide { .. } => Arc::new(|_, _, _| Empty.into_any_element()),
+        InlineKind::Hide { .. } | InlineKind::LineBreak { .. } => {
+            Arc::new(|_, _, _| Empty.into_any_element())
+        }
         InlineKind::Bullet => Arc::new(|_, _, _| {
             at_editor_font_size(|font_size, cx| {
                 div()
@@ -5573,7 +5611,7 @@ fn fold_placeholder(
             let source = source.clone();
             let style = *style;
             let range = marker.range.clone();
-            Arc::new(move |fold_id, _, cx| {
+            Arc::new(move |fold_id: editor::display_map::FoldId, _, cx| {
                 let source = source.clone();
                 let editor = editor.clone();
                 let range = range.clone();
@@ -5595,6 +5633,7 @@ fn fold_placeholder(
                             width_em,
                             height_em,
                             number_mismatch,
+                            unknown,
                             ..
                         }) => {
                             let layout = InlineMathLayout::new(
@@ -5625,6 +5664,11 @@ fn fold_placeholder(
                                         .h(layout.height)
                                         .w(layout.width),
                                 )
+                                .children(number_check::unknown_word(
+                                    fold_id.clone(),
+                                    unknown.as_ref().filter(|_| !is_read),
+                                    layout.pad_top + layout.height,
+                                ))
                                 .children(number_check::mismatch_line(
                                     fold_id,
                                     number_mismatch.as_ref().filter(|_| !is_read),
@@ -5693,6 +5737,8 @@ fn hidden_placeholder() -> FoldPlaceholder {
 fn marker_content_key(kind: &InlineKind) -> u64 {
     match kind {
         InlineKind::Hide { .. } => 0,
+        InlineKind::LineBreak { breaks: true, .. } => line_break::BREAKS_CONTENT_KEY,
+        InlineKind::LineBreak { breaks: false, .. } => line_break::HIDDEN_CONTENT_KEY,
         InlineKind::Bullet => 1,
         InlineKind::Checkbox { checked, .. } => 2 + u64::from(*checked),
         // The label is what the placeholder draws, so a `[^1]` edited into
@@ -5776,6 +5822,12 @@ fn buffer_base_directory(editor: &Editor, cx: &App) -> Option<PathBuf> {
         .and_then(|addon| addon.callout.as_ref())
     {
         return callout.base_directory.clone();
+    }
+    if let Some(note) = editor
+        .addon::<LivePreviewAddon>()
+        .and_then(|addon| addon.version_of.as_deref())
+    {
+        return note.parent().map(Path::to_path_buf);
     }
     let buffer = editor.buffer().read(cx).as_singleton()?;
     let file = buffer.read(cx).file()?;
@@ -7504,6 +7556,8 @@ enum CellSegment<'a> {
         space_after: bool,
     },
     Math(&'a str),
+    /// A `<br>`, where the cell has formulas: its pieces stand side by side.
+    Break,
 }
 
 /// Splits a cell's text around its `$...$` and `\(...\)` formulas, with the
@@ -7655,14 +7709,30 @@ fn closes_before_digit(text: &str, close_end: usize) -> bool {
         .is_some_and(|character| character.is_ascii_digit())
 }
 
+/// A run of text between two formulas, cut at its breaks.
 fn push_cell_text<'a>(segments: &mut Vec<CellSegment<'a>>, text: &'a str) {
+    let mut from = 0;
+    for mark in line_break::marks_in(text) {
+        push_cell_run(segments, &text[from..mark.start]);
+        // A break takes the space beside it.
+        if let Some(CellSegment::Text { space_after, .. }) = segments.last_mut() {
+            *space_after = false;
+        }
+        segments.push(CellSegment::Break);
+        from = mark.end;
+    }
+    push_cell_run(segments, &text[from..]);
+}
+
+fn push_cell_run<'a>(segments: &mut Vec<CellSegment<'a>>, text: &'a str) {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return;
     }
+    let is_after_break = matches!(segments.last(), Some(CellSegment::Break));
     segments.push(CellSegment::Text {
         text: trimmed,
-        space_before: text.starts_with(char::is_whitespace),
+        space_before: !is_after_break && text.starts_with(char::is_whitespace),
         space_after: text.ends_with(char::is_whitespace),
     });
 }
@@ -7701,6 +7771,8 @@ enum CellPiece {
         space_after: bool,
     },
     Math(MathKey),
+    /// What follows begins a new line.
+    Break,
 }
 
 fn render_cell_pieces(
@@ -7724,6 +7796,7 @@ fn render_cell_pieces(
             .child(markdown_element(markdown))
             .into_any_element();
     }
+    let has_breaks = pieces.iter().any(|piece| matches!(piece, CellPiece::Break));
     h_flex()
         .min_w_0()
         .flex_wrap()
@@ -7734,7 +7807,17 @@ fn render_cell_pieces(
             _ => this,
         })
         .children(pieces.iter().enumerate().map(|(index, piece)| {
-            match piece {
+            let begins_line = index
+                .checked_sub(1)
+                .and_then(|before| pieces.get(before))
+                .is_none_or(|before| matches!(before, CellPiece::Break));
+            let element = match piece {
+                // As wide as the cell, it takes a row of the pieces to itself, and what follows
+                // goes below. One at the start or after another one is an empty line.
+                CellPiece::Break => div()
+                    .w_full()
+                    .when(begins_line, |this| this.child(" "))
+                    .into_any_element(),
                 CellPiece::Text {
                     markdown,
                     space_before,
@@ -7771,6 +7854,7 @@ fn render_cell_pieces(
                                 width_em,
                                 height_em,
                                 number_mismatch,
+                                unknown,
                                 ..
                             }) => {
                                 let line_id = ElementId::Name(piece_id.clone());
@@ -7814,6 +7898,11 @@ fn render_cell_pieces(
                                             .h(layout.height)
                                             .w(layout.width),
                                     )
+                                    .children(number_check::unknown_word(
+                                        line_id.clone(),
+                                        unknown.as_ref().filter(|_| !look.is_reading()),
+                                        layout.pad_top + layout.height,
+                                    ))
                                     .children(number_check::mismatch_line(
                                         line_id,
                                         number_mismatch.as_ref(),
@@ -7834,7 +7923,25 @@ fn render_cell_pieces(
                     })
                     .into_any_element()
                 }
+            };
+            // A formula is less tall than a line of text. Where a cell has more lines than one,
+            // what begins a line goes with a sign that takes no width, as one item, so that
+            // the line is as tall as one of text.
+            if !has_breaks || !begins_line || matches!(piece, CellPiece::Break) {
+                return element;
             }
+            h_flex()
+                .min_w_0()
+                .child(
+                    div()
+                        .flex_none()
+                        .w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .child("\u{200b}"),
+                )
+                .child(element)
+                .into_any_element()
         }))
         .into_any_element()
 }
@@ -11338,6 +11445,7 @@ fn render_math_block(
                 width_em,
                 height_em,
                 number_mismatch,
+                unknown,
                 numbers,
                 ..
             }) if !held => {
@@ -11375,6 +11483,11 @@ fn render_math_block(
                     .on_children_prepainted(formula.follow())
                     .child(element)
                     // Below its own source the formula is still being written.
+                    .children(number_check::unknown_word(
+                        block_cx.block_id,
+                        unknown.as_ref().filter(|_| !below && !is_read),
+                        size.height,
+                    ))
                     .children(number_check::mismatch_line(
                         block_cx.block_id,
                         number_mismatch.as_ref().filter(|_| !below && !is_read),
@@ -12844,7 +12957,10 @@ impl Extraction<'_> {
                 let before = &prose[..index];
                 let trimmed = before.trim_end_matches([' ', '\t']);
                 let trailing = before.len() - trimmed.len();
-                if trailing >= 2 || trimmed.ends_with('\\') {
+                if trailing >= 2
+                    || trimmed.ends_with('\\')
+                    || line_break::ends_with_line_break(trimmed)
+                {
                     continue;
                 }
                 let after = &prose[index + 1..];
@@ -13568,6 +13684,7 @@ impl Extraction<'_> {
                 "latex_block" => {
                     self.latex(node);
                 }
+                "html_tag" => self.line_break(node),
                 "code_span" => {
                     self.code_spans.push(node.byte_range());
                     let mut content = node.byte_range();
@@ -15239,6 +15356,7 @@ mod found_piece;
 mod frames_page;
 mod heights;
 mod level_text;
+mod line_break;
 mod list_hang;
 mod math_rows;
 mod note_files;

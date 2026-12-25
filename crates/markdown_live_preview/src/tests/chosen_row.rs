@@ -4,6 +4,7 @@ use std::{cell::Cell, time::Duration};
 
 use super::note_files::Vault;
 use super::reading_behaviour::{active, frame, frames, press, read, switch};
+use super::reading_page::assert_near;
 use super::*;
 use crate::{
     LayerElements, LayerOwner, MeantBy, PageLayer, RowLine, bounds_of, choose_row, chosen_row,
@@ -947,4 +948,31 @@ async fn test_f7_without_a_row_is_as_before(cx: &mut TestAppContext) {
         .expect("there is more");
     press(&mut vault, "f7");
     assert_covered_from(&mut vault, &next);
+}
+
+/// After a `<br>` a list item has a row of its own on the page, and is still one row to choose.
+#[gpui::test]
+async fn test_a_row_broken_by_br_is_chosen_whole(cx: &mut TestAppContext) {
+    let note = "top\n\n- so $x = 1$ holds<br>and also here\n- next $y = 2$\n";
+    let mut vault = read(cx, &[("Note.md", note)], "Note.md").await;
+    switch(&mut vault);
+    let item = row(&mut vault, "so $x");
+    assert!(item.size.height > px(40.), "two rows: {item:?}");
+    click_at(
+        &mut vault,
+        point(item.left() + px(30.), item.bottom() - px(10.)),
+    );
+    assert_chosen(&mut vault, Some("holds<br>and also here"));
+    let lines = lines(&mut vault);
+    assert_eq!(lines.len(), 1);
+    assert_near(
+        lines[0].0.top(),
+        f32::from(item.top()),
+        "the line begins with the row",
+    );
+    assert_near(
+        lines[0].0.bottom(),
+        f32::from(item.bottom()),
+        "and ends with it",
+    );
 }

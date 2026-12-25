@@ -33,6 +33,15 @@ pub struct Lean {
     pub handed: Option<usize>,
 }
 
+impl Lean {
+    /// What the thing is called where it is shown: its number and its name.
+    pub fn called(&self) -> String {
+        let number = self.number.as_ref().map(|number| format!("({number})"));
+        let parts = number.into_iter().chain(self.name.clone());
+        parts.collect::<Vec<_>>().join(" · ")
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Place {
     /// A formula in `$$`: a place in [`Study::formulas`](super::Study::formulas).

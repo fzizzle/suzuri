@@ -4,6 +4,7 @@
 
 use super::{all_kept::AllKept, *};
 use gpui::actions;
+use language::Capability;
 use project::{PathChange, ProjectEntryId, WorktreeId};
 use suzuri_kept::KeptEvent;
 use ui::KeyBinding;
@@ -575,7 +576,18 @@ impl Keeper {
             told.push(kept.clone());
         }
         let workspace = self.workspace.clone();
+        let page = self.page_of(&kept.note, cx).map(|page| page.text());
+        let fs = KeptVersions::store(cx).map(|(_, fs)| fs);
         cx.spawn_in(window, async move |keeper, cx| {
+            // The note as it is, for the place where the version differs from it.
+            let page = match (page, fs) {
+                (Some(page), _) => Some(page),
+                (None, Some(fs)) => {
+                    let file = fs.load(&kept.note).await.ok();
+                    file.map(|file| file.replace("\r\n", "\n"))
+                }
+                (None, None) => None,
+            };
             let find = workspace.update(cx, |workspace, cx| {
                 Workspace::project_path_for_path(workspace.project().clone(), &kept.path, false, cx)
             })?;
@@ -585,16 +597,61 @@ impl Keeper {
                 workspace.split_path(path, window, cx)
             })?;
             let item = open.await?;
-            keeper.update_in(cx, |_, _, cx| {
-                // It is there to be read, and not to be written in by mistake.
+            keeper.update_in(cx, |_, window, cx| {
                 if let Some(editor) = item.downcast::<Editor>() {
-                    editor.update(cx, |editor, _| editor.set_read_only(true));
+                    editor.update(cx, |editor, cx| {
+                        show_to_be_read(editor, kept.note, page.as_deref(), window, cx)
+                    });
                 }
                 mark_told(told, cx);
             })
         })
         .detach_and_prompt_err("Failed to open", window, cx, |_, _, _| None);
     }
+}
+
+/// A kept version is there to be read, and not to be written in by mistake. It is drawn as its note
+/// is, at the first place where the two differ.
+fn show_to_be_read(
+    editor: &mut Editor,
+    note: PathBuf,
+    page: Option<&str>,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    editor.set_read_only(true);
+    // What takes out a drawn thing writes to the text itself, past what a read-only editor refuses.
+    if let Some(buffer) = editor.buffer().read(cx).as_singleton() {
+        buffer.update(cx, |buffer, cx| {
+            buffer.set_capability(Capability::ReadOnly, cx)
+        });
+    }
+    markdown_live_preview::show_version_of(editor, note, cx);
+    let version = editor.text(cx);
+    let Some(place) = page.and_then(|page| first_difference(&version, page)) else {
+        return;
+    };
+    let place = MultiBufferOffset(place);
+    let effects = SelectionEffects::scroll(Autoscroll::center());
+    editor.change_selections(effects, window, cx, |selections| {
+        selections.select_ranges([place..place])
+    });
+}
+
+/// Where in `version` it first differs from `page`: at what is not on the page any more, or else
+/// where the page has something more.
+fn first_difference(version: &str, page: &str) -> Option<usize> {
+    if version == page {
+        return None;
+    }
+    if let Some(gone) = join::gives_way(version, page).first() {
+        return version.find(gone.as_str());
+    }
+    let same = version
+        .split_inclusive('\n')
+        .zip(page.split_inclusive('\n'))
+        .take_while(|(version, page)| version == page);
+    Some(same.map(|(line, _)| line.len()).sum())
 }
 
 /// A sync program that finds a note changed on two computers makes a second file of it, where nobody

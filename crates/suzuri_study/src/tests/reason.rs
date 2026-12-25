@@ -10,7 +10,7 @@ impl Desk<'_> {
     }
 
     /// How much of the page is left to be seen at a place of the window.
-    fn seen_through(&mut self, at: Point<Pixels>) -> f32 {
+    pub(super) fn seen_through(&mut self, at: Point<Pixels>) -> f32 {
         let scale = self.cx.update(|window, _| window.scale_factor());
         let at = at.map(|value| value.as_f32() * scale);
         let drawn = self.drawn().into_iter();

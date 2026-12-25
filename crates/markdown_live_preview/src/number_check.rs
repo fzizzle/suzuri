@@ -32,3 +32,26 @@ pub(super) fn mismatch_line(
             .into_any_element(),
     )
 }
+
+/// The word for a formula with a command that is not known here, on hovering all of it. Nothing is
+/// drawn for it: the command stands in the formula in code letters.
+pub(super) fn unknown_word(
+    id: impl Into<ElementId>,
+    unknown: Option<&SharedString>,
+    formula_bottom: Pixels,
+) -> Option<gpui::AnyElement> {
+    let unknown = unknown?;
+    Some(
+        div()
+            // The line of a mismatch has the plain one, and may be there as well.
+            .id((id.into(), "unknown"))
+            .debug_selector(|| "mdlp-unknown-command".into())
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h(formula_bottom)
+            .tooltip(ui::Tooltip::text(unknown.clone()))
+            .into_any_element(),
+    )
+}

@@ -27,6 +27,7 @@ mod equation_numbers;
 mod frames_page;
 mod heights;
 mod lamp_cost;
+mod line_break;
 mod mouse_before_paint;
 mod note_files;
 mod note_menu;
@@ -5188,6 +5189,7 @@ async fn test_repeated_callouts_with_long_display_math_settle_in_one_frame(
                 height_em: 1.,
                 svg: Arc::from(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec()),
                 number_mismatch: None,
+                unknown: None,
                 rows: Arc::from([]),
                 first_row: Arc::default(),
                 numbers: None,
@@ -5286,6 +5288,7 @@ async fn test_callout_grows_for_a_tall_inline_formula(cx: &mut TestAppContext) {
             height_em: 4.,
             svg: Arc::from(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec()),
             number_mismatch: None,
+            unknown: None,
             rows: Arc::from([]),
             first_row: Arc::default(),
             numbers: None,
@@ -9348,6 +9351,7 @@ fn test_split_cell_math() {
                     space_after,
                 } => format!("text({text}, {space_before}, {space_after})"),
                 CellSegment::Math(source) => format!("math({source})"),
+                CellSegment::Break => "break".to_string(),
             })
             .collect::<Vec<_>>()
     };
@@ -10852,6 +10856,7 @@ fn test_math_eviction_preserves_shared_results_until_the_last_reader_leaves() {
             height_em: 1.,
             baseline_fraction: 0.,
             number_mismatch: None,
+            unknown: None,
             rows: Arc::from([]),
             first_row: Arc::default(),
             numbers: None,

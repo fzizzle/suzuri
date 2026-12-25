@@ -9,7 +9,7 @@ use super::{
     leans::{Lit, is_within, on_screen, rows_of_text},
     *,
 };
-use crate::moves::logical;
+use crate::{moves::logical, names::letters_of};
 
 /// Less motion: when the reason fades in.
 const STILL: Range<f32> = 300.0..450.;
@@ -261,9 +261,8 @@ pub(super) fn say(
             others
                 .iter()
                 .filter(|other| {
-                    // The letters do not fill their line.
-                    let air = other.size.height * 0.12;
-                    other.top() + air < all.end && other.bottom() - air > all.start
+                    let letters = letters_of(other.map(|value| value.as_f32()));
+                    px(letters.top()) < all.end && px(letters.bottom()) > all.start
                 })
                 .fold(all.clone(), |all, other| {
                     all.start.min(other.top())..all.end.max(other.bottom())
@@ -296,7 +295,7 @@ pub(super) fn say(
             top - px(4.)
         };
         ground = paint::cover(
-            on_screen(area, scale),
+            &[on_screen(area, scale)],
             boxes,
             scale,
             cx.theme().colors().editor_background,
@@ -321,6 +320,57 @@ pub(super) fn say(
     })
 }
 
+/// Where the rows of text are that the page draws a line of the note in.
+fn text_of_line(editor: &Entity<Editor>, line: u32, cx: &App) -> Vec<Bounds<Pixels>> {
+    let snapshot = editor.read(cx).buffer().read(cx).snapshot(cx);
+    let start = MultiBufferPoint::new(line, 0).to_offset(&snapshot).0;
+    let range = start..start + snapshot.line_len(MultiBufferRow(line)) as usize;
+    let rows = rows_of_text(editor, &range, cx).into_iter();
+    rows.map(|row| row.words.bounds).collect()
+}
+
+/// The rows of text to the left and to the right of a formula, near the height of its `row`: where
+/// a page is set like a book, a reason stands there.
+pub(super) fn beside(
+    editor: &Entity<Editor>,
+    layout: &Page,
+    row: RowPlace,
+    cx: &App,
+) -> Vec<Bounds<Pixels>> {
+    let Some(drawn) = layout.formulas.get(row.formula) else {
+        return Vec::new();
+    };
+    let snapshot = editor.read(cx).buffer().read(cx).snapshot(cx);
+    let first = drawn.range.start.to_point(&snapshot).row;
+    let last = drawn.range.end.to_point(&snapshot).row + 1;
+    let near = first.saturating_sub(LINES)..(last + LINES).min(snapshot.max_point().row + 1);
+    near.filter(|line| !(first..last).contains(line))
+        .flat_map(|line| text_of_line(editor, line, cx))
+        .filter(|text| text.left() >= drawn.picture.right() || text.right() <= drawn.picture.left())
+        .collect()
+}
+
+/// Of the rows of text beside a formula, those that stand at the height of its `row`. They are
+/// not dimmed, or it would go through their letters. `left` is how much of the dimming is still on
+/// them.
+pub(super) fn clear_beside(
+    beside: &[Bounds<f32>],
+    row: Bounds<f32>,
+    left: f32,
+) -> impl Iterator<Item = Hole> {
+    let is_at_the_row = move |text: &&Bounds<f32>| {
+        let letters = letters_of(**text);
+        letters.top() < row.bottom() && letters.bottom() > row.top()
+    };
+    beside.iter().filter(is_at_the_row).map(move |text| Hole {
+        bounds: Bounds::from_corners(
+            text.origin.map(f32::floor),
+            text.bottom_right().map(f32::ceil),
+        ),
+        left,
+    })
+}
+
 /// The lines of text and the rows of formulas near the two rows of a step.
 fn others(
     editor: &Entity<Editor>,
@@ -340,17 +390,9 @@ fn others(
         let next = row_of(range.end) + 1;
         next..(next + LINES).min(snapshot.max_point().row + 1)
     });
-    let text = above.chain(below).flat_map(|row| {
-        let row = MultiBufferRow(row);
-        let start = MultiBufferPoint::new(row.0, 0).to_offset(&snapshot).0;
-        rows_of_text(
-            editor,
-            &(start..start + snapshot.line_len(row) as usize),
-            cx,
-        )
-        .into_iter()
-        .map(|row| row.words.bounds)
-    });
+    let text = above
+        .chain(below)
+        .flat_map(|row| text_of_line(editor, row, cx));
     let is_of_step = |place: &RowPlace| {
         [from, to]
             .iter()
