@@ -850,3 +850,18 @@ async fn test_the_stand_is_not_there_with_an_exam(cx: &mut TestAppContext) {
     tap("space", cx);
     assert!(page(&note, cx).contains("namely"), "the answers have come");
 }
+
+#[gpui::test]
+async fn test_no_sheet_is_laid_by_hand_during_an_exam(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    let asked = view(&note, cx);
+    cx.dispatch_action(markdown_live_preview::ToggleSheet);
+    draw(cx);
+    assert!(
+        note.update(cx, |note, cx| covered_from(note, cx)).is_none(),
+        "no sheet, and so no line of one's own"
+    );
+    assert_eq!(view(&note, cx), asked);
+}

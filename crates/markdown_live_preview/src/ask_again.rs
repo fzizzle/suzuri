@@ -416,7 +416,9 @@ pub(crate) fn register(editor: &mut Editor, cx: &mut Context<Editor>) -> Vec<Sub
         let has_sheet = editor
             .addon::<LivePreviewAddon>()
             .is_some_and(|addon| addon.sheet.is_some());
-        if !has_sheet && showing(editor).is_some() {
+        // Nor while an exam has the page, which going to the question would move.
+        let is_whole = !crate::page_layer::is_partly_off_page(editor);
+        if !has_sheet && is_whole && showing(editor).is_some() {
             let weak_editor = weak_editor.clone();
             window.on_action(TypeId::of::<ToggleSheet>(), move |_, phase, window, cx| {
                 if phase != DispatchPhase::Bubble {

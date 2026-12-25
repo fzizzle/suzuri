@@ -223,6 +223,10 @@ pub(crate) fn register(
 
 /// Covers what is below the cursor, or uncovers the note.
 pub(crate) fn toggle(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    // What a layer keeps off the page is covered already, and the keys are the layer's.
+    if page_layer::is_partly_off_page(editor) {
+        return;
+    }
     if !lift_sheet(editor, cx) {
         reading::settle_cursor(editor, window, cx);
         let cursor = editor.selections.newest_anchor().head();
@@ -238,6 +242,9 @@ pub fn lay_sheet(
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
+    if page_layer::is_partly_off_page(editor) {
+        return;
+    }
     if let Some(sheet) = sheet_below(editor, below, cx) {
         let snapshot = editor.buffer().read(cx).snapshot(cx);
         let from = sheet.from.to_offset(&snapshot).0;
