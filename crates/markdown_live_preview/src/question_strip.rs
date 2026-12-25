@@ -5,7 +5,8 @@
 use std::{borrow::Cow, ops::RangeInclusive};
 
 use editor::{
-    Bias, DisplayPoint, SelectionEffects, TextOverlayContext, display_map::DisplayRow,
+    Bias, DisplayPoint, SelectionEffects, TextOverlayContext,
+    display_map::{DisplayRow, DisplaySnapshot},
     scroll::Autoscroll,
 };
 use gpui::{ClickEvent, px};
@@ -85,7 +86,7 @@ pub(crate) struct QuestionStrip {
     /// What to draw for each text the strip can show.
     words: HashMap<String, Rc<Vec<Word>>>,
     /// The text of the pinned question that was drawn last.
-    drawn: Option<String>,
+    pub(crate) drawn: Option<String>,
     /// How much of the top of the page is under a pinned question now.
     covered: Pixels,
     /// How many words the strip had room for when it was drawn last.
@@ -461,9 +462,28 @@ fn strip_at(editor: &mut Editor, top_row: f64, cx: &mut Context<Editor>) -> Opti
     // view until all of the widget it is drawn in has gone.
     let top = snapshot.display_point_to_point(top, Bias::Left);
     let strip = &editor.addon::<LivePreviewAddon>()?.question_strip;
-    let question = question_at(&strip.questions, top.to_offset(buffer).0)?;
-    let last_row = clipped(question.source.end, buffer).to_point(buffer).row;
-    (top.row > last_row).then(|| Strip::PinnedQuestion(question.clone()))
+    let has_gone =
+        |question: &&Question| top.row > clipped(question.source.end, buffer).to_point(buffer).row;
+    let question = question_at(&strip.questions, top.to_offset(buffer).0).filter(has_gone)?;
+    // The strip lies over the first row of the page, so the heading of what comes next has reached
+    // the top once it is right under that row.
+    let question = match written_under_strip(&snapshot, top_row) {
+        Some(offset) => question_at(&strip.questions, offset).filter(has_gone)?,
+        None => question,
+    };
+    Some(Strip::PinnedQuestion(question.clone()))
+}
+
+/// Where the first line with something on it starts, from the row under a strip of one row down.
+/// `top_row` is the first visible row.
+fn written_under_strip(snapshot: &DisplaySnapshot, top_row: f64) -> Option<usize> {
+    let under = snapshot.visual_y_for_row(top_row) + 1. + ROW_TOLERANCE;
+    let row = DisplayRow(snapshot.row_for_visual_y(under) as u32).min(snapshot.max_point().row());
+    let from = snapshot.display_point_to_point(DisplayPoint::new(row, 0), Bias::Left);
+    let buffer = snapshot.buffer_snapshot();
+    (from.row..=buffer.max_point().row)
+        .find(|row| !buffer.is_line_blank(MultiBufferRow(*row)))
+        .map(|row| buffer.point_to_offset(Point::new(row, 0)).0)
 }
 
 /// An offset from the last pass over the note, which an edit may have made
