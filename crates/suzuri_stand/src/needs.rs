@@ -4,12 +4,16 @@
 #[cfg(test)]
 mod tests;
 
-use std::{collections::HashSet, ops::Range};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+    path::PathBuf,
+};
 
 use serde::Deserialize;
 use suzuri_study::{Place, Row, Shown, Study, read};
 
-use crate::steps::{Block, Exercise, Piece, PieceKind, Step, blocks, exercises};
+use crate::steps::{Block, Exercise, PieceKind, Step, blocks, exercises};
 
 /// More than this is another page to read.
 const MOST: usize = 3;
@@ -54,6 +58,8 @@ pub enum NeedContent {
     Formula(String),
     /// Lines of Markdown.
     Lines(Vec<String>),
+    /// The file of a formula that the book keeps as a picture.
+    Picture(PathBuf),
 }
 
 #[derive(Default, Deserialize)]
@@ -71,8 +77,28 @@ struct Beside {
     formula: Option<String>,
 }
 
-/// What each step of the exercise needs.
-pub fn needs(note: &str, file: &str, exercise: &Exercise) -> Vec<Vec<Need>> {
+/// The places in a formula book that the second file names.
+pub fn book_links(file: &str) -> Vec<String> {
+    let file = file.strip_prefix('\u{feff}').unwrap_or(file);
+    let file = serde_json::from_str::<File>(file).unwrap_or_default();
+    let mut links = file
+        .beside
+        .into_iter()
+        .filter_map(|beside| beside.book)
+        .collect::<Vec<_>>();
+    links.sort_unstable();
+    links.dedup();
+    links
+}
+
+/// What each step of the exercise needs. `pictures` are those that the book keeps at a place of
+/// [`book_links`].
+pub fn needs(
+    note: &str,
+    file: &str,
+    exercise: &Exercise,
+    pictures: &HashMap<String, PathBuf>,
+) -> Vec<Vec<Need>> {
     let study = read(note, file);
     // What a row says the value of is the same with a box around it.
     let out_of_boxes = read(&unboxed(note), &rows_unboxed(file));
@@ -101,7 +127,12 @@ pub fn needs(note: &str, file: &str, exercise: &Exercise) -> Vec<Vec<Need>> {
                 _ => false,
             };
             let mut others = rows_before(exercise, step, &study);
-            others.extend(from_book(&exercise.steps[step], &file.beside, &blocks));
+            others.extend(from_book(
+                &exercise.steps[step],
+                &file.beside,
+                &blocks,
+                pictures,
+            ));
             others.extend(signs_before(exercise, step, &signs));
             others.extend(given(step, &signs, &study));
             others.retain(|need| !has_part(need));
@@ -651,28 +682,40 @@ fn given(step: usize, signs: &[Signs], study: &Study) -> Option<Need> {
     })
 }
 
-fn from_book(step: &Step, beside: &[Beside], blocks: &[Block]) -> Vec<Need> {
+fn from_book(
+    step: &Step,
+    beside: &[Beside],
+    blocks: &[Block],
+    pictures: &HashMap<String, PathBuf>,
+) -> Vec<Need> {
     beside
         .iter()
         .filter_map(|beside| {
-            let formula = beside.formula.as_ref()?;
+            let book = beside.book.as_deref().unwrap_or_default();
+            let formula = beside.formula.as_deref();
+            let content = match (pictures.get(book), formula) {
+                (Some(picture), _) => NeedContent::Picture(picture.clone()),
+                (None, Some(formula)) => NeedContent::Formula(formula.to_string()),
+                (None, None) => return None,
+            };
             let place = place_of(beside, blocks)?;
             if !step.range.contains(&place) {
                 return None;
             }
-            let bare = without_spaces(formula);
-            let is_in = |piece: &Piece| {
-                matches!(&piece.kind, PieceKind::Formula(latex) if without_spaces(latex).contains(&bare))
-            };
-            let book = beside.book.as_deref().unwrap_or_default();
+            let is_worked = formula.is_some_and(|formula| {
+                let bare = without_spaces(formula);
+                step.worked.iter().any(|piece| {
+                    matches!(&piece.kind, PieceKind::Formula(latex) if without_spaces(latex).contains(&bare))
+                })
+            });
             Some(Need {
-                key: NeedKey::Formula(formula.clone()),
-                content: NeedContent::Formula(formula.clone()),
+                key: NeedKey::Formula(formula.unwrap_or(book).to_string()),
+                content,
                 caption: book
                     .split_once('#')
                     .map_or(book, |(_, heading)| heading)
                     .to_string(),
-                with_result: piece_at(step, place).is_some() || step.worked.iter().any(is_in),
+                with_result: is_worked || piece_at(step, place).is_some(),
             })
         })
         .collect()

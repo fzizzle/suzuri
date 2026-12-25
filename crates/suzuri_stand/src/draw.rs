@@ -11,11 +11,11 @@ use std::{
 
 use editor::{Editor, TextOverlayContext};
 use gpui::{
-    AnyElement, App, Bounds, Context, CursorStyle, Entity, Font, FontStyle, FontWeight, Hsla, Img,
-    InteractiveElement as _, IntoElement as _, ObjectFit, ParentElement as _, Pixels, Point, Rgba,
-    SharedString, Size, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
-    Transformation, Window, canvas, div, img, point, prelude::FluentBuilder as _, px, relative,
-    size, svg,
+    AnyElement, App, Bounds, Context, CursorStyle, Entity, Font, FontStyle, FontWeight, Hsla,
+    ImageSource, Img, InteractiveElement as _, IntoElement as _, ObjectFit, ParentElement as _,
+    Pixels, Point, Rgba, SharedString, Size, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _, Transformation, Window, canvas, div, img, point, prelude::FluentBuilder as _,
+    px, relative, size, svg,
 };
 use markdown_live_preview::{
     FormulaText, TextColumn, bounds_of, cached_display_formula, display_formula, paint_figure,
@@ -50,6 +50,8 @@ pub(crate) enum Drawn {
     Code(SharedString),
     /// With the name of its file, if it is a picture.
     Figure(Option<String>),
+    /// A formula that the book keeps as a picture.
+    Picture(ImageSource),
 }
 
 impl Drawn {
@@ -80,7 +82,7 @@ impl Drawn {
             Self::Text(text) => texts.push(text),
             Self::Formula(latex) => display.push(latex.clone()),
             Self::Table(rows) => texts.extend(rows.iter().flatten()),
-            Self::Code(_) | Self::Figure(_) => {}
+            Self::Code(_) | Self::Figure(_) | Self::Picture(_) => {}
         }
     }
 }
@@ -138,7 +140,7 @@ impl StepTexts {
         }
     }
 
-    pub fn set_needs(&mut self, needs: Vec<Need>) {
+    pub fn set_needs(&mut self, needs: Vec<Need>, picture: impl Fn(&Path) -> ImageSource) {
         self.needs = needs
             .into_iter()
             .map(|need| DrawnNeed {
@@ -150,6 +152,7 @@ impl StepTexts {
                         .iter()
                         .map(|line| Drawn::Text(FormulaText::from_markdown(line)))
                         .collect(),
+                    NeedContent::Picture(file) => vec![Drawn::Picture(picture(&file))],
                 },
                 caption: FormulaText::from_markdown(&need.caption),
             })
@@ -315,6 +318,11 @@ impl<'a> Pen<'a> {
                 .line_height(relative(1.4))
                 .text_color(self.ink)
                 .child(code.clone()),
+            Drawn::Picture(source) => {
+                let widest = self.unit * 360.;
+                let width = width.map_or(widest, |width| width.min(widest));
+                div().child(book_picture(source.clone(), size(width, self.unit * 100.)))
+            }
             Drawn::Figure(picture) => {
                 match picture.as_ref().and_then(|name| self.pictures.get(name)) {
                     Some(path) => {
@@ -570,6 +578,17 @@ fn seen_through(shown: gpui::Div, (moved, height): (Pixels, Pixels)) -> gpui::Di
         .h(height)
         .overflow_hidden()
         .child(shown.mt(-moved))
+}
+
+/// A formula of the book, in the colours that the page gives its drawings.
+fn book_picture(source: ImageSource, room: Size<Pixels>) -> Img {
+    img(source)
+        .debug_selector(|| "stand-need-picture".into())
+        .w(room.width)
+        .h(room.height)
+        .aspect_ratio(room.width / room.height)
+        .object_fit(ObjectFit::Contain)
+        .paint_as(Rc::new(paint_figure))
 }
 
 /// Keeps where `element` is drawn.

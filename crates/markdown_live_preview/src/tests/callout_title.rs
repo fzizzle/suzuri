@@ -406,7 +406,7 @@ fn outline(pieces: &[TitlePiece]) -> String {
     for piece in pieces {
         let link = if piece.link.is_some() { "link " } else { "" };
         match &piece.content {
-            TitleContent::Math(key) => outline.push_str(&format!("{link}${}$|", key.source)),
+            TitleContent::Math { key, .. } => outline.push_str(&format!("{link}${}$|", key.source)),
             TitleContent::Text { text, runs } => {
                 for (range, marks) in runs {
                     let Marks {
@@ -414,6 +414,7 @@ fn outline(pieces: &[TitlePiece]) -> String {
                         italic,
                         struck,
                         code,
+                        ..
                     } = *marks;
                     outline.push_str(link);
                     for (set, name) in [

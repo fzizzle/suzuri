@@ -642,6 +642,44 @@ async fn test_what_a_step_needs_stands_at_the_side_or_at_the_foot(cx: &mut TestA
 }
 
 #[gpui::test]
+async fn test_the_stand_shows_the_picture_that_the_book_keeps(cx: &mut TestAppContext) {
+    const DRAWING: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="40"/>"#;
+    let (desk, cx) = Desk::new(cx).await;
+    let study = json!({ "beside": [
+        { "at": "Spread the force", "book": "Formula Book#Stress" },
+    ] });
+    let book = "# Formula Book\n\n## Stress\n\n![[stress.svg]]\n\n## Strain\n\nNone.\n";
+    // Pictures are read from the disk, notes from the project.
+    let folder = tempfile::tempdir().expect("a folder");
+    let folder = std::fs::canonicalize(folder.path()).expect("its own name");
+    desk.fs.create_dir(&folder).await.expect("a folder");
+    let study = study.to_string();
+    for (name, text) in [
+        ("Rod.md", ROD),
+        ("Rod.study", &study),
+        ("Formula Book.md", book),
+        ("stress.svg", DRAWING),
+    ] {
+        std::fs::write(folder.join(name), text).expect("a file");
+        desk.fs
+            .insert_file(folder.join(name), text.as_bytes().to_vec())
+            .await;
+    }
+    desk.read(folder.join("Rod.md").to_str().expect("a path"), cx)
+        .await;
+    open_stand(cx);
+    // What the working leans on comes with its result at the latest.
+    for _ in 0..2 {
+        if cx.debug_bounds("stand-need-picture").is_some() {
+            break;
+        }
+        tap(cx);
+    }
+    assert!(cx.debug_bounds("stand-need-picture").is_some());
+    assert_eq!(shown(cx).0, [1]);
+}
+
+#[gpui::test]
 async fn test_the_stand_brings_what_a_step_takes_over(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::new(cx).await;
     let strain = r"\varepsilon = \frac{\sigma}{E} = \frac{120}{210\,000} = 5.7 \cdot 10^{-4} = 0.57 \text{ per thousand of the length of the whole rod}";

@@ -86,6 +86,34 @@ fn test_a_note_without_a_second_file() {
     assert_eq!(reach.wishes(line(&reach, "**a.**")).question, None);
 }
 
+/// What the reader's own book keeps as a picture is that picture.
+#[test]
+fn test_a_formula_that_the_book_keeps_as_a_picture() {
+    let file = r#"{"beside": [{"at": "F = \\rho g h A", "book": "Formula Book#Push on a wall",
+        "formula": "F = \\rho g h_c A"}]}"#;
+    let reach = reach("The push:\n\n$$F = \\rho g h A$$\n", Some(file));
+    let balance = line(&reach, "F =");
+    let in_book_of = |body: &str| {
+        let book = format!("# Formula Book\n\n## Push on a wall\n\n{body}\n\n## Lift\n\nNone.\n");
+        in_book(
+            &reach,
+            balance,
+            &course(&[("/course/Formula Book.md", &book)]),
+        )
+        .map(|(_, formula)| formula)
+    };
+    let picture = |name: &str| Some(name.to_string());
+    assert_eq!(in_book_of("![[push.svg]]"), picture("![[push.svg]]"));
+    assert_eq!(
+        in_book_of("> [!note]\n> ![push](fig/push%20wall.png)"),
+        picture("![push](fig/push%20wall.png)")
+    );
+    // Which of two is meant cannot be told, and a formula that is written is read.
+    assert_eq!(in_book_of("![[push.svg]]\n\n![[lift.svg]]"), None);
+    assert_eq!(in_book_of("![[push.svg]]\n\n$$a = b$$"), None);
+    assert_eq!(in_book_of("![[Another note]]"), None);
+}
+
 #[test]
 fn test_two_places_in_the_book_are_none() {
     let twice = format!(

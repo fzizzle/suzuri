@@ -135,9 +135,6 @@ impl MarkdownElement {
             ParsedHtmlElement::Table(table) => {
                 self.render_html_table(table, source_allocator, builder, markdown_end, cx);
             }
-            ParsedHtmlElement::Image(image) => {
-                self.render_html_image(image, builder, cx);
-            }
         }
     }
 
@@ -372,6 +369,9 @@ impl MarkdownElement {
                 HtmlParagraphChunk::Image(image) => {
                     self.render_html_image(image, builder, cx);
                 }
+                HtmlParagraphChunk::Break(_) => {
+                    builder.push_line_break(source_allocator.allocate(1));
+                }
             }
         }
     }
@@ -420,6 +420,9 @@ impl MarkdownElement {
             for (highlight_range, style) in &text.highlights {
                 if highlight_range.start < end && highlight_range.end > start {
                     apply_html_highlight_style(&mut refinement, style);
+                    if style.mark {
+                        refinement.background_color = Some(self.style.mark_background_color);
+                    }
                     has_refinement = true;
                 }
             }

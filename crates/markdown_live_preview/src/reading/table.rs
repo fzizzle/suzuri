@@ -74,7 +74,7 @@ impl KnownColumns {
 }
 
 fn is_typeset(piece: &CellPiece, cx: &App) -> bool {
-    let CellPiece::Math(key) = piece else {
+    let CellPiece::Math { key, .. } = piece else {
         return false;
     };
     cx.try_global::<MathCache>()
@@ -109,7 +109,7 @@ fn cell_widths(
                 line += space * f32::from(u8::from(*space_before) + u8::from(*space_after));
                 markdown.read(cx).source().clone()
             }
-            CellPiece::Math(key) => format!("${}$", key.source).into(),
+            CellPiece::Math { key, .. } => format!("${}$", key.source).into(),
         };
         let (piece_line, piece_word) = text_widths(&source, is_header, window, cx);
         line += piece_line;

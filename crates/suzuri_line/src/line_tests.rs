@@ -1629,7 +1629,7 @@ async fn test_one_enter_makes_no_note_of_a_wish_or_a_heading(cx: &mut TestAppCon
         desk.open_note(cx).await;
     }
 
-    // A note from outside the folder is not among what was read, and neither are its headings.
+    // The headings of a note from outside the folder are found as well.
     let outside = path!("/elsewhere/Loose.md");
     desk.file_system
         .create_dir(Path::new(path!("/elsewhere")))
@@ -1641,12 +1641,10 @@ async fn test_one_enter_makes_no_note_of_a_wish_or_a_heading(cx: &mut TestAppCon
         .await;
     open_at(&desk, outside, cx).await;
     for typed in ["zanzibar", "zanzibar ket"] {
-        assert_eq!(ask(&desk, typed, cx), [format!("new: {typed}")]);
-        assert!(desk.foot(cx).ends_with("↓ to begin a new note."));
+        assert_eq!(ask(&desk, typed, cx), ["Loose"]);
         press("enter", cx);
         wait(1000, cx);
-        assert!(desk.line(cx).is_some() && !is_made(&desk, typed).await);
-        close(cx);
+        assert!(desk.line(cx).is_none() && !is_made(&desk, typed).await);
     }
 
     // What is no wish and no heading is begun by one Enter, as before.

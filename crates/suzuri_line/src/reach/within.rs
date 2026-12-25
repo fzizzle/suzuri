@@ -20,7 +20,8 @@ use gpui::{
     Pixels, Priority, SharedString, Size, Subscription, Task, WeakEntity, Window,
 };
 use markdown_live_preview::{
-    FormulaOnPage, FoundPiece, LinkedFile, PieceFormulas, find_linked_file, formulas_on_page,
+    FormulaOnPage, FoundPiece, LinkedFile, PieceFormulas, find_linked_file, find_picture_of,
+    formulas_on_page,
 };
 use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
 use theme::ActiveTheme as _;
@@ -501,7 +502,8 @@ impl WithinReach {
         })?;
         if is_there.is_some() && wishes.book.is_some() {
             let work = read_book(from.clone(), read, line);
-            if let Some(book) = beside(executor, work).await {
+            if let Some(mut book) = beside(executor, work).await {
+                Self::find_drawing(&this, &mut book, cx).await?;
                 this.update(cx, |this, cx| {
                     this.book = Some(Rc::new(book));
                     this.typeset(cx);
@@ -509,6 +511,25 @@ impl WithinReach {
             }
         }
         Ok(wishes.sheet)
+    }
+
+    /// The file of the picture that the book keeps its formula as.
+    async fn find_drawing(
+        this: &WeakEntity<Self>,
+        book: &mut BookPage,
+        cx: &mut AsyncWindowContext,
+    ) -> Result<()> {
+        let Some(picture) = &book.picture else {
+            return Ok(());
+        };
+        let found = this.update(cx, |this, cx| {
+            let editor = this.editor.upgrade()?;
+            Some(find_picture_of(&editor, &book.path, picture, cx))
+        })?;
+        if let Some(found) = found {
+            book.drawing = found.await;
+        }
+        Ok(())
     }
 
     fn beginning(&self, cx: &App) -> Option<Beginning> {

@@ -98,7 +98,7 @@ pub(super) fn bounds(vault: &mut Vault, selector: &'static str) -> Bounds<Pixels
 
 /// The top and the bottom of the line of `text`.
 #[track_caller]
-fn line_of(vault: &mut Vault, text: &str) -> (f32, f32) {
+pub(super) fn line_of(vault: &mut Vault, text: &str) -> (f32, f32) {
     vault.editor.update_in(vault.cx, |editor, window, cx| {
         let offset = editor.text(cx).find(text).expect("it is in the note");
         let map = editor.display_snapshot(cx);

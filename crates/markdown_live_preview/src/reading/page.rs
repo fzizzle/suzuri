@@ -586,6 +586,18 @@ impl Plan {
             .peekable();
         let mut open_items: Vec<(u32, usize)> = Vec::new();
 
+        let mut pictures: HashMap<u32, Vec<Range<usize>>> = HashMap::default();
+        for picture in &markers.pictures {
+            let offsets =
+                picture.range.start.to_offset(snapshot).0..picture.range.end.to_offset(snapshot).0;
+            pictures
+                .entry(rows_of(&picture.range).start)
+                .or_default()
+                .push(offsets);
+        }
+        // Whether the paragraph has pictures, which are under it.
+        let mut has_pictures = false;
+
         let mut plan = Self::default();
         // The part above, and its last row when that is text.
         let mut above: Option<(Part, Option<u32>)> = None;
@@ -672,7 +684,10 @@ impl Plan {
                 None => Part::Paragraph,
             };
             // The next line of the same paragraph.
-            let goes_on = is_line_above && block.is_none() && !starts_item;
+            let goes_on = is_line_above
+                && block.is_none()
+                && !starts_item
+                && (!has_pictures || joined_rows.contains(&row));
             let step_room = step_rooms.get(&row);
             let room = if goes_on || (is_body && above.is_none()) {
                 0.0
@@ -731,7 +746,37 @@ impl Plan {
                 }
             }
 
-            above = Some((part, is_text.then_some(row)));
+            let pictures = pictures.get(&row).map_or(&[][..], Vec::as_slice);
+            has_pictures = !pictures.is_empty() || (goes_on && has_pictures);
+            // Without anything else, the line has no height of its own.
+            let is_line_empty = !pictures.is_empty()
+                && !goes_on
+                && !starts_item
+                && !joined_rows.contains(&(row + 1))
+                && is_blank_beside(text, start, pictures);
+            if is_line_empty {
+                plan.blank_lines.push((line(row), NO_ROOM));
+            }
+            for (index, picture) in pictures.iter().enumerate() {
+                let room = room_between(Some(part), Part::Block, false, &measures);
+                let is_first = index == 0 && is_line_empty;
+                let inset = Inset {
+                    above: if is_first {
+                        0.0
+                    } else {
+                        measures.in_rows(room)
+                    },
+                    depth,
+                    ..Inset::default()
+                };
+                plan.insets.insert(picture.start, inset);
+            }
+
+            above = Some(if has_pictures {
+                (Part::Block, None)
+            } else {
+                (part, is_text.then_some(row))
+            });
             is_line_above = block.is_none();
             if let Some(block) = block
                 && !is_heading
@@ -811,6 +856,14 @@ impl Plan {
         });
         editor.set_row_spaces(self.spaces, cx);
     }
+}
+
+/// Whether the line at `start` has nothing but `pictures`.
+fn is_blank_beside(line: &str, start: usize, pictures: &[Range<usize>]) -> bool {
+    line.char_indices().all(|(index, character)| {
+        let offset = start + index;
+        character.is_whitespace() || pictures.iter().any(|picture| picture.contains(&offset))
+    })
 }
 
 fn is_comment(block: &crate::BlockMarker, snapshot: &MultiBufferSnapshot) -> bool {

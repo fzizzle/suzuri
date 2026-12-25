@@ -522,6 +522,10 @@ mod tests {
     }
 
     impl Render for ProbeView {
+        #[allow(
+            clippy::arc_with_non_send_sync,
+            reason = "`ImageSource` asks for an `Arc`"
+        )]
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             let cache = self.cache.clone();
             let file = Arc::clone(&self.file);
@@ -535,14 +539,14 @@ mod tests {
         }
     }
 
-    fn setup_view<'a>(
-        cx: &'a mut TestAppContext,
+    fn setup_view(
+        cx: &mut TestAppContext,
         file: Arc<Path>,
         page: PageColors,
     ) -> (
         Entity<DrawingCache>,
         Entity<ProbeView>,
-        &'a mut VisualTestContext,
+        &mut VisualTestContext,
         Rc<RefCell<Option<Result<Arc<RenderImage>, ImageCacheError>>>>,
     ) {
         let cache = cx.update(DrawingCache::new);

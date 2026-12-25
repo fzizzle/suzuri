@@ -34,7 +34,10 @@ pub(crate) enum TitleContent {
         text: SharedString,
         runs: Vec<(Range<usize>, Marks)>,
     },
-    Math(MathKey),
+    Math {
+        key: MathKey,
+        marked: bool,
+    },
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -43,11 +46,13 @@ pub(crate) struct Marks {
     pub(crate) italic: bool,
     pub(crate) struck: bool,
     pub(crate) code: bool,
+    pub(crate) marked: bool,
 }
 
 /// What drawing and measuring a piece both need.
 struct TitleStyle {
     look: Look,
+    mark_background: Hsla,
     text: TextStyle,
     font_size: Pixels,
     inline_code: TextStyleRefinement,
@@ -64,7 +69,7 @@ impl CalloutTitle {
     ) -> Self {
         let pieces = title_pieces(title);
         math.extend(pieces.iter().filter_map(|piece| match &piece.content {
-            TitleContent::Math(key) => Some(key.clone()),
+            TitleContent::Math { key, .. } => Some(key.clone()),
             TitleContent::Text { .. } => None,
         }));
         // Text on its own wraps by itself.
@@ -188,7 +193,7 @@ impl CalloutTitle {
                     .w((room + ellipsis).max(ellipsis))
                     .truncate()
                     .child(element),
-                TitleContent::Math(_) => div().flex_none().child("…"),
+                TitleContent::Math { .. } => div().flex_none().child("…"),
             });
             break;
         }
@@ -237,7 +242,7 @@ impl CalloutTitle {
             }
             // Going through the table cell's drawing keeps a formula the same
             // in both. It has no text, so nothing asks for the Markdown.
-            TitleContent::Math(key) => {
+            TitleContent::Math { key, marked } => {
                 formula_bounds = Some(drawn.add_formula(key.source.clone(), is_link));
                 div()
                     .text_size(style.font_size * scale)
@@ -245,10 +250,15 @@ impl CalloutTitle {
                         piece_id.clone(),
                         style.look,
                         gpui::px(0.).into(),
-                        &[CellPiece::Math(key.clone())],
+                        &[CellPiece::Math {
+                            key: key.clone(),
+                            link: None,
+                            marked: *marked,
+                        }],
                         self.on_formula_press(editor),
                         style.text.color,
                         CellAlignment::None,
+                        editor,
                         &|markdown| {
                             MarkdownElement::new(markdown.clone(), MarkdownStyle::default())
                                 .into_any_element()
@@ -299,7 +309,7 @@ impl TitlePiece {
                         .shape_line(text.clone(), style.font_size, &runs, None);
                 return (line.width().ceil(), 1.);
             }
-            TitleContent::Math(key) => key,
+            TitleContent::Math { key, .. } => key,
         };
         let entry = cx
             .try_global::<MathCache>()
@@ -335,6 +345,7 @@ impl TitleStyle {
         }
         Self {
             look,
+            mark_background: markdown_style.mark_background_color,
             font_size: text.font_size.to_pixels(window.rem_size()),
             text,
             inline_code: markdown_style.inline_code,
@@ -372,6 +383,9 @@ impl TitleStyle {
                 }
                 if marks.code {
                     style.refine(&self.inline_code);
+                }
+                if marks.marked {
+                    style.background_color = Some(self.mark_background);
                 }
                 style.to_run(range.len())
             })
@@ -441,6 +455,7 @@ fn formula_index(character: char) -> Option<usize> {
 /// A title's text and formulas in order. Neighbouring text is one piece.
 pub(crate) fn title_pieces(title: &str) -> Vec<TitlePiece> {
     let text = wikilink_link_text(title);
+    let text = cell_text::marks_as_html(&text);
     let mut formulas = Vec::new();
     let mut source = String::with_capacity(text.len());
     let mut cursor = 0;
@@ -509,6 +524,8 @@ pub(crate) fn title_pieces(title: &str) -> Vec<TitlePiece> {
                     }
                 }
             }
+            Event::InlineHtml(tag) if tag.as_ref() == "<mark>" => marks.marked = true,
+            Event::InlineHtml(tag) if tag.as_ref() == "</mark>" => marks.marked = false,
             Event::Text(text) | Event::InlineHtml(text) => {
                 push_title_text(&mut pieces, &text, marks, &link, &formulas);
             }
@@ -536,7 +553,10 @@ fn push_title_text(
         let (before, after) = rest.split_at(index);
         push_plain_text(pieces, before, marks, link);
         pieces.push(TitlePiece {
-            content: TitleContent::Math(key.clone()),
+            content: TitleContent::Math {
+                key: key.clone(),
+                marked: marks.marked,
+            },
             link: link.clone(),
         });
         rest = after.strip_prefix(placeholder).unwrap_or_default();

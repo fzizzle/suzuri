@@ -57,7 +57,9 @@ use aim::{DrawnFormula, OnFormulaPress, PressedSign};
 pub use ask_again::{AskMeLater, LineMark};
 use before_edit::SourceForCommand;
 use beside::Beside;
+pub use book_picture::only_picture;
 use callout_title::CalloutTitle;
+use cell_text::{CellSegment, split_cell_math};
 use column::TextRoom;
 pub use formula_text::{
     CachedFormula, FormulaSizes, FormulaText, TextPart, cached_display_formula, display_formula,
@@ -66,7 +68,7 @@ pub use formula_text::{
 pub use found_piece::{FoundPiece, Lights, PieceFormulas, PieceInk, drawn_line};
 pub use frames_page::{ExportedPage, brackets_on_paper, words_on_paper};
 use note_files::OpenIn;
-pub use note_files::{LinkedFile, find_linked_file};
+pub use note_files::{LinkedFile, find_linked_file, find_picture_of};
 pub use page::{
     BookStep, FigureOnPage, FormulaOnPage, TextOnPage, Thing, ThingKind, TintedBox, book_step,
     bounds_of, evening_line, evening_line_at, evening_line_bounds, figures_on_page,
@@ -441,6 +443,8 @@ fn attach_live_preview(
                 open_row::refresh(editor, cx);
                 if still_page::selections_need_a_pass(editor, cx) {
                     apply_decorations(editor, cx);
+                } else {
+                    spaces::mark(editor, cx);
                 }
             }
             // The row is drawn as it is written at once, and not only when the note was read again.
@@ -1682,6 +1686,9 @@ impl Addon for LivePreviewAddon {
 struct MarkerSet {
     inline: Vec<InlineMarker>,
     blocks: Vec<BlockMarker>,
+    /// Those with text beside them, which is not replaced: they are drawn under it. In the order
+    /// of the note.
+    pictures: Vec<BlockMarker>,
     /// The heading block that names the reference list, when the note has
     /// one; `attach_references_block` turns it into the rendered list.
     references_heading: Option<Range<Anchor>>,
@@ -2454,6 +2461,7 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
     reading::refresh(editor, cx);
     column::refresh(editor, cx);
     apply_note_font(editor, markers.is_some(), cx);
+    editor.set_plain_spaces(markers.is_some(), cx);
     apply_emphasis_highlights(editor, markers.as_deref(), cx);
     if let Some(markers) = &markers {
         reading::page::mark_done_tasks(editor, markers, cx);
@@ -2482,6 +2490,8 @@ const HIGHLIGHT: usize = 8;
 const TAG: usize = 9;
 const CITATION_UNKNOWN: usize = 10;
 const CODE: usize = 11;
+/// 12 and 13 are [`reading::page::DONE`] and [`reading::book::REASON`].
+const SPACE: usize = 14;
 const HEADING_STYLE_BASE: usize = 100;
 const QUOTE_PARAGRAPH_GAP: usize = 199;
 
@@ -2522,7 +2532,7 @@ impl HighlightColors {
             // background; deriving it from the theme's warning hue keeps it legible
             // in both Suzuri Light and Dark instead of pinning a yellow that only
             // works in one.
-            highlight_background: status.warning.opacity(0.28),
+            highlight_background: cell_text::mark_background(cx),
             tag_background: status.info_background,
             // Same pill the markdown preview draws for inline code.
             code_background: colors.editor_foreground.opacity(0.08),
@@ -2944,6 +2954,8 @@ struct DesiredBlock<'a> {
     marker: &'a BlockMarker,
     source: String,
     below: bool,
+    /// Of a picture with text beside it.
+    place: Option<line_pictures::Place>,
     collapsed: bool,
     /// What the cache held for an embed this pass. Not on `AppliedBlock`,
     /// because `source` already stands in for it in the reuse check.
@@ -2961,6 +2973,7 @@ struct DesiredBlock<'a> {
 fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     before_edit::put_widgets_back(editor, cx);
     open_row::refresh(editor, cx);
+    spaces::mark(editor, cx);
     let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
         return;
     };
@@ -3194,6 +3207,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     // way a renderer does, so a hard-wrapped one fills the width instead of
     // keeping its source's short lines. Nothing in the buffer changes, and
     // the lines come back the moment the editor is focused for editing.
+    let mut joined_rows = HashMap::default();
     if !reveals_source {
         let mut taken: Vec<Range<usize>> = concealments
             .iter()
@@ -3225,6 +3239,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             if rows_intersect(&block_rows, start_row, end_row) {
                 continue;
             }
+            joined_rows.insert(start_row, end_row);
             concealments.push(Concealment {
                 range: soft_break.clone(),
                 placeholder: soft_break_placeholder(look),
@@ -3334,7 +3349,17 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     image_files.begin_pass(base_directory.clone());
     let hidden = markers.hidden_offsets(&snapshot);
     let mut desired_blocks: HashMap<(usize, usize), DesiredBlock<'_>> = HashMap::default();
-    for (index, marker) in markers.blocks.iter().enumerate() {
+    let picture_places = line_pictures::places(&markers.pictures, &joined_rows, &snapshot);
+    let pictures = markers
+        .pictures
+        .iter()
+        .zip(picture_places)
+        .map(|(marker, place)| (marker, Some(place), false, false));
+    let blocks = markers.blocks.iter().enumerate().map(|(index, marker)| {
+        let is_open = reveal.open_block() == Some(index);
+        (marker, None, reveal.reveals_block(index), is_open)
+    });
+    for (marker, place, is_revealed, is_open) in blocks.chain(pictures) {
         if matches!(marker.kind, BlockRenderKind::Heading { .. })
             || sheet
                 .as_ref()
@@ -3347,12 +3372,11 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         if start > end {
             continue;
         }
-        let mut below = false;
-        if marker.held && !reveal.reveals_block(index) {
+        let mut below = place.is_some();
+        if marker.held && !is_revealed {
             continue;
         }
-        let is_open = reveal.open_block() == Some(index);
-        if reveal.reveals_block(index) && !is_open {
+        if is_revealed && !is_open {
             // Those that stay drawn reveal source only through their explicit controls.
             let explicitly_revealed = source_revealed.as_ref().is_some_and(|revealed| {
                 let revealed_start = revealed.start.to_point(&snapshot).row;
@@ -3500,6 +3524,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 marker,
                 source,
                 below,
+                place,
                 collapsed,
                 embed,
                 image_file,
@@ -3562,6 +3587,10 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                             (desired, applied) => desired == applied,
                         }
                         && desired.below == applied.below
+                        && desired
+                            .place
+                            .as_ref()
+                            .is_none_or(|place| place.is_of(&applied, &snapshot))
                         && desired.collapsed == applied.collapsed
                         && desired.marker.kind == applied.kind
                         && desired.marker.height_estimate == applied.height_estimate
@@ -3612,6 +3641,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         marker,
         source,
         below,
+        place,
         collapsed,
         embed,
         image_file,
@@ -3859,7 +3889,8 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                         let end = range.end.to_offset(&snapshot);
                         let text: String = snapshot.text_for_range(start..end).collect();
                         let text = comments::without_comments(text.trim());
-                        let text = wikilink_link_text(text.trim()).into_owned();
+                        let text = wikilink_link_text(text.trim());
+                        let text = cell_text::marks_as_html(&text);
                         split_cell_math(&text)
                             .into_iter()
                             .enumerate()
@@ -3869,18 +3900,22 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                                     space_before,
                                     space_after,
                                 } => CellPiece::Text {
-                                    markdown: cell_markdown(text, (row, column, index), cx),
+                                    markdown: cell_markdown(&text, (row, column, index), cx),
                                     space_before,
                                     space_after,
                                 },
                                 CellSegment::Break => CellPiece::Break,
-                                CellSegment::Math(source) => {
+                                CellSegment::Math {
+                                    source,
+                                    link,
+                                    marked,
+                                } => {
                                     let key = MathKey {
                                         source: SharedString::from(source.to_string()),
                                         style: MathStyle::Inline,
                                     };
                                     block_math.push(key.clone());
-                                    CellPiece::Math(key)
+                                    CellPiece::Math { key, link, marked }
                                 }
                             })
                             .collect::<Vec<_>>()
@@ -3945,6 +3980,8 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     wish.width,
                     image_destination(destination.as_deref(), &source).map(Cow::into_owned),
                     SharedString::from(alt.clone()),
+                    // Its line is moved with it.
+                    place.is_none(),
                     image_cache.clone(),
                     drawing_cache.clone(),
                 );
@@ -4147,17 +4184,17 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 )
             }
         };
-        let placement = if below {
-            BlockPlacement::Below(marker.range.end)
-        } else {
-            BlockPlacement::Replace(marker.range.start..=marker.range.end)
+        let placement = match &place {
+            Some(place) => BlockPlacement::Below(place.under),
+            None if below => BlockPlacement::Below(marker.range.end),
+            None => BlockPlacement::Replace(marker.range.start..=marker.range.end),
         };
         blocks_to_insert.push(BlockProperties {
             placement,
             height: Some(height),
             style: BlockStyle::Flex,
             render: clip_block_to_text_area(render, marker.indent_columns, weak_editor.clone()),
-            priority: 0,
+            priority: place.map_or(0, |place| place.order),
         });
         pending_applied.push((
             embed.map(Box::new),
@@ -7561,50 +7598,6 @@ fn apply_table_structural_change(
 /// The editable table widget: rendered grid, click-to-edit cells, and
 /// add-row/add-column affordances.
 #[allow(clippy::too_many_arguments)]
-/// A run of a table cell's text: Markdown, or an inline formula, which the
-/// `markdown` crate does not render.
-enum CellSegment<'a> {
-    Text {
-        text: &'a str,
-        space_before: bool,
-        space_after: bool,
-    },
-    Math(&'a str),
-    /// A `<br>`, where the cell has formulas: its pieces stand side by side.
-    Break,
-}
-
-/// Splits a cell's text around its `$...$` and `\(...\)` formulas, with the
-/// same delimiter rules as the editor's inline math. pulldown-cmark finds the
-/// dollar ones, so a `$` inside a code span or escaped as `\$` stays text. A
-/// cell is one line, so `\[...\]` there is never display math.
-fn split_cell_math(text: &str) -> Vec<CellSegment<'_>> {
-    let formulas = cell_math_ranges(text);
-    if formulas.is_empty() {
-        return vec![CellSegment::Text {
-            text,
-            space_before: false,
-            space_after: false,
-        }];
-    }
-
-    let mut segments = Vec::new();
-    let mut cursor = 0;
-    for (construct, source) in formulas {
-        if let Some(between) = text.get(cursor..construct.start) {
-            push_cell_text(&mut segments, between);
-        }
-        if let Some(source) = text.get(source) {
-            segments.push(CellSegment::Math(source));
-        }
-        cursor = construct.end;
-    }
-    if let Some(rest) = text.get(cursor..) {
-        push_cell_text(&mut segments, rest);
-    }
-    segments
-}
-
 fn cell_math_ranges(text: &str) -> Vec<(Range<usize>, Range<usize>)> {
     let mut formulas = Vec::new();
     let mut code = Vec::new();
@@ -7723,34 +7716,6 @@ fn closes_before_digit(text: &str, close_end: usize) -> bool {
         .is_some_and(|character| character.is_ascii_digit())
 }
 
-/// A run of text between two formulas, cut at its breaks.
-fn push_cell_text<'a>(segments: &mut Vec<CellSegment<'a>>, text: &'a str) {
-    let mut from = 0;
-    for mark in line_break::marks_in(text) {
-        push_cell_run(segments, &text[from..mark.start]);
-        // A break takes the space beside it.
-        if let Some(CellSegment::Text { space_after, .. }) = segments.last_mut() {
-            *space_after = false;
-        }
-        segments.push(CellSegment::Break);
-        from = mark.end;
-    }
-    push_cell_run(segments, &text[from..]);
-}
-
-fn push_cell_run<'a>(segments: &mut Vec<CellSegment<'a>>, text: &'a str) {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return;
-    }
-    let is_after_break = matches!(segments.last(), Some(CellSegment::Break));
-    segments.push(CellSegment::Text {
-        text: trimmed,
-        space_before: !is_after_break && text.starts_with(char::is_whitespace),
-        space_after: text.ends_with(char::is_whitespace),
-    });
-}
-
 /// The style of a cell's text with the alignment of its column. A Markdown
 /// element takes its alignment from the style, not from the box around it, so
 /// only this puts the lines of a text that wraps where the column asks.
@@ -7784,7 +7749,13 @@ enum CellPiece {
         space_before: bool,
         space_after: bool,
     },
-    Math(MathKey),
+    Math {
+        key: MathKey,
+        /// Where the link leads that it is in the text of.
+        link: Option<SharedString>,
+        /// Whether it is within `==…==`.
+        marked: bool,
+    },
     /// What follows begins a new line.
     Break,
 }
@@ -7797,6 +7768,7 @@ fn render_cell_pieces(
     on_formula_press: OnFormulaPress,
     math_color: Hsla,
     alignment: CellAlignment,
+    editor: &WeakEntity<Editor>,
     markdown_element: &dyn Fn(&Entity<Markdown>) -> AnyElement,
 ) -> AnyElement {
     // `min_w_0` is load-bearing: as a flex item the markdown container would
@@ -7848,16 +7820,17 @@ fn render_cell_pieces(
                     })
                     .child(markdown_element(markdown))
                     .into_any_element(),
-                CellPiece::Math(key) => {
+                CellPiece::Math { key, link, marked } => {
                     let key = key.clone();
                     let piece_id = SharedString::from(format!("{cell_id}-piece-{index}"));
                     let on_formula_press = on_formula_press.clone();
                     let index_among_same = pieces
                         .iter()
                         .take(index)
-                        .filter(|piece| matches!(piece, CellPiece::Math(other) if *other == key))
+                        .filter(|piece| matches!(piece, CellPiece::Math { key: other, .. } if *other == key))
                         .count();
-                    at_editor_font_size(move |font_size, cx| {
+                    let around_id = piece_id.clone();
+                    let formula = at_editor_font_size(move |font_size, cx| {
                         match cx
                             .try_global::<MathCache>()
                             .and_then(|cache| cache.entries.get(&key))
@@ -7935,7 +7908,8 @@ fn render_cell_pieces(
                             ),
                         }
                     })
-                    .into_any_element()
+                    .into_any_element();
+                    cell_text::formula_in_text(formula, around_id, link.clone(), *marked, editor)
                 }
             };
             // A formula is less tall than a line of text. Where a cell has more lines than one,
@@ -8480,6 +8454,7 @@ fn render_table_block(
                             on_formula_press.clone(),
                             colors.editor_foreground,
                             alignment,
+                            &editor,
                             &|markdown| {
                                 let style = header_style.as_ref().filter(|_| is_header);
                                 let style = aligned(style.unwrap_or(&style_of_rows), alignment);
@@ -9285,6 +9260,7 @@ fn render_image_block(
     display_width: Option<f32>,
     destination: Option<String>,
     alt: SharedString,
+    can_be_moved: bool,
     image_cache: Entity<RetainAllImageCache>,
     drawing_cache: Entity<suzuri_ink::DrawingCache>,
 ) -> RenderBlock {
@@ -9459,7 +9435,7 @@ fn render_image_block(
                 this.max_w(widest + IMAGE_BORDER * 2.)
             })
             .child(image_content)
-            .when(editable, |this| {
+            .when(editable && can_be_moved, |this| {
                 this.on_drag(
                     ImageMoveDrag { range: move_range },
                     move |_, grab_offset, _, cx| {
@@ -9782,8 +9758,8 @@ fn finish_image_move(editor: &mut Editor, dropped: bool, cx: &mut Context<Editor
 
 /// Moves an image's whole line so it lands above `target_row`, as one undo
 /// step; `target_row` may be one past the last row, meaning the end of the
-/// document. Moving the line rather than the image span is safe because an
-/// image only becomes a block widget when it is alone on its line.
+/// document. Moving the line rather than the image span is safe because only
+/// an image that is alone on its line can be moved.
 ///
 /// Blank lines are adjusted around both ends so the image stays a block of its
 /// own: dropped against a paragraph it would otherwise join that paragraph, and
@@ -12694,6 +12670,7 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
         references_heading: None,
         inline: Vec::new(),
         blocks: Vec::new(),
+        pictures: Vec::new(),
         strikethrough: Vec::new(),
         italic: Vec::new(),
         bold: Vec::new(),
@@ -12753,11 +12730,14 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
         extraction.scan_quarto_attributes();
     }
     extraction.hide_comments_and_block_ids();
+    extraction.hide_signs_without_width();
+    extraction.drop_pictures_in_blocks();
     let soft_breaks = extraction.soft_breaks();
 
     let Extraction {
         inline,
         mut blocks,
+        pictures,
         references_heading,
         strikethrough,
         italic,
@@ -12824,6 +12804,7 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
     Some(MarkerSet {
         inline,
         blocks,
+        pictures,
         references_heading,
         strikethrough,
         italic,
@@ -12870,6 +12851,8 @@ struct Extraction<'a> {
     last_table_end_row: Option<u32>,
     inline: Vec<InlineMarker>,
     blocks: Vec<BlockMarker>,
+    /// See [`MarkerSet::pictures`].
+    pictures: Vec<BlockMarker>,
     references_heading: Option<Range<Anchor>>,
     strikethrough: Vec<Range<Anchor>>,
     italic: Vec<Range<Anchor>>,
@@ -13786,6 +13769,7 @@ impl Extraction<'_> {
                                 !label.is_empty()
                                     && !label
                                         .contains(['*', '_', '`', '[', ']', '!', '<', '\\', '\n'])
+                                    && cell_math_ranges(label).is_empty()
                             }),
                         _ => None,
                     };
@@ -13866,14 +13850,15 @@ impl Extraction<'_> {
                     {
                         continue;
                     }
-                    if self.is_alone_on_line(node) {
-                        self.image_block(node);
-                    } else if let Some(description) = (0..node.child_count())
+                    if self.image_block(node) {
+                        continue;
+                    }
+                    if let Some(description) = (0..node.child_count())
                         .filter_map(|index| node.child(index))
                         .find(|child| child.kind() == "image_description")
                     {
-                        // The image itself cannot render mid-line, but the
-                        // alt text can: conceal `![` and `](url)` like links.
+                        // Nothing says where the picture is, but the alt
+                        // text can show: conceal `![` and `](url)` like links.
                         self.hide(
                             node.start_byte()..description.start_byte(),
                             node.byte_range(),
@@ -13931,8 +13916,16 @@ impl Extraction<'_> {
                     Some(pipe) => (&inner[..pipe], &inner[pipe + 1..], start + 2 + pipe + 1),
                     None => (inner, inner, start + 2),
                 };
+                // The grammar takes the inner brackets for a link of their own.
+                self.forget_link_within(start..end);
                 let range = self.anchor_range(label_start..end - 2);
                 self.link_text.push(range);
+                // As with a Markdown link, a formula in the label is drawn in the text.
+                if !cell_math_ranges(label).is_empty() {
+                    self.hide(start..label_start, start..end);
+                    self.hide(end - 2..end, start..end);
+                    continue;
+                }
                 self.inline.push(InlineMarker {
                     range: self.anchor_range(start..end),
                     kind: InlineKind::Link {
@@ -13947,8 +13940,29 @@ impl Extraction<'_> {
         self.prose_regions = regions;
     }
 
+    /// Takes back the signs hidden for a link in `range`, and its text.
+    fn forget_link_within(&mut self, range: Range<usize>) {
+        let snapshot = self.snapshot;
+        let is_within = |inner: &Range<Anchor>| {
+            range.start <= inner.start.to_offset(snapshot).0
+                && inner.end.to_offset(snapshot).0 <= range.end
+        };
+        self.link_text.retain(|text| !is_within(text));
+        self.inline.retain(|marker| {
+            let InlineKind::Hide { reveal_span } = &marker.kind else {
+                return true;
+            };
+            let starts_with_bracket = self
+                .text
+                .get(reveal_span.start.to_offset(snapshot).0..)
+                .is_some_and(|text| text.starts_with('['));
+            !starts_with_bracket || !is_within(reveal_span)
+        });
+    }
+
     /// Renders an Obsidian embed as a block widget when it is the only
-    /// content on its line; inline embeds stay raw.
+    /// content on its line. With text beside it a picture is drawn under the
+    /// line, and a note stays raw.
     ///
     /// A target that names an image (`![[photo.png]]`, with Obsidian's
     /// `![[photo.png|640]]` width syntax) becomes an image block, resolved
@@ -13963,45 +13977,20 @@ impl Extraction<'_> {
             .snapshot
             .offset_to_point(MultiBufferOffset(embed_start))
             .row;
-        if !self.range_is_alone_on_its_lines(embed_start..embed_end) {
-            return;
-        }
-
+        let is_alone = self.range_is_alone_on_its_lines(embed_start..embed_end);
         let (target, words) = inner.split_once('|').unwrap_or((inner, ""));
         let target = target.trim();
-        let wish = frames_page::PageWish::of_embed(words);
-        if let Some((file, page_index)) = pdf_page::pdf_target(target) {
-            self.push_block_rows(
-                row,
-                row,
-                1,
-                BlockRenderKind::PdfPage {
-                    target: file.to_string(),
-                    page_index,
-                    display_width: wish.width,
-                },
-            );
+        if let Some((kind, height)) = line_pictures::embedded_picture(target, words) {
+            if is_alone {
+                self.push_block_rows(row, row, height, kind);
+            } else {
+                // The grammar takes the inner brackets for a link of their own.
+                self.forget_link_within(embed_start..embed_end);
+                self.picture_in_line(embed_start..embed_end, kind, height);
+            }
             return;
         }
-        if let Some(line) = frames_page::PageLine::embed(target, wish) {
-            self.push_block_rows(row, row, 1, BlockRenderKind::SliderPage(line));
-            return;
-        }
-        let is_image = Path::new(target)
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(is_image_extension);
-        if is_image {
-            self.push_block_rows(
-                row,
-                row,
-                8,
-                BlockRenderKind::Image {
-                    wish,
-                    destination: Some(target.to_string()),
-                    alt: String::new(),
-                },
-            );
+        if !is_alone {
             return;
         }
 
@@ -14472,27 +14461,36 @@ impl Extraction<'_> {
         }
     }
 
-    /// Renders an image as a block widget when it is the only content on its
-    /// line; inline images are left as raw markdown.
-    fn image_block(&mut self, node: tree_sitter::Node) {
-        if self.is_alone_on_line(node) {
-            let row = node.start_position().row as u32;
-            let kind = self.image_kind(node);
-            let page = match &kind {
-                BlockRenderKind::Image {
-                    wish,
-                    destination: Some(destination),
-                    ..
-                } => frames_page::PageLine::embed(destination, *wish),
-                _ => None,
-            };
-            match page {
-                Some(page) => {
-                    self.push_block_rows(row, row, 1, BlockRenderKind::SliderPage(page));
-                }
-                None => self.push_block_rows(row, row, 8, kind),
-            }
+    /// Renders an image as a block widget: in place of its line when it is the
+    /// only content on it, else under the line. Returns false for one that
+    /// nothing gives an address for, or that goes on in the next line.
+    fn image_block(&mut self, node: tree_sitter::Node) -> bool {
+        let is_alone = self.is_alone_on_line(node);
+        let kind = self.image_kind(node);
+        let (destination, wish) = match &kind {
+            BlockRenderKind::Image {
+                destination, wish, ..
+            } => (destination.as_deref(), *wish),
+            _ => (None, frames_page::PageWish::default()),
+        };
+        let row = node.start_position().row;
+        if !is_alone
+            && (row != node.end_position().row
+                || destination.is_none() && !self.has_address(node.byte_range()))
+        {
+            return false;
         }
+        let page = destination.and_then(|address| frames_page::PageLine::embed(address, wish));
+        let (kind, height) = match page {
+            Some(page) => (BlockRenderKind::SliderPage(page), 1),
+            None => (kind, 8),
+        };
+        if is_alone {
+            self.push_block_rows(row as u32, row as u32, height, kind);
+        } else {
+            self.picture_in_line(node.byte_range(), kind, height);
+        }
+        true
     }
 }
 
@@ -15363,7 +15361,9 @@ mod aim;
 mod ask_again;
 mod before_edit;
 mod beside;
+mod book_picture;
 mod callout_title;
+mod cell_text;
 mod column;
 mod comments;
 mod diagram_tab;
@@ -15374,6 +15374,7 @@ mod frames_page;
 mod heights;
 mod level_text;
 mod line_break;
+mod line_pictures;
 mod list_hang;
 mod math_rows;
 mod note_files;
@@ -15394,6 +15395,7 @@ pub mod question_text {
 pub mod reading;
 mod sections;
 mod sheet;
+mod spaces;
 mod still_page;
 mod title_press;
 
