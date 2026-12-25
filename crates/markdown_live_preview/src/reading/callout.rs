@@ -12,8 +12,8 @@ use super::{
     measures::{CALLOUT_FILL, Measures},
 };
 use crate::{
-    CalloutBodyEditor, CalloutKind, callout_title::CalloutTitle, reveal_source_on_mouse_down,
-    title_press::DrawnTitle, toggle_callout,
+    CalloutBodyEditor, CalloutKind, callout_title::CalloutTitle, page::tinted_box,
+    reveal_source_on_mouse_down, title_press::DrawnTitle, toggle_callout,
 };
 
 /// In the style of the icons in `assets/icons`, which has neither.
@@ -122,6 +122,13 @@ pub(crate) fn render(
                 .py(measures.callout_edge())
                 .rounded(measures.callout_corner())
                 .bg(fill(kind, block_cx.app))
+                .relative()
+                .children(tinted_box(
+                    editor,
+                    fill(kind, block_cx.app),
+                    measures.callout_corner(),
+                    block_cx.app,
+                ))
                 .child(title_row)
                 .children(body.map(|body| {
                     div()

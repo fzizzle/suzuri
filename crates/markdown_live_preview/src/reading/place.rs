@@ -311,6 +311,25 @@ pub(super) fn bring_into_view(
     });
 }
 
+/// Where a reader was in a note, to come back to from another part of it.
+#[derive(Clone)]
+pub struct WayBack(Option<Place>);
+
+impl WayBack {
+    pub fn take(editor: &mut Editor, window: &Window, cx: &mut Context<Editor>) -> Self {
+        Self(Place::take(editor, window, cx))
+    }
+
+    pub fn follow(self, editor: &mut Editor, window: &Window, cx: &mut Context<Editor>) {
+        keep(self.0, editor, window, cx);
+    }
+}
+
+/// Scrolls a note that is being read until the text at `position` is in sight, if it is not.
+pub fn show_text(editor: &mut Editor, position: Anchor, window: &Window, cx: &mut Context<Editor>) {
+    bring_into_view(editor, position, window, cx);
+}
+
 /// For `editor::Addon`: a note that is left in the middle of a callout, or while it is read, is
 /// found there again.
 pub(crate) fn first_text_on_screen(

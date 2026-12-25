@@ -2,6 +2,8 @@
 //! the reason for its rows. Code, comments and the properties at the top are
 //! passed over.
 
+use std::ops::Range;
+
 pub(super) struct Found {
     /// Between the dollars.
     pub start: usize,
@@ -59,18 +61,25 @@ struct Spent {
     display: bool,
 }
 
-pub(super) fn formulas(note: &str) -> Vec<Found> {
+/// The formulas of the note, and what of it is no text: the properties, blocks of code and the
+/// formulas in `$$` with their dollars.
+pub(super) fn formulas(note: &str) -> (Vec<Found>, Vec<Range<usize>>) {
     let mut found: Vec<Found> = Vec::new();
+    let mut no_text = Vec::new();
     // The last formula in `$$`, and the last heading or callout title.
     let mut last: Option<usize> = None;
     let mut wall = 0;
     let mut spent = Spent::default();
     let mut at = properties_length(note).unwrap_or(0);
+    if at > 0 {
+        no_text.push(0..at);
+    }
     while let Some(character) = note[at..].chars().next() {
         let rest = &note[at..];
         let line_start = at == 0 || note.as_bytes()[at - 1] == b'\n';
         if line_start {
             if let Some(length) = fence_length(rest) {
+                no_text.push(at..at + length);
                 at += length;
                 continue;
             }
@@ -110,6 +119,9 @@ pub(super) fn formulas(note: &str) -> Vec<Found> {
             continue;
         };
         let (start, end) = (at + dollars, at + length - dollars);
+        if display {
+            no_text.push(at..at + length);
+        }
         at += length;
         // An arrow `@V{f}VV` of a diagram is no name.
         if rest[..length].contains(r"\begin{CD}") {
@@ -130,7 +142,7 @@ pub(super) fn formulas(note: &str) -> Vec<Found> {
             ceiling: None,
         });
     }
-    found
+    (found, no_text)
 }
 
 /// The properties at the top of a note, between two lines of `---`.

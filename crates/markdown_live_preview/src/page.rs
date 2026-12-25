@@ -4,17 +4,17 @@
 //! worked out when something is asked for: finding a thing reads the whole
 //! note, while [`bounds_of`] looks only at what is on screen.
 
-use std::{ops::Range, sync::Arc};
+use std::{ops::Range, path::Path, sync::Arc};
 
 use collections::HashMap;
 use editor::{
-    DisplayPoint, DrawnText, Editor,
+    DisplayPoint, DrawnText, DrawnWords, Editor,
     display_map::{BlockContext, BlockId, CustomBlockId, DisplayRow, ToDisplayPoint as _},
 };
 use gpui::{
-    AnyElement, App, Bounds, Edges, ElementId, Entity, EntityId, GlobalElementId,
-    InspectorElementId, IntoElement, LayoutId, Pixels, Point, Styled as _, WeakEntity, Window,
-    canvas, point, px, size,
+    AnyElement, App, Bounds, Edges, ElementId, Entity, EntityId, GlobalElementId, Hsla,
+    InspectorElementId, IntoElement, LayoutId, Pixels, Point, SharedString, Styled as _,
+    WeakEntity, Window, canvas, point, px, size,
 };
 use math_render::RowPlace;
 use multi_buffer::{
@@ -24,10 +24,10 @@ use parking_lot::Mutex;
 use text::Bias;
 
 use crate::{
-    AppliedBlock, BlockMarker, BlockRenderKind, CalloutParent, CalloutSyntax, LivePreviewAddon,
-    MathCache, MathEntry, callout_body, parse_frontmatter_properties, plain_quote_body,
-    quarto_callout_body, quote_line_prefix_len,
-    reading::{is_reading, marks_result, selected_on_page},
+    AppliedBlock, BlockMarker, BlockRenderKind, CalloutParent, CalloutSyntax, IMAGE_BORDER,
+    LivePreviewAddon, MATH_LAYOUT_EM, MathCache, MathEntry, callout_body, note_files,
+    parse_frontmatter_properties, plain_quote_body, quarto_callout_body, quote_line_prefix_len,
+    reading::{is_reading, marks_result, page::background, selected_on_page},
     sheet::pieces,
 };
 
@@ -170,6 +170,130 @@ pub fn bounds_of(editor: &Entity<Editor>, thing: &Thing, cx: &App) -> Option<Bou
     Page::new(editor, cx)?.visible_bounds(thing)
 }
 
+/// A formula on lines of its own, where it was drawn last, for a layer that draws it again in
+/// pieces.
+#[derive(Clone, Debug)]
+pub struct FormulaOnPage {
+    /// The whole of it in the note, fences and all.
+    pub range: Range<Anchor>,
+    /// The LaTeX it was typeset from.
+    pub source: SharedString,
+    /// Its picture, with what of it is out of sight. The picture is `width_em` by `height_em`,
+    /// and was typeset at `typeset_em` units to the em.
+    pub picture: Bounds<Pixels>,
+    pub width_em: f32,
+    pub height_em: f32,
+    pub typeset_em: f32,
+    /// Where its rows are in the picture, when it has several that can be told apart.
+    pub rows: Arc<[RowPlace]>,
+    /// How many of those rows the sheet leaves showing.
+    pub rows_shown: usize,
+    /// What is behind it: the page, or the fill of the callout it is in.
+    pub paper: Hsla,
+    /// The part of the window in which the note is seen.
+    pub seen: Bounds<Pixels>,
+}
+
+/// A box of its own colour behind a part of a page, such as that of a callout.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TintedBox {
+    pub bounds: Bounds<Pixels>,
+    /// As it looks, not as it is laid over the page.
+    pub color: Hsla,
+    pub corner: Pixels,
+}
+
+/// The formulas on lines of their own that were drawn last, those in callouts and quotes too, in
+/// the order of the note. Like [`bounds_of`] this looks only at what is on screen.
+pub fn formulas_on_page(editor: &Entity<Editor>, cx: &App) -> Vec<FormulaOnPage> {
+    let Some(page) = Page::new(editor, cx) else {
+        return Vec::new();
+    };
+    let Some(seen) = page.seen() else {
+        return Vec::new();
+    };
+    let mut formulas = page.formulas(&editor.downgrade(), seen);
+    formulas.sort_by(|a, b| a.range.start.cmp(&b.range.start, &page.snapshot));
+    formulas
+}
+
+/// An SVG shown as a picture on lines of its own, where it was drawn last, for a layer that
+/// draws a part of it again on top.
+#[derive(Clone, Debug)]
+pub struct FigureOnPage {
+    pub file: Arc<Path>,
+    /// The picture itself, with what of it is out of sight.
+    pub picture: Bounds<Pixels>,
+    /// The part of the window in which the note is seen.
+    pub seen: Bounds<Pixels>,
+}
+
+/// The figures that were drawn last, those in callouts and quotes too. Photos are not among them.
+pub fn figures_on_page(editor: &Entity<Editor>, cx: &App) -> Vec<FigureOnPage> {
+    let Some(page) = Page::new(editor, cx) else {
+        return Vec::new();
+    };
+    let Some(seen) = page.seen() else {
+        return Vec::new();
+    };
+    page.figures(seen)
+}
+
+/// Words of a note on one row of the page, where they were drawn last, for a layer that paints
+/// them once more in another colour.
+#[derive(Clone, Debug)]
+pub struct TextOnPage {
+    pub words: DrawnWords,
+    /// What is behind them: the page, or the fill of the callout they are in.
+    pub paper: Hsla,
+}
+
+/// What is written in `range`, row by row, in a callout or a quote too. What a widget stands in
+/// for is left out, and so are the rows out of sight.
+pub fn text_on_page(editor: &Entity<Editor>, range: &Range<Anchor>, cx: &App) -> Vec<TextOnPage> {
+    Page::new(editor, cx).map_or_else(Vec::new, |page| page.text(&editor.downgrade(), range))
+}
+
+/// The part of the window in which the note is seen: without what a question at its top and a bar
+/// at its foot cover.
+pub fn page_in_sight(editor: &Entity<Editor>, cx: &App) -> Option<Bounds<Pixels>> {
+    Page::new(editor, cx)?.seen()
+}
+
+/// The tinted boxes that were drawn last, an outer one before those in it.
+pub fn tinted_boxes(editor: &Entity<Editor>, cx: &App) -> Vec<TintedBox> {
+    editor
+        .read(cx)
+        .addon::<LivePreviewAddon>()
+        .map_or_else(Vec::new, |addon| addon.places.lock().drawn.boxes.clone())
+}
+
+/// Goes into a tinted box, over all of it, and records where the box is drawn. `editor` draws the
+/// box, and `fill` is what the box lays over what is behind it.
+pub(crate) fn tinted_box(
+    editor: &WeakEntity<Editor>,
+    fill: Hsla,
+    corner: Pixels,
+    cx: &App,
+) -> Option<AnyElement> {
+    let places = editor
+        .upgrade()?
+        .read(cx)
+        .addon::<LivePreviewAddon>()?
+        .places
+        .clone();
+    let color = background(editor, cx).blend(fill);
+    let record = move |bounds: Bounds<Pixels>, _: &mut Window, _: &mut App| {
+        places.lock().drawing.boxes.push(TintedBox {
+            bounds,
+            color,
+            corner,
+        });
+    };
+    let place = canvas(record, |_, _, _, _| {}).absolute().inset_0();
+    Some(place.into_any_element())
+}
+
 /// Where the widgets of a note were drawn.
 #[derive(Default)]
 pub(crate) struct Places {
@@ -198,6 +322,7 @@ pub(crate) fn finish_frame(editor: &Entity<Editor>, cx: &App) {
     places.drawing.blocks.clear();
     places.drawing.table_rows.clear();
     places.drawing.bodies.clear();
+    places.drawing.boxes.clear();
 }
 
 #[derive(Default)]
@@ -210,6 +335,7 @@ struct FramePlaces {
     /// The editors that draw the text of the callouts and quotes on screen,
     /// and of those in them.
     bodies: Vec<WeakEntity<Editor>>,
+    boxes: Vec<TintedBox>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -492,6 +618,8 @@ struct Page<'a> {
     addon: &'a LivePreviewAddon,
     snapshot: MultiBufferSnapshot,
     drawn: Option<DrawnText>,
+    /// Known for the body of a callout or a quote.
+    drawn_by: Option<WeakEntity<Editor>>,
     cx: &'a App,
 }
 
@@ -507,6 +635,7 @@ impl<'a> Page<'a> {
             addon: editor.addon::<LivePreviewAddon>()?,
             snapshot: editor.buffer().read(cx).snapshot(cx),
             drawn: editor.drawn_text(),
+            drawn_by: None,
             cx,
         })
     }
@@ -523,7 +652,7 @@ impl<'a> Page<'a> {
         }
     }
 
-    fn text(&self, range: Range<usize>) -> String {
+    fn source(&self, range: Range<usize>) -> String {
         self.snapshot
             .text_for_range(MultiBufferOffset(range.start)..MultiBufferOffset(range.end))
             .collect()
@@ -647,7 +776,7 @@ impl<'a> Page<'a> {
         {
             return Vec::new();
         }
-        let source = self.text(block.clone());
+        let source = self.source(block.clone());
         let (first_row, body) = match &marker.kind {
             BlockRenderKind::Callout {
                 syntax: CalloutSyntax::QuartoDiv { title_from_heading },
@@ -686,7 +815,7 @@ impl<'a> Page<'a> {
     /// A range without the space around it. An empty one goes to the text after
     /// it on its line, because the indentation of a row belongs to that row.
     fn without_space(&self, range: Range<usize>) -> Range<usize> {
-        let text = self.text(range.clone());
+        let text = self.source(range.clone());
         let written = text.trim();
         if !written.is_empty() {
             let start = range.end - text.trim_start().len();
@@ -724,7 +853,7 @@ impl<'a> Page<'a> {
             return None;
         };
         let block = self.offsets(&applied.range);
-        let source_start = block.start + self.text(block).find(source.as_str())?;
+        let source_start = block.start + self.source(block).find(source.as_str())?;
         let starts = math_render::row_starts(source);
         if starts.len() < 2 || starts.len() != rows.len() {
             return None;
@@ -763,6 +892,143 @@ impl<'a> Page<'a> {
             shown,
             width_em: *width_em,
         })
+    }
+
+    /// See [`text_on_page`]. `editor` draws this page.
+    fn text(&self, editor: &WeakEntity<Editor>, range: &Range<Anchor>) -> Vec<TextOnPage> {
+        if self.is_covered(&range.start) {
+            return Vec::new();
+        }
+        let offsets = self.offsets(range);
+        let body = self.drawn_bodies().find(|body| {
+            let block = self.offsets(&body.parent.range);
+            block.start <= offsets.start && offsets.end <= block.end
+        });
+        if let Some(body) = body {
+            let inside = body.range(&offsets).zip(body.page.drawn_by.clone());
+            return inside.map_or_else(Vec::new, |(range, drawn_by)| {
+                let range = body.page.thing(range, ThingKind::Text).range;
+                body.page.text(&drawn_by, &range)
+            });
+        }
+        let Some(drawn) = &self.drawn else {
+            return Vec::new();
+        };
+        let snapshot = drawn.snapshot();
+        let buffer = snapshot.buffer_snapshot();
+        // Text typed since is not drawn yet.
+        if !range.start.is_valid(buffer) || !range.end.is_valid(buffer) {
+            return Vec::new();
+        }
+        let start = range.start.to_offset(buffer).to_display_point(snapshot);
+        let end = range.end.to_offset(buffer).to_display_point(snapshot);
+        let paper = background(editor, self.cx);
+        drawn
+            .words(start..end)
+            .into_iter()
+            .map(|words| TextOnPage { words, paper })
+            .collect()
+    }
+
+    /// See [`formulas_on_page`]. `editor` draws this page.
+    /// The text area without what a question at its top and a bar at its foot cover.
+    fn seen(&self) -> Option<Bounds<Pixels>> {
+        let mut seen = self.drawn.as_ref()?.bounds();
+        let top = self.addon.question_strip.covered().min(seen.size.height);
+        seen.origin.y += top;
+        seen.size.height -= top;
+        seen.size.height -= self.addon.covered_foot.get().min(seen.size.height);
+        Some(seen)
+    }
+
+    fn figures(&self, seen: Bounds<Pixels>) -> Vec<FigureOnPage> {
+        let mut figures = self
+            .drawn_blocks()
+            .filter_map(|(applied, place)| {
+                let BlockRenderKind::Image { .. } = &applied.kind else {
+                    return None;
+                };
+                if applied.held || self.is_covered(&applied.range.start) {
+                    return None;
+                }
+                let Some(note_files::Lookup::Found(file)) = &applied.image_file else {
+                    return None;
+                };
+                let is_figure = file
+                    .extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"));
+                // Inside the frame that is there for a selected picture.
+                let around = place.ink?;
+                is_figure.then(|| FigureOnPage {
+                    file: file.as_path().into(),
+                    picture: Bounds::from_corners(
+                        around.origin + point(IMAGE_BORDER, IMAGE_BORDER),
+                        around.bottom_right() - point(IMAGE_BORDER, IMAGE_BORDER),
+                    ),
+                    seen,
+                })
+            })
+            .collect::<Vec<_>>();
+        for body in self.drawn_bodies() {
+            figures.extend(body.page.figures(seen));
+        }
+        figures
+    }
+
+    fn formulas(&self, editor: &WeakEntity<Editor>, seen: Bounds<Pixels>) -> Vec<FormulaOnPage> {
+        let paper = background(editor, self.cx);
+        let mut formulas = self
+            .drawn_blocks()
+            .filter_map(|(applied, place)| {
+                let BlockRenderKind::Math { .. } = &applied.kind else {
+                    return None;
+                };
+                if applied.held || self.is_covered(&applied.range.start) {
+                    return None;
+                }
+                let key = applied.math_keys.first()?;
+                let Some(MathEntry::Ready {
+                    width_em,
+                    height_em,
+                    rows,
+                    ..
+                }) = self.cx.try_global::<MathCache>()?.entries.get(key)
+                else {
+                    return None;
+                };
+                let rows_shown = self
+                    .formula_rows(applied)
+                    .map_or(rows.len(), |rows| rows.shown);
+                Some(FormulaOnPage {
+                    range: applied.range.clone(),
+                    source: key.source.clone(),
+                    picture: place.ink?,
+                    width_em: *width_em,
+                    height_em: *height_em,
+                    typeset_em: MATH_LAYOUT_EM,
+                    rows: rows.clone(),
+                    rows_shown,
+                    paper,
+                    seen,
+                })
+            })
+            .collect::<Vec<_>>();
+        for body in self.drawn_bodies() {
+            let Some(drawn_by) = body.page.drawn_by.clone() else {
+                continue;
+            };
+            formulas.extend(body.page.formulas(&drawn_by, seen).into_iter().filter_map(
+                |mut formula| {
+                    let thing = body.thing_outside(Thing {
+                        range: formula.range,
+                        kind: ThingKind::Formula,
+                    })?;
+                    formula.range = thing.range;
+                    Some(formula)
+                },
+            ));
+        }
+        formulas
     }
 
     /// See [`end_of_line`].
@@ -810,7 +1076,7 @@ impl<'a> Page<'a> {
                 _ => start + 1 + index as u32,
             }),
             BlockRenderKind::Frontmatter => index.and_then(|index| {
-                let source = self.text(self.offsets(&applied.range));
+                let source = self.source(self.offsets(&applied.range));
                 let property = parse_frontmatter_properties(&source)
                     .into_iter()
                     .nth(index)?;
@@ -870,7 +1136,8 @@ impl<'a> Page<'a> {
     fn drawn_bodies(&self) -> impl Iterator<Item = Body<'a>> {
         let bodies = self.addon.places.lock().drawn.bodies.clone();
         bodies.into_iter().filter_map(|body| {
-            let page = Page::new(&body.upgrade()?, self.cx)?;
+            let mut page = Page::new(&body.upgrade()?, self.cx)?;
+            page.drawn_by = Some(body);
             let parent = page.addon.callout.as_ref()?;
             (parent.editor.entity_id() == self.editor_id && parent.edits_parent()).then(|| Body {
                 parent,

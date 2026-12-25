@@ -2,9 +2,11 @@ use std::{cell::RefCell, time::Duration};
 
 use super::*;
 use crate::{
-    LayerElements, LayerOwner, PageLayer, Thing, ThingKind, bounds_of,
+    LayerElements, LayerOwner, PageLayer, Thing, ThingKind, bounds_of, figures_on_page,
+    formulas_on_page,
     reading::{ToggleReadingMode, measures::Measures, selected_on_page},
-    set_page_layer, thing_at, thing_containing, thing_nearest, thing_of_attention,
+    set_page_layer, text_on_page, thing_at, thing_containing, thing_nearest, thing_of_attention,
+    tinted_boxes,
 };
 use editor::{DrawnText, SelectionEffects, TextOverlayContext, display_map::DisplayRow};
 use gpui::{Bounds, point, px, size};
@@ -1248,4 +1250,127 @@ async fn test_on_a_page_only_what_is_selected_has_the_attention(cx: &mut TestApp
         });
         assert_eq!(selected.as_deref(), Some(text));
     }
+}
+
+#[gpui::test]
+async fn test_the_formulas_of_a_page_are_told_with_the_paper_under_them(cx: &mut TestAppContext) {
+    let note = indoc::indoc! {r"
+        Beforeˇ
+
+        $$
+        \begin{aligned}
+        a &= b \\
+          &= c
+        \end{aligned}
+        $$
+
+        > [!note] Remember
+        > $$d = e$$
+
+        After
+
+        $$f = g$$
+    "};
+    let mut cx = open(note, cx).await;
+    cx.cx.simulate_resize(size(px(1400.), px(1200.)));
+    press(&mut cx, ToggleReadingMode);
+    draw(&mut cx);
+    let editor = cx.editor.clone();
+    let (formulas, boxes) = cx
+        .cx
+        .update(|_, cx| (formulas_on_page(&editor, cx), tinted_boxes(&editor, cx)));
+
+    // In the order of the note, the one in the box between the two others.
+    let [plain, boxed, last] = formulas.as_slice() else {
+        panic!("three formulas, not {formulas:?}");
+    };
+    assert_eq!(last.source.trim(), "f = g");
+    let [callout] = boxes.as_slice() else {
+        panic!("one box, not {boxes:?}");
+    };
+    assert_eq!(plain.rows.len(), 2);
+    assert_eq!(plain.rows_shown, 2);
+    assert!(plain.source.contains(r"a &= b"));
+    assert_eq!(boxed.source.trim(), "d = e");
+    assert_eq!(boxed.paper, callout.color);
+    assert_ne!(plain.paper, boxed.paper);
+    assert!(callout.bounds.contains(&boxed.picture.center()));
+    assert!(!callout.bounds.contains(&plain.picture.center()));
+    for formula in [plain, boxed] {
+        assert!(formula.seen.contains(&formula.picture.center()));
+        let range = formula.range.clone();
+        let text = cx.update_editor(|editor, _, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            snapshot.text_for_range(range).collect::<String>()
+        });
+        assert!(text.contains(formula.source.trim().lines().next().unwrap_or_default()));
+    }
+}
+
+#[gpui::test]
+async fn test_words_are_told_where_they_were_drawn(cx: &mut TestAppContext) {
+    let mut cx = open(
+        "ˇThe first *second* third.\n\n> [!note] Title\n> Words in a box.\n",
+        &mut *cx,
+    )
+    .await;
+    press(&mut cx, ToggleReadingMode);
+    let words = |text: &str, cx: &mut EditorTestContext| {
+        let range = cx.update_editor(|editor, _, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let start = snapshot.text().find(text).expect("it is in the note");
+            snapshot.anchor_after(MultiBufferOffset(start))
+                ..snapshot.anchor_before(MultiBufferOffset(start + text.len()))
+        });
+        let editor = cx.editor.clone();
+        let mut rows = cx.cx.update(|_, cx| text_on_page(&editor, &range, cx));
+        assert_eq!(rows.len(), 1, "{text:?} is on one row");
+        rows.remove(0)
+    };
+    let row = drawn(&mut cx).row_bounds(DisplayRow(0)).expect("drawn");
+    let [first, second, third] = ["first", "second", "third"].map(|text| words(text, &mut cx));
+    for word in [&first, &second, &third] {
+        assert_near(word.words.bounds.top(), row.top());
+        assert_near(word.words.bounds.bottom(), row.bottom());
+    }
+    assert!(first.words.bounds.right() < second.words.bounds.left());
+    assert!(second.words.bounds.right() < third.words.bounds.left());
+
+    let inside = words("in a box", &mut cx);
+    let paragraph = place_of("Words in a box.", &mut cx);
+    assert!(inside.words.bounds.top() >= paragraph.top() - px(1.));
+    assert!(inside.words.bounds.bottom() <= paragraph.bottom() + px(1.));
+    assert!(inside.words.bounds.left() > paragraph.left());
+    assert_ne!(inside.paper, first.paper);
+}
+
+#[gpui::test]
+async fn test_the_figures_of_a_page_are_the_svg_pictures(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("a folder");
+    let figure = directory.path().join("rod.svg");
+    std::fs::write(
+        &figure,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="80"><path d="M0 0H200V80z"/></svg>"#,
+    )
+    .expect("the figure can be written");
+    let note = format!(
+        "Beforeˇ\n\n![rod|300]({})\n\n{}\n\nAfter",
+        figure.display(),
+        picture(&directory)
+    );
+    let mut cx = open(&note, cx).await;
+    cx.cx.simulate_resize(size(px(1400.), px(1200.)));
+    press(&mut cx, ToggleReadingMode);
+    draw(&mut cx);
+    let editor = cx.editor.clone();
+    let figures = cx.cx.update(|_, cx| figures_on_page(&editor, cx));
+
+    // The photo beside it is none.
+    let [only] = figures.as_slice() else {
+        panic!("one figure, not {figures:?}");
+    };
+    assert_eq!(only.file.file_name(), figure.file_name());
+    assert_near(only.picture.size.width, px(300.));
+    assert_near(only.picture.size.height, px(120.));
+    assert!(only.seen.contains(&only.picture.center()));
 }

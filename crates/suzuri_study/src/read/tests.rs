@@ -69,6 +69,7 @@ fn the_list_has_signs_and_names_with_their_words() {
                 "v   speed   colour: red   value: $3\\,\\text{m/s}$",
                 "",
                 "w",
+                "a  acceleration  sub: local plus $\\partial v$  fig: load",
             ],
             &[],
         ),
@@ -78,6 +79,7 @@ fn the_list_has_signs_and_names_with_their_words() {
         means: means.into(),
         fig: fig.map(Into::into),
         value: value.map(Into::into),
+        sub: None,
     };
     assert_eq!(
         study.names,
@@ -91,6 +93,10 @@ fn the_list_has_signs_and_names_with_their_words() {
             ),
             name("v", "speed", None, Some("$3\\,\\text{m/s}$")),
             name("w", "", None, None),
+            Name {
+                sub: Some("local plus $\\partial v$".into()),
+                ..name("a", "acceleration", Some("load"), None)
+            },
         ]
     );
 }
