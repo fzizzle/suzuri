@@ -844,6 +844,8 @@ pub struct ConversationView {
     begins_anew_in: Option<PathList>,
     /// SUZURI: what the chat was opened with, until there is a field for it.
     filled_in: Vec<acp_v2::ContentBlock>,
+    /// SUZURI: whether the program was started again by itself since Retry was last pressed.
+    has_restarted: bool,
     saved_submissions: Vec<SavedSubmission>,
     pending_selections: Vec<AgentContextSelection>,
     focus_handle: FocusHandle,
@@ -1212,6 +1214,7 @@ impl ConversationView {
             recovery: None,
             last_seen: None,
             filled_in,
+            has_restarted: false,
             begins_anew_in: None,
             saved_submissions: Vec::new(),
             pending_selections: Vec::new(),
@@ -1320,10 +1323,42 @@ impl ConversationView {
     /// Drops the cached connection for this agent (so the next request spawns a
     /// fresh server process) and rebuilds the thread state from scratch.
     pub(crate) fn retry_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.has_restarted = false;
         self.connection_store.update(cx, |store, cx| {
             store.restart_connection(self.connection_key.clone(), self.agent.clone(), cx);
         });
         self.reset(window, cx);
+    }
+
+    /// SUZURI: whether a chat is open that nothing was written in.
+    fn is_empty_chat(&self, cx: &App) -> bool {
+        self.root_thread_view().is_some_and(|view| {
+            let view = view.read(cx);
+            !view.has_messages(cx) && view.message_editor.read(cx).is_empty(cx)
+        })
+    }
+
+    /// SUZURI: the program of an empty chat has ended. There is nothing to restore, so it is
+    /// started again without a word, but only once until somebody presses Retry.
+    fn restart_empty_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.has_restarted || !self.is_empty_chat(cx) {
+            return false;
+        }
+        let Some(view) = self.root_thread_view() else {
+            return false;
+        };
+        let work_dirs = view.read(cx).thread.read(cx).work_dirs().cloned();
+        let work_dirs = work_dirs.unwrap_or_else(|| self.project.read(cx).default_path_list(cx));
+        let field = view.read(cx).message_editor.focus_handle(cx);
+        if field.is_focused(window) {
+            self.focus_handle.focus(window, cx);
+        }
+        self.has_restarted = true;
+        self.connection_store.update(cx, |store, cx| {
+            store.restart_connection(self.connection_key.clone(), self.agent.clone(), cx);
+        });
+        self.begin_anew(work_dirs, window, cx);
+        true
     }
 
     /// SUZURI: the agent no longer has the chat that was asked for. An agent keeps no empty
@@ -2485,16 +2520,21 @@ impl ConversationView {
                 }
             }
             AcpThreadEvent::ConnectionLost => {
-                self.handle_load_error(
-                    LoadError::Other(
-                        "Agent connection lost. Reconnect to restore the conversation.".into(),
-                    ),
-                    window,
-                    cx,
-                );
+                if self.restart_empty_chat(window, cx) {
+                    return;
+                }
+                let message = if self.is_empty_chat(cx) {
+                    "The agent has stopped again. Press Retry to start it."
+                } else {
+                    "Agent connection lost. Reconnect to restore the conversation."
+                };
+                self.handle_load_error(LoadError::Other(message.into()), window, cx);
             }
             AcpThreadEvent::LoadError(error) => {
                 thread.update(cx, |thread, cx| thread.handle_connection_lost(cx));
+                if self.restart_empty_chat(window, cx) {
+                    return;
+                }
                 if let Some(view) = self.root_thread_view() {
                     if view
                         .read(cx)
@@ -8463,6 +8503,10 @@ pub(crate) mod tests {
         let (conversation_view, cx) = setup_conversation_view(server.clone(), cx).await;
 
         cx.run_until_parked();
+        // SUZURI: an empty chat would be started again.
+        message_editor(&conversation_view, cx).update_in(cx, |editor, window, cx| {
+            editor.set_text("half a thought", window, cx);
+        });
 
         server.simulate_server_exit();
         cx.run_until_parked();
@@ -9377,6 +9421,115 @@ pub(crate) mod tests {
             ServerState::LoadError { error } => Some(error.to_string()),
             _ => None,
         })
+    }
+
+    fn exited() -> LoadError {
+        LoadError::Exited {
+            status: Default::default(),
+            stderr: None,
+        }
+    }
+
+    /// Both ways to hear that the program has ended.
+    fn end_the_program(
+        conversation_view: &Entity<ConversationView>,
+        is_exit: bool,
+        cx: &mut VisualTestContext,
+    ) {
+        let view = active_thread(conversation_view, cx);
+        let thread = view.read_with(cx, |view, _| view.thread.clone());
+        thread.update(cx, |thread, cx| {
+            if is_exit {
+                thread.emit_load_error(exited(), cx);
+            } else {
+                thread.handle_connection_lost(cx);
+            }
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn an_empty_chat_starts_again_by_itself_once(cx: &mut TestAppContext) {
+        init_test(cx);
+        for is_exit in [false, true] {
+            let connection = StubAgentConnection::new().with_supports_load_session(true);
+            let (conversation_view, cx) =
+                setup_conversation_view(StubAgentServer::new(connection.clone()), cx).await;
+            add_to_workspace_with_size(conversation_view.clone(), true, cx);
+            let field = message_editor(&conversation_view, cx);
+            cx.update(|window, cx| field.focus_handle(cx).focus(window, cx));
+            let errors = Rc::new(std::cell::Cell::new(0));
+            let _watch = cx.update(|_, cx| {
+                cx.observe(&conversation_view, {
+                    let errors = errors.clone();
+                    move |view, cx| {
+                        if matches!(view.read(cx).server_state, ServerState::LoadError { .. }) {
+                            errors.set(errors.get() + 1);
+                        }
+                    }
+                })
+            });
+            let first = session_of(&conversation_view, cx);
+            end_the_program(&conversation_view, is_exit, cx);
+            assert_eq!(error_shown(&conversation_view, cx), None);
+            assert_eq!(errors.get(), 0, "not for a moment");
+            let second = session_of(&conversation_view, cx);
+            assert_ne!(second, first, "nobody asks for the empty one");
+            let field = message_editor(&conversation_view, cx);
+            cx.update(|window, cx| assert!(field.focus_handle(cx).is_focused(window)));
+
+            end_the_program(&conversation_view, is_exit, cx);
+            let error = error_shown(&conversation_view, cx).expect("it says so now");
+            assert!(!error.contains("conversation"), "{error}");
+
+            // Who presses Retry has it tried by itself once more.
+            connection.set_next_load_error(chat_not_found());
+            conversation_view.update_in(cx, |view, window, cx| view.retry_connection(window, cx));
+            cx.run_until_parked();
+            assert_eq!(error_shown(&conversation_view, cx), None);
+            end_the_program(&conversation_view, is_exit, cx);
+            assert_eq!(error_shown(&conversation_view, cx), None);
+        }
+    }
+
+    #[gpui::test]
+    async fn an_empty_chat_that_cannot_start_again_says_why(cx: &mut TestAppContext) {
+        use std::sync::atomic::Ordering;
+
+        init_test(cx);
+        let (server, fail) = FlakyAgentServer::new(StubAgentConnection::new());
+        fail.store(false, Ordering::SeqCst);
+        let (conversation_view, cx) = setup_conversation_view(server, cx).await;
+        fail.store(true, Ordering::SeqCst);
+        end_the_program(&conversation_view, false, cx);
+        let error = error_shown(&conversation_view, cx).expect("it cannot start");
+        assert!(error.contains("not registered"), "{error}");
+        fail.store(false, Ordering::SeqCst);
+        conversation_view.update_in(cx, |view, window, cx| view.retry_connection(window, cx));
+        cx.run_until_parked();
+        assert_eq!(typed(&conversation_view, cx), "");
+    }
+
+    #[gpui::test]
+    async fn a_chat_with_words_in_it_is_not_started_again(cx: &mut TestAppContext) {
+        init_test(cx);
+        for is_sent in [false, true] {
+            let connection = StubAgentConnection::new().with_supports_load_session(true);
+            let (conversation_view, cx) =
+                setup_conversation_view(StubAgentServer::new(connection.clone()), cx).await;
+            if is_sent {
+                send_a_message(&connection, &conversation_view, cx).await;
+            } else {
+                message_editor(&conversation_view, cx).update_in(cx, |editor, window, cx| {
+                    editor.set_text("half a thought", window, cx);
+                });
+            }
+            end_the_program(&conversation_view, false, cx);
+            assert_eq!(
+                error_shown(&conversation_view, cx).as_deref(),
+                Some("Agent connection lost. Reconnect to restore the conversation.")
+            );
+        }
     }
 
     #[gpui::test]
