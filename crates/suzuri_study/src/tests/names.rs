@@ -545,14 +545,7 @@ async fn nothing_stays_of_the_rows_that_step_aside(cx: &mut TestAppContext) {
         for row in 0..3 {
             desk.point_at(row);
             desk.look();
-            assert!(
-                desk.names().is_some(),
-                "{text_size} {row} {:?} {} {:?} {:?}",
-                desk.step(),
-                desk.unknown_held(),
-                desk.rows(),
-                rows
-            );
+            assert!(desk.names().is_some(), "{text_size} {row}");
             let names = desk.named_at();
             let is_named = |is_above: bool| {
                 let is_there =
@@ -567,17 +560,82 @@ async fn nothing_stays_of_the_rows_that_step_aside(cx: &mut TestAppContext) {
                         let at = at.map(|value| px(value / scale));
                         assert!(
                             desk.cover_at(at).is_some(),
-                            "{text_size}: {ink:?} of row {other} is seen beside row {row} at {:?}, {names:?} {:?}",
-                            rows[row],
-                            desk.drawn()
-                                .iter()
-                                .filter(|s| matches!(s, Stroke::Fill { .. }))
-                                .collect::<Vec<_>>()
+                            "{text_size}: {ink:?} of row {other} is seen beside row {row}"
                         );
                     }
                 }
             }
             desk.look_away();
+        }
+    }
+}
+
+impl Desk<'_> {
+    /// The line beside the chosen row, in the frame that is on the screen.
+    fn line_beside(&mut self, row: usize) -> Option<Bounds<Pixels>> {
+        let row = self.rows()[row];
+        self.cx.update(|window, _| {
+            let scale = window.scale_factor();
+            let quads = window.painted_quads().into_iter();
+            let places = quads.map(|quad| quad.bounds.map(|value| px(value.0 / scale)));
+            places
+                .filter(|place| place.size.width == px(2.) && place.right() <= row.left())
+                .find(|place| (place.center() - row.center()).y.abs() < px(1.))
+        })
+    }
+
+    /// How far the names and their hairlines stay from the line, if both are on the page.
+    fn from_line_to_names(&mut self, row: usize) -> Option<f32> {
+        let line = self.line_beside(row)?;
+        self.names()?;
+        let scale = self.cx.update(|window, _| window.scale_factor());
+        let mut places = self.named_at();
+        for (points, _) in self.hairlines() {
+            places.extend(points.windows(2).map(|ends| {
+                let ends = [ends[0], ends[1]].map(|at| at.map(|value| px(value / scale)));
+                let corner = |of: fn(Pixels, Pixels) -> Pixels| {
+                    point(of(ends[0].x, ends[1].x), of(ends[0].y, ends[1].y))
+                };
+                Bounds::from_corners(corner(Pixels::min), corner(Pixels::max))
+            }));
+        }
+        let apart = places.iter().map(|place| {
+            let across = (line.left() - place.right()).max(place.left() - line.right());
+            let down = (line.top() - place.bottom()).max(place.top() - line.bottom());
+            across.max(down).as_f32()
+        });
+        apart.min_by(f32::total_cmp)
+    }
+}
+
+#[gpui::test]
+async fn the_line_beside_a_chosen_row_touches_no_name(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, DOTTED, Some(DOTTED_NAMES)).await;
+    for width in [1252., 640.] {
+        desk.cx.simulate_resize(size(px(width), px(1300.)));
+        desk.wait(1000);
+        for row in 0..3 {
+            desk.choose(row);
+            assert!(desk.line_beside(row).is_some());
+            let mut times_both = 0;
+            for key in ["space", "tab", ""] {
+                match key {
+                    "space" => desk.down(key, false),
+                    "tab" => desk.press(key),
+                    _ => desk.up("space"),
+                }
+                for _ in 0..20 {
+                    desk.wait(20);
+                    if let Some(apart) = desk.from_line_to_names(row) {
+                        times_both += 1;
+                        assert!(apart >= 6., "{width} {row} {key}: {apart}");
+                    }
+                }
+                let is_open = desk.names().is_some();
+                assert_eq!(is_open, !key.is_empty());
+                assert_eq!(desk.line_beside(row).is_some(), !is_open);
+            }
+            assert!(times_both > 0, "one fades while the other comes");
         }
     }
 }
