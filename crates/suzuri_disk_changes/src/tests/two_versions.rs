@@ -466,8 +466,6 @@ async fn a_question_under_the_sheet_waits_unseen(cx: &mut TestAppContext) {
 
 /// What is asked above the sheet can be answered there.
 #[gpui::test]
-#[ignore = "any edit takes the sheet away until markdown_live_preview leaves it at one that is not \
-            the reader's own"]
 async fn an_answer_leaves_the_sheet(cx: &mut TestAppContext) {
     let mut desk = Desk::asked(cx).await;
     desk.cover_after(HERE);
@@ -485,7 +483,6 @@ async fn an_answer_leaves_the_sheet(cx: &mut TestAppContext) {
 
 /// And one that comes in does not show what is under it.
 #[gpui::test]
-#[ignore = "a change from elsewhere takes the sheet away until markdown_live_preview leaves it"]
 async fn a_question_that_comes_in_leaves_the_sheet(cx: &mut TestAppContext) {
     let mut desk = Desk::new(START, cx).await;
     desk.bind_keys();

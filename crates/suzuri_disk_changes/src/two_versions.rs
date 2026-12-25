@@ -6,7 +6,7 @@ use clock::Global;
 use futures::{FutureExt as _, future::Shared};
 use gpui::{AsyncApp, actions};
 use language::Operation;
-use markdown_live_preview::{LayerOwner, has_page_layer, set_page_layer};
+use markdown_live_preview::{LayerOwner, came_from_elsewhere, has_page_layer, set_page_layer};
 use suzuri_kept::{Question, Questions};
 use text::{Anchor, BufferSnapshot, Operation as TextOperation};
 
@@ -297,6 +297,8 @@ impl TwoVersions {
         let Some(step) = step else {
             return;
         };
+        // What lies under the reader's sheet stays there.
+        came_from_elsewhere(buffer.entity_id(), buffer.read(cx).version(), cx);
         self.open.retain(|other| other.id != open.id);
         let id = open.id;
         self.answered.push(Answered {
