@@ -25,8 +25,8 @@ use zed_actions::editor::MoveDown;
 use crate::{
     BlockMarker, BlockRenderKind, InlineKind, LivePreviewAddon, MarkerSet, MathCache, MathEntry,
     MathKey, ToggleSheet, apply_decorations, apply_heading_line_styles, ask_again,
-    hidden_placeholder, math_rows::InlineMath, page_layer, question_strip, reading,
-    render_math_entry,
+    hidden_placeholder, is_live_preview_enabled, math_rows::InlineMath, page_layer, question_strip,
+    reading, render_math_entry,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -83,6 +83,19 @@ pub(crate) fn keeps_page_drawn(editor: &Editor) -> bool {
                 .as_ref()
                 .is_some_and(|last_piece| *last_piece == LastPiece::at_cursor(editor))
     })
+}
+
+/// Draws what the cursor is in like the rest of the page, instead of its source, for as long as
+/// this is the cursor.
+pub fn keep_drawn_at_cursor(editor: &mut Editor, cx: &mut Context<Editor>) {
+    if keeps_page_drawn(editor) || !is_live_preview_enabled(editor, cx) {
+        return;
+    }
+    let last_piece = LastPiece::at_cursor(editor);
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.last_piece = Some(last_piece);
+        apply_decorations(editor, cx);
+    }
 }
 
 impl Sheet {
