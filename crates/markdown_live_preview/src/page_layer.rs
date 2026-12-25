@@ -21,6 +21,8 @@ pub enum LayerOwner {
     Lines,
     /// The look at a formula while a note is studied.
     Study,
+    /// A question about a sign of a line, and the answers that were kept.
+    Asked,
     /// A practice exam.
     Exam,
     /// The covers over what a sheet leaves empty.
@@ -310,6 +312,39 @@ impl OffPage {
             placeholder: hidden_placeholder(),
             content_key: 0,
         }));
+    }
+}
+
+/// Has the formulas in the text that begin at these places drawn in the colour of what is meant,
+/// instead of those that were before.
+pub fn light_formulas(editor: &mut Editor, starts: Vec<Anchor>, cx: &mut Context<Editor>) {
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
+        && addon.lit_formulas != starts
+    {
+        addon.lit_formulas = starts;
+        cx.notify();
+    }
+}
+
+/// The colour of a formula in the text of `editor`.
+pub(crate) fn formula_color(editor: &WeakEntity<Editor>, range: &Range<Anchor>, cx: &App) -> Hsla {
+    let is_lit = editor.upgrade().is_some_and(|editor| {
+        let editor = editor.read(cx);
+        let lit = editor
+            .addon::<LivePreviewAddon>()
+            .map_or([].as_slice(), |addon| &addon.lit_formulas);
+        if lit.is_empty() {
+            return false;
+        }
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let start = range.start.to_offset(&snapshot);
+        lit.iter().any(|lit| lit.to_offset(&snapshot) == start)
+    });
+    let colors = cx.theme().colors();
+    if is_lit {
+        colors.text_accent
+    } else {
+        colors.editor_foreground
     }
 }
 

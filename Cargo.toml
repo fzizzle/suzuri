@@ -220,6 +220,7 @@ members = [
     "crates/sqlez_macros",
     "crates/streaming_diff",
     "crates/sum_tree",
+    "crates/suzuri_asked",
     "crates/suzuri_clock",
     "crates/suzuri_disk_changes",
     "crates/suzuri_line",
@@ -527,6 +528,7 @@ sqlez = { path = "crates/sqlez" }
 sqlez_macros = { path = "crates/sqlez_macros" }
 streaming_diff = { path = "crates/streaming_diff" }
 sum_tree = { path = "crates/sum_tree" }
+suzuri_asked = { path = "crates/suzuri_asked" }
 suzuri_clock = { path = "crates/suzuri_clock" }
 suzuri_disk_changes = { path = "crates/suzuri_disk_changes" }
 suzuri_line = { path = "crates/suzuri_line" }

@@ -74,7 +74,7 @@ pub use page::{
 };
 pub use page_layer::{
     LayerElements, LayerOwner, PageLayer, TextColumn, dismiss_page_layer, drawn_column,
-    empty_column, formula_em, hide_on_page, is_partly_off_page, note_editors,
+    empty_column, formula_em, hide_on_page, is_partly_off_page, light_formulas, note_editors,
     ranges_kept_from_view, set_page_layer, text_column, text_font,
 };
 pub use question_strip::{Question, questions as note_questions};
@@ -983,6 +983,7 @@ fn attach_live_preview(
         page_layer: Default::default(),
         covered_foot: Default::default(),
         layer_formulas: HashSet::default(),
+        lit_formulas: Vec::new(),
         callout,
         _subscriptions: subscriptions,
     });
@@ -1111,6 +1112,8 @@ struct LivePreviewAddon {
     layer_formulas: HashSet<(LayerOwner, MathKey)>,
     /// What one of them keeps off the page. See [`hide_on_page`].
     hidden_by_layer: Vec<Range<Anchor>>,
+    /// Where the formulas in the text begin that a layer has lit.
+    lit_formulas: Vec<Anchor>,
     /// Set on an editor that draws a callout's body: where its text really
     /// lives. See [`callout_body_editor`].
     callout: Option<CalloutParent>,
@@ -5450,7 +5453,11 @@ fn fold_placeholder(
             })
         }
         InlineKind::Footnote { label } => {
-            let label = label.clone();
+            // An answer that was kept (`suzuri_asked`) has a long name for the file, and
+            // a short one here.
+            let label = label
+                .strip_prefix("sz-ask-")
+                .map_or_else(|| label.clone(), |number| format!("?{number}").into());
             Arc::new(move |_, _, _| {
                 let label = label.clone();
                 at_editor_font_size(move |font_size, cx| {
@@ -5478,8 +5485,8 @@ fn fold_placeholder(
                 let editor = editor.clone();
                 let range = range.clone();
                 let is_read = reading::is_read(&editor, cx);
+                let text_color = page_layer::formula_color(&editor, &range, cx);
                 at_editor_font_size(move |font_size, cx| {
-                    let text_color = cx.theme().colors().editor_foreground;
                     let key = MathKey {
                         source: source.clone(),
                         style,

@@ -1,0 +1,388 @@
+//! Asks about signs of an invented note without a window on the desktop, and
+//! keeps the pictures: by night, by day and in a narrow window.
+//!
+//!     asked_stills <folder> [narrow]
+
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
+
+use anyhow::{Context as _, Result};
+use assets::Assets;
+use client::{Client, UserStore};
+use clock::FakeSystemClock;
+use editor::Editor;
+use fs::FakeFs;
+use gpui::{
+    AppContext as _, Bounds, Entity, HeadlessAppContext, KeyUpEvent, Keystroke, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point,
+    ScrollDelta, ScrollEvent, Task, UpdateGlobal as _, WindowHandle, point, px, size,
+};
+use http_client::FakeHttpClient;
+use indoc::indoc;
+use language::{Language, LanguageConfig, LanguageRegistry};
+use markdown_live_preview::{
+    formulas_on_page,
+    reading::{ToggleReadingMode, is_reading},
+};
+use project::{LocalProjectFlags, Project};
+use serde_json::json;
+use settings::SettingsStore;
+use suzuri_asked::HOLD;
+use workspace::{AppState, MultiWorkspace};
+
+const NOTE: &str = indoc! {r"
+    # Cooling a hot plate
+
+    ## Question
+
+    A thin steel plate comes out of the oven and stands in still air. It loses its heat through both faces, where $h$ is the heat passed on by each square metre, $A$ is the area of both faces and $T_a$ is the temperature of the air around it. Find how long it takes to cool down to $60\,\text{°C}$.
+
+    ### Step 1: Heat that leaves
+
+    The warmer the plate is, the faster it cools:
+
+    $$
+    q = h A \left( T - T_a \right)
+    $$
+
+    ### Step 2: Balance for the plate
+
+    What leaves through the faces is missing inside, so with $T$ falling:
+
+    $$
+    m c \, \dot{T} = - h A \left( T - T_a \right)
+    $$
+
+    ### Step 3: Time to cool
+
+    One number says how fast that goes:
+
+    $$
+    \tau = \frac{m c}{h A}, \qquad T(t) = T_a + \Delta T \, e^{-t / \tau}
+    $$
+"};
+
+fn markdown_inline_lang() -> Arc<Language> {
+    Arc::new(Language::new(
+        LanguageConfig {
+            name: "Markdown-Inline".into(),
+            hidden: true,
+            ..LanguageConfig::default()
+        },
+        Some(tree_sitter_md::INLINE_LANGUAGE.into()),
+    ))
+}
+
+fn drive<T: 'static>(cx: &mut HeadlessAppContext, task: Task<T>) -> T {
+    let slot = Rc::new(RefCell::new(None));
+    let out = slot.clone();
+    cx.foreground_executor()
+        .spawn(async move {
+            *out.borrow_mut() = Some(task.await);
+        })
+        .detach();
+    cx.run_until_parked();
+    slot.borrow_mut().take().expect("task completed")
+}
+
+struct Studio {
+    cx: HeadlessAppContext,
+    window: WindowHandle<MultiWorkspace>,
+    folder: PathBuf,
+    note: Option<Entity<Editor>>,
+}
+
+impl Studio {
+    fn wear(&mut self, theme: &str) {
+        let settings = json!({ "theme": theme }).to_string();
+        self.cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                let result = store.set_user_settings(&settings, cx).result();
+                result.expect("the theme is a setting");
+            });
+        });
+        self.settle();
+    }
+
+    fn draw(&mut self) {
+        self.cx.run_until_parked();
+        self.cx
+            .update_window(self.window.into(), |_, window, cx| {
+                window.simulate_next_frame(cx);
+                window.refresh();
+                window.draw(cx).clear(cx);
+            })
+            .expect("the window is open");
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..4 {
+            self.draw();
+        }
+    }
+
+    /// Lets time pass, a frame at a time.
+    fn go_on(&mut self, time: u64) {
+        for _ in 0..time.div_ceil(20) {
+            self.cx.advance_clock(Duration::from_millis(20));
+            self.draw();
+        }
+    }
+
+    fn act(&mut self, action: impl gpui::Action) {
+        self.cx
+            .update_window(self.window.into(), |_, window, cx| {
+                window.dispatch_action(Box::new(action), cx);
+            })
+            .expect("the window is open");
+        self.settle();
+    }
+
+    fn send(&mut self, event: PlatformInput) {
+        self.cx
+            .update_window(self.window.into(), |_, window, cx| {
+                window.dispatch_event(event, cx);
+            })
+            .expect("the window is open");
+    }
+
+    fn key(&mut self, key: &'static str) {
+        let keystroke = Keystroke::parse(key).expect("a key");
+        self.cx
+            .update_window(self.window.into(), |_, window, cx| {
+                window.dispatch_keystroke(keystroke, cx);
+            })
+            .expect("the window is open");
+        self.go_on(40);
+    }
+
+    fn let_go(&mut self, key: &'static str) {
+        let keystroke = Keystroke::parse(key).expect("a key");
+        self.send(PlatformInput::KeyUp(KeyUpEvent { keystroke }));
+    }
+
+    fn point_at(&mut self, position: Point<Pixels>) {
+        self.send(PlatformInput::MouseMove(MouseMoveEvent {
+            position,
+            pressed_button: None,
+            modifiers: Modifiers::none(),
+        }));
+        self.draw();
+    }
+
+    fn click(&mut self, position: Point<Pixels>) {
+        self.point_at(position);
+        self.send(PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: Modifiers::none(),
+            click_count: 1,
+            first_mouse: false,
+        }));
+        self.send(PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: Modifiers::none(),
+            click_count: 1,
+        }));
+        self.draw();
+    }
+
+    fn scroll(&mut self, by: f32) {
+        self.send(PlatformInput::Scroll(ScrollEvent {
+            position: point(px(400.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(by))),
+            ..ScrollEvent::default()
+        }));
+        self.settle();
+    }
+
+    fn formula(&mut self, index: usize) -> Bounds<Pixels> {
+        let note = self.note.clone().expect("a note is open");
+        let formulas = self.cx.update(|cx| formulas_on_page(&note, cx));
+        formulas[index].picture
+    }
+
+    fn read(&mut self, note: &Path) -> Result<()> {
+        let workspace = self
+            .cx
+            .read_window(&self.window, |root, cx| root.read(cx).workspace().clone())?;
+        let opening = self.cx.update_window(self.window.into(), |_, window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                let options = workspace::OpenOptions::default();
+                workspace.open_abs_path(note.to_path_buf(), options, window, cx)
+            })
+        })?;
+        let item = drive(&mut self.cx, opening)?;
+        self.settle();
+        let editor = item.downcast::<Editor>().context("a note")?;
+        if !self.cx.update(|cx| is_reading(editor.read(cx))) {
+            self.act(ToggleReadingMode);
+        }
+        self.note = Some(editor);
+        Ok(())
+    }
+
+    fn keep(&mut self, name: &str) -> Result<()> {
+        let image = self.cx.capture_screenshot(self.window.into())?;
+        image.save(self.folder.join(name))?;
+        Ok(())
+    }
+}
+
+fn main() -> Result<()> {
+    let folder = std::env::args().nth(1).context("asked_stills <folder>")?;
+    let folder = PathBuf::from(folder);
+    let notes = folder.join("notes");
+    std::fs::create_dir_all(&folder)?;
+
+    #[cfg(target_os = "linux")]
+    let text_system: Arc<dyn gpui::PlatformTextSystem> =
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("IBM Plex Sans"));
+    #[cfg(not(target_os = "linux"))]
+    let text_system = gpui_platform::current_platform(true).text_system();
+    let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(Assets), || {
+        gpui_platform::current_headless_renderer()
+    });
+    cx.update(|cx| {
+        zlog::init_test();
+        settings::init(cx);
+        theme_settings::init(theme::LoadThemes::All(Box::new(Assets)), cx);
+        Assets.load_fonts(cx).expect("the fonts are there");
+        editor::init(cx);
+        markdown_live_preview::init(cx);
+        suzuri_study::init(cx);
+        suzuri_asked::init(cx);
+        let keymap = settings::DEFAULT_KEYMAP_PATH;
+        let keys = settings::KeymapFile::load_asset_allow_partial_failure(keymap, cx);
+        cx.bind_keys(keys.expect("the default keymap"));
+    });
+
+    let study = json!({ "study": 1, "list": [r"\tau  time for most of the way down"] });
+    let fs = FakeFs::new(cx.background_executor().clone());
+    let files = json!({ "Plate.md": NOTE, "Plate.study": study.to_string() });
+    let task = cx.background_executor().spawn({
+        let (fs, notes) = (fs.clone(), notes.clone());
+        async move { fs.insert_tree(notes, files).await }
+    });
+    drive(&mut cx, task);
+
+    let project = cx.update(|cx| {
+        let client = Client::new(
+            Arc::new(FakeSystemClock::new()),
+            FakeHttpClient::with_404_response(),
+            cx,
+        );
+        let user_store = cx.new(|cx| UserStore::new(client.clone(), cx));
+        let managed = AppState::create_managed_resources(fs.clone(), cx);
+        let languages = Arc::new(LanguageRegistry::test(cx.background_executor().clone()));
+        languages.add(language::markdown_lang());
+        languages.add(markdown_inline_lang());
+        Project::local(
+            client,
+            managed,
+            user_store,
+            languages,
+            fs,
+            None,
+            LocalProjectFlags::default(),
+            cx,
+        )
+    });
+    let worktree = project.update(&mut cx, |project, cx| {
+        project.find_or_create_worktree(&notes, true, cx)
+    });
+    drive(&mut cx, worktree)?;
+
+    let is_narrow = std::env::args().nth(2).as_deref() == Some("narrow");
+    let size = if is_narrow {
+        size(px(640.), px(720.))
+    } else {
+        size(px(1252.), px(614.))
+    };
+    let window = cx.open_window(size, |window, cx| {
+        cx.new(|cx| MultiWorkspace::test_new(project, window, cx))
+    })?;
+    cx.run_until_parked();
+    let mut studio = Studio {
+        cx,
+        window,
+        folder,
+        note: None,
+    };
+    studio.wear("Suzuri Dark");
+    studio.read(&notes.join("Plate.md"))?;
+    let hold = HOLD.as_millis() as u64;
+    if is_narrow {
+        let formula = studio.formula(0);
+        studio.point_at(formula.center());
+        studio.key("?");
+        for key in ["T", "_", "a"] {
+            studio.key(key);
+        }
+        studio.key("enter");
+        studio.go_on(1200);
+        studio.keep("n1-answer-at-the-foot.png")?;
+        studio.key("enter");
+        studio.go_on(900);
+        studio.keep("n2-kept.png")?;
+        return Ok(());
+    }
+
+    let formula = studio.formula(0);
+    studio.point_at(formula.center());
+    studio.key("?");
+    studio.go_on(500);
+    studio.keep("01-asked.png")?;
+    for key in ["T", "_", "a"] {
+        studio.key(key);
+    }
+    studio.keep("02-typed.png")?;
+    studio.key("enter");
+    studio.go_on(240);
+    studio.keep("03-on-the-way-to-its-place.png")?;
+    studio.go_on(1000);
+    studio.keep("04-answer.png")?;
+    studio.key("space");
+    studio.go_on(hold + 700);
+    studio.keep("05-space-held.png")?;
+    studio.let_go("space");
+    studio.go_on(600);
+    studio.key("enter");
+    studio.go_on(900);
+    studio.keep("06-kept.png")?;
+
+    studio.wear("Suzuri Light");
+    // The rate stands for nothing the note says.
+    studio.key("?");
+    studio.key("q");
+    studio.key("enter");
+    studio.go_on(900);
+    studio.keep("07-silent-by-day.png")?;
+    studio.key("escape");
+    studio.go_on(400);
+    // The next one the page has to be turned for.
+    studio.scroll(-160.);
+    let last = studio.formula(2);
+    studio.click(point(last.left() + px(4.), last.center().y));
+    studio.go_on(1200);
+    studio.keep("08-clicked-by-day.png")?;
+    studio.key("enter");
+    studio.go_on(900);
+    studio.keep("09-two-kept-by-day.png")?;
+    let undo = if cfg!(target_os = "macos") {
+        "cmd-z"
+    } else {
+        "ctrl-z"
+    };
+    studio.key(undo);
+    studio.key(undo);
+    studio.go_on(900);
+    studio.keep("10-the-page-again-by-day.png")?;
+    Ok(())
+}
