@@ -351,6 +351,15 @@ pub(super) fn turn_page(
             .rposition(|screen| screen.scroll < from - apart)
             .unwrap_or(0),
     };
+    // The page can stand further down than the last screen begins, as with a sheet laid, which
+    // ends it. What goes on then stays where it is.
+    let is_back = screens
+        .list
+        .get(index)
+        .is_some_and(|screen| screen.scroll < from - apart);
+    if forward && is_back {
+        return;
+    }
     let pace = if is_moving { Pace::Out } else { Pace::InOut };
     go_to_screen(editor, index, TURN, pace, Purpose::Turn, window, cx);
 }

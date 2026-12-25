@@ -1582,3 +1582,42 @@ async fn test_footnotes_beside_each_other_both_have_their_mark(cx: &mut TestAppC
         assert_eq!(reached, labels.to_vec(), "{words}");
     }
 }
+
+/// With a sheet laid the page ends at the sheet, and the screens above end further up than the
+/// page may stand.
+#[gpui::test]
+async fn test_a_key_that_goes_on_never_turns_back(cx: &mut TestAppContext) {
+    let note = (0..40)
+        .map(|index| {
+            format!("Paragraph {index} leads to the next formula.\n\n$$\na_{{{index}}} = b\n$$\n\n")
+        })
+        .collect::<String>();
+    let mut vault = read(cx, &[("Note.md", &note)], "Note.md").await;
+    switch(&mut vault);
+    frames(&mut vault);
+    let row = note[..note.find("a_{20}").expect("it is there")]
+        .matches('\n')
+        .count();
+    for lines_above in [0., 1., 2.5, 4.] {
+        let formula = active(&mut vault).update(vault.cx, |editor, cx| {
+            let map = editor.display_snapshot(cx);
+            let point = editor::display_map::ToDisplayPoint::to_display_point(
+                &Point::new(row as u32 - 1, 0),
+                &map,
+            );
+            map.visual_y_for_row(f64::from(point.row().0))
+        });
+        scroll_to(&mut vault, formula - lines_above);
+        press(&mut vault, "f7");
+        for key in ["space", "pagedown", "space"] {
+            let before = scroll(&mut vault);
+            press(&mut vault, key);
+            let after = scroll(&mut vault);
+            assert!(
+                after >= before - 0.01,
+                "{key} with {lines_above} lines above: {before} to {after}"
+            );
+        }
+        press(&mut vault, "f7");
+    }
+}
