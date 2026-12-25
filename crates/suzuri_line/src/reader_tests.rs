@@ -236,3 +236,41 @@ async fn test_the_names_of_files_follow_the_folder(cx: &mut TestAppContext) {
     assert!(named("plan", cx).is_empty());
     assert_eq!(named("sketch", cx), ["sketch.txt"]);
 }
+
+#[gpui::test]
+async fn test_a_note_opened_alone_is_read_and_nothing_beside_it(cx: &mut TestAppContext) {
+    let file_system = course(cx).await;
+    let path = Path::new(path!("/course/Beams.md"));
+    let project = Project::test(file_system.clone(), [path], cx).await;
+    let reader = cx.update(|cx| reader_of(&project, cx));
+    settle(cx);
+    let is_named = |path: &str, cx: &mut TestAppContext| {
+        reader.read_with(cx, |reader, _| {
+            reader.files().get(Path::new(path)).is_some()
+        })
+    };
+    assert_eq!(found(&reader, "beam", cx), ["Beams", "Beams"]);
+    assert!(is_named(path!("/course/Beams.md"), cx));
+    assert!(found(&reader, "wall", cx).is_empty(), "it was not opened");
+    assert!(!is_named(path!("/course/Heat/Walls.md"), cx));
+
+    file_system
+        .atomic_write(path.into(), "The pendulum is long.\n".into())
+        .await
+        .expect("it is written");
+    settle(cx);
+    assert_eq!(found(&reader, "pendulum", cx), ["Beams"]);
+
+    // One that was dropped on the window, or came back with the tabs, is not among the folders that
+    // are shown.
+    let dropped = project
+        .update(cx, |project, cx| {
+            project.find_or_create_worktree(path!("/course/Heat/Walls.md"), false, cx)
+        })
+        .await
+        .expect("it is opened");
+    settle(cx);
+    assert_eq!(found(&reader, "chimney", cx), Vec::<String>::new());
+    assert_eq!(found(&reader, "wall", cx), ["Walls", "Walls"]);
+    drop(dropped);
+}
