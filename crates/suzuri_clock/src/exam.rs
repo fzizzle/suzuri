@@ -132,11 +132,16 @@ enum Press {
 
 struct Exam {
     questions: Vec<ExamQuestion>,
+    /// What each of them asks, as the text had it when they were found.
+    asked: Vec<String>,
     current: usize,
     timing: Timing,
     stage: Stage,
     line: Option<Line>,
     differed: BTreeSet<usize>,
+    /// After the exam: the question that showed is gone from the text, and the answer of the one
+    /// that stands there now stays off the page until the reader asks for it.
+    is_held_back: bool,
     /// The answer on the page was just covered or uncovered, which is seen to happen.
     paper_moves: bool,
     press: Option<Press>,
@@ -156,6 +161,63 @@ impl Exam {
     fn shows_answer(&self) -> bool {
         self.stage == Stage::Answers
     }
+
+    fn has_answer_on_page(&self) -> bool {
+        self.shows_answer() && !self.is_held_back
+    }
+
+    /// Takes the questions as the note has them after text from elsewhere. Which one is asked,
+    /// and which differed, goes by what they ask and not by where they stand.
+    fn follow_text(&mut self, asked: &[String], questions: &[ExamQuestion], asks: &[String]) {
+        // Of questions that ask the same, none can be told apart once their number changes.
+        let found = |index: usize| {
+            let words = asked.get(index)?;
+            let before = (0..asked.len())
+                .filter(|other| asked.get(*other) == Some(words))
+                .collect::<Vec<_>>();
+            let after = (0..asks.len())
+                .filter(|other| asks.get(*other) == Some(words))
+                .collect::<Vec<_>>();
+            let which = before.iter().position(|other| *other == index)?;
+            (before.len() == after.len())
+                .then(|| after.get(which).copied())
+                .flatten()
+        };
+        let last = questions.len().saturating_sub(1);
+        match found(self.current) {
+            Some(current) => self.current = current,
+            None => {
+                // Where it stood, by the nearest question that is still there.
+                let nearest = (1..asked.len()).find_map(|away| {
+                    let before = self.current.checked_sub(away).and_then(found);
+                    before
+                        .map(|index| index + 1)
+                        .or_else(|| found(self.current + away).map(|index| index.saturating_sub(1)))
+                });
+                self.current = nearest.unwrap_or(self.current).min(last);
+                self.is_held_back = self.shows_answer();
+                self.line = None;
+                self.paper_moves = false;
+            }
+        }
+        self.differed = self
+            .differed
+            .iter()
+            .filter_map(|index| found(*index))
+            .collect();
+    }
+}
+
+/// What each of the questions shows of the note while it is asked.
+fn words_asked(text: &str, questions: &[ExamQuestion]) -> Vec<String> {
+    let words = |question: &ExamQuestion| {
+        let shown = question.shown.iter();
+        shown
+            .filter_map(|range| text.get(range.clone()))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    questions.iter().map(words).collect()
 }
 
 /// Where the reader was in the note.
@@ -260,6 +322,7 @@ pub(crate) fn begin(
     cx: &mut Context<Editor>,
 ) {
     let place_before = Place::take(editor, window, cx);
+    let asked = words_asked(&editor.text(cx), &questions);
     let current = current.min(questions.len().saturating_sub(1));
     let awake = cx.prevent_idle_sleep("A practice exam is under way");
     let awake = cx.spawn(async move |_, _| {
@@ -273,11 +336,13 @@ pub(crate) fn begin(
     exams.said = None;
     exams.exam = Some(Exam {
         questions,
+        asked,
         current,
         timing,
         stage: Stage::Running,
         line: None,
         differed: BTreeSet::new(),
+        is_held_back: false,
         paper_moves: false,
         press: None,
         is_on_page: true,
@@ -339,7 +404,7 @@ fn show(editor: &mut Editor, from_its_top: bool, window: &mut Window, cx: &mut C
         return;
     };
     let mut shown = question.shown.clone();
-    let shows_answer = exam.shows_answer();
+    let shows_answer = exam.has_answer_on_page();
     if shows_answer {
         shown.extend(question.answer.iter().cloned());
     }
@@ -380,7 +445,7 @@ fn bring_answer_over_frames(frames: usize, window: &mut Window, cx: &mut Context
 /// missed.
 fn bring_answer(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     let Some((start, end)) = exam(editor)
-        .filter(|exam| exam.is_on_page && exam.shows_answer())
+        .filter(|exam| exam.is_on_page && exam.has_answer_on_page())
         .and_then(|exam| {
             let answer = &exam.question()?.answer;
             Some((answer.first()?.start, answer.last()?.end))
@@ -416,6 +481,7 @@ fn go_to(editor: &mut Editor, question: usize, window: &mut Window, cx: &mut Con
     let Some(exam) = exam_mut(editor) else { return };
     exam.current = question;
     exam.paper_moves = false;
+    exam.is_held_back = false;
     let has_answer = exam
         .question()
         .is_some_and(|question| !question.answer.is_empty());
@@ -442,6 +508,14 @@ fn walk(editor: &mut Editor, is_forward: bool, window: &mut Window, cx: &mut Con
 fn go_on(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     let Some(exam) = exam_mut(editor) else { return };
     let is_last = exam.current + 1 >= exam.questions.len();
+    let has_answer = exam.question().is_some_and(|it| !it.answer.is_empty());
+    if exam.is_held_back && has_answer {
+        exam.is_held_back = false;
+        show(editor, false, window, cx);
+        bring_answer_over_frames(FRAMES_TO_SETTLE, window, cx);
+        cx.notify();
+        return;
+    }
     match exam.stage {
         Stage::Running if is_last && exam.line != Some(Line::WasLast) => {
             exam.line = Some(Line::WasLast);
@@ -469,7 +543,7 @@ fn show_answers(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edito
 }
 
 fn mark_different(editor: &mut Editor, cx: &mut Context<Editor>) {
-    let Some(exam) = exam_mut(editor).filter(|exam| exam.shows_answer()) else {
+    let Some(exam) = exam_mut(editor).filter(|exam| exam.has_answer_on_page()) else {
         return;
     };
     if exam.question().is_none_or(|it| it.answer.is_empty()) {
@@ -857,7 +931,8 @@ fn find_again(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>
     if exam(editor).is_none() {
         return;
     }
-    let questions = questions::find(&editor.text(cx));
+    let text = editor.text(cx);
+    let questions = questions::find(&text);
     if questions.is_empty() {
         // What came from elsewhere takes no cover away: all of it is kept off the page.
         if is_text_from_elsewhere(editor, cx) {
@@ -872,12 +947,24 @@ fn find_again(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>
         end(editor, window, cx);
         return;
     }
-    let Some(exam) = exam_mut(editor).filter(|exam| exam.questions != questions) else {
+    // Not by the event: the text can be parsed before it is said to be edited.
+    let is_from_elsewhere = is_text_from_elsewhere(editor, cx);
+    let asks = words_asked(&text, &questions);
+    let Some(exam) = exam_mut(editor) else { return };
+    // Text that was garbled for a while and is back as it was has to be put on the page again.
+    if exam.questions == questions && exam.asked == asks && !is_from_elsewhere {
         return;
-    };
-    exam.current = exam.current.min(questions.len() - 1);
-    exam.differed.retain(|index| *index < questions.len());
+    }
+    if is_from_elsewhere {
+        let asked = std::mem::take(&mut exam.asked);
+        exam.follow_text(&asked, &questions, &asks);
+    } else {
+        exam.current = exam.current.min(questions.len() - 1);
+        exam.differed.retain(|index| *index < questions.len());
+    }
+    exam.asked = asks;
     exam.questions = questions;
+    keep_under_way(editor, cx);
     show(editor, false, window, cx);
 }
 
@@ -994,7 +1081,7 @@ fn paper(
     window: &Window,
     cx: &mut Context<Editor>,
 ) -> Option<Paper> {
-    let exam = exam(editor).filter(|exam| exam.shows_answer())?;
+    let exam = exam(editor).filter(|exam| exam.has_answer_on_page())?;
     let is_laid = exam.differed.contains(&exam.current);
     if !is_laid && !exam.paper_moves {
         return None;

@@ -986,3 +986,66 @@ async fn test_text_from_elsewhere_brings_no_answer(cx: &mut TestAppContext) {
     rewritten("namely all of it", cx);
     assert!(!page(&note, cx).contains("namely"), "{}", page(&note, cx));
 }
+
+#[gpui::test]
+async fn test_text_from_elsewhere_keeps_the_question_that_is_asked(cx: &mut TestAppContext) {
+    let new = "## Question 9\n\nName the units.\n\n### Answer\n\nThey are namely new.\n\n";
+    let with_new = HEADINGS.replace("## Question 2", &format!("{new}## Question 2"));
+    let without_second = &HEADINGS[..HEADINGS.find("## Question 2").expect("it is there")];
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    let rewritten = |text: &str, cx: &mut VisualTestContext| {
+        note.update(cx, |note, cx| {
+            let buffer = note.buffer().read(cx).as_singleton().expect("one file");
+            buffer.update(cx, |buffer, cx| {
+                buffer.set_text(text, cx);
+                buffer.did_reload(buffer.version(), buffer.line_ending(), None, cx);
+            });
+        });
+        draw(cx);
+        draw(cx);
+    };
+    begin(cx);
+    tap("space", cx);
+    // While it is asked.
+    rewritten(&with_new, cx);
+    let shown = page(&note, cx);
+    assert!(
+        shown.contains("Compute") && !shown.contains("namely"),
+        "{shown}"
+    );
+    rewritten(HEADINGS, cx);
+    // With its answer on the page.
+    tap("space", cx);
+    tap("space", cx);
+    tap("space", cx);
+    assert!(
+        page(&note, cx).contains("namely large"),
+        "{}",
+        page(&note, cx)
+    );
+    rewritten(&with_new, cx);
+    let shown = page(&note, cx);
+    assert!(
+        shown.contains("namely large") && !shown.contains("namely new"),
+        "{shown}"
+    );
+    // With the sheet over it.
+    tap("tab", cx);
+    assert!(is_drawn(PAPER, cx));
+    rewritten(HEADINGS, cx);
+    assert!(is_drawn(PAPER, cx) && page(&note, cx).contains("Compute"));
+    // It is gone: what stands there instead keeps its answer.
+    rewritten(&with_new, cx);
+    rewritten(without_second, cx);
+    let shown = page(&note, cx);
+    assert!(takes_exam(&note, cx) && shown.contains("State"), "{shown}");
+    assert!(!shown.contains("namely") && !is_drawn(PAPER, cx), "{shown}");
+    // Until it is asked for.
+    tap("space", cx);
+    assert!(
+        page(&note, cx).contains("namely the flow"),
+        "{}",
+        page(&note, cx)
+    );
+}
