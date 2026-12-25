@@ -1,0 +1,436 @@
+//! Good Night leaves a line and a few words with the place in the note.
+
+mod paper;
+
+#[cfg(test)]
+mod tests;
+
+use std::{
+    any::TypeId,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+use command_palette_hooks::CommandPaletteFilter;
+use editor::{Editor, EditorEvent, Spot};
+use gpui::{
+    App, AppContext as _, Context, DismissEvent, DispatchPhase, Entity, EventEmitter, FocusHandle,
+    Focusable, FontStyle, InteractiveElement as _, KeyUpEvent, MouseDownEvent, ParentElement as _,
+    Render, SharedString, Styled as _, Subscription, TextStyleRefinement, WeakEntity, Window,
+    actions, canvas, div,
+};
+use markdown_live_preview::{LayerOwner, Thing, evening_line, set_page_layer, text_font};
+use multi_buffer::ToPoint as _;
+use workspace::{DismissDecision, ModalView, Workspace};
+
+use paper::{Paper, Scene};
+
+actions!(
+    study,
+    [
+        /// Ends the evening at this line…
+        GoodNight,
+    ]
+);
+
+const QUESTION: &str = "What comes next?";
+const LAY_DOWN: Duration = Duration::from_millis(740);
+const FALL: Duration = Duration::from_millis(950);
+const CROSS_FADE: Duration = Duration::from_millis(240);
+
+pub fn init(cx: &mut App) {
+    CommandPaletteFilter::update_global(cx, |filter, _| {
+        filter.show_action_types([&TypeId::of::<GoodNight>()]);
+    });
+    cx.observe_new(|workspace: &mut Workspace, _, _| {
+        workspace.register_action_renderer(|div, workspace, _, cx| {
+            if note_in_front(workspace, cx).is_none() {
+                return div;
+            }
+            div.on_action(cx.listener(start))
+        });
+    })
+    .detach();
+}
+
+fn note_in_front(workspace: &Workspace, cx: &App) -> Option<Entity<Editor>> {
+    let note = workspace.active_item_as::<Editor>(cx)?;
+    let editor = note.read(cx);
+    let buffer = editor.buffer().read(cx).as_singleton()?;
+    let markdown = buffer.read(cx).language()?.name() == "Markdown";
+    (editor.mode().is_full() && markdown).then_some(note)
+}
+
+fn start(
+    workspace: &mut Workspace,
+    _: &GoodNight,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let Some(note) = note_in_front(workspace, cx) else {
+        return;
+    };
+    let Some(line) = evening_line(&note, cx) else {
+        return;
+    };
+    let workspace_handle = cx.entity();
+    workspace.toggle_modal(window, cx, move |window, cx| {
+        Evening::new(note, line, workspace_handle, window, cx)
+    });
+}
+
+enum Phase {
+    Asking,
+    Falling(Instant),
+    Dark,
+    Returning(Instant),
+    Dawn,
+}
+
+struct Confirmation {
+    previous: (Option<Spot>, Option<String>),
+    line: Spot,
+}
+
+struct Evening {
+    note: WeakEntity<Editor>,
+    paper: Rc<Paper>,
+    input: Entity<Editor>,
+    focus: FocusHandle,
+    phase: Phase,
+    before: Option<Confirmation>,
+    words: SharedString,
+    wake_key: Option<String>,
+    reduce_motion: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Evening {
+    fn new(
+        note: Entity<Editor>,
+        line: Thing,
+        workspace: Entity<Workspace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let input = cx.new(|cx| {
+            let mut input = Editor::single_line(window, cx);
+            input.set_placeholder_text(QUESTION, window, cx);
+            input
+        });
+        let original_scroll = note.update(cx, |note, cx| note.scroll_position(cx));
+        let paper = Rc::new(Paper::new(line, original_scroll));
+        note.update(cx, |editor, cx| {
+            set_page_layer(editor, LayerOwner::Evening, Some(paper.clone()), cx);
+        });
+        let id = window.window_handle();
+        let this = cx.weak_entity();
+        let subscriptions = vec![
+            cx.intercept_keystrokes(move |event, window, cx| {
+                if window.window_handle() == id
+                    && window.is_window_active()
+                    && let Some(this) = this.upgrade()
+                {
+                    this.update(cx, |evening, cx| evening.key(&event.keystroke, window, cx));
+                }
+            }),
+            cx.subscribe(&note, |_, _, event, cx| {
+                if matches!(
+                    event,
+                    EditorEvent::BufferEdited | EditorEvent::FileHandleChanged
+                ) {
+                    cx.emit(DismissEvent);
+                }
+            }),
+            cx.subscribe(&workspace, |evening, workspace, event, cx| {
+                if matches!(event, workspace::Event::ActiveItemChanged)
+                    && workspace
+                        .read(cx)
+                        .active_item_as::<Editor>(cx)
+                        .as_ref()
+                        .map(Entity::downgrade)
+                        != Some(evening.note.clone())
+                {
+                    cx.emit(DismissEvent);
+                }
+            }),
+        ];
+        Self {
+            note: note.downgrade(),
+            paper,
+            input,
+            focus: cx.focus_handle(),
+            phase: Phase::Asking,
+            before: None,
+            words: SharedString::default(),
+            wake_key: None,
+            reduce_motion: cx.reduce_motion(),
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn key(&mut self, key: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+        self.settle(cx);
+        match self.phase {
+            Phase::Asking => match key.key.as_str() {
+                "escape" => cx.emit(DismissEvent),
+                "enter" => self.confirm(window, cx),
+                _ if !self.input.focus_handle(cx).is_focused(window) => {
+                    if let Some(text) = &key.key_char {
+                        self.input
+                            .update(cx, |input, cx| input.insert(text, window, cx));
+                    }
+                }
+                _ => return,
+            },
+            Phase::Falling(_) => match key.key.as_str() {
+                "enter" => {
+                    self.phase = Phase::Dark;
+                    self.before = None;
+                }
+                "escape" => self.turn_back(window, cx),
+                "backspace" => {
+                    self.turn_back(window, cx);
+                    self.input.update(cx, |input, cx| {
+                        input.backspace(&editor::actions::Backspace, window, cx);
+                    });
+                }
+                _ if key.key_char.is_some() => {
+                    self.turn_back(window, cx);
+                    if let Some(text) = &key.key_char {
+                        self.input
+                            .update(cx, |input, cx| input.insert(text, window, cx));
+                    }
+                }
+                _ if key.modifiers.control || key.modifiers.platform || key.modifiers.alt => return,
+                _ => {}
+            },
+            Phase::Dark => self.wake((!key.is_modifier_key()).then(|| key.key.clone()), cx),
+            Phase::Returning(_) if self.wake_key.as_deref() != Some(key.key.as_str()) => {
+                self.wake_key = None;
+                self.settle(cx);
+            }
+            Phase::Returning(_) | Phase::Dawn => {}
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let words = self.input.read(cx).text(cx).trim().to_owned();
+        let Some(note) = self.note.upgrade() else {
+            cx.emit(DismissEvent);
+            return;
+        };
+        note.update(cx, |note, cx| {
+            let text = note.buffer().read(cx).snapshot(cx);
+            let line = Spot::new(self.paper.line.range.start.to_point(&text), &text);
+            self.before = Some(Confirmation {
+                previous: note.evening_place(cx),
+                line: line.clone(),
+            });
+            note.set_evening_place(Some(line), Some(words.clone()), window, cx);
+        });
+        self.words = words.into();
+        self.phase = Phase::Falling(cx.background_executor().now());
+        // The field's caret stops blinking, and input stays away from the note.
+        self.focus.focus(window, cx);
+    }
+
+    fn turn_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(confirmation) = self.before.take()
+            && let Some(note) = self.note.upgrade()
+        {
+            note.update(cx, |note, cx| {
+                let (line, words) = note.evening_place(cx);
+                // A Good Night in another tab may already have replaced this one.
+                if line.as_ref() == Some(&confirmation.line)
+                    && words.as_deref().unwrap_or_default() == self.words.as_str()
+                {
+                    let (line, words) = confirmation.previous;
+                    note.set_evening_place(line, words, window, cx);
+                }
+            });
+        }
+        self.phase = Phase::Asking;
+        self.input.focus_handle(cx).focus(window, cx);
+    }
+
+    fn wake(&mut self, key: Option<String>, cx: &mut Context<Self>) {
+        self.wake_key = key;
+        self.phase = Phase::Returning(cx.background_executor().now());
+        cx.notify();
+    }
+
+    fn fall_time(&self) -> Duration {
+        if self.reduce_motion {
+            CROSS_FADE
+        } else {
+            LAY_DOWN + FALL
+        }
+    }
+
+    fn settle(&mut self, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        match self.phase {
+            Phase::Falling(start) if now - start >= self.fall_time() => {
+                self.before = None;
+                self.phase = Phase::Dark;
+            }
+            // The key that woke the page can still be repeating.
+            Phase::Returning(start) if now - start >= CROSS_FADE && self.wake_key.is_none() => {
+                self.phase = Phase::Dawn;
+                cx.emit(DismissEvent);
+            }
+            _ => {}
+        }
+    }
+
+    fn scene(&self, now: Instant) -> Scene {
+        let progress = |start, duration: Duration| {
+            (now.duration_since(start).as_secs_f32() / duration.as_secs_f32()).clamp(0., 1.)
+        };
+        match self.phase {
+            Phase::Asking => Scene::Ask,
+            Phase::Falling(start) if self.reduce_motion => Scene::Wash {
+                pen: 1.,
+                dusk: progress(start, CROSS_FADE),
+                cross_fade: true,
+            },
+            Phase::Falling(start) => Scene::Wash {
+                pen: progress(start, LAY_DOWN),
+                dusk: progress(start + LAY_DOWN, FALL),
+                cross_fade: false,
+            },
+            Phase::Dark => Scene::Wash {
+                pen: 1.,
+                dusk: 1.,
+                cross_fade: false,
+            },
+            Phase::Returning(start) => Scene::Wash {
+                pen: 1.,
+                dusk: 1. - progress(start, CROSS_FADE),
+                cross_fade: true,
+            },
+            Phase::Dawn => Scene::Wash {
+                pen: 1.,
+                dusk: 0.,
+                cross_fade: true,
+            },
+        }
+    }
+}
+
+impl EventEmitter<DismissEvent> for Evening {}
+
+impl Focusable for Evening {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.input.focus_handle(cx)
+    }
+}
+
+impl ModalView for Evening {
+    fn on_before_dismiss(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> DismissDecision {
+        let Some(note) = self.note.upgrade() else {
+            return DismissDecision::Dismiss(true);
+        };
+        note.update(cx, |note, cx| {
+            if matches!(self.phase, Phase::Dawn) && !self.words.is_empty() {
+                self.paper.leave_words(self.words.clone(), window, cx);
+                cx.notify();
+            } else {
+                self.paper.stop();
+                if matches!(self.phase, Phase::Asking) {
+                    self.paper.put_page_back(note, window, cx);
+                }
+                set_page_layer(note, LayerOwner::Evening, None, cx);
+            }
+        });
+        DismissDecision::Dismiss(true)
+    }
+}
+
+impl Render for Evening {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
+        self.settle(cx);
+        let now = cx.background_executor().now();
+        let animate = match self.phase {
+            Phase::Falling(_) => true,
+            Phase::Returning(start) => now - start < CROSS_FADE,
+            _ => false,
+        };
+        if animate {
+            window.request_animation_frame();
+        }
+
+        let scene = self.scene(now);
+        let input = if matches!(scene, Scene::Ask) {
+            if let Some(note) = self.note.upgrade() {
+                let (font, size) = text_font(&note, cx);
+                self.input.update(cx, |input, _| {
+                    input.set_text_style_refinement(TextStyleRefinement {
+                        font_family: Some(font.family),
+                        font_features: Some(font.features),
+                        font_fallbacks: font.fallbacks,
+                        font_weight: Some(font.weight),
+                        font_style: Some(FontStyle::Italic),
+                        font_size: Some(size.into()),
+                        line_height: Some((size * 1.28).into()),
+                        ..Default::default()
+                    });
+                });
+            }
+            Some(self.input.clone())
+        } else {
+            None
+        };
+        let paper = self.paper.clone();
+        let words = self.words.clone();
+        let this = cx.weak_entity();
+        div()
+            .track_focus(&self.focus)
+            .on_key_up(cx.listener(|evening, event: &KeyUpEvent, _, cx| {
+                if evening.wake_key.as_deref() == Some(event.keystroke.key.as_str()) {
+                    evening.wake_key = None;
+                    evening.settle(cx);
+                    cx.notify();
+                }
+            }))
+            .child(
+                canvas(
+                    move |_, window, cx| paper.prepaint(scene, words, input, window, cx),
+                    move |_, frame, window, cx| {
+                        if let Some(mut frame) = frame {
+                            frame.paint(window, cx);
+                        }
+                        if matches!(scene, Scene::Wash { .. }) {
+                            window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| {
+                                if phase == DispatchPhase::Capture
+                                    && let Some(this) = this.upgrade()
+                                {
+                                    this.update(cx, |evening, cx| {
+                                        evening.settle(cx);
+                                        match evening.phase {
+                                            Phase::Dark => evening.wake(None, cx),
+                                            Phase::Returning(_) => {
+                                                evening.wake_key = None;
+                                                evening.settle(cx);
+                                            }
+                                            _ => {}
+                                        }
+                                        cx.stop_propagation();
+                                        window.prevent_default();
+                                    });
+                                }
+                            });
+                        }
+                    },
+                )
+                .size_0(),
+            )
+    }
+}
