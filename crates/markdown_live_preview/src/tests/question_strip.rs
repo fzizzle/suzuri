@@ -915,6 +915,67 @@ async fn test_the_question_shows_once_scrolled_past(cx: &mut TestAppContext) {
     assert_eq!(strip_after_scrolling_to(66., &mut cx), None);
 }
 
+/// Scrolls the heading of the second part up the page. The strip asks for that part once the
+/// heading has come to its lower edge, and for the first one while it is well below.
+#[gpui::test]
+async fn test_the_strip_changes_when_the_next_part_reaches_the_top(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    set_pinned_question(true, &mut cx);
+    let working = "working\n\n".repeat(30);
+    cx.set_state(&format!(
+        "## Exercise 1\n\nA rod. (a) Find the force. (b) Draw it.\n\n\
+         ## (a) The force\n\n{working}## (b) The drawing\n\n{working}ˇlast"
+    ));
+    for is_read in [false, true] {
+        if is_read {
+            cx.dispatch_action(crate::reading::ToggleReadingMode);
+            draw_frame(&mut cx);
+        }
+        let (heading, row) = cx.update_editor(|editor, _, cx| {
+            let offset = editor.text(cx).find("## (b)").expect("the heading");
+            let map = editor.display_snapshot(cx);
+            let heading = map
+                .buffer_snapshot()
+                .anchor_before(MultiBufferOffset(offset));
+            let point = heading.to_point(map.buffer_snapshot());
+            let row = editor::display_map::ToDisplayPoint::to_display_point(&point, &map).row();
+            (heading, f64::from(row.0))
+        });
+        let line = line_height(&mut cx);
+        let mut seen = [false, false];
+        for step in 0..32 {
+            let top = row - 8. + f64::from(step) * 0.25;
+            let strip = strip_after_scrolling_to(top, &mut cx).expect("a strip");
+            let (at, text) = cx.update_editor(|editor, window, cx| {
+                let map = editor.display_snapshot(cx);
+                let at = editor.window_y_of_text(heading, &map, window, cx);
+                let addon = editor.addon::<LivePreviewAddon>().expect("a note");
+                (
+                    at.expect("the page is drawn").start,
+                    addon.question_strip.drawn.clone(),
+                )
+            });
+            let text = text.expect("a question");
+            let below = at - strip.bottom();
+            if below <= gpui::px(1.) {
+                seen[1] = true;
+                assert!(text.contains("Draw it"), "{is_read} {below:?}: {text}");
+            } else if below > line * 3. {
+                seen[0] = true;
+                assert!(
+                    text.contains("Find the force"),
+                    "{is_read} {below:?}: {text}"
+                );
+            }
+        }
+        assert_eq!(
+            seen,
+            [true, true],
+            "both sides of the heading were looked at"
+        );
+    }
+}
+
 #[gpui::test]
 async fn test_the_strip_is_off_by_default(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;
