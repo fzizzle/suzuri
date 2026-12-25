@@ -430,6 +430,7 @@ impl NoteStudy {
                 Line::Text(first) => {
                     study.leans.get(first).map(|other| &other.line) == Some(&lean.line)
                 }
+                Line::Elsewhere(_) => false,
             });
             if let Some(stop) = stop {
                 self.look_at_others(stop, visit.lean, cx);

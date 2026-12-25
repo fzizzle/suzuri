@@ -24,10 +24,12 @@ pub(super) enum Stage {
     Leans,
     /// What its signs are called.
     Names,
+    /// What it needs from another place than the note's own file.
+    Elsewhere,
 }
 
 /// Which of them comes first at a line that has several. Nothing else says so.
-const ORDER: [Stage; 3] = [Stage::Step, Stage::Leans, Stage::Names];
+const ORDER: [Stage; 4] = [Stage::Step, Stage::Leans, Stage::Names, Stage::Elsewhere];
 
 impl Stage {
     fn is_at(self, stop: &Stop) -> bool {
@@ -35,6 +37,7 @@ impl Stage {
             Stage::Step => stop.step.is_some(),
             Stage::Leans => stop.leans,
             Stage::Names => stop.names,
+            Stage::Elsewhere => stop.elsewhere,
         }
     }
 
@@ -92,6 +95,7 @@ pub(super) fn leans_at(study: &Study, line: Line) -> Vec<usize> {
             .leans
             .get(first)
             .map_or_else(Vec::new, |lean| of(&lean.line).collect()),
+        Line::Elsewhere(_) => Vec::new(),
     }
 }
 
@@ -174,6 +178,7 @@ pub(super) fn text_in_sight(
             step: None,
             leans: true,
             names: false,
+            elsewhere: false,
         };
         lines.push((stop, bounds.intersect(&seen)));
     }
@@ -739,7 +744,7 @@ impl NoteStudy {
 }
 
 /// The line that is looked at, as far as it is in sight.
-fn bounds_of_line(
+pub(super) fn bounds_of_line(
     line: Line,
     study: &Study,
     layout: &Page,
@@ -752,6 +757,7 @@ fn bounds_of_line(
             let range = study.leans.get(lean)?.line.range(&study.formulas);
             bounds_of_rows(&rows_of_text(editor, &range, cx))
         }
+        Line::Elsewhere(_) => None,
     }
 }
 
