@@ -363,45 +363,58 @@ async fn what_is_written_in_a_renamed_note_is_saved_in_it(cx: &mut TestAppContex
 
 /// What Syncthing does when both sides changed a note, and what programs do that keep the old
 /// version of a file: they rename the file that is there and put a new one in its place. The page
-/// goes along with the old one. Everything written from now on lands in a file nobody opens.
+/// stays with the note.
 #[gpui::test]
-async fn today_a_page_goes_along_with_a_file_that_is_put_aside(cx: &mut TestAppContext) {
+async fn a_page_stays_when_its_file_is_put_aside(cx: &mut TestAppContext) {
+    put_aside(false, cx).await;
+}
+
+/// The new file can come a moment later.
+#[gpui::test]
+async fn a_page_comes_back_when_a_new_file_takes_the_place(cx: &mut TestAppContext) {
+    put_aside(true, cx).await;
+}
+
+async fn put_aside(is_seen_in_between: bool, cx: &mut TestAppContext) {
     let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
     let cx = &mut cx;
     write(&editor, "First.", "Mine.", cx);
     wait(SETTLED, cx);
-    let aside = Path::new(path!(
-        "/notes/note.sync-conflict-20261225-101010-ABCDEFG.md"
-    ));
+    let mine = page(&editor, cx);
+    let aside = Path::new(path!("/notes/note.old.md"));
     let theirs = NOTE.replace("Fourth.", "Theirs.");
-    fs.pause_events();
+    if !is_seen_in_between {
+        fs.pause_events();
+    }
     fs.rename(Path::new(PATH), aside, Default::default())
         .await
         .unwrap();
+    if is_seen_in_between {
+        wait(Duration::from_millis(300), cx);
+    }
     fs.write(Path::new(PATH), theirs.as_bytes()).await.unwrap();
     fs.unpause_events_and_flush();
     wait(SETTLED, cx);
+    assert_eq!(page(&editor, cx), theirs);
+    assert!(is_kept(fs.as_ref(), "Mine.", cx).await);
     write(&editor, "Second.", "More.", cx);
     wait(SETTLED, cx);
-    assert!(!page(&editor, cx).contains("Theirs."));
-    assert_eq!(fs.load(aside).await.unwrap(), page(&editor, cx));
-    assert_eq!(file(&fs).await, theirs, "the note does not get it");
-    assert!(!is_told_in_any_way(&workspace, &editor, cx));
+    assert_eq!(file(&fs).await, page(&editor, cx));
+    assert_eq!(fs.load(aside).await.unwrap(), mine);
+    assert!(!is_told(&workspace, &editor, cx));
 }
 
 /// The same with a real disk, whose changes are reported by the system.
 #[cfg(unix)]
 #[gpui::test]
-async fn today_a_page_goes_along_with_a_real_file_that_is_put_aside(cx: &mut TestAppContext) {
+async fn a_page_stays_when_its_real_file_is_put_aside(cx: &mut TestAppContext) {
     use std::fs;
 
     init_test(cx);
     cx.executor().allow_parking();
     let folder = TempTree::new(json!({ "note.md": NOTE }));
     let note = folder.path().join("note.md");
-    let aside = folder
-        .path()
-        .join("note.sync-conflict-20261225-101010-ABCDEFG.md");
+    let aside = folder.path().join("note.old.md");
     keep_in(&folder, cx);
     let real_fs = RealFs::new(None, cx.executor());
     let (_workspace, editor, mut cx) = open_window(real_fs, folder.path(), "note.md", cx).await;
@@ -411,24 +424,24 @@ async fn today_a_page_goes_along_with_a_real_file_that_is_put_aside(cx: &mut Tes
     fs::write(&new, &theirs).unwrap();
     fs::rename(&note, &aside).unwrap();
     fs::rename(&new, &note).unwrap();
-    let mut has_moved = false;
     for _ in 0..200 {
         wait(Duration::from_millis(100), cx);
-        has_moved = editor.read_with(cx, |editor, cx| {
-            let buffer = editor.buffer().read(cx).as_singleton().unwrap();
-            let name = buffer.read(cx).file().unwrap().file_name(cx).to_string();
-            aside.ends_with(name)
-        });
-        if has_moved {
+        if page(&editor, cx) == theirs {
             break;
         }
-        cx.background_executor
-            .spawn(async { std::thread::sleep(Duration::from_millis(20)) })
-            .await;
+        pass_time(cx).await;
     }
-    assert!(has_moved, "the page is now that of the file put aside");
-    assert!(!page(&editor, cx).contains("Theirs."));
-    assert_eq!(fs::read_to_string(&note).unwrap(), theirs);
+    assert_eq!(page(&editor, cx), theirs);
+    write(&editor, "Second.", "Mine.", cx);
+    for _ in 0..200 {
+        wait(Duration::from_millis(100), cx);
+        if fs::read_to_string(&note).unwrap().contains("Mine.") {
+            break;
+        }
+        pass_time(cx).await;
+    }
+    assert_eq!(fs::read_to_string(&note).unwrap(), page(&editor, cx));
+    assert_eq!(fs::read_to_string(&aside).unwrap(), NOTE);
 }
 
 /// While the question about one version stands, the sync program brings another, which was made
@@ -514,21 +527,50 @@ async fn half_of_a_paragraph_does_not_go_unsaid(cx: &mut TestAppContext) {
     assert!(is_kept(fs.as_ref(), mine, cx).await);
 }
 
-/// Nothing tells of a second file that a sync program made of the note.
+/// A sync program made a second file of the note. That is told once, also after a restart.
 #[gpui::test]
-async fn today_a_second_file_of_the_note_is_not_told(cx: &mut TestAppContext) {
+async fn a_second_file_of_the_note_is_told_once(cx: &mut TestAppContext) {
     let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
-    let second = path!("/notes/note.sync-conflict-20261225-101010-ABCDEFG.md");
-    fs.write(
-        Path::new(second),
-        NOTE.replace("First.", "Theirs.").as_bytes(),
-    )
-    .await
-    .unwrap();
+    let second = Path::new(path!(
+        "/notes/note.sync-conflict-20261225-101010-ABCDEFG.md"
+    ));
+    let theirs = NOTE.replace("First.", "Theirs.");
+    fs.write(second, theirs.as_bytes()).await.unwrap();
     wait(SETTLED, &cx);
-    assert!(!is_told_in_any_way(&workspace, &editor, &cx));
-    let has_any = |workspace: &Workspace, _: &App| !workspace.notification_ids().is_empty();
-    assert!(!workspace.read_with(&mut cx, has_any));
+    assert!(is_kept(fs.as_ref(), &theirs, &cx).await);
+    assert_eq!(kept_lines(&cx)[0].why(), Some(Why::SecondFile));
+    forget_what_was_said(&cx);
+    assert_eq!(kept_lines(&cx), []);
+
+    let while_closed = async |_: &FakeFs, _: &VisualTestContext| {};
+    let (_workspace, _editor, cx) =
+        restart(workspace, editor, fs.clone(), &mut cx, while_closed).await;
+    wait(SETTLED, &cx);
+    assert_eq!(kept_lines(&cx), []);
+    assert_eq!(fs.load(second).await.unwrap(), theirs, "it is left alone");
+}
+
+/// It was made while the program was closed.
+#[gpui::test]
+async fn a_second_file_that_was_there_before_is_told(cx: &mut TestAppContext) {
+    let fs = notes(cx, NOTE).await;
+    let theirs = NOTE.replace("First.", "Theirs.");
+    for (name, text) in [
+        (
+            "note (conflicted copy 2026-12-25 101010).md",
+            theirs.as_str(),
+        ),
+        ("data.sync-conflict-20261225-101010-ABCDEFG.txt", &theirs),
+        ("note.sync-conflict-20261225-101010-ABCDEFG.md", "First.\n"),
+    ] {
+        let path = Path::new(path!("/notes")).join(name);
+        fs.write(&path, text.as_bytes()).await.unwrap();
+    }
+    let (_workspace, _editor, cx) =
+        open_window(fs.clone(), path!("/notes").as_ref(), "note.md", cx).await;
+    wait(SETTLED, &cx);
+    assert_eq!(kept_lines(&cx).len(), 1);
+    assert!(is_kept(fs.as_ref(), &theirs, &cx).await);
 }
 
 /// The other version arrives at the very moment at which the page is saved. It is put on the page, or

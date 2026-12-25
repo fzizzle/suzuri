@@ -23,8 +23,11 @@ use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 use text::{LineEnding, Rope};
+
+const SOON: Duration = Duration::from_secs(3);
 
 /// Tells every window what was kept.
 pub struct KeptVersions {
@@ -150,6 +153,8 @@ impl KeptVersions {
             return;
         };
         cx.spawn(async move |cx| {
+            // Its file can have been put aside, and another is laid in its place.
+            cx.background_executor().timer(SOON).await;
             if fs.is_file(&old).await {
                 return;
             }
@@ -179,6 +184,26 @@ impl KeptVersions {
         })
         .detach();
     }
+}
+
+/// The note of which `path` is a second file. Sync programs make one when a note was changed on two
+/// computers.
+pub fn note_of_second_file(path: &Path) -> Option<PathBuf> {
+    if !is_note(path) {
+        return None;
+    }
+    let name = path.file_stem()?.to_str()?;
+    // Syncthing, and then Dropbox, Nextcloud and their like.
+    let note = match name.split_once(".sync-conflict-") {
+        Some((note, _)) => note,
+        None => {
+            let (note, why) = name.strip_suffix(')')?.rsplit_once(" (")?;
+            let why = why.to_lowercase();
+            (why.contains("conflicted copy") || why.contains("case conflict")).then_some(note)?
+        }
+    };
+    let extension = path.extension()?.to_str()?;
+    Some(path.with_file_name(format!("{note}.{extension}")))
 }
 
 /// A note, or the file with the names of its formulas.

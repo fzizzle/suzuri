@@ -557,3 +557,29 @@ mod on_disk {
         assert_eq!(disk.names(), ["note.md"]);
     }
 }
+
+#[test]
+fn second_files_are_known_by_their_names() {
+    for (second, note) in [
+        (
+            "a/note.sync-conflict-20261225-101010-ABCDEFG.md",
+            "a/note.md",
+        ),
+        ("note (conflicted copy 2026-12-25 101010).md", "note.md"),
+        (
+            "note (My Laptop's conflicted copy 2026-12-25).md",
+            "note.md",
+        ),
+        ("note (2) (Case Conflict).md", "note (2).md"),
+    ] {
+        assert_eq!(note_of_second_file(second.as_ref()), Some(note.into()));
+    }
+    for name in [
+        "note.md",
+        "note (2).md",
+        "a.sync-conflict-1.txt",
+        "note.old.md",
+    ] {
+        assert_eq!(note_of_second_file(name.as_ref()), None);
+    }
+}

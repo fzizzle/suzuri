@@ -4,7 +4,7 @@
 
 use super::{all_kept::AllKept, *};
 use gpui::actions;
-use project::ProjectEntryId;
+use project::{PathChange, ProjectEntryId, WorktreeId};
 use suzuri_kept::KeptEvent;
 use ui::KeyBinding;
 
@@ -273,12 +273,24 @@ impl Keeper {
             return;
         };
         let project = workspace.read(cx).project().clone();
-        cx.subscribe(&project, |keeper, _, event, cx| {
-            if let project::Event::DeletedEntry(_, entry) = event {
-                keeper.deleted_here(*entry, cx);
+        cx.subscribe(&project, |keeper, project, event, cx| match event {
+            project::Event::DeletedEntry(_, entry) => keeper.deleted_here(*entry, cx),
+            project::Event::WorktreeUpdatedEntries(worktree, entries) => {
+                let there = entries
+                    .iter()
+                    .filter(|(.., change)| *change != PathChange::Removed)
+                    .map(|(path, ..)| path);
+                look_at_second_files(&project, *worktree, there, cx);
             }
+            _ => {}
         })
         .detach();
+        // Those that were there before.
+        for worktree in workspace.read(cx).project().read(cx).worktrees(cx) {
+            let worktree = worktree.read(cx);
+            let there = worktree.files(false, 0).map(|entry| &entry.path);
+            look_at_second_files(workspace.read(cx).project(), worktree.id(), there, cx);
+        }
     }
 
     fn deleted_here(&mut self, entry: ProjectEntryId, cx: &mut Context<Self>) {
@@ -495,6 +507,46 @@ impl Keeper {
     }
 }
 
+/// A sync program that finds a note changed on two computers makes a second file of it, where nobody
+/// looks.
+fn look_at_second_files<'a>(
+    project: &Entity<Project>,
+    worktree: WorktreeId,
+    paths: impl Iterator<Item = &'a Arc<RelPath>>,
+    cx: &App,
+) {
+    let mut found = paths
+        .filter(|path| suzuri_kept::note_of_second_file(path.as_std_path()).is_some())
+        .peekable();
+    if found.peek().is_none() {
+        return;
+    }
+    let Some(worktree) = project.read(cx).worktree_for_id(worktree, cx) else {
+        return;
+    };
+    let found = found
+        .map(|path| worktree.read(cx).absolutize(path))
+        .collect::<Vec<_>>();
+    let Some((store, fs)) = KeptVersions::store(cx).filter(|_| worktree.read(cx).is_local()) else {
+        return;
+    };
+    cx.spawn(async move |cx| {
+        // The note itself can come a moment later.
+        cx.background_executor().timer(AT_REST).await;
+        for second in found {
+            let Some(note) = suzuri_kept::note_of_second_file(&second) else {
+                continue;
+            };
+            let look = store.look_at_second_file(fs.as_ref(), &note, &second);
+            match look.await {
+                Ok(kept) => cx.update(|cx| tell_all(kept, cx)),
+                Err(error) => log::error!("could not look at {second:?}: {error:#}"),
+            }
+        }
+    })
+    .detach();
+}
+
 fn say_nothing_is_kept(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
     struct NothingKept;
 
@@ -545,6 +597,10 @@ fn message(why: Why, name: &str) -> String {
         Why::NotOpened => {
             format!("{name} could not be opened again. What was not saved is kept.")
         }
+        Why::SecondFile => format!(
+            "A sync program put another version of {name} into a second file, with something that \
+             is not on the page."
+        ),
     };
     let mut letters = message.chars();
     letters.next().map_or_else(String::new, |first| {

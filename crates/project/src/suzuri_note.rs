@@ -1,15 +1,21 @@
 //! Saves the page of a note with [`suzuri_kept`], so that nothing is written over that no page has
 //! seen.
 
+use crate::ProjectPath;
 use anyhow::Result;
+use collections::HashMap;
 use fs::MTime;
 use futures::channel::oneshot;
 use gpui::{App, AppContext as _, Entity, Task};
 use language::{Buffer, DiskState};
-use std::sync::Arc;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use suzuri_kept::{Expected, Format, KeptVersions, NewText};
+use text::BufferId;
 use util::rel_path::RelPath;
-use worktree::{File, Worktree};
+use worktree::{Entry, File, Snapshot, Worktree};
 
 /// Resolves to the file and the time at which the page was written into it. None if it is no note,
 /// or if there is no place for kept versions, as on a server.
@@ -58,6 +64,44 @@ pub(crate) fn save(
         }
         Ok((file, Some(saved.mtime)))
     }))
+}
+
+/// Another program can put a file aside and take a moment to lay another in its place.
+const SOON: Duration = Duration::from_secs(2);
+
+/// The names that open notes had a moment ago.
+#[derive(Default)]
+pub(crate) struct OldNames(HashMap<ProjectPath, (BufferId, Instant)>);
+
+impl OldNames {
+    pub(crate) fn note(&mut self, old_file: &File, buffer: BufferId, now: Instant, cx: &App) {
+        self.0.retain(|_, (_, at)| now.duration_since(*at) < SOON);
+        if suzuri_kept::is_note(old_file.path.as_std_path()) {
+            let path = ProjectPath {
+                worktree_id: old_file.worktree.read(cx).id(),
+                path: old_file.path.clone(),
+            };
+            self.0.insert(path, (buffer, now));
+        }
+    }
+
+    pub(crate) fn take(&mut self, path: &ProjectPath, now: Instant) -> Option<BufferId> {
+        let (buffer, at) = self.0.remove(path)?;
+        (now.duration_since(at) < SOON).then_some(buffer)
+    }
+}
+
+/// The file that has the name of a note whose own file is somewhere else now.
+pub(crate) fn in_its_place<'a>(
+    old_file: &File,
+    entry: &Entry,
+    snapshot: &'a Snapshot,
+) -> Option<&'a Entry> {
+    if entry.path == old_file.path || !suzuri_kept::is_note(old_file.path.as_std_path()) {
+        return None;
+    }
+    let other = snapshot.entry_for_path(&old_file.path)?;
+    other.is_file().then_some(other)
 }
 
 /// Whoever waits for a note to be saved may stop doing so, as when its file changes under the page.

@@ -79,6 +79,7 @@ struct RemoteBufferStore {
 
 struct LocalBufferStore {
     local_buffer_ids_by_entry_id: HashMap<ProjectEntryId, BufferId>,
+    old_names: suzuri_note::OldNames, // SUZURI
     worktree_store: Entity<WorktreeStore>,
     _subscription: Subscription,
 }
@@ -533,10 +534,22 @@ impl LocalBufferStore {
             path: path.clone(),
         };
 
-        let buffer_id = this
+        // SUZURI: A new file under the name that a note had a moment ago is the note.
+        let taken_again = snapshot
+            .entry_for_path(path)
+            .is_some_and(|entry| entry.id == entry_id && entry.is_file())
+            && !this.path_to_buffer_id.contains_key(&project_path);
+        let now = cx.background_executor().now();
+        let had_name = this
             .as_local_mut()
-            .and_then(|local| local.local_buffer_ids_by_entry_id.get(&entry_id))
-            .copied()
+            .filter(|_| taken_again)
+            .and_then(|local| local.old_names.take(&project_path, now));
+
+        let buffer_id = had_name
+            .or_else(|| {
+                let local = this.as_local_mut()?;
+                local.local_buffer_ids_by_entry_id.get(&entry_id).copied()
+            })
             .or_else(|| this.path_to_buffer_id.get(&project_path).copied())?;
 
         let buffer = if let Some(buffer) = this.get(buffer_id) {
@@ -599,6 +612,15 @@ impl LocalBufferStore {
                 .entry_id
                 .and_then(|entry_id| snapshot.entry_for_id(entry_id))
                 .or_else(|| snapshot.entry_for_path(old_file.path.as_ref()));
+            // SUZURI: A sync program puts the file of a note aside, and another in its place. The
+            // page stays with the note, and does not go along with the old file.
+            let in_its_place = if had_name.is_some() {
+                snapshot.entry_for_path(path)
+            } else {
+                snapshot_entry
+                    .and_then(|entry| suzuri_note::in_its_place(old_file, entry, snapshot))
+            };
+            let snapshot_entry = in_its_place.or(snapshot_entry);
 
             let new_file = if let Some(entry) = snapshot_entry {
                 File {
@@ -649,6 +671,10 @@ impl LocalBufferStore {
                 });
             }
             let local = this.as_local_mut()?;
+            // SUZURI
+            if had_name.is_none() && new_file.path != old_file.path {
+                local.old_names.note(old_file, buffer_id, now, cx);
+            }
             if new_file.entry_id != old_file.entry_id {
                 if let Some(entry_id) = old_file.entry_id {
                     local.local_buffer_ids_by_entry_id.remove(&entry_id);
@@ -878,6 +904,7 @@ impl BufferStore {
         Self {
             state: BufferStoreState::Local(LocalBufferStore {
                 local_buffer_ids_by_entry_id: Default::default(),
+                old_names: Default::default(), // SUZURI
                 worktree_store: worktree_store.clone(),
                 _subscription: cx.subscribe(&worktree_store, |this, _, event, cx| {
                     if let WorktreeStoreEvent::WorktreeAdded(worktree) = event {

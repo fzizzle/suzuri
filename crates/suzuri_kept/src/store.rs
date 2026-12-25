@@ -52,6 +52,8 @@ pub enum Why {
     WhileClosed,
     /// It was not saved, and its page could not be opened again.
     NotOpened,
+    /// A sync program put it into a second file beside the note.
+    SecondFile,
 }
 
 impl Why {
@@ -65,10 +67,11 @@ impl Why {
             Self::Replaced => "not answered",
             Self::WhileClosed => "changed while closed",
             Self::NotOpened => "unsaved",
+            Self::SecondFile => "from a second file",
         }
     }
 
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::CameWhileSaving,
         Self::LeftBehind,
         Self::GaveWay,
@@ -77,6 +80,7 @@ impl Why {
         Self::Replaced,
         Self::WhileClosed,
         Self::NotOpened,
+        Self::SecondFile,
     ];
 
     fn of(path: &Path) -> Option<Self> {
@@ -191,9 +195,35 @@ impl Store {
         why: Why,
     ) -> Result<Kept> {
         let _change = self.changes.lock().await;
-        self.keep_alone(fs, note, text, missing, why)
-            .await
-            .with_context(|| format!("The version before could not be kept ({})", why.words()))
+        let kept = self.keep_alone(fs, note, text, missing, why).await;
+        kept.with_context(|| format!("The version before could not be kept ({})", why.words()))
+    }
+
+    /// Looks at a second file of the note. None if the note has all of it, or if it is kept already
+    /// and was told of.
+    pub async fn look_at_second_file(
+        &self,
+        fs: &dyn Fs,
+        note: &Path,
+        second: &Path,
+    ) -> Result<Option<Kept>> {
+        if !fs.is_file(note).await {
+            return Ok(None);
+        }
+        let (text, second) = (fs.load(note).await?, fs.load(second).await?);
+        let missing = join::gives_way(&second, &text);
+        let _change = self.changes.lock().await;
+        for kept in self.versions(fs, note).await? {
+            if fs.load_bytes(&kept.path).await? == second.as_bytes() {
+                return Ok(None);
+            }
+        }
+        if missing.is_empty() {
+            return Ok(None);
+        }
+        let why = Why::SecondFile;
+        let kept = self.keep_alone(fs, note, second.as_bytes(), None, why);
+        kept.await.map(Some)
     }
 
     async fn keep_alone(
