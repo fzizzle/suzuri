@@ -203,8 +203,8 @@ pub struct TintedBox {
     pub corner: Pixels,
 }
 
-/// The formulas on lines of their own that were drawn last, those in callouts and quotes too.
-/// Like [`bounds_of`] this looks only at what is on screen.
+/// The formulas on lines of their own that were drawn last, those in callouts and quotes too, in
+/// the order of the note. Like [`bounds_of`] this looks only at what is on screen.
 pub fn formulas_on_page(editor: &Entity<Editor>, cx: &App) -> Vec<FormulaOnPage> {
     let Some(page) = Page::new(editor, cx) else {
         return Vec::new();
@@ -216,7 +216,9 @@ pub fn formulas_on_page(editor: &Entity<Editor>, cx: &App) -> Vec<FormulaOnPage>
     seen.origin.y += top;
     seen.size.height -= top;
     seen.size.height -= page.addon.covered_foot.get().min(seen.size.height);
-    page.formulas(&editor.downgrade(), seen)
+    let mut formulas = page.formulas(&editor.downgrade(), seen);
+    formulas.sort_by(|a, b| a.range.start.cmp(&b.range.start, &page.snapshot));
+    formulas
 }
 
 /// The tinted boxes that were drawn last, an outer one before those in it.

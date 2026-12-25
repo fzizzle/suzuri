@@ -1266,6 +1266,8 @@ async fn test_the_formulas_of_a_page_are_told_with_the_paper_under_them(cx: &mut
         > $$d = e$$
 
         After
+
+        $$f = g$$
     "};
     let mut cx = open(note, cx).await;
     cx.cx.simulate_resize(size(px(1400.), px(1200.)));
@@ -1276,9 +1278,11 @@ async fn test_the_formulas_of_a_page_are_told_with_the_paper_under_them(cx: &mut
         .cx
         .update(|_, cx| (formulas_on_page(&editor, cx), tinted_boxes(&editor, cx)));
 
-    let [plain, boxed] = formulas.as_slice() else {
-        panic!("two formulas, not {formulas:?}");
+    // In the order of the note, the one in the box between the two others.
+    let [plain, boxed, last] = formulas.as_slice() else {
+        panic!("three formulas, not {formulas:?}");
     };
+    assert_eq!(last.source.trim(), "f = g");
     let [callout] = boxes.as_slice() else {
         panic!("one box, not {boxes:?}");
     };
