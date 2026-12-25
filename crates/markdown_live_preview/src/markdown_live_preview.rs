@@ -1752,7 +1752,10 @@ enum InlineKind {
     },
     /// A footnote reference (`[^label]`), rendered as a raised chip carrying
     /// the label, the way a preview renders a superscript marker.
-    Footnote { label: SharedString },
+    Footnote {
+        label: SharedString,
+        is_definition: bool,
+    },
     /// A link rendered as its display text, opening its target on a plain
     /// click the way Obsidian's live preview does. The whole construct is
     /// concealed rather than just its syntax so the text can own the click;
@@ -3066,6 +3069,18 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 key,
                 shows_source: false,
             });
+        }
+        // Where a footnote starts, the file shows as it is while it is written.
+        if !is_reading
+            && matches!(
+                marker.kind,
+                InlineKind::Footnote {
+                    is_definition: true,
+                    ..
+                }
+            )
+        {
+            continue;
         }
         concealments.push(Concealment {
             range: marker.range.clone(),
@@ -5465,7 +5480,7 @@ fn fold_placeholder(
                 .into_any_element()
             })
         }
-        InlineKind::Footnote { label } => {
+        InlineKind::Footnote { label, .. } => {
             // An answer that was kept (`suzuri_asked`) has a long name for the file, and
             // a short one here.
             let label = label
@@ -5616,7 +5631,7 @@ fn marker_content_key(kind: &InlineKind) -> u64 {
         InlineKind::Checkbox { checked, .. } => 2 + u64::from(*checked),
         // The label is what the placeholder draws, so a `[^1]` edited into
         // `[^2]` over an unchanged range must not reuse the old concealment.
-        InlineKind::Footnote { label } => {
+        InlineKind::Footnote { label, .. } => {
             use std::hash::{Hash as _, Hasher as _};
             let mut hasher = collections::FxHasher::default();
             label.hash(&mut hasher);
@@ -13833,6 +13848,17 @@ impl Extraction<'_> {
                     .all(char::is_whitespace)
                     && self.text[end..].starts_with(':');
                 if is_definition {
+                    // A kept answer is named for the file. A page says its short name here too.
+                    if label.starts_with("sz-ask-") {
+                        let range = self.anchor_range(start..end);
+                        self.inline.push(InlineMarker {
+                            range,
+                            kind: InlineKind::Footnote {
+                                label: SharedString::from(label.to_string()),
+                                is_definition: true,
+                            },
+                        });
+                    }
                     let range = self.anchor_range(start..end + 1);
                     self.definition_ranges.push(range);
                     continue;
@@ -13843,6 +13869,7 @@ impl Extraction<'_> {
                     range,
                     kind: InlineKind::Footnote {
                         label: SharedString::from(label.to_string()),
+                        is_definition: false,
                     },
                 });
             }
