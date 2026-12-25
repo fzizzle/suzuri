@@ -1657,6 +1657,9 @@ impl Addon for LivePreviewAddon {
 struct MarkerSet {
     inline: Vec<InlineMarker>,
     blocks: Vec<BlockMarker>,
+    /// Those with text beside them, which is not replaced: they are drawn under it. In the order
+    /// of the note.
+    pictures: Vec<BlockMarker>,
     /// The heading block that names the reference list, when the note has
     /// one; `attach_references_block` turns it into the rendered list.
     references_heading: Option<Range<Anchor>>,
@@ -2911,6 +2914,8 @@ struct DesiredBlock<'a> {
     marker: &'a BlockMarker,
     source: String,
     below: bool,
+    /// Of a picture with text beside it.
+    place: Option<line_pictures::Place>,
     collapsed: bool,
     /// What the cache held for an embed this pass. Not on `AppliedBlock`,
     /// because `source` already stands in for it in the reuse check.
@@ -3161,6 +3166,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     // way a renderer does, so a hard-wrapped one fills the width instead of
     // keeping its source's short lines. Nothing in the buffer changes, and
     // the lines come back the moment the editor is focused for editing.
+    let mut joined_rows = HashMap::default();
     if !reveals_source {
         let mut taken: Vec<Range<usize>> = concealments
             .iter()
@@ -3192,6 +3198,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             if rows_intersect(&block_rows, start_row, end_row) {
                 continue;
             }
+            joined_rows.insert(start_row, end_row);
             concealments.push(Concealment {
                 range: soft_break.clone(),
                 placeholder: soft_break_placeholder(look),
@@ -3301,7 +3308,17 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     image_files.begin_pass(base_directory.clone());
     let hidden = markers.hidden_offsets(&snapshot);
     let mut desired_blocks: HashMap<(usize, usize), DesiredBlock<'_>> = HashMap::default();
-    for (index, marker) in markers.blocks.iter().enumerate() {
+    let picture_places = line_pictures::places(&markers.pictures, &joined_rows, &snapshot);
+    let pictures = markers
+        .pictures
+        .iter()
+        .zip(picture_places)
+        .map(|(marker, place)| (marker, Some(place), false, false));
+    let blocks = markers.blocks.iter().enumerate().map(|(index, marker)| {
+        let is_open = reveal.open_block() == Some(index);
+        (marker, None, reveal.reveals_block(index), is_open)
+    });
+    for (marker, place, is_revealed, is_open) in blocks.chain(pictures) {
         if matches!(marker.kind, BlockRenderKind::Heading { .. })
             || sheet
                 .as_ref()
@@ -3314,12 +3331,11 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         if start > end {
             continue;
         }
-        let mut below = false;
-        if marker.held && !reveal.reveals_block(index) {
+        let mut below = place.is_some();
+        if marker.held && !is_revealed {
             continue;
         }
-        let is_open = reveal.open_block() == Some(index);
-        if reveal.reveals_block(index) && !is_open {
+        if is_revealed && !is_open {
             // Those that stay drawn reveal source only through their explicit controls.
             let explicitly_revealed = source_revealed.as_ref().is_some_and(|revealed| {
                 let revealed_start = revealed.start.to_point(&snapshot).row;
@@ -3467,6 +3483,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 marker,
                 source,
                 below,
+                place,
                 collapsed,
                 embed,
                 image_file,
@@ -3529,6 +3546,10 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                             (desired, applied) => desired == applied,
                         }
                         && desired.below == applied.below
+                        && desired
+                            .place
+                            .as_ref()
+                            .is_none_or(|place| place.is_of(&applied, &snapshot))
                         && desired.collapsed == applied.collapsed
                         && desired.marker.kind == applied.kind
                         && desired.marker.height_estimate == applied.height_estimate
@@ -3579,6 +3600,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         marker,
         source,
         below,
+        place,
         collapsed,
         embed,
         image_file,
@@ -3912,6 +3934,8 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     wish.width,
                     image_destination(destination.as_deref(), &source).map(Cow::into_owned),
                     SharedString::from(alt.clone()),
+                    // Its line is moved with it.
+                    place.is_none(),
                     image_cache.clone(),
                 );
                 frames_page::look_beside_picture(
@@ -4113,17 +4137,17 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 )
             }
         };
-        let placement = if below {
-            BlockPlacement::Below(marker.range.end)
-        } else {
-            BlockPlacement::Replace(marker.range.start..=marker.range.end)
+        let placement = match &place {
+            Some(place) => BlockPlacement::Below(place.under),
+            None if below => BlockPlacement::Below(marker.range.end),
+            None => BlockPlacement::Replace(marker.range.start..=marker.range.end),
         };
         blocks_to_insert.push(BlockProperties {
             placement,
             height: Some(height),
             style: BlockStyle::Flex,
             render: clip_block_to_text_area(render, marker.indent_columns, weak_editor.clone()),
-            priority: 0,
+            priority: place.map_or(0, |place| place.order),
         });
         pending_applied.push((
             embed.map(Box::new),
@@ -9151,6 +9175,7 @@ fn render_image_block(
     display_width: Option<f32>,
     destination: Option<String>,
     alt: SharedString,
+    can_be_moved: bool,
     image_cache: Entity<RetainAllImageCache>,
 ) -> RenderBlock {
     Arc::new(move |block_cx| {
@@ -9324,7 +9349,7 @@ fn render_image_block(
                 this.max_w(widest + IMAGE_BORDER * 2.)
             })
             .child(image_content)
-            .when(editable, |this| {
+            .when(editable && can_be_moved, |this| {
                 this.on_drag(
                     ImageMoveDrag { range: move_range },
                     move |_, grab_offset, _, cx| {
@@ -9647,8 +9672,8 @@ fn finish_image_move(editor: &mut Editor, dropped: bool, cx: &mut Context<Editor
 
 /// Moves an image's whole line so it lands above `target_row`, as one undo
 /// step; `target_row` may be one past the last row, meaning the end of the
-/// document. Moving the line rather than the image span is safe because an
-/// image only becomes a block widget when it is alone on its line.
+/// document. Moving the line rather than the image span is safe because only
+/// an image that is alone on its line can be moved.
 ///
 /// Blank lines are adjusted around both ends so the image stays a block of its
 /// own: dropped against a paragraph it would otherwise join that paragraph, and
@@ -12523,6 +12548,7 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
         references_heading: None,
         inline: Vec::new(),
         blocks: Vec::new(),
+        pictures: Vec::new(),
         strikethrough: Vec::new(),
         italic: Vec::new(),
         bold: Vec::new(),
@@ -12583,11 +12609,13 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
     }
     extraction.hide_comments_and_block_ids();
     extraction.hide_signs_without_width();
+    extraction.drop_pictures_in_blocks();
     let soft_breaks = extraction.soft_breaks();
 
     let Extraction {
         inline,
         mut blocks,
+        pictures,
         references_heading,
         strikethrough,
         italic,
@@ -12654,6 +12682,7 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
     Some(MarkerSet {
         inline,
         blocks,
+        pictures,
         references_heading,
         strikethrough,
         italic,
@@ -12700,6 +12729,8 @@ struct Extraction<'a> {
     last_table_end_row: Option<u32>,
     inline: Vec<InlineMarker>,
     blocks: Vec<BlockMarker>,
+    /// See [`MarkerSet::pictures`].
+    pictures: Vec<BlockMarker>,
     references_heading: Option<Range<Anchor>>,
     strikethrough: Vec<Range<Anchor>>,
     italic: Vec<Range<Anchor>>,
@@ -13697,14 +13728,15 @@ impl Extraction<'_> {
                     {
                         continue;
                     }
-                    if self.is_alone_on_line(node) {
-                        self.image_block(node);
-                    } else if let Some(description) = (0..node.child_count())
+                    if self.image_block(node) {
+                        continue;
+                    }
+                    if let Some(description) = (0..node.child_count())
                         .filter_map(|index| node.child(index))
                         .find(|child| child.kind() == "image_description")
                     {
-                        // The image itself cannot render mid-line, but the
-                        // alt text can: conceal `![` and `](url)` like links.
+                        // Nothing says where the picture is, but the alt
+                        // text can show: conceal `![` and `](url)` like links.
                         self.hide(
                             node.start_byte()..description.start_byte(),
                             node.byte_range(),
@@ -13807,7 +13839,8 @@ impl Extraction<'_> {
     }
 
     /// Renders an Obsidian embed as a block widget when it is the only
-    /// content on its line; inline embeds stay raw.
+    /// content on its line. With text beside it a picture is drawn under the
+    /// line, and a note stays raw.
     ///
     /// A target that names an image (`![[photo.png]]`, with Obsidian's
     /// `![[photo.png|640]]` width syntax) becomes an image block, resolved
@@ -13822,45 +13855,20 @@ impl Extraction<'_> {
             .snapshot
             .offset_to_point(MultiBufferOffset(embed_start))
             .row;
-        if !self.range_is_alone_on_its_lines(embed_start..embed_end) {
-            return;
-        }
-
+        let is_alone = self.range_is_alone_on_its_lines(embed_start..embed_end);
         let (target, words) = inner.split_once('|').unwrap_or((inner, ""));
         let target = target.trim();
-        let wish = frames_page::PageWish::of_embed(words);
-        if let Some((file, page_index)) = pdf_page::pdf_target(target) {
-            self.push_block_rows(
-                row,
-                row,
-                1,
-                BlockRenderKind::PdfPage {
-                    target: file.to_string(),
-                    page_index,
-                    display_width: wish.width,
-                },
-            );
+        if let Some((kind, height)) = line_pictures::embedded_picture(target, words) {
+            if is_alone {
+                self.push_block_rows(row, row, height, kind);
+            } else {
+                // The grammar takes the inner brackets for a link of their own.
+                self.forget_link_within(embed_start..embed_end);
+                self.picture_in_line(embed_start..embed_end, kind, height);
+            }
             return;
         }
-        if let Some(line) = frames_page::PageLine::embed(target, wish) {
-            self.push_block_rows(row, row, 1, BlockRenderKind::SliderPage(line));
-            return;
-        }
-        let is_image = Path::new(target)
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(is_image_extension);
-        if is_image {
-            self.push_block_rows(
-                row,
-                row,
-                8,
-                BlockRenderKind::Image {
-                    wish,
-                    destination: Some(target.to_string()),
-                    alt: String::new(),
-                },
-            );
+        if !is_alone {
             return;
         }
 
@@ -14331,27 +14339,36 @@ impl Extraction<'_> {
         }
     }
 
-    /// Renders an image as a block widget when it is the only content on its
-    /// line; inline images are left as raw markdown.
-    fn image_block(&mut self, node: tree_sitter::Node) {
-        if self.is_alone_on_line(node) {
-            let row = node.start_position().row as u32;
-            let kind = self.image_kind(node);
-            let page = match &kind {
-                BlockRenderKind::Image {
-                    wish,
-                    destination: Some(destination),
-                    ..
-                } => frames_page::PageLine::embed(destination, *wish),
-                _ => None,
-            };
-            match page {
-                Some(page) => {
-                    self.push_block_rows(row, row, 1, BlockRenderKind::SliderPage(page));
-                }
-                None => self.push_block_rows(row, row, 8, kind),
-            }
+    /// Renders an image as a block widget: in place of its line when it is the
+    /// only content on it, else under the line. Returns false for one that
+    /// nothing gives an address for, or that goes on in the next line.
+    fn image_block(&mut self, node: tree_sitter::Node) -> bool {
+        let is_alone = self.is_alone_on_line(node);
+        let kind = self.image_kind(node);
+        let (destination, wish) = match &kind {
+            BlockRenderKind::Image {
+                destination, wish, ..
+            } => (destination.as_deref(), *wish),
+            _ => (None, frames_page::PageWish::default()),
+        };
+        let row = node.start_position().row;
+        if !is_alone
+            && (row != node.end_position().row
+                || destination.is_none() && !self.has_address(node.byte_range()))
+        {
+            return false;
         }
+        let page = destination.and_then(|address| frames_page::PageLine::embed(address, wish));
+        let (kind, height) = match page {
+            Some(page) => (BlockRenderKind::SliderPage(page), 1),
+            None => (kind, 8),
+        };
+        if is_alone {
+            self.push_block_rows(row as u32, row as u32, height, kind);
+        } else {
+            self.picture_in_line(node.byte_range(), kind, height);
+        }
+        true
     }
 }
 
@@ -15232,6 +15249,7 @@ mod frames_page;
 mod heights;
 mod level_text;
 mod line_break;
+mod line_pictures;
 mod list_hang;
 mod math_rows;
 mod note_files;

@@ -27,6 +27,7 @@ mod frames_page;
 mod heights;
 mod lamp_cost;
 mod line_break;
+mod line_pictures;
 mod mouse_before_paint;
 mod note_files;
 mod note_menu;
@@ -1120,10 +1121,17 @@ async fn test_extended_markdown_coverage(cx: &mut TestAppContext) {
     cx.executor().run_until_parked();
     assert!(cx.display_text().contains("this is [TODO] for later"));
 
-    // Mid-sentence images conceal their syntax, leaving the alt text.
+    // Mid-sentence images conceal their syntax, and are drawn under the line.
     cx.set_state("ˇplain line\nbroken: ![missing image](nonexistent.png) here\n");
     cx.executor().run_until_parked();
+    assert!(cx.display_text().contains("broken: here"));
+    assert_eq!(applied_block_count(&mut cx), 1);
+
+    // Nothing says where this one is, so its text stands in for it.
+    cx.set_state("ˇplain line\nbroken: ![missing image][nowhere] here\n");
+    cx.executor().run_until_parked();
     assert!(cx.display_text().contains("broken: missing image here"));
+    assert_eq!(applied_block_count(&mut cx), 0);
 }
 
 #[gpui::test]
@@ -1223,7 +1231,7 @@ async fn test_images_section_context(cx: &mut TestAppContext) {
 
         [![Clickable image](https://placehold.co/150x60.png)](https://example.com)
 
-        Broken image (alt text should show): ![missing image](nonexistent.png)
+        Broken image, drawn under its line: ![missing image](nonexistent.png)
 
         [img]: https://placehold.co/200x100.png
     "#});
@@ -1243,8 +1251,9 @@ async fn test_images_section_context(cx: &mut TestAppContext) {
             .collect();
         (addon.applied_blocks.len(), rows)
     });
-    // Inline image, reference image, and linked image. The heading is native text.
-    assert_eq!(blocks, 3, "applied block rows: {rows:?}");
+    // Inline image, reference image, linked image, and the one in a line. The heading is native
+    // text.
+    assert_eq!(blocks, 4, "applied block rows: {rows:?}");
     assert!(
         rows.contains(&(12, 12)),
         "linked image row missing: {rows:?}"
@@ -2353,17 +2362,22 @@ async fn test_obsidian_image_embed_renders_as_block(cx: &mut TestAppContext) {
         ˇplain line
         ![[photo.png]]
         ![[photo.png|640]]
-        inline stays raw: ![[photo.png]]
+        in a line: ![[photo.png]]
+        a note in a line stays raw: ![[Some Note]]
         ![[Some Note]]
     "});
     cx.executor().run_until_parked();
 
-    // The two standalone image embeds render as image blocks, and the note
-    // embed as a transclusion card; only the inline embed stays raw.
-    assert_eq!(applied_block_count(&mut cx), 3);
+    // The two standalone image embeds render as image blocks, the one in a line
+    // as one under it, and the standalone note as a transclusion card.
+    assert_eq!(applied_block_count(&mut cx), 4);
     let display = cx.display_text();
     assert!(
-        display.contains("inline stays raw: ![[photo.png]]"),
+        display.contains("in a line: \n") || display.contains("in a line: \u{200b}\n"),
+        "{display}"
+    );
+    assert!(
+        display.contains("a note in a line stays raw: ![[Some Note]]"),
         "{display}"
     );
 
