@@ -769,7 +769,10 @@ pub(crate) fn draw(
     bounds.size.height = (bounds.size.height - foot).max(px(0.));
     let line_height = page.line_height;
     let layout = entity.update(cx, |editor, cx| {
-        let size = [bounds.size.height, bounds.size.width, line_height];
+        // The window's, whatever lies on its foot: a question there only covers, and the page
+        // that stands on a screen stays where it is.
+        let height = page.text_bounds.size.height;
+        let size = [height, bounds.size.width, line_height];
         follow_size(editor, size, window, cx);
         let now = cx.background_executor().now();
         let map = editor.display_snapshot(cx);
