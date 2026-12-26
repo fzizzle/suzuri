@@ -325,3 +325,11 @@ fn outgoing_text_keeps_private_paths_here() {
     let sent = asked(note, "x$", &[]);
     assert!(!message(&sent).contains("secret"), "{sent:?}");
 }
+
+#[test]
+fn outgoing_tex_leaves_out_comments_and_paths() {
+    let note =
+        "A $z % secret-one\n$.\n\n$$\nx = 2 % secret-two\n+ \\text{/srv/secret-three/x}\n$$\n";
+    let sent = asked(note, "x =", &[]);
+    assert!(!message(&sent).contains("secret"), "{sent:?}");
+}

@@ -248,6 +248,7 @@ fn omissions(
         if let Some(formula) = formulas.peek() {
             let dollars = if formula.display { 2 } else { 1 };
             if formula.range.start == at + dollars {
+                omit_tex(text, formula.range.clone(), &mut changes);
                 at = formula.range.end + dollars;
                 continue;
             }
@@ -286,6 +287,15 @@ fn omissions(
                 (end, String::new())
             }
             '%' if rest.starts_with("%%") => (length_to(rest, 2, "%%"), String::new()),
+            // A dollar formula broken across lines may have no entry in the
+            // study index. Still keep its line comment here.
+            '%' if text[..at]
+                .rsplit('\n')
+                .next()
+                .is_some_and(|line| line.matches('$').count() % 2 == 1) =>
+            {
+                (rest.find('\n').unwrap_or(rest.len()), String::new())
+            }
             '<' if rest.starts_with("<!--") => (length_to(rest, 4, "-->"), String::new()),
             '<' => match length_of_tag(rest) {
                 Some(length) => (length, String::new()),
@@ -321,6 +331,42 @@ fn omissions(
     }
     changes.sort_by_key(|(range, _)| range.start);
     changes
+}
+
+/// Brackets and backticks mean something else in maths. A percent sign
+/// starts a comment up to the line break, unless escaped.
+fn omit_tex(text: &str, range: Range<usize>, changes: &mut Vec<Change>) {
+    let mut at = range.start;
+    while let Some(ch) = text[at..range.end].chars().next() {
+        let rest = &text[at..range.end];
+        if ch == '\\' {
+            at += 1 + rest[1..].chars().next().map_or(0, char::len_utf8);
+            continue;
+        }
+        let length = if rest.starts_with("<!--") {
+            Some(length_to(rest, 4, "-->"))
+        } else if ch == '%' {
+            let line = rest.split('\n').next().unwrap_or(rest);
+            // Keep a numeric remainder such as 100 %% 7.
+            if let Some(number) = line.strip_prefix("%%")
+                && number.trim().parse::<u64>().is_ok()
+            {
+                at += line.len();
+                continue;
+            }
+            Some(line.len())
+        } else if at == range.start || !text[..at].ends_with(char::is_alphanumeric) {
+            length_of_address(rest)
+        } else {
+            None
+        };
+        if let Some(length) = length {
+            changes.push((at..at + length, String::new()));
+            at += length;
+        } else {
+            at += ch.len_utf8();
+        }
+    }
 }
 
 /// Up to the end of what closes it. What nothing closes goes to the end of the note.
@@ -426,6 +472,7 @@ fn length_of_address(rest: &str) -> Option<usize> {
     }
     let end = rest.find(|c: char| c.is_whitespace() || "<>\"`|*".contains(c));
     let word = &rest[..end.unwrap_or(rest.len())];
+    let word = word.split('}').next().unwrap_or(word);
     let has_name = |after: &str| after.starts_with(|c: char| c.is_alphanumeric() || c == '.');
     let scheme = word.find(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '+' | '-' | '.'));
     let is_address = word.starts_with("./") || word.starts_with("../")
