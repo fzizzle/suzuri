@@ -551,7 +551,7 @@ fn begins_word(text: &str, at: usize) -> bool {
     !before.ends_with(char::is_alphanumeric) && !goes_on
 }
 
-/// `/home/a` is no unit.
+/// `/srv/a` is no unit.
 fn is_in_known_folder(path: &str) -> bool {
     let mut parts = path.strip_prefix('/').unwrap_or("").split('/');
     let is_known = parts.next().is_some_and(|folder| {
@@ -1037,9 +1037,9 @@ After. %%secret%%";
             // As a program writes it.
             "```python\nopen(\"\\\\\\\\server\\\\secret\")\nopen(\"C:\\\\Users\\\\secret\")\n```",
             "The table (see)/srv/secret/a is old.",
-            "The table [1]/home/secret is old.",
+            "The table [1]/srv/secret is old.",
             "The table (see)/a/secret.md is old.",
-            "$x$/home/secret",
+            "$x$/srv/secret",
             "Look in src/secret/ for it.",
             "Look in .config/secret for it.",
             "`cd notes/secret`",
