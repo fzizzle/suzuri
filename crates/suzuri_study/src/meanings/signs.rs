@@ -640,7 +640,13 @@ pub fn signs(row: &str, named: &[String]) -> Vec<Written> {
             let end = pieces[last].0.end;
             let is_derivative = derivatives.iter().any(|it| it.whole == (start..end));
             // That one has a name without taking those of its letters away.
-            if is_derivative || !tokens.is_whole(start..end) {
+            // A name for the letter d cannot make a differential a diameter.
+            if told
+                .get(&start)
+                .is_some_and(|(after, is_letter)| !is_letter && end == *after)
+                || is_derivative
+                || !tokens.is_whole(start..end)
+            {
                 return None;
             }
             let key = tokens.key_of(start..end);

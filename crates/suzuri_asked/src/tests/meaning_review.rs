@@ -271,3 +271,20 @@ fn a_mark_on_a_function_does_not_take_a_different_meaning_from_the_list() {
         }
     }
 }
+
+#[test]
+fn letters_in_a_derivative_or_an_exponential_are_not_free_signs() {
+    let note = read(
+        r"$$y=e^{i t}+\frac{d x}{d t}$$",
+        &["e  thickness", "d  diameter", "i  current"],
+    );
+    for sign in note.rows.iter().flat_map(|row| &row.signs) {
+        if sign.tex == "d" || sign.tex == "e" {
+            assert!(
+                !matches!(note.answer(sign, sign.range.start), Reply::Says(_)),
+                "{}",
+                sign.tex
+            );
+        }
+    }
+}

@@ -539,6 +539,18 @@ fn keep_what_is_meant(row: &mut Row, listed: &[Name], meanings: &Meanings, note:
             let key = signs::key(&name.written);
             // The mark can stop at the letter of a function. Its argument
             // may make it a different sign with a definition of its own.
+            if key == "d" {
+                let found = signs.get_or_init(|| signs::signs(source, &[]));
+                if found.iter().any(|sign| {
+                    sign.kind == signs::SignKind::Derivative
+                        && (row.range.start + sign.range.start..row.range.start + sign.range.end)
+                            .contains(&mark.range.start)
+                }) && !found.iter().any(|sign| {
+                    sign.key == key && row.range.start + sign.range.start == mark.range.start
+                }) {
+                    return Meaning::Unsaid;
+                }
+            }
             let mut here = &key;
             if note[mark.range.end..].trim_start().starts_with('(') {
                 let found = signs.get_or_init(|| signs::signs(source, &[]));
