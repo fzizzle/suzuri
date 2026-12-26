@@ -17,8 +17,8 @@ const FRAME: Duration = Duration::from_millis(16);
 const NEW: &str =
     "Heat goes by itself from the hot side to the cold one.\n\n$$\nq = \\frac{T_1 - T_2}{R}\n$$";
 
-pub(super) struct Desk {
-    pub fs: Arc<FakeFs>,
+pub(super) struct Desk<F = FakeFs> {
+    pub fs: Arc<F>,
     pub workspace: Entity<Workspace>,
     pub editor: Entity<Editor>,
     pub cx: VisualTestContext,
@@ -88,13 +88,10 @@ impl Desk {
         desk.frames(1000);
         desk
     }
+}
 
-    pub async fn undrawn(
-        fs: Arc<FakeFs>,
-        folder: &str,
-        file: &str,
-        cx: &mut TestAppContext,
-    ) -> Self {
+impl<F: project::Fs + 'static> Desk<F> {
+    pub async fn undrawn(fs: Arc<F>, folder: &str, file: &str, cx: &mut TestAppContext) -> Self {
         let (workspace, editor, mut cx) = open_window(fs.clone(), folder.as_ref(), file, cx).await;
         let mut languages = Vec::new();
         for (name, grammar) in [
@@ -137,7 +134,9 @@ impl Desk {
             asked
         })
     }
+}
 
+impl Desk {
     pub fn frames(&mut self, milliseconds: u64) {
         for _ in 0..=milliseconds / FRAME.as_millis() as u64 {
             self.frame();

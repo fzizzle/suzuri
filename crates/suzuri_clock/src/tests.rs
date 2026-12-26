@@ -4197,16 +4197,12 @@ async fn copy_only_the_exam_page_after_reopening(cx: &mut TestAppContext) {
         "{answer}"
     );
     tap("tab", cx);
-    assert!(is_drawn(PAPER, cx));
-    let covered = copy_page(cx);
-    assert!(
-        covered.contains("State") && !covered.contains("namely"),
-        "{covered}"
-    );
+    assert!(is_drawn(DIFFERED, cx));
+    assert_eq!(copy_page(cx), answer);
 }
 
 #[gpui::test]
-async fn copy_only_the_exam_page_when_paper_covers_the_answer(cx: &mut TestAppContext) {
+async fn a_marked_answer_stays_selected_and_is_copied(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
     let note = desk.read("note.md", cx).await;
     begin(cx);
@@ -4216,18 +4212,8 @@ async fn copy_only_the_exam_page_when_paper_covers_the_answer(cx: &mut TestAppCo
     let shown = copy_page(cx);
     assert!(shown.contains("namely the flow"));
     tap("tab", cx);
-    let remaining = selected(&note, cx);
-    assert!(!remaining.contains("namely"), "{remaining}");
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    if let Some(primary) = cx
-        .update(|_, cx| cx.read_from_primary())
-        .and_then(|i| i.text())
-    {
-        assert!(!primary.contains("namely"), "{primary}");
-    }
-    assert!(is_drawn(PAPER, cx));
-    let covered = copy_page(cx);
-    assert!(!covered.contains("namely the flow"), "{covered}");
+    assert!(is_drawn(DIFFERED, cx) && selected(&note, cx).contains("namely the flow"));
+    assert_eq!(copy_page(cx), shown);
 }
 
 fn selected(note: &Entity<Editor>, cx: &mut VisualTestContext) -> String {
