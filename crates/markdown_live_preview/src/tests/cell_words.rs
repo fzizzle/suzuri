@@ -153,3 +153,53 @@ fn test_units_in_a_small_table_fit_in_a_wide_font() {
         );
     });
 }
+
+/// Words and units are held together only where there is room for them: a table that fits with
+/// its longest words must not grow past the text for it.
+#[gpui::test]
+async fn test_held_words_do_not_make_a_table_wider_than_the_page(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    let mut wrong = Vec::new();
+    for (note, columns) in [
+        (
+            "| topic | reading and/or writing | input/output | before/after |\n\
+             | --- | --- | --- | --- |\n\
+             | 1 | yes/no and more | left/right and more | (see the text) of the book |",
+            4,
+        ),
+        (
+            "| a (kg/m³) | b (W/m K) | c (J/(kg K)) | d (m²/s) | e (W/m² K) |\n\
+             | --- | --- | --- | --- | --- |\n\
+             | 1 | 2 | 3 | 4 | 5 |",
+            5,
+        ),
+    ] {
+        for look in ["writing", "reading"] {
+            cx.cx.simulate_resize(gpui::size(
+                px(if look == "writing" { 470. } else { 450. }),
+                px(900.),
+            ));
+            cx.set_state(&format!("ˇTop\n\n{note}\n\nEnd\n"));
+            cx.executor().run_until_parked();
+            if look == "reading" {
+                cx.dispatch_action(crate::reading::ToggleReadingMode);
+                cx.executor().run_until_parked();
+            }
+            let mut cell = |column: usize| {
+                let selector = format!("mdlp-cell-h-{column}").leak();
+                cx.cx.debug_bounds(selector).expect("the cell is drawn")
+            };
+            let table = cell(0).union(&cell(columns - 1));
+            let text = cx
+                .update_editor(|editor, _, _| *editor.last_bounds().expect("the editor is drawn"));
+            if table.right() > text.right() - px(10.) {
+                wrong.push(format!("{look}, {columns} columns: {table:?} in {text:?}"));
+            }
+            if look == "reading" {
+                cx.dispatch_action(crate::reading::ToggleReadingMode);
+                cx.executor().run_until_parked();
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

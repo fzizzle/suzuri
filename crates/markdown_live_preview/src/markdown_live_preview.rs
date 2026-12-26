@@ -6343,13 +6343,16 @@ fn replace_wikilinks(text: &str, replacement: impl Fn(&str, &str) -> String) -> 
 }
 
 /// A table column's size in characters of the buffer font.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct TableColumnMetrics {
     /// The width the column takes when the table fits the editor: its longest
     /// cell, capped so one long cell cannot claim the whole row.
     natural: f32,
     /// The narrowest the column can get without breaking a word: its longest
     /// run of characters with no line-break opportunity.
+    word: f32,
+    /// The same, with short units and pairs of words held together. It is only
+    /// kept where all columns have room for it.
     minimum: f32,
     /// The uncapped length of its longest cell, which decides how much of the
     /// spare width the column gets when the table has to shrink.
@@ -6363,14 +6366,22 @@ impl TableColumnMetrics {
     /// Makes room for the text of one more cell of the column.
     fn take_in(&mut self, text: &str) {
         let length = text.trim().chars().count() as f32;
-        let longest_word = longest_unbreakable_run(text) as f32;
+        let clamp =
+            |length: f32| length.clamp(MIN_TABLE_COLUMN_CHARACTERS, MAX_TABLE_COLUMN_CHARACTERS);
         self.length = self.length.max(length);
-        self.natural = self
-            .natural
-            .max(length.clamp(MIN_TABLE_COLUMN_CHARACTERS, MAX_TABLE_COLUMN_CHARACTERS));
+        self.natural = self.natural.max(clamp(length));
+        self.word = self.word.max(clamp(longest_run(text, words(text)) as f32));
         self.minimum = self
             .minimum
-            .max(longest_word.clamp(MIN_TABLE_COLUMN_CHARACTERS, MAX_TABLE_COLUMN_CHARACTERS));
+            .max(clamp(longest_run(text, unbreakable_runs(text)) as f32));
+    }
+
+    /// Makes room for the measured text of one more cell of the column.
+    fn take_in_widths(&mut self, widths: callout_title::TextWidths) {
+        self.natural = self.natural.max(f32::from(widths.line));
+        self.length = self.length.max(f32::from(widths.line));
+        self.minimum = self.minimum.max(f32::from(widths.held));
+        self.word = self.word.max(f32::from(widths.word));
     }
 }
 
@@ -6389,6 +6400,7 @@ fn table_column_metrics(
     let mut metrics = vec![
         TableColumnMetrics {
             natural: MIN_TABLE_COLUMN_CHARACTERS,
+            word: MIN_TABLE_COLUMN_CHARACTERS,
             minimum: MIN_TABLE_COLUMN_CHARACTERS,
             length: MIN_TABLE_COLUMN_CHARACTERS,
         };
@@ -6411,15 +6423,9 @@ fn table_column_metrics(
     metrics
 }
 
-/// The length in characters of the longest stretch of `text` that cannot wrap.
-///
-/// Uses the segmenter GPUI's line wrapper breaks lines with, so a column this
-/// wide is the narrowest that wraps without splitting a word. Whitespace alone
-/// would not do: text without spaces, such as Chinese, breaks between
-/// characters, and would otherwise count as one word that pins its column.
-fn longest_unbreakable_run(text: &str) -> usize {
-    unbreakable_runs(text)
-        .into_iter()
+/// The length in characters of the longest of `runs` in `text`.
+fn longest_run(text: &str, runs: Vec<Range<usize>>) -> usize {
+    runs.into_iter()
         .filter_map(|run| text.get(run))
         .map(|run| run.chars().count())
         .max()
@@ -6427,6 +6433,29 @@ fn longest_unbreakable_run(text: &str) -> usize {
 }
 
 /// The stretches of `text` that cannot wrap, without the space around them.
+///
+/// Uses the segmenter GPUI's line wrapper breaks lines with, so a column this
+/// wide is the narrowest that wraps without splitting a word. Whitespace alone
+/// would not do: text without spaces, such as Chinese, breaks between
+/// characters, and would otherwise count as one word that pins its column.
+fn words(text: &str) -> Vec<Range<usize>> {
+    let mut words = Vec::new();
+    let mut start = 0;
+    for end in icu_segmenter::LineSegmenter::new_for_non_complex_scripts(Default::default())
+        .segment_str(text)
+    {
+        if let Some(word) = text.get(start..end)
+            && !word.trim().is_empty()
+        {
+            let first = start + word.len() - word.trim_start().len();
+            words.push(first..first + word.trim().len());
+        }
+        start = end;
+    }
+    words
+}
+
+/// The stretches of `text` that should not wrap while there is room.
 ///
 /// Short units with a slash or a space — such as `(kg/m³)`, `(W/m K)` or
 /// `W/m² K` — stay whole so a table column does not strand `m³)` or `K` on a
@@ -6436,24 +6465,9 @@ fn unbreakable_runs(text: &str) -> Vec<Range<usize>> {
     const MAX_UNIT_RUN_CHARS: usize = 12;
     const MAX_UNIT_FACTOR_CHARS: usize = 4;
 
-    let mut runs: Vec<Range<usize>> = Vec::new();
-    let mut run_start = 0;
-    for run_end in icu_segmenter::LineSegmenter::new_for_non_complex_scripts(Default::default())
-        .segment_str(text)
-    {
-        if let Some(run) = text.get(run_start..run_end) {
-            let trimmed = run.trim();
-            if !trimmed.is_empty() {
-                let start = run_start + run.len() - run.trim_start().len();
-                runs.push(start..start + trimmed.len());
-            }
-        }
-        run_start = run_end;
-    }
-
     // Keep short slash-joined tokens such as `kg/m³` and `W/m²` together.
-    let mut joined: Vec<Range<usize>> = Vec::with_capacity(runs.len());
-    for run in runs {
+    let mut joined: Vec<Range<usize>> = Vec::new();
+    for run in words(text) {
         if let Some(previous) = joined.last_mut()
             && text.get(previous.end..run.start) == Some("")
             && let Some(left) = text.get(previous.clone())
@@ -6499,7 +6513,7 @@ fn unbreakable_runs(text: &str) -> Vec<Range<usize>> {
 ///
 /// A table that fits keeps every column at its natural width. One that does
 /// not is shrunk the way a browser shrinks it: each column keeps its longest
-/// word, and the width left over goes to the columns in proportion to how
+/// word, and its units whole if all columns can, and the width left over goes to the columns in proportion to how
 /// much text they hold, so all of them wrap instead of only the ones over the
 /// natural cap. Only when the longest words alone do not fit does the table
 /// stay wider than `available`, for its container to scroll.
@@ -6518,13 +6532,20 @@ fn fit_table_column_widths(
     if natural_total <= available {
         return natural;
     }
-    let mut widths: Vec<gpui::Pixels> = metrics
-        .iter()
-        .map(|column| column_width(column.minimum))
-        .collect();
-    let minimum_total = widths
-        .iter()
-        .fold(gpui::px(0.), |total, width| total + *width);
+    let least_widths = |least: fn(&TableColumnMetrics) -> f32| {
+        let widths: Vec<gpui::Pixels> = metrics
+            .iter()
+            .map(|column| column_width(least(column)))
+            .collect();
+        let total = widths
+            .iter()
+            .fold(gpui::px(0.), |total, width| total + *width);
+        (widths, total)
+    };
+    let (mut widths, mut minimum_total) = least_widths(|column| column.minimum);
+    if minimum_total > available {
+        (widths, minimum_total) = least_widths(|column| column.word);
+    }
     if minimum_total >= available {
         return widths;
     }
@@ -8170,19 +8191,12 @@ impl WritingTableColumns {
         let mut columns: Vec<TableColumnMetrics> = Vec::new();
         for (row_index, row) in rows.enumerate() {
             for (index, pieces) in row.iter().enumerate() {
-                let (line, word) = writing_cell_widths(pieces, row_index == 0, space, window, cx);
-                let (line, word) = (f32::from(line), f32::from(word));
-                match columns.get_mut(index) {
-                    Some(column) => {
-                        column.natural = column.natural.max(line);
-                        column.length = column.length.max(line);
-                        column.minimum = column.minimum.max(word);
-                    }
-                    None => columns.push(TableColumnMetrics {
-                        natural: line,
-                        minimum: word,
-                        length: line,
-                    }),
+                let widths = cell_widths(pieces, Look::Writing, row_index == 0, space, window, cx);
+                if columns.len() == index {
+                    columns.push(TableColumnMetrics::default());
+                }
+                if let Some(column) = columns.get_mut(index) {
+                    column.take_in_widths(widths);
                 }
             }
         }
@@ -8191,42 +8205,47 @@ impl WritingTableColumns {
     }
 }
 
-fn writing_cell_widths(
+/// The widths of a cell's text, in which `space` stands between two pieces.
+fn cell_widths(
     pieces: &[CellPiece],
+    look: Look,
     is_header: bool,
-    space: gpui::Pixels,
+    space: Pixels,
     window: &Window,
     cx: &App,
-) -> (gpui::Pixels, gpui::Pixels) {
-    let mut line = gpui::px(0.);
-    let mut widest = gpui::px(0.);
-    let mut word = gpui::px(0.);
-    let mut run = gpui::px(0.);
+) -> callout_title::TextWidths {
+    let mut line = px(0.);
+    let mut widest = callout_title::TextWidths::default();
+    // What a line cannot break in, such as a formula and its bracket.
+    let mut run = callout_title::TextWidths::default();
     for (index, piece) in pieces.iter().enumerate() {
-        let source: SharedString = match piece {
+        let source = match piece {
+            // Each line counts by itself.
             CellPiece::Break => {
-                widest = widest.max(line);
-                line = gpui::px(0.);
+                line = px(0.);
                 continue;
             }
             CellPiece::Text { markdown, .. } => markdown.read(cx).source().clone(),
             CellPiece::Math { key, .. } => format!("${}$", key.source).into(),
         };
-        let (piece_line, piece_word) =
-            callout_title::text_widths_in(Look::Writing, &source, is_header, window, cx);
+        let widths = callout_title::text_widths(look, &source, is_header, window, cx);
+        // The space behind it stays where the next piece has a line to itself.
         let space_after = match CellPiece::is_space_after(pieces, index) {
             true => space,
-            false => gpui::px(0.),
+            false => px(0.),
         };
-        line += piece_line + space_after;
+        line += widths.line + space_after;
         let before = index.checked_sub(1).and_then(|before| pieces.get(before));
-        run = match before {
-            Some(before) if piece.holds_to(before) => run + piece_word + space_after,
-            _ => piece_word + space_after,
-        };
-        word = word.max(run);
+        if !before.is_some_and(|before| piece.holds_to(before)) {
+            run = callout_title::TextWidths::default();
+        }
+        run.held += widths.held + space_after;
+        run.word += widths.word + space_after;
+        widest.line = widest.line.max(line);
+        widest.held = widest.held.max(run.held);
+        widest.word = widest.word.max(run.word);
     }
-    (widest.max(line), word)
+    widest
 }
 
 fn render_table_block(
@@ -8467,35 +8486,29 @@ fn render_table_block(
                     .iter()
                     .enumerate()
                     .map(|(index, column)| {
-                        let shaped = measured.get(index).copied().unwrap_or(TableColumnMetrics {
-                            natural: 0.,
-                            minimum: 0.,
-                            length: 0.,
-                        });
-                        let char_natural = f32::from(character_width * column.natural);
-                        let char_minimum = f32::from(character_width * column.minimum);
-                        let char_length = f32::from(character_width * column.length);
+                        let shaped = measured.get(index).copied().unwrap_or_default();
+                        let counted = |characters: f32| f32::from(character_width * characters);
                         TableColumnMetrics {
-                            natural: char_natural.max(shaped.natural).min(max_width),
-                            minimum: char_minimum.max(shaped.minimum).min(max_width),
-                            length: char_length.max(shaped.length),
+                            natural: counted(column.natural).max(shaped.natural).min(max_width),
+                            word: counted(column.word).max(shaped.word).min(max_width),
+                            minimum: counted(column.minimum).max(shaped.minimum).min(max_width),
+                            length: counted(column.length).max(shaped.length),
                         }
                     })
                     .collect();
                 if let Some((index, is_header, text)) = active_column
                     && let Some(column) = columns.get_mut(index)
                 {
-                    let (line, word) = callout_title::text_widths_in(
+                    column.take_in_widths(callout_title::text_widths(
                         Look::Writing,
                         &text,
                         is_header,
                         block_cx.window,
                         block_cx.app,
-                    );
-                    let (line, word) = (f32::from(line), f32::from(word));
-                    column.natural = column.natural.max(line).min(max_width);
-                    column.minimum = column.minimum.max(word).min(max_width);
-                    column.length = column.length.max(line);
+                    ));
+                    column.natural = column.natural.min(max_width);
+                    column.minimum = column.minimum.min(max_width);
+                    column.word = column.word.min(max_width);
                 }
                 fit_table_column_widths(&columns, room.width, |content| {
                     (gpui::px(content) + cell_padding).max(gpui::px(48.))

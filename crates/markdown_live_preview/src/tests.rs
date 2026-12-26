@@ -8133,21 +8133,20 @@ async fn test_table_wider_than_the_editor_wraps_every_column(cx: &mut TestAppCon
 
 #[test]
 fn test_longest_unbreakable_run() {
-    assert_eq!(longest_unbreakable_run("a few short words"), 5);
-    assert_eq!(longest_unbreakable_run(""), 0);
-    assert_eq!(
-        longest_unbreakable_run("snake_case_identifier stays whole"),
-        21
-    );
+    let longest_word = |text: &str| longest_run(text, words(text));
+    assert_eq!(longest_word("a few short words"), 5);
+    assert_eq!(longest_word(""), 0);
+    assert_eq!(longest_word("snake_case_identifier stays whole"), 21);
     // Text without spaces still wraps, between characters, so it must not
     // count as one long word.
-    assert!(longest_unbreakable_run("研究写作环境的表格列宽应当自动适应编辑器的宽度") <= 2);
+    assert!(longest_word("研究写作环境的表格列宽应当自动适应编辑器的宽度") <= 2);
 }
 
 #[test]
 fn test_fit_table_column_widths() {
     let column = |natural: f32, minimum: f32, length: f32| TableColumnMetrics {
         natural,
+        word: minimum,
         minimum,
         length,
     };

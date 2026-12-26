@@ -393,36 +393,36 @@ impl TitleStyle {
     }
 }
 
-/// The width of `source` on one line of a table being read, and of its longest word or formula.
-pub(crate) fn text_widths(
-    source: &str,
-    is_header: bool,
-    window: &Window,
-    cx: &App,
-) -> (Pixels, Pixels) {
-    text_widths_in(Look::Reading, source, is_header, window, cx)
+/// How wide a text is in a table.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct TextWidths {
+    /// On one line.
+    pub line: Pixels,
+    /// Its longest word or formula.
+    pub word: Pixels,
+    /// The same, with short units held together.
+    pub held: Pixels,
 }
 
-/// The width of `source` on one line of a table in `look`, and of its longest word or formula.
-pub(crate) fn text_widths_in(
+pub(crate) fn text_widths(
     look: Look,
     source: &str,
     is_header: bool,
     window: &Window,
     cx: &App,
-) -> (Pixels, Pixels) {
+) -> TextWidths {
     let weight = is_header.then_some(match look {
         Look::Writing => FontWeight::BOLD,
         Look::Reading => TABLE_HEADER_WEIGHT,
     });
     let style = TitleStyle::new(look, weight, window, cx);
-    let mut line_width = gpui::px(0.);
-    let mut widest = gpui::px(0.);
+    let mut widths = TextWidths::default();
     for piece in title_pieces(source) {
         let TitleContent::Text { text, runs } = &piece.content else {
             let (width, _) = piece.measure(&style, Pixels::MAX, window, cx);
-            line_width += width;
-            widest = widest.max(width);
+            widths.line += width;
+            widths.word = widths.word.max(width);
+            widths.held = widths.held.max(width);
             continue;
         };
         let line = window.text_system().shape_line(
@@ -431,12 +431,20 @@ pub(crate) fn text_widths_in(
             &style.runs(runs, piece.link.is_some()),
             None,
         );
-        line_width += line.width();
-        for word in unbreakable_runs(text) {
-            widest = widest.max(line.x_for_index(word.end) - line.x_for_index(word.start));
-        }
+        widths.line += line.width();
+        let longest = |runs: Vec<Range<usize>>| {
+            runs.into_iter().fold(gpui::px(0.), |longest, run| {
+                longest.max(line.x_for_index(run.end) - line.x_for_index(run.start))
+            })
+        };
+        widths.word = widths.word.max(longest(words(text)));
+        widths.held = widths.held.max(longest(unbreakable_runs(text)));
     }
-    (line_width.ceil(), widest.ceil())
+    TextWidths {
+        line: widths.line.ceil(),
+        word: widths.word.ceil(),
+        held: widths.held.ceil(),
+    }
 }
 
 /// The leading above and below a folded title, which a formula taller than
