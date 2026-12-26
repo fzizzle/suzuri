@@ -2432,3 +2432,14 @@ async fn writing_in_the_second_column_cannot_expose_an_answer(cx: &mut TestAppCo
         assert!(!shown.contains("namely"), "{shown}");
     }
 }
+
+#[test]
+fn a_solution_in_another_section_does_not_expose_the_first_answer() {
+    let text = "## Question 1\n\nHow warm is the bar?\n\n**Step 1, balance.** It is namely hot.\n\n## More\n\nIs it long?\n\n> [!success]- Solution\n> Yes.\n";
+    let questions = asked(text);
+    assert!(
+        !questions[0].shown.contains("namely"),
+        "{}",
+        questions[0].shown
+    );
+}
