@@ -1826,3 +1826,64 @@ async fn cell_refresh_when_the_table_delimiter_is_gone(cx: &mut TestAppContext) 
     assert_eq!(text(&mut vault), NOTE.replace("| - | - |", "No more table"));
     assert_eq!(active_text(&mut vault), None);
 }
+
+#[gpui::test]
+async fn cell_undo_with_a_cover(cx: &mut TestAppContext) {
+    for exam in [true, false] {
+        let mut vault = open(cx, NOTE).await;
+        click(&mut vault, "mdlp-cell-0-0");
+        type_text(&mut vault, "x");
+        let edited = text(&mut vault);
+        act(&mut vault, editor::actions::Tab);
+        vault.editor.update_in(vault.cx, |editor, window, cx| {
+            if exam {
+                crate::reading::read(editor, window, cx);
+                let snapshot = editor.buffer().read(cx).snapshot(cx);
+                let from =
+                    snapshot.anchor_before(MultiBufferOffset(NOTE.find('|').expect("table")));
+                crate::hide_on_page(editor, vec![from..Anchor::Max], window, cx);
+            } else {
+                lay_sheet(editor, Anchor::Min, window, cx);
+            }
+        });
+        draw(&mut vault);
+        let covered = |vault: &mut Vault| {
+            vault.editor.read_with(vault.cx, |editor, cx| {
+                note_is_covered(editor, cx) || crate::sheet::is_laid(editor)
+            })
+        };
+        assert!(covered(&mut vault));
+        assert_eq!(active_text(&mut vault), None);
+        vault
+            .cx
+            .update(|_, cx| cx.bind_keys([gpui::KeyBinding::new("ctrl-z", Undo, None)]));
+        vault.cx.simulate_keystrokes("ctrl-z");
+        draw(&mut vault);
+        assert_eq!(active_text(&mut vault), None);
+        if exam {
+            assert!(covered(&mut vault));
+            assert_eq!(text(&mut vault), edited);
+            assert!(vault.cx.debug_bounds("mdlp-cell-0-0").is_none());
+        } else {
+            // As for ordinary words, Undo in the note lifts a writing sheet.
+            assert!(!covered(&mut vault));
+            assert_eq!(text(&mut vault), NOTE);
+        }
+    }
+}
+
+#[gpui::test]
+async fn cell_positions_after_empty_rows_and_multibyte_letters(cx: &mut TestAppContext) {
+    for row in ["|  |  |", "|\t|\t|", "|||", "||  |"] {
+        let note = format!(
+            "Café 文\n\n> | a | b |\n> | - | - |\n> {row}\n\n- | a | b |\n  | - | - |\n  {row}\n  | 3 | 4 |\n\n## Été\n\n$λ$"
+        );
+        let mut vault = open(cx, &note.replace('\n', "\r\n")).await;
+        type_text(&mut vault, "È語");
+        click(&mut vault, "mdlp-cell-1-1");
+        assert_eq!(active_text(&mut vault).as_deref(), Some("4"));
+        type_text(&mut vault, "漢");
+        assert_eq!(text(&mut vault), format!("È語{}", note.replace("4", "4漢")));
+        assert!(vault.cx.debug_bounds("mdlp-formula-λ").is_some(), "{row}");
+    }
+}
