@@ -1,5 +1,5 @@
 //! What a line leans on comes to it: an equation from further up, an assumption, a definition.
-//! One thing at a time stands beside the line, or at the foot of a narrow page, with what it is
+//! One citation at a time stands beside the line, or at the foot of a narrow page, with what it is
 //! called, and the words of the line that point to it are lit. What is in sight already is lit
 //! where it stands. Nothing of the note moves.
 
@@ -253,13 +253,13 @@ pub(super) enum Where {
 }
 
 /// What a thing was laid out for: which one it is, the room, and its formulas.
-type LaidFor = (usize, Room, FormulaSizes);
+type LaidFor = (usize, Room, Vec<FormulaSizes>);
 
 /// The thing that Tab left, on its way out.
 struct Former {
     /// In [`Leaning::cards`].
     thing: usize,
-    laid: Option<Laid>,
+    laid: Vec<Laid>,
     at: Instant,
 }
 
@@ -269,10 +269,12 @@ pub(super) struct Leaning {
     cards: Vec<Card>,
     /// Which of them is shown.
     at: usize,
+    /// Within a shared citation, Tab still takes Enter to each source.
+    choice: usize,
     /// When it was asked for; `None`: with the look.
     since: Option<Instant>,
     former: Option<Former>,
-    laid: Option<(LaidFor, Option<Laid>)>,
+    laid: Option<(LaidFor, Vec<Laid>)>,
     /// The things that belong to pieces of the row, when there are several: they come first, and
     /// all together.
     struck: Option<Struck>,
@@ -290,6 +292,7 @@ impl Leaning {
             things,
             cards,
             at: 0,
+            choice: 0,
             since: None,
             former: None,
             laid: None,
@@ -362,16 +365,25 @@ impl Leaning {
                 }
             }
         }
-        if self.at + 1 >= self.things.len() {
+        let shown = self
+            .laid
+            .as_ref()
+            .map_or(1, |(_, places)| places.len().max(1));
+        if self.choice + 1 < shown {
+            self.choice += 1;
+            return true;
+        }
+        if self.at + shown >= self.things.len() {
             return false;
         }
-        let laid = self.laid.take().and_then(|(_, laid)| laid);
+        let laid = self.laid.take().map(|(_, laid)| laid).unwrap_or_default();
         self.former = Some(Former {
             thing: self.at,
             laid,
             at: now,
         });
-        self.at += 1;
+        self.at += shown;
+        self.choice = 0;
         self.since = Some(now);
         true
     }
@@ -487,7 +499,7 @@ impl NoteStudy {
         let look = self.look.as_ref().filter(|look| look.opened.is_some());
         let place = look.and_then(|look| {
             let leaning = look.leaning.as_ref()?;
-            let thing = leaning.things.get(leaning.at)?;
+            let thing = leaning.things.get(leaning.at + leaning.choice)?;
             Some(self.study.as_ref()?.leans.get(*thing)?.from.clone())
         });
         let Some(place) = place else {
@@ -639,7 +651,20 @@ impl NoteStudy {
         }
         // While the reasons of a struck row are all there, no thing comes by itself.
         let is_struck = leaning.struck().is_some();
-        let there = in_sight(&lean.from, study, &layout, editor, cx).filter(|_| !is_struck);
+        // The same words can point to several assumptions. Quoting only one
+        // under a shared citation would give the others' credit to that one.
+        let together = leaning.things[leaning.at..]
+            .iter()
+            .map_while(|&index| study.leans.get(index))
+            .take_while(|other| {
+                !lean.cited.is_empty()
+                    && other.cited == lean.cited
+                    && matches!(other.shown, Shown::Text(_))
+            })
+            .count()
+            .max(1);
+        let there = in_sight(&lean.from, study, &layout, editor, cx)
+            .filter(|_| !is_struck && together == 1);
 
         look.bands = bands(look.stop.line, line, there, &layout, scale);
         // The formula that follows a struck row, where what is left of that lights up.
@@ -745,18 +770,21 @@ impl NoteStudy {
 
         // The thing itself.
         let mut cards = opened_row.reasons;
-        if let Some(former) = &leaning.former
-            && let Some(laid) = former.laid
-            && let Some(card) = leaning.cards.get(former.thing)
-        {
+        if let Some(former) = &leaning.former {
             let left = left_of(former.at) * presence;
-            cards.push((card.element(laid, left, &looks, window, cx), laid.bounds));
+            for (laid, card) in former
+                .laid
+                .iter()
+                .zip(leaning.cards.iter().skip(former.thing))
+            {
+                cards.push((card.element(*laid, left, &looks, window, cx), laid.bounds));
+            }
         }
         self.beside.extend(cards.iter().map(|(_, bounds)| *bounds));
-        let mut card_at = None;
+        let mut quoted = Vec::new();
         if there.is_none()
             && !is_struck
-            && let Some(card) = leaning.cards.get(leaning.at)
+            && let Some(group) = leaning.cards.get(leaning.at..leaning.at + together)
         {
             let room = Room {
                 text,
@@ -765,17 +793,20 @@ impl NoteStudy {
                 pointing: pointing.unwrap_or(line),
                 widest: widest_in_sight(&layout),
             };
-            let laid_for = (leaning.at, room, card.sizes(cx));
-            let is_laid = leaning
+            let sizes = group.iter().map(|card| card.sizes(cx)).collect::<Vec<_>>();
+            let laid_for = (leaning.at, room, sizes);
+            if !leaning
                 .laid
                 .as_ref()
-                .is_some_and(|(made, _)| *made == laid_for);
-            // Until its formulas are typeset it cannot be told how large it is.
-            if !is_laid && laid_for.2.are_known() {
-                let laid = card.lay_out(&laid_for.1, &looks, window, cx);
+                .is_some_and(|(made, _)| *made == laid_for)
+                && laid_for.2.iter().all(|sizes| sizes.are_known())
+            {
+                let laid = Card::lay_out(group, &laid_for.1, &looks, window, cx);
+                leaning.choice = leaning.choice.min(laid.len().saturating_sub(1));
                 leaning.laid = Some((laid_for, laid));
             }
-            if let Some(laid) = leaning.laid.as_ref().and_then(|(_, laid)| *laid) {
+            let places = leaning.laid.iter().flat_map(|(_, laid)| laid);
+            for (index, (&laid, card)) in places.zip(group).enumerate() {
                 let (during, from) = match laid.side {
                     Where::Beside => (COME, px(-64.)),
                     Where::Foot => (RISE, px(28.)),
@@ -785,14 +816,21 @@ impl NoteStudy {
                 let slide = if is_still { px(0.) } else { from * (1. - come) };
                 let mut bounds = laid.bounds;
                 bounds.origin.y += slide;
-                let element = card.element(laid, come * presence, &looks, window, cx);
+                let mut quote = looks.clone();
+                if index != leaning.choice {
+                    quote.words = looks.quiet;
+                }
+                let element = card.element(laid, come * presence, &quote, window, cx);
                 cards.push((element, bounds));
-                lit.strokes.extend(laid.rope(
-                    seen,
-                    looks.quiet.opacity(coming(ROPE) * presence),
-                    scale,
-                ));
-                card_at = Some(laid.bounds);
+                if index == 0 {
+                    lit.strokes.extend(laid.rope(
+                        seen,
+                        looks.quiet.opacity(coming(ROPE) * presence),
+                        scale,
+                    ));
+                }
+                let thing = leaning.things[leaning.at + index];
+                quoted.push((bounds, study.leans[thing].from.clone()));
                 self.beside.push(laid.bounds);
             }
         }
@@ -822,7 +860,7 @@ impl NoteStudy {
         self.remember_pictures(&lit.strokes);
         #[cfg(test)]
         {
-            self.card_at = card_at;
+            self.card_at = quoted.first().map(|(bounds, _)| *bounds);
             self.reasons_at.clone_from(&reasons_at);
             self.lit_words = lit.words.iter().map(|(words, _)| words.bounds).collect();
             self.drawn.clone_from(&lit.strokes);
@@ -852,9 +890,11 @@ impl NoteStudy {
                             if let Some(place) = reason.flatten() {
                                 note.go_to(place, window, cx);
                             }
-                        } else if card_at.as_ref().is_some_and(is_on) {
+                        } else if let Some((_, place)) =
+                            quoted.iter().find(|(bounds, _)| is_on(bounds))
+                        {
                             cx.stop_propagation();
-                            note.go_there(window, cx);
+                            note.go_to(place.clone(), window, cx);
                         } else if !kept.iter().any(is_on) {
                             note.dismiss(cx);
                         }
@@ -1172,6 +1212,7 @@ struct Room {
 }
 
 /// What a card is drawn with.
+#[derive(Clone)]
 pub(super) struct CardLook {
     pub(super) column: TextColumn,
     pub(super) font: Font,
@@ -1283,14 +1324,14 @@ impl Card {
     }
 
     /// Beside the text, on the height of what points there; or at the foot of the page, or at its
-    /// top when the line is down there. `None` when there is no room for it.
+    /// top when the line is down there. Nothing when there is no room for it.
     fn lay_out(
-        &self,
+        group: &[Self],
         room: &Room,
         look: &CardLook,
         window: &mut Window,
         cx: &mut App,
-    ) -> Option<Laid> {
+    ) -> Vec<Laid> {
         let Room {
             text,
             seen,
@@ -1298,43 +1339,69 @@ impl Card {
             pointing,
             widest,
         } = room;
-        if let Some((left, width)) = room_beside(*text, &look.column, *widest) {
-            let (top, foot) = (seen.top() + EDGE, seen.bottom() - EDGE);
-            if let Some((share, height, first)) = self.fit(width, foot - top, look, window, cx) {
-                // Its first line, or its formula, is level with the words that point to it.
-                let top = (pointing.center().y - first / 2.)
-                    .min(foot - height)
-                    .max(top);
-                return Some(Laid {
-                    bounds: Bounds::new(point(left, top), size(width, height)),
-                    side: Where::Beside,
-                    share,
-                });
+        let under = seen.bottom() - line.bottom() - px(8.);
+        let over = line.top() - seen.top() - px(8.);
+        let beside = room_beside(*text, &look.column, *widest);
+        // Keep Tab as a way to see them one at a time if they cannot fit together.
+        for count in [group.len(), 1].into_iter().take(group.len()) {
+            for side in [Where::Beside, Where::Foot, Where::Top] {
+                let (left, width, room, gap, pad) = match side {
+                    Where::Beside => {
+                        let Some((left, width)) = beside else {
+                            continue;
+                        };
+                        (left, width, seen.size.height - EDGE * 2., px(12.), px(0.))
+                    }
+                    Where::Foot | Where::Top => {
+                        let height = if side == Where::Foot { under } else { over };
+                        (
+                            text.left(),
+                            look.column.width,
+                            height,
+                            px(0.),
+                            ABOVE + BELOW,
+                        )
+                    }
+                };
+                let each = (room + gap) / count as f32 - gap - pad;
+                let fit = group[..count]
+                    .iter()
+                    .map(|card| card.fit(width, each, look, window, cx));
+                let Some(fits) = fit.collect::<Option<Vec<_>>>() else {
+                    continue;
+                };
+                let height = fits
+                    .iter()
+                    .map(|(_, height, _)| *height + pad + gap)
+                    .sum::<Pixels>()
+                    - gap;
+                let mut top = match side {
+                    Where::Beside => (pointing.center().y - fits[0].2 / 2.)
+                        .min(seen.bottom() - EDGE - height)
+                        .max(seen.top() + EDGE),
+                    Where::Foot => seen.bottom() - height,
+                    Where::Top => seen.top(),
+                };
+                let width = if side == Where::Beside {
+                    width
+                } else {
+                    text.size.width
+                };
+                return fits
+                    .into_iter()
+                    .map(|(share, height, _)| {
+                        let bounds = Bounds::new(point(left, top), size(width, height + pad));
+                        top += height + pad + gap;
+                        Laid {
+                            bounds,
+                            side,
+                            share,
+                        }
+                    })
+                    .collect();
             }
         }
-
-        let around = ABOVE + BELOW;
-        let (under, over) = (
-            seen.bottom() - line.bottom() - px(8.),
-            line.top() - seen.top() - px(8.),
-        );
-        for (side, height) in [(Where::Foot, under), (Where::Top, over)] {
-            let fit = self.fit(look.column.width, height - around, look, window, cx);
-            let Some((share, height, _)) = fit else {
-                continue;
-            };
-            let height = height + around;
-            let top = match side {
-                Where::Top => seen.top(),
-                Where::Foot | Where::Beside => seen.bottom() - height,
-            };
-            return Some(Laid {
-                bounds: Bounds::new(point(text.left(), top), size(text.size.width, height)),
-                side,
-                share,
-            });
-        }
-        None
+        Vec::new()
     }
 
     pub(super) fn element(

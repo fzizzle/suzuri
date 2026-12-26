@@ -983,3 +983,33 @@ fn a_formula_just_begun_leaves_the_others_as_they_are() {
         assert_eq!(sources(&read(note, &file(&[], &[]))), expected, "{note}");
     }
 }
+
+#[test]
+fn the_look_names_the_variables_but_not_the_differential() {
+    let list = file(&["T  temperature", "s  distance", "d  diameter"], &[]);
+    for (note, wanted) in [
+        (r"$$\frac{\partial^2 T}{\partial s^2}$$", vec!["T=T", "s=s"]),
+        (r"$$\frac{d^2 T}{ds^2}$$", vec!["T=T", "s=s"]),
+        (r"$$dT/ds$$", vec!["T=T", "s=s"]),
+        (
+            r"$$\frac{\mathrm{d}^2 T}{\mathrm{d}s^2}$$",
+            vec!["T=T", "s=s"],
+        ),
+        (r"$$\frac{\text{d}T}{\text{d}s}$$", vec!["T=T", "s=s"]),
+        (r"$$d^2 T$$", vec!["d=d", "T=T"]),
+        (r"$$dT+\Delta T$$", vec![]),
+    ] {
+        let study = for_space(note, &list);
+        assert_eq!(marks(note, &study.formulas[0].rows[0]), wanted, "{note}");
+    }
+    let note = r"$$\frac{dT}{ds}$$";
+    let list = file(
+        &["T  temperature", "s  distance", r"\frac{dT}{ds}  gradient"],
+        &[],
+    );
+    let study = for_space(note, &list);
+    assert_eq!(
+        marks(note, &study.formulas[0].rows[0]),
+        [r"\frac{dT}{ds}=\frac{dT}{ds}"]
+    );
+}

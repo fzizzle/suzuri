@@ -309,6 +309,16 @@ struct Entry {
 
 /// Reads a note and its second file. A file that cannot be read gives nothing.
 pub fn read(note: &str, file: &str) -> Study {
+    read_note(note, file, false)
+}
+
+/// Space can point to the variable inside a derivative without treating
+/// the derivative as that variable in a search or a question.
+pub(super) fn for_space(note: &str, file: &str) -> Study {
+    read_note(note, file, true)
+}
+
+fn read_note(note: &str, file: &str, inside_derivatives: bool) -> Study {
     let file = file.strip_prefix('\u{feff}').unwrap_or(file);
     let Ok(mut file) = serde_json::from_str::<serde_json::Map<_, _>>(file) else {
         return Study::default();
@@ -429,7 +439,15 @@ pub fn read(note: &str, file: &str) -> Study {
                 .map(|(row, written)| {
                     let at = RowAt { formula, row };
                     let copy = file_marks.get(&at).copied();
-                    read_row(place.start, written, copy, &shapes, &named, &names)
+                    read_row(
+                        place.start,
+                        written,
+                        copy,
+                        &shapes,
+                        &named,
+                        &names,
+                        inside_derivatives,
+                    )
                 })
                 .collect::<Vec<_>>();
             let mut entries = rows
@@ -627,6 +645,7 @@ fn read_row(
     shapes: &[&Shapes; 2],
     named: &HashMap<&str, usize>,
     names: &[Name],
+    inside_derivatives: bool,
 ) -> Row {
     let count = row.tokens.len();
     // Tokens of the row, the line of the list, and the name in the file.
@@ -641,8 +660,13 @@ fn read_row(
         .collect::<Vec<_>>();
     let listed = pieces.len();
     let marked = pieces.iter().map(|piece| piece.0).collect::<Vec<_>>();
+    let operators = if inside_derivatives {
+        row.differentials()
+    } else {
+        Vec::new()
+    };
     for shapes in shapes.iter().filter(|shapes| !shapes.is_empty()) {
-        for (first, end, entry) in row.signs(shapes, &marked) {
+        for (first, end, entry) in row.signs(shapes, &marked, &operators) {
             let clashes = pieces.iter().enumerate().any(|(index, &(a, b, other, _))| {
                 if index >= listed {
                     a < end && first < b

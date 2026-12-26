@@ -3,6 +3,7 @@
 //! the screen.
 
 pub(crate) mod colours;
+mod space;
 pub(crate) mod ways;
 
 use std::{
@@ -620,6 +621,8 @@ pub(crate) struct Setting<'a> {
     /// What else stands on the page, each only there as a whole: paragraphs with their lines,
     /// formulas, pictures, tables.
     pub(crate) around: &'a [Group],
+    /// The other formulas among those groups.
+    pub(crate) formulas: &'a [Bounds<f32>],
     /// The rows of the formula, and where the number of each is if it stands away from it.
     pub(crate) rows: &'a [(Bounds<f32>, Option<Bounds<f32>>)],
     pub(crate) scale: f32,
@@ -674,6 +677,8 @@ struct Piece {
 pub(crate) struct Laid {
     pub(crate) parts: Parts,
     labels: Vec<LaidLabel>,
+    /// On a crowded page the names share a place. Point or Tab to change it.
+    one_at_a_time: bool,
     /// For each thing the hairline of each label while that thing is meant, as an index into the
     /// lines of the label.
     lines: Vec<Vec<Option<usize>>>,
@@ -1721,9 +1726,9 @@ impl Laid {
     /// How far from the letters of a line of text a hairline stops, and how much of it is to be
     /// seen at least on each side of them.
     const STOP: f32 = 2.;
-    const SEEN: f32 = 3.;
+    const SEEN: f32 = 9.;
     /// How much of it there should be between a line of text and the name.
-    const TO_NAME: [f32; 2] = [7., 4.];
+    const TO_NAME: [f32; 2] = [12., Self::SEEN];
     /// How far the ground of a box goes on past the last name in it.
     const FOOT: f32 = 10.;
     /// What stands nearer than this over or under a name steps aside too. Its letters do
@@ -1752,6 +1757,7 @@ impl Laid {
             figure,
             lead,
             around,
+            formulas,
             rows,
             scale,
         } = setting;
@@ -1960,6 +1966,27 @@ impl Laid {
                 (laid_sides, laid_with, now) = (further, with, then);
             }
         }
+        let mut one_at_a_time = false;
+        let mut neighbours = rows
+            .iter()
+            .map(|(row, _)| row)
+            .filter(|row| !row.contains(&side.row.center()))
+            .chain(formulas);
+        if neighbours.any(|row| now.gone.iter().any(|part| overlap(row, part))) {
+            // Keep the working on the page, including each step's reason.
+            let mut stays = around
+                .iter()
+                .flatten()
+                .flatten()
+                .copied()
+                .collect::<Vec<_>>();
+            stays.extend_from_slice(lead);
+            stays.extend_from_slice(&reasons);
+            stays.extend(figure);
+            one_at_a_time = bench.clear_of_work(&mut laid_sides, seen, &stays, window, cx);
+            now.sides.clear();
+            now.stays = stays;
+        }
         let Aside { sides, stays, .. } = now;
         let letters = stays.iter().map(|text| text.dilate(Self::STOP * unit));
         let letters = letters.collect();
@@ -1972,7 +1999,8 @@ impl Laid {
         let lines = things
             .map(|thing| lines_of(&parts, thing, &labels, unit))
             .collect();
-        let targets = targets(side, &parts, &labels, 4. * unit);
+        let pointed = if one_at_a_time { &[][..] } else { &labels };
+        let targets = targets(side, &parts, pointed, 4. * unit);
         let pieces = pieces(side, &parts);
         let entries = parts.labels.iter().map(|label| label.entry);
         let places = colours::places_behind(&entries.collect::<Vec<_>>(), |entry| {
@@ -1981,6 +2009,7 @@ impl Laid {
         Self {
             parts,
             labels,
+            one_at_a_time,
             lines,
             sides,
             letters,
@@ -2174,6 +2203,19 @@ impl Laid {
         strokes
     }
 
+    fn shown(&self, index: usize, light: Light) -> bool {
+        if !self.one_at_a_time {
+            return true;
+        }
+        let name = light
+            .lit
+            .and_then(|lit| self.parts.things.get(lit))
+            .and_then(|thing| thing.labels.first())
+            .copied()
+            .unwrap_or(0);
+        index == name && self.labels[index].bounds.size.height > 0.
+    }
+
     /// The labels, each with where it goes, in pixels of the layout, and its colour.
     pub(crate) fn words(
         &self,
@@ -2192,6 +2234,9 @@ impl Laid {
             .zip(&self.parts.labels)
             .enumerate()
             .filter_map(|(index, (laid, label_of))| {
+                if !self.shown(index, light) {
+                    return None;
+                }
                 let start = WIRE + EACH * index.min(6) as f32 + WORDS;
                 let (appeared, slide) = if is_still {
                     (ramp(t, STILL), 0.)
@@ -2228,10 +2273,12 @@ impl Laid {
     }
 
     /// Where the labels are once they have come, in pixels of the layout.
-    pub(crate) fn places(&self) -> impl Iterator<Item = Bounds<Pixels>> {
+    pub(crate) fn places(&self, light: Light) -> impl Iterator<Item = Bounds<Pixels>> {
         self.labels
             .iter()
-            .map(|label| logical(label.bounds, self.scale))
+            .enumerate()
+            .filter(move |(index, _)| self.shown(*index, light))
+            .map(|(_, label)| logical(label.bounds, self.scale))
     }
 }
 
@@ -2240,5 +2287,17 @@ fn cubic_in_out(x: f32) -> f32 {
         4. * x * x * x
     } else {
         1. - (-2. * x + 2.).powi(3) / 2.
+    }
+}
+
+#[test]
+fn no_short_stroke_is_left_above_a_heading() {
+    // Two lines run up from their signs, under a heading, to the names above it.
+    let heading = Bounds::new(point(0., 20.), size(100., 24.));
+    for left in [4., 8.] {
+        let wire = [point(24., 68.), point(24., 20. - left)];
+        let pieces = between_letters(&wire, &[heading], Laid::SEEN);
+        assert_eq!(pieces.len(), 1, "{pieces:?}");
+        assert_eq!(pieces[0][0], wire[0]);
     }
 }

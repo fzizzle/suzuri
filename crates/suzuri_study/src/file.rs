@@ -83,7 +83,7 @@ impl NoteStudy {
                     async move {
                         let file = file_system.load(&path).await.ok()?;
                         // Telling whether there is anything in it goes through every row.
-                        Some(Some(crate::read(&text, &file)).filter(has_anything))
+                        Some(Some(crate::read::for_space(&text, &file)).filter(has_anything))
                     }
                 })
                 .await;
