@@ -19,12 +19,14 @@ use workspace::{MultiWorkspace, Workspace};
 
 use crate::{
     AnExam, SetClock,
-    exam::{ABOVE, FOOT, HOLD, LINE, MORE, PAPER, is_under_way},
+    exam::{ABOVE, FOOT, HOLD, LINE, MORE, PAPER, WHOLE, is_under_way},
     paint::{THREAD, WORDS, even_lines},
     prompt::PROMPT,
     questions::{ExamQuestion, find},
     time::{Length, left_in_words, next_in_words, read_length},
 };
+
+mod answers;
 
 /// Every answer in these notes says "namely", and nothing else does.
 const HEADINGS: &str = "\

@@ -69,6 +69,8 @@ pub(crate) const ABOVE: &str = "suzuri-exam-above";
 /// Where a line stands at the foot during an exam.
 pub(crate) const SLOT: &str = "suzuri-exam-slot";
 pub(crate) const FOOT: &str = "suzuri-exam-foot";
+/// The words that the note does not say which part answers the question.
+pub(crate) const WHOLE: &str = "suzuri-exam-whole";
 /// The keys of an exam are bound in this context.
 const KEY_CONTEXT: &str = "markdown_exam";
 
@@ -1756,14 +1758,26 @@ impl ExamLayer {
         } else {
             format!("{escape} ends the exam.")
         };
-        line.child(hint_words(
+        let line = line.child(hint_words(
             "exam-close",
             close,
             cx,
             self.action(|editor, window, cx| {
                 dismiss(editor, window, cx);
             }),
-        ))
+        ));
+        let is_whole_solution =
+            exam.has_answer_on_page() && exam.question().is_some_and(|it| it.is_whole_solution);
+        v_flex()
+            .when(is_whole_solution, |lines| {
+                lines.child(
+                    div()
+                        .debug_selector(|| WHOLE.into())
+                        .text_color(cx.theme().colors().text_muted)
+                        .child("The note does not say which part answers this. Here is the whole solution."),
+                )
+            })
+            .child(line)
     }
 
     fn mouse(&self, page: gpui::Div, height: Pixels, exam: &Exam) -> AnyElement {
