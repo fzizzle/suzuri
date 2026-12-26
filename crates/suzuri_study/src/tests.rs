@@ -1612,7 +1612,19 @@ async fn the_names_of_a_row_leave_its_number_whole(cx: &mut TestAppContext) {
             })
             .filter(|bounds| bounds.top() > middle)
             .collect::<Vec<_>>();
-        assert!(!covers.is_empty(), "nothing is covered below: {is_book}");
+        // The labels can fit elsewhere without any cover below the
+        // number. Check what is actually drawn, including the next step.
+        let labels = desk.named_at();
+        let next = desk.formula(2);
+        assert!(!labels.is_empty(), "{is_book}");
+        for label in labels {
+            assert!(
+                !label.intersects(&formula),
+                "{is_book}: {label:?} on {formula:?}"
+            );
+            assert!(!label.intersects(&next), "{is_book}: {label:?} on {next:?}");
+        }
+        assert!(desk.seen_of(next).0 > 0., "{is_book}: {next:?}");
         for bounds in covers {
             assert!(
                 bounds.top() >= bottom - 0.5,
