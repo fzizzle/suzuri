@@ -147,6 +147,9 @@ fn build_at(
         open_in_note(map.buffer_snapshot().anchor_before(offset), window, cx);
         return None;
     }
+    if is_widget || is_drawn_formula {
+        crate::leave_formula_cursor(editor, cx);
+    }
     if !is_body && !is_selected && !is_widget && !is_drawn_formula {
         // What the menu does is done at the cursor.
         editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
@@ -457,6 +460,11 @@ pub(crate) fn open_for_cell(
                 };
                 ways_on.lines(menu)
             });
+            // The menu keeps the old selection so that it can act on the table.
+            // That selection is no place to type when the menu closes.
+            if !is_read && let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+                addon.cursor_left_behind = true;
+            }
             editor.deploy_mouse_context_menu(event.position, menu, window, cx);
             cx.notify();
         })

@@ -436,6 +436,7 @@ fn attach_live_preview(
                     recompute(editor, cx);
                 }
             }
+            EditorEvent::TransactionUndone { .. } => return_keys_to_cursor(editor),
             EditorEvent::SelectionsChanged { .. } => {
                 if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
                     let resizing = addon
@@ -446,6 +447,7 @@ fn attach_live_preview(
                     }
                     addon.selected_cells = None;
                     addon.selected_table_unit = None;
+                    addon.cursor_left_behind = false;
                 }
                 let mouse_released = editor.selections.pending_anchor().is_none();
                 if let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
@@ -576,7 +578,7 @@ fn attach_live_preview(
                     if editor.read_only(cx) {
                         return true;
                     }
-                    if is_selected_in_table(editor, cx) {
+                    if keys_away_from_cursor(editor, cx) {
                         let text = cx.read_from_clipboard().and_then(|item| item.text());
                         return type_over_selected_cells(editor, text.as_deref(), window, cx);
                     }
@@ -622,7 +624,11 @@ fn attach_live_preview(
     let weak_editor = cx.weak_entity();
     subscriptions.push(
         editor.register_action::<editor::actions::Cut>(move |_, _window, cx| {
-            if !cut_selected_in_table(&weak_editor, cx) {
+            if !cut_selected_in_table(&weak_editor, cx)
+                && !weak_editor
+                    .read_with(cx, keys_away_from_cursor)
+                    .unwrap_or(false)
+            {
                 cx.propagate();
             }
         }),
@@ -755,6 +761,10 @@ fn attach_live_preview(
 
     use editor::actions::{MoveLeft, MoveRight, SelectLeft, SelectRight};
     subscriptions.extend([
+        return_keys_on::<editor::actions::MoveToBeginningOfLine>(editor, cx),
+        return_keys_on::<editor::actions::MoveToEndOfLine>(editor, cx),
+        return_keys_on::<editor::actions::MoveToBeginning>(editor, cx),
+        return_keys_on::<editor::actions::MoveToEnd>(editor, cx),
         step_past_edge_widget_on::<MoveRight>(Step::ONWARD, editor, cx),
         step_past_edge_widget_on::<MoveDown>(Step::ONWARD, editor, cx),
         step_past_edge_widget_on::<SelectRight>(Step::ONWARD.extending(), editor, cx),
@@ -1063,6 +1073,7 @@ fn attach_live_preview(
         active_cell: None,
         active_property: None,
         selected_table_unit: None,
+        cursor_left_behind: false,
         selected_cells: None,
         cell_press: None,
         drag_source: None,
@@ -1157,6 +1168,8 @@ struct LivePreviewAddon {
     /// Properties card.
     active_property: Option<ActivePropertyEdit>,
     selected_table_unit: Option<TableUnitSelection>,
+    /// A control took the keys without moving the note's cursor. Wait for a new selection.
+    cursor_left_behind: bool,
     selected_cells: Option<TableCellSelection>,
     /// The table cell the left button went down on, so dragging out of it
     /// into another cell starts a cell selection. Cleared on mouse up.
@@ -1329,6 +1342,22 @@ impl Step {
     }
 }
 
+/// At an edge a motion can return to the cursor without changing the selection.
+fn return_keys_to_cursor(editor: &mut Editor) {
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.cursor_left_behind = false;
+    }
+}
+
+fn return_keys_on<A: Action>(editor: &mut Editor, cx: &mut Context<Editor>) -> Subscription {
+    let weak = cx.weak_entity();
+    editor.register_action::<A>(move |_, _, cx| {
+        weak.update(cx, |editor, _| return_keys_to_cursor(editor))
+            .log_err();
+        cx.propagate();
+    })
+}
+
 fn step_past_edge_widget_on<A: Action>(
     step: Step,
     editor: &mut Editor,
@@ -1346,6 +1375,7 @@ fn step_past_edge_widget_on<A: Action>(
         let mut cell = None;
         let is_done = weak_editor
             .update(cx, |editor, cx| {
+                return_keys_to_cursor(editor);
                 if let Some(table) = table_reached(step, is_vertical, editor, cx) {
                     let snapshot = editor.buffer().read(cx).snapshot(cx);
                     if step.extends_selection {
@@ -1704,7 +1734,10 @@ impl Addon for LivePreviewAddon {
     }
 
     fn typed_text(&self) -> Option<editor::TypedText> {
-        if self.selected_cells.is_some() || self.selected_table_unit.is_some() {
+        if self.cursor_left_behind
+            || self.selected_cells.is_some()
+            || self.selected_table_unit.is_some()
+        {
             return Some(type_over_selected_cells);
         }
         if self.open_row.is_open() {
@@ -2538,6 +2571,7 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
         return;
     };
     if !enabled || !renders {
+        addon.cursor_left_behind = false;
         addon.sheet = None;
         addon.restoring_sheet = None;
     }
@@ -6143,6 +6177,14 @@ fn marker_content_key(kind: &InlineKind) -> u64 {
     }
 }
 
+fn leave_formula_cursor(editor: &mut Editor, cx: &App) {
+    if held_space::writes_in_formula(editor, cx)
+        && let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
+    {
+        addon.cursor_left_behind = true;
+    }
+}
+
 fn toggle_task_marker(
     editor: &WeakEntity<Editor>,
     marker_range: &Range<Anchor>,
@@ -6168,6 +6210,7 @@ fn toggle_task_marker(
             let existing: String = snapshot.text_for_range(range.clone()).collect();
             let expected = if currently_checked { "[x]" } else { "[ ]" };
             if existing.eq_ignore_ascii_case(expected) {
+                leave_formula_cursor(editor, cx);
                 let replacement = if currently_checked { "[ ]" } else { "[x]" };
                 // The one change that is made on a page, where the editor takes no others.
                 editor.buffer().clone().update(cx, |buffer, cx| {
@@ -6985,8 +7028,7 @@ fn start_cell_edit(
         subscriptions.push(editor.register_action::<editor::actions::Newline>(
             move |_, window, cx| {
                 weak.update(cx, |editor, cx| {
-                    commit_active_cell(editor, cx);
-                    refocus_main_editor(editor, window, cx);
+                    table_arrows::finish(editor, false, window, cx);
                 })
                 .log_err();
             },
@@ -6996,13 +7038,7 @@ fn start_cell_edit(
             editor.register_action::<editor::actions::Tab>(move |_, window, cx| {
                 match next_cell.clone() {
                     Some(cell) => go_to_cell(&weak, cell, window, cx),
-                    // After the last cell.
-                    None => {
-                        weak.update(cx, |editor, cx| {
-                            leave_table_cell(editor, window, cx);
-                        })
-                        .log_err();
-                    }
+                    None => table_arrows::append_row(&weak, window, cx),
                 }
             }),
         );
@@ -7019,11 +7055,7 @@ fn start_cell_edit(
         subscriptions.push(editor.register_action::<editor::actions::Cancel>(
             move |_, window, cx| {
                 weak.update(cx, |editor, cx| {
-                    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-                        addon.active_cell = None;
-                    }
-                    refocus_main_editor(editor, window, cx);
-                    cx.notify();
+                    table_arrows::finish(editor, true, window, cx);
                 })
                 .log_err();
             },
@@ -7478,12 +7510,14 @@ fn clear_selected_table_cells(weak_editor: &WeakEntity<Editor>, cx: &mut App) ->
     })
 }
 
-/// Whether cells, a row or a column of a table are selected, and the table is
-/// still drawn. While it is not, nothing shows that keys are for them.
-fn is_selected_in_table(editor: &Editor, cx: &App) -> bool {
+/// A control has the keys, or the selection belongs to a table still on the page.
+fn keys_away_from_cursor(editor: &Editor, cx: &App) -> bool {
     let Some(addon) = editor.addon::<LivePreviewAddon>() else {
         return false;
     };
+    if addon.cursor_left_behind {
+        return true;
+    }
     let cells = addon
         .selected_cells
         .as_ref()
@@ -7504,14 +7538,14 @@ fn is_selected_in_table(editor: &Editor, cx: &App) -> bool {
 /// somewhere else in the note, so without this the text would go there. A selected row or column
 /// takes no text, as it is deleted and not emptied by a key.
 ///
-/// Returns whether anything is selected in a table.
+/// Returns whether to keep this input out of the note.
 fn type_over_selected_cells(
     editor: &mut Editor,
     text: Option<&str>,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> bool {
-    if !is_selected_in_table(editor, cx) {
+    if !keys_away_from_cursor(editor, cx) {
         return false;
     }
     let first = selected_cells_in_table(editor, cx).and_then(|(rows, columns, structure)| {
@@ -7540,7 +7574,7 @@ fn ignore_with_selected_cells<A: Action>(
     let weak_editor = cx.weak_entity();
     editor.register_action::<A>(move |_, _, cx| {
         let is_ignored = weak_editor
-            .read_with(cx, |editor, cx| is_selected_in_table(editor, cx))
+            .read_with(cx, |editor, cx| keys_away_from_cursor(editor, cx))
             .unwrap_or(false);
         if !is_ignored {
             cx.propagate();
@@ -8254,6 +8288,9 @@ fn apply_table_structural_change(
     editor.buffer().update(cx, |multibuffer, cx| {
         multibuffer.edit([(table_offsets.start..table_offsets.end, source)], None, cx);
     });
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.cursor_left_behind = true;
+    }
 }
 
 /// Adds a row or a column, and puts the cursor in its first cell.
@@ -9879,7 +9916,24 @@ fn render_table_block(
             }
         };
 
+        // The new cell already has the keys, but a background parse can
+        // leave the old grid on screen for a frame. Keep the cell's focus
+        // here until it can draw itself, or the workspace returns it to
+        // the cursor in the note.
+        let waiting = active_editor.as_ref().filter(|_| {
+            editing.is_none()
+                && resolved
+                    .as_ref()
+                    .zip(active_range.as_ref())
+                    .is_some_and(|(snapshot, active)| {
+                        table_range.start.to_offset(snapshot).0 <= active.start
+                            && active.end <= table_range.end.to_offset(snapshot).0
+                    })
+        });
         let table = v_flex()
+            .when_some(waiting, |this, cell| {
+                this.track_focus(&cell.focus_handle(block_cx.app))
+            })
             // The buttons to its right hang into the margin.
             .flex_none()
             .group("mdlp-table")
@@ -12786,6 +12840,7 @@ fn set_property_value(
             else {
                 return;
             };
+            leave_formula_cursor(editor, cx);
             editor.buffer().update(cx, |multibuffer, cx| {
                 multibuffer.edit(
                     [(
@@ -12887,6 +12942,7 @@ fn install_property_editor(
 ) {
     let mut subscriptions = Vec::new();
     main_editor.update(cx, |editor, cx| {
+        leave_formula_cursor(editor, cx);
         // As for a cell in `start_cell_edit`.
         let focus_handle = editor.focus_handle(cx);
         subscriptions.push(cx.on_focus(&focus_handle, window, |editor, _, cx| {
@@ -13290,6 +13346,7 @@ fn render_frontmatter_block(
                             .border_color(colors.border_variant)
                             .flex()
                             .items_center()
+                            .debug_selector(move || format!("mdlp-property-field-{index}"))
                             .child(value_element),
                     ),
             );
@@ -16382,6 +16439,9 @@ fn toggle_callout(
     collapsed: bool,
     cx: &mut App,
 ) {
+    note_editor(editor, cx)
+        .update(cx, |editor, cx| leave_formula_cursor(editor, cx))
+        .log_err();
     editor
         .update(cx, |editor, cx| {
             if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {

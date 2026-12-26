@@ -28,7 +28,7 @@ pub(crate) fn init(cx: &mut App) {
 }
 
 /// Whether what is typed goes into the source of a formula.
-fn writes_in_formula(editor: &Editor, cx: &App) -> bool {
+pub(crate) fn writes_in_formula(editor: &Editor, cx: &App) -> bool {
     if editor.read_only(cx) || !still_page::selections_open_source(editor) {
         return false;
     }

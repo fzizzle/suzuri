@@ -109,23 +109,136 @@ fn on<A: Action>(
             let row = if onward { table.end } else { table.start }
                 .to_point(&snapshot)
                 .row;
-            commit_active_cell(editor, cx);
-            let snapshot = editor.buffer().read(cx).snapshot(cx);
-            let place = if onward {
-                Point::new(row + 1, 0).min(snapshot.max_point())
-            } else if row == 0 {
-                Point::zero()
-            } else {
-                Point::new(row - 1, snapshot.line_len(MultiBufferRow(row - 1)))
-            };
-            editor.change_selections(Default::default(), window, cx, |selections| {
-                selections.select_ranges([place..place]);
-            });
-            refocus_main_editor(editor, window, cx);
+            leave(editor, row, onward, false, window, cx);
             None
         });
         if let Ok(Some(cell)) = next {
             enter(&note, cell, onward, window, cx);
         }
     })
+}
+
+/// Enter and Escape return to the same place as an arrow leaving the last row.
+pub(crate) fn finish(
+    editor: &mut Editor,
+    cancel: bool,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    let Some(active) = editor
+        .addon::<LivePreviewAddon>()
+        .and_then(|addon| addon.active_cell.as_ref())
+    else {
+        return;
+    };
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let at = active.cell_range.start.to_offset(&snapshot);
+    let row = parse_table_at(&snapshot, at)
+        .map_or(at, |(table, _)| table.end)
+        .to_point(&snapshot)
+        .row;
+    leave(editor, row, true, cancel, window, cx);
+}
+
+fn leave(
+    editor: &mut Editor,
+    row: u32,
+    onward: bool,
+    cancel: bool,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    if cancel {
+        if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+            addon.active_cell = None;
+        }
+        cx.notify();
+    } else {
+        commit_active_cell(editor, cx);
+    }
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let place = if onward {
+        Point::new(row + 1, 0).min(snapshot.max_point())
+    } else if row == 0 {
+        Point::zero()
+    } else {
+        Point::new(row - 1, snapshot.line_len(MultiBufferRow(row - 1)))
+    };
+    editor.change_selections(Default::default(), window, cx, |selections| {
+        selections.select_ranges([place..place]);
+    });
+    crate::return_keys_to_cursor(editor);
+    refocus_main_editor(editor, window, cx);
+}
+
+/// Tab after the last cell. Keep the edit to that cell separate from the new row.
+pub(crate) fn append_row(note: &WeakEntity<Editor>, window: &mut Window, cx: &mut App) {
+    let Ok(Some((table, previous))) = note.update(cx, |editor, cx| {
+        if editor.read_only(cx) {
+            return None;
+        }
+        let previous = editor
+            .addon::<LivePreviewAddon>()?
+            .active_cell
+            .as_ref()?
+            .cell_range
+            .clone();
+        commit_active_cell(editor, cx);
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let (table, _) = parse_table_at(&snapshot, previous.start.to_offset(&snapshot))?;
+        editor
+            .buffer()
+            .update(cx, |buffer, cx| buffer.finalize_last_transaction(cx));
+        Some((
+            snapshot.anchor_before(table.start)..snapshot.anchor_after(table.end),
+            previous,
+        ))
+    }) else {
+        return;
+    };
+    crate::add_and_edit(
+        note,
+        &table,
+        crate::TableStructuralChange::AddRow,
+        window,
+        cx,
+    );
+
+    // Only the untouched first field of this row may undo the addition.
+    // A later edit in another view must never be taken back here.
+    let weak = note.clone();
+    note.update(cx, |editor, cx| {
+        let added = editor.buffer().update(cx, |buffer, cx| {
+            buffer.finalize_last_transaction(cx);
+            buffer.last_transaction_id(cx)
+        })?;
+        let active = editor
+            .addon_mut::<LivePreviewAddon>()?
+            .active_cell
+            .as_mut()?;
+        let undo = active.editor.update(cx, |field, cx| {
+            let empty = field.buffer().read(cx).last_transaction_id(cx);
+            field.register_action::<editor::actions::Undo>(move |_, window, cx| {
+                let undone = weak.update(cx, |editor, cx| {
+                    let field = active_cell_editor(editor)?;
+                    if editor.read_only(cx)
+                        || field.read(cx).buffer().read(cx).last_transaction_id(cx) != empty
+                        || editor.buffer().read(cx).last_transaction_id(cx) != Some(added)
+                    {
+                        return None;
+                    }
+                    editor.addon_mut::<LivePreviewAddon>()?.active_cell = None;
+                    editor.buffer().update(cx, |buffer, cx| buffer.undo(cx))
+                });
+                if let Ok(Some(_)) = undone {
+                    enter(&weak, previous.clone(), false, window, cx);
+                } else {
+                    cx.propagate();
+                }
+            })
+        });
+        active._subscriptions.push(undo);
+        Some(())
+    })
+    .ok();
 }
