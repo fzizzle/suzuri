@@ -64,7 +64,7 @@ const ELSEWHERE: &str = "This part of the note does not say it. Another one does
 pub(crate) const SILENT: &str = "The note does not plainly say what this is.";
 /// After a line, where the agent can be asked.
 const ENTER_ASKS: &str = " Enter: ask the agent.";
-const ASKING: &str = "Not in the note. Asking the agent…";
+pub(crate) const ASKING: &str = "Asking Claude…";
 const UNSURE: &str = "The agent cannot tell either.";
 /// Where a chat can be opened.
 const UNSURE_OR_CHAT: &str = "The agent cannot tell either. A opens the chat.";
