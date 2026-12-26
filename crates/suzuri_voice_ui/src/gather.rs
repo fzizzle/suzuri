@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::Context as _;
-use collections::HashSet;
+use collections::{HashMap, HashSet};
 use editor::{DisplayPoint, Editor, display_map::DisplayRow};
 use fs::Fs;
 use futures::{FutureExt as _, StreamExt as _, stream};
@@ -210,9 +210,10 @@ pub fn gather(editor: &Entity<Editor>, cx: &mut App) -> Task<NoteSource> {
                     .collect::<Vec<_>>(),
             )
         });
-        let linked = match fs {
+        let linked = match fs.filter(|_| !linked.is_empty()) {
             Some(fs) => {
-                cx.background_spawn(async move { read_notes(linked, own_path, fs).await })
+                let edits = cx.update(|cx| unsaved_notes(cx));
+                cx.background_spawn(async move { read_notes(linked, own_path, fs, edits).await })
                     .await
             }
             None => Vec::new(),
@@ -240,12 +241,42 @@ pub(crate) fn title(file_name: &str) -> String {
         .to_string()
 }
 
+// A linked note may be open in a different window. Take cheap snapshots
+// here and only copy text for links we actually follow.
+fn unsaved_notes(cx: &App) -> Vec<(PathBuf, language::BufferSnapshot)> {
+    let mut seen = HashSet::default();
+    note_editors(cx)
+        .into_iter()
+        .filter_map(|editor| {
+            let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
+            if !seen.insert(buffer.entity_id()) {
+                return None;
+            }
+            let buffer = buffer.read(cx);
+            if !buffer.is_dirty() {
+                return None;
+            }
+            Some((buffer.file()?.as_local()?.abs_path(cx), buffer.snapshot()))
+        })
+        .collect()
+}
+
 /// In the order given, each once and without the open note.
 async fn read_notes(
     paths: Vec<PathBuf>,
     own_path: Option<PathBuf>,
     fs: Arc<dyn Fs>,
+    edits: Vec<(PathBuf, language::BufferSnapshot)>,
 ) -> Vec<OtherNote> {
+    let mut current = HashMap::default();
+    for (path, snapshot) in edits {
+        let path = fs.canonicalize(&path).await.unwrap_or(path);
+        // Where two windows disagree there is no safe version to send.
+        current
+            .entry(path)
+            .and_modify(|copy| *copy = None)
+            .or_insert(Some(snapshot));
+    }
     let mut seen = HashSet::default();
     if let Some(own_path) = own_path {
         // A new note has a path before it has a file.
@@ -256,7 +287,7 @@ async fn read_notes(
         let Some(real_path) = fs.canonicalize(&path).await.log_err() else {
             continue;
         };
-        if !seen.insert(real_path) || is_drawing(&path) {
+        if !seen.insert(real_path.clone()) || is_drawing(&path) {
             continue;
         }
         let is_wanted = fs
@@ -265,7 +296,17 @@ async fn read_notes(
             .log_err()
             .flatten()
             .is_some_and(|file| !file.is_dir && !file.is_fifo && file.len <= MAX_LINKED_NOTE_BYTES);
-        if is_wanted && let Some(text) = fs.load(&path).await.log_err() {
+        if !is_wanted {
+            continue;
+        }
+        let text = match current.remove(&real_path) {
+            Some(Some(snapshot)) if snapshot.len() as u64 <= MAX_LINKED_NOTE_BYTES => {
+                Some(snapshot.text())
+            }
+            Some(_) => None,
+            None => fs.load(&path).await.log_err(),
+        };
+        if let Some(text) = text {
             notes.push(OtherNote {
                 path,
                 text: outgoing::for_talk(&text.replace("\r\n", "\n")).into(),
@@ -1076,5 +1117,38 @@ mod tests {
                 assert!(!text.contains("secret"), "{text}");
             }
         }
+    }
+
+    #[gpui::test]
+    async fn private_voice_linked_notes_use_unsaved_edits(cx: &mut TestAppContext) {
+        let mut vault = Vault::open(
+            cx,
+            &[("Beam.md", b"[[Method]]"), ("Method.md", b"old words")],
+            "Method.md",
+        )
+        .await;
+        vault.select((0, 0), (0, 9));
+        vault.note.update_in(vault.cx, |note, window, cx| {
+            note.insert("new words %%secret%%", window, cx)
+        });
+        let _edited = vault.note.clone();
+        vault.note = vault
+            .workspace
+            .update_in(vault.cx, |workspace, window, cx| {
+                workspace.open_abs_path(
+                    vault.folder.join("Beam.md"),
+                    Default::default(),
+                    window,
+                    cx,
+                )
+            })
+            .await
+            .expect("open the first note")
+            .downcast::<Editor>()
+            .expect("a note");
+        vault.draw();
+        let source = vault.gather().await;
+        assert_eq!(source.linked.len(), 1);
+        assert_eq!(source.linked[0].text.trim(), "new words");
     }
 }
