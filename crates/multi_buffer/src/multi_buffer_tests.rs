@@ -8025,3 +8025,56 @@ impl File for TestFile {
         false
     }
 }
+
+/// SUZURI: An anchor in a single buffer is looked up there, which has to lead to the same place as
+/// the way over the excerpts, with the deleted lines of a diff in between as well.
+#[gpui::test(iterations = 30)]
+async fn test_anchors_of_a_singleton_lead_to_the_same_place(
+    cx: &mut TestAppContext,
+    mut rng: StdRng,
+) {
+    let base_text = sample_text(12, 5, 'a');
+    let buffer = cx.new(|cx| Buffer::local(base_text.clone(), cx));
+    let multibuffer = cx.new(|cx| MultiBuffer::singleton(buffer.clone(), cx));
+    let has_diff = rng.random_bool(0.5);
+    let mut anchors = vec![Anchor::Min, Anchor::Max];
+    let mut resolved_in_buffer = 0;
+    for _ in 0..8 {
+        buffer.update(cx, |buffer, cx| buffer.randomly_edit(&mut rng, 2, cx));
+        if has_diff {
+            let text = buffer.read_with(cx, |buffer, _| buffer.text_snapshot());
+            let diff = cx.new(|cx| BufferDiff::new_with_base_text(&base_text, &text, cx));
+            multibuffer.update(cx, |multibuffer, cx| {
+                multibuffer.add_diff(diff, cx);
+                if rng.random_bool(0.5) {
+                    multibuffer.set_all_diff_hunks_expanded(cx);
+                }
+            });
+            cx.run_until_parked();
+        }
+        let snapshot = multibuffer.update(cx, |multibuffer, cx| multibuffer.snapshot(cx));
+        for _ in 0..6 {
+            let offset = MultiBufferOffset(rng.random_range(0..=snapshot.len().0));
+            let offset = snapshot.clip_offset(offset, Bias::Left);
+            anchors.push(snapshot.anchor_before(offset));
+            anchors.push(snapshot.anchor_after(offset));
+        }
+        for anchor in &anchors {
+            resolved_in_buffer += usize::from(snapshot.anchor_in_whole_buffer(anchor).is_some());
+            assert_eq!(
+                vec![anchor.to_offset(&snapshot)],
+                snapshot.summaries_for_anchors::<MultiBufferOffset, _>([anchor])
+            );
+            assert_eq!(
+                vec![anchor.to_point(&snapshot)],
+                snapshot.summaries_for_anchors::<Point, _>([anchor])
+            );
+        }
+    }
+    // All but those at the very start and end, which are never looked up.
+    let looked_up = 6 * 2 * (1..=8).sum::<usize>();
+    assert!(
+        has_diff || resolved_in_buffer * 2 > looked_up,
+        "{resolved_in_buffer} of {looked_up}"
+    );
+}

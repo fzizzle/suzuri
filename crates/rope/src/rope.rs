@@ -1437,6 +1437,11 @@ pub trait TextDimension:
     fn from_text_summary(summary: &TextSummary) -> Self;
     fn from_chunk(chunk: ChunkSlice) -> Self;
     fn add_assign(&mut self, other: &Self);
+    /// SUZURI: What `offset` bytes from the start of a text are in this dimension, if that takes no
+    /// look at the text.
+    fn from_offset(_offset: usize) -> Option<Self> {
+        None
+    }
 }
 
 impl<D1: TextDimension, D2: TextDimension> TextDimension for Dimensions<D1, D2, ()> {
@@ -1503,6 +1508,10 @@ impl TextDimension for usize {
 
     fn add_assign(&mut self, other: &Self) {
         *self += other;
+    }
+
+    fn from_offset(offset: usize) -> Option<Self> {
+        Some(offset)
     }
 }
 
