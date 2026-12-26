@@ -13222,6 +13222,7 @@ dependencies = [
 name = "open_path_prompt"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "clock",
  "editor",
  "file_icons",

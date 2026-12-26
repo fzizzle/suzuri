@@ -5,9 +5,9 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use gpui::{AsyncWindowContext, Entity, PromptLevel};
+use gpui::{App, AsyncWindowContext, Entity, PromptLevel};
 use project::{Project, ProjectPath};
-use util::rel_path::RelPath;
+use util::{paths::PathExt as _, rel_path::RelPath};
 
 use crate::ItemHandle;
 
@@ -87,6 +87,30 @@ async fn is_taken(
     is_open || is_there(project, path, cx).await.is_some()
 }
 
+/// What is said once a page is saved at `path` and that is in none of the open folders.
+pub(crate) fn words_for_outside(path: &Path, project: &Project, cx: &App) -> Option<String> {
+    let mut folders = project
+        .visible_worktrees(cx)
+        .map(|worktree| worktree.read(cx))
+        .filter(|worktree| worktree.root_entry().is_some_and(|root| root.is_dir()))
+        .peekable();
+    folders.peek()?;
+    if folders.any(|folder| path.starts_with(folder.abs_path())) {
+        return None;
+    }
+    let name = path.file_name()?.to_string_lossy();
+    let folder = path.parent()?;
+    let folder = if project.is_local() {
+        folder.compact()
+    } else {
+        folder.to_path_buf()
+    };
+    let folder = folder.display();
+    Some(format!(
+        "“{name}” is saved in {folder}, outside the open folder."
+    ))
+}
+
 /// What is at a path.
 #[derive(PartialEq)]
 enum Kind {
@@ -150,4 +174,47 @@ pub(crate) async fn keep_destination(
         );
     }
     Ok(Some((buffer, version)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fs::FakeFs;
+    use gpui::TestAppContext;
+    use serde_json::json;
+    use settings::SettingsStore;
+    use util::path;
+
+    #[gpui::test]
+    async fn test_what_is_said_of_a_place_outside(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+        });
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(path!("/notes"), json!({ "L05.md": "" }))
+            .await;
+        fs.insert_tree(path!("/other"), json!({ "alone.md": "" }))
+            .await;
+        let words = |project: &Entity<Project>, path: &str, cx: &mut TestAppContext| {
+            project.read_with(cx, |project, cx| {
+                words_for_outside(Path::new(path), project, cx)
+            })
+        };
+
+        let folders = [path!("/notes").as_ref(), path!("/other/alone.md").as_ref()];
+        let project = Project::test(fs.clone(), folders, cx).await;
+        assert_eq!(words(&project, path!("/notes/week/L06.md"), cx), None);
+        assert_eq!(
+            words(&project, path!("/other/L06.md"), cx),
+            Some(format!(
+                "“L06.md” is saved in {}, outside the open folder.",
+                path!("/other")
+            ))
+        );
+
+        // There is no folder that it could be outside of.
+        let project = Project::test(fs, [path!("/other/alone.md").as_ref()], cx).await;
+        assert_eq!(words(&project, path!("/other/L06.md"), cx), None);
+    }
 }
