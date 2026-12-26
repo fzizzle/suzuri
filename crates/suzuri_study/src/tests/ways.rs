@@ -89,7 +89,19 @@ fn from_box(way: &[Point<f32>], ink: Bounds<f32>) -> f32 {
 }
 
 fn lines_of_move(above: &Side, target: &Side) -> Vec<Vec<Point<f32>>> {
-    let plan = Plan::new(above, target, false, false, false, 60., f32::MIN..f32::MAX);
+    move_paths(above, target, false)
+}
+
+fn move_paths(above: &Side, target: &Side, has_text: bool) -> Vec<Vec<Point<f32>>> {
+    let plan = Plan::new(
+        above,
+        target,
+        false,
+        false,
+        has_text,
+        SCALE,
+        f32::MIN..f32::MAX,
+    );
     let colors = Colors {
         ink: gpui::black(),
         lit: gpui::red(),
@@ -126,6 +138,39 @@ fn a_move_leaves_the_ink_clear_even_between_close_rows() {
             }
         }
     }
+}
+
+#[test]
+fn several_moves_never_share_a_line() {
+    let (above, _) = row_of("a + b + c + d", &["a", "b", "c", "d"]);
+    let (mut target, _) = row_of("d + c + b + a", &["d", "c", "b", "a"]);
+    target.origin.y += 85.;
+    let lines = lines_of_move(&above, &target);
+    for (index, line) in lines.iter().enumerate() {
+        for other in &lines[..index] {
+            assert!(
+                are_apart(line, other, APART * UNIT),
+                "{} paths overlap",
+                lines.len()
+            );
+        }
+    }
+}
+
+#[test]
+fn separate_moves_can_both_be_followed() {
+    let (above, _) = row_of("a + b + c + d", &["a", "b", "c", "d"]);
+    let (mut target, _) = row_of("b + a + d + c", &["b", "a", "d", "c"]);
+    target.origin.y += 85.;
+    assert_eq!(lines_of_move(&above, &target).len(), 2);
+}
+
+#[test]
+fn no_hook_hangs_in_the_text_between_formulas() {
+    let (above, _) = row_of("a + b", &["a", "b"]);
+    let (mut target, _) = row_of("b + a", &["b", "a"]);
+    target.origin.y += 230.;
+    assert!(move_paths(&above, &target, true).is_empty());
 }
 
 #[test]

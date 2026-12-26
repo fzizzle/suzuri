@@ -433,7 +433,7 @@ impl Plan {
         leaves_left_unsaid: bool,
         fades: bool,
         has_text_between: bool,
-        line_height: f32,
+        scale: f32,
         room: Range<f32>,
     ) -> Self {
         let equals_of = |side: &Side| {
@@ -613,7 +613,12 @@ impl Plan {
             .collect::<Vec<_>>();
         find_ways(&mut travellers, &obstacles, above.per_em);
 
-        let trails = trails(above, target, &moves, has_text_between, line_height);
+        // A hook in the text would have no sign at its upper end.
+        let trails = if has_text_between {
+            Vec::new()
+        } else {
+            trails(above, target, &moves, scale)
+        };
 
         for signs in [&mut lit_above, &mut lit_row] {
             signs.sort_unstable();
@@ -1126,11 +1131,10 @@ fn trails(
     above: &Side,
     target: &Side,
     moves: &[(Vec<usize>, Vec<usize>)],
-    has_text_between: bool,
-    line_height: f32,
+    scale: f32,
 ) -> Vec<Vec<Point<f32>>> {
-    let mut trails = Vec::new();
-    let mut taken: Vec<Bounds<f32>> = Vec::new();
+    use crate::names::ways::{APART, are_apart};
+    let mut trails: Vec<Vec<Point<f32>>> = Vec::new();
     for (a, b) in moves {
         let (Some(from), Some(to)) = (above.box_of(a), target.box_of(b)) else {
             continue;
@@ -1150,13 +1154,6 @@ fn trails(
         {
             continue;
         }
-        let is_told = taken
-            .iter()
-            .any(|other| other.intersects(&to) || (other.center().x - to.center().x).abs() < 4.);
-        if is_told {
-            continue;
-        }
-        taken.push(to);
         let column = |side: &Side, around: Bounds<f32>| {
             side.signs
                 .iter()
@@ -1170,23 +1167,24 @@ fn trails(
         let highest = target
             .box_of(&target.signs)
             .map_or(end.y, |signs| signs.top() - 2.);
-        let points = if has_text_between {
-            // Only just above the row, with a small hook up where it came from.
-            let run = highest - line_height * 0.12;
-            let corners = [
-                point(start.x, run - line_height * 0.18),
-                point(start.x, run),
-                point(end.x, run),
-                end,
-            ];
-            rounded(&corners, 10.)
-        } else {
-            let lowest = above
-                .box_of(&above.signs)
-                .map_or(start.y, |signs| signs.bottom() + 2.);
-            let run = ((lowest + highest) / 2.).clamp(start.y.min(end.y), end.y.max(start.y));
-            rounded(&[start, point(start.x, run), point(end.x, run), end], 10.)
+        // A group can have an empty middle, or a fraction bar between
+        // the sign and the gap. A line must point to a sign of its own.
+        let reaches = |side: &Side, signs: &[usize], tip: Point<f32>| {
+            signs.iter().any(|&sign| {
+                let area = side.sign_box(sign);
+                area.left() <= tip.x
+                    && tip.x <= area.right()
+                    && (area.top() - tip.y).max(tip.y - area.bottom()) <= gap + scale
+            })
         };
+        if !reaches(above, a, start) || !reaches(target, b, end) {
+            continue;
+        }
+        let lowest = above
+            .box_of(&above.signs)
+            .map_or(start.y, |signs| signs.bottom() + 2.);
+        let run = ((lowest + highest) / 2.).clamp(start.y.min(end.y), end.y.max(start.y));
+        let points = rounded(&[start, point(start.x, run), point(end.x, run), end], 10.);
         // The middle of a narrow gap may still pass through a fraction,
         // especially where the line turns. Check the rounded path too.
         let touches = [above, target].into_iter().any(|side| {
@@ -1203,7 +1201,11 @@ fn trails(
                 })
             })
         });
-        if !touches {
+        if !touches
+            && trails
+                .iter()
+                .all(|other| are_apart(other, &points, APART * scale))
+        {
             trails.push(points);
         }
     }

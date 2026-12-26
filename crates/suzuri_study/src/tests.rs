@@ -646,7 +646,7 @@ fn a_piece_that_crosses_over_goes_through_nothing_that_stands() {
         false,
         false,
         false,
-        60.,
+        2.,
         f32::MIN..f32::MAX,
     );
     let color = gpui::black();
@@ -801,7 +801,7 @@ fn only_what_moved_or_came_new_stays_lit() {
             false,
             fades,
             false,
-            60.,
+            2.,
             f32::MIN..f32::MAX,
         );
         plan.strokes(5000., false, colors)
@@ -1719,7 +1719,7 @@ fn what_the_page_carries_to_a_further_line_did_not_move() {
     };
     let start = side(above, true, marks(above), px(0.));
     let lit = ends.map(|end| {
-        let plan = Plan::new(&start, &end, false, false, true, 60., f32::MIN..f32::MAX);
+        let plan = Plan::new(&start, &end, false, false, true, 2., f32::MIN..f32::MAX);
         let lit = plan.strokes(5000., false, colors).into_iter();
         let lit = lit.filter_map(|stroke| match stroke {
             Stroke::Sign { sprite, color, .. } if color == gpui::red() => {

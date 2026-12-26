@@ -2226,7 +2226,7 @@ impl NoteStudy {
                         .is_some_and(|row| row.leaves_left_unsaid),
                     step.fades,
                     step.from.formula != step.to.formula,
-                    page.line_height.as_f32() * scale,
+                    scale,
                     room_for(target, page, column, scale),
                 );
                 look.plan = Some((plan_for, Rc::new(plan)));
