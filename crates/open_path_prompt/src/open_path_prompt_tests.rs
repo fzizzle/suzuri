@@ -1350,3 +1350,57 @@ async fn test_without_a_folder_a_name_is_at_home(cx: &mut TestAppContext) {
         }
     });
 }
+fn type_save_name(typed: &str, workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace
+            .save_active_item(workspace::SaveIntent::Save, window, cx)
+            .detach_and_log_err(cx);
+    });
+    cx.run_until_parked();
+    let line = save_line(workspace, cx).expect("a name");
+    line.update_in(cx, |line, window, cx| line.set_query(typed, window, cx));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn save_name_that_arrived_before_enter(cx: &mut TestAppContext) {
+    let (state, workspace, cx) = open_new_page(&[path!("/notes")], cx).await;
+    let path = Path::new(path!("/notes/L06.md"));
+    type_save_name("L06.md", &workspace, cx);
+    state.fs.write(path, b"Other work.").await.unwrap();
+    cx.run_until_parked();
+    cx.dispatch_action(menu::Confirm);
+    cx.run_until_parked();
+    assert_eq!(state.fs.load(path).await.unwrap(), "Other work.");
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(save_line(&workspace, cx).is_some());
+}
+
+#[gpui::test]
+async fn save_name_in_a_folder_that_comes_back_during_the_question(cx: &mut TestAppContext) {
+    let (state, workspace, cx) = open_new_page(&[path!("/notes")], cx).await;
+    save_as("Later/L06.md", &workspace, cx);
+    assert!(cx.has_pending_prompt());
+    state
+        .fs
+        .as_fake()
+        .insert_tree(path!("/notes/Later"), json!({"L06.md":"Other work."}))
+        .await;
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Make it");
+    cx.run_until_parked();
+    assert_eq!(
+        state
+            .fs
+            .load(Path::new(path!("/notes/Later/L06.md")))
+            .await
+            .unwrap(),
+        "Other work."
+    );
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(save_line(&workspace, cx).is_some());
+}
