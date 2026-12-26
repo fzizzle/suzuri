@@ -829,9 +829,11 @@ async fn test_a_selected_row_is_only_copied_on_a_page(cx: &mut TestAppContext) {
     assert_eq!(clipboard(&mut cx.cx).as_deref(), Some("two\t[[two]]"));
 
     cx.update_editor(|editor, _, cx| {
+        let edits = editor.buffer().read(cx).read(cx).edit_count();
         let addon = editor.addon_mut::<LivePreviewAddon>().expect("a note");
         addon.selected_table_unit = None;
         addon.selected_cells = Some(TableCellSelection {
+            edits,
             table_range: first_table(addon),
             anchor: (0, 0),
             head: (1, 0),

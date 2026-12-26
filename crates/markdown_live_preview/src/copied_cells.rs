@@ -201,9 +201,11 @@ fn write_cells(
     crate::cell_steps::remember(editor, step, cx);
 
     refocus_main_editor(editor, window, cx);
+    let edits = editor.buffer().read(cx).read(cx).edit_count();
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
         addon.selected_table_unit = None;
         addon.selected_cells = Some(TableCellSelection {
+            edits,
             table_range: table.clone(),
             anchor: first,
             head: last,

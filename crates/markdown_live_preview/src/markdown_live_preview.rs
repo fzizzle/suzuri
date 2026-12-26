@@ -486,7 +486,21 @@ fn attach_live_preview(
                 }
             }
             // The row is drawn as it is written at once, and not only when the note was read again.
-            EditorEvent::BufferEdited => open_row::refresh(editor, cx),
+            EditorEvent::BufferEdited => {
+                // A rectangle is counted in rows and columns. Another writer can
+                // put different cells there without moving the note's cursor.
+                if let Some(selected) = editor
+                    .addon::<LivePreviewAddon>()
+                    .and_then(|addon| addon.selected_cells.as_ref())
+                    && selected.edits != editor.buffer().read(cx).read(cx).edit_count()
+                    && let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
+                {
+                    addon.selected_cells = None;
+                    addon.cursor_left_behind = true;
+                    cx.notify();
+                }
+                open_row::refresh(editor, cx);
+            }
             // Transclusions resolve against the note's folder, which nothing
             // but a pass looks up again.
             EditorEvent::FileHandleChanged => {
@@ -2322,6 +2336,7 @@ type TableCellPosition = (usize, usize);
 
 /// A rectangle of cells selected by dragging across them, Notion-style.
 struct TableCellSelection {
+    edits: usize,
     table_range: Range<Anchor>,
     anchor: TableCellPosition,
     head: TableCellPosition,
@@ -7248,6 +7263,7 @@ fn extend_cell_selection(
 ) {
     weak_editor
         .update(cx, |editor, cx| {
+            let edits = editor.buffer().read(cx).read(cx).edit_count();
             let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
                 return;
             };
@@ -7272,6 +7288,7 @@ fn extend_cell_selection(
                     }
                     addon.selected_table_unit = None;
                     addon.selected_cells = Some(TableCellSelection {
+                        edits,
                         table_range: table_range.clone(),
                         anchor,
                         head: position,

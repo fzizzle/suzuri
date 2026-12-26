@@ -1733,3 +1733,14 @@ async fn cell_undo_does_not_take_a_shared_step(cx: &mut TestAppContext) {
     act(&mut vault, Undo);
     assert!(text(&mut vault).contains("other"), "{edited}");
 }
+
+#[gpui::test]
+async fn cell_paste_leaves_a_changed_rectangle_alone(cx: &mut TestAppContext) {
+    let mut vault = open(cx, NOTE).await;
+    drag_over_cells(&mut vault);
+    copy_text(&mut vault, "a\tb\nc\td");
+    rewrite(&mut vault, "3", "new");
+    draw(&mut vault);
+    act(&mut vault, Paste);
+    assert_eq!(text(&mut vault), NOTE.replace("3", "new"));
+}
