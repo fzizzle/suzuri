@@ -593,3 +593,38 @@ async fn a_saved_exam_runs_just_once(cx: &mut TestAppContext) {
         "next {next} end {end}"
     );
 }
+
+#[gpui::test]
+async fn a_following_view_cannot_switch_to_the_answers(cx: &mut TestAppContext) {
+    let (desk, cx) = covering_desk(false, cx).await;
+    let (note, path) = covered(&desk, Cover::Exam, "Writing", cx).await;
+    let other = second_view(&desk, &note, &path, Way::SplitKey, cx).await;
+    for key in ["writing", "source"] {
+        if key == "writing" {
+            cx.dispatch_action(ToggleReadingMode);
+        } else {
+            cx.dispatch_action(markdown_live_preview::ToggleLivePreview);
+        }
+        wait(500, cx);
+        assert!(note.read_with(cx, |note, _| suzuri_clock::is_under_way(note)));
+        assert!(!shown(&other, cx).contains("walrus"), "{key}");
+    }
+}
+
+#[gpui::test]
+async fn source_does_not_open_an_exam(cx: &mut TestAppContext) {
+    let (desk, cx) = covering_desk(false, cx).await;
+    let (note, path) = covered(&desk, Cover::Exam, "Source", cx).await;
+    let other = second_view(&desk, &note, &path, Way::SplitKey, cx).await;
+    cx.dispatch_action(markdown_live_preview::ToggleLivePreview);
+    wait(300, cx);
+    let there = shown(&other, cx);
+    focus_view(&note, cx);
+    cx.dispatch_action(markdown_live_preview::ToggleLivePreview);
+    wait(300, cx);
+    let here = shown(&note.downgrade(), cx);
+    assert!(
+        !here.contains("walrus") && !there.contains("walrus"),
+        "here {here} there {there}"
+    );
+}

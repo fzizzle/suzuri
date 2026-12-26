@@ -523,6 +523,11 @@ fn attach_live_preview(
             // A diagram in a callout can have the keys.
             note_editor(&weak_editor, cx)
                 .update(cx, |editor, cx| {
+                    // Source would show what the paper or the exam conceals.
+                    if page_layer::is_partly_off_page(editor) && is_live_preview_enabled(editor, cx)
+                    {
+                        return;
+                    }
                     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
                         let enabled = addon
                             .enabled_override
