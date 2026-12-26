@@ -1980,3 +1980,54 @@ async fn test_a_drag_still_held_over_a_formula(cx: &mut TestAppContext) {
         assert_eq!(copied(&mut vault), copy);
     }
 }
+
+#[gpui::test]
+async fn test_two_parts_of_one_drawing_make_one_copy(cx: &mut TestAppContext) {
+    let source = "first\n\n$$\nM = F L\n$$\n\nlast";
+    let mut vault = read(cx, &[("Note.md", source)], "Note.md").await;
+    switch(&mut vault);
+    active(&mut vault).update_in(vault.cx, |note, window, cx| {
+        note.change_selections(editor::SelectionEffects::no_scroll(), window, cx, |s| {
+            s.select_ranges([
+                Point::new(0, 0)..Point::new(3, 1),
+                Point::new(3, 4)..Point::new(6, 4),
+            ]);
+        });
+    });
+    frames(&mut vault);
+    let drawn = vault.cx.debug_bounds("mdlp-math").expect("formula");
+    assert!(is_marked(drawn, &mut vault));
+    assert_eq!(copied(&mut vault).as_deref(), Some(source));
+}
+
+#[gpui::test]
+async fn test_a_partial_block_is_copied_as_painted(cx: &mut TestAppContext) {
+    for block in [
+        "$$\nM = F L\n$$",
+        "| a | b |\n| - | - |\n| 1 | 2 |",
+        "> [!note] Box\n> The scale is long.",
+    ] {
+        let source = format!("top\n\nfirst\n\n{block}\n\nlast\n");
+        let mut vault = read(cx, &[("Note.md", &source)], "Note.md").await;
+        switch(&mut vault);
+        active(&mut vault).update_in(vault.cx, |note, window, cx| {
+            note.change_selections(editor::SelectionEffects::no_scroll(), window, cx, |s| {
+                s.select_ranges([Point::new(5, 2)..Point::new(2, 0)]);
+            });
+        });
+        frames(&mut vault);
+        if let Some(drawn) = vault.cx.debug_bounds("mdlp-math") {
+            assert!(is_marked(drawn, &mut vault));
+        }
+        assert_eq!(copied(&mut vault), Some(format!("first\n\n{block}")));
+        let last = source.find("last").expect("the last line");
+        let inside = source.find(block).expect("the block") + 2;
+        active(&mut vault).update_in(vault.cx, |note, window, cx| {
+            note.change_selections(editor::SelectionEffects::no_scroll(), window, cx, |s| {
+                s.select_ranges([MultiBufferOffset(inside)..MultiBufferOffset(last + 4)]);
+            });
+        });
+        frames(&mut vault);
+        assert_eq!(copied(&mut vault), Some(format!("{block}\n\nlast")));
+    }
+}

@@ -17,24 +17,61 @@ struct Pair {
 
 /// The source of all that is selected in `editor`, and whether that is more or less than its
 /// selections hold.
-pub(super) fn selected_source(editor: &Editor, snapshot: &MultiBufferSnapshot) -> (String, bool) {
-    let markers = editor
-        .addon::<LivePreviewAddon>()
-        .and_then(|addon| addon.markers.as_deref());
+pub(super) fn selected_source(
+    editor: &Editor,
+    snapshot: &MultiBufferSnapshot,
+    cx: &mut gpui::App,
+) -> (String, bool) {
+    let limit = crate::sheet::covered_from(editor, cx).map(|point| point.to_offset(snapshot).0);
+    let addon = editor.addon::<LivePreviewAddon>();
+    let markers = addon.and_then(|addon| addon.markers.as_deref());
     let mut is_mended = false;
-    let texts = selection_offset_ranges(editor, snapshot)
-        .into_iter()
-        .filter_map(|range| {
-            // The editor would copy the whole line of an extra cursor.
-            if range.is_empty() {
-                is_mended = true;
-                return None;
+    let mut ranges = selection_offset_ranges(editor, snapshot);
+    for range in &mut ranges {
+        // The editor would copy the whole line of an extra cursor.
+        if range.start == range.end {
+            is_mended = true;
+            continue;
+        }
+        let original = range.clone();
+        // Drawings are selected as a whole. Touching an edge selects nothing.
+        if let Some(addon) = addon {
+            for block in addon.applied_blocks.iter().filter(|block| !block.below) {
+                let start = block.range.start.to_offset(snapshot).0;
+                let end = block.range.end.to_offset(snapshot).0;
+                if range.start < end && start < range.end {
+                    range.start = start.min(range.start);
+                    range.end = end.max(range.end);
+                }
             }
+        }
+        // A copy with added Markdown marks does not pass through the editor.
+        if let Some(limit) = limit {
+            range.end = range.end.min(limit);
+        }
+        is_mended |= *range != original;
+    }
+
+    // A drag can start before an earlier selection. Two selections that reach
+    // into the same drawing take it only once.
+    ranges.retain(|range| !range.is_empty());
+    ranges.sort_unstable_by_key(|range| range.start);
+    ranges.dedup_by(|next, previous| {
+        if next.start >= previous.end {
+            return false;
+        }
+        previous.end = previous.end.max(next.end);
+        is_mended = true;
+        true
+    });
+    let texts = ranges
+        .into_iter()
+        .map(|range| {
             let pairs = markers.map_or(Vec::new(), |markers| pairs(markers, &range, snapshot));
             let selected = source(range.clone(), snapshot);
             let text = with_whole_pairs(range, &pairs, snapshot);
             is_mended |= text != selected;
-            Some(text)
+            text
         })
         .collect::<Vec<_>>();
     (texts.join("\n"), is_mended)
