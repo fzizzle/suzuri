@@ -174,11 +174,6 @@ pub trait Fs: Send + Sync {
         like: Option<&Path>,
         content: &[u8],
     ) -> io::Result<Option<MTime>>;
-    /// Move to a vacant name. If a replacement is supplied, put it at
-    /// the old name only while that name is still vacant. Neither move
-    /// may fall back to checking the name and then overwriting it.
-    async fn move_aside(&self, path: &Path, aside: &Path, replacement: Option<&Path>)
-    -> Result<()>;
     /// Not every disk can do it.
     async fn change_places(&self, one: &Path, other: &Path) -> io::Result<()>;
     /// Writes over a file that is there, and flushes it to the disk.
@@ -760,25 +755,6 @@ impl RealFs {
     }
 }
 
-// SUZURI: run both moves together, even if the caller goes away.
-fn move_aside(
-    path: &Path,
-    aside: &Path,
-    replacement: Option<&Path>,
-    move_file: impl Fn(&Path, &Path) -> Result<()>,
-) -> Result<()> {
-    move_file(path, aside)?;
-    if let Some(replacement) = replacement
-        && let Err(error) = move_file(replacement, path)
-    {
-        if let Err(restore) = move_file(aside, path) {
-            log::error!("the previous file was left at {aside:?}: {restore:#}");
-        }
-        return Err(error);
-    }
-    Ok(())
-}
-
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn rename_without_replace(source: &Path, target: &Path) -> io::Result<()> {
     let source = path_to_c_string(source)?;
@@ -1251,25 +1227,6 @@ impl Fs for RealFs {
         let (path, content) = (path.to_owned(), content.to_owned());
         let like = like.map(Path::to_owned);
         smol::unblock(move || change_places::write_beside(&path, like.as_deref(), &content)).await
-    }
-
-    async fn move_aside(
-        &self,
-        path: &Path,
-        aside: &Path,
-        replacement: Option<&Path>,
-    ) -> Result<()> {
-        let (path, aside) = (path.to_owned(), aside.to_owned());
-        let replacement = replacement.map(Path::to_owned);
-        smol::unblock(move || {
-            move_aside(&path, &aside, replacement.as_deref(), |from, to| {
-                #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-                return Ok(rename_without_replace(from, to)?);
-                #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-                Err(io::Error::from(io::ErrorKind::Unsupported).into())
-            })
-        })
-        .await
     }
 
     async fn change_places(&self, one: &Path, other: &Path) -> io::Result<()> {
@@ -2224,76 +2181,6 @@ fn not_found(error: anyhow::Error) -> io::Error {
 
 #[cfg(feature = "test-support")]
 impl FakeFs {
-    fn rename_now(
-        &self,
-        old_path: PathBuf,
-        new_path: PathBuf,
-        options: RenameOptions,
-    ) -> Result<()> {
-        let mut state = self.state.lock();
-        let moved_entry = state.write_path(&old_path, |e| {
-            if let btree_map::Entry::Occupied(e) = e {
-                Ok(e.get().clone())
-            } else {
-                anyhow::bail!("path does not exist: {old_path:?}")
-            }
-        })?;
-
-        // POSIX `rename` succeeds without doing anything when both names resolve
-        // to the same file. Falling through would assign the entry onto itself
-        // and then remove it, destroying the file. The lookup above has already
-        // reported a missing source, so only an existing one reaches here.
-        if old_path == new_path {
-            return Ok(());
-        }
-
-        let mut moved = true;
-        state.write_path(&new_path, |e| {
-            match e {
-                btree_map::Entry::Occupied(mut e) => {
-                    if options.overwrite {
-                        *e.get_mut() = moved_entry;
-                    } else if options.ignore_if_exists {
-                        // `RealFs` reports success without moving anything here,
-                        // leaving the source in place. Removing it instead would
-                        // destroy a file the caller still expects to find.
-                        moved = false;
-                    } else {
-                        return Err(io::Error::new(
-                            io::ErrorKind::AlreadyExists,
-                            format!("path already exists: {new_path:?}"),
-                        )
-                        .into());
-                    }
-                }
-                btree_map::Entry::Vacant(e) => {
-                    e.insert(moved_entry);
-                }
-            }
-            Ok(())
-        })?;
-
-        if !moved {
-            return Ok(());
-        }
-
-        state
-            .write_path(&old_path, |e| {
-                if let btree_map::Entry::Occupied(e) = e {
-                    Ok(e.remove())
-                } else {
-                    unreachable!()
-                }
-            })
-            .unwrap();
-
-        state.emit_event([
-            (old_path, Some(PathEventKind::Removed)),
-            (new_path, Some(PathEventKind::Created)),
-        ]);
-        Ok(())
-    }
-
     /// We need to use something large enough for Windows and Unix to consider this a new file.
     /// https://doc.rust-lang.org/nightly/std/time/struct.SystemTime.html#platform-specific-behavior
     const SYSTEMTIME_INTERVAL: Duration = Duration::from_nanos(100);
@@ -3611,7 +3498,68 @@ impl Fs for FakeFs {
             }
         }
 
-        self.rename_now(old_path, new_path, options)
+        let mut state = self.state.lock();
+        let moved_entry = state.write_path(&old_path, |e| {
+            if let btree_map::Entry::Occupied(e) = e {
+                Ok(e.get().clone())
+            } else {
+                anyhow::bail!("path does not exist: {old_path:?}")
+            }
+        })?;
+
+        // POSIX `rename` succeeds without doing anything when both names resolve
+        // to the same file. Falling through would assign the entry onto itself
+        // and then remove it, destroying the file. The lookup above has already
+        // reported a missing source, so only an existing one reaches here.
+        if old_path == new_path {
+            return Ok(());
+        }
+
+        let mut moved = true;
+        state.write_path(&new_path, |e| {
+            match e {
+                btree_map::Entry::Occupied(mut e) => {
+                    if options.overwrite {
+                        *e.get_mut() = moved_entry;
+                    } else if options.ignore_if_exists {
+                        // `RealFs` reports success without moving anything here,
+                        // leaving the source in place. Removing it instead would
+                        // destroy a file the caller still expects to find.
+                        moved = false;
+                    } else {
+                        return Err(io::Error::new(
+                            io::ErrorKind::AlreadyExists,
+                            format!("path already exists: {new_path:?}"),
+                        )
+                        .into());
+                    }
+                }
+                btree_map::Entry::Vacant(e) => {
+                    e.insert(moved_entry);
+                }
+            }
+            Ok(())
+        })?;
+
+        if !moved {
+            return Ok(());
+        }
+
+        state
+            .write_path(&old_path, |e| {
+                if let btree_map::Entry::Occupied(e) = e {
+                    Ok(e.remove())
+                } else {
+                    unreachable!()
+                }
+            })
+            .unwrap();
+
+        state.emit_event([
+            (old_path, Some(PathEventKind::Removed)),
+            (new_path, Some(PathEventKind::Created)),
+        ]);
+        Ok(())
     }
 
     async fn copy_file(&self, source: &Path, target: &Path, options: CopyOptions) -> Result<()> {
@@ -3803,18 +3751,6 @@ impl Fs for FakeFs {
         let flushing_takes = self.state.lock().flushing_takes;
         self.executor.timer(flushing_takes).await;
         self.mtime_of(&path).map(Some)
-    }
-
-    async fn move_aside(
-        &self,
-        path: &Path,
-        aside: &Path,
-        replacement: Option<&Path>,
-    ) -> Result<()> {
-        self.simulate_random_delay().await;
-        move_aside(path, aside, replacement, |from, to| {
-            self.rename_now(normalize_path(from), normalize_path(to), Default::default())
-        })
     }
 
     async fn change_places(&self, one: &Path, other: &Path) -> io::Result<()> {

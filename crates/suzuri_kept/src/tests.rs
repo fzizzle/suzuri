@@ -161,23 +161,6 @@ async fn what_comes_right_before_writing_in_place_is_kept(cx: &mut TestAppContex
     panic!("more steps are needed");
 }
 
-#[gpui::test]
-async fn a_move_that_fails_does_not_replace_another_file(cx: &mut TestAppContext) {
-    let fs = disk(cx, OLD).await;
-    let aside = Path::new("/notes/aside");
-    let missing = Path::new("/notes/missing");
-    assert!(
-        fs.move_aside(NOTE.as_ref(), aside, Some(missing))
-            .await
-            .is_err()
-    );
-    assert_eq!(text_of(&fs, NOTE.as_ref()), OLD);
-    fs.write(aside, THEIRS.as_bytes()).await.unwrap();
-    assert!(fs.move_aside(NOTE.as_ref(), aside, None).await.is_err());
-    assert_eq!(text_of(&fs, NOTE.as_ref()), OLD);
-    assert_eq!(text_of(&fs, aside), THEIRS);
-}
-
 /// The old text need not fit the encoding that the note is to have from now on.
 #[gpui::test]
 async fn a_note_gets_another_encoding(cx: &mut TestAppContext) {

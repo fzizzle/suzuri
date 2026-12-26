@@ -423,3 +423,37 @@ async fn notes_safe_two_lists_in_the_second_file(cx: &mut TestAppContext) {
     assert_eq!(desk.second_file().await.as_deref(), Some(before));
     assert!(desk.is_shown("asked-notice"));
 }
+
+/// As on a network disk or a stick.
+#[gpui::test]
+async fn an_answer_is_kept_where_files_cannot_change_places(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let claude = StandIn::new(&mut desk);
+    desk.fs.set_cannot_change_places(true);
+    desk.have_answered(&claude);
+    desk.keys("enter");
+    assert_eq!(desk.is_kept(), (false, true));
+    let file = desk.second_file().await.expect("the second file");
+    assert_eq!(entries(&file).len(), 1);
+    desk.undo();
+    assert_eq!(desk.second_file().await.as_deref(), Some(NAMES));
+}
+
+/// Whatever else is there beside the note.
+#[gpui::test]
+async fn a_second_file_that_was_made_can_be_taken_back(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let claude = StandIn::new(&mut desk);
+    desk.fs
+        .remove_file(second_file(), Default::default())
+        .await
+        .expect("it goes");
+    let saved = second_file().with_added_extension("saved");
+    desk.fs.insert_file(&saved, b"Of another".to_vec()).await;
+    desk.have_answered(&claude);
+    desk.keys("enter");
+    assert!(desk.second_file().await.is_some());
+    desk.undo();
+    assert_eq!(desk.second_file().await, None);
+    assert_eq!(desk.fs.load(&saved).await.expect("it stays"), "Of another");
+}

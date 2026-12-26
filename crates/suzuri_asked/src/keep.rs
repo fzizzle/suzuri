@@ -1,8 +1,7 @@
 //! An answer of the agent that is kept: an entry of the list `asked` in the second
 //! file of the note. The note itself does not change.
 //!
-//! The file is written only while it is what was read, and in one go. What it has
-//! besides stays as it was.
+//! The file is written only while it is what was read. What it has besides stays as it was.
 
 use std::{
     io,
@@ -452,7 +451,7 @@ impl<E: Into<anyhow::Error>> From<E> for Problem {
     }
 }
 
-/// Writes a file that has `from` in it, in one go. `None` is no file.
+/// Writes a file that has `from` in it, in one go where the disk can do that. `None` is no file.
 async fn replace(
     file_system: &Arc<dyn Fs>,
     path: &Path,
@@ -473,7 +472,7 @@ async fn replace(
             .write_beside(&beside, None, to)
             .await?
             .ok_or_else(|| anyhow::anyhow!("cannot make a second file"))?;
-        let made = file_system.move_aside(&beside, path, None).await;
+        let made = file_system.rename(&beside, path, Default::default()).await;
         if made.is_err() {
             remove(file_system, &beside).await;
         }
@@ -488,8 +487,8 @@ async fn replace(
     let Some(to) = to else {
         // Undo of a creation. Check what actually left the name, and
         // never put it back over a third writer.
-        let aside = path.with_added_extension("saved");
-        file_system.move_aside(path, &aside, None).await?;
+        let aside = fs::path_beside(path, LIST);
+        file_system.rename(path, &aside, Default::default()).await?;
         if file_system
             .load(&aside)
             .await
@@ -497,24 +496,22 @@ async fn replace(
         {
             return Ok(file_system.remove_file(&aside, Default::default()).await?);
         }
-        file_system
-            .move_aside(&aside, path, None)
-            .await
-            .map_err(|_| Problem::Aside)?;
+        let back = file_system.rename(&aside, path, Default::default()).await;
+        if back.is_err() {
+            leave_beside(file_system, &aside, path).await;
+            return Err(Problem::Aside);
+        }
         return Err(Problem::Changed);
     };
     // A link stays one.
     let path = &file_system.canonicalize(path).await?;
     let beside = fs::path_beside(path, LIST);
-    file_system
+    let is_alike = file_system
         .write_beside(&beside, Some(path), to.as_bytes())
         .await?
-        .ok_or_else(|| anyhow::anyhow!("cannot safely replace the second file"))?;
-    if let Err(error) = file_system.change_places(&beside, path).await {
-        // Writing in place after a failed exchange would lose changes
-        // made while the new file was being flushed.
-        remove(file_system, &beside).await;
-        return Err(error.into());
+        .is_some();
+    if !is_alike || file_system.change_places(&beside, path).await.is_err() {
+        return write_in_place(file_system, path, &beside, from, to).await;
     }
     if file_system.load(&beside).await.is_ok_and(|old| old == from) {
         remove(file_system, &beside).await;
@@ -527,11 +524,46 @@ async fn replace(
         remove(file_system, &beside).await;
         return Err(Problem::Changed);
     }
-    file_system
-        .move_aside(&beside, &path.with_added_extension("saved"), None)
-        .await
-        .log_err();
+    leave_beside(file_system, &beside, path).await;
     Err(Problem::Aside)
+}
+
+/// Not every disk can exchange two files, and a file with a second name is to keep both.
+async fn write_in_place(
+    file_system: &Arc<dyn Fs>,
+    path: &Path,
+    beside: &Path,
+    from: &str,
+    to: &str,
+) -> Result<(), Problem> {
+    let written = file_system
+        .overwrite_if(path, from.as_bytes(), to.as_bytes())
+        .await;
+    let problem = match written {
+        Ok(Some(_)) => None,
+        Ok(None) => Some(Problem::Changed),
+        Err(error) => {
+            let is_as_before = file_system.load(path).await.is_ok_and(|now| now == from);
+            if !is_as_before && file_system.is_file(beside).await {
+                log::error!("the second file was written in part only: {error}");
+                leave_beside(file_system, beside, path).await;
+                return Err(Problem::Aside);
+            }
+            Some(error.into())
+        }
+    };
+    // In a folder that cannot be written in, there is none.
+    if file_system.is_file(beside).await {
+        remove(file_system, beside).await;
+    }
+    problem.map_or(Ok(()), Err)
+}
+
+/// Under a name that is seen.
+async fn leave_beside(file_system: &Arc<dyn Fs>, beside: &Path, path: &Path) {
+    let name = path.with_added_extension("saved");
+    let left = file_system.rename(beside, &name, Default::default()).await;
+    left.log_err();
 }
 
 async fn remove(file_system: &Arc<dyn Fs>, beside: &Path) {
