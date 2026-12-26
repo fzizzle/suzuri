@@ -300,3 +300,14 @@ async fn space_and_question_mark_mean_the_same_row_without_a_choice(cx: &mut Tes
         Some(question.row.trim_matches('$'))
     );
 }
+
+#[gpui::test]
+async fn tab_chooses_a_row_with_the_keys_of_the_tools(cx: &mut TestAppContext) {
+    let mut desk = Desk::open_with(cx, ROWS, NOTHING).await;
+    desk.keys("tab");
+    assert_eq!(desk.chosen().as_deref(), Some(r"k u &= F \\"));
+    desk.keys("? right left tab");
+    assert!(desk.stage().is_some());
+    desk.keys("escape escape shift-tab");
+    assert_eq!(desk.chosen().as_deref(), Some("c &= d"));
+}
