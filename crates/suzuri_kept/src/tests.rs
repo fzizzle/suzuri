@@ -719,30 +719,51 @@ mod on_disk {
     async fn what_one_save_costs(cx: &mut TestAppContext) {
         let disk = Disk::new(cx);
         let paragraph = "A sentence of the note, with $M = q L^2 / 8$ in it.\n\n";
-        let text = |round: usize| format!("Round {round}.\n\n{}", paragraph.repeat(1300));
-        let mut before = Vec::new();
-        let mut now = Vec::new();
-        for round in 1..100 {
-            let started = std::time::Instant::now();
-            let rope = text(round).as_str().into();
-            let saved = disk.fs.save(&disk.note(), &rope, LineEnding::Unix).await;
-            saved.unwrap();
-            before.push(started.elapsed());
-            let started = std::time::Instant::now();
-            let saved = disk
-                .save(&disk.note(), &text(round + 1), &text(round))
-                .await;
-            assert_eq!(saved.unwrap().kept, None);
-            now.push(started.elapsed());
-        }
-        for (name, mut times) in [("before", before), ("now", now)] {
-            times.sort();
-            println!(
-                "{} letters, {name}: half of them under {:?}, 95 of 100 under {:?}",
-                text(1).len(),
-                times[times.len() / 2],
-                times[times.len() * 95 / 100]
-            );
+        for (paragraphs, rounds) in [(1300, 100), (20_000, 20)] {
+            let text = |round: usize| format!("Round {round}.\n\n{}", paragraph.repeat(paragraphs));
+            let mut before = Vec::new();
+            let mut now = Vec::new();
+            let mut in_place = Vec::new();
+            let mut digest = Vec::new();
+            for round in 1..rounds {
+                let started = std::time::Instant::now();
+                let rope = text(round).as_str().into();
+                let saved = disk.fs.save(&disk.note(), &rope, LineEnding::Unix).await;
+                saved.unwrap();
+                before.push(started.elapsed());
+
+                let (old, new) = (text(round), text(round + 1));
+                let started = std::time::Instant::now();
+                let saved = disk.save(&disk.note(), &new, &old).await;
+                now.push(started.elapsed());
+                assert_eq!(saved.unwrap().kept, None);
+
+                let second_name = disk.folder.path().join("a second name");
+                std::fs::hard_link(disk.note(), &second_name).unwrap();
+                let started = std::time::Instant::now();
+                let saved = disk.save(&disk.note(), &old, &new).await;
+                in_place.push(started.elapsed());
+                assert_eq!(saved.unwrap().kept, None);
+                std::fs::remove_file(&second_name).unwrap();
+
+                let started = std::time::Instant::now();
+                assert_ne!(base_digest(&old), base_digest(&new));
+                digest.push(started.elapsed());
+            }
+            for (name, mut times) in [
+                ("as it was once", before),
+                ("a save", now),
+                ("a save in place", in_place),
+                ("two digests", digest),
+            ] {
+                times.sort();
+                println!(
+                    "{} letters, {name}: half of them under {:?}, 95 of 100 under {:?}",
+                    text(1).len(),
+                    times[times.len() / 2],
+                    times[times.len() * 95 / 100]
+                );
+            }
         }
     }
 
