@@ -116,7 +116,7 @@ impl Editor {
     /// The selections of a page that are only cursors. One in the source of a widget would show
     /// as all of the widget being selected.
     pub(crate) fn cursors_hidden_on_page(&self) -> Vec<usize> {
-        if !self.is_page() {
+        if !self.is_page() || self.selections.line_mode() {
             return Vec::new();
         }
         self.selections

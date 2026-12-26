@@ -64,6 +64,8 @@ struct NotePlace {
     /// The other end of what is selected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     selected_from: Option<Spot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    selection_digest: Option<String>,
     #[serde(flatten)]
     marks: PageMarks,
 }
@@ -510,6 +512,24 @@ impl Editor {
         cx.emit(EditorEvent::NotePlaceOpened);
     }
 
+    // The lines around both ends can still be there even after a rewrite in between.
+    // The next keystroke must not replace words the student never selected.
+    fn selection_digest(
+        &self,
+        head: Point,
+        tail: Point,
+        text: &MultiBufferSnapshot,
+        cx: &App,
+    ) -> Option<String> {
+        if head == tail || !suzuri_kept::is_markdown(self.path_of_marks(cx)?.as_ref()) {
+            return None;
+        }
+        let selected = text
+            .text_for_range(head.min(tail)..head.max(tail))
+            .collect::<String>();
+        Some(suzuri_kept::base_digest(&selected))
+    }
+
     /// Puts the cursor and the page where `place` says, as far as its lines can still be found.
     fn go_to_place(&mut self, place: &NotePlace, window: &mut Window, cx: &mut Context<Self>) {
         let map = self.display_snapshot(cx);
@@ -519,6 +539,7 @@ impl Editor {
             .selected_from
             .as_ref()
             .and_then(|spot| spot.find(text))
+            .filter(|tail| place.selection_digest == self.selection_digest(head, *tail, text, cx))
             .unwrap_or(head);
         let is_selected = self
             .selections
@@ -610,6 +631,7 @@ impl Editor {
             }),
             cursor: Spot::new(head, text),
             selected_from: (head != tail).then(|| Spot::new(tail, text)),
+            selection_digest: self.selection_digest(head, tail, text, cx),
             marks: self.page_marks(cx).unwrap_or_default(),
         }
     }
@@ -1039,6 +1061,7 @@ impl Editor {
                 top,
                 cursor: Spot::new(cursor, text),
                 selected_from: None,
+                selection_digest: None,
                 marks,
             };
         }
@@ -1046,6 +1069,7 @@ impl Editor {
             top,
             cursor: Spot::new(head, text),
             selected_from: (head != tail).then(|| Spot::new(tail, text)),
+            selection_digest: self.selection_digest(head, tail, text, cx),
             marks,
         }
     }

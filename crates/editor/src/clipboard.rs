@@ -604,6 +604,13 @@ impl Editor {
     }
 
     fn do_copy(&self, strip_leading_indents: bool, cx: &mut Context<Self>) {
+        // SUZURI: A drag can still be in progress, and a whole line or drawing
+        // can extend under the sheet. Limit the copy after expanding it.
+        let limit = self
+            .addons
+            .values()
+            .filter_map(|addon| addon.copy_limit(self, cx))
+            .min();
         let selections = self.selections.all::<Point>(&self.display_snapshot(cx));
         let buffer = self.buffer.read(cx).read(cx);
         let mut text = String::new();
@@ -627,6 +634,16 @@ impl Editor {
                     // Copy to the end of the line and add a newline afterwards.
                     end = Point::new(end.row, buffer.line_len(MultiBufferRow(end.row)));
                     add_trailing_newline = true;
+                }
+            }
+
+            if let Some(limit) = limit {
+                if start >= limit {
+                    continue;
+                }
+                if end > limit {
+                    end = limit;
+                    add_trailing_newline = false;
                 }
             }
 
@@ -698,10 +715,12 @@ impl Editor {
             ));
         }
 
-        cx.write_to_clipboard(ClipboardItem::new_string_with_json_metadata(
-            text,
-            clipboard_selections,
-        ));
+        if !clipboard_selections.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string_with_json_metadata(
+                text,
+                clipboard_selections,
+            ));
+        }
     }
 }
 
