@@ -1,0 +1,391 @@
+//! Every key in a note, with all that the app lays over one. A listener that takes a key and does
+//! nothing with it keeps it from what lies under it, and nobody sees why.
+
+use std::{cell::RefCell, collections::BTreeSet, ops::Range, rc::Rc};
+
+use gpui::{Action, ClipboardItem, Focusable as _, Keystroke, WeakEntity};
+use markdown_live_preview::{covered_from, reading::ToggleReadingMode};
+use multi_buffer::ToOffset as _;
+
+use super::{arrivals::Desk, *};
+
+const KEYS: &[&str] = &[
+    "tab",
+    "shift-tab",
+    "enter",
+    "space",
+    "escape",
+    "backspace",
+    "delete",
+    "left",
+    "right",
+    "up",
+    "down",
+    "home",
+    "end",
+    "pageup",
+    "pagedown",
+    "ctrl-home",
+    "ctrl-end",
+    "ctrl-z",
+    "ctrl-y",
+    "ctrl-a",
+    "ctrl-c",
+    "ctrl-x",
+    "ctrl-v",
+    "ctrl-f",
+];
+
+/// All editors, also those of a cell or of a field.
+#[derive(Clone, Default)]
+struct Editors(Rc<RefCell<Vec<WeakEntity<Editor>>>>);
+
+impl Global for Editors {}
+
+/// In the order of the app, or only what a note is without us.
+fn init(is_plain: bool, cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let settings = SettingsStore::test(cx);
+        cx.set_global(settings);
+        cx.set_global(db::AppDatabase::test_new());
+        theme_settings::init(theme::LoadThemes::JustBase, cx);
+        let editors = Editors::default();
+        cx.set_global(editors.clone());
+        cx.observe_new(move |_: &mut Editor, _, cx| {
+            editors.0.borrow_mut().push(cx.weak_entity());
+        })
+        .detach();
+        command_palette_hooks::init(cx);
+        editor::init(cx);
+        search::init(cx);
+        cx.set_global(Keepers::default());
+        if !is_plain {
+            markdown_live_preview::init(cx);
+            markdown_export::init(cx);
+            markdown_writing::init(cx);
+            watch_notes(cx);
+            suzuri_line::init(cx);
+            suzuri_lines::init(cx);
+            suzuri_recent_files::init(cx);
+            suzuri_voice_ui::init(cx);
+            suzuri_stand::init(cx);
+            suzuri_clock::init(cx);
+            suzuri_study::init(cx);
+            suzuri_evening::init(cx);
+            suzuri_paper::init(cx);
+            suzuri_lamp::init(cx);
+            suzuri_asked::init(cx);
+        }
+        assets::Assets.load_test_fonts(cx);
+        let keymap = settings::DEFAULT_KEYMAP_PATH;
+        let keys = settings::KeymapFile::load_asset_allow_partial_failure(keymap, cx);
+        cx.bind_keys(keys.unwrap());
+        SettingsStore::update_global(cx, |store, cx| {
+            let settings = r#"{
+                "git": { "git_gutter": "hide" },
+                "gutter": { "line_numbers": false, "folds": false, "runnables": false },
+                "autosave": "off",
+                "tab_size": 2
+            }"#;
+            store.set_user_settings(settings, cx).result().unwrap();
+        });
+    });
+}
+
+/// A note alone in a window, with something in the clipboard and a search bar to be opened.
+async fn open(note: &str, cx: &mut TestAppContext) -> Desk {
+    let fs = FakeFs::new(cx.executor());
+    let files = json!({ "note.md": note, "note.study": r#"{"study": 1}"# });
+    fs.insert_tree(path!("/notes"), files).await;
+    let mut desk = Desk::undrawn(fs, path!("/notes"), "note.md", cx).await;
+    desk.pause(100);
+    desk.workspace
+        .update_in(&mut desk.cx, |workspace, window, cx| {
+            let search_bar = cx.new(|cx| search::BufferSearchBar::new(None, window, cx));
+            let toolbar = workspace.active_pane().read(cx).toolbar().clone();
+            toolbar.update(cx, |toolbar, cx| toolbar.add_item(search_bar, window, cx));
+        });
+    desk.cx.update(|window, cx| {
+        window.activate_window();
+        cx.write_to_clipboard(ClipboardItem::new_string("pasted".into()));
+    });
+    desk.pause(300);
+    desk
+}
+
+/// What a key can change.
+#[derive(Clone, Debug, PartialEq)]
+struct Seen {
+    text: String,
+    selections: Vec<Range<usize>>,
+    /// In rows, to a tenth.
+    scroll: i64,
+    clipboard: Option<String>,
+    /// The text and the cursor of a field that has the keys.
+    field: Option<(String, Vec<Range<usize>>)>,
+    covered: Option<u32>,
+    /// What has the keys, and in which ways it is used.
+    contexts: BTreeSet<String>,
+}
+
+fn text_and_selections(
+    editor: &Entity<Editor>,
+    cx: &mut VisualTestContext,
+) -> (String, Vec<Range<usize>>) {
+    editor.update(cx, |editor, cx| {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let selections = editor.selections.disjoint_anchors_arc();
+        let offsets = selections.iter().map(|selection| {
+            selection.start.to_offset(&snapshot).0..selection.end.to_offset(&snapshot).0
+        });
+        (snapshot.text(), offsets.collect())
+    })
+}
+
+impl Desk {
+    fn look(&mut self) -> Seen {
+        self.pause(150);
+        let (text, selections) = text_and_selections(&self.editor.clone(), &mut self.cx);
+        let scroll = self
+            .editor
+            .update(&mut self.cx, |editor, cx| editor.scroll_position(cx).y);
+        let scroll = (scroll * 10.).round() as i64;
+        let covered = self
+            .editor
+            .update(&mut self.cx, |editor, cx| covered_from(editor, cx))
+            .map(|covered| covered.row);
+        let note = self.editor.clone();
+        let editors = self.cx.update(|_, cx| cx.global::<Editors>().clone());
+        let editors = editors
+            .0
+            .borrow()
+            .iter()
+            .filter_map(WeakEntity::upgrade)
+            .collect::<Vec<_>>();
+        let field = editors.into_iter().find(|editor| {
+            *editor != note
+                && self
+                    .cx
+                    .update(|window, cx| editor.focus_handle(cx).is_focused(window))
+        });
+        let field = field.map(|field| text_and_selections(&field, &mut self.cx));
+        let (contexts, clipboard) = self.cx.update(|window, cx| {
+            let contexts = window.context_stack();
+            let contexts = contexts.iter().map(|context| format!("{context:?}"));
+            let words = contexts
+                .flat_map(|context| context.split(' ').map(str::to_string).collect::<Vec<_>>());
+            let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
+            (words.collect(), clipboard)
+        });
+        Seen {
+            text,
+            selections,
+            scroll,
+            clipboard,
+            field,
+            contexts,
+            covered,
+        }
+    }
+
+    fn one_key(&mut self, key: &'static str) {
+        let keystroke = Keystroke::parse(key).unwrap();
+        self.cx
+            .update(|window, cx| window.dispatch_keystroke(keystroke, cx));
+    }
+
+    fn select(&mut self, ranges: &[Range<usize>]) {
+        self.editor.update_in(&mut self.cx, |editor, window, cx| {
+            window.focus(&editor.focus_handle(cx), cx);
+            let ranges = ranges
+                .iter()
+                .map(|range| MultiBufferOffset(range.start)..MultiBufferOffset(range.end));
+            let effects = SelectionEffects::scroll(Autoscroll::center());
+            editor.change_selections(effects, window, cx, |selections| {
+                selections.select_ranges(ranges)
+            });
+        });
+        self.pause(100);
+    }
+
+    /// The note as it was, for the next key.
+    fn start_again(&mut self, note: &str, ranges: &[Range<usize>]) {
+        self.editor.update_in(&mut self.cx, |editor, window, cx| {
+            if editor.text(cx) != note {
+                editor.set_text(note, window, cx);
+            }
+            editor.finalize_last_transaction(cx);
+            cx.write_to_clipboard(ClipboardItem::new_string("pasted".into()));
+        });
+        self.select(ranges);
+    }
+
+    /// Fewer frames than a screen has, since there are many keys.
+    fn pause(&mut self, milliseconds: u64) {
+        for _ in 0..milliseconds / 50 {
+            self.frame();
+            self.cx.executor().advance_clock(Duration::from_millis(50));
+        }
+        self.frame();
+    }
+
+    fn does(&mut self, action: impl Action) {
+        self.cx.dispatch_action(action);
+        self.pause(600);
+    }
+}
+
+const PROSE: &str =
+    "First line of words here.\nSecond line.\n\n- item one\n- item two\n- \n\nBefore the end.\n";
+
+/// The same place in a note without all this, and in one of the app.
+struct Pair {
+    plain: TestAppContext,
+    ours: TestAppContext,
+    note: String,
+    is_drawn: bool,
+    is_waiting: bool,
+}
+
+impl Pair {
+    fn new(
+        plain: &TestAppContext,
+        ours: &TestAppContext,
+        is_drawn: bool,
+        is_waiting: bool,
+    ) -> Self {
+        let mut pair = Self {
+            plain: plain.clone(),
+            ours: ours.clone(),
+            note: format!("{PROSE}{}", many_lines()),
+            is_drawn,
+            is_waiting,
+        };
+        init(true, &mut pair.plain);
+        init(false, &mut pair.ours);
+        pair
+    }
+
+    async fn open(&mut self) -> [Desk; 2] {
+        let mut plain = open(&self.note, &mut self.plain).await;
+        let mut ours = open(&self.note, &mut self.ours).await;
+        if self.is_waiting {
+            write(&plain.editor, "word", "ward", &mut plain.cx);
+            write(&ours.editor, "word", "ward", &mut ours.cx);
+            ours.comes_in(&self.note.replace("word", "wort")).await;
+            wait(SETTLED, &ours.cx);
+            assert_ne!(ours.asks(), Default::default());
+        }
+        if !self.is_drawn {
+            ours.does(markdown_live_preview::ToggleLivePreview);
+        }
+        [plain, ours]
+    }
+
+    async fn compare(&mut self, places: &[Vec<Range<usize>>]) {
+        let mut desks = self.open().await;
+        let mut said = Vec::new();
+        for place in places {
+            for key in KEYS {
+                let [plain, ours] = [0, 1].map(|index| {
+                    let desk = &mut desks[index];
+                    if self.is_waiting {
+                        desk.select(place);
+                    } else {
+                        desk.start_again(&self.note, place);
+                    }
+                    if matches!(*key, "ctrl-z" | "ctrl-y") {
+                        desk.one_key("a");
+                    }
+                    if *key == "ctrl-y" {
+                        desk.one_key("ctrl-z");
+                    }
+                    let before = desk.look();
+                    desk.one_key(key);
+                    (before, desk.look())
+                });
+                // Our pages are turned by what shows of them, and the question takes a row. So the
+                // cursor comes to another place.
+                let is_same = if key.starts_with("page") && (self.is_drawn || self.is_waiting) {
+                    let moves = |(before, after): &(Seen, Seen)| before != after;
+                    !moves(&plain) || moves(&ours)
+                } else {
+                    let seen = |seen: &Seen| {
+                        let Seen {
+                            text,
+                            selections,
+                            clipboard,
+                            field,
+                            ..
+                        } = seen.clone();
+                        (text, selections, clipboard, field)
+                    };
+                    seen(&plain.1) == seen(&ours.1)
+                };
+                if !is_same {
+                    said.push(format!(
+                        "{key} at {place:?}: {:?}, not {:?}",
+                        ours.1.selections, plain.1.selections
+                    ));
+                }
+                if self.is_waiting && plain.0.text != plain.1.text {
+                    for desk in &mut desks {
+                        desk.cx.update(|window, _| window.remove_window());
+                    }
+                    desks = self.open().await;
+                }
+            }
+        }
+        assert!(said.is_empty(), "{said:#?}");
+    }
+}
+
+fn many_lines() -> String {
+    (10..70)
+        .map(|number| format!("Line {number} says something.\n"))
+        .collect()
+}
+
+async fn each_key_does_what_it_does_without_us(
+    is_drawn: bool,
+    plain: &mut TestAppContext,
+    ours: &mut TestAppContext,
+) {
+    let mut pair = Pair::new(plain, ours, is_drawn, false);
+    let item = pair.note.find("item two").unwrap();
+    let middle = pair.note.find("Line 40").unwrap() + 3;
+    let end = pair.note.len();
+    pair.compare(&[
+        vec![0..0],
+        vec![6..32],
+        vec![item..item],
+        vec![item + 11..item + 11],
+        vec![8..8, middle..middle],
+        vec![end..end],
+    ])
+    .await;
+}
+
+#[gpui::test]
+async fn each_key_writes_in_the_drawn_note(plain: &mut TestAppContext, ours: &mut TestAppContext) {
+    each_key_does_what_it_does_without_us(true, plain, ours).await;
+}
+
+#[gpui::test]
+async fn each_key_writes_in_the_source(plain: &mut TestAppContext, ours: &mut TestAppContext) {
+    each_key_does_what_it_does_without_us(false, plain, ours).await;
+}
+
+/// The question is above the lines that these keys are pressed in.
+#[gpui::test]
+async fn each_key_writes_while_two_versions_wait(
+    plain: &mut TestAppContext,
+    ours: &mut TestAppContext,
+) {
+    for is_drawn in [false, true] {
+        let mut pair = Pair::new(plain, ours, is_drawn, true);
+        let middle = pair.note.find("Line 40").unwrap() + 3;
+        let below = middle + 60;
+        pair.compare(&[vec![middle..middle, below..below]]).await;
+    }
+}
