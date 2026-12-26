@@ -1,7 +1,7 @@
 //! A formula read as the tool that writes the second file reads it: cut into
 //! tokens and rows, with the marks `@name{…}` of a copy taken apart.
 
-use std::{borrow::Cow, collections::HashMap, collections::VecDeque};
+use std::{borrow::Cow, collections::HashMap, collections::VecDeque, ops::Range};
 
 /// Signs that say two sides are related.
 const RELATIONS: &[&str] = &[
@@ -248,12 +248,46 @@ impl<'a> TexRow<'a> {
             let transpose = text == "T"
                 && before > 0
                 && self.text(before - 1) == "^"
-                && self.text(first + 1) == "}";
+                && self.text(first + 1) == "}"
+                && !self.is_number(self.tokens[before - 1].head..before - 1);
             if bare || transpose {
                 return false;
             }
         }
         true
+    }
+
+    /// Whether a piece is `e`, a number, or a bracket with one, as in `(1 + r)`. A matrix is not.
+    fn is_number(&self, piece: Range<usize>) -> bool {
+        let mut signs = piece.clone();
+        self.text(piece.start) == "e" && piece.len() == 1
+            || signs.any(|at| {
+                let is_index = at > 0 && matches!(self.text(at - 1), "{" | "_");
+                !is_index
+                    && self
+                        .text(at)
+                        .starts_with(|sign: char| sign.is_ascii_digit())
+            })
+    }
+
+    /// Whether a `d` with a power begins a derivative: something like `dx` is below it then.
+    /// Otherwise it is a diameter.
+    fn is_over_change(&self, change: usize) -> bool {
+        let depth = self.depth(change);
+        let below = (change + 1..self.tokens.len()).find_map(|at| {
+            if self.depth(at) < depth {
+                let is_fraction = self.text(at) == "}" && self.text(at + 1) == "{";
+                return Some(is_fraction.then_some(at + 2));
+            }
+            (self.depth(at) == depth && self.text(at) == "/").then_some(Some(at + 1))
+        });
+        below.flatten().is_some_and(|below| {
+            let along = self.text(below + 1);
+            self.text(below) == "d"
+                && !JOINTS.contains(&along)
+                && !RELATIONS.contains(&along)
+                && along.starts_with(|sign: char| sign == '\\' || sign.is_alphabetic())
+        })
     }
 
     /// The order of a derivative belongs to the differential. Both d^2 and d^{2} have
@@ -271,8 +305,11 @@ impl<'a> TexRow<'a> {
             at = open - 2;
         }
         let sign = self.text(at);
+        // With a power the others are mostly a deflection, a thickness or an operator.
+        let is_change = CHANGING.contains(&sign)
+            && (at == before || sign == r"\partial" || sign == "d" && self.is_over_change(at));
         // A text command and its power are read as one token.
-        CHANGING.contains(&sign)
+        is_change
             || sign
                 .strip_prefix(r"\text")
                 .is_some_and(|body| body.trim_start().starts_with("{d}"))
