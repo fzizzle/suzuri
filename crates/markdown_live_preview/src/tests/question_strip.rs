@@ -2191,3 +2191,12 @@ fn test_top_exercise_keeps_parts_after_a_solution_subheading() {
     );
     assert_eq!(question_for(text, &found, "Conduction."), None);
 }
+
+#[test]
+fn test_top_exercise_stops_after_a_flat_solution_and_check() {
+    let text = "# Exercise 1\n\n> [!question] Task\n> Find the mass.\n\n# Solution\n\nWeigh it.\n\n# Check\n\nCheck it.\n\n# Heat transfer\n\nConduction.\n";
+    let found = questions(text);
+    assert!(question_for(text, &found, "Weigh it.").is_some());
+    assert!(question_for(text, &found, "Check it.").is_some());
+    assert_eq!(question_for(text, &found, "Conduction."), None);
+}

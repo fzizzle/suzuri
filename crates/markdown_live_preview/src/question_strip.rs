@@ -1418,8 +1418,7 @@ fn candidates(text: &str, headings: &[Heading], callouts: Vec<QuestionCallout>) 
 }
 
 /// Where another part of the note begins after an exercise with a title of the highest level, which
-/// no heading above it ends. The work on it is then under deeper headings. Without those it can be
-/// under more headings of that level, as everywhere.
+/// no heading above it ends. Its solution and named parts can use that same level.
 fn end_of_top_exercise(text: &str, candidate: &Candidate, headings: &[Heading]) -> Option<usize> {
     if candidate.last_level > 0 {
         return None;
@@ -1431,22 +1430,23 @@ fn end_of_top_exercise(text: &str, candidate: &Candidate, headings: &[Heading]) 
     let is_under_title = headings
         .iter()
         .any(|heading| heading.level == 1 && heading.start <= candidate.source.start);
-    let mut after = headings
-        .iter()
-        .skip_while(|heading| heading.start < candidate.source.end)
-        .peekable();
-    let first = after.peek()?;
-    // A heading immediately after the question can itself begin the work.
-    if !is_under_title
-        || first.level == 1 && text[candidate.source.end..first.start].trim().is_empty()
-    {
+    if !is_under_title {
         return None;
     }
+    let after = headings
+        .iter()
+        .skip_while(|heading| heading.start < candidate.source.end);
     let mut part_level = None;
-    for heading in after {
+    for (index, heading) in after.enumerate() {
         let part = names_part(heading);
+        // The first heading can introduce the work. Later ones must still belong to it.
         if heading.level == 1
+            && !(index == 0 && text[candidate.source.end..heading.start].trim().is_empty())
             && !names_solution(heading.title)
+            && !matches!(
+                fold(heading.title).as_str(),
+                "check" | "summary" | "verification" | "bilan"
+            )
             && !(part && part_level.is_none_or(|level| level == 1))
         {
             return Some(heading.start);
