@@ -84,6 +84,17 @@ impl Desk {
     }
 
     async fn open_in(fs: Arc<FakeFs>, folder: &str, file: &str, cx: &mut TestAppContext) -> Self {
+        let mut desk = Self::undrawn(fs, folder, file, cx).await;
+        desk.frames(1000);
+        desk
+    }
+
+    pub async fn undrawn(
+        fs: Arc<FakeFs>,
+        folder: &str,
+        file: &str,
+        cx: &mut TestAppContext,
+    ) -> Self {
         let (workspace, editor, mut cx) = open_window(fs.clone(), folder.as_ref(), file, cx).await;
         let mut languages = Vec::new();
         for (name, grammar) in [
@@ -112,7 +123,6 @@ impl Desk {
             cx,
         };
         desk.cx.simulate_resize(size(px(1320.), px(800.)));
-        desk.frames(1000);
         desk
     }
 
