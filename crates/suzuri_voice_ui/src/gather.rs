@@ -1151,4 +1151,19 @@ mod tests {
         assert_eq!(source.linked.len(), 1);
         assert_eq!(source.linked[0].text.trim(), "new words");
     }
+
+    #[gpui::test]
+    async fn removing_a_comment_does_not_make_a_figure(cx: &mut TestAppContext) {
+        let mut vault = Vault::open(
+            cx,
+            &[
+                ("Beam.md", b"!%%not an embed%%[[plot.png]]"),
+                ("plot.png", &png(5, 5)),
+            ],
+            "Beam.md",
+        )
+        .await;
+        let source = vault.gather().await;
+        assert!(source.figures.is_empty(), "{source:?}");
+    }
 }

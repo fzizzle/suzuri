@@ -64,7 +64,13 @@ pub fn talk_changes(text: &str) -> Vec<Change> {
 /// For local file lookup only. A comment or code block must not introduce
 /// a linked note or a picture into the message.
 pub fn for_local_lookup(text: &str) -> String {
-    keeping_lines(text, &changes_for_talk(text, Links::Keep))
+    let mut changes = changes_for_talk(text, Links::Keep);
+    // Keep the marks either side of a comment apart. Joining a lone
+    // exclamation mark to a link could attach a picture.
+    for (_, instead) in &mut changes {
+        instead.push(' ');
+    }
+    keeping_lines(text, &changes)
 }
 
 fn changes_for_talk(text: &str, links: Links) -> Vec<Change> {
