@@ -1209,3 +1209,76 @@ fn an_edited_line_stays_with_its_exercise_when_another_one_reads_as_it_did() {
     let below = format!("A word before.\n\n{text}");
     assert_eq!(place_of(&below, &question), Some((4, true)));
 }
+
+/// What was typed is there again after a click beside the box, on its own line only. Escape and
+/// Enter are done with it.
+#[gpui::test]
+async fn typed_words_outlast_a_click_beside_the_box(cx: &mut TestAppContext) {
+    use super::reading_behaviour::{frames, press as keys};
+    fn typed(vault: &mut Vault<'_>) -> String {
+        vault.cx.update(|_, cx| {
+            let workspace = vault.editor.read(cx).workspace().expect("a workspace");
+            let question = workspace
+                .read(cx)
+                .active_modal::<crate::ask_again::QuestionBox>(cx);
+            question.expect("the box").read(cx).input.read(cx).text(cx)
+        })
+    }
+    fn click_beside(vault: &mut Vault<'_>) {
+        let field = vault.cx.debug_bounds(BOX).expect("the box");
+        let beside = field.bottom_right() + gpui::point(px(40.), px(40.));
+        vault.cx.simulate_click(beside, gpui::Modifiers::default());
+        frames(vault);
+        assert_eq!(vault.cx.debug_bounds(BOX), None);
+    }
+    let mut vault = open_reading("Above it.\n\nHere $x = 2$ is.\n\nBelow $b = 3$ is.\n", cx).await;
+    choose("x = 2", &mut vault);
+    keys(&mut vault, "shift-f7");
+    vault.cx.simulate_input("Why is it");
+    click_beside(&mut vault);
+
+    choose("b = 3", &mut vault);
+    keys(&mut vault, "shift-f7");
+    assert_eq!(typed(&mut vault), "", "another line");
+    click_beside(&mut vault);
+
+    choose("x = 2", &mut vault);
+    keys(&mut vault, "shift-f7");
+    assert_eq!(typed(&mut vault), "Why is it");
+    vault.cx.simulate_input(" here?");
+    assert_eq!(typed(&mut vault), "Why is it here?", "one goes on writing");
+    keys(&mut vault, "escape");
+    choose("x = 2", &mut vault);
+    keys(&mut vault, "shift-f7");
+    assert_eq!(typed(&mut vault), "", "Escape gives it up");
+
+    vault.cx.simulate_input("Why?");
+    keys(&mut vault, "enter");
+    keys(&mut vault, "shift-f7");
+    assert_eq!(typed(&mut vault), "Why?", "it was saved");
+    vault.cx.simulate_input("How?");
+    click_beside(&mut vault);
+    choose("x = 2", &mut vault);
+    keys(&mut vault, "shift-f7");
+    assert_eq!(typed(&mut vault), "How?", "newer than what was saved");
+}
+
+/// A picture of a formula ends right where its lowest sign does.
+#[gpui::test]
+async fn the_box_keeps_away_from_the_foot_of_a_formula(cx: &mut TestAppContext) {
+    let note = "Above it.\n\n$$y = \\frac{4}{5}$$\n\nBelow it.\n";
+    let mut vault = open_reading(note, cx).await;
+    choose("frac", &mut vault);
+    super::reading_behaviour::press(&mut vault, "shift-f7");
+    let field = vault.cx.debug_bounds(BOX).expect("a box");
+    let editor = vault.editor.clone();
+    let formula = vault
+        .cx
+        .update(|_, cx| crate::formulas_on_page(&editor, cx)[0].picture);
+    assert!(
+        field.top() >= formula.bottom() + px(6.),
+        "{field:?} under {formula:?}"
+    );
+    let next = drawn_line("Below it", &mut vault);
+    assert!(field.bottom() < next.start);
+}

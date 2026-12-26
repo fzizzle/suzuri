@@ -77,9 +77,10 @@ pub use note_files::{LinkedFile, find_linked_file, find_picture_of};
 pub use other_views::{NoteCovers, note_is_covered, note_path};
 pub use page::{
     BookStep, FigureOnPage, FormulaOnPage, TextOnPage, Thing, ThingKind, TintedBox, book_step,
-    bounds_of, drawn_end, drawn_in, evening_line, evening_line_at, evening_line_bounds,
-    figures_on_page, formulas_on_page, line_cut_at, page_in_sight, text_on_page, thing_at,
-    thing_containing, thing_nearest, thing_of_attention, things_on_page, tinted_boxes,
+    bounds_of, drawn_end, drawn_in, evening_line, evening_line_as_drawn, evening_line_at,
+    evening_line_bounds, figures_on_page, formulas_on_page, line_cut_at, page_in_sight,
+    text_on_page, thing_at, thing_containing, thing_nearest, thing_of_attention, things_on_page,
+    tinted_boxes,
 };
 pub use page_layer::{
     FootHeight, LayerElements, LayerOwner, LitFormula, PageLayer, RowLine, SheetToast, TextColumn,
