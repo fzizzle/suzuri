@@ -8655,6 +8655,7 @@ fn render_table_block(
 ) -> RenderBlock {
     let known_columns = reading::table::KnownColumns::default();
     let writing_columns = WritingTableColumns::default();
+    let across = table_scroll::Across::default();
     Arc::new(move |block_cx| {
         let look = Look::of_weak(&editor, block_cx.app);
         let measures = look.is_reading().then(|| Measures::new(block_cx.app));
@@ -8867,6 +8868,10 @@ fn render_table_block(
                 active_column = Some((column_index, is_header, text));
             }
         }
+        let editing = active_column
+            .as_ref()
+            .zip(active_editor.as_ref())
+            .map(|((column, _, _), cell)| (*column, cell.entity_id()));
         let mut column_widths = match &measures {
             None => {
                 let measured = writing_columns.get(
@@ -9736,20 +9741,19 @@ fn render_table_block(
             .child(
                 h_flex()
                     .items_stretch()
-                    .child(
-                        div()
-                            .id(ElementId::from(block_cx.block_id))
-                            .debug_selector(|| "mdlp-table-scroll".into())
-                            .max_w(handle_width + room.width)
-                            .overflow_x_scroll()
-                            // Without this, GPUI turns a vertical wheel
-                            // delta into horizontal scrolling because the
-                            // container has no vertical overflow, so
-                            // scrolling the document past a wide table
-                            // swept the table sideways (#137).
-                            .restrict_scroll_to_axis()
-                            .child(grid),
-                    )
+                    .child(across.view(
+                        grid,
+                        block_cx.block_id.into(),
+                        handle_width + room.width.min(table_width),
+                        grid_width,
+                        editing.and_then(|(column, id)| {
+                            let width = *column_widths.get(column)?;
+                            let left =
+                                handle_width + column_widths[..column].iter().sum::<Pixels>();
+                            Some((id, left..left + width))
+                        }),
+                        reading::page::background(&editor, block_cx.app),
+                    ))
                     .when(editable, |this| {
                         this.child(
                             v_flex()
@@ -16530,6 +16534,7 @@ mod sheet;
 mod spaces;
 mod still_page;
 mod svg_block;
+mod table_scroll;
 mod title_press;
 
 #[cfg(test)]

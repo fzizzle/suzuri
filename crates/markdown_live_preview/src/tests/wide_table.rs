@@ -1,0 +1,148 @@
+//! A table that cannot fit on the page even with its cells wrapped.
+use super::column::{bounds, draw, open, toggle_reading};
+use super::note_files::Vault;
+use super::*;
+use gpui::{ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point, px, size};
+
+const NOTE: &str = "Observations\n\n\
+| Northbound | Southbound | Westbound | Eastbound | Clockwise | Anticlockwise |\n\
+| --- | --- | --- | --- | --- | --- |\n\
+| one | two | three | four | five | six |\n\nEnd\n";
+
+fn narrow(vault: &mut Vault) {
+    vault.cx.simulate_resize(size(px(460.), px(900.)));
+    draw(vault);
+}
+
+fn unchanged(vault: &mut Vault, note: &str) {
+    let text = vault
+        .editor
+        .read_with(vault.cx, |editor, cx| editor.text(cx));
+    assert_eq!(text, note);
+    assert_eq!(
+        std::fs::read_to_string(vault.folder.join("Note.md")).expect("file"),
+        note
+    );
+}
+
+fn scroll(vault: &mut Vault, delta: ScrollDelta, shift: bool) {
+    let at = bounds(vault, "mdlp-table-scroll").center();
+    let modifiers = Modifiers {
+        shift,
+        ..Modifiers::none()
+    };
+    vault.cx.simulate_mouse_move(at, None, modifiers);
+    vault.cx.simulate_event(ScrollEvent {
+        position: at,
+        delta,
+        modifiers,
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::Pointer,
+    });
+    draw(vault);
+}
+
+#[gpui::test]
+async fn shift_wheel_reaches_the_last_cell_and_a_click_copies_its_text(cx: &mut TestAppContext) {
+    let mut vault = super::reading_behaviour::read(cx, &[("Note.md", NOTE)], "Note.md").await;
+    super::column::show_gutter(&mut vault, false);
+    narrow(&mut vault);
+    let copy = if cfg!(target_os = "macos") {
+        "cmd-c"
+    } else {
+        "ctrl-c"
+    };
+    for reading in [true, false] {
+        toggle_reading(&mut vault);
+        let view = bounds(&mut vault, "mdlp-table-scroll");
+        assert!(bounds(&mut vault, "mdlp-cell-0-5").right() > view.right());
+        scroll(&mut vault, ScrollDelta::Lines(point(0., -100.)), true);
+        let last = bounds(&mut vault, "mdlp-cell-0-5");
+        assert!(
+            (last.right() - view.right()).abs() <= px(1.),
+            "{reading} {last:?} {view:?}"
+        );
+        if reading {
+            let padding = vault.cx.update(|_, cx| Measures::new(cx).cell_padding().0);
+            let from = point(last.left() + padding + px(1.), last.center().y);
+            vault.cx.simulate_mouse_move(from, None, Modifiers::none());
+            let to = point(last.right() - px(2.), last.center().y);
+            vault
+                .cx
+                .simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+            vault
+                .cx
+                .simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+            vault
+                .cx
+                .simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+            draw(&mut vault);
+            super::reading_behaviour::press(&mut vault, copy);
+            let text = vault.cx.read_from_clipboard().and_then(|item| item.text());
+            assert_eq!(text.as_deref(), Some("six"));
+            vault
+                .cx
+                .write_to_clipboard(ClipboardItem::new_string("cleared".into()));
+            scroll(
+                &mut vault,
+                ScrollDelta::Pixels(point(px(3000.), px(0.))),
+                false,
+            );
+            assert!((bounds(&mut vault, "mdlp-cell-0-0").left() - view.left()).abs() <= px(1.));
+        } else {
+            vault.cx.simulate_click(last.center(), Modifiers::none());
+            draw(&mut vault);
+            vault.cx.dispatch_action(editor::actions::SelectAll);
+            super::reading_behaviour::press(&mut vault, copy);
+            let text = vault.cx.read_from_clipboard().and_then(|item| item.text());
+            assert_eq!(text.as_deref(), Some("six"));
+        }
+        unchanged(&mut vault, NOTE);
+    }
+}
+
+#[gpui::test]
+async fn tab_brings_the_cell_being_written_into_sight(cx: &mut TestAppContext) {
+    let mut vault = open(cx, NOTE).await;
+    narrow(&mut vault);
+    let view = bounds(&mut vault, "mdlp-table-scroll");
+    let start = bounds(&mut vault, "mdlp-cell-h-0").center();
+    vault.cx.simulate_click(start, Modifiers::none());
+    draw(&mut vault);
+    for next in ["h-1", "h-2", "h-3", "h-4", "h-5", "0-0"] {
+        vault.cx.dispatch_action(editor::actions::Tab);
+        draw(&mut vault);
+        let cell = bounds(&mut vault, format!("mdlp-cell-{next}").leak());
+        assert!(
+            cell.left() >= view.left() - px(1.) && cell.right() <= view.right() + px(1.),
+            "{next}: {cell:?} in {view:?}"
+        );
+    }
+    unchanged(&mut vault, NOTE);
+}
+
+#[gpui::test]
+async fn only_the_edge_with_more_columns_fades(cx: &mut TestAppContext) {
+    let mut vault = open(cx, NOTE).await;
+    narrow(&mut vault);
+    let edges = |vault: &mut Vault| {
+        ["mdlp-more-left", "mdlp-more-right"].map(|edge| vault.cx.debug_bounds(edge).is_some())
+    };
+    for _ in 0..2 {
+        assert_eq!(edges(&mut vault), [false, true]);
+        scroll(
+            &mut vault,
+            ScrollDelta::Pixels(point(px(-40.), px(1.))),
+            false,
+        );
+        assert_eq!(edges(&mut vault), [true, true]);
+        scroll(&mut vault, ScrollDelta::Lines(point(-100., 0.)), false);
+        assert_eq!(edges(&mut vault), [true, false]);
+        vault.cx.simulate_resize(size(px(1300.), px(900.)));
+        draw(&mut vault);
+        scroll(&mut vault, ScrollDelta::Lines(point(100., 0.)), false);
+        toggle_reading(&mut vault);
+        narrow(&mut vault);
+    }
+    unchanged(&mut vault, NOTE);
+}
