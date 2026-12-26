@@ -6820,6 +6820,25 @@ fn start_cell_edit(
     let end = cell_range.end.to_offset(&snapshot);
     let text: String = snapshot.text_for_range(start..end).collect();
 
+    // The card follows the note's cursor. A cell has a cursor of its own,
+    // so take the note's out of the formula when the cell gets the keys.
+    if main_editor
+        .read(cx)
+        .addon::<LivePreviewAddon>()
+        .is_some_and(|addon| addon.open_row.is_open())
+    {
+        main_editor.update(cx, |editor, cx| {
+            editor.change_selections(
+                editor::SelectionEffects::no_scroll(),
+                window,
+                cx,
+                |selections| {
+                    selections.select_ranges([start..start]);
+                },
+            );
+        });
+    }
+
     let is_header = structure.header.contains(&cell_range);
     let cell_editor = cx.new(|cx| {
         // Not a single line, which scrolls sideways and shows only the end of
