@@ -542,3 +542,10 @@ fn a_part_that_is_cut_says_so() {
     let context = asked(&note, "q$ here", &[]).context;
     assert!(context.len() <= MOST && context.ends_with("\n[…]"));
 }
+
+#[test]
+fn a_path_of_code_and_an_address_without_its_scheme_stay_here() {
+    let line = "See src/secret/run.py, www.secret.org/a and notes/secret.ipynb for $x$.";
+    let context = asked(line, "x$", &[]).context;
+    assert_eq!(context, "See ,  and  for $x$.");
+}

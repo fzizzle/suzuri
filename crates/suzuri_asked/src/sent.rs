@@ -679,6 +679,7 @@ fn length_of_address(rest: &str) -> Option<usize> {
     let scheme = word.find(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '+' | '-' | '.'));
     let is_address = word.starts_with("./") || word.starts_with("../")
         || scheme.is_some_and(|end| word[end..].starts_with("://"))
+        || word.strip_prefix("www.").is_some_and(has_name)
         || word.strip_prefix("~/").is_some_and(has_name)
         // One slash alone may be meant as "over", and so may two before units.
         || word.strip_prefix('/').is_some_and(|path| {
@@ -696,8 +697,44 @@ fn is_file(word: &str) -> bool {
     let Some((_, suffix)) = file.rsplit_once('.') else {
         return false;
     };
+    let suffix = suffix.to_ascii_lowercase();
+    // The name of a program alone, as in "run it with Node.js", is a word.
+    let is_program = matches!(
+        suffix.as_str(),
+        "py" | "ipynb"
+            | "rs"
+            | "c"
+            | "h"
+            | "cpp"
+            | "java"
+            | "js"
+            | "ts"
+            | "m"
+            | "r"
+            | "sh"
+            | "yaml"
+            | "yml"
+            | "toml"
+            | "css"
+            | "bib"
+            | "canvas"
+            | "zip"
+            | "mp3"
+            | "m4a"
+            | "wav"
+            | "mp4"
+            | "mov"
+            | "doc"
+            | "ppt"
+            | "pptx"
+            | "xls"
+    );
+    let folders = file.split('/').rev().skip(1);
+    if is_program && folders.into_iter().any(|folder| folder.len() > 2) {
+        return true;
+    }
     matches!(
-        suffix.to_ascii_lowercase().as_str(),
+        suffix.as_str(),
         "md" | "markdown"
             | "study"
             | "pdf"
