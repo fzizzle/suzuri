@@ -126,6 +126,52 @@ fn find_place(text: &str, sought: &Place) -> Option<u32> {
     nearest.next().is_none().then_some(row)
 }
 
+/// Where to ask a question: on the row its line is on, or on the nearest one that is still there
+/// when that was edited or has gone. Says whether it is another one. `None` for an empty note.
+pub(crate) fn place_of(text: &str, asked: &AskedLine) -> Option<(u32, bool)> {
+    if let Some(row) = find_line(text, asked) {
+        return Some((row, false));
+    }
+    if let Some(row) = edited_line(text, asked) {
+        return Some((row, true));
+    }
+    let nearest = places(text).min_by_key(|place| {
+        (
+            place.heading != asked.heading,
+            place.before != asked.before,
+            place.row.abs_diff(asked.row),
+        )
+    });
+    Some((nearest?.row, true))
+}
+
+/// The line under the same heading that still has most of the words, once none reads the same.
+fn edited_line(text: &str, asked: &AskedLine) -> Option<u32> {
+    // The bars of a table and the signs of a list say nothing about a line.
+    let words = |line: &str| {
+        let words = line.split_whitespace();
+        let words = words.filter(|word| word.contains(char::is_alphanumeric));
+        words.map(str::to_string).collect::<Vec<_>>()
+    };
+    let sought = words(&asked.line);
+    let most_words = |place: &Place| {
+        let mut left = words(place.line);
+        let longest = left.len().max(sought.len());
+        let mut same = 0;
+        for word in &sought {
+            if let Some(at) = left.iter().position(|other| other == word) {
+                left.swap_remove(at);
+                same += 1;
+            }
+        }
+        same > 0 && same * 2 >= longest
+    };
+    places(text)
+        .filter(|place| place.heading == asked.heading && most_words(place))
+        .min_by_key(|place| (place.before != asked.before, place.row.abs_diff(asked.row)))
+        .map(|place| place.row)
+}
+
 /// A line of a note, to be found again after the note has changed around it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LineMark {
@@ -164,6 +210,17 @@ impl LineMark {
 
 // --- A note and its questions ---
 
+/// Said behind a question whose line no longer reads as it did.
+const HAS_CHANGED: &str = "(The text here has changed.)";
+
+/// A question to ask now, and the line it is asked at, as that reads now.
+struct Due {
+    id: i64,
+    question: String,
+    line: Anchor,
+    line_text: String,
+}
+
 /// A note as it is now, to be compared with its questions in the background.
 struct Note {
     database: SuzuriAskedLinesDb,
@@ -183,7 +240,7 @@ impl Note {
 
     /// The question that has been due the longest, with its line. It comes back with the day that
     /// was named when it was written, and not at the hour.
-    fn due(&self, now: i64) -> Result<Option<(AskedLine, Anchor)>> {
+    fn due(&self, now: i64) -> Result<Option<Due>> {
         let mut asked = self.database.asked_lines(self.abs_path.clone())?;
         asked.retain(|asked| day(asked.due_at) <= day(now));
         if asked.is_empty() {
@@ -191,9 +248,19 @@ impl Note {
         }
         let text = self.snapshot.text();
         Ok(asked.into_iter().find_map(|asked| {
-            let row = find_line(&text, &asked)?;
-            let line = self.snapshot.anchor_after(Point::new(row, 0));
-            Some((asked, line))
+            let (row, has_changed) = place_of(&text, &asked)?;
+            let line_text = text.split('\n').nth(row as usize)?.trim().to_string();
+            let question = if has_changed {
+                format!("{} {HAS_CHANGED}", asked.question)
+            } else {
+                asked.question
+            };
+            Some(Due {
+                id: asked.id,
+                question,
+                line: self.snapshot.anchor_after(Point::new(row, 0)),
+                line_text,
+            })
         }))
     }
 
@@ -201,9 +268,17 @@ impl Note {
         let asked = self.database.asked_lines(self.abs_path.clone())?;
         let text = self.snapshot.text();
         let row = line.to_point(&self.snapshot).row;
-        Ok(asked
-            .into_iter()
-            .find(|asked| find_line(&text, asked) == Some(row)))
+        let find = |line_of: fn(&str, &AskedLine) -> Option<u32>| {
+            let mut asked = asked.iter();
+            asked.position(|asked| line_of(&text, asked) == Some(row))
+        };
+        // One about the line as it is comes before one about the line as it was.
+        let is_edited = |text: &str, asked: &AskedLine| match find_line(text, asked) {
+            Some(_) => None,
+            None => edited_line(text, asked),
+        };
+        let index = find(find_line).or_else(|| find(is_edited));
+        Ok(index.and_then(|index| asked.into_iter().nth(index)))
     }
 
     /// Writes down the question about a line in place of the one it had. No
@@ -315,24 +390,25 @@ fn look_up(editor: &mut Editor, cx: &mut Context<Editor>) {
     let now = now(cx);
     let due = cx.background_spawn(async move { note.due(now) });
     cx.spawn(async move |editor, cx| {
-        let Some((asked, line)) = due.await.log_err().flatten() else {
+        let Some(due) = due.await.log_err().flatten() else {
             return;
         };
         editor
             .update(cx, |editor, cx| {
                 // The note can have been edited in the meantime.
-                if !still_reads(line, &asked.line, &editor.buffer().read(cx).snapshot(cx)) {
+                let snapshot = editor.buffer().read(cx).snapshot(cx);
+                if !still_reads(due.line, &due.line_text, &snapshot) {
                     return;
                 }
                 let strip = Strip::AskedAgain {
-                    question: asked.question.into(),
-                    line,
-                    line_text: asked.line.into(),
+                    question: due.question.into(),
+                    line: due.line,
+                    line_text: due.line_text.into(),
                 };
                 show_asked_again(editor, Some(strip), cx);
                 if let Some(database) = SuzuriAskedLinesDb::try_global(cx) {
                     db::write_and_log(cx, move || async move {
-                        database.postpone(now + WAIT_SECONDS, asked.id).await
+                        database.postpone(now + WAIT_SECONDS, due.id).await
                     });
                 }
             })
