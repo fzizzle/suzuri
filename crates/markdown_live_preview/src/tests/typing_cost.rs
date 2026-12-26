@@ -210,3 +210,224 @@ async fn test_the_note_is_read_again_when_typing_rests(cx: &mut TestAppContext) 
     let (after, is_waiting) = passes(&mut vault);
     assert_eq!((after.0, is_waiting), (before.0 + 1, false));
 }
+
+fn at_words(vault: &mut Vault, after: &str) {
+    active(vault).update_in(vault.cx, |editor, window, cx| {
+        let offset = editor::MultiBufferOffset(editor.text(cx).find(after).unwrap() + after.len());
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([offset..offset])
+        });
+    });
+    vault.cx.run_until_parked();
+}
+
+fn written(vault: &mut Vault) -> String {
+    active(vault).read_with(vault.cx, |editor, cx| editor.text(cx))
+}
+
+#[gpui::test]
+async fn test_quiet_composition_and_undo(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+    let text = "The caf is here.\n\n$$x=y$$\n";
+    let mut vault = read(cx, &[("Term.md", text)], "Term.md").await;
+    at_words(&mut vault, "caf");
+    active(&mut vault).update_in(vault.cx, |editor, window, cx| {
+        editor.replace_and_mark_text_in_range(None, "e", None, window, cx)
+    });
+    vault.cx.run_until_parked();
+    assert!(is_waiting(&mut vault));
+    active(&mut vault).update_in(vault.cx, |editor, window, cx| {
+        editor.replace_text_in_range(None, "é", window, cx)
+    });
+    vault.cx.run_until_parked();
+    let expected = text.replace("caf", "café");
+    assert_eq!(written(&mut vault), expected);
+    vault.cx.dispatch_action(editor::actions::Undo);
+    vault.cx.run_until_parked();
+    assert_eq!(written(&mut vault), text);
+    vault.cx.dispatch_action(editor::actions::Redo);
+    vault.cx.run_until_parked();
+    assert_eq!(written(&mut vault), expected);
+    vault
+        .cx
+        .executor()
+        .advance_clock(Duration::from_millis(450));
+    assert_eq!(written(&mut vault), expected);
+}
+
+#[gpui::test]
+async fn test_quiet_letter_then_a_mark(cx: &mut TestAppContext) {
+    let text = "Before words.\n\nabc\n\nA link [word](Other.md) and $x$.\n";
+    let mut vault = read(cx, &[("Term.md", text), ("Other.md", "Here.")], "Term.md").await;
+    for mark in [
+        "# ",
+        "- ",
+        "1. ",
+        "| a | b |\n|---|---|\n",
+        "$$x$$",
+        "[a](Other.md)",
+        "**bold**",
+        "---\n",
+        "    ",
+        "中é",
+    ] {
+        at_words(&mut vault, "Before wo");
+        vault.cx.simulate_input("n");
+        vault.cx.run_until_parked();
+        assert!(is_waiting(&mut vault));
+        at_words(&mut vault, "\n\n");
+        vault.cx.simulate_input(mark);
+        vault.cx.run_until_parked();
+        let before = page(&mut vault);
+        active(&mut vault).update(vault.cx, |editor, cx| recompute(editor, cx));
+        vault.cx.run_until_parked();
+        assert_eq!(before, page(&mut vault), "{mark:?}");
+        active(&mut vault).update_in(vault.cx, |editor, window, cx| {
+            let end = editor::MultiBufferOffset(editor.text(cx).len());
+            editor.change_selections(Default::default(), window, cx, |sel| {
+                sel.select_ranges([editor::MultiBufferOffset(0)..end])
+            });
+            editor.insert(text, window, cx);
+        });
+        vault.cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+async fn test_quiet_letter_then_cover_every_frame(cx: &mut TestAppContext) {
+    let text = "Rain can fall.\n\nThe secret is 478.\n\n$$x=478$$\n";
+    let mut vault = read(cx, &[("Term.md", text)], "Term.md").await;
+    at_words(&mut vault, "Rain ca");
+    vault.cx.simulate_input("é");
+    vault.cx.run_until_parked();
+    assert!(is_waiting(&mut vault));
+    vault.cx.simulate_keystrokes("f7");
+    for frame in 0..32 {
+        super::reading_behaviour::frame(&mut vault);
+        let visible = active(&mut vault).update(vault.cx, |editor, cx| {
+            assert_eq!(
+                crate::sheet::covered_from(editor, cx),
+                Some(Point::new(2, 0)),
+                "frame {frame}"
+            );
+            editor.display_text(cx)
+        });
+        assert!(
+            !visible.contains("secret") && !visible.contains("478"),
+            "frame {frame}: {visible}"
+        );
+    }
+    assert_eq!(written(&mut vault), text.replace("can", "caén"));
+}
+
+#[gpui::test]
+async fn test_quiet_letter_then_close_before_timer(cx: &mut TestAppContext) {
+    use project::Fs as _;
+    let text = "Here are words.\n\n$$x=2$$\n";
+    let mut vault = read(cx, &[("Term.md", text)], "Term.md").await;
+    at_words(&mut vault, "Here ar");
+    vault.cx.simulate_input("字");
+    vault.cx.run_until_parked();
+    assert!(is_waiting(&mut vault));
+    let fs = vault.workspace.read_with(vault.cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    let saved = vault
+        .workspace
+        .update_in(vault.cx, |workspace, window, cx| {
+            workspace.save_active_item(workspace::SaveIntent::Save, window, cx)
+        });
+    saved.await.unwrap();
+    vault
+        .cx
+        .dispatch_action(workspace::CloseActiveItem::default());
+    vault.cx.run_until_parked();
+    assert!(!vault.cx.has_pending_prompt());
+    vault.cx.executor().advance_clock(Duration::from_secs(1));
+    assert_eq!(
+        fs.load(&vault.folder.join("Term.md")).await.unwrap(),
+        text.replace("are", "ar字e")
+    );
+}
+
+#[gpui::test]
+async fn test_quiet_letter_before_paste_and_list_keys(cx: &mut TestAppContext) {
+    let text = "- First word\n- Last word\n\n$$x=y$$\n";
+    let mut vault = read(cx, &[("Term.md", text)], "Term.md").await;
+    at_words(&mut vault, "Last wo");
+    vault.cx.simulate_input("é");
+    vault.cx.run_until_parked();
+    assert!(is_waiting(&mut vault));
+    vault.cx.simulate_keystrokes("enter tab");
+    vault.cx.run_until_parked();
+    let after = written(&mut vault);
+    assert!(
+        after.contains("Last woé\n") && after.contains("- rd\n"),
+        "{after:?}"
+    );
+    vault.cx.simulate_keystrokes("backspace");
+    vault.cx.run_until_parked();
+    let before = written(&mut vault);
+    vault
+        .cx
+        .update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("虎🦋".into())));
+    vault.cx.dispatch_action(editor::actions::Paste);
+    vault.cx.run_until_parked();
+    assert_eq!(
+        written(&mut vault),
+        before.replacen("rd\n\n", "虎🦋rd\n\n", 1)
+    );
+}
+
+#[gpui::test]
+async fn test_quiet_letter_then_a_disk_change(cx: &mut TestAppContext) {
+    let text = "Here are words.\n\n$$x=2$$\n";
+    let mut vault = read(cx, &[("Term.md", text)], "Term.md").await;
+    at_words(&mut vault, "Here ar");
+    vault.cx.simulate_input("字");
+    vault.cx.run_until_parked();
+    assert!(is_waiting(&mut vault));
+    vault.write("Term.md", "Over there.\n").await;
+    for _ in 0..35 {
+        super::reading_behaviour::frame(&mut vault);
+        assert_eq!(written(&mut vault), text.replace("are", "ar字e"));
+    }
+}
+
+#[gpui::test]
+async fn test_quiet_letter_then_replace_previous_matches(cx: &mut TestAppContext) {
+    let text = "Some blue ink.\n\nA blue lake and $F$.\n";
+    let mut vault = read(cx, &[("Term.md", text)], "Term.md").await;
+    let editor = active(&mut vault);
+    let matches = editor.read_with(vault.cx, |editor, cx| {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        text.match_indices("blue")
+            .map(|(start, word)| {
+                snapshot.anchor_before(MultiBufferOffset(start))
+                    ..snapshot.anchor_after(MultiBufferOffset(start + word.len()))
+            })
+            .collect::<Vec<_>>()
+    });
+    at_words(&mut vault, "Som");
+    vault.cx.simulate_input("é");
+    vault.cx.run_until_parked();
+    assert!(is_waiting(&mut vault));
+    let query = project::search::SearchQuery::text(
+        "blue",
+        false,
+        false,
+        false,
+        Default::default(),
+        Default::default(),
+        false,
+        None,
+    )
+    .unwrap()
+    .with_replacement("緑".to_string());
+    editor.update_in(vault.cx, |editor, window, cx| {
+        editor.replace_all(&mut matches.iter(), &query, Default::default(), window, cx)
+    });
+    vault.cx.run_until_parked();
+    let expected = text.replace("Som", "Somé").replace("blue", "緑");
+    assert_eq!(written(&mut vault), expected);
+}

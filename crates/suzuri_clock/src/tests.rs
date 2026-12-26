@@ -3921,3 +3921,30 @@ fn test_points_are_not_an_exam() {
         assert!(find(&text).is_empty(), "{title}");
     }
 }
+
+#[gpui::test]
+async fn test_quiet_letter_just_before_an_exam(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    let change = |word: &str, cx: &mut VisualTestContext| {
+        note.update(cx, |editor, cx| {
+            let at = editor.text(cx).find("It is ").unwrap() + 8;
+            let buffer = editor.buffer().read(cx).as_singleton().unwrap();
+            buffer.update(cx, |buffer, cx| {
+                buffer.edit([(at..at, word)], None, cx);
+            });
+        });
+        draw(cx);
+    };
+    change("é", cx);
+    begin(cx);
+    for frame in 0..35 {
+        if frame == 8 {
+            change("中", cx);
+        }
+        wait(Duration::from_millis(16), cx);
+        assert!(takes_exam(&note, cx));
+        let displayed = page(&note, cx);
+        assert!(!displayed.contains("namely"), "frame {frame}: {displayed}");
+    }
+}
